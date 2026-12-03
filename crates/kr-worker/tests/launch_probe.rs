@@ -93,12 +93,14 @@ fn interpreter_arguments(script: &str) -> Vec<String> {
 /// ends, and the interpreter's own start has no bound.
 ///
 /// A process that a spawn gives after the bound is a member of the program's job from its creation
-/// (`placed_in_a_job`): the thread asks it to end while the program lives, and the system ends it
-/// when the program's handle to the job closes at the program's exit. The job does not bound a
-/// process creation that stands in the system, which holds the standard library's lock for
-/// creating processes, so that no other spawn of this program starts until it returns; each Windows
-/// case asserts the first start's result before its stand-in is made, and the time limit of the
-/// workflow's step bounds that wait in CI. When no run is warm within the bound, each Windows case
+/// (`placed_in_a_job`). The thread asks it to end only if the thread runs before the program's
+/// exit; the job covers the exit without that, because the system ends the process when the
+/// program's handle to the job closes. The job does not bound a process creation that stands in
+/// the system. Such a creation holds the standard library's lock for creating processes, which
+/// stops only the other `std::process::Command` spawns of this program, and the product's own start
+/// has a lock of its own; each Windows case asserts the first start's result before its stand-in
+/// is made. A creation that stands can hold the program's exit, and the time limit of the
+/// workflow's step bounds that exit in CI. When no run is warm within the bound, each Windows case
 /// fails with the first start's error.
 #[cfg(windows)]
 const FIRST_START_BOUND: Duration = Duration::from_secs(300);
@@ -169,10 +171,11 @@ fn first_start_script() -> String {
     )
 }
 
-/// Asks the system to end `child`, which the caller keeps, and polls for up to `END_WAIT`, with a
-/// last sleep of 20 ms after it, for the process to have ended. The clean-up is an attempt: it says
-/// what did not go as asked, the kill's error, the wait's error with the note that the process may
-/// still run, or that the process had not ended and may still run.
+/// Asks the system to end `child`, which the caller keeps, and polls every 20 ms for up to
+/// `END_WAIT` for the process to have ended; the last sleep can pass that time by up to 20 ms. The
+/// clean-up is an attempt: it says what did not go as asked, the kill's error, the wait's error
+/// with the note that the process may still run, or that the process had not ended and may still
+/// run.
 #[cfg(windows)]
 fn asked_to_end(child: &mut std::process::Child) -> String {
     let mut said = Vec::new();
@@ -245,12 +248,13 @@ impl Run {
 
 /// Starts `command` on a thread of its own, as the product's probe is started, and waits until
 /// `FIRST_START_BOUND` has passed from `begun` for the thread to hand over the result of the
-/// `spawn`. The thread hands it over a channel with no room, so that it is either taken by this wait
-/// or comes back to the thread in the error of its send when this wait has ended: a started process
-/// has exactly one owner. In that second case the thread asks the process to end with
+/// `spawn`. The thread hands it over a channel with no room, so that it is either taken by this
+/// wait or comes back to the thread in the error of its send when this wait has ended: a started
+/// process has exactly one owner. In that second case the thread asks the process to end with
 /// `asked_to_end`, an attempt, and writes what that said, if it said anything, with a failed write
-/// ignored; a spawn that gave an error is let go. The process of that case is a member of the
-/// program's job from its creation, which the system ends when the program ends. The thread is not
+/// ignored; a spawn that gave an error is let go. The thread asks only if it runs before the
+/// program's exit. The process of that case is a member of the program's job from its creation,
+/// which the system ends when the program ends, with or without that ask. The thread is not
 /// joined. Gives the started process, or why there is none: the spawn's own error, that nothing was
 /// handed over within the bound (which does not say that the spawn had not returned: it may have
 /// returned before its thread sent), that the thread could not be made, or that it ended without an
@@ -274,17 +278,19 @@ fn spawned_on_a_thread(
             if !said.is_empty() {
                 let _ = writeln!(
                     std::io::stdout().lock(),
-                    "launch probe timing: the first start's process, which its spawn gave after the bound: {}",
+                    "launch probe timing: the first start's process, whose hand-over failed once the wait had ended: {}",
                     said.trim_start_matches("; ")
                 );
             }
         })
-        .map_err(|error| format!("the thread that starts the interpreter could not be made: {error}"))?;
+        .map_err(|error| {
+            format!("the thread that starts the interpreter could not be made: {error}")
+        })?;
     match receiver.recv_timeout(FIRST_START_BOUND.saturating_sub(begun.elapsed())) {
         Ok(Ok(child)) => Ok(child),
         Ok(Err(error)) => Err(format!("could not be started: {error}")),
         Err(RecvTimeoutError::Timeout) => Err(format!(
-            "nothing was handed over within the bound of {} ms; if the spawn gives a process later, the program's job holds it and its thread asks it to end",
+            "nothing was handed over within the bound of {} ms; a process may already exist or may come from the spawn later, and the program's job holds it, and its thread asks it to end if it runs before the program's exit",
             FIRST_START_BOUND.as_millis()
         )),
         Err(RecvTimeoutError::Disconnected) => {
@@ -303,9 +309,9 @@ fn spawned_on_a_thread(
 /// bound at the start, carry neither. The bound `FIRST_START_BOUND` from `begun` is checked after
 /// the run's directory and error file are made and directly before the start, waited for in
 /// `spawned_on_a_thread`, at each poll, and after the exit before the status. A run still going at
-/// the bound is asked to end, an attempt that waits up to `END_WAIT`. Each failure of its own is an error
-/// and not a panic: `encoded` takes chunks that are never empty and indexes its alphabet with six
-/// bits, so it cannot fail.
+/// the bound is asked to end, an attempt that waits up to `END_WAIT`. Each failure of its own is an
+/// error and not a panic: `encoded` takes chunks that are never empty and indexes its alphabet with
+/// six bits, so it cannot fail.
 #[cfg(windows)]
 fn one_run(begun: Instant) -> Result<Run, String> {
     use std::os::windows::process::CommandExt;
@@ -450,17 +456,18 @@ fn store_state() -> String {
     }
 }
 
-/// Places this test program in a job of its own, before the first start starts anything. The job has
-/// kill-on-close and no other limit, so a process that the first start's spawn gives late is a
+/// Places this test program in a job of its own, before the first start starts anything. The job
+/// has kill-on-close and no other limit, so a process that the first start's spawn gives late is a
 /// member of it from its creation, and the system ends it when the program's handle to the job
 /// closes at the program's exit, whether or not the thread that was to ask it to end has run. The
 /// product's probe makes a job of its own, which nests in this one, and no case reads the job that
-/// the program stands in. The job does not bound a process creation that stands in the system: the
-/// time limit of the workflow's step bounds that wait in CI.
+/// the program stands in. The job does not bound a process creation that stands in the system,
+/// which can hold the program's exit: the time limit of the workflow's step bounds that exit in CI.
 ///
-/// The job is put in its static before the program is assigned to it and is never closed by this
-/// code, whatever the result of the assignment: closing its handle while the program is a member
-/// would end the program itself. Gives the first error, which names the call and the system's.
+/// The job is put in its static before the program is placed in it and is never closed by this
+/// code, whatever `assign` gives: closing its handle while the program is a member would end the
+/// program itself. Gives the first error, which names the call and the error it gave: the
+/// system's, or the text of `AgentJob`'s own checks of the job's limits and of its membership.
 #[cfg(windows)]
 fn placed_in_a_job() -> Result<(), String> {
     use kr_worker::windows::job::AgentJob;
@@ -509,7 +516,7 @@ fn first_start() -> &'static Result<Duration, String> {
             let store = store_state();
             let _ = writeln!(
                 std::io::stdout().lock(),
-                "launch probe timing: the first start of the stand-in's interpreter and its commands, run {number}, took {} ms from the spawn to the exit, and the process was {} ms old at its check",
+                "launch probe timing: the first start of the stand-in's interpreter and its commands, run {number}, took {} ms from before its command was built to the exit, and the process was {} ms old at its check",
                 run.took.as_millis(),
                 run.age_ms
             );
