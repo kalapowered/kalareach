@@ -1,9 +1,8 @@
 //! The only module that calls libsodium.
 //!
 //! Everything below is a thin translation: a Rust slice becomes a pointer and a length, a C return
-//! code becomes a [`CryptoError`]. No primitive is implemented here and no buffer is sized by
-//! arithmetic that libsodium does not confirm; [`initialise`] compares the lengths and tag values
-//! it lists with the library's own accessors before the first operation runs.
+//! code becomes a [`CryptoError`]. No primitive is implemented here. [`initialise`] compares the
+//! lengths and tag values it lists with the library's own accessors.
 //!
 //! The rest of the crate calls these functions and never `unsafe`. The workspace forbids unsafe
 //! code; this crate denies it and allows it here, in one file, so a reviewer reads one list of

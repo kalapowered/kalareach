@@ -11,8 +11,8 @@
 //! Only `kr` calls it. It does so after it has taken its release hold, read its arguments and, for
 //! a package manager's copy, handed the commands that recover from a release the current one
 //! refuses to the store's current release, and before it admits itself to a store or runs any
-//! other command. The other programs of a release do not call it: each starts the library at its
-//! first call that needs it, if it makes one, and a failed start is the error of that call.
+//! other command. The other programs of a release do not call it; each starts the library at its
+//! first call that needs it.
 //!
 //! The sentences live here and nowhere else, so that each program that calls it says the same thing
 //! in the same words.
@@ -192,10 +192,9 @@ pub(crate) mod seam {
 
     static CALLS: AtomicUsize = AtomicUsize::new(0);
 
-    /// Counts one entry into the library's own start. Every operation that needs the library
-    /// enters it, apart from `stream_push` and `stream_pull`, which run on a state that
-    /// `stream_init_push` or `stream_init_pull` made; `memzero` and `constant_time_eq` do not
-    /// enter it.
+    /// Counts one entry into the library's own start. Every public function of the `sodium`
+    /// module enters it, apart from `memzero`, `constant_time_eq`, `stream_push` and `stream_pull`;
+    /// the last two run on a state that `stream_init_push` or `stream_init_pull` made.
     pub fn count() {
         CALLS.fetch_add(1, Ordering::Relaxed);
     }

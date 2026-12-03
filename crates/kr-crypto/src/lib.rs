@@ -6,8 +6,8 @@
 //!
 //! | What | Where it comes from |
 //! | --- | --- |
-//! | `crypto_box_easy`, Ed25519, `secretstream`, the pairing AEAD, `crypto_kdf`, the CSPRNG | libsodium, through the pinned `libsodium-sys-stable` binding |
-//! | HKDF-SHA256, HMAC-SHA256, SHA-256, SHA-512 | the maintained RustCrypto crates |
+//! | `crypto_box_easy`, Ed25519, `secretstream`, the pairing AEAD, `crypto_kdf`, the HMAC-SHA256 tags that [`kdf`] computes, the CSPRNG | libsodium, through the pinned `libsodium-sys-stable` binding |
+//! | HKDF-SHA256, the verification of an HMAC-SHA256 tag in [`kdf`], SHA-256, SHA-512 | the maintained RustCrypto crates |
 //! | Canonical encoding and digests | `kr-cbor` |
 //! | Wire shapes | `kr-protocol` |
 //!
@@ -18,9 +18,9 @@
 //!   crate's interface: a caller cannot reach a nonce-accepting encryption function or a
 //!   `secretstream` without the final-record rule. At initialisation it compares the lengths of the
 //!   keys, seeds, nonces, MACs, signatures, `secretstream` headers and record overhead, the X25519
-//!   shared secret and scalar and the `crypto_kdf` context, and the two `secretstream` tag values,
-//!   with the linked library's own, so a build whose libsodium reports a different value for any of
-//!   them fails at the first call that needs the library.
+//!   shared secret and scalar and the `crypto_kdf` context with the linked library's own, and
+//!   compares the two `secretstream` tag values, so a build whose libsodium reports a different
+//!   value for any of them fails at the first call that needs the library.
 //! * **Purpose separation.** [`keys`] gives the four device key purposes four types that cannot be
 //!   converted into each other, and keeps their private material out of reach of code outside this
 //!   crate. [`relay`] does the same for the relay tier's two keys, which belong to a host and to
