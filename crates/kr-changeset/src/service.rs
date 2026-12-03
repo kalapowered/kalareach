@@ -881,8 +881,8 @@ impl ChangeSetService {
         // Both identities come from the repository this capture actually read, which for an
         // independent clone is the clone's own Git directory rather than the project's.
         let opened = repository.identity();
-        let repository_identity = kr_project::identity::wire_identity(opened.git_dir);
-        let worktree_identity = kr_project::identity::wire_identity(opened.work_tree);
+        let repository_identity = kr_transfer::wire_identity(opened.git_dir);
+        let worktree_identity = kr_transfer::wire_identity(opened.work_tree);
         // Two different facts, recorded apart: what the caller said about its own work, and
         // whether a reservation actually held this workspace still for the read. Only the second
         // decides the class, and a reader is owed both.

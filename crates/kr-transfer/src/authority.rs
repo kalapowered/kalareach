@@ -86,6 +86,8 @@ use cap_fs_ext::{DirExt as _, FollowSymlinks, MetadataExt as _, OpenOptionsFollo
 use cap_std::fs::{Dir, File, OpenOptions};
 use kr_flush::{NameKind, flush_held_directory};
 use kr_protocol::ids::EnvironmentId;
+use kr_protocol::project::FilesystemIdentity;
+use kr_protocol::scalars::U64;
 
 use crate::filesystem::{FilesystemId, RecordedIdentity, Settled, filesystem_of, settle};
 
@@ -466,6 +468,24 @@ pub struct ObjectIdentity {
 impl std::fmt::Display for ObjectIdentity {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(formatter, "{}:{}", self.device, self.file_id)
+    }
+}
+
+/// Returns the wire form of one filesystem identity: both numbers, unchanged.
+#[must_use]
+pub const fn wire_identity(identity: ObjectIdentity) -> FilesystemIdentity {
+    FilesystemIdentity {
+        device: U64::new(identity.device),
+        file_id: U64::new(identity.file_id),
+    }
+}
+
+/// Returns the identity a wire form names: the inverse of [`wire_identity`].
+#[must_use]
+pub const fn identity_from_wire(wire: FilesystemIdentity) -> ObjectIdentity {
+    ObjectIdentity {
+        device: wire.device.get(),
+        file_id: wire.file_id.get(),
     }
 }
 

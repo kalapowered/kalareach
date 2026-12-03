@@ -23,8 +23,6 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use kr_protocol::ids::EnvironmentId;
-use kr_protocol::project::FilesystemIdentity;
-use kr_protocol::scalars::U64;
 use kr_transfer::{AuthorisedDirectory, ObjectIdentity, RecordedIdentity, RelativeName, Settled};
 
 use crate::discovery::Discovered;
@@ -32,15 +30,6 @@ use crate::error::{ProjectError, Result};
 use crate::git::{
     ConfigurationAudit, GitOutput, GitRequest, ObjectFormat, ReadAdmission, RestrictedProfile,
 };
-
-/// Returns the wire form of one filesystem identity.
-#[must_use]
-pub const fn wire_identity(identity: ObjectIdentity) -> FilesystemIdentity {
-    FilesystemIdentity {
-        device: U64::new(identity.device),
-        file_id: U64::new(identity.file_id),
-    }
-}
 
 /// What one repository's two identities are.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1625,7 +1614,7 @@ pub(crate) mod tests {
             device: 16_777_234,
             file_id: 92_143_887,
         };
-        let wire = wire_identity(identity);
+        let wire = kr_transfer::wire_identity(identity);
         assert_eq!(wire.device.get(), 16_777_234);
         assert_eq!(wire.file_id.get(), 92_143_887);
     }
