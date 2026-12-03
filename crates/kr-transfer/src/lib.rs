@@ -125,9 +125,9 @@ pub use crate::service::{
 };
 pub use crate::staging::{StagingArea, StorageName};
 pub use crate::store::{Limits, Noting, Store};
-#[cfg(windows)]
-pub use crate::volume::start_can_be_verified;
 pub use crate::volume::{VolumeFacts, chain_can_be_verified};
+#[cfg(windows)]
+pub use crate::volume::{process_directory_in_drive_form, start_can_be_verified};
 #[cfg(windows)]
 pub use crate::windows::{
     AclEntry, Sid, WindowsAcl, account_named, final_path, final_path_in_volume_form,

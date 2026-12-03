@@ -212,14 +212,15 @@ impl Pty {
     /// without it having run, and the start fails with it. A start on Windows that carries a chain
     /// also holds the directory open from before the process exists until the shell's status is
     /// collected, compares the chain of the directory it holds before `admit` is asked, gives the
-    /// process the path the handle reports, and reads the directory again at the second `admit`: a
-    /// directory that is no longer the one it held refuses the start there. `admit` is given
-    /// whether the directory
-    /// the command named was there, both times. A directory that does not open fails the start,
-    /// with words that say why, whether or not `admit` allowed it, and the shell is not started
-    /// in another directory instead. A start it refuses before the root shell's process exists
-    /// leaves the terminal unused, and the shell can be started in it later; one it refuses
-    /// afterwards has handed the terminal to the process it ended.
+    /// process the drive form of the path the handle reports (and refuses the start before
+    /// `admit` is asked when the system could read that form as another directory), and reads the
+    /// directory again at the second `admit`: a directory that is no longer the one it held
+    /// refuses the start there. `admit` is given whether the directory the command named was
+    /// there, both times. A directory that does not open fails the start, with words that say
+    /// why, whether or not `admit` allowed it, and the shell is not started in another directory
+    /// instead. A start it refuses before the root shell's process exists leaves the terminal
+    /// unused, and the shell can be started in it later; one it refuses afterwards has handed the
+    /// terminal to the process it ended.
     ///
     /// The environment is replaced outright rather than inherited: the worker's own environment is
     /// not the session's, and section 7 decides what the session gets.
@@ -292,8 +293,9 @@ impl Pty {
             for (name, value) in &command.environment {
                 builder.env(name, value);
             }
-            // The process is created in the folder the held handle reports, and a start that holds
-            // nothing is created in the folder by the name it was given.
+            // The process is created in the drive form of the path the held handle reports, which
+            // `hold` took only because the system reads it as the same folder, and a start that
+            // holds nothing is created in the folder by the name it was given.
             match &held {
                 Some(held) => builder.cwd(held.process_directory()),
                 None => builder.cwd(&command.cwd),

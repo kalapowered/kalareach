@@ -9,7 +9,7 @@
 //! with.
 
 use std::os::windows::io::AsHandle as _;
-use std::path::{Component, Path, PathBuf, Prefix};
+use std::path::{Path, PathBuf};
 
 use kr_transfer::{ObjectIdentity, StartDirectory};
 
@@ -22,7 +22,7 @@ pub(super) struct HeldStart {
     _folder: StartDirectory,
     /// The identities of the folder and of every folder above it, nearest first.
     chain: Vec<ObjectIdentity>,
-    /// The path the handle reports.
+    /// The drive form of the path the handle reports: the name the process is created in.
     path: PathBuf,
 }
 
@@ -30,15 +30,21 @@ impl HeldStart {
     /// Opens the folder `named` names and holds it, reads the identity of it and of every folder
     /// above it from the handle, and compares them with `expected`.
     ///
-    /// Nothing is read by name after the open, and nothing is created: a start that is refused
-    /// here is refused before any process exists.
+    /// The chain is read from the handle, but not all of it by handle: the climb opens each folder
+    /// above the start by the path of the folder below it and checks that the parent reports that
+    /// same path, and the recheck opens the start by the name the process is given. The
+    /// name the process is created in is read by the system once when it is created and again when
+    /// the process opens its current directory. What a drive letter stands for can change in
+    /// between, and no handle stops that. Nothing is created here: a start that is refused here is
+    /// refused before any process exists.
     ///
     /// # Errors
     ///
     /// Returns the refusal, in the words of a folder that does not open, when it does not open;
     /// in the words of a place that changed, when the chain read from it is not `expected`; and
     /// in the words of a place that could not be read, when no chain can be read from it, when
-    /// its volume is not one whose identities can be verified, or when the handle reports no path.
+    /// its volume is not one whose identities can be verified, when the handle reports no path,
+    /// or when the drive form of that path can name another folder.
     pub(super) fn hold(named: &str, expected: &[ObjectIdentity]) -> Result<Self> {
         let folder = kr_transfer::open_start_directory(Path::new(named)).map_err(|error| {
             WorkerError::pty(
@@ -50,7 +56,9 @@ impl HeldStart {
         if chain != expected {
             return Err(changed());
         }
-        let path = kr_transfer::final_path(folder.as_handle()).map_err(|_| unreadable())?;
+        let final_path = kr_transfer::final_path(folder.as_handle()).map_err(|_| unreadable())?;
+        let path =
+            kr_transfer::process_directory_in_drive_form(&final_path).ok_or_else(unreadable)?;
         Ok(Self {
             _folder: folder,
             chain,
@@ -64,22 +72,14 @@ impl HeldStart {
         &self.chain
     }
 
-    /// Returns the path the process is created in: the one the held handle reports, with the
-    /// prefix that lifts the length limit left off a path that begins with a drive letter, which
-    /// is the form the console's own programs read.
-    pub(super) fn process_directory(&self) -> PathBuf {
-        let mut components = self.path.components();
-        if let Some(Component::Prefix(prefix)) = components.next()
-            && let Prefix::VerbatimDisk(letter) = prefix.kind()
-        {
-            let mut drive = PathBuf::from(format!("{}:\\", char::from(letter)));
-            drive.extend(components.filter(|component| !matches!(component, Component::RootDir)));
-            return drive;
-        }
-        self.path.clone()
+    /// Returns the path the process is created in: the drive form of the path the held handle
+    /// reports, which is the form the console's own programs read, and which `hold` took only
+    /// because the system reads it as the same folder.
+    pub(super) fn process_directory(&self) -> &Path {
+        &self.path
     }
 
-    /// Reads the folder again by the path its handle reports and compares what it reads with
+    /// Reads the folder again by the name the process is given and compares what it reads with
     /// what the start was held to. This is a second look and not the guarantee: it reads a name,
     /// and so shows a lasting substitution and nothing of what the system used to create the
     /// process.
@@ -96,8 +96,8 @@ impl HeldStart {
         let now = match replaced {
             Some(chain) => chain,
             None => {
-                let folder =
-                    kr_transfer::open_start_directory(&self.path).map_err(|_| unreadable())?;
+                let folder = kr_transfer::open_start_directory(self.process_directory())
+                    .map_err(|_| unreadable())?;
                 read_chain(&folder).ok_or_else(unreadable)?
             }
         };

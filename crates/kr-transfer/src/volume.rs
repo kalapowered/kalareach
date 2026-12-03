@@ -28,6 +28,10 @@ pub struct VolumeFacts {
 ///
 /// A chain that meets a mount point to another volume is not on one volume, and a handle on one
 /// volume does not stop a rename on another. An empty chain has nothing to verify.
+///
+/// One volume is one serial number, and the serial is 32 bits wide: two volumes that carry the same
+/// serial, such as a copy of a disk mounted in a folder, read as one volume here. A mount in a
+/// folder needs an administrator, so this is a limit of the check and not a case it covers.
 #[must_use]
 pub fn chain_can_be_verified(chain: &[VolumeFacts]) -> bool {
     let Some(first) = chain.first() else {
@@ -60,9 +64,77 @@ pub fn start_can_be_verified(chain: &[cap_std::fs::Dir]) -> bool {
     chain_can_be_verified(&facts)
 }
 
+/// Returns the part of a path that begins with the verbatim prefix and a drive letter, from the
+/// letter on (`C:\a\b` for `\\?\C:\a\b`), and nothing for any other form: a network share, a
+/// volume named by its own name, a device path, a path with no drive.
+#[cfg(any(windows, test))]
+fn verbatim_disk_form(path: &str) -> Option<&str> {
+    let rest = path.strip_prefix(r"\\?\")?;
+    let mut characters = rest.chars();
+    let letter = characters.next()?;
+    (letter.is_ascii_alphabetic() && characters.as_str().starts_with(r":\")).then_some(rest)
+}
+
+/// Returns the path to create a process in for a folder whose final path is given, in the drive
+/// form (`C:\a\b`), and nothing when that form can name another folder.
+///
+/// The final path a handle reports begins with the verbatim prefix, which the system reads
+/// literally. Without the prefix the system reads the name by its own rules: it drops a period or a
+/// space at the end of a name, reads `.` and `..` as steps and gives a reserved device name its own
+/// meaning. A folder whose verbatim name ends in a period is another folder than the one whose name
+/// is the same without it, and the system would enter the second. So the drive form is returned
+/// only when the final path has a drive letter after the prefix and the system's own full-path
+/// call (`GetFullPathNameW`, which `std::path::absolute` calls for a name without the prefix) gives
+/// that form back letter for letter. Every other form, a share and a volume's own name among them,
+/// is refused.
+///
+/// The system also reads the name again when the process opens its current directory. That read
+/// is of the name given here, so a name this function returns is one both reads take as the same
+/// folder; a change of what a drive letter stands for is not covered, and no handle stops it.
+#[cfg(windows)]
+#[must_use]
+pub fn process_directory_in_drive_form(final_path: &std::path::Path) -> Option<std::path::PathBuf> {
+    let candidate = std::path::PathBuf::from(verbatim_disk_form(final_path.to_str()?)?);
+    let full = std::path::absolute(&candidate).ok()?;
+    // Compared as text: a comparison of paths by their parts would read `a\.\b` as `a\b`.
+    (full.as_os_str() == candidate.as_os_str()).then_some(candidate)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only a path with the verbatim prefix and a drive letter has a drive form; every other form
+    /// has none, and a drive that is not one letter followed by a colon and a separator is not one.
+    #[test]
+    fn only_a_verbatim_path_with_a_drive_letter_has_a_drive_form() {
+        for (named, drive_form) in [
+            (r"\\?\C:\a\b", r"C:\a\b"),
+            (r"\\?\c:\a b\c", r"c:\a b\c"),
+            (r"\\?\Z:\", r"Z:\"),
+            (r"\\?\C:\a\work.", r"C:\a\work."),
+        ] {
+            assert_eq!(verbatim_disk_form(named), Some(drive_form), "{named}");
+        }
+        for named in [
+            r"\\?\UNC\server\share\a",
+            r"\\?\Volume{e871c140-8e54-4904-91f8-2be79ab291a0}\a",
+            r"\\?\GLOBALROOT\Device\HarddiskVolume1\a",
+            r"\\.\C:\a",
+            r"C:\a\b",
+            r"\\server\share\a",
+            r"\\?\C:",
+            r"\\?\C:a",
+            r"\\?\C:/a",
+            r"\\?\1:\a",
+            r"\\?\CC:\a",
+            r"\\?\\a",
+            r"\\?\",
+            "",
+        ] {
+            assert_eq!(verbatim_disk_form(named), None, "{named}");
+        }
+    }
 
     fn on(file_system: &str, serial: u32, file_index: u64) -> VolumeFacts {
         VolumeFacts {
@@ -147,5 +219,46 @@ mod tests {
             "an ancestor on another volume that is not local NTFS"
         );
         assert!(!chain_can_be_verified(&[]), "an empty chain");
+    }
+
+    /// The drive form is given for a name the system reads as the same folder, and refused for one
+    /// it reads as another: a period or a space at the end, a step that is `.` or `..`, and every
+    /// form that is not a drive. The names are data; no folder of them need exist.
+    #[cfg(windows)]
+    #[test]
+    fn the_drive_form_of_a_name_is_given_only_when_the_system_reads_it_as_the_same_folder() {
+        use std::path::{Path, PathBuf};
+
+        let form = |named: &str| process_directory_in_drive_form(Path::new(named));
+        assert_eq!(
+            form(r"\\?\C:\a\b"),
+            Some(PathBuf::from(r"C:\a\b")),
+            "a plain name"
+        );
+        assert_eq!(
+            form(r"\\?\C:\a b\c d"),
+            Some(PathBuf::from(r"C:\a b\c d")),
+            "a space inside a name"
+        );
+        assert_eq!(
+            form(r"\\?\C:\"),
+            Some(PathBuf::from(r"C:\")),
+            "a drive's root"
+        );
+        for (what, named) in [
+            ("a period at the end", r"\\?\C:\a\work."),
+            ("a space at the end", r"\\?\C:\a\work "),
+            ("a period at the end of a folder above", r"\\?\C:\a\work.\b"),
+            ("a step that stays", r"\\?\C:\a\.\b"),
+            ("a step up", r"\\?\C:\a\..\b"),
+            ("a share", r"\\?\UNC\server\share\a"),
+            (
+                "a volume's own name",
+                r"\\?\Volume{e871c140-8e54-4904-91f8-2be79ab291a0}\a",
+            ),
+            ("a name with no prefix", r"C:\a\b"),
+        ] {
+            assert_eq!(form(named), None, "{what}: {named}");
+        }
     }
 }
