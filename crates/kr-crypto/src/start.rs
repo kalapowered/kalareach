@@ -2,21 +2,21 @@
 //!
 //! A program that makes the check stops before it does any work of its own when the library cannot
 //! start, and says so in plain words. [`start`] is the one place that makes the check for a
-//! program. A program calls it before its commands read, write or connect, with ahead of it no
-//! more than the steps named below for that program, and stops with the failure's
+//! program. A program calls it after the steps named below for that program and before its
+//! commands read, write or connect, and stops with the failure's
 //! [`status`](StartFailure::status) and [`sentence`](StartFailure::sentence) when it returns an
 //! error. A failed start is cached for the life of the process, so asking again cannot succeed: the
 //! person's way on is to run the program again.
 //!
 //! `kr`, the session worker, the plugin host, the description process and the control daemon call
 //! it. The other programs of a release, `kr-hook` and `kr-attach-guard`, do not: each starts the
-//! library at the first call that needs it, if it makes one, and a failed start there is the error
-//! of that call. Each of the five that call it does so after the steps named here, none of which
-//! needs the library, and before its own work:
+//! library at the first call that needs it, if it makes one. Each of the five that call it does so
+//! after the steps named here, none of which needs the library, and before its own work:
 //!
-//! - `kr` after it has taken its release hold, read its arguments and, for a package manager's
-//!   copy, handed the commands that recover from a release the current one refuses to the store's
-//!   current release, and before it admits itself to a store or runs any other command;
+//! - `kr` after it has taken its release hold, read its arguments, built its runtime and, for a
+//!   package manager's copy, handed the commands that recover from a release the current one
+//!   refuses to the store's current release, and before it admits itself to a store or runs any
+//!   other command;
 //! - the worker after it has become a session leader, taken its release hold and read its
 //!   arguments, and before it connects to anything;
 //! - the plugin host after it has read its arguments, built its runtime and connected to the
