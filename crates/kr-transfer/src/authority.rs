@@ -603,6 +603,8 @@ fn climb_step(here: &Dir, here_identity: ObjectIdentity) -> Result<Climb, StepFa
     .map_err(|_| StepFailed)?;
     let above = Dir::from_std_file(std::fs::File::from(held));
     let identity = directory_identity(&above, Path::new("..")).map_err(|_| StepFailed)?;
+    #[cfg(feature = "testing")]
+    let identity = testing::parent_identity(here_identity, identity);
     if identity == here_identity {
         return Ok(Climb::Top);
     }
@@ -2510,6 +2512,69 @@ pub mod testing {
                 true
             })
     }
+
+    /// What a step of a climb is made to find in place of what it found, after it made the real
+    /// open or the real read.
+    #[cfg(unix)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Replaced {
+        /// The identity of the parent, read as this one.
+        ParentIdentity(ObjectIdentity),
+    }
+
+    /// The replacements tests have armed, each with the identity of the directory a step is made
+    /// from: a step from any other directory sees nothing of them.
+    #[cfg(unix)]
+    static REPLACEMENTS: std::sync::Mutex<Vec<(ObjectIdentity, Replaced)>> =
+        std::sync::Mutex::new(Vec::new());
+
+    /// Arms a replacement for the steps made from `directory`.
+    #[cfg(unix)]
+    fn arm(directory: ObjectIdentity, kind: Replaced) -> Replacement {
+        locked(&REPLACEMENTS).push((directory, kind));
+        Replacement { directory, kind }
+    }
+
+    /// Makes every step that reads the parent of the directory with identity `directory` read the
+    /// parent's identity as `read`, until the returned guard is dropped. The step still opens the
+    /// parent and reads its identity for real, and then takes `read` in its place.
+    #[cfg(unix)]
+    #[must_use = "the replacement is removed when the guard is dropped"]
+    pub fn read_the_parent_of_as(directory: ObjectIdentity, read: ObjectIdentity) -> Replacement {
+        arm(directory, Replaced::ParentIdentity(read))
+    }
+
+    /// Removes the replacement that armed it, when it is dropped.
+    #[cfg(unix)]
+    #[derive(Debug)]
+    pub struct Replacement {
+        directory: ObjectIdentity,
+        kind: Replaced,
+    }
+
+    #[cfg(unix)]
+    impl Drop for Replacement {
+        fn drop(&mut self) {
+            let armed = (self.directory, self.kind);
+            locked(&REPLACEMENTS).retain(|entry| *entry != armed);
+        }
+    }
+
+    /// The identity a step made from `directory` read for its parent, or the one a test armed in
+    /// its place.
+    #[cfg(unix)]
+    pub(super) fn parent_identity(
+        directory: ObjectIdentity,
+        read: ObjectIdentity,
+    ) -> ObjectIdentity {
+        locked(&REPLACEMENTS)
+            .iter()
+            .find_map(|(armed, kind)| match kind {
+                Replaced::ParentIdentity(replacement) if *armed == directory => Some(*replacement),
+                Replaced::ParentIdentity(_) => None,
+            })
+            .unwrap_or(read)
+    }
 }
 
 /// An opened object beneath an authorised directory.
@@ -3515,6 +3580,9 @@ fn set_linux_access_control(
 mod tests {
     use super::*;
     use kr_protocol::scalars::Uuid;
+
+    #[cfg(unix)]
+    mod climb;
 
     fn environment() -> EnvironmentId {
         EnvironmentId::new(Uuid::from_bytes([5; 16]))
