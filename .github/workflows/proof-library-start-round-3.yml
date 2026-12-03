@@ -1,0 +1,469 @@
+# Runs the cases of the control daemon's library start check that need a hosted runner, and
+# nothing else. A push to a `proof/**` branch starts only the jobs below.
+#
+# Linux (9 legs): `service-case` runs each of the six service cases 5 times with
+# `KR_REQUIRE_SERVICE_MANAGER=1`: the plain case (a daemon that cannot start its library, through the
+# user's service manager, with no wrapper), the case in which the manager's daemon writes the library
+# line of another process and stays alive, and the four cases through a `systemctl` wrapper (the read
+# after the start held until the daemon has ended; the same with a start time that does not grow; a
+# failed start command after a run; a failed start command with no run). A run in which a case
+# stands down, or which starts no case, is red; each run prints the test's own seconds and the
+# manager's version. The other eight legs are the rows of the service wait and of the start's
+# choice of process. Each of them first runs the row's case on the UNMUTATED source, once, as its
+# own control, in the same job; a control that does not pass prints `=== row <row>: CONTROL RED` and
+# the leg is red, and no row is read. Then it applies one mutant to the file the row names,
+# rebuilds, and runs the same case once. A row is killed when the control passed and the case fails
+# on the mutant by a panic whose line is inside the case's own body AND the failure's message has
+# the form the row expects (printed on the row's line, "form ok" or "form NOT as expected");
+# it survives when the case passes, and it is not a kill when the case stands down or fails outside
+# its body. Every line of a row prints the test's own seconds, so that an early stop and a bound can
+# be told apart. A mutant leg is green when its row is killed in its form.
+#
+# macOS: the two targets that core-ci's `macos-tests-1` and `macos-tests-2` run for this part, each
+# on its own, with the set-up steps of the same names in core-ci.yml.
+name: proof-library-start-round-3
+
+on:
+  push:
+    branches: ["proof/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: proof-library-start-round-3-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  KR_REQUIRE_PLUGIN_FIXTURES: "1"
+  KR_TEST_ARTIFACTS_DIR: /tmp/kr-test-artifacts
+  KR_CHECKPOINT_ORIGIN: "https://reach.kala.to"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  linux:
+    name: ${{ matrix.row }} (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        row: [service-case, service-listen-arm, service-number, service-words, service-other-number, retained-properties, retained-pick, retained-growth, failed-start-path]
+    env:
+      CARGO_PROFILE_DEV_STRIP: symbols
+      CARGO_PROFILE_TEST_STRIP: symbols
+      ROW: ${{ matrix.row }}
+    steps:
+      - name: Free the disk the build needs
+        timeout-minutes: 12
+        run: |
+          df -h /
+          for path in \
+            /usr/local/lib/android \
+            /usr/share/dotnet \
+            /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/share/swift \
+            /usr/share/miniconda \
+            /opt/hostedtoolcache/go \
+            /opt/az \
+            /usr/lib/google-cloud-sdk
+          do
+            if [ -e "$path" ]; then
+              sudo rm -rf -- "$path"
+            fi
+          done
+          df -h /
+
+      - name: Check out
+        timeout-minutes: 5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: What this runner is
+        timeout-minutes: 2
+        run: |
+          uname -srm
+          echo "processors: $(nproc)"
+          free -g | awk 'NR==2 {print "memory: " $2 " GiB"}'
+          systemctl --version | head -n 1
+          echo "XDG_RUNTIME_DIR: ${XDG_RUNTIME_DIR:-unset}"
+          echo "TMPDIR: ${TMPDIR:-unset}"
+
+      - name: Install the pinned toolchain
+        timeout-minutes: 5
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+          cargo --version
+
+      - name: Install the component target
+        timeout-minutes: 5
+        run: rustup target add wasm32-wasip2
+
+      - name: Restore the cargo cache
+        id: cargo-cache
+        timeout-minutes: 5
+        uses: ./.github/actions/cargo-cache-restore
+        with:
+          name: rust-tests-3
+          fallback-name: linux
+
+      - name: Fetch the crates of every target
+        timeout-minutes: 10
+        run: cargo fetch --locked
+
+      - name: Build the test components
+        timeout-minutes: 10
+        run: bash scripts/build-plugin-fixtures.sh
+
+      # The release that the case installs is assembled from these programs; the suite fails and
+      # says so where one is not built beside its test program. Built here from the unmutated
+      # source, for every leg: the control of a mutant leg runs on it.
+      - name: Build the programs the case's release holds
+        timeout-minutes: 60
+        run: |
+          cargo build --locked -p kr-controller -p kr-worker -p kr-hook -p kr-plugin-host -p kr-cli
+          cargo build --locked -p kr-describe-model --bin kr-describe-inference
+          cargo build --locked -p kr-controller --features testing --bin kr-controller-held
+
+      # Built once; each run below only starts it.
+      - name: Build the case's test program
+        timeout-minutes: 40
+        run: cargo test --locked -p kr-cli --test daemon_library_start --no-run
+
+      # The case a row is read on.
+      - name: Name the case of this row
+        if: ${{ matrix.row != 'service-case' }}
+        timeout-minutes: 1
+        run: |
+          case "$ROW" in
+            service-listen-arm|service-number|service-words)
+              name='a_service_start_whose_daemon_cannot_start_its_library_says_so_in_seconds' ;;
+            service-other-number)
+              name='a_service_wait_does_not_stop_at_the_library_line_of_another_process' ;;
+            retained-properties|retained-pick)
+              name='a_service_wait_takes_the_process_of_a_daemon_that_ended_before_the_manager_was_read' ;;
+            retained-growth)
+              name='a_service_wait_takes_no_retained_process_whose_start_time_did_not_grow' ;;
+            failed-start-path)
+              name='a_failed_start_command_after_a_daemon_that_could_not_start_its_library_says_so' ;;
+            *)
+              echo "no case is named for the row $ROW"; exit 1 ;;
+          esac
+          echo "CASE_NAME=$name" >> "$GITHUB_ENV"
+
+      # The control of a mutant leg: the case it names, on the unmutated source, once. A control
+      # that stands down or does not pass ends the leg: no row is read after it.
+      - name: The control, the case on the unmutated source, once
+        if: ${{ matrix.row != 'service-case' }}
+        timeout-minutes: 20
+        env:
+          KR_REQUIRE_SERVICE_MANAGER: "1"
+        run: |
+          code=0
+          cargo test --locked -p kr-cli --test daemon_library_start -- --exact --nocapture --test-threads=1 "$CASE_NAME" > "$RUNNER_TEMP/control-run.log" 2>&1 || code=$?
+          cat "$RUNNER_TEMP/control-run.log"
+          python3 -I - "$code" "$RUNNER_TEMP/control-run.log" <<'PY'
+          import os
+          import re
+          import sys
+          code = int(sys.argv[1])
+          output = open(sys.argv[2], errors="replace").read()
+          row = os.environ["ROW"]
+          found = re.search(r"finished in ([0-9.]+)s", output)
+          seconds = found.group(1) if found else "unknown"
+          passed = re.search(r"^test result: ok\. 1 passed", output, re.M) is not None
+          if "stood down " in output or code != 0 or not passed:
+              print("=== row %s: CONTROL RED (the case on the unmutated source did not pass; exit code %d, test time %s s)" % (row, code, seconds))
+              sys.exit(1)
+          print("=== row %s: CONTROL GREEN (the case on the unmutated source passed; test time %s s)" % (row, seconds))
+          PY
+
+      # The mutant of a row, in the source of `kr` that the case runs. Each old text must occur once.
+      - name: Apply the mutant of this row
+        if: ${{ matrix.row != 'service-case' }}
+        timeout-minutes: 2
+        run: |
+          python3 -I - <<'PY'
+          import os
+          startup = "crates/kr-cli/src/startup.rs"
+          service = "crates/kr-cli/src/service_manager.rs"
+          rows = {
+              # The service wait looks at the listen line alone, as the standalone wait of an
+              # earlier build did: it never takes the library line.
+              "service-listen-arm": [(
+                  "answered_by(endpoint, deadline, majors, seen, || {\n        stop_on_last_line(&log, expect)\n    })",
+                  "answered_by(endpoint, deadline, majors, seen, || {\n        log.listen_line(expect)\n            .map_or(Step::Continue, |line| Step::Stop(Stopped::Listen(line)))\n    })",
+              )],
+              # The service wait holds no process number, so no library line is its own.
+              "service-number": [(
+                  "        daemon: asked.pid,\n",
+                  "        daemon: None,\n",
+              )],
+              # The service wait ends with other words than the library's.
+              "service-words": [(
+                  "                Stopped::Library => library_unstarted(&log),\n            }));\n        }\n    };\n    let said = log.said(",
+                  "                Stopped::Library => Shown::said(\"the control daemon did not start\"),\n            }));\n        }\n    };\n    let said = log.said(",
+              )],
+              # The wait takes a library line of any number, so one of another process than the
+              # manager named stops it. Its case is the other service case.
+              "service-other-number": [(
+                  "self.daemon == Some(library.daemon)",
+                  "self.daemon.is_some()",
+              )],
+          }
+          # The rows of the start's choice of process, in the service manager's source.
+          service_rows = {
+              # The start does not ask the manager for the retained process and its start time.
+              "retained-properties": [(
+                  '                "--property=MainPID",\n                "--property=ExecMainPID",\n                "--property=ExecMainStartTimestampMonotonic",\n                "--property=Restart",\n',
+                  '                "--property=MainPID",\n                "--property=Restart",\n',
+              )],
+              # The start takes the main process alone, as it did before: the pick is not used.
+              "retained-pick": [(
+                  "            .and_then(|found| started_process(found, before));\n",
+                  "            .and_then(|found| found.pid);\n",
+              )],
+              # A retained start time need not have grown past the earlier one.
+              "retained-growth": [(
+                  "            (at > earlier).then_some(pid)\n",
+                  "            (at != 0).then_some(pid)\n",
+              )],
+              # A failed start command is never taken for a daemon that ran.
+              "failed-start-path": [(
+                  "                Some(pid) => Refusal::Ran { why, pid },\n",
+                  "                Some(_) => Refusal::Failed(why),\n",
+              )],
+          }
+          row = os.environ["ROW"]
+          path, pairs = (startup, rows[row]) if row in rows else (service, service_rows[row])
+          text = open(path).read()
+          for old, new in pairs:
+              assert text.count(old) == 1, "the old text does not occur once"
+              text = text.replace(old, new)
+          open(path, "w").write(text)
+          PY
+          git diff --stat
+
+      # The mutant is in the source of `kr`, which the case runs: both are built again from it.
+      - name: Build the programs and the test program again, from the mutant
+        if: ${{ matrix.row != 'service-case' }}
+        timeout-minutes: 60
+        run: |
+          cargo build --locked -p kr-controller -p kr-worker -p kr-hook -p kr-plugin-host -p kr-cli
+          cargo test --locked -p kr-cli --test daemon_library_start --no-run
+
+      # With the variable set, a case that finds no service manager fails where it would stand
+      # down. The loop reads the stand-down line too, so that a run without the case is red either
+      # way.
+      - name: Each of the six service cases, 5 times
+        if: ${{ matrix.row == 'service-case' }}
+        timeout-minutes: 90
+        env:
+          KR_REQUIRE_SERVICE_MANAGER: "1"
+        run: |
+          reds=0
+          for case_name in \
+            a_service_start_whose_daemon_cannot_start_its_library_says_so_in_seconds \
+            a_service_wait_does_not_stop_at_the_library_line_of_another_process \
+            a_service_wait_takes_the_process_of_a_daemon_that_ended_before_the_manager_was_read \
+            a_service_wait_takes_no_retained_process_whose_start_time_did_not_grow \
+            a_failed_start_command_after_a_daemon_that_could_not_start_its_library_says_so \
+            a_failed_start_command_with_no_daemon_started_says_the_command_failed
+          do
+            case_reds=0
+            for run in 1 2 3 4 5; do
+              echo "=== $case_name, run $run of 5"
+              code=0
+              output="$(cargo test --locked -p kr-cli --test daemon_library_start -- --exact --nocapture --test-threads=1 "$case_name" 2>&1)" || code=$?
+              printf '%s\n' "$output"
+              seconds="$(printf '%s\n' "$output" | grep -o -E 'finished in [0-9.]+' | head -n 1 | grep -o -E '[0-9.]+')" || seconds=""
+              if printf '%s\n' "$output" | grep -q -F 'stood down '; then
+                echo "=== $case_name, run $run of 5: STOOD DOWN (the case did not run)"
+                case_reds=$((case_reds + 1))
+              elif [ "$code" -ne 0 ] || ! printf '%s\n' "$output" | grep -q -E '^test result: ok\. 1 passed'; then
+                echo "=== $case_name, run $run of 5: RED (exit code $code; test time ${seconds:-unknown} s)"
+                case_reds=$((case_reds + 1))
+              else
+                echo "=== $case_name, run $run of 5: green (test time ${seconds:-unknown} s)"
+              fi
+            done
+            echo "=== $case_name: $case_reds reds in 5 runs"
+            reds=$((reds + case_reds))
+          done
+          echo "=== the six service cases: $reds reds in 30 runs"
+          [ "$reds" -eq 0 ]
+
+      - name: The case, once, on the mutant
+        if: ${{ matrix.row != 'service-case' }}
+        timeout-minutes: 20
+        env:
+          KR_REQUIRE_SERVICE_MANAGER: "1"
+        run: |
+          code=0
+          cargo test --locked -p kr-cli --test daemon_library_start -- --exact --nocapture --test-threads=1 "$CASE_NAME" > "$RUNNER_TEMP/mutant-run.log" 2>&1 || code=$?
+          cat "$RUNNER_TEMP/mutant-run.log"
+          python3 -I - "$code" "$RUNNER_TEMP/mutant-run.log" <<'PY'
+          import re
+          import sys
+          code = int(sys.argv[1])
+          output = open(sys.argv[2], errors="replace").read()
+          row = __import__("os").environ["ROW"]
+          timed = re.search(r"finished in ([0-9.]+)s", output)
+          seconds = timed.group(1) if timed else "unknown"
+          if "stood down " in output:
+              print("=== row %s: STOOD DOWN (the case did not run)" % row)
+              sys.exit(1)
+          if code == 0:
+              print("=== row %s: SURVIVED (the case passed on the mutant; control green; test time %s s)" % (row, seconds))
+              sys.exit(1)
+          source = open("crates/kr-cli/tests/daemon_library_start.rs").read().split("\n")
+          name = "fn %s()" % __import__("os").environ["CASE_NAME"]
+          start = next(i for i, line in enumerate(source, 1) if name in line)
+          end = next(i for i, line in enumerate(source, 1) if i > start and line == "}")
+          found = re.search(r"panicked at crates/kr-cli/tests/daemon_library_start\.rs:(\d+):\d+", output)
+          if not found:
+              print("=== row %s: NOT A KILL (no panic of the case's file in the output, exit code %d, test time %s s)" % (row, code, seconds))
+              sys.exit(1)
+          line = int(found.group(1))
+          if start < line < end:
+              # The form of the message the row expects on a kill: what the panic's text has and
+              # does not have, and how long the case ran (a bound is 30 seconds or more, an early
+              # stop is under 15). A kill in another form is read by hand and is not green.
+              deadline = ["within 30 seconds"]
+              library = ["the control daemon did not start: This copy of KalaReach"]
+              forms = {
+                  "service-listen-arm": ("the deadline's sentence with the process the manager named and the log's record said without a doubt", deadline + ["(process ", "a record that a security library did not start"], ["may not be from this start"], 30),
+                  "service-number": ("the deadline's sentence with the process the manager named and the doubt clause", deadline + ["(process ", "may not be from this start"], [], 30),
+                  "service-words": ("exactly the replacement sentence, in under 15 s", ["the control daemon did not start"], ["This copy of KalaReach", "within 30 seconds"], -15),
+                  "service-other-number": ("the library's words, in under 15 s", library, ["within 30 seconds"], -15),
+                  "retained-properties": ("the deadline's sentence with the doubt clause and no process", deadline + ["may not be from this start"], ["(process "], 30),
+                  "retained-pick": ("the deadline's sentence with the doubt clause and no process", deadline + ["may not be from this start"], ["(process "], 30),
+                  "retained-growth": ("the library's words, in under 15 s", library, ["within 30 seconds"], -15),
+                  "failed-start-path": ("the command's failure, which says that no daemon was started, in under 15 s", ["the service manager did not start the control daemon for environment", "ended with exit status: 1"], ["(process ", "This copy of KalaReach"], -15),
+              }
+              said, wanted, unwanted, bound = forms[row]
+              panic_text = output[found.start():].split("note: run with")[0]
+              problems = [w for w in wanted if w not in panic_text] + ["has " + u for u in unwanted if u in panic_text]
+              try:
+                  took = float(seconds)
+                  if bound > 0 and took < bound:
+                      problems.append("took %s s, under the bound of %d" % (seconds, bound))
+                  if bound < 0 and took >= -bound:
+                      problems.append("took %s s, not under %d" % (seconds, -bound))
+              except ValueError:
+                  problems.append("no test time")
+              if problems:
+                  print("=== row %s: KILLED, form NOT as expected (expected %s; problems: %s; a panic at line %d, inside the case's body, lines %d to %d; test time %s s)" % (row, said, "; ".join(problems), line, start, end, seconds))
+                  sys.exit(1)
+              print("=== row %s: KILLED, form ok (expected %s; control green; a panic at line %d, inside the case's body, lines %d to %d; test time %s s)" % (row, said, line, start, end, seconds))
+              sys.exit(0)
+          print("=== row %s: SET-UP (a panic at line %d, outside the case's body, lines %d to %d; test time %s s)" % (row, line, start, end, seconds))
+          sys.exit(1)
+          PY
+
+  macos:
+    name: the daemon's start check cases (macOS)
+    runs-on: macos-15
+    timeout-minutes: 240
+    env:
+      KR_ALLOW_ACCOUNT_LAUNCHD: "1"
+    steps:
+      - name: Check out
+        timeout-minutes: 5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: Free the disk the build needs
+        continue-on-error: true
+        timeout-minutes: 8
+        run: bash scripts/free-simulator-runtimes.sh
+
+      - name: What this runner is
+        timeout-minutes: 2
+        run: |
+          sw_vers
+          uname -srm
+          echo "processors: $(sysctl -n hw.logicalcpu) logical, $(sysctl -n machdep.cpu.brand_string)"
+          echo "memory: $(( $(sysctl -n hw.memsize) / 1073741824 )) GiB"
+          echo "account: $(id -un), uid $(id -u); launchd session: $(launchctl managername)"
+          df -h /System/Volumes/Data
+          echo "CARGO_BUILD_JOBS=$(sysctl -n hw.logicalcpu)" >> "$GITHUB_ENV"
+
+      - name: Put Apple's Git first
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          newest=""
+          newest_version=""
+          for developer in /Applications/Xcode_*.app/Contents/Developer; do
+            application="${developer%/Contents/Developer}"
+            if [ -L "$application" ] || [ ! -x "$developer/usr/bin/git" ]; then
+              continue
+            fi
+            version="$("$developer/usr/bin/git" --version | awk '{ print $3 }')"
+            later="$(printf '%s\n%s\n' "${newest_version:-0}" "$version" | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)"
+            if [ -z "$newest" ] || { [ "$later" = "$version" ] && [ "$version" != "$newest_version" ]; }; then
+              newest="$developer/usr/bin/git"
+              newest_version="$version"
+            fi
+          done
+          if [ -z "$newest" ]; then
+            echo "no Xcode on this runner has a Git in it" >&2
+            exit 1
+          fi
+          directory="$RUNNER_TEMP/apple-git"
+          mkdir -p "$directory"
+          printf '%s\n' '#!/bin/sh' "exec \"$newest\" \"\$@\"" > "$directory/git"
+          chmod +x "$directory/git"
+          echo "$directory" >> "$GITHUB_PATH"
+          "$directory/git" --version
+
+      - name: Install the pinned toolchain
+        timeout-minutes: 5
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+          cargo --version
+
+      - name: Install the component target
+        timeout-minutes: 5
+        run: rustup target add wasm32-wasip2
+
+      - name: Restore the cargo cache
+        id: cargo-cache
+        timeout-minutes: 10
+        uses: ./.github/actions/cargo-cache-restore
+        with:
+          name: macos-tests-1
+          fallback-name: macos
+
+      - name: Fetch the crates of every target
+        timeout-minutes: 10
+        run: cargo fetch --locked
+
+      - name: Build the test components
+        timeout-minutes: 10
+        run: bash scripts/build-plugin-fixtures.sh
+
+      # The programs that the suites of `macos-tests-1` and `macos-tests-2` start for these two
+      # targets, as core-ci.yml builds them.
+      - name: Build the programs the cases start
+        timeout-minutes: 40
+        run: |
+          cargo build --locked --workspace --exclude kr-sync-integration --examples \
+            --bin kr-worker --bin kr-plugin-host --bin kr-hook \
+            --bin kr-controller --bin kr-controller-held \
+            --bin kr-stub-inference --bin kr-manager-stand-in --bin kr-describe-inference
+          cargo build --locked -p kr-controller --features testing --bin kr-controller-held
+
+      - name: The control daemon's cases
+        timeout-minutes: 60
+        run: cargo test --locked -p kr-controller --test library_start --no-fail-fast
+
+      - name: The command's cases of a daemon that cannot start its library
+        if: ${{ !cancelled() }}
+        timeout-minutes: 60
+        run: cargo test --locked -p kr-cli --test daemon_library_start --no-fail-fast -- --test-threads=1
