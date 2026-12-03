@@ -2804,10 +2804,12 @@ impl Host {
 
     /// Closes a session with a release's `kr`.
     fn close(&self, kr: &Path, display: &str) {
+        let started = Instant::now();
         let output = self.run(kr, &["close", display, "--json"]);
         assert!(
             output.status.success(),
-            "kr close {display} ended with {}",
+            "kr close {display} ended after {:.1} seconds with {}",
+            started.elapsed().as_secs_f64(),
             what_it_said(&output)
         );
     }
