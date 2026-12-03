@@ -23,12 +23,14 @@
 //!   launcher that started it, which is waiting on that connection and is told why the host stops,
 //!   and before it makes a key, a folder or an endpoint;
 //! - the description process after it has read its arguments, and before it verifies a profile;
-//! - the control daemon after it has read its arguments, put itself in a session of its own where
-//!   its platform has that step, taken its release hold and read its manifest, and before it builds
-//!   its runtime or makes a socket, a lock, a store or an identity. Its starter mode, which only
-//!   creates the daemon, makes no call. When the start fails the daemon writes three lines to its
-//!   log and stops: its sentence for the host, the library's own account of the failure, and a last
-//!   line that the command which started it reads back.
+//! - the control daemon after it has read its arguments, put itself in a session of its own when it
+//!   is asked to (`--own-session`, which the standalone start passes and a service manager's start
+//!   does not), taken its release hold and read its manifest, and before it builds its runtime or
+//!   makes a socket, a lock, a store or an identity. Its starter mode, which only creates the
+//!   daemon on Windows (the daemon refuses it elsewhere), makes no call. When the start fails the
+//!   daemon writes three lines to its log in one write and stops: its sentence for the host, the
+//!   library's own account of the failure, and a last line that the command which started it reads
+//!   back. A short write can leave part of them, and a part is not that last line.
 //!
 //! The sentences live here and nowhere else, so that each program that calls it says the same thing
 //! in the same words.
@@ -185,9 +187,9 @@ impl std::error::Error for StartFailure {}
 ///
 /// A program calls this once, after the steps that the module's notes name for it and before its
 /// own work reads, writes or connects, and stops when it fails. `kr`, the session worker, the
-/// plugin host and the description process call it. A second call in one process only asks an
-/// already started library, and in a test build it is reported as a library call that came before
-/// the check.
+/// plugin host, the description process and the control daemon call it. A second call in one
+/// process only asks an already started library, and in a test build it is reported as a library
+/// call that came before the check.
 ///
 /// # Errors
 ///

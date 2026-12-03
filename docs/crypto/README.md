@@ -55,16 +55,35 @@ before it connects to anything. The plugin host makes it after it has read its a
 runtime and connected to the launcher that started it, so that the launcher is told why the host
 stops, and before it makes a key, a folder or an endpoint. The description process makes it after
 it has read its arguments and before it verifies a profile. The control daemon makes it after it has
-read its arguments, put itself in a session of its own where its platform has that step, taken its
-release hold and read its manifest, and before it builds its runtime or makes a socket, a lock, a
-store or an identity. Its starter mode, which only creates the daemon, makes no call. A daemon whose
-start failed writes three lines to its log and stops: its sentence for the host, the library's own
-account of the failure, and a last line, `kr-controller: its security library did not start
-(process <number>)`, which the command that started it reads back. Where that command holds the
-process it started, it stops waiting when the line carries that process's number, and says that the
-daemon did not start, why, where its log is and what a person can do. It does not stop on any other
-line, so a line left by an earlier start of the same environment changes nothing. Where it holds no
-process, as in the start through a Windows scheduled task, it waits out its bound as before.
+read its arguments, put itself in a session of its own when it is asked to (`--own-session`, which
+the standalone start passes and a service manager's start does not), taken its release hold and read
+its manifest, and before it builds its runtime or makes a socket, a lock, a store or an identity.
+Its starter mode, which only creates the daemon on Windows and is refused elsewhere, makes no call.
+A daemon whose start failed writes three lines to its log in one write and stops: its sentence for
+the host, the library's own account of the failure, and a last line, `kr-controller: its security
+library did not start (process <number>)`, which the command that started it reads back. A short
+write can leave part of the lines, and a part is not that last line.
+
+The command stops waiting at that line when it knows the daemon's number and the line carries it.
+It looks at the last whole line the log has gained since the wait began, and reads it as written. A
+line with no end yet, or with a space or any other character around it, is not that line, and the
+wait goes on. In the standalone start the number is that of the process the command started, and
+the command reads the line once that process has ended. In the service start the number comes from
+the service manager, when the manager names the process. The command then says that the daemon did
+not start, why, where its log is and what a person can do.
+
+Where the command knows no number, as in the start through a Windows scheduled task or through a
+manager that names no process, it waits out its bound, as it did before. After the bound it says
+that the log ends with a record that a security library did not start. It adds that the record may
+not be from this start when the record's number is not the one the command holds. An update's
+restart does not read the line. A listen line still stops a wait, as it did before, and a line left
+by an earlier start of the same environment changes nothing.
+
+Two limits follow. The command compares numbers, not processes, so a line with the right number
+that another process of the same number wrote since the wait began is taken for the daemon's. And a
+service manager that names no process by the time its start returns, as can happen when the daemon
+ends at once, leaves the command with no number. The answer then comes after the bound, not within
+seconds.
 
 The call runs `sodium_init` once and then compares with the linked library's own accessors the
 lengths of the X25519 agreement output and scalar, the `crypto_box` public key, secret key, seed,

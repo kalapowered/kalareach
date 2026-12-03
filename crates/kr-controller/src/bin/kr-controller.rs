@@ -185,9 +185,11 @@ pub fn main() -> ExitCode {
 
 /// Says in the log why the security library did not start, and gives the status that ends the daemon.
 ///
-/// Three lines go to standard error, which is the log, in one write so that the lines of another
-/// start cannot come between them: what a person reads, the library's own account, and the line the
-/// command that started this daemon reads back.
+/// Three lines go to standard error, which is the log: what a person reads, the library's own
+/// account, and the line the command that started this daemon reads back. They go in one call, so
+/// that, to a log opened for appending, the lines of another start do not come between them. A
+/// short write or a full disk can still leave a part of them, and a part is not taken for the last
+/// line (the command reads whole lines only).
 fn library_did_not_start(failure: &kr_crypto::start::StartFailure) -> ExitCode {
     use std::io::Write as _;
 
