@@ -572,15 +572,16 @@ fn a_session_that_began_before_its_tree_was_known_still_blocks_the_hold() {
 }
 
 /// Takes the right to search a directory away until it is dropped, and says whether that kept
-/// this account out: only a refusal for want of the right counts, so an account that the probe
-/// reaches through is not kept out, and any other error is not evidence of a missing right.
+/// this account out: a refusal for want of the right says so, a probe that gets through says it
+/// did not, and any other error stops the case, since it is not evidence of a missing right.
 struct Unsearchable {
     directory: std::path::PathBuf,
 }
 
 impl Unsearchable {
     /// Makes `directory` readable and writable but not searchable, and returns it with whether
-    /// `through` can no longer be reached.
+    /// `through` can no longer be reached: `true` for a refusal for want of the right, `false`
+    /// for a probe that gets through, and a panic that names any other error.
     fn make(directory: &std::path::Path, through: &std::path::Path) -> (Self, bool) {
         use std::os::unix::fs::PermissionsExt as _;
 
@@ -589,8 +590,11 @@ impl Unsearchable {
         let held = Self {
             directory: directory.to_owned(),
         };
-        let kept_out = std::fs::metadata(through)
-            .is_err_and(|error| error.kind() == std::io::ErrorKind::PermissionDenied);
+        let kept_out = match std::fs::metadata(through) {
+            Ok(_) => false,
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => true,
+            Err(error) => panic!("the probe failed for a reason that is not the right: {error}"),
+        };
         (held, kept_out)
     }
 }
@@ -648,15 +652,16 @@ fn a_directory_that_cannot_be_looked_at_is_placed_nowhere_and_not_at_the_one_abo
 }
 
 /// Takes the right to read a directory away until it is dropped, leaving it searchable, and says
-/// whether that kept this account from opening it: an account that ignores directory modes (root)
-/// is not kept out.
+/// whether that kept this account from opening it: a refusal for want of the right says so, a
+/// probe that gets through says it did not, and any other error stops the case.
 struct Unreadable {
     directory: std::path::PathBuf,
 }
 
 impl Unreadable {
     /// Makes `directory` searchable and writable but not readable, and returns it with whether it
-    /// can no longer be opened.
+    /// can no longer be opened: `true` for a refusal for want of the right, `false` for a probe
+    /// that gets through, and a panic that names any other error.
     fn make(directory: &std::path::Path) -> (Self, bool) {
         use std::os::unix::fs::PermissionsExt as _;
 
@@ -665,8 +670,11 @@ impl Unreadable {
         let held = Self {
             directory: directory.to_owned(),
         };
-        let kept_out = std::fs::read_dir(directory)
-            .is_err_and(|error| error.kind() == std::io::ErrorKind::PermissionDenied);
+        let kept_out = match std::fs::read_dir(directory) {
+            Ok(_) => false,
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => true,
+            Err(error) => panic!("the probe failed for a reason that is not the right: {error}"),
+        };
         (held, kept_out)
     }
 }

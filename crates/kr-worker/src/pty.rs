@@ -1396,9 +1396,9 @@ mod tests {
     }
 
     /// Takes the right to search a folder away and says whether that kept this account out of it:
-    /// only a refusal for want of the right counts, so an account that the probe reaches through
-    /// is not kept out, and any other error is not evidence of a missing right. The mode is given
-    /// back at once.
+    /// a refusal for want of the right is `true`, a probe that gets through is `false`, and any
+    /// other error is a panic that names it, since it is not evidence of a missing right. The mode
+    /// is given back at once.
     #[cfg(unix)]
     fn mode_keeps_this_account_out(folder: &std::path::Path, inside: &str) -> bool {
         use std::os::unix::fs::PermissionsExt as _;
@@ -1406,8 +1406,11 @@ mod tests {
         let _restored = Searchable(folder.to_path_buf());
         std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o000))
             .expect("takes the right away");
-        std::fs::metadata(folder.join(inside))
-            .is_err_and(|error| error.kind() == std::io::ErrorKind::PermissionDenied)
+        match std::fs::metadata(folder.join(inside)) {
+            Ok(_) => false,
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => true,
+            Err(error) => panic!("the probe failed for a reason that is not the right: {error}"),
+        }
     }
 
     /// Waits for the shell to end for ten seconds at most and says whether it did, so that a shell
