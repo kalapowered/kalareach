@@ -74,6 +74,11 @@ pub struct LocalIdentity {
     pub capabilities: CanonicalSet<CapabilityId>,
     /// The receive limits this side declares.
     pub max_receive: ReceiveLimits,
+    /// The least control frame size a connection of this identity may negotiate. A peer whose
+    /// declaration brings the selection below it is refused at the hello. [`Self::new`] sets the
+    /// transport's own floor, [`crate::scheduler::MIN_CONTROL_FRAME_LEN`], and a host that holds
+    /// its peers to more sets the field after.
+    pub control_floor: usize,
     /// Every public protocol version this build implements.
     pub supported_versions: Vec<ProtocolVersion>,
     /// Every extension this side implements. A client offers them all; a host selects the offered
@@ -107,6 +112,7 @@ impl LocalIdentity {
             .into_iter()
             .collect(),
             max_receive: ReceiveLimits::default(),
+            control_floor: crate::scheduler::MIN_CONTROL_FRAME_LEN,
             supported_versions: kr_protocol::hello::supported_versions(),
             extensions: extension::implemented(),
         }

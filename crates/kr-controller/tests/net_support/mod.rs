@@ -2689,6 +2689,22 @@ impl RawDevice {
             .map_err(|failed| failed.error)
     }
 
+    /// As [`Self::admitted`], for a device that says it can receive `max_receive` and no more.
+    ///
+    /// # Errors
+    ///
+    /// Returns the client's error when the host refuses the connection or it cannot be made.
+    pub async fn admitted_receiving(
+        host: &Host,
+        device: &Device,
+        record: &DeviceRecord,
+        max_receive: kr_protocol::hello::ReceiveLimits,
+    ) -> std::result::Result<Self, kr_client::ClientError> {
+        Self::dialled(paired_dial_receiving(host, device, record, max_receive))
+            .await
+            .map_err(|failed| failed.error)
+    }
+
     async fn dialled(dial: PairedDial) -> std::result::Result<Self, connect_report::DialFailed> {
         let transport = connect_report::dial(&dial).await?;
         let first = {
