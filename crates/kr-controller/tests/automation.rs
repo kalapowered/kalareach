@@ -11690,7 +11690,9 @@ async fn a_specification_that_does_not_fit_is_refused_and_leaves_nothing_behind(
 /// holds the rendezvous before it builds the specification, the create stops (it waits out its
 /// time, or its task is aborted), and only then does the specification fail to fit. Where a
 /// process can be held the worker is stopped throughout.
-async fn a_refusal_that_settles_after_its_create_stopped(abort_the_create: bool) {
+async fn a_refusal_that_settles_after_its_create_stopped(
+    abort_the_create: bool,
+) -> SettledAfterTheCreateStopped {
     let refusing = a_host_that_refuses(std::time::Duration::from_secs(3)).await;
     let controller = &refusing.host.controller;
     let (claimed, resume) = controller.pause_rendezvous_after_claim();
@@ -11729,43 +11731,83 @@ async fn a_refusal_that_settles_after_its_create_stopped(abort_the_create: bool)
         "nothing has written the row before the specification"
     );
     resume.send(()).expect("the rendezvous goes on");
-    tokio::time::timeout(std::time::Duration::from_secs(60), arrived)
+    let refusal_paused = tokio::time::timeout(std::time::Duration::from_secs(60), arrived)
         .await
-        .expect("the refusal reached its pause")
-        .expect("the refusal is held at its pause");
-    assert_eq!(
-        refusing.phase(),
-        "failed",
-        "the refusal wrote its row after the create had stopped"
-    );
-    #[cfg(target_os = "linux")]
-    assert!(
-        refusing.hold_is_refused(),
-        "the registration stands while the worker's process lives"
-    );
-    release.send(()).expect("the refusal goes on");
+        .is_ok_and(|reached| reached.is_ok());
+    let phase_at_the_pause = refusing.phase();
+    let hold_refused_at_the_pause = refusing.hold_is_refused();
+    let _ = release.send(());
     #[cfg(target_os = "linux")]
     drop(worker);
     refusing.until_the_worker_ends(&identity).await;
     refusing.until_the_watches_finish().await;
-    assert!(
-        !refusing.hold_is_refused(),
-        "the registration ends with the worker's process"
-    );
+    SettledAfterTheCreateStopped {
+        refusal_paused,
+        phase_at_the_pause,
+        hold_refused_at_the_pause,
+        hold_refused_at_the_end: refusing.hold_is_refused(),
+    }
+}
+
+/// What a refusal that settled after its create stopped left, for the case to assert in its own body.
+struct SettledAfterTheCreateStopped {
+    /// Whether the refusal came to its pause before it told the create.
+    refusal_paused: bool,
+    /// The row's phase at that pause.
+    phase_at_the_pause: String,
+    /// Whether a capture of the repository was turned away at that pause: where the worker is held
+    /// stopped, its registration stands.
+    hold_refused_at_the_pause: bool,
+    /// Whether it was turned away once the worker had ended and every watch had finished.
+    hold_refused_at_the_end: bool,
 }
 
 /// A refusal that comes after its create has waited out its time still writes its row and ends the
 /// registration when the worker's process has ended.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_refusal_after_the_create_has_stopped_ends_the_registration_when_the_worker_has_ended() {
-    a_refusal_that_settles_after_its_create_stopped(false).await;
+    let settled = a_refusal_that_settles_after_its_create_stopped(false).await;
+    assert!(
+        settled.refusal_paused,
+        "the refusal came to its pause once the specification was built"
+    );
+    assert_eq!(
+        settled.phase_at_the_pause, "failed",
+        "the refusal wrote its row after the create had stopped"
+    );
+    #[cfg(target_os = "linux")]
+    assert!(
+        settled.hold_refused_at_the_pause,
+        "the registration stands while the worker's process lives"
+    );
+    assert!(
+        !settled.hold_refused_at_the_end,
+        "the registration ends with the worker's process"
+    );
 }
 
 /// The same when the create's task was aborted: the refusal starts the watch that the create, which
 /// started none, would have started.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_refusal_after_the_create_was_aborted_ends_the_registration_when_the_worker_has_ended() {
-    a_refusal_that_settles_after_its_create_stopped(true).await;
+    let settled = a_refusal_that_settles_after_its_create_stopped(true).await;
+    assert!(
+        settled.refusal_paused,
+        "the refusal came to its pause once the specification was built"
+    );
+    assert_eq!(
+        settled.phase_at_the_pause, "failed",
+        "the refusal wrote its row after the create had stopped"
+    );
+    #[cfg(target_os = "linux")]
+    assert!(
+        settled.hold_refused_at_the_pause,
+        "the registration stands while the worker's process lives"
+    );
+    assert!(
+        !settled.hold_refused_at_the_end,
+        "the registration ends with the worker's process"
+    );
 }
 
 /// A refusal that comes after a list closed the session as a crash finds the row no longer
