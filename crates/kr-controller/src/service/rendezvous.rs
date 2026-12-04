@@ -294,7 +294,7 @@ impl Controller {
         }
     }
 
-    async fn admit_rendezvous(
+    pub(super) async fn admit_rendezvous(
         &self,
         claim: &WorkerRendezvous,
         peer: &PeerIdentity,

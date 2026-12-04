@@ -12070,30 +12070,3 @@ async fn every_failure_after_the_claim_is_undone() {
         refusing.host.clients.abort();
     }
 }
-
-/// A claim that finds no environment is refused before it commits: the create has stopped waiting
-/// and taken the environment back, so the row becomes `failed` and holds no key.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_claim_that_finds_no_environment_is_refused_before_it_commits() {
-    let refusing = a_host_that_refuses(std::time::Duration::from_millis(1)).await;
-    let answered = a_create_under(&refusing.host, kr_ipc::new_uuid(), &refusing.source)
-        .await
-        .expect("the create's task ends")
-        .expect_err("a create whose worker has not reported itself in time is told so");
-    assert_eq!(
-        answered.code,
-        ErrorCode::ResourceUnavailable,
-        "{answered:?}"
-    );
-    let _ = held_within_liveness(|| refusing.phase() == "failed").await;
-    assert_eq!(
-        refusing.phase(),
-        "failed",
-        "the claim was refused for want of an environment"
-    );
-    assert!(
-        !refusing.claim_is_committed(),
-        "and nothing was committed on the row"
-    );
-    refusing.host.clients.abort();
-}

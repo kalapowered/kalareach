@@ -4887,3 +4887,158 @@ async fn a_refusal_waits_for_the_reservation_hold_before_it_writes_its_row() {
         "and it is written once the hold is given back"
     );
 }
+
+/// A reservation whose worker has been started and has not yet claimed: `spawned`, with `launcher`
+/// recorded as the process the service manager started, and no key.
+async fn seed_unclaimed_launch(
+    controller: &Controller,
+    actor_id: &kr_protocol::ids::ActorId,
+    launcher: &kr_protocol::identity::ProcessStartIdentity,
+) -> crate::registry::Reservation {
+    let mut registry = controller.registry.lock().await;
+    let intent = kr_cbor::to_canonical_vec(&create_params(controller.paths.environment_id()))
+        .expect("encodes");
+    let admission = registry
+        .reserve(
+            actor_id,
+            kr_ipc::new_uuid(),
+            kr_protocol::scalars::Digest256::from_bytes([0x3c; 32]),
+            &intent,
+            kr_ipc::now_ms(),
+        )
+        .expect("reserves");
+    let reservation_id = admission.reservation.reservation_id;
+    registry
+        .set_phase(reservation_id, LaunchPhase::Spawned)
+        .expect("spawned");
+    registry
+        .record_launch(reservation_id, launcher)
+        .expect("the launcher is recorded");
+    registry
+        .reservation(reservation_id)
+        .expect("reads")
+        .expect("the row is there")
+}
+
+/// A worker's claim that comes when no create waits for it is refused before it commits: the
+/// create has stopped waiting and taken the environment back, or the daemon that made it has
+/// ended. The row becomes `failed` and holds no key, and the worker's folder is given back. The
+/// order is forced, not raced: the case presents the claim itself, as the worker's own process,
+/// when nothing waits, so no timer decides which of the create and the claim comes first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_claim_that_finds_no_create_waiting_is_refused_before_it_commits() {
+    let (_temp, controller, _asked) = daemon().await;
+    let actor_id = kr_protocol::ids::ActorId::new("local:test").expect("a principal");
+    let process = kr_ipc::identity::current_process_start_identity().expect("this process");
+    let reservation = seed_unclaimed_launch(&controller, &actor_id, &process).await;
+    let worker = kr_ipc::verify::WorkerIdentity::generate(
+        reservation.session_id,
+        kr_protocol::ids::SessionEpoch::V1,
+        kr_ipc::identity::boot_identity().expect("a boot identity"),
+        process,
+        kr_protocol::hello::PROTOCOL_VERSION,
+    )
+    .expect("a worker identity");
+    let claim = worker
+        .rendezvous(kr_protocol::worker::ReservationId::new(
+            reservation.reservation_id.get(),
+        ))
+        .expect("a signed claim");
+    let peer = PeerIdentity {
+        uid: kr_ipc::paths::current_uid(),
+        gid: 0,
+        pid: Some(std::process::id()),
+    };
+    let folder = controller.paths.worker_dir(reservation.session_id);
+    std::fs::create_dir_all(&folder).expect("the worker's folder is made");
+    assert!(
+        controller.pending.lock().await.is_empty(),
+        "no create waits for the worker"
+    );
+
+    let answered = tokio::time::timeout(
+        Duration::from_secs(30),
+        controller.admit_rendezvous(&claim, &peer),
+    )
+    .await
+    .expect("the claim is answered within its bound");
+    let Err(refusal) = answered else {
+        panic!("a claim that finds no create waiting is not given a specification");
+    };
+    assert!(
+        refusal.to_string().contains("is not waiting for it"),
+        "{refusal}"
+    );
+    let row = controller
+        .registry
+        .lock()
+        .await
+        .reservation(reservation.reservation_id)
+        .expect("reads")
+        .expect("the row is there");
+    assert_eq!(
+        row.phase,
+        LaunchPhase::Failed,
+        "the claim was refused for want of a waiting create"
+    );
+    assert!(
+        row.claimed_key.is_none(),
+        "and nothing was committed on the row"
+    );
+    assert!(!folder.exists(), "and the worker's folder is given back");
+}
+
+/// A create whose wait lapses with no claim is told that the worker did not report itself in
+/// time, as a launch that failed, and not that its outcome is unknown: no claim took the
+/// environment, so nothing of the launch can still be under way. The worker started here never
+/// connects, so no claim can come and no timer decides which answer the create gets.
+#[cfg(all(unix, feature = "testing"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_create_whose_wait_lapses_with_no_claim_is_told_the_worker_did_not_report_itself() {
+    let temp = kr_ipc::testing::TempHost::create();
+    let worker = Arc::new(Mutex::new(None));
+    let controller = daemon_supervised(
+        &temp,
+        temp.root().join("kr-worker"),
+        None,
+        Box::new(StartsAWorkerTheTestEnds {
+            worker: Arc::clone(&worker),
+        }),
+    )
+    .await;
+    controller.shorten_the_create_wait(Duration::from_millis(100));
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let order = a_nodes_create(
+        temp.environment_id(),
+        ActionId::new(kr_ipc::new_uuid()),
+        &asked,
+        || Ok(None),
+    );
+    let answered = tokio::time::timeout(
+        Duration::from_secs(30),
+        controller.workflow_session_create(order),
+    )
+    .await
+    .expect("the create answers within its bound");
+    let Err(error) = answered else {
+        panic!("a create whose worker never reports itself is not made");
+    };
+    let told = error.to_protocol_error();
+    assert_eq!(told.code, ErrorCode::ResourceUnavailable, "{told:?}");
+    assert!(
+        told.message.contains("did not report itself in time"),
+        "{told:?}"
+    );
+    assert!(
+        !told.message.contains("may still be under way"),
+        "no claim took the environment, so the outcome is known: {told:?}"
+    );
+
+    let mut ended = worker
+        .lock()
+        .expect("the record is not poisoned")
+        .take()
+        .expect("the supervisor started the worker");
+    drop(ended.stdin.take());
+    ended.wait().expect("the worker ends");
+}
