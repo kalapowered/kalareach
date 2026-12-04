@@ -11459,6 +11459,28 @@ impl Refusing {
             .expect("the one reservation")
     }
 
+    /// Why the registry's closure record for the daemon's one session says it closed, or `None`
+    /// where it holds no record.
+    fn closure_reason(&self) -> Option<kr_protocol::session::ClosureReason> {
+        let record = rusqlite::Connection::open(self.host._temp.environment().registry_database())
+            .expect("opens the registry")
+            .query_row("SELECT record FROM tombstones", [], |row| {
+                row.get::<_, Vec<u8>>(0)
+            });
+        match record {
+            Ok(bytes) => Some(
+                kr_cbor::from_canonical_slice::<kr_protocol::session::ClosureRecord>(
+                    &bytes,
+                    &kr_cbor::Limits::DEFAULT,
+                )
+                .expect("the closure record decodes")
+                .reason,
+            ),
+            Err(rusqlite::Error::QueryReturnedNoRows) => None,
+            Err(error) => panic!("the registry reads: {error}"),
+        }
+    }
+
     /// Runs `statement` against the daemon's registry, as a second writer.
     fn write(&self, statement: &str) {
         rusqlite::Connection::open(self.host._temp.environment().registry_database())
@@ -11567,6 +11589,12 @@ impl HeldProcess {
         rustix::process::pidfd_send_signal(&self.descriptor, rustix::process::Signal::STOP)
             .expect("the process is stopped");
     }
+
+    /// Ends the process, stopped or not, with a kill no process can ignore.
+    fn kill(&self) {
+        rustix::process::pidfd_send_signal(&self.descriptor, rustix::process::Signal::KILL)
+            .expect("the process is killed");
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -11645,20 +11673,21 @@ async fn a_specification_that_does_not_fit_is_refused_and_leaves_nothing_behind(
     assert_eq!(repeat.code, ErrorCode::ResourceUnavailable, "{repeat:?}");
 }
 
-/// A refusal that goes on after its create has stopped waiting still ends the registration when
-/// the worker's process has ended, and the create is not told twice.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_refusal_after_the_create_has_stopped_ends_the_registration_when_the_worker_has_ended() {
+/// Runs a refusal that settles after its create has stopped: the worker has claimed and the host
+/// holds the rendezvous before it builds the specification, the create stops (it waits out its
+/// time, or its task is aborted), and only then does the specification fail to fit. Where a
+/// process can be held the worker is stopped throughout.
+async fn a_refusal_that_settles_after_its_create_stopped(abort_the_create: bool) {
     let refusing = a_host_that_refuses(std::time::Duration::from_secs(3)).await;
     let controller = &refusing.host.controller;
+    let (claimed, resume) = controller.pause_rendezvous_after_claim();
     let (arrived, release) = controller.pause_the_refusal_before_it_tells();
     controller.pad_the_next_specification(2 << 20);
-    let mut create = a_create_under(&refusing.host, kr_ipc::new_uuid(), &refusing.source);
-    let early = until_the_refusal_pauses(arrived, &mut create).await;
-    assert!(
-        early.is_none(),
-        "the create was answered before any refusal reached its pause: {early:?}"
-    );
+    let create = a_create_under(&refusing.host, kr_ipc::new_uuid(), &refusing.source);
+    tokio::time::timeout(std::time::Duration::from_secs(60), claimed)
+        .await
+        .expect("the worker claimed its launch")
+        .expect("the claim was committed");
     let identity = refusing.the_workers_identity();
     #[cfg(target_os = "linux")]
     let worker = {
@@ -11666,26 +11695,133 @@ async fn a_refusal_after_the_create_has_stopped_ends_the_registration_when_the_w
         worker.stop();
         worker
     };
-    let answered = create
-        .await
-        .expect("the create's task ends")
-        .expect_err("a create that has waited its time is not told the launch");
-    assert_eq!(answered.code, ErrorCode::OutcomeUnknown, "{answered:?}");
-    release.send(()).expect("the refusal goes on");
-    assert_eq!(refusing.phase(), "failed");
-    #[cfg(target_os = "linux")]
-    {
+    if abort_the_create {
+        create.abort();
         assert!(
-            refusing.hold_is_refused(),
-            "the registration stands while the worker's process lives"
+            create
+                .await
+                .expect_err("the create's task was aborted")
+                .is_cancelled()
         );
-        drop(worker);
+    } else {
+        let answered = create
+            .await
+            .expect("the create's task ends")
+            .expect_err("a create that has waited its time is not told the launch");
+        assert_eq!(answered.code, ErrorCode::OutcomeUnknown, "{answered:?}");
     }
+    assert_eq!(
+        refusing.phase(),
+        "claimed",
+        "nothing has written the row before the specification"
+    );
+    resume.send(()).expect("the rendezvous goes on");
+    tokio::time::timeout(std::time::Duration::from_secs(60), arrived)
+        .await
+        .expect("the refusal reached its pause")
+        .expect("the refusal is held at its pause");
+    assert_eq!(
+        refusing.phase(),
+        "failed",
+        "the refusal wrote its row after the create had stopped"
+    );
+    #[cfg(target_os = "linux")]
+    assert!(
+        refusing.hold_is_refused(),
+        "the registration stands while the worker's process lives"
+    );
+    release.send(()).expect("the refusal goes on");
+    #[cfg(target_os = "linux")]
+    drop(worker);
     refusing.until_the_worker_ends(&identity).await;
     refusing.until_the_watches_finish().await;
     assert!(
         !refusing.hold_is_refused(),
         "the registration ends with the worker's process"
+    );
+}
+
+/// A refusal that comes after its create has waited out its time still writes its row and ends the
+/// registration when the worker's process has ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refusal_after_the_create_has_stopped_ends_the_registration_when_the_worker_has_ended() {
+    a_refusal_that_settles_after_its_create_stopped(false).await;
+}
+
+/// The same when the create's task was aborted: the refusal starts the watch that the create, which
+/// started none, would have started.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refusal_after_the_create_was_aborted_ends_the_registration_when_the_worker_has_ended() {
+    a_refusal_that_settles_after_its_create_stopped(true).await;
+}
+
+/// A refusal that comes after a list closed the session as a crash finds the row no longer
+/// `claimed`: it writes nothing and starts no watch, and the closure and the registration stay as
+/// that list left them.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refusal_after_a_crash_closure_leaves_the_closure_and_starts_no_watch() {
+    let refusing = a_host_that_refuses(std::time::Duration::from_secs(3)).await;
+    let controller = &refusing.host.controller;
+    let (claimed, resume) = controller.pause_rendezvous_after_claim();
+    let (arrived, release) = controller.pause_the_refusal_before_it_tells();
+    controller.pad_the_next_specification(2 << 20);
+    let create = a_create_under(&refusing.host, kr_ipc::new_uuid(), &refusing.source);
+    tokio::time::timeout(std::time::Duration::from_secs(60), claimed)
+        .await
+        .expect("the worker claimed its launch")
+        .expect("the claim was committed");
+    let identity = refusing.the_workers_identity();
+    let worker = HeldProcess::of(&identity);
+    let answered = create
+        .await
+        .expect("the create's task ends")
+        .expect_err("a create that has waited its time is not told the launch");
+    assert_eq!(answered.code, ErrorCode::OutcomeUnknown, "{answered:?}");
+    worker.kill();
+    refusing.until_the_worker_ends(&identity).await;
+    let mut control = client(&refusing.host).await;
+    let started = std::time::Instant::now();
+    while refusing.phase() != "closed" {
+        assert!(
+            started.elapsed() < LIVENESS,
+            "a list closed the session as a crash within {} s",
+            LIVENESS.as_secs()
+        );
+        let _ = all_sessions(&mut control).await;
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        refusing.closure_reason(),
+        Some(kr_protocol::session::ClosureReason::WorkerCrash),
+        "the list closed the session over the worker's death"
+    );
+    assert!(
+        refusing.hold_is_refused(),
+        "and the registration is kept before the refusal runs"
+    );
+    let watches = controller.watch_phases().started;
+
+    resume.send(()).expect("the rendezvous goes on");
+    tokio::time::timeout(std::time::Duration::from_secs(60), arrived)
+        .await
+        .expect("the refusal reached its pause")
+        .expect("the refusal is held at its pause");
+    assert_eq!(refusing.phase(), "closed", "the refusal wrote no row");
+    assert_eq!(
+        controller.watch_phases().started,
+        watches,
+        "the refusal started no watch"
+    );
+    release.send(()).expect("the refusal goes on");
+    assert_eq!(
+        refusing.closure_reason(),
+        Some(kr_protocol::session::ClosureReason::WorkerCrash),
+        "the closure is the one the list wrote"
+    );
+    assert!(
+        refusing.hold_is_refused(),
+        "the registration stays after the refusal, as a crash closure with no journal keeps it"
     );
 }
 
@@ -11771,6 +11907,11 @@ async fn a_refusal_whose_registry_write_fails_leaves_the_base_result() {
         let _ = all_sessions(&mut control).await;
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
+    assert_eq!(
+        refusing.closure_reason(),
+        Some(kr_protocol::session::ClosureReason::WorkerCrash),
+        "the list closed the session over the worker's death"
+    );
     assert!(
         refusing.hold_is_refused(),
         "and the registration stays: a crash closure with no journal keeps it until a restart"
