@@ -1532,6 +1532,14 @@ jobs:
     name: contract tests for installed apps, live workers and plugins
     runs-on: ubuntu-24.04
     timeout-minutes: 350
+    # Test programs without symbol tables: the programs of this tree that this job builds, and that
+    # the upgrade suite copies, carry none, so each copy is smaller. A backtrace asked for in a run
+    # names no function; to get the names back, run again without these two lines or rebuild the
+    # program where it failed. The release before, which the suite builds from its own commit, is
+    # built with its own settings and is not stripped.
+    env:
+      CARGO_PROFILE_DEV_STRIP: symbols
+      CARGO_PROFILE_TEST_STRIP: symbols
     steps:
       - name: Free the disk the build needs
         run: |
