@@ -308,7 +308,9 @@ pub async fn accept_on(
     // connection that silently cannot carry the full attachment allowance beside the control
     // reserve. It is a configuration mistake on one of the two sides, and the reply says which
     // value is too small.
-    if let Err(error) = crate::scheduler::check_negotiated(selection.limits) {
+    if let Err(error) =
+        crate::scheduler::check_negotiated_at(selection.limits, identity.control_floor)
+    {
         writer
             .write_message(&HelloReply::Refused(error.clone()))
             .await?;
@@ -655,7 +657,12 @@ pub async fn connect(
         HelloReply::Selected(selection) => *selection,
         HelloReply::Refused(error) => return Err(TransportError::Refused(error)),
     };
-    check_selection(&offer, &selection, &host_endpoint_id)?;
+    check_selection(
+        &offer,
+        &selection,
+        &host_endpoint_id,
+        identity.control_floor,
+    )?;
 
     let client_signature = sign_connect(
         &identity.authorisation,
@@ -828,7 +835,12 @@ pub async fn connect_unpaired(
         HelloReply::Selected(selection) => *selection,
         HelloReply::Refused(error) => return Err(TransportError::Refused(error)),
     };
-    check_selection(&offer, &selection, &remote_endpoint_key(connection)?)?;
+    check_selection(
+        &offer,
+        &selection,
+        &remote_endpoint_key(connection)?,
+        identity.control_floor,
+    )?;
     Ok(CandidateConnection {
         connection_id: selection.connection_id,
         selection,
@@ -864,13 +876,15 @@ fn client_offer(identity: &LocalIdentity) -> Result<ClientOffer> {
 ///   offer named, and the client nonce echoed;
 /// * the endpoint identity the selection names is the endpoint that answered, so a host cannot
 ///   present another endpoint's identity under its own connection;
-/// * the negotiated limits have to leave a connection able to carry its own traffic. The host is
-///   expected to have refused limits below that floor itself; a client that took them anyway would
-///   hold a connection whose transfers could never be admitted.
+/// * the negotiated limits have to leave a connection able to carry its own traffic, and the
+///   control frame bound has to be at least `control_floor`, the client identity's own floor. The
+///   host is expected to have refused limits below that floor itself; a client that took them
+///   anyway would hold a connection whose transfers could never be admitted.
 fn check_selection(
     offer: &ClientOffer,
     selection: &HostSelection,
     live_host_endpoint: &EndpointKey,
+    control_floor: usize,
 ) -> Result<()> {
     extension::check_selection(&offer.extensions, &selection.extensions).map_err(|error| {
         TransportError::handshake(ErrorCode::UnsupportedSchema, error.to_string())
@@ -886,7 +900,8 @@ fn check_selection(
     if &selection.endpoint_id != live_host_endpoint {
         return Err(TransportError::Selection(SelectionRefusal::OtherEndpoint));
     }
-    crate::scheduler::check_negotiated(selection.limits).map_err(TransportError::Handshake)
+    crate::scheduler::check_negotiated_at(selection.limits, control_floor)
+        .map_err(TransportError::Handshake)
 }
 
 /// Returns the peer's endpoint identity as iroh authenticated it.

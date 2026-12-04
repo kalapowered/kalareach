@@ -2349,9 +2349,6 @@ async fn a_candidate_refuses_limits_below_the_floor() {
 /// KR-REQ-09.22: a host whose identity holds a control floor of 262,144 refuses at the hello a
 /// client that declares 262,143, in the words that name the field and the value, and yields no
 /// connection; a client that declares 262,144 connects and its first control frame arrives.
-///
-/// Red until the floor is built: the host's check holds no floor of its own, so it admits the
-/// client that declares 262,143.
 #[tokio::test]
 async fn a_host_with_a_control_floor_refuses_a_smaller_declaration_at_the_hello() {
     let wait = Duration::from_secs(30);
@@ -2514,7 +2511,7 @@ async fn an_identity_made_with_new_keeps_the_transports_control_floor() {
 /// the candidate path alike, and connects to a host that declares 262,144.
 ///
 /// The host here is made with `new`, so its own check passes 262,143 and the refusal is the
-/// client's. Red until the floor is built: the client's check holds no floor of its own.
+/// client's.
 #[tokio::test]
 async fn a_client_with_a_control_floor_refuses_a_smaller_selection_on_both_paths() {
     let wait = Duration::from_secs(30);

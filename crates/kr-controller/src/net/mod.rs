@@ -2117,13 +2117,18 @@ pub async fn register(controller: &Arc<Controller>, setup: NetworkSetup) -> Resu
     // across restarts without anything else having to be stored beside the keys.
     let device_id = DeviceId::new(environment_id.get());
     let endpoint_id = *keys.transport.public();
-    let identity = Arc::new(LocalIdentity::new(
+    let mut identity = LocalIdentity::new(
         device_id,
         DeviceKeyRevision::new(1),
         endpoint_id,
         keys.authorisation.clone(),
         controller.build_id.clone(),
-    ));
+    );
+    // A peer that declares a control frame below the least a network connection may negotiate is
+    // refused at the hello, before it is admitted.
+    identity.control_floor =
+        usize::try_from(crate::config::ceilings::CONTROL_FRAME_FLOOR_BYTES).unwrap_or(usize::MAX);
+    let identity = Arc::new(identity);
     // Every host on the network serves pairing. Whether it has an owner yet is the owner
     // record's to say, and a host without one serves exactly the first-owner ceremony.
     let pairing = PairingHost::new(

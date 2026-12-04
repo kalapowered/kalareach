@@ -28,9 +28,6 @@ use net_support::{Device, RawDevice, pair_with};
 /// `InvalidArgument` and the words that name the field and the value, so it gets no connection;
 /// a device that declares 262,144 connects and reads an answer; and a device that declares the
 /// default connects.
-///
-/// Red until the floor is built: the door has no floor of its own, so it admits the device that
-/// declares 262,143.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_device_that_declares_less_than_the_floor_is_refused_at_the_door_and_one_at_the_floor_connects()
  {

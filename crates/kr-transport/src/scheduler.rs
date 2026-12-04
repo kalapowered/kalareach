@@ -98,6 +98,35 @@ pub const MIN_INPUT_FRAME_LEN: usize = 1024;
 /// Returns [`ErrorCode::InvalidArgument`] naming the field and the value that is too small. The
 /// remedy is a configuration change on whichever side declared it.
 pub fn check_negotiated(limits: ReceiveLimits) -> core::result::Result<(), ProtocolError> {
+    check_negotiated_at(limits, MIN_CONTROL_FRAME_LEN)
+}
+
+/// Checks negotiated limits as [`check_negotiated`] does, for a connection whose control frame
+/// bound must also be at least `control_floor`.
+///
+/// A `control_floor` above [`MIN_CONTROL_FRAME_LEN`] is the floor of a host that holds the peers of
+/// its network connections to a larger control frame than the transport itself needs. A control
+/// bound below it is refused first, in words that name the field, the value and that floor, and
+/// every other check runs as [`check_negotiated`] runs it. A `control_floor` at or below
+/// [`MIN_CONTROL_FRAME_LEN`] adds nothing: the transport's own floor and words apply.
+///
+/// # Errors
+///
+/// Returns [`ErrorCode::InvalidArgument`] naming the field and the value that is too small.
+pub fn check_negotiated_at(
+    limits: ReceiveLimits,
+    control_floor: usize,
+) -> core::result::Result<(), ProtocolError> {
+    let declared_control = limits.max_control_frame_len.get();
+    if control_floor > MIN_CONTROL_FRAME_LEN && declared_control < control_floor as u64 {
+        return Err(ProtocolError::new(
+            ErrorCode::InvalidArgument,
+            format!(
+                "max_control_frame_len is {declared_control}; this host needs at least \
+                 {control_floor} for a network connection; raise it on the side that declared it"
+            ),
+        ));
+    }
     let floors: [(&str, u64, u64); 5] = [
         (
             "max_control_frame_len",
@@ -137,19 +166,6 @@ pub fn check_negotiated(limits: ReceiveLimits) -> core::result::Result<(), Proto
         }
     }
     Ok(())
-}
-
-/// Checks negotiated limits as [`check_negotiated`] does, for a connection whose control frame
-/// bound must also be at least `control_floor`.
-///
-/// # Errors
-///
-/// Returns [`ErrorCode::InvalidArgument`] naming the field and the value that is too small.
-pub fn check_negotiated_at(
-    limits: ReceiveLimits,
-    _control_floor: usize,
-) -> core::result::Result<(), ProtocolError> {
-    check_negotiated(limits)
 }
 
 /// The send priority of an interactive stream.
@@ -859,9 +875,6 @@ mod tests {
     /// A control size below the floor given is refused with the words that name the field, the
     /// value and the floor, and a size at the floor or above is accepted. The floor's question
     /// comes before every other: a size far below the floor gets the same words.
-    ///
-    /// Red until the floor is built: the check ignores the floor it is given, so it accepts a size
-    /// below it.
     #[test]
     fn a_control_size_below_the_floor_given_is_refused_in_the_words_that_name_it() {
         use kr_protocol::scalars::U64;
