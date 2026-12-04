@@ -1030,7 +1030,7 @@ mod handle {
     /// second to know what is still running.
     fn terminate_unstarted(process: &OwnedHandle, because: &str) -> std::io::Result<()> {
         #[cfg(test)]
-        TERMINATED_UNSTARTED.with(|terminated| terminated.set(true));
+        super::TERMINATED_UNSTARTED.with(|terminated| terminated.set(true));
         end_process(process).map_err(|failure| {
             std::io::Error::other(format!(
                 "a shell was created and never started, because {because}, and then could not be \
