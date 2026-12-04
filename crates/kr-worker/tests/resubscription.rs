@@ -35,6 +35,7 @@ use kr_protocol::method::{Method, MethodVersion};
 use kr_protocol::recovery::{
     EventStream, EventsSubscribeParams, EventsSubscribeResult, OutputEvent,
 };
+use kr_protocol::root::LAUNCH_SURFACE_CHANGED_EVENT;
 use kr_protocol::scalars::{CanonicalSet, Nullable};
 use kr_protocol::session::{Dimensions, DisplayNumber, ShellMode};
 use kr_worker::runtime::SessionRuntime;
@@ -277,8 +278,11 @@ async fn next(client: &mut LocalClient, what: &str) -> ControlFrame {
 struct Order {
     /// The sequence the old subscription's next notification carries.
     old_next: u64,
-    /// How many notifications of the old subscription arrived after the answer.
+    /// How many notifications of the old subscription other than its launch event arrived after the
+    /// answer: the frame the first delivery was part way through is the one.
     old_after: usize,
+    /// How many launch events of the old subscription arrived after the answer.
+    launch_events: usize,
     /// The sequence the new subscription's next notification carries, once its first has arrived.
     new_next: Option<u64>,
     /// The event type of each notification of the old subscription that arrived after the answer,
@@ -292,6 +296,7 @@ impl Order {
         Self {
             old_next,
             old_after: 0,
+            launch_events: 0,
             new_next: None,
             old_kinds: Vec::new(),
         }
@@ -510,11 +515,30 @@ async fn a_subscription_replaced_part_way_through_a_frame_leaves_the_stream_whol
         });
         match order.new_next {
             None if sequence == order.old_next && sequence != 0 => {
+                // A launch event may be written after the replacing request is answered and before
+                // the first delivery is told of the replacement, and the case does not order the
+                // two: the delivery had begun that frame before the word came. It is counted apart,
+                // and it is legal only ahead of the frame the replacement waited for. Nothing of any
+                // kind follows that frame.
+                let kind = notification.event_type.as_str();
+                let after_the_frame = order.old_after > 0;
                 order.old_next += 1;
-                order.old_after += 1;
-                order
-                    .old_kinds
-                    .push(notification.event_type.as_str().to_owned());
+                order.old_kinds.push(kind.to_owned());
+                assert!(
+                    !after_the_frame,
+                    "nothing of the first subscription arrives after the frame the first delivery \
+                     was part way through when it was replaced: {order:?}"
+                );
+                if kind == LAUNCH_SURFACE_CHANGED_EVENT {
+                    order.launch_events += 1;
+                    assert!(
+                        order.launch_events <= 1,
+                        "the first subscription sent more than one launch event after the answer, \
+                         and the stimuli of this case make one at most: {order:?}"
+                    );
+                } else {
+                    order.old_after += 1;
+                }
             }
             None => {
                 assert_eq!(
@@ -604,11 +628,30 @@ async fn a_subscription_replaced_while_its_launch_event_waits_to_be_written_leav
         });
         match order.new_next {
             None if sequence == order.old_next && sequence != 0 => {
+                // A launch event may be written after the replacing request is answered and before
+                // the first delivery is told of the replacement, and the case does not order the
+                // two: the delivery had begun that frame before the word came. It is counted apart,
+                // and it is legal only ahead of the frame the replacement waited for. Nothing of any
+                // kind follows that frame.
+                let kind = notification.event_type.as_str();
+                let after_the_frame = order.old_after > 0;
                 order.old_next += 1;
-                order.old_after += 1;
-                order
-                    .old_kinds
-                    .push(notification.event_type.as_str().to_owned());
+                order.old_kinds.push(kind.to_owned());
+                assert!(
+                    !after_the_frame,
+                    "nothing of the first subscription arrives after the frame the first delivery \
+                     was part way through when it was replaced: {order:?}"
+                );
+                if kind == LAUNCH_SURFACE_CHANGED_EVENT {
+                    order.launch_events += 1;
+                    assert!(
+                        order.launch_events <= 1,
+                        "the first subscription sent more than one launch event after the answer, \
+                         and the stimuli of this case make one at most: {order:?}"
+                    );
+                } else {
+                    order.old_after += 1;
+                }
             }
             None => {
                 assert_eq!(
