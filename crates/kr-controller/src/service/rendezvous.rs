@@ -553,7 +553,12 @@ impl Controller {
                 qualified_package(root.as_deref(), requested.as_deref())
             })
             .await
-            .map_err(|error| ControllerError::supervision(error.to_string()))??;
+            .map_err(|_join_error| {
+                // A join error can carry the text of a panic, which a create is not told.
+                ControllerError::supervision(
+                    "the task that resolves the shell package ended before it answered",
+                )
+            })??;
             Nullable::some(resolved.display().to_string())
         } else {
             Nullable::null()
@@ -596,7 +601,12 @@ impl Controller {
         }
         let launched_under = tokio::task::spawn_blocking(move || privacy.now())
             .await
-            .map_err(|error| ControllerError::supervision(error.to_string()))?;
+            .map_err(|_join_error| {
+                // A join error can carry the text of a panic, which a create is not told.
+                ControllerError::supervision(
+                    "the task that reads the privacy state ended before it answered",
+                )
+            })?;
         self.local_access.launching(reservation.reservation_id);
         let mut specification = WorkerLaunchSpec {
             session_id: reservation.session_id,
