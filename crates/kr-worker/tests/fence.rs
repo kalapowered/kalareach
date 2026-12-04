@@ -66,6 +66,15 @@ use kr_worker::session::{Session, SessionConfig};
 /// sixty seconds these waits had were not.
 const REAL_SHELL_LIVENESS: Duration = Duration::from_secs(120);
 
+/// How long a case waits for the worker to answer what the case itself set going: the next frame it
+/// sends the bridge, the publication of a fence the reader proved, or the reply to a launch the
+/// reader accepted. It is a liveness bound and decides nothing: the machine in these cases reads a
+/// clock that only the case moves, so no deadline of the host's passes between the stimulus and the
+/// answer, and the wait only tells an answer that was lost from one that is late. `SOON` is too
+/// short for that on a loaded host, where the threads of the cases that run at once can go
+/// unscheduled for longer than it while the worker is right.
+const WORKER_ANSWER_LIVENESS: Duration = Duration::from_secs(60);
+
 /// How long a test waits for something that should already have happened.
 const SOON: Duration = Duration::from_secs(5);
 
@@ -193,7 +202,7 @@ impl Wired {
 
     /// Reads the next frame the worker sends the bridge, or fails.
     async fn next(&mut self) -> ToBridge {
-        tokio::time::timeout(SOON, self.bridge.recv())
+        tokio::time::timeout(WORKER_ANSWER_LIVENESS, self.bridge.recv())
             .await
             .expect("the worker answered")
             .expect("a frame")
@@ -1043,7 +1052,7 @@ async fn echoed(runtime: &SessionRuntime, keys: &[u8]) {
 
 /// Waits until the machine has published the fence its reader acknowledged.
 async fn until_fenced(runtime: &SessionRuntime) {
-    tokio::time::timeout(SOON, async {
+    tokio::time::timeout(WORKER_ANSWER_LIVENESS, async {
         while runtime.session().fence().expect("a driver").state() != FenceState::Fenced {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -7844,7 +7853,7 @@ async fn an_answer_queued_after_the_fence_invalidates_it_until_the_reader_proves
         )
         .await
         .expect("installs");
-    let _ = tokio::time::timeout(SOON, calling)
+    let _ = tokio::time::timeout(WORKER_ANSWER_LIVENESS, calling)
         .await
         .expect("the caller was answered");
     wired.close().await;
