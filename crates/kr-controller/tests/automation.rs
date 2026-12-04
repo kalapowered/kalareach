@@ -12114,7 +12114,8 @@ async fn a_start_with_no_directory_is_expected_to_start_in_the_shared_default() 
         specification.create.cwd.0.is_none(),
         "no cwd is sent for a start that named none"
     );
-    let default = kr_transfer::default_start_directory();
+    let default =
+        kr_transfer::default_start_directory().expect("the system names the default start");
     let expected: Vec<_> = refusing
         .chain_of(&default)
         .into_iter()

@@ -715,14 +715,18 @@ pub fn session_place_in(directory: Option<&str>) -> SessionPlace {
 /// that said so, for a caller that keeps them open.
 ///
 /// A session that starts nowhere in particular starts in the default start directory the worker
-/// uses, so the look reads the chain of that directory.
+/// uses, so the look reads the chain of that directory. When the system does not say what that
+/// directory is, the place is unknown and no other directory stands in for it.
 fn place_by_look(directory: Option<&str>) -> (SessionPlace, Option<StartHold>) {
     let default;
     let path = match directory {
-        None => {
-            default = kr_transfer::default_start_directory();
-            default.as_path()
-        }
+        None => match kr_transfer::default_start_directory() {
+            Ok(root) => {
+                default = root;
+                default.as_path()
+            }
+            Err(_) => return (SessionPlace::Unknown, None),
+        },
         Some(named) if Path::new(named).is_absolute() => Path::new(named),
         Some(_) => return (SessionPlace::Unknown, None),
     };
@@ -733,8 +737,7 @@ fn place_by_look(directory: Option<&str>) -> (SessionPlace, Option<StartHold>) {
             // not one a worker can be held to, so the session is placed nowhere. This is asked
             // here and of no other look: a writer and a hold judge a folder by the chain they
             // read, as they always did.
-            #[cfg(windows)]
-            if !kr_transfer::start_can_be_verified(&directories) {
+            if !start_can_be_held_to(&directories) {
                 return (SessionPlace::Unknown, None);
             }
             (
@@ -743,6 +746,20 @@ fn place_by_look(directory: Option<&str>) -> (SessionPlace, Option<StartHold>) {
             )
         }
         Err(_) => (SessionPlace::Unknown, None),
+    }
+}
+
+/// Whether the identities of the folders a start's look opened can be verified: on Windows, each
+/// is on one local volume that gives it an identity of its own, and elsewhere they always can.
+fn start_can_be_held_to(directories: &[Dir]) -> bool {
+    #[cfg(windows)]
+    {
+        kr_transfer::start_can_be_verified(directories)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = directories;
+        true
     }
 }
 

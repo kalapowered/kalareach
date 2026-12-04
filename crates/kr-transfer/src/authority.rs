@@ -804,19 +804,56 @@ pub fn dir_from_descriptor(start: &StartDirectory) -> std::io::Result<Dir> {
 
 /// Returns the directory a session that names none starts in, which the daemon and the worker both
 /// ask: the root on Unix and, on Windows, the root of the volume the system's Windows directory is
-/// on, which the process's own environment cannot change and which is read once. When the system
-/// cannot say where its Windows directory is, the root of the current drive is given, as it was
-/// before this function existed, and nothing reports that the query failed.
-#[must_use]
-pub fn default_start_directory() -> PathBuf {
+/// on, which the process's own environment cannot change and which is read once.
+///
+/// # Errors
+///
+/// Returns an error when the system cannot say where its Windows directory is. No other folder
+/// stands in for the answer: a daemon and a worker that fell back to different ones would place a
+/// session where its shell did not start. A session that names its own folder never asks.
+pub fn default_start_directory() -> std::io::Result<PathBuf> {
+    #[cfg(feature = "testing")]
+    if testing::default_start_query_fails() {
+        return Err(default_start_unknown(testing::QUERY_ERROR));
+    }
     #[cfg(unix)]
     {
-        PathBuf::from("/")
+        Ok(PathBuf::from("/"))
     }
     #[cfg(windows)]
     {
         crate::windows::system_volume_root()
     }
+}
+
+/// The refusal of a session that names no folder when the system did not say where its Windows
+/// directory is, in the words a person reads: what is not known, why a start with no named folder
+/// cannot go on, and that a start with a named folder can.
+#[cfg(any(windows, feature = "testing"))]
+fn default_start_unknown(code: i32) -> std::io::Error {
+    std::io::Error::other(format!(
+        "the system did not name the folder it is installed in (error {code}), so the folder a \
+         session starts in when none is named cannot be known; a start that names a folder \
+         still works"
+    ))
+}
+
+/// Gives the root of the volume the system's Windows directory is on, from the answer the first
+/// ask got, which `cell` keeps: the system is asked once, and a failed answer is kept as the
+/// failure, so that a later ask gets the same error and never another folder in its place.
+#[cfg(windows)]
+pub(crate) fn start_root_once(
+    cell: &std::sync::OnceLock<std::result::Result<PathBuf, i32>>,
+    ask: impl FnOnce() -> std::result::Result<PathBuf, i32>,
+) -> std::io::Result<PathBuf> {
+    cell.get_or_init(|| {
+        Ok(ask().map_or_else(
+            |_| PathBuf::from("\\"),
+            |directory| directory.components().take(2).collect(),
+        ))
+    })
+    .clone()
+    .map_err(default_start_unknown)
 }
 
 /// Which mount an opened directory was resolved through.
@@ -2514,6 +2551,40 @@ pub mod testing {
                 }
             });
         }
+    }
+
+    std::thread_local! {
+        /// Whether a test on this thread made the system's query for the default start folder
+        /// fail.
+        static DEFAULT_START_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// The system error the failed query reports.
+    pub(super) const QUERY_ERROR: i32 = 1;
+
+    /// Makes the system's query for the folder a session starts in when none is named fail on
+    /// this thread, until the returned guard is dropped, as it does on a host that cannot say
+    /// where its Windows directory is. A query runs on its caller's thread, so only this test's
+    /// own asks fail.
+    #[must_use = "the query works again when the guard is dropped"]
+    pub fn fail_the_default_start_query() -> DefaultStartQueryFailure {
+        DEFAULT_START_FAILS.with(|fails| fails.set(true));
+        DefaultStartQueryFailure(())
+    }
+
+    /// Makes the query work again, when it is dropped.
+    #[derive(Debug)]
+    pub struct DefaultStartQueryFailure(());
+
+    impl Drop for DefaultStartQueryFailure {
+        fn drop(&mut self) {
+            DEFAULT_START_FAILS.with(|fails| fails.set(false));
+        }
+    }
+
+    /// Whether the query for the default start folder is to fail on this thread.
+    pub(super) fn default_start_query_fails() -> bool {
+        false
     }
 
     /// The steps of a climb that tests have armed to fail, each as the identity of the directory

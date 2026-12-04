@@ -860,24 +860,22 @@ pub fn volume_facts(handle: BorrowedHandle<'_>) -> std::io::Result<crate::volume
 /// Returns the root of the volume the system's Windows directory is on, read once.
 ///
 /// The system's own answer is used and not the `SystemDrive` variable, which the environment of
-/// the process can change. Where the system gives no answer, the root of the process's current
-/// drive is returned, which is where a session that named no directory started before this was
-/// asked.
-pub(crate) fn system_volume_root() -> std::path::PathBuf {
-    static ROOT: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
-    ROOT.get_or_init(|| {
-        read_system_windows_directory().map_or_else(
-            || std::path::PathBuf::from("\\"),
-            |directory| directory.components().take(2).collect(),
-        )
-    })
-    .clone()
+/// the process can change.
+///
+/// # Errors
+///
+/// Returns the failure of the system's answer, which is kept for the life of the process.
+pub(crate) fn system_volume_root() -> std::io::Result<std::path::PathBuf> {
+    static ROOT: std::sync::OnceLock<Result<std::path::PathBuf, i32>> = std::sync::OnceLock::new();
+    crate::authority::start_root_once(&ROOT, read_system_windows_directory)
 }
 
-/// Asks the system for its Windows directory.
-fn read_system_windows_directory() -> Option<std::path::PathBuf> {
+/// Asks the system for its Windows directory, and gives the system's error code when it does not
+/// name one.
+fn read_system_windows_directory() -> Result<std::path::PathBuf, i32> {
     use std::os::windows::ffi::OsStringExt as _;
 
+    use windows_sys::Win32::Foundation::ERROR_FILENAME_EXCED_RANGE;
     use windows_sys::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
 
     let mut buffer = vec![0_u16; 512];
@@ -887,14 +885,17 @@ fn read_system_windows_directory() -> Option<std::path::PathBuf> {
         // inside it.
         let reported = unsafe { GetSystemWindowsDirectoryW(buffer.as_mut_ptr(), capacity) };
         let reported = usize::try_from(reported).unwrap_or(usize::MAX);
-        if reported == 0 || reported > LONGEST_PATH {
-            return None;
+        if reported == 0 {
+            return Err(std::io::Error::last_os_error().raw_os_error().unwrap_or(0));
+        }
+        if reported > LONGEST_PATH {
+            return Err(ERROR_FILENAME_EXCED_RANGE.cast_signed());
         }
         // A path that fits is reported by its length without the NUL; one that does not, by the
         // length it needs with the NUL.
         if reported < buffer.len() {
             buffer.truncate(reported);
-            return Some(std::path::PathBuf::from(std::ffi::OsString::from_wide(
+            return Ok(std::path::PathBuf::from(std::ffi::OsString::from_wide(
                 &buffer,
             )));
         }

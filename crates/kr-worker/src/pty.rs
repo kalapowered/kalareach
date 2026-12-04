@@ -49,23 +49,26 @@ pub struct ShellCommand {
 /// Returns the directory a session's root shell is to start in and where it came from: the one the
 /// create request named, or, when it named none, the root the platform gives
 /// ([`kr_transfer::default_start_directory`]), whichever directory the worker itself is in.
-#[must_use]
+///
+/// # Errors
+///
+/// Returns the refusal of a create that names no directory when the system does not say what the
+/// default is, in words that say a create that names a directory still works. A create that names
+/// one never asks.
 pub fn start_directory(
     named: Option<&str>,
-) -> (String, kr_protocol::session::WorkingDirectorySource) {
+) -> Result<(String, kr_protocol::session::WorkingDirectorySource)> {
     use kr_protocol::session::WorkingDirectorySource;
 
-    named.map_or_else(
-        || {
-            (
-                kr_transfer::default_start_directory()
-                    .to_string_lossy()
-                    .into_owned(),
-                WorkingDirectorySource::WorkerDefault,
-            )
-        },
-        |named| (named.to_owned(), WorkingDirectorySource::CreateRequest),
-    )
+    let Some(named) = named else {
+        let default = kr_transfer::default_start_directory()
+            .map_err(|error| WorkerError::pty("start the root shell", error))?;
+        return Ok((
+            default.to_string_lossy().into_owned(),
+            WorkingDirectorySource::WorkerDefault,
+        ));
+    };
+    Ok((named.to_owned(), WorkingDirectorySource::CreateRequest))
 }
 
 /// How a root shell ended.
@@ -859,13 +862,13 @@ mod tests {
     fn a_start_names_the_directory_it_was_given_or_the_default_and_says_which() {
         use kr_protocol::session::WorkingDirectorySource;
 
-        let (named, source) = start_directory(Some("a-folder"));
+        let (named, source) = start_directory(Some("a-folder")).expect("a named folder is taken");
         assert_eq!(named, "a-folder");
         assert_eq!(source, WorkingDirectorySource::CreateRequest);
-        let (default, source) = start_directory(None);
+        let (default, source) = start_directory(None).expect("the system names the default");
         assert_eq!(
             std::path::PathBuf::from(&default),
-            kr_transfer::default_start_directory(),
+            kr_transfer::default_start_directory().expect("the system names the default"),
             "the default is the platform's root"
         );
         assert_eq!(source, WorkingDirectorySource::WorkerDefault);

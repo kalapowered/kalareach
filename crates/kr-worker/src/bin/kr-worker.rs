@@ -348,6 +348,20 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
         None => None,
     };
 
+    // A create that names no directory starts where the system's own answer says, and a system
+    // that gives none refuses it here, before any process of the session exists.
+    let start = match kr_worker::pty::start_directory(
+        specification.create.cwd.as_ref().map(String::as_str),
+    ) {
+        Ok(start) => start,
+        Err(error) => {
+            writer
+                .write_message(&ControlFrame::WorkerFailed(error.to_protocol_error()))
+                .await?;
+            return Err(Box::new(error));
+        }
+    };
+
     let (config, environment_sources) = session_config(
         &specification,
         &environment,
@@ -356,6 +370,7 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
         bridge.as_ref().map(|(_, endpoint)| endpoint),
         &endpoint,
         floor,
+        start,
     );
     // The machine's own continuous clock, which is the clock the daemon expresses a forwarded
     // authority deadline on. Every boundary in this process that decides whether authority has
@@ -793,6 +808,12 @@ fn say_at_start(line: std::fmt::Arguments<'_>) {
     let _ = writeln!(std::io::stderr(), "kr-worker: {line}");
 }
 
+/// Builds the session's configuration from its specification and the directory its root shell
+/// starts in, which the caller has read already because it can be refused.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is a different thing the session is configured from, and a struct of them would only be built to be taken apart here"
+)]
 fn session_config(
     specification: &WorkerLaunchSpec,
     environment: &kr_ipc::paths::EnvironmentPaths,
@@ -801,6 +822,7 @@ fn session_config(
     bridge: Option<&HostEndpoint>,
     worker_endpoint: &kr_ipc::paths::Endpoint,
     floor: Option<Arc<kr_ipc::floor::SharedFloor>>,
+    start: (String, kr_protocol::session::WorkingDirectorySource),
 ) -> (SessionConfig, SessionEnvironmentSources) {
     let create: &SessionCreateParams = &specification.create;
     // A managed session launches the package's own binary. Everything else launches the shell the
@@ -880,8 +902,7 @@ fn session_config(
         .unwrap_or(kr_protocol::session::INVISIBLE_DEFAULT_DIMENSIONS);
     // The directory the request named, or the root: where the shell started is said as one or the
     // other and never as the path.
-    let (cwd, cwd_source) =
-        kr_worker::pty::start_directory(create.cwd.as_ref().map(String::as_str));
+    let (cwd, cwd_source) = start;
     let sources = SessionEnvironmentSources {
         path: launch_environment.sources.path,
         locale: launch_environment.sources.locale,
@@ -1390,6 +1411,10 @@ mod tests {
                 None,
                 &endpoint,
                 None,
+                kr_worker::pty::start_directory(
+                    specification.create.cwd.as_ref().map(String::as_str),
+                )
+                .expect("the system names the default start"),
             )
             .0
         };

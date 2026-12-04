@@ -2502,7 +2502,8 @@ const DEFAULT_START_CASE: &str =
 /// the answer names a directory that is there.
 #[test]
 fn a_process_reports_the_start_it_gives_a_create_that_names_no_directory() {
-    let (directory, source) = kr_worker::pty::start_directory(None);
+    let (directory, source) =
+        kr_worker::pty::start_directory(None).expect("the system names the default start");
     assert!(
         std::path::Path::new(&directory).is_dir(),
         "the default start is a directory that is there: {directory:?}"

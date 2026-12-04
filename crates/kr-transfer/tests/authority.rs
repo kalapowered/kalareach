@@ -4643,7 +4643,7 @@ fn the_default_start_directory_is_the_root_of_the_volume_the_system_directory_is
     for component in system.components().take(2) {
         root.push(component.as_os_str());
     }
-    let default = kr_transfer::default_start_directory();
+    let default = kr_transfer::default_start_directory().expect("the system names its directory");
     assert_eq!(
         identity_of(&default),
         identity_of(&root),
