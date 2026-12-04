@@ -443,6 +443,11 @@ jobs:
           # stands down with a printed reason there. This job checks out the whole history, so a
           # missing release commit fails the case.
           KR_REQUIRE_RELEASE_HISTORY: "1"
+          # The check that gives a file a list of forty named users stands down with a printed
+          # reason where this process's user namespace maps one user, which the kernel refuses a
+          # list that names another, and passes. Here a runner whose namespace leaves those users
+          # out fails it.
+          KR_REQUIRE_MAPPED_USERS: "1"
         run: >-
           cargo test --locked -p companion-platform -p companion-preview -p companion-tauri
           -p kr-attention -p kr-automation -p kr-backup-integration -p kr-boundary-windows

@@ -85,6 +85,11 @@ jobs:
       # The checks that mount a user-space filesystem stand down with a printed reason where this
       # account cannot place one. Here a mount that cannot be placed fails them.
       KR_REQUIRE_FUSE: "1"
+      # The check that gives a file a list of forty named users stands down with a printed reason
+      # where this process's user namespace maps one user, which the kernel refuses a list that
+      # names another, and the report reads that line as Skipped, never as a pass. Here a runner
+      # whose namespace leaves those users out fails it.
+      KR_REQUIRE_MAPPED_USERS: "1"
       # The evidence directory: inside the platform's temporary directory, new for the run.
       KR_TEST_ARTIFACTS_DIR: /tmp/kr-conformance-evidence
     steps:
