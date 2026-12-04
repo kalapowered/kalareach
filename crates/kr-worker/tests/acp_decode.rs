@@ -180,8 +180,7 @@ fn cut_at(text: &str, bound: usize) -> usize {
 }
 
 /// KR-REQ-12.27: message chunks that arrive one after another are joined into one message, and its
-/// item is given when the message ends, not before. Red until the decoder joins chunks and gives
-/// the item at the end of the turn.
+/// item is given when the message ends, not before.
 #[test]
 fn kr_req_12_27_message_chunks_join_into_one_item_when_the_message_ends() {
     let delivered = delivered!([chunk("Hel"), chunk("lo "), chunk("world")]);
@@ -204,7 +203,7 @@ fn kr_req_12_27_message_chunks_join_into_one_item_when_the_message_ends() {
 /// KR-REQ-12.27: a message longer than the log's bound for one entry keeps its start, cut at a
 /// character boundary; once one byte is left out no later chunk is appended, not even one that
 /// would fit, and the item counts every byte left out, the bytes of the chunks that arrive after
-/// the message is full among them. Red until the decoder bounds the open message.
+/// the message is full among them.
 #[test]
 fn kr_req_12_27_a_message_is_cut_at_the_bound_and_counts_every_byte_it_left_out() {
     // Two ASCII bytes and characters of three bytes fill all but two bytes of the bound; the next
@@ -246,8 +245,7 @@ fn kr_req_12_27_a_message_is_cut_at_the_bound_and_counts_every_byte_it_left_out(
 }
 
 /// KR-REQ-12.27: a tool call ends the message before it, so the message's item comes first, and
-/// the message after the call starts afresh. Red until the decoder ends the open message at a tool
-/// item.
+/// the message after the call starts afresh.
 #[test]
 fn kr_req_12_27_a_tool_call_ends_the_message_before_it_and_the_next_starts_afresh() {
     let delivered = delivered!([
@@ -273,7 +271,6 @@ fn kr_req_12_27_a_tool_call_ends_the_message_before_it_and_the_next_starts_afres
 /// open through its updates, and an update that carries a title or a kind sets it and keeps the
 /// rest; a title change is an item, a change of the kind alone is not, and a terminal status ends
 /// the call and gives the kind `tool.finished` for `completed` and `tool.failed` for `failed`.
-/// Red until the decoder keeps a record for each open call.
 #[test]
 fn kr_req_12_27_a_tool_call_stays_open_until_a_terminal_status() {
     let id = |text: &str| json!(text);
@@ -318,7 +315,7 @@ fn kr_req_12_27_a_tool_call_stays_open_until_a_terminal_status() {
 
 /// KR-REQ-12.27: 256 tool calls are held open at most; a 257th is shown with a notice and kept
 /// nowhere, no record is dropped to make room, and each of the first 256 still ends at its own
-/// terminal status. Red until the decoder bounds its open calls.
+/// terminal status.
 #[test]
 fn kr_req_12_27_the_257th_open_tool_call_is_shown_and_not_kept() {
     let mut sent: Vec<Value> = (0..=MAX_OPEN_TOOL_CALLS)
@@ -364,8 +361,7 @@ fn kr_req_12_27_the_257th_open_tool_call_is_shown_and_not_kept() {
 /// KR-REQ-12.27: a tool call whose title is over 100 KiB is shown cut at the bound and the bytes
 /// left out are counted, in its item and in the item of each later update of it; the record that
 /// the decoder keeps holds the id, the status, the kind and the title within the bound together,
-/// also when the same id is opened again with another large title. Red until the decoder bounds a
-/// record.
+/// also when the same id is opened again with another large title.
 #[test]
 fn kr_req_12_27_a_record_over_the_bound_is_cut_and_counts_what_it_left_out() {
     let title = "€".repeat(34_134);
@@ -432,8 +428,7 @@ fn kr_req_12_27_a_record_over_the_bound_is_cut_and_counts_what_it_left_out() {
 }
 
 /// KR-REQ-12.27: an update whose title differs from the record's only after the start the record
-/// kept, with a title of the same length, changes nothing and gives no item. Red until the decoder
-/// compares the titles as kept.
+/// kept, with a title of the same length, changes nothing and gives no item.
 #[test]
 fn kr_req_12_27_a_title_that_differs_only_after_the_kept_start_is_no_change() {
     let first = format!("{}1", "a".repeat(100_000));
@@ -452,7 +447,7 @@ fn kr_req_12_27_a_title_that_differs_only_after_the_kept_start_is_no_change() {
 
 /// KR-REQ-12.27: an id of exactly the longest allowed length opens a record; an id one byte longer
 /// is no id, so its call is shown and kept nowhere, with no notice; ids that differ only in their
-/// last byte are two calls. Red until the decoder keeps ids whole and bounds them.
+/// last byte are two calls.
 #[test]
 fn kr_req_12_27_an_id_is_kept_whole_up_to_its_bound() {
     let longest = "i".repeat(MAX_ID_BYTES);
@@ -491,8 +486,7 @@ fn kr_req_12_27_an_id_is_kept_whole_up_to_its_bound() {
 }
 
 /// KR-REQ-12.27: a tool call whose id, status and kind alone are more than the bound is shown with
-/// a notice that it was too large to keep, and no record is kept, an open one included. Red until
-/// the decoder refuses a record over the bound.
+/// a notice that it was too large to keep, and no record is kept, an open one included.
 #[test]
 fn kr_req_12_27_a_call_too_large_to_keep_is_shown_with_a_notice_and_kept_nowhere() {
     let huge = "k".repeat(MAX_ENTRY_TEXT_BYTES);
@@ -523,8 +517,7 @@ fn kr_req_12_27_a_call_too_large_to_keep_is_shown_with_a_notice_and_kept_nowhere
 }
 
 /// KR-REQ-12.27: an update for a call that is not open, whether its id is unknown, not a string or
-/// missing, is shown from the parts it carries, and opens nothing. Red until the decoder shows an
-/// update of a call it holds no record of.
+/// missing, is shown from the parts it carries, and opens nothing.
 #[test]
 fn kr_req_12_27_an_update_for_a_call_that_is_not_open_is_shown_and_opens_nothing() {
     let delivered = delivered!([
@@ -550,7 +543,7 @@ fn kr_req_12_27_an_update_for_a_call_that_is_not_open_is_shown_and_opens_nothing
 }
 
 /// KR-REQ-12.27: a tool call with no usable id (missing, a number or empty) is shown and kept
-/// nowhere. Red until the decoder shows such a call with no record.
+/// nowhere.
 #[test]
 fn kr_req_12_27_a_call_with_no_usable_id_is_shown_and_kept_nowhere() {
     let delivered = delivered!([
@@ -579,8 +572,7 @@ fn kr_req_12_27_a_call_with_no_usable_id_is_shown_and_kept_nowhere() {
 }
 
 /// KR-REQ-12.27: a tool call that opens again under an id that is already open replaces the record
-/// and is not a new call, also when 256 calls are open; a later update shows the new values. Red
-/// until the decoder replaces the record of a repeated id.
+/// and is not a new call, also when 256 calls are open; a later update shows the new values.
 #[test]
 fn kr_req_12_27_a_repeated_call_id_replaces_the_record_and_is_not_a_new_call() {
     let id = json!("call_1");
@@ -625,8 +617,7 @@ fn kr_req_12_27_a_repeated_call_id_replaces_the_record_and_is_not_a_new_call() {
 }
 
 /// KR-REQ-12.27: a tool call whose own status is terminal is shown, with the kind `tool.finished`
-/// for `completed`, and no record is kept; it removes an open record under the same id. Red until
-/// the decoder keeps no record for a call that has ended.
+/// for `completed`, and no record is kept; it removes an open record under the same id.
 #[test]
 fn kr_req_12_27_a_tool_call_that_is_terminal_at_once_is_shown_and_kept_nowhere() {
     let delivered = delivered!([
@@ -653,7 +644,7 @@ fn kr_req_12_27_a_tool_call_that_is_terminal_at_once_is_shown_and_kept_nowhere()
 }
 
 /// KR-REQ-12.27: a tool call with no usable status, kind or title gives no item, and an open
-/// message stays open. Red until the decoder gives no item for a call with nothing to show.
+/// message stays open.
 #[test]
 fn kr_req_12_27_a_tool_call_with_nothing_to_show_gives_no_item() {
     let delivered = delivered!([
@@ -676,7 +667,7 @@ fn kr_req_12_27_a_tool_call_with_nothing_to_show_gives_no_item() {
 
 /// KR-REQ-12.27: an update of an open call that carries neither a status nor a title, or only the
 /// record's own status or title, gives nothing and leaves the message open; the message's one item
-/// holds the text from before and after. Red until the decoder gives no item for such an update.
+/// holds the text from before and after.
 #[test]
 fn kr_req_12_27_an_update_with_nothing_to_show_gives_nothing_and_leaves_the_message_open() {
     let id = json!("call_1");
@@ -725,7 +716,7 @@ fn kr_req_12_27_an_update_with_nothing_to_show_gives_nothing_and_leaves_the_mess
 }
 
 /// KR-REQ-12.27: a plan becomes one item with a line for each entry, its status and then its
-/// content, in the agent's order; the priority is not shown. Red until the decoder shows a plan.
+/// content, in the agent's order; the priority is not shown.
 #[test]
 fn kr_req_12_27_a_plan_becomes_one_item_with_a_line_for_each_entry() {
     let delivered = delivered!([plan(&json!([
@@ -747,8 +738,7 @@ fn kr_req_12_27_a_plan_becomes_one_item_with_a_line_for_each_entry() {
 
 /// KR-REQ-12.27: a plan line has what its entry has, the content alone or the status alone; an
 /// entry with neither, or one that is not an object, gives no line; a plan with no line gives
-/// nothing at all and ends no message; `entries` that is not an array gives a notice. Red until
-/// the decoder reads a plan by these rules.
+/// nothing at all and ends no message; `entries` that is not an array gives a notice.
 #[test]
 fn kr_req_12_27_a_plan_line_has_what_the_entry_has() {
     let delivered = delivered!([
@@ -803,7 +793,7 @@ fn kr_req_12_27_a_plan_line_has_what_the_entry_has() {
 }
 
 /// KR-REQ-12.27: a plan longer than the bound for one entry is cut at a character boundary and
-/// counts every byte it left out, the line feeds among them. Red until the decoder bounds a plan.
+/// counts every byte it left out, the line feeds among them.
 #[test]
 fn kr_req_12_27_a_plan_over_the_bound_is_cut_and_counts_what_it_left_out() {
     let content = "€".repeat(33);
@@ -826,8 +816,7 @@ fn kr_req_12_27_a_plan_over_the_bound_is_cut_and_counts_what_it_left_out() {
 }
 
 /// KR-REQ-12.27: the agent's report of its mode is shown as the id it gave, and a message that
-/// reads like a mode report is message text and nothing more. Red until the decoder shows a mode
-/// report and never reads a message for one.
+/// reads like a mode report is message text and nothing more.
 #[test]
 fn kr_req_12_27_the_mode_report_is_shown_and_message_text_is_never_read_for_a_mode() {
     let delivered = delivered!([mode(&json!("yolo")), chunk("[MODE_UPDATE] yolo")]);
@@ -845,8 +834,7 @@ fn kr_req_12_27_the_mode_report_is_shown_and_message_text_is_never_read_for_a_mo
 }
 
 /// KR-REQ-12.27: a mode report whose id is a number, missing, empty or null is dropped with one
-/// notice and nothing else. Red until the decoder drops a mode report it cannot read with a
-/// notice.
+/// notice and nothing else.
 #[test]
 fn kr_req_12_27_a_mode_report_with_no_usable_id_is_dropped_with_a_notice() {
     let delivered = delivered!([
@@ -873,8 +861,7 @@ fn kr_req_12_27_a_mode_report_with_no_usable_id_is_dropped_with_a_notice() {
 }
 
 /// KR-REQ-12.27: each of the five kinds of update that are not shown gives nothing, with no
-/// notice, and changes nothing: the records stay and a later chunk joins the open message. Red
-/// until the decoder passes over these kinds in silence.
+/// notice, and changes nothing: the records stay and a later chunk joins the open message.
 #[test]
 fn kr_req_12_27_the_silent_kinds_give_nothing_and_change_nothing() {
     let mut sent = vec![call("call_1", "pending", "read", "Read config"), chunk("a")];
@@ -908,7 +895,7 @@ fn kr_req_12_27_the_silent_kinds_give_nothing_and_change_nothing() {
 
 /// KR-REQ-12.27: a message of the person ends the agent's open message, whose item is given, and
 /// nothing else: the person's text is not shown, the records stay, and a later chunk opens a new
-/// message. Red until the decoder ends the open message at a message of the person.
+/// message.
 #[test]
 fn kr_req_12_27_a_message_of_the_person_ends_the_agents_message() {
     let delivered = delivered!([
@@ -939,8 +926,7 @@ fn kr_req_12_27_a_message_of_the_person_ends_the_agents_message() {
 
 /// KR-REQ-12.27: an update of a kind that is not known, or that is not an update at all, is
 /// dropped with exactly one notice and no item; the message that was open stays open and decoding
-/// goes on. A name that only starts like a silent kind is not that kind. Red until the decoder
-/// drops each of them with a notice and goes on.
+/// goes on. A name that only starts like a silent kind is not that kind.
 #[test]
 fn kr_req_12_27_an_update_that_cannot_be_shown_is_dropped_with_one_notice() {
     let dropped = [
@@ -979,8 +965,7 @@ fn kr_req_12_27_an_update_that_cannot_be_shown_is_dropped_with_one_notice() {
 }
 
 /// KR-REQ-12.27: a message chunk whose block is not text, whatever members it has, gives a notice;
-/// nothing is appended, no item is made, and an open message stays open. Red until the decoder
-/// reads the type of the block.
+/// nothing is appended, no item is made, and an open message stays open.
 #[test]
 fn kr_req_12_27_a_message_part_that_is_not_text_is_dropped_with_a_notice() {
     let image = json!({"sessionUpdate": "agent_message_chunk",
@@ -1026,7 +1011,7 @@ fn kr_req_12_27_a_message_part_that_is_not_text_is_dropped_with_a_notice() {
 }
 
 /// KR-REQ-12.27: a text block whose text is empty gives nothing at all: no notice, no message
-/// opened, and its id is not read. Red until the decoder passes over an empty chunk.
+/// opened, and its id is not read.
 #[test]
 fn kr_req_12_27_an_empty_chunk_gives_nothing_and_opens_nothing() {
     let delivered = delivered!([
@@ -1056,8 +1041,7 @@ fn kr_req_12_27_an_empty_chunk_gives_nothing_and_opens_nothing() {
 
 /// KR-REQ-12.27: chunks that carry the same message id are one message and a different id starts a
 /// new one; a chunk with no usable id (missing, null, a number, empty, or longer than the id
-/// bound) joins the open message; a message with no id takes the first usable id it meets. Red
-/// until the decoder reads the message id of a chunk.
+/// bound) joins the open message; a message with no id takes the first usable id it meets.
 #[test]
 fn kr_req_12_27_a_changed_message_id_starts_a_new_message() {
     let delivered = delivered!([
@@ -1109,8 +1093,7 @@ fn kr_req_12_27_a_changed_message_id_starts_a_new_message() {
 }
 
 /// KR-REQ-12.27: ending the open message gives its item and keeps every open tool call; a later
-/// chunk opens a new message; with no message open it gives nothing. Red until the decoder can end
-/// the open message on its own.
+/// chunk opens a new message; with no message open it gives nothing.
 #[test]
 fn kr_req_12_27_ending_the_message_gives_its_item_and_keeps_the_calls() {
     let delivered = delivered!([
@@ -1145,8 +1128,7 @@ fn kr_req_12_27_ending_the_message_gives_its_item_and_keeps_the_calls() {
 }
 
 /// KR-REQ-12.27: a message, a plan and a message are three items in that order, and so are a
-/// message, a mode report and a message. Red until a plan item and a mode item end the open
-/// message.
+/// message, a mode report and a message.
 #[test]
 fn kr_req_12_27_a_plan_or_a_mode_report_ends_the_message_before_it() {
     let delivered = delivered!([
@@ -1173,7 +1155,7 @@ fn kr_req_12_27_a_plan_or_a_mode_report_ends_the_message_before_it() {
 
 /// KR-REQ-12.27: each carriage return and each line feed in a tool call's status, kind and title
 /// and in a plan line's status and content becomes one space; a message's text and a mode id are
-/// not changed. Red until the decoder keeps what it shows on one line.
+/// not changed.
 #[test]
 fn kr_req_12_27_line_breaks_in_a_shown_line_become_spaces() {
     let delivered = delivered!([
@@ -1203,7 +1185,7 @@ fn kr_req_12_27_line_breaks_in_a_shown_line_become_spaces() {
 
 /// KR-REQ-12.27: while privacy mode is on the decoder gives nothing, not even a notice, and keeps
 /// nothing, whatever the update, a tool call included; once it is off a message is built from the
-/// next chunk alone. Red until the decoder ignores every update while the flag is set.
+/// next chunk alone.
 #[test]
 fn kr_req_12_27_nothing_is_kept_while_privacy_mode_is_on() {
     let delivered = delivered!([
@@ -1237,7 +1219,6 @@ fn kr_req_12_27_nothing_is_kept_while_privacy_mode_is_on() {
 
 /// KR-REQ-12.27: `clear` empties the open message and every open tool call at once, so the
 /// buffers are empty the moment privacy mode turns on and a message that follows is built alone.
-/// Red until the decoder holds an open message and calls and `clear` empties them.
 #[test]
 fn kr_req_12_27_clear_empties_the_open_message_and_every_open_call() {
     let delivered = delivered!([
@@ -1267,8 +1248,7 @@ fn kr_req_12_27_clear_empties_the_open_message_and_every_open_call() {
 }
 
 /// KR-REQ-12.27: a decode call made while privacy mode is on, a tool call, empties the open
-/// message and every open tool call, so the buffers do not wait for a chunk. Red until the decoder
-/// holds them and the call empties them.
+/// message and every open tool call, so the buffers do not wait for a chunk.
 #[test]
 fn kr_req_12_27_an_update_under_privacy_mode_empties_what_is_open() {
     let delivered = delivered!([
@@ -1296,7 +1276,7 @@ fn kr_req_12_27_an_update_under_privacy_mode_empties_what_is_open() {
 
 /// KR-REQ-12.27: the end of a turn gives the open message's item and closes every open call and the
 /// message's id, and it gives nothing after `clear` or after a decode call made under privacy
-/// mode. Red until the end of a turn gives the message and empties the buffers.
+/// mode.
 #[test]
 fn kr_req_12_27_the_end_of_a_turn_gives_the_open_message_and_closes_every_call() {
     let delivered = delivered!([
