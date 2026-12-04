@@ -12076,8 +12076,12 @@ async fn a_claim_that_finds_no_environment_is_refused_before_it_commits() {
     let answered = a_create_under(&refusing.host, kr_ipc::new_uuid(), &refusing.source)
         .await
         .expect("the create's task ends")
-        .expect_err("a create that has waited its time is not told the launch");
-    assert_eq!(answered.code, ErrorCode::OutcomeUnknown, "{answered:?}");
+        .expect_err("a create whose worker has not reported itself in time is told so");
+    assert_eq!(
+        answered.code,
+        ErrorCode::ResourceUnavailable,
+        "{answered:?}"
+    );
     let _ = held_within_liveness(|| refusing.phase() == "failed").await;
     assert_eq!(
         refusing.phase(),

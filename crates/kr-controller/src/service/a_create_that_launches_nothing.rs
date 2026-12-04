@@ -4398,13 +4398,23 @@ async fn a_watch_that_waits_for_its_worker_goes_on_past_the_first_bound_it_was_g
         true,
         crate::service::close::WatchEnd::WhenTheWorkerEnds,
     );
-    tokio::time::advance(Duration::from_millis(700)).await;
+    // The watch reads the clock when it first runs, so it runs before the clock moves. The sleep
+    // lets the paused clock run to its end one timer at a time, so the watch looks at each of its
+    // times on the way.
     for _ in 0..8 {
         tokio::task::yield_now().await;
     }
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+    let phases = controller.watch_phases();
     assert!(
-        controller.watch_phases().past_the_first_bound >= 1,
-        "the watch is past the first bound it was given"
+        phases.past_the_first_bound >= 1,
+        "the watch is past the first bound it was given: {} started, {} past it, {} finished",
+        phases.started,
+        phases.past_the_first_bound,
+        phases.finished
     );
     assert!(
         !watching.is_finished(),
