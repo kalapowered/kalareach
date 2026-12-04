@@ -18,6 +18,27 @@
 //! never is that context; an owner device approves by completing the owner confirmation the issuer
 //! then spends.
 
+/// Probe: milliseconds since the Unix epoch, the one clock of every probe line.
+fn probe_t() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|since| since.as_millis())
+        .unwrap_or(0)
+}
+
+/// Probe: the last ten letters and digits of an identifier's debug text, to join lines.
+fn probe_inv(id: &impl std::fmt::Debug) -> String {
+    let text = format!("{id:?}");
+    let mut tail: Vec<char> = text
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .rev()
+        .take(10)
+        .collect();
+    tail.reverse();
+    tail.into_iter().collect()
+}
+
 use std::collections::VecDeque;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
@@ -1759,6 +1780,30 @@ impl PairingHost {
     }
 
     fn candidate_status(
+        &self,
+        peer: &ConnectionPeer,
+        params: &PairStatusParams,
+    ) -> std::result::Result<PairStatusResult, ProtocolError> {
+        let probe_started = std::time::Instant::now();
+        eprintln!(
+            "probe-pair host-status-in {} conn={:?} inv={}",
+            probe_t(),
+            peer.connection_id(),
+            probe_inv(&params.invitation_id)
+        );
+        let probe_out = self.candidate_status_inner(peer, params);
+        eprintln!(
+            "probe-pair host-status-out {} took={} {} conn={:?} inv={}",
+            probe_t(),
+            probe_started.elapsed().as_millis(),
+            if probe_out.is_ok() { "ok" } else { "refused" },
+            peer.connection_id(),
+            probe_inv(&params.invitation_id)
+        );
+        probe_out
+    }
+
+    fn candidate_status_inner(
         &self,
         peer: &ConnectionPeer,
         params: &PairStatusParams,

@@ -875,6 +875,7 @@ impl Pairing {
         let mut fresh_failed = 0_usize;
         // Whether a look for a fresh connection has just failed.
         let mut looked = false;
+        let mut probe_conn = usize::from(held.is_some());
         loop {
             // The attempt's own deadline holds on every pass, whatever the host last said: a host
             // that keeps answering that the owner has not decided does not hold the device past
@@ -934,11 +935,15 @@ impl Pairing {
                     drop(held.take());
                     fresh_failed = 0;
                     held = self.reconnect(&pending).await;
+                    if held.is_some() {
+                        probe_conn += 1;
+                    }
                     continue;
                 }
                 Next::Look { within: bound } => {
                     match within(bound, self.fresh_answer(&pending, &params)).await {
                         Ok((fresh, answer)) => {
+                            probe_conn += 1;
                             held = Some(fresh);
                             fresh_failed = 0;
                             answered = Some(Ok(answer));
@@ -969,9 +974,30 @@ impl Pairing {
                     Some(unpaired) => {
                         let now = tokio::time::Instant::now();
                         unpaired.asked.asked(now, self.attempt_call(&pending, now));
-                        within(self.step(&pending), unpaired.preauth.status(&params)).await
+                        eprintln!(
+                            "probe-pair ask {} conn={probe_conn} asked_on_conn={} inv={}",
+                            probe_t(),
+                            unpaired.asked.total,
+                            probe_inv(&pending)
+                        );
+                        let probe_started = tokio::time::Instant::now();
+                        let probe_result =
+                            within(self.step(&pending), unpaired.preauth.status(&params)).await;
+                        probe_answer(
+                            &probe_result,
+                            probe_started,
+                            &format!("{probe_conn} inv={}", probe_inv(&pending)),
+                        );
+                        probe_result
                     }
-                    None => Err(LinkError::lost(Shown::said("no connection"))),
+                    None => {
+                        eprintln!(
+                            "probe-pair lost {} no_connection took=0 conn=- inv={}",
+                            probe_t(),
+                            probe_inv(&pending)
+                        );
+                        Err(LinkError::lost(Shown::said("no connection")))
+                    }
                 },
             };
             match asked {
@@ -1041,12 +1067,19 @@ impl Pairing {
                     let delay = RECONNECT_DELAYS[reconnects.min(RECONNECT_DELAYS.len() - 1)]
                         .min(self.left(&pending));
                     reconnects += 1;
+                    eprintln!(
+                        "probe-pair reconnecting {} n={reconnects} delay={} inv={}",
+                        probe_t(),
+                        delay.as_millis(),
+                        probe_inv(&pending)
+                    );
                     tokio::time::sleep(delay).await;
                     if self.left(&pending).is_zero() {
                         continue;
                     }
                     held = self.reconnect(&pending).await;
                     if held.is_some() {
+                        probe_conn += 1;
                         progress.send_replace(awaiting(&pending));
                     }
                 }
@@ -1192,20 +1225,49 @@ impl Pairing {
             .ok_or_else(|| LinkError::lost(Shown::said("no fresh connection opened")))?;
         let now = tokio::time::Instant::now();
         fresh.asked.asked(now, self.attempt_call(pending, now));
-        let answer = within(self.step(pending), fresh.preauth.status(params)).await?;
+        eprintln!(
+            "probe-pair ask {} conn=fresh asked_on_conn={} inv={}",
+            probe_t(),
+            fresh.asked.total,
+            probe_inv(pending)
+        );
+        let probe_started = tokio::time::Instant::now();
+        let status = within(self.step(pending), fresh.preauth.status(params)).await;
+        probe_answer(
+            &status,
+            probe_started,
+            &format!("fresh inv={}", probe_inv(pending)),
+        );
+        let answer = status?;
         Ok((fresh, answer))
     }
 
     /// Dials the host again, unpaired, and opens its pre-authorisation surface.
     async fn reconnect(&self, pending: &PendingAttempt) -> Option<Unpaired> {
-        let connection = within(
+        let probe_dial_began = tokio::time::Instant::now();
+        let dialled = within(
             self.step(pending),
             self.link
                 .dial(&pending.network_config, &pending.host_endpoint_id),
         )
-        .await
-        .ok()?;
+        .await;
+        let probe_dial_ms = probe_dial_began.elapsed().as_millis();
+        let connection = match dialled {
+            Ok(connection) => connection,
+            Err(error) => {
+                eprintln!(
+                    "probe-pair reconnect {} dial={} {probe_dial_ms} open=- -",
+                    probe_t(),
+                    probe_kind(&error)
+                );
+                return None;
+            }
+        };
         if ConnectionPeer::of(&connection).endpoint() != pending.host_endpoint_id {
+            eprintln!(
+                "probe-pair reconnect {} dial=wrong_endpoint {probe_dial_ms} open=- -",
+                probe_t()
+            );
             return None;
         }
         let opened = tokio::time::Instant::now();
@@ -1214,8 +1276,23 @@ impl Pairing {
             self.link
                 .open_unpaired(&connection, &self.candidate.unpaired()),
         )
-        .await
-        .ok()?;
+        .await;
+        let probe_open_ms = opened.elapsed().as_millis();
+        let preauth = match preauth {
+            Ok(preauth) => preauth,
+            Err(error) => {
+                eprintln!(
+                    "probe-pair reconnect {} dial=ok {probe_dial_ms} open={} {probe_open_ms}",
+                    probe_t(),
+                    probe_kind(&error)
+                );
+                return None;
+            }
+        };
+        eprintln!(
+            "probe-pair reconnect {} dial=ok {probe_dial_ms} open=ok {probe_open_ms}",
+            probe_t()
+        );
         Some(Unpaired::new(connection, preauth, opened, 0))
     }
 
@@ -1649,6 +1726,76 @@ fn until_reserve(wait: Duration, reserve: Option<tokio::time::Instant>) -> Durat
 /// that answers nothing is asked at most once in the last of the reconnection delays.
 fn recovery_rest(lost: usize) -> Duration {
     STATUS_INTERVAL.max(RECONNECT_DELAYS[lost.min(RECONNECT_DELAYS.len() - 1)])
+}
+
+/// Probe: milliseconds since the Unix epoch, the one clock of every probe line.
+fn probe_t() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|since| since.as_millis())
+        .unwrap_or(0)
+}
+
+/// Probe: the last ten letters and digits of the attempt's invitation identifier, to join lines.
+fn probe_inv(pending: &PendingAttempt) -> String {
+    let text = format!("{:?}", pending.invitation_id);
+    let mut tail: Vec<char> = text
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .rev()
+        .take(10)
+        .collect();
+    tail.reverse();
+    tail.into_iter().collect()
+}
+
+/// Probe: the variant's name of a link error.
+fn probe_kind(error: &LinkError) -> String {
+    match error {
+        LinkError::Lost(_) => "lost".to_owned(),
+        LinkError::Refused(refusal) => format!("refused:{:?}", refusal.code),
+        LinkError::Configuration(_) => "configuration".to_owned(),
+        LinkError::Membership(..) => "membership".to_owned(),
+        LinkError::ConnectionRefused(_) => "connection_refused".to_owned(),
+        LinkError::Declined(_) => "declined".to_owned(),
+        LinkError::Selection(_) => "selection".to_owned(),
+    }
+}
+
+/// Probe: the line for one question's answer or loss.
+fn probe_answer(
+    asked: &Result<PairStatusResult, LinkError>,
+    started: tokio::time::Instant,
+    conn: &str,
+) {
+    let took = started.elapsed().as_millis();
+    match asked {
+        Ok(answer) => {
+            let text = format!("{:?}", answer.status);
+            let kind = text
+                .split(|c: char| !c.is_alphanumeric() && c != '_')
+                .next()
+                .unwrap_or("?");
+            eprintln!(
+                "probe-pair answer {} {kind} took={took} conn={conn}",
+                probe_t()
+            );
+        }
+        Err(LinkError::Refused(refusal)) => {
+            eprintln!(
+                "probe-pair answer {} refused:{:?} took={took} conn={conn}",
+                probe_t(),
+                refusal.code
+            );
+        }
+        Err(error) => {
+            eprintln!(
+                "probe-pair lost {} {} took={took} conn={conn}",
+                probe_t(),
+                probe_kind(error)
+            );
+        }
+    }
 }
 
 /// Waits at most `bound` for one question to a host, or one connection to it. A host that has not

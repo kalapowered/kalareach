@@ -37,6 +37,26 @@ use kr_protocol::invitation::{InviteEntry, InviteGrantKind};
 use kr_protocol::rights::ActionRight;
 use serde_json::json;
 
+/// Probe: milliseconds since the Unix epoch, the one clock of every probe line.
+pub fn probe_t() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|since| since.as_millis())
+        .unwrap_or(0)
+}
+
+/// Probe: the last ten letters and digits of an identifier's debug text, to join lines.
+pub fn probe_tail(text: &str) -> String {
+    let mut tail: Vec<char> = text
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .rev()
+        .take(10)
+        .collect();
+    tail.reverse();
+    tail.into_iter().collect()
+}
+
 /// How long a test waits for a step before it fails as stuck.
 pub const WATCHDOG: Duration = Duration::from_secs(60);
 
@@ -1230,6 +1250,13 @@ impl Companion {
                     .expect("the pairing screen's state");
                 reads += 1;
                 if until(&view["state"]) {
+                    eprintln!(
+                        "probe-pair reached {} waited={} reads={reads} state={} case={}",
+                        probe_t(),
+                        began.elapsed().as_millis(),
+                        view["state"]["state"].as_str().unwrap_or("?"),
+                        std::thread::current().name().unwrap_or("?")
+                    );
                     return view;
                 }
                 assert!(
@@ -1240,6 +1267,12 @@ impl Companion {
                 );
                 let name = view["state"]["state"].as_str().unwrap_or("?");
                 if seen.last().is_none_or(|(last, _)| last != name) {
+                    eprintln!(
+                        "probe-pair state {} {name} at={} case={}",
+                        probe_t(),
+                        began.elapsed().as_millis(),
+                        std::thread::current().name().unwrap_or("?")
+                    );
                     seen.push((name.to_owned(), began.elapsed().as_millis()));
                 }
                 tokio::time::sleep(Duration::from_millis(100)).await;
@@ -1412,7 +1445,13 @@ pub struct Awaiting {
 impl Awaiting {
     /// The owner approves, and the device ends paired.
     pub async fn approved(self, phone: &Phone, host: &Host, owner: &DeviceKeys) {
+        let probe_id = probe_tail(&format!("{:?}", self.invitation_id));
         self.approved_without_waiting(host, owner).await;
+        eprintln!(
+            "probe-pair approved {} inv={probe_id} case={}",
+            probe_t(),
+            std::thread::current().name().unwrap_or("?")
+        );
         phone
             .companion
             .reached(|state| state["state"] == "paired")
