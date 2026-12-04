@@ -62,6 +62,12 @@ const AFTER: &[u8] = b"kr-after-the-replacement";
 /// The identifier of the subscription request that replaces the first.
 const REPLACING: u64 = 1000;
 
+/// The most frames one reading loop of the case below takes before it gives up.
+///
+/// The stream the case reads is under ten frames long. A loop that reaches this many is reading a
+/// stream that does not end, and fails here instead of collecting it without bound.
+const FRAME_LIMIT: usize = 64;
+
 /// A session this test hosts, served on its own endpoint.
 struct Host {
     service: Arc<WorkerService>,
@@ -304,10 +310,21 @@ async fn a_subscription_replaced_part_way_through_a_frame_leaves_the_stream_whol
         .expect("the call reaches the worker")
         .expect("the first subscription succeeds");
     // The screen the first subscription is drawn, before anything else happens on this connection.
+    let mut frames = 0_usize;
     let mut old_next = loop {
-        if let ControlFrame::Notification(notification) =
-            next(&mut client, "before the first subscription's screen").await
-        {
+        let frame = next(&mut client, "before the first subscription's screen").await;
+        frames += 1;
+        assert!(
+            frames <= FRAME_LIMIT,
+            "the loop before the first subscription's screen read {frames} frames and found no \
+             notification: {:?}",
+            Order {
+                old_next: 0,
+                old_after: 0,
+                new_next: None,
+            }
+        );
+        if let ControlFrame::Notification(notification) = frame {
             break notification.sequence.get() + 1;
         }
     };
@@ -327,8 +344,20 @@ async fn a_subscription_replaced_part_way_through_a_frame_leaves_the_stream_whol
         .expect("the replacing request reaches the worker");
 
     // Anything before the answer is the first subscription's.
+    let mut frames = 0_usize;
     let answer = loop {
-        match next(&mut client, "before the answer to the replacing request").await {
+        let frame = next(&mut client, "before the answer to the replacing request").await;
+        frames += 1;
+        assert!(
+            frames <= FRAME_LIMIT,
+            "the loop before the answer read {frames} frames and found no answer: {:?}",
+            Order {
+                old_next,
+                old_after: 0,
+                new_next: None,
+            }
+        );
+        match frame {
             ControlFrame::Response(response) if response.request_id.get() == REPLACING => {
                 break response;
             }
@@ -381,11 +410,19 @@ async fn a_subscription_replaced_part_way_through_a_frame_leaves_the_stream_whol
         new_next: None,
     };
     let mut carried = Vec::new();
+    let mut frames = 0_usize;
     while !carries(&carried, AFTER) {
         let what = format!(
             "after the replacement, with the notifications in this order so far: {order:?}"
         );
-        let ControlFrame::Notification(notification) = next(&mut client, &what).await else {
+        let frame = next(&mut client, &what).await;
+        frames += 1;
+        assert!(
+            frames <= FRAME_LIMIT,
+            "the loop after the replacement read {frames} frames and the line has not arrived: \
+             {order:?}"
+        );
+        let ControlFrame::Notification(notification) = frame else {
             continue;
         };
         let sequence = notification.sequence.get();
