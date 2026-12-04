@@ -140,8 +140,19 @@ pub fn settle_list(tried: Tried) -> bool {
 /// its own stands the case down, or fails it where the run sets the variable. An answer that could
 /// not be read fails the case: it is no lack of the machine's namespace.
 #[must_use]
-pub fn settle_namespace_given(_answer: Result<bool, String>, _required: Option<&OsStr>) -> Settled {
-    Settled::Fail(String::new())
+pub fn settle_namespace_given(answer: Result<bool, String>, required: Option<&OsStr>) -> Settled {
+    const REASON: &str = "this process runs in a process namespace of its own, so its process \
+                          table is not the whole machine's";
+    match answer {
+        Ok(true) => Settled::Run,
+        Ok(false) if required.is_some() => Settled::Fail(format!(
+            "{INITIAL_PID_NAMESPACE_VARIABLE} is set and {REASON}"
+        )),
+        Ok(false) => Settled::StandDown(REASON.to_owned()),
+        Err(why) => Settled::Fail(format!(
+            "this process's process namespace could not be read: {why}"
+        )),
+    }
 }
 
 /// Acts on `answer` in the case that calls it: whether to run on, or nothing after the line that
@@ -152,8 +163,18 @@ pub fn settle_namespace_given(_answer: Result<bool, String>, _required: Option<&
 /// Panics where the run requires the machine's own process namespace and this process runs in
 /// another, or where the namespace could not be read.
 #[must_use]
-pub fn settle_namespace(_answer: Result<bool, String>) -> bool {
-    true
+pub fn settle_namespace(answer: Result<bool, String>) -> bool {
+    match settle_namespace_given(
+        answer,
+        std::env::var_os(INITIAL_PID_NAMESPACE_VARIABLE).as_deref(),
+    ) {
+        Settled::Run => true,
+        Settled::StandDown(reason) => {
+            super::stand_down(&reason);
+            false
+        }
+        Settled::Fail(message) => panic!("{message}"),
+    }
 }
 
 /// The text of this process's user map, where `/proc` gives one.

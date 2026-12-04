@@ -156,6 +156,19 @@ impl Machine {
     }
 }
 
+/// Whether this process runs in the initial process namespace, the one whose process table is the
+/// whole machine's and the only one [`Machine::open`] reads.
+///
+/// # Errors
+///
+/// Where this process's process namespace cannot be read.
+#[cfg(target_os = "linux")]
+pub fn in_initial_process_namespace() -> Result<bool, String> {
+    let namespace = std::fs::read_link("/proc/self/ns/pid")
+        .map_err(|error| format!("read this process's process namespace: {error}"))?;
+    Ok(namespace.as_os_str() == platform::WHOLE_MACHINE)
+}
+
 #[cfg(target_os = "linux")]
 mod platform {
     use std::collections::HashSet;
@@ -164,7 +177,7 @@ mod platform {
     use crate::procfs::Tree;
 
     /// The initial process namespace's identifier, which the kernel fixes.
-    const WHOLE_MACHINE: &str = "pid:[4026531836]";
+    pub(super) const WHOLE_MACHINE: &str = "pid:[4026531836]";
 
     pub struct Counts {
         /// The rate `/proc` prints times in.
