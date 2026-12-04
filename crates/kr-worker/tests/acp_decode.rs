@@ -35,6 +35,20 @@ fn member() -> AcpMember {
     }
 }
 
+/// The events that `core` has queued. A core gives at most one event for each frame it took, so
+/// the drain stops one past `frames` and the count is asserted before any event is used: a core
+/// that never runs dry fails here and does not fill the memory.
+fn queued_events(core: &mut Core, frames: usize) -> Vec<Event> {
+    let events: Vec<Event> = std::iter::from_fn(|| core.next_event())
+        .take(frames + 1)
+        .collect();
+    assert!(
+        events.len() <= frames,
+        "the core gives at most one event for each of {frames} frames, and gave more"
+    );
+    events
+}
+
 /// What a real core, with its session open, hands out for each of `updates` sent to it as the
 /// `update` member of a `session/update` of its session. Each case makes its own.
 fn through_core(updates: &[Value]) -> Vec<Value> {
@@ -56,13 +70,14 @@ fn through_core(updates: &[Value]) -> Vec<Value> {
         core.receive(frame.to_string().as_bytes(), clock.now());
     }
     drop(core.take_frames());
-    while core.next_event().is_some() {}
+    drop(queued_events(&mut core, handshake.len()));
     for update in updates {
         let frame = json!({"jsonrpc": "2.0", "method": "session/update",
             "params": {"sessionId": SESSION, "update": update}});
         core.receive(frame.to_string().as_bytes(), clock.now());
     }
-    std::iter::from_fn(|| core.next_event())
+    queued_events(&mut core, updates.len())
+        .into_iter()
         .filter_map(|event| match event {
             Event::Update(value) => Some(value),
             _ => None,
