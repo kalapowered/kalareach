@@ -497,10 +497,10 @@ async fn a_managed_create_launches_the_flags_its_package_declares() {
     daemon.stop();
 }
 
-/// Makes a managed create for zsh in `home` through the daemon and says what it is told: the case
-/// passes a launch that is undone, so the create is refused.
+/// Makes a managed create for zsh in `home` through the daemon and says what it is told: `Ok`
+/// where the session was created and the error's code where it was refused. The case asserts it.
 #[cfg(unix)]
-async fn the_managed_create_is_told(daemon: &Daemon, home: &Path) -> ErrorCode {
+async fn the_managed_create_is_told(daemon: &Daemon, home: &Path) -> Result<(), ErrorCode> {
     let mut request = create(daemon.environment_id, ShellMode::Managed, Some("zsh"));
     request.cwd = Nullable::some(home.display().to_string());
     daemon
@@ -514,8 +514,8 @@ async fn the_managed_create_is_told(daemon: &Daemon, home: &Path) -> ErrorCode {
         )
         .await
         .expect("reaches the daemon")
-        .expect_err("a launch that is undone is told so")
-        .code
+        .map(|_| ())
+        .map_err(|refused| refused.code)
 }
 
 /// The phase the daemon's registry holds for its one reservation.
@@ -554,7 +554,7 @@ async fn a_managed_create_whose_package_task_does_not_join_is_told_the_launch_fa
 
     let told = the_managed_create_is_told(&daemon, scratch.path()).await;
 
-    assert_eq!(told, ErrorCode::ResourceUnavailable);
+    assert_eq!(told, Err(ErrorCode::ResourceUnavailable));
     assert_eq!(the_reservations_phase(&daemon), "failed");
     assert!(!report.exists(), "the package's shell never started");
     daemon.stop();
@@ -594,7 +594,7 @@ async fn a_managed_create_whose_package_is_gone_at_its_claim_is_told_the_shell_c
         resume.send(()).expect("the rendezvous goes on");
     });
 
-    assert_eq!(told, ErrorCode::ShellIntegrationUnsupported);
+    assert_eq!(told, Err(ErrorCode::ShellIntegrationUnsupported));
     assert_eq!(the_reservations_phase(&daemon), "failed");
     assert!(!report.exists(), "the package's shell never started");
     daemon.stop();
