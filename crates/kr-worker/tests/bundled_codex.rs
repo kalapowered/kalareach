@@ -284,6 +284,11 @@ fn bundle() -> PathBuf {
 /// and it does not reach the doctor's `Gateway` answer. That a script is refused before it is
 /// hashed belongs to the executable readers, shown by
 /// `a_script_is_not_an_executable_this_host_holds` in the worker's `image` module.
+///
+/// KR-REQ-12.24: this shows the shipped Codex table alone: it compiles for the one listed build and
+/// is refused for another digest and for a version outside its range. It says nothing of the other
+/// seven shipped tables; the case in `bundled_agents.rs` whose name begins
+/// `kr_req_12_24_the_gateway_compiles` shows each of those.
 #[test]
 fn the_shipped_codex_table_compiles_for_the_listed_build_and_refuses_other_digests_and_versions() {
     let bundle = bundle();
