@@ -10128,12 +10128,27 @@ async fn a_write_the_phone_gave_up_on_is_settled_in_the_connections_book() {
     scene.link.hold_next_request(HostMethod::VoiceControl);
     scene.link.until_request_held().await;
     let written = scene.link.sent(HostMethod::VoiceControl);
+    // The held write is the heartbeat the link has not sent. On a loaded machine an action it did
+    // send, an earlier write or the call's opening context, can still stand on the book now and
+    // leave it on its own while the notice is waited for.
     let held: Vec<_> = session
         .submitted_actions()
         .await
         .iter()
+        .filter(|action| {
+            action.method == HostMethod::VoiceControl
+                && !scene
+                    .link
+                    .sent_actions(action.method)
+                    .contains(&action.action_id.to_string())
+        })
         .map(|action| action.action_id)
         .collect();
+    assert_eq!(
+        held.len(),
+        1,
+        "the heartbeat held at the writer is the one write the link has not sent: {held:?}"
+    );
     assert!(
         !held.is_empty(),
         "the held write is on the connection's book"
