@@ -2494,12 +2494,13 @@ fn cmd_and_powershell_run_in_the_folder_that_was_held_when_the_start_was_checked
 /// name is the first's without the last characters: the system, given the first's name without the
 /// prefix, would enter the second.
 struct Lookalikes {
-    /// Keeps the folders until the case ends.
-    _host: kr_ipc::testing::TempHost,
     /// The name of the held folder, with the prefix.
     held: std::path::PathBuf,
     /// The identity of the second folder, which the system would enter.
     sibling: (u64, u64),
+    /// Keeps the folders until the case ends. It is declared last, so the folders are removed
+    /// after every field that could hold one of them.
+    _host: kr_ipc::testing::TempHost,
 }
 
 impl Lookalikes {
