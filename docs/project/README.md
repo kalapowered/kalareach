@@ -1041,12 +1041,47 @@ tell the top from such a folder, the climb stops and places nothing, which count
 reservation: a host that does not say which mount a folder is on, a root that a later mount covers
 (after a bind of `/` onto `/` every climb of that process stops), a mount that was taken off while
 a folder in it is held, a folder held from outside the process's root, and a failed open of `/`,
-for example at the limit of open files. On Windows a session with no directory starts at the root of the system drive, or at the root of the current drive where
-the system cannot name its Windows directory. A daemon that starts opens the directories of the
+for example at the limit of open files. On Windows a session with no directory starts at the root of the volume the system's Windows
+directory is on. The host and the worker both read that root once, from the system and not from the
+`SystemDrive` variable or the worker's current drive, through one shared function. Where the system
+does not name its Windows directory no other folder stands in: the worker refuses a create that
+names no directory, in words that say a create that names one still works, and the host places
+such a session nowhere. A daemon that starts opens the directories of the
 sessions it finds alive together and waits five seconds at most for all of them before it goes on
 to serve. A session whose directory is still silent after that, such as one on a network mount
 that does not answer, counts against every reservation as well, until it closes or a later start
 places it.
+
+A session that names a directory is placed by the chain of that directory, nearest folder first,
+and the host sends that list to the worker with the launch. The worker opens the directory itself
+and refuses the start, before any process of the session exists, unless the chain it reads from
+what it opened is the list it was sent. When it is ready it reports the chain it started in, and
+the host compares that report with the list it registered, entry for entry, repeats included. A
+different list, or none, leaves the session placed nowhere, so it counts against every
+reservation, and one line says so. A worker that sees other mounts than the daemon does, for
+instance from another mount namespace, reads another chain and is refused.
+
+A start the host cannot verify is placed nowhere and is sent no list: the session starts as it
+always did, by the name it was given, and counts against every reservation. That is a directory
+the host cannot look at and, on Windows, one whose folders are not all on one local NTFS volume
+that gives each of them an identity of its own. The check is made when a session is placed, at a
+create and at a restart, and never when a writer or a hold looks at a folder, so a writer and a
+hold on such a volume are judged as before.
+
+While the host's look at the chain stands, the host keeps each folder of it open. It lets them go
+when the worker has reported or when the create stops waiting, however that happens. On Windows
+these handles share no delete access, so for that span no folder of the chain can be renamed or
+removed. The list is part of the launch specification, which is one control frame: when the list
+leaves too little room, command integrations are left out, and a list that does not fit even then
+fails the create. Each folder of the chain is one open file of the daemon for as long as the look
+is kept, and a look that cannot open one places nothing.
+
+The guarantee has an exception on Windows, which is not proof that the process entered the folder
+that was checked. The system creates the process in the folder by a path that begins with a drive
+letter, which it resolves when it creates the process, and it looks the shell's program up by name
+at the same moment, before the worker's second look. That second look reads a name again and shows
+a lasting substitution only. A change in what a drive letter or the program's name stands for
+between the worker's check and the creation is not seen.
 
 A session counts until its closure is recorded. Three cases end differently. In the first two the
 host waits for the kernel to say that the worker's process has ended; it asks for sixty seconds,
