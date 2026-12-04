@@ -1,0 +1,134 @@
+name: companion-pairing-probe
+
+# Runs the companion's phone upload test program on the macOS runner the gate uses, with the trace
+# lines of the pairing step printed in the log. A case of that program has once ended there with
+# the phone not paired within a minute, and the log said only that the screen stayed on
+# "reconnecting". The trace lines name the stop: each question the device asks the host and its
+# answer, the host's reading of that question, the device's dials, and the states the screen shows.
+# Each run is printed behind a line that names it, and every run is recorded; the last step fails
+# when any run failed. It starts only at a push to the branch that carries the trace lines.
+
+on:
+  push:
+    branches: ["proof/companion-pairing-probe-1"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  KR_REQUIRE_PLUGIN_FIXTURES: "1"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  probe:
+    name: probe
+    runs-on: macos-15
+    timeout-minutes: 180
+    env:
+      KR_ALLOW_ACCOUNT_LAUNCHD: "1"
+    steps:
+      - name: Check out
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        with:
+          version: 11.14.0
+
+      - name: Install Node
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 22.23.1
+          cache: pnpm
+
+      - name: Install the pinned toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+
+      - name: Restore the cargo cache
+        uses: ./.github/actions/cargo-cache-restore
+        with:
+          name: macos
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build the interface
+        run: pnpm -C apps/companion build
+
+      - name: Build the worker the native backend's session case starts
+        run: cargo build --locked -p kr-worker
+
+      - name: Build the test program
+        id: build
+        run: cargo test --locked -p companion-tauri --test phone_uploads --no-run
+
+      # The case alone, as often as the runner allows in the time: the case that stopped is the
+      # one named here.
+      - name: Run the case alone, 40 times
+        timeout-minutes: 45
+        env:
+          KR_REQUIRE_VIRTUAL_DISPLAY: "1"
+        run: |
+          set +e
+          results="$RUNNER_TEMP/runs.txt"
+          case_name=kr_req_23_41_a_draft_bound_again_after_the_cleanup_collected_it_is_left_alone
+          echo "processors: $(sysctl -n hw.ncpu)"
+          for i in $(seq 1 40); do
+            name="alone-$i"
+            echo "== run $name"
+            echo "-- load before: $(uptime)"
+            out="$RUNNER_TEMP/$name.txt"
+            cargo test --locked -p companion-tauri --test phone_uploads -- --exact "$case_name" --nocapture > "$out" 2>&1
+            rc=$?
+            grep -a -E '^probe-pair |^test .* \.\.\. (ok|FAILED)$|^test result: |panicked at' "$out" | cut -c1-600
+            echo "-- load after: $(uptime)"
+            echo "== run $name exit $rc"
+            echo "$name $rc" >> "$results"
+            rm -f "$out"
+          done
+          exit 0
+
+      # The whole program with the gate's own thread setting: no flag, so as many cases at once as
+      # the runner has processors.
+      - name: Run the whole program, 12 times
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 100
+        env:
+          KR_REQUIRE_VIRTUAL_DISPLAY: "1"
+        run: |
+          set +e
+          results="$RUNNER_TEMP/runs.txt"
+          for i in $(seq 1 12); do
+            name="program-$i"
+            echo "== run $name"
+            echo "-- load before: $(uptime)"
+            out="$RUNNER_TEMP/$name.txt"
+            cargo test --locked -p companion-tauri --test phone_uploads -- --nocapture > "$out" 2>&1
+            rc=$?
+            grep -a -E '^probe-pair |^test .* \.\.\. (ok|FAILED)$|^test result: |panicked at' "$out" | cut -c1-600
+            echo "-- load after: $(uptime)"
+            echo "== run $name exit $rc"
+            echo "$name $rc" >> "$results"
+            rm -f "$out"
+          done
+          exit 0
+
+      - name: Report the runs
+        if: ${{ !cancelled() }}
+        run: |
+          set +e
+          results="$RUNNER_TEMP/runs.txt"
+          if [ ! -f "$results" ]; then
+            echo "no run was recorded"
+            exit 1
+          fi
+          cat "$results"
+          total=$(wc -l < "$results" | tr -d ' ')
+          failed=$(awk '$2 != 0' "$results" | wc -l | tr -d ' ')
+          echo "runs recorded: $total of 52; runs that failed: $failed"
+          [ "$total" -eq 52 ] && [ "$failed" -eq 0 ]
