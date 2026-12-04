@@ -81,11 +81,13 @@ runs this wait. The command then says that the daemon did not start, why, where 
 a person can do.
 
 On Linux the manager can also answer the start command with a failure, as systemd up to version 255
-can for a daemon that ran and ended at once. The command then reads the manager once more and makes the same
-choice of process. If it has a number and the log holds this line with that number, it says what it
-says above, after one look at the log and with no wait. If the log holds no such line, it reports
-the failed command and names the process the manager started. If it has no number, it reports the
-failed command and says that the manager did not start the daemon.
+can for a daemon that ran and ended at once. The command then reads the manager once more and makes
+the same choice of process, except that a process that still runs counts only where the unit's start
+time grew past the earlier value, as it does for a retained one. If it has a number and the log
+holds this line with that number, it says what it says above, after one look at the log and with no
+wait. If the log holds no such line, it reports the failed command and names the process the manager
+started. If it has no number, it reports the failed command and says that the manager did not start
+the daemon.
 
 Where the command knows no number, as in the start through a Windows scheduled task or through a
 manager that names no process for this start, it waits out its bound, as it did before. After the
@@ -97,9 +99,10 @@ a line left by an earlier start of the same environment changes nothing.
 Two limits follow. The command compares numbers, not processes, so a line with the right number
 that another process of the same number wrote since the wait began is taken for the daemon's. And
 the Linux service start gives no number when both values the manager holds are 0, as for a unit it
-has collected; when the unit is active and its process ended before the command read it; and when
-the manager skipped the start, so that the last run is an earlier one. The answer then comes after
-the bound, not within seconds.
+has collected; when the start request finds the unit already active and that process ends before
+the command reads the manager; when the manager skipped the start, so that the last run is an
+earlier one; and when a manager read fails or gives no answer within 10 seconds. The answer then
+comes after the bound, not within seconds.
 
 The call runs `sodium_init` once and then compares with the linked library's own accessors the
 lengths of the X25519 agreement output and scalar, the `crypto_box` public key, secret key, seed,
