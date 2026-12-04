@@ -4702,14 +4702,25 @@ fn an_admitted_claim(
 }
 
 /// The refusal of a claim whose row it wrote gives back the worker's folder and ends the bridge's
-/// member for the session, and a refusal of a row that is no longer `claimed` does neither: the
-/// row was fenced by a second claim, and the folder and the member are that question's until it is
-/// answered.
+/// member for the session. A refusal of a row that is no longer `claimed` does neither: the row was
+/// fenced by a second claim, and the folder and the member are that question's until it is
+/// answered. Nor does a refusal whose write the registry refused: the row stays `claimed`, and so
+/// do the folder and the member.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_refusal_cleans_up_only_where_it_wrote_its_row() {
-    let (_temp, controller, _asked) = daemon().await;
+    /// What the refusal meets when it comes to write its row.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Row {
+        /// A row that is still `claimed`, and a registry that takes the write.
+        Written,
+        /// A row that a second claim fenced.
+        Fenced,
+        /// A row that is still `claimed`, and a registry that refuses the write.
+        WriteRefused,
+    }
+    let (temp, controller, _asked) = daemon().await;
     let actor_id = kr_protocol::ids::ActorId::new("local:test").expect("a principal");
-    for fenced_first in [false, true] {
+    for row in [Row::Written, Row::Fenced, Row::WriteRefused] {
         let reservation = seed_claim(&controller, &actor_id).await;
         let session_id = reservation.session_id;
         let (claim, process) = an_admitted_claim(&reservation);
@@ -4719,13 +4730,17 @@ async fn a_refusal_cleans_up_only_where_it_wrote_its_row() {
         controller
             .plugin_bridge
             .claimed(session_id, Some(process.clone()));
-        if fenced_first {
-            controller
-                .registry
-                .lock()
-                .await
-                .fence(reservation.reservation_id)
-                .expect("the row is fenced");
+        match row {
+            Row::Written => {}
+            Row::Fenced => {
+                controller
+                    .registry
+                    .lock()
+                    .await
+                    .fence(reservation.reservation_id)
+                    .expect("the row is fenced");
+            }
+            Row::WriteRefused => refuse_the_move_to_failed(&temp),
         }
 
         let told = controller
@@ -4745,29 +4760,40 @@ async fn a_refusal_cleans_up_only_where_it_wrote_its_row() {
             .expect("reads")
             .expect("the row is there")
             .phase;
-        if fenced_first {
-            assert_eq!(phase, LaunchPhase::Fenced, "a fence is kept");
-            assert!(
-                controller.plugin_bridge.holds(session_id),
-                "the member stays where the refusal wrote nothing"
-            );
-            assert!(
-                folder.exists(),
-                "the folder stays where the refusal wrote nothing"
-            );
-        } else {
-            assert_eq!(phase, LaunchPhase::Failed, "the claim is undone");
-            assert!(
-                !controller.plugin_bridge.holds(session_id),
-                "the member ends where the refusal wrote its row"
-            );
-            // Where a worker still holds its folder on Windows the removal can fail, and what is
-            // left is empty and is taken by the daemon's sweep at its start.
-            #[cfg(unix)]
-            assert!(
-                !folder.exists(),
-                "the folder is given back where the refusal wrote its row"
-            );
+        match row {
+            Row::Written => {
+                assert_eq!(phase, LaunchPhase::Failed, "the claim is undone");
+                assert!(
+                    !controller.plugin_bridge.holds(session_id),
+                    "the member ends where the refusal wrote its row"
+                );
+                // Where a worker still holds its folder on Windows the removal can fail, and what
+                // is left is empty and is taken by the daemon's sweep at its start.
+                #[cfg(unix)]
+                assert!(
+                    !folder.exists(),
+                    "the folder is given back where the refusal wrote its row"
+                );
+            }
+            Row::Fenced | Row::WriteRefused => {
+                let (kept, said) = if row == Row::Fenced {
+                    (LaunchPhase::Fenced, "a fence is kept")
+                } else {
+                    (
+                        LaunchPhase::Claimed,
+                        "a refused write leaves the row as it was",
+                    )
+                };
+                assert_eq!(phase, kept, "{said}");
+                assert!(
+                    controller.plugin_bridge.holds(session_id),
+                    "the member stays where the refusal wrote nothing"
+                );
+                assert!(
+                    folder.exists(),
+                    "the folder stays where the refusal wrote nothing"
+                );
+            }
         }
     }
 }
@@ -4808,11 +4834,13 @@ async fn a_refusal_waits_for_the_reservation_hold_before_it_writes_its_row() {
         assert!(!refusing.is_finished(), "the refusal waits for the hold");
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
+    // A refusal that took the registry's lock before it waited for the hold would keep the lock
+    // while it waits, and this read would wait with it: the bound turns that into a failure.
+    let registry = tokio::time::timeout(Duration::from_secs(10), controller.registry.lock())
+        .await
+        .expect("the registry's lock is free while the refusal waits for the hold");
     assert_eq!(
-        controller
-            .registry
-            .lock()
-            .await
+        registry
             .reservation(reservation.reservation_id)
             .expect("reads")
             .expect("the row is there")
@@ -4820,6 +4848,7 @@ async fn a_refusal_waits_for_the_reservation_hold_before_it_writes_its_row() {
         LaunchPhase::Claimed,
         "the row is not written while another holder has the reservation"
     );
+    drop(registry);
 
     drop(held);
     refusing.await.expect("the refusal ends");
