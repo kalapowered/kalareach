@@ -1,0 +1,155 @@
+name: companion-pairing-probe
+
+# Runs the gate's own command for the companion's native backend on the macOS runner, again and
+# again, with the trace lines of the pairing step printed for each run. A case of the phone upload
+# test program has once ended in that command with the phone not paired within a minute, and the
+# log said only that the screen stayed on "reconnecting". The same program run alone, and run as
+# a program of its own with the trace lines, did not end that way in 52 runs on this runner, so
+# this run takes the one shape those runs lacked: the program runs inside the gate's command, after
+# the gate's earlier steps of the job and after a build of every test program of both packages.
+# The log stays small: for each run it keeps the program names, the result lines, the panic lines
+# and a table of the trace lines (the questions asked and answered, the longest wait between a
+# question and its answer, and the largest wait of the screen); only a run that failed prints all
+# its trace lines. Every run is recorded, and the last step fails when any run failed. It starts
+# only at a push to the branch that carries the trace lines.
+
+on:
+  push:
+    branches: ["proof/companion-pairing-probe-2"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  KR_REQUIRE_PLUGIN_FIXTURES: "1"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  probe:
+    name: probe
+    runs-on: macos-15
+    timeout-minutes: 180
+    env:
+      KR_ALLOW_ACCOUNT_LAUNCHD: "1"
+    steps:
+      - name: Check out
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: What the disk holds
+        continue-on-error: true
+        timeout-minutes: 5
+        run: bash scripts/disk-report.sh begin "the image as it arrives"
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        with:
+          version: 11.14.0
+
+      - name: Install Node
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 22.23.1
+          cache: pnpm
+
+      - name: Install the pinned toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+
+      - name: Restore the cargo cache
+        uses: ./.github/actions/cargo-cache-restore
+        with:
+          name: macos
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Lint and type-check the interface
+        run: |
+          pnpm -C apps/companion lint
+          pnpm -C apps/companion typecheck
+
+      - name: Test the interface
+        run: pnpm -C apps/companion test
+
+      - name: Build the interface
+        run: pnpm -C apps/companion build
+
+      - name: Build the worker the native backend's session case starts
+        id: worker
+        run: cargo build --locked -p kr-worker
+
+      # The two macOS steps the gate runs before the native backend's tests: the desktop-bound
+      # worker's checks, which leave an application open, and the shell check. They stand here so
+      # that the runs below start in the state the gate's own run starts in.
+      - name: A desktop-bound worker's checks leave the runner's desktop as they found it, bar the instance the launch leaves open
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
+        run: cargo test --locked -p kr-worker --test desktop_hosted -- --nocapture --ignored --exact a_desktop_bound_workers_checks_leave_the_other_application_the_terminal_an
+
+      - name: The shell this system ships ends a job through its own table and nothing else
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: |
+          /bin/bash --version | head -n 1
+          /bin/bash scripts/lib/owned-processes-check.sh
+
+      # The gate's command, as many times as the job's time allows: a run starts only while a whole
+      # run of 40 minutes still fits in the step's limit of 140 minutes.
+      - name: Run the native backend's tests, as often as the time allows
+        if: ${{ !cancelled() && steps.worker.outcome == 'success' }}
+        timeout-minutes: 140
+        env:
+          KR_REQUIRE_VIRTUAL_DISPLAY: "1"
+        run: |
+          set +e
+          results="$RUNNER_TEMP/runs.txt"
+          started=$SECONDS
+          i=0
+          echo "processors: $(sysctl -n hw.ncpu)"
+          while [ $((SECONDS - started + 40 * 60)) -le $((140 * 60)) ]; do
+            i=$((i + 1))
+            name="gate-$i"
+            echo "== run $name"
+            echo "-- load before: $(uptime)"
+            out="$RUNNER_TEMP/$name.txt"
+            cargo test --locked -p companion-tauri -p kr-client -- --nocapture > "$out" 2>&1
+            rc=$?
+            grep -a -E 'Running|^test result: |panicked at|\.\.\. FAILED$' "$out" | cut -c1-300
+            echo "-- load after: $(uptime)"
+            awk '
+              /^probe-pair ask /{asks++}
+              /^probe-pair answer /{answers++; for (k = 1; k <= NF; k++) if ($k ~ /^took=/) {v = substr($k, 6) + 0; if (v > longest) longest = v}}
+              /^probe-pair lost /{lost++}
+              /^probe-pair reconnecting /{reconnecting++}
+              /^probe-pair reached /{for (k = 1; k <= NF; k++) if ($k ~ /^waited=/) {v = substr($k, 8) + 0; if (v > waited) waited = v}}
+              END {printf "probe table: asked %d answered %d lost %d reconnecting %d longest answer %d ms largest wait %d ms\n", asks, answers, lost, reconnecting, longest, waited}
+            ' "$out"
+            if [ "$rc" -ne 0 ]; then
+              echo "== trace lines of $name, which failed"
+              grep -a '^probe-pair ' "$out" | cut -c1-400
+            fi
+            echo "== run $name exit $rc"
+            echo "$name $rc" >> "$results"
+            rm -f "$out"
+            bash scripts/disk-report.sh step "run $i of the native backend's tests" || true
+          done
+          exit 0
+
+      - name: Report the runs
+        if: ${{ !cancelled() }}
+        run: |
+          set +e
+          results="$RUNNER_TEMP/runs.txt"
+          if [ ! -f "$results" ]; then
+            echo "no run was recorded"
+            exit 1
+          fi
+          cat "$results"
+          total=$(wc -l < "$results" | tr -d ' ')
+          failed=$(awk '$2 != 0' "$results" | wc -l | tr -d ' ')
+          echo "runs recorded: $total; runs that failed: $failed"
+          [ "$failed" -eq 0 ]
