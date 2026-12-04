@@ -90,6 +90,11 @@ jobs:
       # names another, and the report reads that line as Skipped, never as a pass. Here a runner
       # whose namespace leaves those users out fails it.
       KR_REQUIRE_MAPPED_USERS: "1"
+      # The checks that read the whole machine's process table stand down with a printed reason
+      # where this process runs in a process namespace of its own, and the report reads that line
+      # as Skipped, never as a pass. Here a runner whose process namespace is not the machine's
+      # fails them.
+      KR_REQUIRE_INITIAL_PID_NAMESPACE: "1"
       # The evidence directory: inside the platform's temporary directory, new for the run.
       KR_TEST_ARTIFACTS_DIR: /tmp/kr-conformance-evidence
     steps:
