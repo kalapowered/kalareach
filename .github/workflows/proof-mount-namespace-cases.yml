@@ -1,0 +1,143 @@
+# Runs the step of core-ci.yml that holds the mount checks, and nothing else: the step is copied
+# unchanged from the rust job, after the same checkout and the same pinned toolchain. A push to a
+# `proof/**` branch starts the job below. The step lifts the runner's restriction on unprivileged
+# user namespaces for its own length, runs each listed check alone in a namespace of its own and
+# fails where a check cannot run there.
+name: proof-mount-namespace-cases
+
+on:
+  push:
+    branches: ["proof/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: proof-mount-namespace-cases-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  mount-checks:
+    name: the mount checks on Ubuntu 24.04
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Check out
+        timeout-minutes: 5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: Install the pinned toolchain
+        timeout-minutes: 10
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+          cargo --version
+
+      - name: Mount checks inside a mount namespace of this account's own
+        # Whatever the steps before it did, like the boundary step above.
+        if: ${{ !cancelled() }}
+        timeout-minutes: 100
+        env:
+          # The climb's checks stand down with a printed reason where no namespace can be made,
+          # and pass. Here a runner that cannot make one fails them.
+          KR_REQUIRE_MOUNT_NAMESPACE: "1"
+        run: |
+          set -euo pipefail
+          restriction=kernel.apparmor_restrict_unprivileged_userns
+          # Each check is its package, its test target (`lib` for the unit tests) and its name.
+          checks=(
+            "kr-changeset capture a_file_mounted_inside_this_repository_s_own_data_is_not_captured_around"
+            "kr-changeset capture a_tree_reached_on_another_mount_is_not_taken_for_this_one"
+            "kr-changeset capture two_views_of_one_directory_are_both_looked_through"
+            "kr-transfer authority a_mount_placed_while_reads_resolve_never_reaches_the_other_tree"
+            "kr-transfer authority a_removal_stops_before_a_directory_mounted_into_the_tree"
+            "kr-project locations bind_mount_and_cross_device_grafts_are_refused"
+            "kr-project locations recursive_removal_refuses_a_grafted_mount"
+            "kr-transfer filesystems a_staging_directory_on_another_filesystem_is_refused_whatever_its_numbers"
+            "kr-transfer filesystems a_scope_on_another_filesystem_is_refused_whatever_its_numbers"
+            "kr-transfer filesystems a_directory_on_another_filesystem_is_not_the_recorded_one_whatever_its_numbers"
+            "kr-project workspaces a_registered_repository_on_another_filesystem_is_refused_whatever_its_numbers"
+            "kr-project workspaces a_workspace_tree_on_another_filesystem_is_not_removed_whatever_its_numbers"
+            "kr-project locations owner_cleanup_does_not_remove_a_staging_directory_on_another_filesystem"
+            "kr-project lib git::tests::a_directory_on_another_filesystem_is_not_taken_away_as_the_one_this_host_made"
+            "kr-changeset filesystems a_workspace_on_another_filesystem_is_not_opened_whatever_its_numbers"
+            "kr-changeset filesystems a_materialisation_on_another_filesystem_is_not_read_or_emptied_whatever_its_numbers"
+            "kr-changeset filesystems a_directory_bound_into_a_materialisation_from_its_own_filesystem_is_not_changed_by_its_release"
+            "kr-changeset apply a_staged_name_on_another_filesystem_is_left_where_it_is_whatever_its_numbers"
+            "kr-project workspaces a_workspace_tree_on_another_filesystem_is_not_read_whatever_its_numbers"
+            "kr-project workspaces a_filesystem_mounted_over_a_registered_subdirectory_is_not_read_as_it"
+            "kr-project workspaces a_directory_bound_over_a_registered_subdirectorys_parent_is_not_read_as_it"
+          )
+          # The climb's checks are not ignored, so they are run without `--ignored`; each is a case
+          # of kr-transfer's unit tests.
+          climb_checks=(
+            a_folder_bound_onto_its_own_child_keeps_the_folders_above_it_in_the_chain
+            nested_binds_of_the_root_keep_the_folders_above_the_first_bind_in_the_chain
+            a_bind_taken_off_while_a_folder_in_it_is_held_gives_no_chain
+            a_cover_over_the_root_stops_the_climb_that_reaches_it
+            a_folder_held_from_outside_the_root_of_the_process_gives_no_chain
+          )
+          log="$RUNNER_TEMP/mount-checks.log"
+          : >"$log"
+          before="$(sysctl -n "$restriction")"
+          echo "$restriction is $before"
+          if unshare -r -m true; then
+            echo "before the change: unshare -r -m was given"
+          else
+            echo "before the change: unshare -r -m was refused"
+          fi
+          # However the step ends from here on, the runner's own setting is put back first, and a
+          # setting that could not be put back fails the step.
+          put_back() {
+            local status=$?
+            if ! sudo sysctl -w "$restriction=$before"; then
+              echo "$restriction could not be put back to $before" >&2
+              status=1
+            fi
+            exit "$status"
+          }
+          trap put_back EXIT
+          sudo sysctl -w "$restriction=0"
+          if ! unshare -r -m true; then
+            echo "after the change: unshare -r -m was still refused" >&2
+            exit 1
+          fi
+          echo "after the change: unshare -r -m was given"
+          failed=0
+          passed=0
+          for entry in "${checks[@]}"; do
+            read -r package target check <<<"$entry"
+            selector=(--test "$target")
+            if [ "$target" = lib ]; then selector=(--lib); fi
+            : >"$log"
+            ran=0
+            cargo test --locked -p "$package" "${selector[@]}" -- --ignored --exact --color never \
+              "$check" 2>&1 | tee "$log" || ran=1
+            if [ "$ran" -eq 0 ] && grep -q -E '^test result: ok\. 1 passed; 0 failed' "$log"; then
+              passed=$((passed + 1))
+            else
+              echo "$check did not pass" >&2
+              failed=1
+            fi
+          done
+          for check in "${climb_checks[@]}"; do
+            : >"$log"
+            ran=0
+            cargo test --locked -p kr-transfer --lib -- --exact --color never \
+              "authority::tests::climb::$check" 2>&1 | tee "$log" || ran=1
+            if [ "$ran" -eq 0 ] && grep -q -E '^test result: ok\. 1 passed; 0 failed' "$log"; then
+              passed=$((passed + 1))
+            else
+              echo "$check did not pass" >&2
+              failed=1
+            fi
+          done
+          total=$((${#checks[@]} + ${#climb_checks[@]}))
+          echo "$passed of the $total mount checks passed"
+          [ "$failed" -eq 0 ] && [ "$passed" -eq "$total" ]
