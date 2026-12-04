@@ -12,9 +12,11 @@
 //! | `oversize` | What a line over the bound is, read from its first bytes |
 //! | `text` | The rule that refuses a prompt an agent would run as a command of its own |
 //! | `approval` | What a person's answer to an approval request becomes on the wire |
+//! | `answer_receipt` | What the receipt of an answer to an approval request reads after the agent's frames and the clock |
 //! | `core` | The state machine: the handshake, the session, prompts, cancel and the refusals |
 //! | `link` | The core joined to the agent's pipes |
 
+pub mod answer_receipt;
 pub mod approval;
 pub mod core;
 pub mod frame;
