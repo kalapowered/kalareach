@@ -15,12 +15,14 @@
 //! | `approval` | What a person's answer to an approval request becomes on the wire |
 //! | `answer_receipt` | What the receipt of an answer to an approval request reads after the agent's frames and the clock |
 //! | `core` | The state machine: the handshake, the session, prompts, cancel and the refusals |
+//! | `decode` | What an update of the session becomes: the items a person reads, kept inside the log's bounds, and a notice for what is dropped |
 //! | `link` | The core joined to the agent's pipes |
 
 pub mod answer_receipt;
 pub mod approval;
 pub mod cancel;
 pub mod core;
+pub mod decode;
 pub mod frame;
 pub mod link;
 pub(crate) mod ops;
