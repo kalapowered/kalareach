@@ -5524,12 +5524,12 @@ fn every_job_of_the_conformance_workflow_builds_without_debug_information() {
 }
 
 /// The landing workflow's rust job, the legs of its rust-tests job and its contract-tests job build
-/// their test programs and keep them in a target directory each, and the symbol tables are the
-/// greater part of what those programs hold. Their profiles drop them, so that the disk the job
-/// runs on has room for the tests as the workspace grows, and so that each copy that the upgrade
-/// suite of the contract job makes of this tree's programs is smaller. Taking the two settings out
-/// is a decision about that room, so they are held here, in each job's own `env` map, where every
-/// step that builds has them.
+/// their test programs and keep them in a target directory each, and the symbol tables are a large
+/// part of what those programs hold. Their profiles drop them, so that the disk the job runs on has
+/// room for the tests as the workspace grows, and so that each copy that the upgrade suite of the
+/// contract job makes of this tree's programs is smaller. Taking the two settings out is a decision
+/// about that room, so they are held here, in each job's own `env` map, where every step that
+/// builds has them.
 #[test]
 fn the_rust_job_builds_its_test_programs_without_symbol_tables() {
     let workflow = fs::read_to_string(repository().join(".github/workflows/core-ci.yml"))
@@ -5540,7 +5540,8 @@ fn the_rust_job_builds_its_test_programs_without_symbol_tables() {
     );
     // The `rust-tests` and `contract-tests` jobs build their own test programs, each in its own
     // target directory, so each sets the same two lines in its own `env` as the `rust` job does.
-    // The contract job's upgrade suite copies the programs it builds, so each copy is smaller.
+    // The contract job builds the programs of this tree and its upgrade suite copies them, so each
+    // copy is smaller.
     for name in ["rust", "rust-tests", "contract-tests"] {
         let environment = job_environment(&job(&workflow, name));
         for variable in [

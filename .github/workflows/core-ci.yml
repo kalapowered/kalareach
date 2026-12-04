@@ -1536,7 +1536,7 @@ jobs:
     # the upgrade suite copies, carry none, so each copy is smaller. A backtrace asked for in a run
     # names no function; to get the names back, run again without these two lines or rebuild the
     # program where it failed. The release before, which the suite builds from its own commit, is
-    # built with its own settings and is not stripped.
+    # built with its own settings and keeps its symbol tables.
     env:
       CARGO_PROFILE_DEV_STRIP: symbols
       CARGO_PROFILE_TEST_STRIP: symbols
