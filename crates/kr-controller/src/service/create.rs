@@ -1060,6 +1060,12 @@ impl Controller {
                 return Err(ControllerError::Supervision { detail });
             }
         };
+        {
+            let mut registry = self.registry.lock().await;
+            registry.record_launch(reservation.reservation_id, &identity)?;
+        }
+        // The error stands after the record is written, so that the process it names can still be
+        // found by whatever ends what a run started.
         #[cfg(feature = "testing")]
         if self
             .next_record_launch_fails
@@ -1068,10 +1074,6 @@ impl Controller {
             return Err(ControllerError::registry(
                 "the launch could not be recorded",
             ));
-        }
-        {
-            let mut registry = self.registry.lock().await;
-            registry.record_launch(reservation.reservation_id, &identity)?;
         }
 
         let ready =

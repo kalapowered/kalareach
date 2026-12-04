@@ -115,7 +115,8 @@ impl Controller {
             .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
-    /// Makes the next record of a launch fail.
+    /// Makes the next create end with the error of a launch that could not be recorded, after the
+    /// launch is recorded.
     #[cfg(feature = "testing")]
     pub fn fail_the_next_record_launch(&self) {
         self.next_record_launch_fails
