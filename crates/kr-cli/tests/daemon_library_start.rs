@@ -210,11 +210,20 @@ fn a_service_start_whose_daemon_cannot_start_its_library_says_so_in_seconds() {
             .map(String::as_str)
             .collect::<Vec<_>>(),
     );
+    // The time is the command's, taken before the manager is read for the message.
+    let took = began.elapsed();
     let held = what_the_manager_holds(&manager, &host);
-    assert_eq!(output.status.code(), Some(1), "{said}");
-    assert_eq!(said["ok"], false, "{said}");
-    assert_eq!(said["code"], "ENVIRONMENT_UNAVAILABLE", "{said}");
-    assert_eq!(said["exit_code"], 1, "{said}");
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{said}\nthe manager held: {held}"
+    );
+    assert_eq!(said["ok"], false, "{said}\nthe manager held: {held}");
+    assert_eq!(
+        said["code"], "ENVIRONMENT_UNAVAILABLE",
+        "{said}\nthe manager held: {held}"
+    );
+    assert_eq!(said["exit_code"], 1, "{said}\nthe manager held: {held}");
     // It says what a command says of a daemon that did not start, with the daemon's log, and says it
     // as soon as the manager's daemon has ended, not at the bound of its wait. The expected message
     // is the words of a library that did not start; a wait that ran its bound says "did not answer
@@ -224,20 +233,22 @@ fn a_service_start_whose_daemon_cannot_start_its_library_says_so_in_seconds() {
         message.starts_with(WORDS_BEGIN),
         "{message}\nthe manager held: {held}"
     );
-    assert!(message.ends_with(WORDS_END), "{message}");
+    assert!(
+        message.ends_with(WORDS_END),
+        "{message}\nthe manager held: {held}"
+    );
     assert!(
         message.contains("controller.log"),
-        "it names the daemon's log: {message}"
+        "it names the daemon's log: {message}\nthe manager held: {held}"
     );
     assert!(
         !message.contains("seconds"),
-        "it did not wait out a bound: {message}"
+        "it did not wait out a bound: {message}\nthe manager held: {held}"
     );
     assert!(
-        began.elapsed() < SECONDS,
-        "it said so after {:?}, which is the bound's order and not the daemon's end\nthe manager \
-         held: {held}",
-        began.elapsed()
+        took < SECONDS,
+        "it said so after {took:?}, which is the bound's order and not the daemon's end\nthe \
+         manager held: {held}"
     );
 }
 
@@ -279,11 +290,25 @@ enum Wrapped {
     FailsTheStartWithoutRunningIt,
 }
 
+/// How long the `systemctl` of a case holds the read that follows a start request, by the clock.
+/// The product bounds that read at ten seconds, and the hold, with the one nested command that can
+/// run past it, is clearly shorter.
+#[cfg(target_os = "linux")]
+const HOLD_SECONDS: u32 = 5;
+
+/// The bound of each `systemctl` command that the wrapper itself runs, in seconds.
+#[cfg(target_os = "linux")]
+const NESTED_SECONDS: u32 = 2;
+
 /// A directory with a `systemctl` that runs the real one and changes only what `how` says. In every
-/// form the first `show` that follows a `start` is held, for at most ten seconds, until the real
-/// manager reports no main process for the unit: the daemon has ended when the command reads which
-/// process it started, whatever the load of the machine. The script is written aside as text and
-/// placed by a process of its own, as the recording tools are.
+/// form the first `show` that follows a `start` is held, for at most `HOLD_SECONDS` by the clock,
+/// until the real manager reports no main process for the unit: the daemon has ended when the
+/// command reads which process it started, whatever the load of the machine. A form that means "the
+/// start succeeded" hands on the real `start` command's status, except where that command failed
+/// and the manager's own properties show that the unit was executed: a manager can fail the start
+/// job of a daemon that ran and ended at once, and the form then answers 0, so that the case sees
+/// the successful start it stands for. The real command's status is written to `start-status`. The
+/// script is written aside as text and placed by a process of its own, as the recording tools are.
 #[cfg(target_os = "linux")]
 fn a_systemctl_wrapped(root: &Path, how: Wrapped) -> PathBuf {
     let directory = root.join("wrapped-systemctl");
@@ -302,7 +327,14 @@ fn a_systemctl_wrapped(root: &Path, how: Wrapped) -> PathBuf {
     };
     let after_the_run = match how {
         Wrapped::FailsTheStartAfterRunningIt => format!("{fails}status=1; fi\n"),
-        _ => String::new(),
+        Wrapped::FailsTheStartWithoutRunningIt => String::new(),
+        Wrapped::HoldsTheRead | Wrapped::HoldsTheReadAndTheStartTime => format!(
+            "if [ \"$starting\" = yes ] && [ \"$status\" != 0 ]; then\n\
+             \x20 began=$(timeout {NESTED_SECONDS} systemctl --user show \
+             --property=ExecMainStartTimestampMonotonic --value \"$last\")\n\
+             \x20 if [ -n \"$began\" ] && [ \"$began\" != 0 ]; then status=0; fi\n\
+             fi\n"
+        ),
     };
     let text = directory.join("systemctl.text");
     std::fs::write(
@@ -319,25 +351,26 @@ fn a_systemctl_wrapped(root: &Path, how: Wrapped) -> PathBuf {
              for argument in \"$@\"; do\n\
              \x20 [ \"$argument\" = show ] && shows=yes\n\
              done\n\
+             for last; do :; done\n\
              if [ \"$shows\" = yes ] && [ -e {asked} ] && [ ! -e {held} ]; then\n\
              \x20 : > {held}\n\
-             \x20 for last; do :; done\n\
-             \x20 turns=0\n\
-             \x20 while [ \"$turns\" -lt 100 ]; do\n\
-             \x20   [ \"$(systemctl --user show --property=MainPID --value \"$last\")\" = 0 ] && break\n\
-             \x20   turns=$((turns + 1))\n\
+             \x20 until=$(( $(date +%s) + {HOLD_SECONDS} ))\n\
+             \x20 while [ \"$(date +%s)\" -lt \"$until\" ]; do\n\
+             \x20   [ \"$(timeout {NESTED_SECONDS} systemctl --user show --property=MainPID --value \"$last\")\" = 0 ] && break\n\
              \x20   sleep 0.1\n\
              \x20 done\n\
              fi\n\
              {before_the_run}\
              systemctl \"$@\" > \"$out\"\n\
              status=$?\n\
+             if [ \"$starting\" = yes ]; then echo \"$status\" > {start_status}; fi\n\
              {after_the_run}\
              {print}\
              exit $status\n",
             out = quoted("shown"),
             asked = quoted("start-asked"),
             held = quoted("read-held"),
+            start_status = quoted("start-status"),
         ),
     )
     .expect("writes the holding systemctl");
@@ -345,15 +378,48 @@ fn a_systemctl_wrapped(root: &Path, how: Wrapped) -> PathBuf {
     directory
 }
 
-/// Starts the daemon of a release whose daemon cannot start its library through a user service
-/// manager of the case's own, with `systemctl` as the wrapper in the directory `wrapper` makes (it is
-/// given the case's folder) put first on the start command's `PATH`, and returns what the command
-/// said, with how long it took. A host with no user service manager says so, as the cases above do,
+/// The daemon that the manager is asked to start.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy)]
+enum Daemon {
+    /// The real daemon, whose security library cannot start: it writes its library line and ends.
+    CannotStartItsLibrary,
+    /// A program that ends with status 1 at once and writes no line.
+    EndsAtOnce,
+}
+
+/// What a command that starts the daemon through the case's own manager said and took, and what the
+/// manager held afterwards.
+#[cfg(target_os = "linux")]
+struct Through {
+    output: Output,
+    said: Value,
+    took: Duration,
+    /// The environment's id.
+    id: String,
+    /// The process of the unit's last execution as the manager holds it, `ExecMainPID`, which is
+    /// the process the manager started for the command where the start ran a daemon.
+    process: Option<u32>,
+}
+
+/// The command that restarts the control daemon, and so starts one where none runs.
+#[cfg(target_os = "linux")]
+fn restart_arguments(_host: &Host) -> Vec<String> {
+    ["--json", "host", "restart"].map(str::to_owned).to_vec()
+}
+
+/// Starts the daemon through a user service manager of the case's own with the command that
+/// `arguments` gives, with `systemctl` as the wrapper in the directory `wrapper` makes (it is given
+/// the case's folder) put first on the command's `PATH`, and returns what the command said, with how
+/// long it took. The real start command's status and the manager's version are printed, so that a
+/// case that fails shows them. A host with no user service manager says so, as the cases above do,
 /// and gets none.
 #[cfg(target_os = "linux")]
 fn a_service_start_through(
+    daemon: Daemon,
+    arguments: fn(&Host) -> Vec<String>,
     wrapper: impl FnOnce(&Path) -> PathBuf,
-) -> Option<(Output, Value, Duration)> {
+) -> Option<Through> {
     let host = Host::bare();
     let home = host.scratch("home");
     let manager = match user_manager::UserManager::start(&home, host.tree.holder()) {
@@ -363,20 +429,30 @@ fn a_service_start_through(
             return None;
         }
     };
-    let one = with_keys_in_files(Assembled::at_this_level("0.1.0+aaaaaaaaaaaa", 1));
+    let one = Assembled::at_this_level("0.1.0+aaaaaaaaaaaa", 1);
+    let one = match daemon {
+        Daemon::CannotStartItsLibrary => with_keys_in_files(one),
+        Daemon::EndsAtOnce => one.with_program(
+            "kr-controller",
+            "#!/bin/sh\ncase \"$1\" in --version) echo kr-controller; exit 0;; esac\nexit 1\n"
+                .as_bytes(),
+        ),
+    };
     host.install(&one);
-    let daemon = daemon_image(&host, &one);
     let _taken_out_again = TakenOut(&manager);
-    let set = user_manager::bounded(
-        manager.systemctl(&["set-environment", &format!("{DOWN}={}", daemon.display())]),
-        user_manager::TEARDOWN_BOUND,
-    )
-    .expect("the manager answers");
-    assert!(
-        set.status.success(),
-        "{}",
-        String::from_utf8_lossy(&set.stderr)
-    );
+    if matches!(daemon, Daemon::CannotStartItsLibrary) {
+        let daemon = daemon_image(&host, &one);
+        let set = user_manager::bounded(
+            manager.systemctl(&["set-environment", &format!("{DOWN}={}", daemon.display())]),
+            user_manager::TEARDOWN_BOUND,
+        )
+        .expect("the manager answers");
+        assert!(
+            set.status.success(),
+            "{}",
+            String::from_utf8_lossy(&set.stderr)
+        );
+    }
     let manager_of_kr = [
         ("HOME", home.as_os_str()),
         ("XDG_RUNTIME_DIR", manager.runtime.as_os_str()),
@@ -400,12 +476,35 @@ fn a_service_start_through(
             manager_of_kr[1],
             ("PATH", std::ffi::OsStr::new(&path)),
         ],
-        &new_session_arguments(&host)
+        &arguments(&host)
             .iter()
             .map(String::as_str)
             .collect::<Vec<_>>(),
     );
-    Some((output, said, began.elapsed()))
+    let took = began.elapsed();
+    let unit = format!("kr-controller-{}.service", host.tree.environment_id());
+    let read = |line: &[&str]| {
+        user_manager::bounded(manager.systemctl(line), user_manager::TEARDOWN_BOUND)
+            .map(|read| String::from_utf8_lossy(&read.stdout).trim().to_owned())
+            .unwrap_or_else(|why| format!("not read: {why}"))
+    };
+    let process = read(&["show", "--property=ExecMainPID", "--value", &unit])
+        .parse()
+        .ok();
+    let version = read(&["--version"]);
+    let status = std::fs::read_to_string(directory.join("start-status")).unwrap_or_default();
+    eprintln!(
+        "the real start command ended with status {}; {}",
+        status.trim(),
+        version.lines().next().unwrap_or_default()
+    );
+    Some(Through {
+        output,
+        said,
+        took,
+        id: host.tree.environment_id().to_string(),
+        process,
+    })
 }
 
 /// KR-REQ-07.12: a service wait that is given the process the manager started names it even when
@@ -420,8 +519,13 @@ fn a_service_start_through(
 #[cfg(target_os = "linux")]
 #[test]
 fn a_service_wait_takes_the_process_of_a_daemon_that_ended_before_the_manager_was_read() {
-    let Some((output, said, took)) =
-        a_service_start_through(|root| a_systemctl_wrapped(root, Wrapped::HoldsTheRead))
+    let Some(Through {
+        output, said, took, ..
+    }) = a_service_start_through(
+        Daemon::CannotStartItsLibrary,
+        new_session_arguments,
+        |root| a_systemctl_wrapped(root, Wrapped::HoldsTheRead),
+    )
     else {
         return;
     };
@@ -447,9 +551,14 @@ fn a_service_wait_takes_the_process_of_a_daemon_that_ended_before_the_manager_wa
 #[cfg(target_os = "linux")]
 #[test]
 fn a_service_wait_takes_no_retained_process_whose_start_time_did_not_grow() {
-    let Some((output, said, took)) = a_service_start_through(|root| {
-        a_systemctl_wrapped(root, Wrapped::HoldsTheReadAndTheStartTime)
-    }) else {
+    let Some(Through {
+        output, said, took, ..
+    }) = a_service_start_through(
+        Daemon::CannotStartItsLibrary,
+        new_session_arguments,
+        |root| a_systemctl_wrapped(root, Wrapped::HoldsTheReadAndTheStartTime),
+    )
+    else {
         return;
     };
     assert_eq!(output.status.code(), Some(1), "{said}");
@@ -487,9 +596,14 @@ fn a_service_wait_takes_no_retained_process_whose_start_time_did_not_grow() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_failed_start_command_after_a_daemon_that_could_not_start_its_library_says_so() {
-    let Some((output, said, took)) = a_service_start_through(|root| {
-        a_systemctl_wrapped(root, Wrapped::FailsTheStartAfterRunningIt)
-    }) else {
+    let Some(Through {
+        output, said, took, ..
+    }) = a_service_start_through(
+        Daemon::CannotStartItsLibrary,
+        new_session_arguments,
+        |root| a_systemctl_wrapped(root, Wrapped::FailsTheStartAfterRunningIt),
+    )
+    else {
         return;
     };
     assert_eq!(output.status.code(), Some(1), "{said}");
@@ -513,9 +627,14 @@ fn a_failed_start_command_after_a_daemon_that_could_not_start_its_library_says_s
 #[cfg(target_os = "linux")]
 #[test]
 fn a_failed_start_command_with_no_daemon_started_says_the_command_failed() {
-    let Some((output, said, took)) = a_service_start_through(|root| {
-        a_systemctl_wrapped(root, Wrapped::FailsTheStartWithoutRunningIt)
-    }) else {
+    let Some(Through {
+        output, said, took, ..
+    }) = a_service_start_through(
+        Daemon::CannotStartItsLibrary,
+        new_session_arguments,
+        |root| a_systemctl_wrapped(root, Wrapped::FailsTheStartWithoutRunningIt),
+    )
+    else {
         return;
     };
     assert_eq!(output.status.code(), Some(1), "{said}");
@@ -534,6 +653,109 @@ fn a_failed_start_command_with_no_daemon_started_says_the_command_failed() {
     assert!(
         took < SECONDS,
         "it said so after {took:?}, with no wait: {message}"
+    );
+}
+
+/// Whether `message` is the sentence for a start command that failed after the manager ran the
+/// daemon `process` for environment `id`, and all of it: the environment, the process, the words
+/// "and then reported the start as failed", and the command that ended with exit status 1, which
+/// is the manager's own text. Nothing stands before or after it.
+#[cfg(target_os = "linux")]
+fn is_the_sentence_of_a_failed_start_that_ran(message: &str, id: &str, process: u32) -> bool {
+    message
+        == format!(
+            "the service manager started the control daemon for environment {id} (process \
+             {process}) and then reported the start as failed: systemctl --user start \
+             kr-controller-{id}.service ended with exit status: 1"
+        )
+}
+
+/// KR-REQ-07.12: a start command that the manager answers with a failure after it ran a daemon that
+/// ended at once, with no line in the log, says that the manager started the daemon and then
+/// reported the start as failed, and names the process the manager holds. The `systemctl` of the
+/// case runs the real `start` and then ends with a failure; the daemon is a program that ends with
+/// status 1 and writes nothing, so no library line can stand in for the sentence.
+///
+/// It needs a user service manager of its own, as the cases above do.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_failed_start_command_after_a_daemon_that_ended_at_once_says_that_it_started_and_failed() {
+    let Some(Through {
+        output,
+        said,
+        took,
+        id,
+        process,
+    }) = a_service_start_through(Daemon::EndsAtOnce, new_session_arguments, |root| {
+        a_systemctl_wrapped(root, Wrapped::FailsTheStartAfterRunningIt)
+    })
+    else {
+        return;
+    };
+    assert_eq!(output.status.code(), Some(1), "{said}");
+    assert_eq!(said["code"], "ENVIRONMENT_UNAVAILABLE", "{said}");
+    // The expected message is the whole sentence of a start that ran a daemon and was then reported
+    // as failed, with the environment, the process the manager holds, and the command's failure.
+    let message = said["message"].as_str().unwrap_or_default();
+    assert!(
+        process.is_some_and(|process| is_the_sentence_of_a_failed_start_that_ran(
+            message, &id, process
+        )),
+        "{message}\nthe manager holds the process {process:?}"
+    );
+    assert!(
+        !message.contains("did not start the control daemon"),
+        "it did not say that no daemon started: {message}"
+    );
+    assert!(
+        took < SECONDS,
+        "it said so after {took:?}, with no wait: {message}"
+    );
+}
+
+/// KR-REQ-07.12: `kr host restart` that starts a daemon through a manager whose start command fails
+/// after it ran the daemon says in `launched` that a start was made, as it does for a start whose
+/// command succeeded. The daemon here cannot start its library and writes its line, so the command
+/// says what the stopped wait says.
+///
+/// It needs a user service manager of its own, as the cases above do.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_restart_whose_failed_start_command_ran_a_daemon_that_wrote_its_line_names_the_start() {
+    let Some(Through { output, said, .. }) =
+        a_service_start_through(Daemon::CannotStartItsLibrary, restart_arguments, |root| {
+            a_systemctl_wrapped(root, Wrapped::FailsTheStartAfterRunningIt)
+        })
+    else {
+        return;
+    };
+    assert_eq!(output.status.code(), Some(1), "{said}");
+    assert_eq!(said["code"], "ENVIRONMENT_UNAVAILABLE", "{said}");
+    assert_eq!(
+        said["launched"]["start"], "systemd",
+        "the restart names the start that the manager made: {said}"
+    );
+}
+
+/// KR-REQ-07.12: the same where the daemon ended at once and wrote no line, so the command says
+/// that the manager started it and then reported the start as failed.
+///
+/// It needs a user service manager of its own, as the cases above do.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_restart_whose_failed_start_command_ran_a_daemon_that_wrote_nothing_names_the_start() {
+    let Some(Through { output, said, .. }) =
+        a_service_start_through(Daemon::EndsAtOnce, restart_arguments, |root| {
+            a_systemctl_wrapped(root, Wrapped::FailsTheStartAfterRunningIt)
+        })
+    else {
+        return;
+    };
+    assert_eq!(output.status.code(), Some(1), "{said}");
+    assert_eq!(said["code"], "ENVIRONMENT_UNAVAILABLE", "{said}");
+    assert_eq!(
+        said["launched"]["start"], "systemd",
+        "the restart names the start that the manager made: {said}"
     );
 }
 

@@ -3918,15 +3918,27 @@ mod tests {
         );
     }
 
-    /// A start time that is missing, that is not a number, or that is 0 gives no start process, each
-    /// on its own; so does an earlier time that could not be read.
+    /// A start time that is missing gives no start process.
     #[cfg(target_os = "linux")]
     #[test]
-    fn a_retained_process_with_a_missing_a_malformed_or_a_zero_start_time_is_not_the_starts() {
+    fn a_retained_process_with_a_missing_start_time_is_not_the_starts() {
         let missing = platform::Unit::read("MainPID=0\nExecMainPID=4242\n");
         assert_eq!(platform::started_process(&missing, Some(100)), None);
+    }
+
+    /// A start time that is not a number gives no start process.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_retained_process_with_a_malformed_start_time_is_not_the_starts() {
         let malformed = printed_after_start("0", "4242", "soon");
         assert_eq!(platform::started_process(&malformed, Some(100)), None);
+    }
+
+    /// A start time of 0, which the manager prints for a unit it never ran, gives no start process,
+    /// even where the earlier time is 0 as well.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_retained_process_with_a_zero_start_time_is_not_the_starts() {
         let zero = printed_after_start("0", "4242", "0");
         assert_eq!(platform::started_process(&zero, Some(0)), None);
     }
