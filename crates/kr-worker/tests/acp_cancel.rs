@@ -20,8 +20,7 @@ fn at(clock: &ManualClock, start: ContinuousInstant, seconds: u64) -> Continuous
 
 /// A Qoder window is open for thirty seconds after the cancel, whether or not a prompt was in
 /// flight, and closed from the thirtieth second on. Nothing but time ends it here: no other cancel,
-/// no dispatch and no end of the agent comes, and a quiet period of ten seconds closes nothing. Red
-/// until the module opens a window and ends it at that second.
+/// no dispatch and no end of the agent comes, and a quiet period of ten seconds closes nothing.
 #[test]
 fn a_qoder_window_is_open_for_thirty_seconds_after_the_cancel_and_closed_from_then_on() {
     assert_eq!(QODER_WINDOW, Duration::from_secs(30));
@@ -66,8 +65,7 @@ fn a_qoder_window_is_open_for_thirty_seconds_after_the_cancel_and_closed_from_th
 }
 
 /// A Gemini window has no time limit and closes at the reply to the cancelled prompt; the dispatch
-/// of a prompt does not close it. Red until the module opens a Gemini window and closes it at the
-/// reply.
+/// of a prompt does not close it.
 #[test]
 fn a_gemini_window_has_no_time_limit_and_closes_at_the_reply_to_the_cancelled_prompt() {
     let clock = ManualClock::new();
@@ -91,7 +89,7 @@ fn a_gemini_window_has_no_time_limit_and_closes_at_the_reply_to_the_cancelled_pr
 
 /// The reply to our own prompt does not close a Qoder window: Qoder answers a prompt that waits
 /// behind a turn of its own `cancelled` at once, so the reply proves no end. The clock still ends
-/// the window. Red until the module opens a Qoder window.
+/// the window.
 #[test]
 fn the_reply_to_our_own_prompt_does_not_close_a_qoder_window() {
     let clock = ManualClock::new();
@@ -119,8 +117,7 @@ fn the_reply_to_our_own_prompt_does_not_close_a_qoder_window() {
 
 /// The dispatch of our next prompt closes a Qoder window, whether or not a prompt was in flight at
 /// the cancel, so an approval for the new prompt shows. With a prompt in flight its reply comes
-/// first, as the worker sends one prompt at a time. Red until the module closes a Qoder window at
-/// the dispatch.
+/// first, as the worker sends one prompt at a time.
 #[test]
 fn the_dispatch_of_our_next_prompt_closes_a_qoder_window() {
     for prompt_in_flight in [false, true] {
@@ -155,8 +152,7 @@ fn the_dispatch_of_our_next_prompt_closes_a_qoder_window() {
     }
 }
 
-/// The agent's end closes a window of either dialect. Red until the module closes a window at the
-/// agent's end.
+/// The agent's end closes a window of either dialect.
 #[test]
 fn the_agents_end_closes_a_window_of_either_dialect() {
     for dialect in [AcpDialect::Gemini, AcpDialect::Qoder] {
@@ -181,8 +177,7 @@ fn the_agents_end_closes_a_window_of_either_dialect() {
 }
 
 /// A cancel with no prompt in flight opens a Qoder window, which can belong to a turn of the agent's
-/// own, and opens no Gemini window, which has no turn without a prompt of ours. Red until the
-/// module opens a Qoder window.
+/// own, and opens no Gemini window, which has no turn without a prompt of ours.
 #[test]
 fn a_cancel_with_no_prompt_in_flight_opens_a_qoder_window_and_no_gemini_window() {
     let clock = ManualClock::new();
@@ -205,8 +200,7 @@ fn a_cancel_with_no_prompt_in_flight_opens_a_qoder_window_and_no_gemini_window()
 
 /// A later cancel opens a new window after one closed, by a dispatch, by time or by a reply, and
 /// measures it from its own reading. Each part begins with its first window open, and keeps the
-/// worker's order: a prompt that was dispatched is answered before the next cancel. Red until the
-/// module opens a window at each cancel.
+/// worker's order: a prompt that was dispatched is answered before the next cancel.
 #[test]
 fn a_later_cancel_opens_a_new_window_after_one_closed() {
     // A Qoder window that a dispatch closed.
@@ -290,8 +284,7 @@ fn a_later_cancel_opens_a_new_window_after_one_closed() {
 }
 
 /// A second cancel inside an open Qoder window restarts its thirty seconds, and one reply closes a
-/// Gemini window however many cancels preceded it. Red until the module restarts the Qoder window at
-/// each cancel and closes a Gemini window at one reply.
+/// Gemini window however many cancels preceded it.
 #[test]
 fn a_second_cancel_restarts_a_qoder_window_and_one_reply_closes_a_gemini_window_after_two() {
     let clock = ManualClock::new();
@@ -333,7 +326,7 @@ fn a_second_cancel_restarts_a_qoder_window_and_one_reply_closes_a_gemini_window_
 }
 
 /// A reading before the cancel's counts as no time passed, so the window is open at it, for both
-/// dialects. Red until the module opens a window.
+/// dialects.
 #[test]
 fn a_reading_before_the_cancel_counts_as_no_time_passed() {
     for dialect in [AcpDialect::Gemini, AcpDialect::Qoder] {
@@ -352,8 +345,7 @@ fn a_reading_before_the_cancel_counts_as_no_time_passed() {
 }
 
 /// A cancel that carries an older reading than the open window's does not shorten a Qoder window:
-/// the window runs thirty seconds from the later reading. Red until the module opens a Qoder window
-/// and keeps the later reading.
+/// the window runs thirty seconds from the later reading.
 #[test]
 fn a_cancel_with_an_older_reading_does_not_shorten_an_open_qoder_window() {
     let clock = ManualClock::new();
@@ -377,7 +369,7 @@ fn a_cancel_with_an_older_reading_does_not_shorten_an_open_qoder_window() {
 }
 
 /// A cancel with no prompt in flight leaves an open Gemini window open: a cancel never closes a
-/// window. Red until the module opens a Gemini window.
+/// window.
 #[test]
 fn a_cancel_with_no_prompt_in_flight_leaves_an_open_gemini_window_open() {
     let clock = ManualClock::new();
@@ -398,7 +390,7 @@ fn a_cancel_with_no_prompt_in_flight_leaves_an_open_gemini_window_open() {
 }
 
 /// A dispatch and a reply that come before any cancel leave no trace: the window a later cancel
-/// opens is the same as on a new value. Red until the module opens a window.
+/// opens is the same as on a new value.
 #[test]
 fn a_dispatch_and_a_reply_before_a_cancel_leave_no_trace_in_the_window_it_opens() {
     for dialect in [AcpDialect::Gemini, AcpDialect::Qoder] {
