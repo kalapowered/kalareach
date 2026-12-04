@@ -778,6 +778,10 @@ fn place_by_look(directory: Option<&str>) -> (SessionPlace, Option<StartHold>) {
 /// Whether the identities of the folders a start's look opened can be verified: on Windows, each
 /// is on one local volume that gives it an identity of its own, and elsewhere they always can.
 fn start_can_be_held_to(directories: &[Dir]) -> bool {
+    #[cfg(test)]
+    if UNVERIFIABLE_START.with(std::cell::Cell::get) {
+        return false;
+    }
     #[cfg(windows)]
     {
         kr_transfer::start_can_be_verified(directories)

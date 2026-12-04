@@ -846,14 +846,9 @@ pub(crate) fn start_root_once(
     cell: &std::sync::OnceLock<std::result::Result<PathBuf, i32>>,
     ask: impl FnOnce() -> std::result::Result<PathBuf, i32>,
 ) -> std::io::Result<PathBuf> {
-    cell.get_or_init(|| {
-        Ok(ask().map_or_else(
-            |_| PathBuf::from("\\"),
-            |directory| directory.components().take(2).collect(),
-        ))
-    })
-    .clone()
-    .map_err(default_start_unknown)
+    cell.get_or_init(|| ask().map(|directory| directory.components().take(2).collect()))
+        .clone()
+        .map_err(default_start_unknown)
 }
 
 /// Which mount an opened directory was resolved through.
@@ -2584,7 +2579,7 @@ pub mod testing {
 
     /// Whether the query for the default start folder is to fail on this thread.
     pub(super) fn default_start_query_fails() -> bool {
-        false
+        DEFAULT_START_FAILS.with(std::cell::Cell::get)
     }
 
     /// The steps of a climb that tests have armed to fail, each as the identity of the directory
