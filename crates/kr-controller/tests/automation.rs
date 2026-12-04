@@ -11735,6 +11735,7 @@ async fn a_refusal_that_settles_after_its_create_stopped(
         .await
         .is_ok_and(|reached| reached.is_ok());
     let phase_at_the_pause = refusing.phase();
+    #[cfg(target_os = "linux")]
     let hold_refused_at_the_pause = refusing.hold_is_refused();
     let _ = release.send(());
     #[cfg(target_os = "linux")]
@@ -11744,6 +11745,7 @@ async fn a_refusal_that_settles_after_its_create_stopped(
     SettledAfterTheCreateStopped {
         refusal_paused,
         phase_at_the_pause,
+        #[cfg(target_os = "linux")]
         hold_refused_at_the_pause,
         hold_refused_at_the_end: refusing.hold_is_refused(),
     }
@@ -11756,7 +11758,8 @@ struct SettledAfterTheCreateStopped {
     /// The row's phase at that pause.
     phase_at_the_pause: String,
     /// Whether a capture of the repository was turned away at that pause: where the worker is held
-    /// stopped, its registration stands.
+    /// stopped, its registration stands. Only where a worker can be held.
+    #[cfg(target_os = "linux")]
     hold_refused_at_the_pause: bool,
     /// Whether it was turned away once the worker had ended and every watch had finished.
     hold_refused_at_the_end: bool,
