@@ -30,6 +30,9 @@ fn invalid() -> io::Error {
     io::Error::from_raw_os_error(22)
 }
 
+/// A user map to read an answer against, where there is one, and the answer a host gave.
+type Answer = (Option<&'static str>, fn() -> io::Error);
+
 /// A user map names a user when one of its lines does, and no other.
 #[test]
 fn a_user_map_names_the_users_its_lines_cover() {
@@ -79,7 +82,7 @@ fn an_answer_that_is_no_refusal_of_an_unmapped_user_fails_the_case_and_is_not_a_
     // The same refusal where the map names every user, or where there is no map to read; a volume
     // that takes no list (`EOPNOTSUPP`) or a shorter one (`EFBIG`, `ENOSPC`); a path that cannot be
     // reached (`EACCES`); and an error that carries no error number.
-    let answers: [(Option<&str>, fn() -> io::Error); 7] = [
+    let answers: [Answer; 7] = [
         (Some(MAPS_ALL), invalid),
         (None, invalid),
         (Some(MAPS_ONE), || io::Error::from_raw_os_error(95)),
