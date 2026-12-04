@@ -592,9 +592,10 @@ pub async fn open_or_start(
 #[derive(Default)]
 pub(crate) struct Launching {
     /// The start that was made: the daemon this command started, or the start that the service
-    /// manager or the scheduled task was asked to make. It is none until a daemon was started or a
-    /// request was made, and stays none for a manager whose start command ran and refused at once,
-    /// and for a request that was withdrawn before any starter took it.
+    /// manager or the scheduled task was asked to make, or the daemon that the service manager ran
+    /// for a start command that then failed. It is none until a daemon was started or a request was
+    /// made, and stays none for a manager whose start command refused at once without running a
+    /// daemon, and for a request that was withdrawn before any starter took it.
     made: Mutex<Option<Started>>,
     /// The daemon that was asked for may still come up.
     pending: AtomicBool,
@@ -1868,9 +1869,12 @@ fn last_line_said(line: &str, expect: Expect<'_>) -> Shown {
     }
 }
 
-/// Notes, in `launched`, a start request that `manager` was asked and did not answer in time: the
-/// requested daemon may still start. A manager that could not be asked, or that refused at once,
-/// was asked nothing that it may still be doing.
+/// Notes, in `launched`, the start that a refusal of `manager` says was made. A request that the
+/// manager was asked and did not answer in time may still be carried out: the requested daemon may
+/// still start. A start command that failed after the manager ran a daemon for it made a start with
+/// that daemon's process, which may still be running or be started again, unless the same read that
+/// named it showed that it ended and that the manager's policy holds no restart. A manager that
+/// could not be asked, or that refused at once, was asked nothing that it may still be doing.
 #[cfg(unix)]
 fn asked_and_unanswered(
     refusal: service_manager::Refusal,
@@ -1883,6 +1887,21 @@ fn asked_and_unanswered(
             start: ControllerStartup::Service,
             manager: Some(manager),
         });
+    } else if let service_manager::Refusal::Ran {
+        pid,
+        ended,
+        no_restart,
+        ..
+    } = refusal
+    {
+        launched.start_made(Started {
+            pid: Some(pid),
+            start: ControllerStartup::Service,
+            manager: Some(manager),
+        });
+        if ended && no_restart {
+            launched.process_ended();
+        }
     }
     refusal
 }
@@ -1936,7 +1955,7 @@ async fn managed(
             &why,
             true,
         )),
-        service_manager::Refusal::Ran { why, pid } => unanswered(shown!(
+        service_manager::Refusal::Ran { why, pid, .. } => unanswered(shown!(
             "the service manager started the control daemon for environment {} (process {}) and \
              then reported the start as failed: {}",
             environment.environment_id(),
@@ -1977,6 +1996,7 @@ async fn managed(
                     })
                     .is_some() =>
             {
+                asked_and_unanswered(refusal, manager, launched);
                 unanswered(library_unstarted(&log))
             }
             refusal => refused(asked_and_unanswered(refusal, manager, launched)),
@@ -3582,11 +3602,12 @@ mod tests {
     }
 
     /// A start request that the manager was asked and did not answer in time sets `launched`, for
-    /// the requested daemon may still start; one that the manager could not be asked, or refused
-    /// at once, sets nothing.
+    /// the requested daemon may still start, and so does a start command that failed after the
+    /// manager ran a daemon for it; one that the manager could not be asked, or refused at once,
+    /// sets nothing.
     #[cfg(unix)]
     #[test]
-    fn only_a_manager_that_was_asked_and_did_not_answer_leaves_a_daemon_that_may_still_start() {
+    fn only_a_start_that_was_made_leaves_a_daemon_that_may_still_start() {
         let not_asked = Launching::default();
         for refusal in [
             service_manager::Refusal::Failed(Shown::said("the manager could not be asked")),
@@ -3621,6 +3642,92 @@ mod tests {
             );
             assert!(unanswered.may_still_start());
         }
+        let ran = Launching::default();
+        let kept = asked_and_unanswered(
+            service_manager::Refusal::Ran {
+                why: Shown::said("the start command failed"),
+                pid: 4242,
+                ended: false,
+                no_restart: true,
+            },
+            service_manager::Manager::Systemd,
+            &ran,
+        );
+        assert!(
+            matches!(kept, service_manager::Refusal::Ran { .. }),
+            "{kept:?}"
+        );
+        assert_eq!(
+            ran.made(),
+            Some(Started {
+                pid: Some(4242),
+                start: ControllerStartup::Service,
+                manager: Some(service_manager::Manager::Systemd),
+            }),
+            "the start that ran a daemon was made"
+        );
+        assert!(ran.may_still_start());
+    }
+
+    /// What a failed start command leaves in `launched` where the manager ran the daemon `pid` for
+    /// it: the start that was made, and whether a daemon that it asked for may still come up.
+    #[cfg(unix)]
+    fn launched_after_a_failed_start_that_ran(
+        pid: u32,
+        ended: bool,
+        no_restart: bool,
+    ) -> Launching {
+        let launched = Launching::default();
+        asked_and_unanswered(
+            service_manager::Refusal::Ran {
+                why: Shown::said("the start command failed"),
+                pid,
+                ended,
+                no_restart,
+            },
+            service_manager::Manager::Systemd,
+            &launched,
+        );
+        launched
+    }
+
+    /// The start that a failed start command made, where the manager ran the daemon `pid` for it.
+    #[cfg(unix)]
+    fn start_that_ran(pid: u32) -> Option<Started> {
+        Some(Started {
+            pid: Some(pid),
+            start: ControllerStartup::Service,
+            manager: Some(service_manager::Manager::Systemd),
+        })
+    }
+
+    /// A daemon that the same read showed ended, under a policy that holds no restart, is a start
+    /// that was made and that nothing may still answer.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_start_command_whose_daemon_ended_under_no_restart_made_a_start_not_pending() {
+        let launched = launched_after_a_failed_start_that_ran(4242, true, true);
+        assert_eq!(launched.made(), start_that_ran(4242));
+        assert!(!launched.may_still_start());
+    }
+
+    /// A daemon that the read showed running is a start that was made, and it may still answer.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_start_command_whose_daemon_still_runs_made_a_start_that_may_still_answer() {
+        let launched = launched_after_a_failed_start_that_ran(4242, false, true);
+        assert_eq!(launched.made(), start_that_ran(4242));
+        assert!(launched.may_still_start());
+    }
+
+    /// A daemon that ended under a policy that may restart it is a start that was made, and the
+    /// manager may start it again.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_start_command_whose_daemon_ended_under_a_restart_made_a_start_that_may_answer() {
+        let launched = launched_after_a_failed_start_that_ran(4242, true, false);
+        assert_eq!(launched.made(), start_that_ran(4242));
+        assert!(launched.may_still_start());
     }
 
     /// Something that accepts connections on an environment's endpoint and never says hello.

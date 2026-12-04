@@ -1035,12 +1035,19 @@ pub enum Refusal {
     NoAnswer(Shown),
     /// The manager's start command ended with a failure, and the manager holds a daemon that it
     /// started for this request, `pid`: a start job can fail where the daemon ran and ended at
-    /// once. Only the systemd manager says so.
+    /// once. Only the systemd manager says so. A start was made, and the daemon may still be
+    /// running or be started again, unless `ended` and `no_restart` say otherwise.
     Ran {
         /// How the start command ended.
         why: Shown,
         /// The process the manager started for this request.
         pid: u32,
+        /// Whether the read that gave `pid` showed that process ended: the manager held it as the
+        /// last execution's and not as the unit's main process.
+        ended: bool,
+        /// Whether the same read showed that the manager's policy for the unit holds no restart, as
+        /// `Asked::no_restart` has it.
+        no_restart: bool,
     },
 }
 
@@ -2712,19 +2719,19 @@ mod platform {
         let asked = shown!("systemctl --user start {}", said);
         let output = systemctl_telling(&["start", &name], &asked).map_err(Unanswered::refusal)?;
         let found = started(&name, &said).ok();
-        let pid = found
-            .as_ref()
-            .and_then(|found| started_process(found, before));
         if !output.status.success() {
             // The manager can fail the start job of a daemon that ran and ended at once: the same
             // read says whether it started one.
-            let why = refused(&asked, &output);
-            return Err(match pid {
-                Some(pid) => Refusal::Ran { why, pid },
-                None => Refusal::Failed(why),
-            });
+            return Err(failed_start(
+                refused(&asked, &output),
+                found.as_ref(),
+                before,
+            ));
         }
         // One read gives the process and the policy. A read that failed gives neither.
+        let pid = found
+            .as_ref()
+            .and_then(|found| started_process(found, before));
         Ok(Asked {
             manager: Manager::Systemd,
             pid,
@@ -2742,10 +2749,36 @@ mod platform {
     /// that did not grow, or with no earlier time to compare with, is not taken: it may name a
     /// process of an earlier run.
     pub(super) fn started_process(after: &Unit, before: Option<u64>) -> Option<u32> {
-        after.pid.or_else(|| {
-            let (pid, at, earlier) = (after.retained_pid?, after.retained_start?, before?);
-            (at > earlier).then_some(pid)
-        })
+        after
+            .pid
+            .or(after.retained_pid.filter(|_| ran_since(after, before)))
+    }
+
+    /// Whether the manager started the unit's last main execution after `before`, the start time it
+    /// held before the request. A missing start time, or no earlier one, is no growth.
+    fn ran_since(after: &Unit, before: Option<u64>) -> bool {
+        matches!((after.retained_start, before), (Some(at), Some(earlier)) if at > earlier)
+    }
+
+    /// What a start command that ended with a failure was, from what the manager held right after
+    /// it (`after`, none where that read failed) and the start time it held before the request.
+    ///
+    /// A process is the request's only where the unit's last execution began after `before`: a live
+    /// main process as well as a retained one, since the request may have found an earlier run's
+    /// daemon active. Where no process is, the command's own failure stands.
+    pub(super) fn failed_start(why: Shown, after: Option<&Unit>, before: Option<u64>) -> Refusal {
+        let Some(unit) = after.filter(|unit| ran_since(unit, before)) else {
+            return Refusal::Failed(why);
+        };
+        match started_process(unit, before) {
+            Some(pid) => Refusal::Ran {
+                why,
+                pid,
+                ended: unit.pid.is_none(),
+                no_restart: unit.restarts_no_more(),
+            },
+            None => Refusal::Failed(why),
+        }
     }
 }
 
@@ -3906,6 +3939,118 @@ mod tests {
             platform::started_process(&printed_after_start("0", "4242", "900"), None),
             None
         );
+    }
+
+    /// What the manager prints right after a start command that failed, with the policy lines
+    /// `started()` asks for.
+    #[cfg(target_os = "linux")]
+    fn failed_after(
+        main: &str,
+        retained: &str,
+        at: &str,
+        policy: &str,
+        before: Option<u64>,
+    ) -> Refusal {
+        let after = platform::Unit::read(&format!(
+            "MainPID={main}\nExecMainPID={retained}\nExecMainStartTimestampMonotonic={at}\n{policy}"
+        ));
+        platform::failed_start(
+            Shown::said("the start command failed"),
+            Some(&after),
+            before,
+        )
+    }
+
+    /// The manager's lines for a unit that is never started again, and for one that may be.
+    #[cfg(target_os = "linux")]
+    const NO_RESTART: &str = "Restart=no\nRestartForceExitStatus=\n";
+    #[cfg(target_os = "linux")]
+    const RESTARTS: &str = "Restart=always\nRestartForceExitStatus=\n";
+
+    /// A start command that failed after the unit's execution began since the earlier time, and
+    /// whose process ended, ran a daemon for the request: the retained process, ended.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_failed_start_command_whose_daemon_ended_after_the_earlier_time_ran_the_retained_process() {
+        let refusal = failed_after("0", "4242", "900", NO_RESTART, Some(100));
+        assert!(
+            matches!(
+                refusal,
+                Refusal::Ran {
+                    pid: 4242,
+                    ended: true,
+                    no_restart: true,
+                    ..
+                }
+            ),
+            "{refusal:?}"
+        );
+    }
+
+    /// The same where the daemon still runs: its main process, not ended.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_failed_start_command_whose_daemon_runs_after_the_earlier_time_ran_the_main_process() {
+        let refusal = failed_after("4242", "4242", "900", NO_RESTART, Some(100));
+        assert!(
+            matches!(
+                refusal,
+                Refusal::Ran {
+                    pid: 4242,
+                    ended: false,
+                    no_restart: true,
+                    ..
+                }
+            ),
+            "{refusal:?}"
+        );
+    }
+
+    /// A policy that restarts the unit is carried as it was read.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_failed_start_command_carries_the_policy_that_the_same_read_gave() {
+        let refusal = failed_after("0", "4242", "900", RESTARTS, Some(100));
+        assert!(
+            matches!(
+                refusal,
+                Refusal::Ran {
+                    pid: 4242,
+                    ended: true,
+                    no_restart: false,
+                    ..
+                }
+            ),
+            "{refusal:?}"
+        );
+    }
+
+    /// A live main process whose unit's start time did not grow past the earlier one is an earlier
+    /// run's: the command's failure stands.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_failed_start_command_with_a_live_process_whose_start_time_did_not_grow_is_failed() {
+        for at in ["100", "50"] {
+            let refusal = failed_after("4242", "4242", at, NO_RESTART, Some(100));
+            assert!(matches!(refusal, Refusal::Failed(_)), "{at}: {refusal:?}");
+        }
+    }
+
+    /// With no earlier time to compare with, a live main process is not taken either.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_failed_start_command_with_no_earlier_time_is_failed() {
+        let refusal = failed_after("4242", "4242", "900", NO_RESTART, None);
+        assert!(matches!(refusal, Refusal::Failed(_)), "{refusal:?}");
+    }
+
+    /// Where the read after the command failed, nothing shows that a daemon ran.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_failed_start_command_with_no_read_of_the_manager_is_failed() {
+        let refusal =
+            platform::failed_start(Shown::said("the start command failed"), None, Some(100));
+        assert!(matches!(refusal, Refusal::Failed(_)), "{refusal:?}");
     }
 
     /// The unit kr writes, at `path`, as the user manager's comparisons below take it.
