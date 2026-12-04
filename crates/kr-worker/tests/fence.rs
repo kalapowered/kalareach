@@ -9828,7 +9828,8 @@ type ReceiptAnswer<E> =
 /// helper asks the same read again, `RECEIPT_READ_PAUSE` after each answer, until one deadline of
 /// `RECEIPT_READ_DEADLINE` that is taken once, before the first try. Each miss says so on the
 /// process's standard error, past the output capture of a passing case, with the case's name, the
-/// try's number and the time since the first try, so that a log shows how often the take misses.
+/// try's number and the time since the first try, so that a log shows how often the take misses;
+/// the worker's diagnostics writer may drop a line, so the lines are a lower count.
 ///
 /// Every other answer is the caller's at once: a receipt is returned, and a failure of the
 /// connection, a decode error, another refusal and the store's own sentence fail the read at the
@@ -9846,8 +9847,6 @@ async fn read_receipt<E: std::fmt::Debug>(
 async fn try_read_receipt<E: std::fmt::Debug>(
     mut ask: impl AsyncFnMut() -> ReceiptAnswer<E>,
 ) -> Result<kr_protocol::envelope::ParamsValue, String> {
-    use std::io::Write as _;
-
     let started = tokio::time::Instant::now();
     let deadline = started + RECEIPT_READ_DEADLINE;
     let mut tries = 0_u32;
@@ -9871,15 +9870,15 @@ async fn try_read_receipt<E: std::fmt::Debug>(
             ));
         }
         let covered = started.elapsed();
-        // Written to the process's own standard error: a passing case's output capture holds back
-        // what a macro prints, and a miss that the case then survives is what this line is for.
+        // Offered to the process's own standard error through the worker's diagnostics, which a
+        // passing case's output capture does not hold back: a miss that the case then survives is
+        // what this line is for. The writer may drop a line, so the lines are a lower count.
         let thread = std::thread::current();
-        let _ = writeln!(
-            std::io::stderr(),
+        kr_worker::diagnostics::tell(format_args!(
             "receipt-read-miss {} try {tries} after {} ms",
             thread.name().unwrap_or("a thread with no name"),
             covered.as_millis()
-        );
+        ));
         let now = tokio::time::Instant::now();
         if now >= deadline {
             return Err(format!(
