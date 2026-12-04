@@ -561,8 +561,11 @@ mod tests {
 
     /// An origin that answers the first request of each connection with a `407` of its own and
     /// ends the connection at `closes`, the stand-in proxy that opens a tunnel to it for a login,
-    /// and a client that goes through the proxy with that login. The origin reads a request's head
-    /// within a limit of its own and waits for a next head for five seconds at most.
+    /// and a client that goes through the proxy with that login. The answer says that the origin
+    /// closes, as a server that ends a connection after an answer does, so the client opens a new
+    /// connection for its next request and writes none on a connection the origin ends. The
+    /// origin reads a request's head within a limit of its own and waits for a next head for five
+    /// seconds at most.
     async fn origin_answering_407(closes: Closes) -> Rig {
         use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
@@ -603,9 +606,12 @@ mod tests {
                     if !read_head(&mut stream).await {
                         return;
                     }
+                    // The origin ends the connection, after this answer or at the next
+                    // request, and says so: an answer that does not is for a persistent
+                    // connection, and the client keeps it for its next request.
                     let _ = stream
                         .write_all(
-                            b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"origin\"\r\nContent-Length: 0\r\n\r\n",
+                            b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"origin\"\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
                         )
                         .await;
                     if matches!(closes, Closes::AtNextRequest) {
@@ -643,7 +649,9 @@ mod tests {
     }
 
     /// A `407` that the origin answers inside a tunnel that opened is the origin's own status: the
-    /// verdict on the login stays clear, and the next request is sent as before.
+    /// verdict on the login stays clear, and the next request is sent as before. The origin closes
+    /// after its answer and says so, so the second request goes through a new tunnel with the same
+    /// login, and the case does not order the client's pool against the end of the stream.
     ///
     /// Covers KR-REQ-10.02.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -677,9 +685,10 @@ mod tests {
     /// A `407` from an origin that ends its connection at the next request's head, with no answer
     /// to it: the verdict on the login stays clear, and the next request is sent as before. The
     /// case runs on one thread and reads each answer whole, so the first connection is back in
-    /// the pool before the second request asks for one, and the order that the client's pool and
-    /// the end of the stream take in the case above is fixed here: a request written on the
-    /// first connection meets an origin that ends it.
+    /// the pool before the second request asks for one, which fixes the order that the client's
+    /// pool and the end of the stream take in the case above: an answer that does not say that
+    /// the origin closes has the second request written on a connection that the origin then
+    /// ends. The origin's answer says so, so the second request goes through a new tunnel.
     ///
     /// Covers KR-REQ-10.02.
     #[tokio::test]
