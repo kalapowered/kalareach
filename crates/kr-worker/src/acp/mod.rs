@@ -10,6 +10,7 @@
 //! | --- | --- |
 //! | `frame` | A line of the agent's output at a time, and what is kept of one over the bound |
 //! | `oversize` | What a line over the bound is, read from its first bytes |
+//! | `cancel` | The window after a cancel: until when an approval request is answered `cancelled` |
 //! | `text` | The rule that refuses a prompt an agent would run as a command of its own |
 //! | `approval` | What a person's answer to an approval request becomes on the wire |
 //! | `answer_receipt` | What the receipt of an answer to an approval request reads after the agent's frames and the clock |
@@ -18,6 +19,7 @@
 
 pub mod answer_receipt;
 pub mod approval;
+pub mod cancel;
 pub mod core;
 pub mod frame;
 pub mod link;
