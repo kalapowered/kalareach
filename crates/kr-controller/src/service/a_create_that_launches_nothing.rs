@@ -4845,15 +4845,16 @@ async fn a_refusal_waits_for_the_reservation_hold_before_it_writes_its_row() {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     // A refusal that took the registry's lock before it waited for the hold would keep the lock
-    // while it waits, and the lock would not come free. The case asks for the lock a counted
-    // number of times and fails on the count: a failed assertion, not a wait that ends.
+    // while it waits, and the lock would not come free. The refusal is at the hold by now, so the
+    // case asks for the lock a counted number of times, with no wait between the asks, and fails
+    // on the count: the answer is a state of the lock, not a wait that ends.
     let mut free = None;
-    for _ in 0..200 {
+    for _ in 0..100_000 {
         if let Ok(guard) = controller.registry.try_lock() {
             free = Some(guard);
             break;
         }
-        tokio::time::sleep(Duration::from_millis(5)).await;
+        std::hint::spin_loop();
     }
     assert!(
         free.is_some(),
