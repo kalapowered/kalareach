@@ -547,6 +547,10 @@ mod tests {
     async fn a_407_from_the_origin_inside_a_tunnel_sets_no_verdict() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+        // The legal request head here is under a kilobyte; a client that writes more is wrong, and
+        // the origin ends its connection rather than keep reading.
+        const HEAD_LIMIT: usize = 16 * 1024;
+
         let authority = tls::Authority::new("a pkarr origin authority");
         let acceptor = tokio_rustls::TlsAcceptor::from(authority.server_config("127.0.0.1"));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -566,6 +570,9 @@ mod tests {
                         match stream.read(&mut chunk).await {
                             Ok(0) | Err(_) => return,
                             Ok(read) => head.extend_from_slice(&chunk[..read]),
+                        }
+                        if head.len() > HEAD_LIMIT {
+                            return;
                         }
                     }
                     let _ = stream
