@@ -3474,6 +3474,13 @@ fn a_start_that_is_not_answered_and_whose_launcher_stays_keeps_the_run_folder_an
     );
 }
 
+/// How long the script waits for the launcher's first line in the case below. That case is about a
+/// start that fails while the launcher's state folder exists when the bound ends, so that the stop
+/// reaches the launcher. The script counts whole seconds, so a bound of N ends between N - 0.8 s and
+/// N + 0.2 s after the launcher was started: it stands well behind the time a loaded machine needs
+/// to start the launcher and for it to make its folder.
+const NOT_ANSWERED_READY_SECONDS: &str = "5";
+
 #[test]
 fn a_start_that_is_not_answered_in_time_is_stopped_and_ended_and_the_folder_stays() {
     let ended = push_run_with(
@@ -3481,7 +3488,7 @@ fn a_start_that_is_not_answered_in_time_is_stopped_and_ended_and_the_folder_stay
             driver: Some((SLOW, HOLDS_STOPS)),
             ..Setup::default()
         },
-        &[("KR_LAUNCHER_READY_SECONDS", "1")],
+        &[("KR_LAUNCHER_READY_SECONDS", NOT_ANSWERED_READY_SECONDS)],
     );
     assert!(
         ended.output.contains("the gateway did not start"),
@@ -3514,7 +3521,7 @@ fn a_start_that_is_not_answered_in_time_is_stopped_and_ended_and_the_folder_stay
             )),
             ..Setup::default()
         },
-        &[("KR_LAUNCHER_READY_SECONDS", "1")],
+        &[("KR_LAUNCHER_READY_SECONDS", NOT_ANSWERED_READY_SECONDS)],
     );
     assert_eq!(
         kept_run_folders(&refused).len(),
