@@ -1,0 +1,193 @@
+# Shows, on a hosted Windows runner, that the cases for a start that names no folder while the system names no default folder are red
+# at the commit this file is applied to, which is before the refusal exists. A push to a `proof/**` branch starts only this job.
+#
+# Four cargo lines run the cases of three crates. The step that reads the output is green only when each of the five cases that must
+# fail at this commit FAILED by a panic whose line is inside the case's own body, each control case passed, and no other case failed.
+name: proof-windows-start-default-red-1
+
+on:
+  push:
+    branches: ["proof/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: proof-windows-start-default-red-1-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  cases:
+    name: the new cases are red before the refusal
+    runs-on: windows-2025
+    timeout-minutes: 150
+    steps:
+      - name: Choose where the tests keep their artefacts
+        shell: pwsh
+        run: |
+          $temporary = (Get-Item $env:TEMP).FullName
+          "KR_TEST_ARTIFACTS_DIR=$temporary\kr-test-artifacts" >> $env:GITHUB_ENV
+
+      - name: Check out
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: Install the pinned toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+          cargo --version
+
+      - name: Place libsodium's archives
+        id: libsodium
+        uses: ./.github/actions/libsodium-archive
+
+      - name: Restore the cargo cache
+        id: cargo-cache
+        uses: ./.github/actions/cargo-cache-restore
+        with:
+          name: windows
+
+      - name: Run the transfer library's cases
+        run: |
+          set +e
+          cargo test --locked -p kr-transfer --lib -- --test-threads=1 a_start_root_the_system_did_not_name a_windows_directory_gives_the_root_of_its_volume a_default_start_query_that_fails > transfer-lib.log 2>&1
+          echo "cargo exit $?"
+          tail -n 30 transfer-lib.log
+
+      - name: Run the transfer authority case
+        run: |
+          set +e
+          cargo test --locked -p kr-transfer --test authority -- --test-threads=1 the_default_start_directory_is_the_root_of_the_volume_the_system_directory_is_on > transfer-authority.log 2>&1
+          echo "cargo exit $?"
+          tail -n 30 transfer-authority.log
+
+      - name: Run the project library's hold cases
+        run: |
+          set +e
+          cargo test --locked -p kr-project --lib -- --test-threads=1 holds:: > project-holds.log 2>&1
+          echo "cargo exit $?"
+          tail -n 30 project-holds.log
+
+      - name: Run the worker library's start cases
+        run: |
+          set +e
+          cargo test --locked -p kr-worker --lib -- --test-threads=1 a_create_naming_no_directory_is_refused a_start_names_the_directory_it_was_given > worker-lib.log 2>&1
+          echo "cargo exit $?"
+          tail -n 30 worker-lib.log
+
+      - name: Read the results
+        run: |
+          python3 -I - <<'PY'
+          import re, sys
+          MODE = "red"
+          PROGRAMS = [
+              ("transfer-lib.log", [
+                  ("a_start_root_the_system_did_not_name_is_an_error_at_every_ask_and_never_another_folder", True),
+                  ("a_default_start_query_that_fails_is_an_error_and_works_again_afterwards", True),
+                  ("a_windows_directory_gives_the_root_of_its_volume", False),
+              ]),
+              ("transfer-authority.log", [
+                  ("the_default_start_directory_is_the_root_of_the_volume_the_system_directory_is_on", False),
+              ]),
+              ("project-holds.log", [
+                  ("a_session_naming_no_directory_is_placed_nowhere_when_the_system_names_no_default", True),
+                  ("a_start_that_cannot_be_verified_is_placed_nowhere_while_its_writers_and_holds_are_judged_as_before", True),
+              ]),
+              ("worker-lib.log", [
+                  ("a_create_naming_no_directory_is_refused_when_the_system_names_no_default", True),
+                  ("a_start_names_the_directory_it_was_given_or_the_default_and_says_which", False),
+              ]),
+          ]
+          panic = re.compile(r"thread '([^']+)'(?: \(\d+\))? panicked at ([^\n]*?):(\d+):(\d+):")
+          verdict = re.compile(r"^test (\S+) \.\.\. (ok|FAILED|ignored)", re.M)
+
+          def is_case(full, name):
+              return full == name or full.endswith("::" + name)
+
+          def body_of(path, name):
+              try:
+                  source = open(path.replace("\\", "/"), encoding="utf-8").read().replace("\r\n", "\n").split("\n")
+              except OSError:
+                  return None
+              for i, line in enumerate(source, 1):
+                  stripped = line.lstrip()
+                  if stripped.startswith("fn %s(" % name) or stripped.startswith("async fn %s(" % name):
+                      indent = line[: len(line) - len(stripped)]
+                      for j in range(i, len(source) + 1):
+                          if source[j - 1] == indent + "}":
+                              return (i, j)
+              return None
+
+          bad = False
+          for log, cases in PROGRAMS:
+              text = open(log, encoding="utf-8", errors="replace").read().replace("\r", "")
+              print("=== %s" % log)
+              results = [line for line in text.split("\n") if line.startswith("test result:")]
+              if not results:
+                  print("the test program did not report a result; the output ends:")
+                  print(text[-1500:])
+                  bad = True
+                  continue
+              for line in results:
+                  print("runs: %s" % line)
+              verdicts = verdict.findall(text)
+              panics = [(thread, path, int(line)) for thread, path, line, column in panic.findall(text)]
+              must_fail = [name for name, red in cases if red and MODE == "red"]
+              for name, red in cases:
+                  got = [v for full, v in verdicts if is_case(full, name)]
+                  if len(got) != 1:
+                      print("%s: reported %d times (%s)" % (name, len(got), ", ".join(got)))
+                      bad = True
+                      continue
+                  if name in must_fail:
+                      if got[0] != "FAILED":
+                          print("%s: %s, and it must fail at this commit" % (name, got[0]))
+                          bad = True
+                          continue
+                      hits = [(path, line) for thread, path, line in panics if is_case(thread, name)]
+                      inside = None
+                      for path, line in hits:
+                          body = body_of(path, name)
+                          if body and body[0] <= line <= body[1]:
+                              inside = (path, line, body)
+                              break
+                      if inside:
+                          print("%s: FAILED by a panic at %s:%d, inside the case body (lines %d to %d)" % (name, inside[0], inside[1], inside[2][0], inside[2][1]))
+                      else:
+                          print("%s: FAILED, and no panic stands inside its own body (panics: %s)" % (name, hits))
+                          bad = True
+                  else:
+                      if got[0] != "ok":
+                          print("%s: %s, and it must pass at this commit" % (name, got[0]))
+                          bad = True
+                      else:
+                          print("%s: ok" % name)
+              others = [full for full, v in verdicts if v == "FAILED" and not any(is_case(full, name) for name in must_fail)]
+              if others:
+                  print("other cases failed: %s" % ", ".join(others))
+                  bad = True
+              for line in text.split("\n"):
+                  if "kr-finding:" in line:
+                      print(line)
+          sys.exit(1 if bad else 0)
+          PY
+
+      - name: Keep the logs
+        if: ${{ always() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: start-default-logs
+          path: |
+            transfer-lib.log
+            transfer-authority.log
+            project-holds.log
+            worker-lib.log
+          if-no-files-found: ignore
