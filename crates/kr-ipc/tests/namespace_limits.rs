@@ -1,9 +1,10 @@
-//! The users a list needs mapped, and what a case does where the host maps none of them.
+//! The users a list needs mapped and the process namespace a reader of the machine needs, and what
+//! a case does where the host leaves them out.
 //!
-//! The decision is a function of the host's answer to the list, the user map and the run's
-//! environment, so these cases show it on a host that maps every user. A case that needs the run's
-//! environment to differ puts its assertions in a fixture that a child of the case runs, because a
-//! test program cannot change its own environment.
+//! The decision is a function of the host's answer, the user map and the run's environment, so
+//! these cases show it on a host that maps every user and runs in the machine's own process
+//! namespace. A case that needs the run's environment to differ puts its assertions in a fixture
+//! that a child of the case runs, because a test program cannot change its own environment.
 #![cfg(target_os = "linux")]
 
 use std::ffi::OsStr;
@@ -11,8 +12,8 @@ use std::io;
 
 use kr_ipc::testing::account_launchd::run_fixture_as;
 use kr_ipc::testing::namespace_limits::{
-    MAPPED_USERS_VARIABLE, Settled, Tried, settle_list, settle_list_given, try_list,
-    user_is_left_out,
+    INITIAL_PID_NAMESPACE_VARIABLE, MAPPED_USERS_VARIABLE, Settled, Tried, settle_list,
+    settle_list_given, settle_namespace, settle_namespace_given, try_list, user_is_left_out,
 };
 
 /// A host that maps every user, and one that maps its own user alone.
@@ -161,6 +162,98 @@ fn a_case_whose_host_leaves_users_out_says_why_in_one_line_and_a_required_one_fa
     assert!(!required.passed, "{}", required.log);
     assert!(
         required.log.contains(MAPPED_USERS_VARIABLE),
+        "{}",
+        required.log
+    );
+    assert!(!required.log.contains("stood down "), "{}", required.log);
+}
+
+/// A process in the machine's own process namespace runs the case, whether or not the run requires
+/// it.
+#[test]
+fn a_process_in_the_machines_own_namespace_runs_the_case_and_is_not_stood_down() {
+    assert_eq!(settle_namespace_given(Ok(true), None), Settled::Run);
+    assert_eq!(
+        settle_namespace_given(Ok(true), Some(OsStr::new("1"))),
+        Settled::Run
+    );
+}
+
+/// A process in a namespace of its own stands the case down, with the reason, where the run does
+/// not require the machine's; a run that requires it fails the case, and says which variable and
+/// why.
+#[test]
+fn a_run_that_requires_the_machines_namespace_fails_where_the_case_would_stand_down() {
+    let Settled::StandDown(reason) = settle_namespace_given(Ok(false), None) else {
+        panic!("a process in a namespace of its own did not stand the case down");
+    };
+    assert!(reason.contains("process table"), "{reason}");
+    match settle_namespace_given(Ok(false), Some(OsStr::new("1"))) {
+        Settled::Fail(message) => {
+            assert!(
+                message.contains(INITIAL_PID_NAMESPACE_VARIABLE),
+                "{message}"
+            );
+            assert!(message.contains(&reason), "{message}");
+        }
+        other => panic!("a run that requires the machine's namespace read {other:?}"),
+    }
+}
+
+/// A namespace that could not be read fails the case, whether or not the run requires the
+/// machine's, and does not become a stand-down.
+#[test]
+fn a_namespace_that_cannot_be_read_fails_the_case_and_is_not_a_stand_down() {
+    for required in [None, Some(OsStr::new("1"))] {
+        match settle_namespace_given(Err("no link to read".to_owned()), required) {
+            Settled::Fail(message) => assert!(message.contains("no link to read"), "{message}"),
+            other => {
+                panic!("a namespace that could not be read, with {required:?}, read {other:?}")
+            }
+        }
+    }
+}
+
+/// What a child of the case below runs: a case in a namespace of its own, which stands down where
+/// the run does not require the machine's and fails where it does.
+#[test]
+#[ignore = "run by a child of the case that reads what it writes"]
+fn the_fixture_of_a_process_in_a_namespace_of_its_own() {
+    assert!(!settle_namespace(Ok(false)));
+}
+
+/// A case that stands down writes one line with its whole name and the reason, which a plain run
+/// shows, and a run that requires the machine's process namespace fails the case instead.
+#[test]
+fn a_case_in_a_namespace_of_its_own_says_why_in_one_line_and_a_required_one_fails() {
+    let program = std::env::current_exe().expect("this test program's path");
+    let fixture = concat!(
+        module_path!(),
+        "::the_fixture_of_a_process_in_a_namespace_of_its_own"
+    );
+    let Settled::StandDown(reason) = settle_namespace_given(Ok(false), None) else {
+        panic!("a process in a namespace of its own does not stand the case down");
+    };
+
+    let optional = run_fixture_as(&program, fixture, &[(INITIAL_PID_NAMESPACE_VARIABLE, None)]);
+    assert!(optional.passed, "{}", optional.log);
+    let line = format!("stood down the_fixture_of_a_process_in_a_namespace_of_its_own: {reason}\n");
+    assert_eq!(optional.log.matches(&line).count(), 1, "{}", optional.log);
+    assert_eq!(
+        optional.log.matches("stood down ").count(),
+        1,
+        "{}",
+        optional.log
+    );
+
+    let required = run_fixture_as(
+        &program,
+        fixture,
+        &[(INITIAL_PID_NAMESPACE_VARIABLE, Some(OsStr::new("1")))],
+    );
+    assert!(!required.passed, "{}", required.log);
+    assert!(
+        required.log.contains(INITIAL_PID_NAMESPACE_VARIABLE),
         "{}",
         required.log
     );
