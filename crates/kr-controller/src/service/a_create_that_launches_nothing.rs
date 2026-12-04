@@ -4381,6 +4381,44 @@ async fn the_registration_of_a_create_no_claim_took_ends_when_its_worker_ends() 
     );
 }
 
+/// A watch that waits for its worker takes its first bound from the controller and goes on past it
+/// while the worker runs. The clock is paused, so that the watch is read after a stated time and
+/// not after a measured one: a watch that kept the default bound of a minute is still inside its
+/// first phase when the shortened one has passed.
+#[cfg(all(unix, feature = "testing"))]
+#[tokio::test(flavor = "current_thread")]
+async fn a_watch_that_waits_for_its_worker_goes_on_past_the_first_bound_it_was_given() {
+    let (_temp, controller, _started) = daemon().await;
+    let (session_id, mut worker, identity) = a_session_with_a_worker_running(&controller);
+    controller.set_closure_watch_bounds(Duration::from_millis(500), Duration::from_millis(100));
+    tokio::time::pause();
+    let watching = controller.watch_for_a_worker_to_end(
+        session_id,
+        identity,
+        true,
+        crate::service::close::WatchEnd::WhenTheWorkerEnds,
+    );
+    tokio::time::advance(Duration::from_millis(700)).await;
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        controller.watch_phases().past_the_first_bound >= 1,
+        "the watch is past the first bound it was given"
+    );
+    assert!(
+        !watching.is_finished(),
+        "and it goes on while the worker runs"
+    );
+    tokio::time::resume();
+    drop(worker.stdin.take());
+    worker.wait().expect("the worker ends");
+    tokio::time::timeout(Duration::from_secs(30), watching)
+        .await
+        .expect("the watch saw the worker end")
+        .expect("the watch finishes");
+}
+
 /// A worker that was claimed and that kept no journal shows nothing about what its session left
 /// running (it starts its shell even when it cannot open a journal), so the registration stays; a
 /// journal with no closure in it, and one whose closure lists a survivor, keep it too; a journal
