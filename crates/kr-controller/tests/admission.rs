@@ -707,7 +707,10 @@ fn a_stray_connection_after_a_failed_launch_leaves_the_row_failed() {
             .phase
     };
     let open = claimed_reservation(&mut registry, 7);
-    registry.fence(open.reservation_id).expect("fences");
+    assert!(
+        registry.fence(open.reservation_id).expect("fences"),
+        "a launch that is still open is changed"
+    );
     assert_eq!(
         phase_of(&registry, open.reservation_id),
         LaunchPhase::Fenced,
@@ -720,7 +723,10 @@ fn a_stray_connection_after_a_failed_launch_leaves_the_row_failed() {
             .resolve_claim(failed.reservation_id, LaunchPhase::Failed)
             .expect("the launch fails")
     );
-    registry.fence(failed.reservation_id).expect("fences");
+    assert!(
+        !registry.fence(failed.reservation_id).expect("fences"),
+        "a failed launch is not changed"
+    );
     assert_eq!(
         phase_of(&registry, failed.reservation_id),
         LaunchPhase::Failed,
@@ -731,7 +737,10 @@ fn a_stray_connection_after_a_failed_launch_leaves_the_row_failed() {
     registry
         .set_phase(closed.reservation_id, LaunchPhase::Closed)
         .expect("closes");
-    registry.fence(closed.reservation_id).expect("fences");
+    assert!(
+        !registry.fence(closed.reservation_id).expect("fences"),
+        "a closed session is not changed"
+    );
     assert_eq!(
         phase_of(&registry, closed.reservation_id),
         LaunchPhase::Closed,
