@@ -937,6 +937,36 @@ mod tests {
     use crate::directory::KnownWorker;
     use crate::service::a_close_a_worker_never_answers as world;
 
+    /// What a create that waits is told of the error that stopped its launch: the two codes it acts
+    /// on go through, and any other becomes a failed launch, because a refused rendezvous has a
+    /// code that the create reads as a withdrawn authority.
+    #[test]
+    fn a_create_is_told_the_two_codes_it_acts_on_and_a_failed_launch_for_any_other() {
+        let unavailable = ControllerError::supervision("the launch could not go on");
+        assert_eq!(
+            told(&unavailable).code,
+            ErrorCode::ResourceUnavailable,
+            "an error that says the resource is unavailable goes through"
+        );
+        let unmanaged = ControllerError::ShellIntegrationUnsupported("no package".to_owned());
+        assert_eq!(
+            told(&unmanaged).code,
+            ErrorCode::ShellIntegrationUnsupported,
+            "an error that says the shell cannot be managed goes through"
+        );
+        let refused = ControllerError::rendezvous("the claim was refused");
+        assert_eq!(
+            refused.code(),
+            ErrorCode::PermissionDenied,
+            "the refusal of a rendezvous reads as a withdrawn authority"
+        );
+        assert_eq!(
+            told(&refused).code,
+            ErrorCode::ResourceUnavailable,
+            "and a create is told the launch failed instead"
+        );
+    }
+
     /// The payload of a running worker's first frame: the variant that asks, naming `session_id`,
     /// and a member that only a worker of another level writes.
     fn asking(question: &str, session_id: SessionId) -> Vec<u8> {
