@@ -98,8 +98,8 @@ impl Controller {
         }
     }
 
-    /// Makes the next specification carry `bytes` more than its own, in its working directory, so
-    /// that it does not fit one control frame whatever the request was.
+    /// Makes the next specification carry a working directory of `bytes` characters in place of its
+    /// own, so that it does not fit one control frame whatever the request was.
     #[cfg(feature = "testing")]
     pub fn pad_the_next_specification(&self, bytes: usize) {
         self.specification_padding
@@ -476,9 +476,10 @@ impl Controller {
     /// The refusal's one attempt to write its row: `failed`, where the row is still `claimed`.
     ///
     /// It takes the reservation's own hold first, as recovery does, and then the registry's lock.
-    /// Recovery looks in two steps under that hold, the row and then the create's pending entry,
-    /// and without the hold a look could read `claimed` between the refusal's write and the
-    /// create's answer, find no entry and start a crash closure for a session that never started.
+    /// Recovery looks in two steps under that hold, the row and then the create's pending entry.
+    /// Without the hold a look could read `claimed` before the refusal's write, find no entry once
+    /// the create has answered and start a crash closure for a session that never started; after
+    /// the write the row reads `failed` and a look does nothing.
     /// `Ok(true)` says the row was written, `Ok(false)` that it was not `claimed` any more, and an
     /// error that the registry refused the write.
     async fn settle_refused_claim(&self, reservation_id: ReservationId) -> Result<bool> {
