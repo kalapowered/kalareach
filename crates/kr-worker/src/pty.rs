@@ -874,6 +874,31 @@ mod tests {
         assert_eq!(source, WorkingDirectorySource::WorkerDefault);
     }
 
+    /// A create that names no directory is refused when the system does not say what the default
+    /// start is, in words that say a create that names a directory still works, and such a create
+    /// is not asked of the system at all.
+    #[test]
+    fn a_create_naming_no_directory_is_refused_when_the_system_names_no_default() {
+        use kr_protocol::session::WorkingDirectorySource;
+
+        let _failing = kr_transfer::authority::testing::fail_the_default_start_query();
+        let refusal = start_directory(None)
+            .expect_err("a start with no named folder and no default is refused");
+        let words = refusal.to_string();
+        assert!(
+            words.contains("when none is named"),
+            "the refusal says what cannot be known: {words}"
+        );
+        assert!(
+            words.contains("names a folder"),
+            "the refusal says that a start that names a folder still works: {words}"
+        );
+        let (named, source) =
+            start_directory(Some("a-folder")).expect("a named folder never asks the system");
+        assert_eq!(named, "a-folder");
+        assert_eq!(source, WorkingDirectorySource::CreateRequest);
+    }
+
     /// KR-REQ-07.01: a terminal is created, at its size and with a reader, before any shell is
     /// launched into it; a shell can only be started inside a terminal that already exists.
     #[test]

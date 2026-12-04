@@ -841,7 +841,7 @@ fn default_start_unknown(code: i32) -> std::io::Error {
 /// Gives the root of the volume the system's Windows directory is on, from the answer the first
 /// ask got, which `cell` keeps: the system is asked once, and a failed answer is kept as the
 /// failure, so that a later ask gets the same error and never another folder in its place.
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 pub(crate) fn start_root_once(
     cell: &std::sync::OnceLock<std::result::Result<PathBuf, i32>>,
     ask: impl FnOnce() -> std::result::Result<PathBuf, i32>,
@@ -4743,6 +4743,80 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&high).expect("encodes"),
             r#"{"device":"9223372036854775813","file_id":"18446744073709551615"}"#
+        );
+    }
+
+    /// KR-REQ-14.32: a system that does not name its Windows directory gives an error for the
+    /// folder a session starts in when none is named, and the same error at every later ask. The
+    /// system is asked once, and no folder stands in for the answer it did not give.
+    #[test]
+    fn a_start_root_the_system_did_not_name_is_an_error_at_every_ask_and_never_another_folder() {
+        let cell = std::sync::OnceLock::new();
+        let asked = std::cell::Cell::new(0_u32);
+        let first = start_root_once(&cell, || {
+            asked.set(asked.get() + 1);
+            Err(5)
+        })
+        .expect_err("a failed answer is an error and not a folder");
+        let later = start_root_once(&cell, || {
+            asked.set(asked.get() + 1);
+            Ok(PathBuf::from("C:\\Windows"))
+        })
+        .expect_err("the failure is kept, and a later answer does not replace it");
+        assert_eq!(asked.get(), 1, "the system is asked once");
+        assert_eq!(
+            first.to_string(),
+            later.to_string(),
+            "a later ask gets the error the first ask got"
+        );
+        let words = first.to_string();
+        assert!(
+            words.contains("error 5"),
+            "the error names the system's code: {words}"
+        );
+        assert!(
+            words.contains("when none is named"),
+            "the error says what cannot be known: {words}"
+        );
+        assert!(
+            words.contains("names a folder"),
+            "the error says that a start that names a folder still works: {words}"
+        );
+    }
+
+    /// KR-REQ-14.32: a Windows directory gives the root of the volume it is on, whichever drive and
+    /// however deep the directory is.
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_directory_gives_the_root_of_its_volume() {
+        for (directory, root) in [("C:\\Windows", "C:\\"), ("D:\\WINNT\\System", "D:\\")] {
+            let cell = std::sync::OnceLock::new();
+            assert_eq!(
+                start_root_once(&cell, || Ok(PathBuf::from(directory)))
+                    .expect("a named directory gives its root"),
+                PathBuf::from(root),
+                "the root of {directory}"
+            );
+        }
+    }
+
+    /// KR-REQ-14.32: a query for the default start folder that fails gives the refusal in the
+    /// words of a session that names no folder, and gives the folder again once the query works.
+    #[test]
+    fn a_default_start_query_that_fails_is_an_error_and_works_again_afterwards() {
+        let working = default_start_directory().expect("the system names the default start");
+        {
+            let _failing = testing::fail_the_default_start_query();
+            let refused = default_start_directory().expect_err("a failed query gives no folder");
+            assert!(
+                refused.to_string().contains("when none is named"),
+                "the refusal says what cannot be known: {refused}"
+            );
+        }
+        assert_eq!(
+            default_start_directory().expect("the query works again"),
+            working,
+            "the folder is the same once the query works"
         );
     }
 }

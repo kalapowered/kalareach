@@ -694,6 +694,32 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Whether a unit case of this module made the folders of every start looked at on its own
+    /// thread read as ones whose identities cannot be verified.
+    static UNVERIFIABLE_START: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Makes the folders of every start looked at on this thread read as ones whose identities cannot
+/// be verified, until the returned guard is dropped.
+#[cfg(test)]
+fn the_folders_of_a_start_cannot_be_verified() -> UnverifiableStart {
+    UNVERIFIABLE_START.with(|unverifiable| unverifiable.set(true));
+    UnverifiableStart
+}
+
+/// Makes the folders of a start readable as verifiable again, when it is dropped.
+#[cfg(test)]
+struct UnverifiableStart;
+
+#[cfg(test)]
+impl Drop for UnverifiableStart {
+    fn drop(&mut self) {
+        UNVERIFIABLE_START.with(|unverifiable| unverifiable.set(false));
+    }
+}
+
 /// Runs the hook a unit case set for this thread, if any.
 #[cfg(test)]
 fn after_the_open(real: &Path) {
@@ -1302,6 +1328,82 @@ mod tests {
         let _hold = holds
             .try_hold(reach())
             .expect("no session is left where the hold reaches");
+    }
+
+    /// KR-REQ-14.32: a session that names no directory is placed nowhere, with nothing held, when
+    /// the system does not say what the default start directory is, and no directory stands in
+    /// for it. The same ask places the default's chain when the system does.
+    #[test]
+    fn a_session_naming_no_directory_is_placed_nowhere_when_the_system_names_no_default() {
+        let (place, look) = place_by_look(None);
+        assert!(
+            matches!(place, SessionPlace::Chain(_)),
+            "the default start is placed when the system names it: {place:?}"
+        );
+        assert!(look.is_some(), "and its look comes with the place");
+
+        let _failing = kr_transfer::authority::testing::fail_the_default_start_query();
+        let (place, look) = place_by_look(None);
+        assert_eq!(
+            place,
+            SessionPlace::Unknown,
+            "no directory stands in for the one the system did not name"
+        );
+        assert!(look.is_none(), "an unknown place holds nothing");
+        assert_eq!(
+            session_place_in(None),
+            SessionPlace::Unknown,
+            "a restart places it the same way"
+        );
+    }
+
+    /// KR-REQ-14.32: a start whose folders cannot be verified is placed nowhere, while a writer in
+    /// that folder and a hold over a tree there are judged by the chain they read, as always: the
+    /// check belongs to the placement of a session and not to the look that writers and holds use.
+    #[test]
+    fn a_start_that_cannot_be_verified_is_placed_nowhere_while_its_writers_and_holds_are_judged_as_before()
+     {
+        let temp = tempfile::TempDir::new().expect("a directory");
+        let start = temp.path().join("above").join("start");
+        std::fs::create_dir_all(&start).expect("the folders are made");
+        let start = start.canonicalize().expect("the folder resolves");
+        let named = start.to_str().expect("a path that can be named");
+        let chain = identity_chain(&start).expect("the folder can be looked at");
+        assert_eq!(
+            session_place_in(Some(named)),
+            SessionPlace::Chain(chain.clone()),
+            "the same start is placed when its folders can be verified"
+        );
+
+        let _unverifiable = the_folders_of_a_start_cannot_be_verified();
+        let (place, look) = place_by_look(Some(named));
+        assert_eq!(
+            place,
+            SessionPlace::Unknown,
+            "a start whose folders cannot be verified is placed nowhere"
+        );
+        assert!(look.is_none(), "and nothing of its look is kept");
+
+        assert_eq!(
+            identity_chain(&start).expect("a writer's look still reads the chain"),
+            chain
+        );
+        let writer = footprint_of_chain(identity_chain(&start).ok());
+        assert!(!writer.anywhere, "a writer there does not write everywhere");
+        assert_eq!(
+            writer.touch,
+            chain.iter().copied().collect::<Identities>(),
+            "it writes the folder and every folder above it"
+        );
+        let parents = parents_of(named).expect("a hold's look still reads the parents");
+        assert_eq!(parents, chain[1..].to_vec());
+        let holds = registry();
+        holds
+            .try_hold(Reach {
+                covers: Identities::from([chain[0]]),
+                ancestors: parents.into_iter().collect(),
+            })
+            .expect("a hold over a tree there is granted when nothing is at work");
     }
 
     /// KR-REQ-14.32: a session that starts in a folder is placed by the chain of that folder,
