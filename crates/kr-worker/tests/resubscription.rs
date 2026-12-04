@@ -62,9 +62,9 @@ const AFTER: &[u8] = b"kr-after-the-replacement";
 /// The identifier of the subscription request that replaces the first.
 const REPLACING: u64 = 1000;
 
-/// The most frames one reading loop of the case below takes before it gives up.
+/// The most frames one reading loop of the cases below takes before it gives up.
 ///
-/// The stream the case reads is under ten frames long. A loop that reaches this many is reading a
+/// The stream these cases read is under ten frames long. A loop that reaches this many is reading a
 /// stream that does not end, and fails here instead of collecting it without bound.
 const FRAME_LIMIT: usize = 64;
 
@@ -281,24 +281,61 @@ struct Order {
     old_after: usize,
     /// The sequence the new subscription's next notification carries, once its first has arrived.
     new_next: Option<u64>,
+    /// The event type of each notification of the old subscription that arrived after the answer,
+    /// in the order they arrived.
+    old_kinds: Vec<String>,
 }
 
-/// KR-REQ-08.80: a subscription that replaces another while the old one is part way through a
-/// frame its client has not read leaves the stream whole: the old subscription's frame is
-/// finished, it is the last the old subscription sends, and the new subscription's first frame
-/// follows it.
+impl Order {
+    /// The order before the replacing request has been answered: nothing has arrived after it.
+    fn before_the_answer(old_next: u64) -> Self {
+        Self {
+            old_next,
+            old_after: 0,
+            new_next: None,
+            old_kinds: Vec::new(),
+        }
+    }
+}
+
+/// When the first delivery's launch event is written, as a case sets it up.
+#[derive(Clone, Copy)]
+enum LaunchEvent {
+    /// Whenever the delivery gets to it: nothing orders its write against the replacing request.
+    AsItComes,
+    /// Held once it is built, and written only after the replacing request has been answered and
+    /// before the batch.
+    HeldPastTheAnswer,
+}
+
+/// What a case reads from once the first delivery has been replaced.
+struct Replaced {
+    host: Host,
+    client: LocalClient,
+    /// The attachment the second subscription is for.
+    second: AttachmentId,
+    /// The cursor the second subscription's answer says it begins at.
+    from: u64,
+    /// The sequence the first subscription's next notification carries.
+    old_next: u64,
+}
+
+/// Sets up what the cases below read from: two subscriptions on one connection, the second
+/// replacing the first's delivery while that delivery is part way through the batch, with the
+/// client not having read anything since the answer.
 ///
-/// One connection holds two attachments, the first subscribed and then the second, which replaces
-/// the first's delivery. The connection is stopped just before that replacement, after its answer
-/// has gone. The first attachment is still subscribed in the session, so output the session is
-/// given then still reaches the delivery being replaced: one batch far larger than the transport
-/// holds, which that delivery begins and stops part way through, because the client is not
-/// reading, and a line queued behind it. That is the state the replacement meets. The client reads
-/// again only once the replacement has happened, and reads until the line arrives through the new
-/// subscription: the old delivery has the line ready too, and must not send it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_subscription_replaced_part_way_through_a_frame_leaves_the_stream_whole() {
+/// `launch_event` says when the first delivery's launch event is written. The answers and the order
+/// of the first subscription's notifications before the replacement are checked here.
+async fn replaced_part_way(launch_event: LaunchEvent) -> Replaced {
     let host = host().await;
+    // Armed before anything is subscribed and with no other stream open, because the stop is taken
+    // by the next delivery that builds a launch event.
+    let held = match launch_event {
+        LaunchEvent::AsItComes => None,
+        LaunchEvent::HeldPastTheAnswer => {
+            Some(host.service.stall_a_launch_event_before_its_write())
+        }
+    };
     let mut client = LocalClient::connect(&host.endpoint, LocalClientKind::Cli, build())
         .await
         .expect("connects");
@@ -318,15 +355,26 @@ async fn a_subscription_replaced_part_way_through_a_frame_leaves_the_stream_whol
             frames <= FRAME_LIMIT,
             "the loop before the first subscription's screen read {frames} frames and found no \
              notification: {:?}",
-            Order {
-                old_next: 0,
-                old_after: 0,
-                new_next: None,
-            }
+            Order::before_the_answer(0)
         );
         if let ControlFrame::Notification(notification) = frame {
             break notification.sequence.get() + 1;
         }
+    };
+
+    // With the launch event held, the delivery has built it and stands before its write. The
+    // replacing request goes only after that, so the event is what waits.
+    let held = match held {
+        Some((arrived, release)) => {
+            tokio::time::timeout(LIVENESS_DEADLINE, arrived)
+                .await
+                .unwrap_or_else(|_| {
+                    panic!("waited {LIVENESS_DEADLINE:?} for the first delivery to build its launch event")
+                })
+                .expect("the first delivery says it has built its launch event");
+            Some(release)
+        }
+        None => None,
     };
 
     // The replacing request is answered, and the connection stops before it replaces the first
@@ -351,11 +399,7 @@ async fn a_subscription_replaced_part_way_through_a_frame_leaves_the_stream_whol
         assert!(
             frames <= FRAME_LIMIT,
             "the loop before the answer read {frames} frames and found no answer: {:?}",
-            Order {
-                old_next,
-                old_after: 0,
-                new_next: None,
-            }
+            Order::before_the_answer(old_next)
         );
         match frame {
             ControlFrame::Response(response) if response.request_id.get() == REPLACING => {
@@ -388,6 +432,10 @@ async fn a_subscription_replaced_part_way_through_a_frame_leaves_the_stream_whol
         .unwrap_or_else(|_| panic!("waited {LIVENESS_DEADLINE:?} for the connection to answer"))
         .expect("the connection says it has answered");
 
+    // The launch event goes now, before the batch: the delivery being replaced has not been told
+    // of the replacement, so it writes the event whole.
+    drop(held);
+
     // The client reads nothing more for now. The delivery being replaced stops part way through
     // the frame that carries the batch, with the line queued behind it.
     write_output(&host, &vec![b'x'; BATCH_BYTES]);
@@ -403,12 +451,40 @@ async fn a_subscription_replaced_part_way_through_a_frame_leaves_the_stream_whol
         .unwrap_or_else(|_| panic!("waited {LIVENESS_DEADLINE:?} for the replacement"))
         .expect("the connection says it has replaced the first delivery");
 
-    // The client reads everything, until the line arrives through the new subscription.
-    let mut order = Order {
+    Replaced {
+        host,
+        client,
+        second,
+        from,
         old_next,
-        old_after: 0,
-        new_next: None,
-    };
+    }
+}
+
+/// KR-REQ-08.80: a subscription that replaces another while the old one is part way through a
+/// frame its client has not read leaves the stream whole: the old subscription's frame is
+/// finished, it is the last the old subscription sends, and the new subscription's first frame
+/// follows it.
+///
+/// One connection holds two attachments, the first subscribed and then the second, which replaces
+/// the first's delivery. The connection is stopped just before that replacement, after its answer
+/// has gone. The first attachment is still subscribed in the session, so output the session is
+/// given then still reaches the delivery being replaced: one batch far larger than the transport
+/// holds, which that delivery begins and stops part way through, because the client is not
+/// reading, and a line queued behind it. That is the state the replacement meets. The client reads
+/// again only once the replacement has happened, and reads until the line arrives through the new
+/// subscription: the old delivery has the line ready too, and must not send it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_subscription_replaced_part_way_through_a_frame_leaves_the_stream_whole() {
+    let Replaced {
+        host,
+        mut client,
+        second,
+        from,
+        old_next,
+    } = replaced_part_way(LaunchEvent::AsItComes).await;
+
+    // The client reads everything, until the line arrives through the new subscription.
+    let mut order = Order::before_the_answer(old_next);
     let mut carried = Vec::new();
     let mut frames = 0_usize;
     while !carries(&carried, AFTER) {
@@ -436,6 +512,103 @@ async fn a_subscription_replaced_part_way_through_a_frame_leaves_the_stream_whol
             None if sequence == order.old_next && sequence != 0 => {
                 order.old_next += 1;
                 order.old_after += 1;
+                order
+                    .old_kinds
+                    .push(notification.event_type.as_str().to_owned());
+            }
+            None => {
+                assert_eq!(
+                    sequence, 0,
+                    "the notification after the first subscription's last is the new \
+                     subscription's first: {order:?}"
+                );
+                order.new_next = Some(1);
+                if let Some(event) = output.as_ref() {
+                    carried.extend_from_slice(event.bytes.as_slice());
+                }
+            }
+            Some(expected) => {
+                assert_eq!(
+                    sequence, expected,
+                    "nothing of the first subscription arrives after the new subscription's \
+                     first notification: {order:?}"
+                );
+                if let Some(event) = output.as_ref() {
+                    assert!(
+                        event.cursor.get() >= from,
+                        "the new subscription's output begins at its own cursor {from}, and \
+                         this began at {}",
+                        event.cursor.get()
+                    );
+                    carried.extend_from_slice(event.bytes.as_slice());
+                }
+                order.new_next = Some(expected + 1);
+            }
+        }
+    }
+    assert_eq!(
+        order.old_after, 1,
+        "the frame the first delivery was part way through when it was replaced arrived whole, \
+         and nothing of the first subscription after it: {order:?}"
+    );
+    assert!(
+        !host.service.part_way_through_a_frame(second),
+        "and nothing is left part way to the client"
+    );
+}
+
+/// KR-REQ-08.80: a subscription that replaces another leaves the stream whole when the old
+/// delivery's launch event is written after the replacing request has been answered and before the
+/// replacement: the launch event, the frame the old delivery was part way through, and then the new
+/// subscription's first frame.
+///
+/// The case holds the first delivery's launch event once it is built, and lets it go after the
+/// connection has answered and stopped before the replacement. That is the order the case above
+/// leaves to chance, made certain: the event is written whole behind the answer, ahead of the batch,
+/// by a delivery that has not been told of the replacement.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_subscription_replaced_while_its_launch_event_waits_to_be_written_leaves_the_stream_whole()
+ {
+    let Replaced {
+        host,
+        mut client,
+        second,
+        from,
+        old_next,
+    } = replaced_part_way(LaunchEvent::HeldPastTheAnswer).await;
+
+    // The client reads everything, until the line arrives through the new subscription.
+    let mut order = Order::before_the_answer(old_next);
+    let mut carried = Vec::new();
+    let mut frames = 0_usize;
+    while !carries(&carried, AFTER) {
+        let what = format!(
+            "after the replacement, with the notifications in this order so far: {order:?}"
+        );
+        let frame = next(&mut client, &what).await;
+        frames += 1;
+        assert!(
+            frames <= FRAME_LIMIT,
+            "the loop after the replacement read {frames} frames and the line has not arrived: \
+             {order:?}"
+        );
+        let ControlFrame::Notification(notification) = frame else {
+            continue;
+        };
+        let sequence = notification.sequence.get();
+        let output = (notification.event_type.as_str() == "session.output").then(|| {
+            notification
+                .payload
+                .to_typed::<OutputEvent>()
+                .expect("an output event decodes")
+        });
+        match order.new_next {
+            None if sequence == order.old_next && sequence != 0 => {
+                order.old_next += 1;
+                order.old_after += 1;
+                order
+                    .old_kinds
+                    .push(notification.event_type.as_str().to_owned());
             }
             None => {
                 assert_eq!(
