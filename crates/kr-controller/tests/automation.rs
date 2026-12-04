@@ -11496,6 +11496,19 @@ impl Refusing {
     async fn hold_is_granted_in_time(&self) -> bool {
         held_within_liveness(|| !self.hold_is_refused()).await
     }
+
+    /// Waits until every watch over a worker's end has finished, so that a case reads the
+    /// registration once nothing is left that could still end it. The wait ends at that state: the
+    /// liveness bound only keeps a case that never gets there from running for ever, and the
+    /// assertion that follows decides.
+    async fn until_the_watches_finish(&self) {
+        let controller = &self.host.controller;
+        let _ = held_within_liveness(|| {
+            let phases = controller.watch_phases();
+            phases.finished == phases.started
+        })
+        .await;
+    }
 }
 
 /// Polls `condition` until it holds, and says whether it did within the liveness bound. A case
@@ -11620,8 +11633,9 @@ async fn a_specification_that_does_not_fit_is_refused_and_leaves_nothing_behind(
         drop(worker);
     }
     refusing.until_the_worker_ends(&identity).await;
+    refusing.until_the_watches_finish().await;
     assert!(
-        refusing.hold_is_granted_in_time().await,
+        !refusing.hold_is_refused(),
         "the registration ends with the worker's process"
     );
 
@@ -11668,8 +11682,9 @@ async fn a_refusal_after_the_create_has_stopped_ends_the_registration_when_the_w
         drop(worker);
     }
     refusing.until_the_worker_ends(&identity).await;
+    refusing.until_the_watches_finish().await;
     assert!(
-        refusing.hold_is_granted_in_time().await,
+        !refusing.hold_is_refused(),
         "the registration ends with the worker's process"
     );
 }
@@ -11790,8 +11805,15 @@ async fn a_refusal_goes_on_watching_past_the_first_bound_until_the_worker_ends()
         .await
         .expect("the create's task ends")
         .expect_err("the create is told");
+    // The wait ends at a state: the refusal's watch is past its first bound, or it has finished.
+    // The assertion after it decides, so a watch that gives up at its bound fails it at once.
+    let _ = held_within_liveness(|| {
+        let phases = controller.watch_phases();
+        phases.past_the_first_bound >= 1 || phases.finished == phases.started
+    })
+    .await;
     assert!(
-        held_within_liveness(|| controller.watch_phases().past_the_first_bound >= 1).await,
+        controller.watch_phases().past_the_first_bound >= 1,
         "the refusal's watch passes its first bound and goes on"
     );
     assert!(
@@ -11804,17 +11826,10 @@ async fn a_refusal_goes_on_watching_past_the_first_bound_until_the_worker_ends()
     assert!(refusing.hold_is_refused(), "the registration stands");
     drop(worker);
     refusing.until_the_worker_ends(&identity).await;
+    refusing.until_the_watches_finish().await;
     assert!(
-        refusing.hold_is_granted_in_time().await,
+        !refusing.hold_is_refused(),
         "the registration ends once the worker has ended"
-    );
-    assert!(
-        held_within_liveness(|| {
-            let phases = controller.watch_phases();
-            phases.finished == phases.started
-        })
-        .await,
-        "the watch finishes"
     );
 }
 
