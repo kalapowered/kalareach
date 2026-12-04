@@ -497,6 +497,151 @@ async fn a_managed_create_launches_the_flags_its_package_declares() {
     daemon.stop();
 }
 
+/// Makes a managed create for zsh in `home` through the daemon and says what it is told: the case
+/// passes a launch that is undone, so the create is refused.
+#[cfg(unix)]
+async fn the_managed_create_is_told(daemon: &Daemon, home: &Path) -> ErrorCode {
+    let mut request = create(daemon.environment_id, ShellMode::Managed, Some("zsh"));
+    request.cwd = Nullable::some(home.display().to_string());
+    daemon
+        .client()
+        .await
+        .mutate(
+            Method::SessionCreate,
+            ActionId::new(kr_ipc::new_uuid()),
+            target(daemon.environment_id),
+            &request,
+        )
+        .await
+        .expect("reaches the daemon")
+        .expect_err("a launch that is undone is told so")
+        .code
+}
+
+/// The phase the daemon's registry holds for its one reservation.
+#[cfg(unix)]
+fn the_reservations_phase(daemon: &Daemon) -> String {
+    rusqlite::Connection::open(daemon.tree.environment().registry_database())
+        .expect("opens the registry")
+        .query_row("SELECT phase FROM reservations", [], |row| row.get(0))
+        .expect("the one reservation")
+}
+
+/// A managed create whose package task does not join is undone like any failure after the claim:
+/// the create is told the launch failed, and not that its outcome is unknown, the row is `failed`,
+/// and the package's shell never starts.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_managed_create_whose_package_task_does_not_join_is_told_the_launch_failed() {
+    let packages = tempfile::tempdir().expect("a directory");
+    let report = packages.path().join("arguments-report.txt");
+    install_recording_package(packages.path(), &report, &["-i"], &["-l", "-i"]);
+    let scratch = tempfile::tempdir().expect("a directory");
+    let daemon = Daemon::start_with_packages(
+        &[
+            ("PATH", "/usr/bin:/bin".to_owned()),
+            ("HOME", scratch.path().display().to_string()),
+        ],
+        packages.path(),
+    )
+    .await;
+    record_the_startup_entry(&daemon, scratch.path());
+    daemon
+        .controller
+        .as_ref()
+        .expect("a daemon")
+        .fail_the_next_step_after_the_claim(kr_controller::service::StepAfterTheClaim::PackageTask);
+
+    let told = the_managed_create_is_told(&daemon, scratch.path()).await;
+
+    assert_eq!(told, ErrorCode::ResourceUnavailable);
+    assert_eq!(the_reservations_phase(&daemon), "failed");
+    assert!(!report.exists(), "the package's shell never started");
+    daemon.stop();
+}
+
+/// A managed create whose package is gone by the time its claim is taken is undone: the create is
+/// told the shell cannot be managed, and not that its outcome is unknown, the row is `failed`, and
+/// the package's shell never starts.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_managed_create_whose_package_is_gone_at_its_claim_is_told_the_shell_cannot_be_managed() {
+    let packages = tempfile::tempdir().expect("a directory");
+    let report = packages.path().join("arguments-report.txt");
+    install_recording_package(packages.path(), &report, &["-i"], &["-l", "-i"]);
+    let scratch = tempfile::tempdir().expect("a directory");
+    let daemon = Daemon::start_with_packages(
+        &[
+            ("PATH", "/usr/bin:/bin".to_owned()),
+            ("HOME", scratch.path().display().to_string()),
+        ],
+        packages.path(),
+    )
+    .await;
+    record_the_startup_entry(&daemon, scratch.path());
+    let (claimed, resume) = daemon
+        .controller
+        .as_ref()
+        .expect("a daemon")
+        .pause_rendezvous_after_claim();
+
+    let (told, ()) = tokio::join!(the_managed_create_is_told(&daemon, scratch.path()), async {
+        tokio::time::timeout(std::time::Duration::from_secs(60), claimed)
+            .await
+            .expect("the worker claimed its launch")
+            .expect("the claim was committed");
+        std::fs::remove_dir_all(packages.path().join("zsh")).expect("the package is removed");
+        resume.send(()).expect("the rendezvous goes on");
+    });
+
+    assert_eq!(told, ErrorCode::ShellIntegrationUnsupported);
+    assert_eq!(the_reservations_phase(&daemon), "failed");
+    assert!(!report.exists(), "the package's shell never started");
+    daemon.stop();
+}
+
+/// A create whose specification does not fit one control frame is refused after its worker is
+/// admitted: the create is told the launch failed, and the row is `failed`. The worker is not
+/// stopped: it reads the end of its connection and ends on its own.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_create_whose_specification_does_not_fit_is_told_the_launch_failed() {
+    let scratch = tempfile::tempdir().expect("a directory");
+    let daemon = Daemon::start(&[
+        ("PATH", "/usr/bin:/bin".to_owned()),
+        ("HOME", scratch.path().display().to_string()),
+    ])
+    .await;
+    daemon
+        .controller
+        .as_ref()
+        .expect("a daemon")
+        .pad_the_next_specification(2 << 20);
+    let mut request = create(
+        daemon.environment_id,
+        ShellMode::NativeCompat,
+        Some("/bin/sh"),
+    );
+    request.cwd = Nullable::some(scratch.path().display().to_string());
+
+    let told = daemon
+        .client()
+        .await
+        .mutate(
+            Method::SessionCreate,
+            ActionId::new(kr_ipc::new_uuid()),
+            target(daemon.environment_id),
+            &request,
+        )
+        .await
+        .expect("reaches the daemon")
+        .expect_err("a launch that is refused is told so");
+
+    assert_eq!(told.code, ErrorCode::ResourceUnavailable, "{told:?}");
+    assert_eq!(the_reservations_phase(&daemon), "failed");
+    daemon.stop();
+}
+
 // --------------------------------------------------------------------------------------------
 // KR-REQ-07.25 to 07.28: what the root shell's environment is built from.
 // --------------------------------------------------------------------------------------------
