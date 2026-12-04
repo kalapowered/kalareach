@@ -11762,7 +11762,10 @@ async fn a_refusal_whose_registry_write_fails_leaves_the_base_result() {
     );
 }
 
-/// A refusal's watch goes on past its first bound until the worker's process has ended.
+/// A refusal's watch goes on past its first bound until the worker's process has ended. The worker
+/// is held stopped so that it outlives the bound: off Linux no process can be held, the worker ends
+/// within milliseconds and the watch returns before its first bound.
+#[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_refusal_goes_on_watching_past_the_first_bound_until_the_worker_ends() {
     let refusing = a_host_that_refuses(std::time::Duration::from_secs(10)).await;
@@ -11780,12 +11783,8 @@ async fn a_refusal_goes_on_watching_past_the_first_bound_until_the_worker_ends()
         "the create was answered before any refusal reached its pause: {early:?}"
     );
     let identity = refusing.the_workers_identity();
-    #[cfg(target_os = "linux")]
-    let worker = {
-        let worker = HeldProcess::of(&identity);
-        worker.stop();
-        worker
-    };
+    let worker = HeldProcess::of(&identity);
+    worker.stop();
     release.send(()).expect("the refusal goes on");
     create
         .await
@@ -11795,18 +11794,15 @@ async fn a_refusal_goes_on_watching_past_the_first_bound_until_the_worker_ends()
         held_within_liveness(|| controller.watch_phases().past_the_first_bound >= 1).await,
         "the refusal's watch passes its first bound and goes on"
     );
-    #[cfg(target_os = "linux")]
-    {
-        assert!(
-            matches!(
-                kr_ipc::identity::process_state(&identity),
-                kr_ipc::identity::ProcessState::Running
-            ),
-            "the worker's process is still running"
-        );
-        assert!(refusing.hold_is_refused(), "the registration stands");
-        drop(worker);
-    }
+    assert!(
+        matches!(
+            kr_ipc::identity::process_state(&identity),
+            kr_ipc::identity::ProcessState::Running
+        ),
+        "the worker's process is still running"
+    );
+    assert!(refusing.hold_is_refused(), "the registration stands");
+    drop(worker);
     refusing.until_the_worker_ends(&identity).await;
     assert!(
         refusing.hold_is_granted_in_time().await,
