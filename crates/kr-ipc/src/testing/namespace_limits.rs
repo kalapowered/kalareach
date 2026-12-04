@@ -32,8 +32,19 @@ pub const INITIAL_PID_NAMESPACE_VARIABLE: &str = "KR_REQUIRE_INITIAL_PID_NAMESPA
 /// Whether the user map `map` (the text of `/proc/self/uid_map`) leaves `user` out, so that no
 /// list inside the namespace can name it.
 #[must_use]
-pub fn user_is_left_out(_map: &str, _user: u32) -> bool {
-    true
+pub fn user_is_left_out(map: &str, user: u32) -> bool {
+    // A user map and a group map are written in one format.
+    super::second_group::group_is_left_out(map, user)
+}
+
+/// The reason a stood-down case gives for the users a list names that the map leaves out.
+fn unmapped_reason(users: &[u32]) -> String {
+    format!(
+        "this user namespace does not map {} of the users the list names, from user {}, so the \
+         kernel refuses it",
+        users.len(),
+        users.first().copied().unwrap_or_default()
+    )
 }
 
 /// What the host said to a list that names users.
@@ -55,8 +66,24 @@ pub enum Tried {
 /// when the map leaves at least one of the users out. `EINVAL` with every user mapped, a volume that
 /// takes no list or a shorter one, and every other answer are [`Tried::Failed`].
 #[must_use]
-pub fn try_list(_users: &[u32], _map: Option<&str>, _answer: io::Result<()>) -> Tried {
-    Tried::Failed(io::Error::other("the answer is not read yet"))
+pub fn try_list(users: &[u32], map: Option<&str>, answer: io::Result<()>) -> Tried {
+    let error = match answer {
+        Ok(()) => return Tried::Taken,
+        Err(error) => error,
+    };
+    if error.raw_os_error() == Some(libc::EINVAL) {
+        let left_out: Vec<u32> = map.map_or_else(Vec::new, |map| {
+            users
+                .iter()
+                .copied()
+                .filter(|user| user_is_left_out(map, *user))
+                .collect()
+        });
+        if !left_out.is_empty() {
+            return Tried::Unmapped(left_out);
+        }
+    }
+    Tried::Failed(error)
 }
 
 /// What a case does after the list was tried.
@@ -73,8 +100,18 @@ pub enum Settled {
 /// The decision on `tried`, where `required` is the value of [`MAPPED_USERS_VARIABLE`]: a run that
 /// sets it fails where it would stand down.
 #[must_use]
-pub fn settle_list_given(_tried: Tried, _required: Option<&OsStr>) -> Settled {
-    Settled::Fail(String::new())
+pub fn settle_list_given(tried: Tried, required: Option<&OsStr>) -> Settled {
+    match tried {
+        Tried::Taken => Settled::Run,
+        Tried::Unmapped(users) if required.is_some() => Settled::Fail(format!(
+            "{MAPPED_USERS_VARIABLE} is set and this host leaves users out: {}",
+            unmapped_reason(&users)
+        )),
+        Tried::Unmapped(users) => Settled::StandDown(unmapped_reason(&users)),
+        Tried::Failed(error) => Settled::Fail(format!(
+            "the host's answer to the list is no refusal of an unmapped user: {error}"
+        )),
+    }
 }
 
 /// Acts on `tried` in the case that calls it: whether to run on, or nothing after the line that
@@ -85,8 +122,15 @@ pub fn settle_list_given(_tried: Tried, _required: Option<&OsStr>) -> Settled {
 /// Panics where the run requires mapped users and the host leaves them out, or where the host
 /// answered in a way that is no refusal of an unmapped user.
 #[must_use]
-pub fn settle_list(_tried: Tried) -> bool {
-    true
+pub fn settle_list(tried: Tried) -> bool {
+    match settle_list_given(tried, std::env::var_os(MAPPED_USERS_VARIABLE).as_deref()) {
+        Settled::Run => true,
+        Settled::StandDown(reason) => {
+            super::stand_down(&reason);
+            false
+        }
+        Settled::Fail(message) => panic!("{message}"),
+    }
 }
 
 /// The decision on `answer`, where `required` is the value of [`INITIAL_PID_NAMESPACE_VARIABLE`].
