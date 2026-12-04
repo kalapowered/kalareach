@@ -909,16 +909,24 @@ mod tests {
             "max_control_frame_len is 8000; this host needs at least 262144 for a network \
              connection; raise it on the side that declared it"
         );
-        check_negotiated_at(with_control(262_144), floor).expect("the floor itself is accepted");
-        check_negotiated_at(with_control(1_048_576), floor).expect("the largest size is accepted");
-        check_negotiated_at(
+        let at_floor = check_negotiated_at(with_control(262_144), floor);
+        assert!(
+            at_floor.is_ok(),
+            "the floor itself is accepted: {at_floor:?}"
+        );
+        let largest = check_negotiated_at(with_control(1_048_576), floor);
+        assert!(largest.is_ok(), "the largest size is accepted: {largest:?}");
+        let input_at_its_floor = check_negotiated_at(
             ReceiveLimits {
                 max_input_frame_len: U64::new(MIN_INPUT_FRAME_LEN as u64),
                 ..ReceiveLimits::default()
             },
             floor,
-        )
-        .expect("the control floor is not the input member's floor");
+        );
+        assert!(
+            input_at_its_floor.is_ok(),
+            "the control floor is not the input member's floor: {input_at_its_floor:?}"
+        );
 
         let error = check_negotiated_at(with_control(16_383), MIN_CONTROL_FRAME_LEN)
             .expect_err("a size below the transport's own floor is refused");
@@ -928,8 +936,11 @@ mod tests {
             "a negotiated max_control_frame_len of 16383 is below the 16384 this connection \
              needs to carry its own traffic"
         );
-        check_negotiated_at(with_control(16_384), MIN_CONTROL_FRAME_LEN)
-            .expect("the transport's own floor is accepted");
+        let at_transport_floor = check_negotiated_at(with_control(16_384), MIN_CONTROL_FRAME_LEN);
+        assert!(
+            at_transport_floor.is_ok(),
+            "the transport's own floor is accepted: {at_transport_floor:?}"
+        );
     }
 
     /// Each of the other four members is refused below its own floor, with the words it always
