@@ -53,7 +53,16 @@
 //!   [`AnswerReceipt::cancel_sent`] when [`Core::cancel`](crate::acp::core::Core::cancel) wrote a
 //!   cancel; and [`AnswerReceipt::clock_reached`] from a timer that fires [`ANSWER_DEADLINE`]
 //!   after the dispatch, and again while the call gives `None` and the receipt still reads
-//!   `dispatching`.
+//!   `dispatching`;
+//! - one exception to those call points: the [`Core`](crate::acp::core::Core) answers some approval
+//!   requests itself, with a cancelled answer and no
+//!   [`Event::Approval`](crate::acp::core::Event::Approval): one that is too large to read (it
+//!   also sends a cancel of its own), one that is too large to keep, and one that offers no option
+//!   the client can answer. For Gemini each of these is also a next request. A caller that keeps
+//!   only the call points above never sees them, so a receipt that such a request would have
+//!   applied can read `unknown`. The owner gives [`AnswerReceipt::next_request`] to every receipt
+//!   that still reads `dispatching` for each of them, and then, for the one that sends a cancel,
+//!   [`AnswerReceipt::cancel_sent`].
 
 use std::time::Duration;
 
