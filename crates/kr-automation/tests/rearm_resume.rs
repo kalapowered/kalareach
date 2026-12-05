@@ -2167,19 +2167,26 @@ async fn a_run_executing_a_node_when_the_chain_is_rearmed_goes_on_in_the_new_gen
         held: None,
     };
 
-    let (sibling_result, ()) = tokio::join!(service.execute(sibling_handle), async {
-        entered
-            .acquire()
-            .await
-            .expect("the sibling's first node starts")
-            .forget();
-        let _ = service.execute(target_handle).await;
-        assert_eq!(chain.status(target_run), WorkflowRunStatus::Paused);
-        assert!(chain.budget().exhausted);
-        assert_eq!(chain.node(sibling_run, "slow"), NodeStatus::Running);
-        chain.rearm(1_300);
-        release.add_permits(1);
-    });
+    // The join has a bound of its own: when the sibling returns before its gated node starts,
+    // nothing opens `entered`, and the case fails here instead of waiting without an end.
+    let joined = async {
+        tokio::join!(service.execute(sibling_handle), async {
+            entered
+                .acquire()
+                .await
+                .expect("the sibling's first node starts")
+                .forget();
+            let _ = service.execute(target_handle).await;
+            assert_eq!(chain.status(target_run), WorkflowRunStatus::Paused);
+            assert!(chain.budget().exhausted);
+            assert_eq!(chain.node(sibling_run, "slow"), NodeStatus::Running);
+            chain.rearm(1_300);
+            release.add_permits(1);
+        })
+    };
+    let (sibling_result, ()) = tokio::time::timeout(std::time::Duration::from_secs(60), joined)
+        .await
+        .expect("the sibling's gated node starts and both runs end within the bound");
     let _ = sibling_result;
     assert_eq!(
         chain.status(sibling_run),
