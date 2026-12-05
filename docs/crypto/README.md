@@ -61,11 +61,10 @@ lengths of the X25519 agreement output and scalar, the `crypto_box` public key, 
 nonce and MAC, the Ed25519 public key, secret key, seed and signature, the XChaCha20-Poly1305 key,
 nonce and tag, the `secretstream` key, header and record overhead, and the `crypto_kdf` key and
 context, and the `secretstream` message and final tag values. It does not compare the HMAC-SHA256
-tag length. A build whose libsodium reports another value for one of these fails there, before a
-buffer is sized from a constant the library does not agree with. A failed start is kept for the
-life of the process, and each of the four programs that make the call stops with exit status 69 and
-a sentence that says what happened and what a person can do. Every public function of
-`src/sodium.rs` starts the library when it is called first, apart from `memzero`,
+tag length. A build whose libsodium reports a different value for any of them fails there. A failed
+start is kept for the life of the process, and each of the four programs that make the call stops
+with exit status 69 and a sentence that says what happened and what a person can do. Every public
+function of `src/sodium.rs` starts the library when it is called first, apart from `memzero`,
 `constant_time_eq`, `stream_push` and `stream_pull`; the last two run on a state that
 `stream_init_push` or `stream_init_pull` made.
 
