@@ -25,7 +25,7 @@ fn tick(clock: &ManualClock, seconds: u64) -> ContinuousInstant {
 }
 
 /// An allow is applied by an update of its call that shows the call ran, `in_progress` or
-/// `completed`, for both agents. The case is red until the module does that.
+/// `completed`, for both agents.
 #[test]
 fn an_allow_is_applied_by_an_update_that_shows_its_call_ran() {
     let clock = ManualClock::new();
@@ -66,7 +66,7 @@ fn an_allow_is_applied_by_an_update_that_shows_its_call_ran() {
 }
 
 /// A call that failed or was cancelled is no evidence that the answer was used: the update ends
-/// the wait with `unknown`, for both agents. The case is red until the module does that.
+/// the wait with `unknown`, for both agents.
 #[test]
 fn a_call_that_failed_or_was_cancelled_is_no_evidence_and_ends_the_wait_with_unknown() {
     let clock = ManualClock::new();
@@ -103,8 +103,7 @@ fn a_call_that_failed_or_was_cancelled_is_no_evidence_and_ends_the_wait_with_unk
 }
 
 /// A declined answer is never applied by an update of its call: a call that is running changes
-/// nothing, and a call that is over ends the wait with `unknown`, for both agents. The case is red
-/// until the module does that.
+/// nothing, and a call that is over ends the wait with `unknown`, for both agents.
 #[test]
 fn a_declined_answer_is_never_applied_by_an_update_of_its_call() {
     let clock = ManualClock::new();
@@ -165,7 +164,7 @@ fn a_declined_answer_is_never_applied_by_an_update_of_its_call() {
 
 /// Gemini takes the agent's next approval request and its reply to a prompt as evidence that the
 /// answer was used when no cancel was sent, for an allow and for a decline, and a decline is not
-/// applied at its dispatch. The case is red until the module does that.
+/// applied at its dispatch.
 #[test]
 fn gemini_takes_the_next_request_and_the_reply_as_evidence_when_no_cancel_was_sent() {
     let clock = ManualClock::new();
@@ -199,8 +198,7 @@ fn gemini_takes_the_next_request_and_the_reply_as_evidence_when_no_cancel_was_se
 
 /// Qoder takes neither the next approval request nor the reply to a prompt as evidence: the reply
 /// ends the wait with `unknown`, and the request changes nothing, for an allow and for a decline;
-/// an allow that waited through a request is still applied by its call's update. The case is red
-/// until the module does that.
+/// an allow that waited through a request is still applied by its call's update.
 #[test]
 fn qoder_takes_neither_the_next_request_nor_the_reply_as_evidence_and_the_reply_ends_the_wait() {
     let clock = ManualClock::new();
@@ -241,15 +239,25 @@ fn qoder_takes_neither_the_next_request_nor_the_reply_as_evidence_and_the_reply_
         "Qoder Accept: the next request"
     );
     assert_eq!(
+        allow.state(),
+        Dispatching,
+        "Qoder Accept: the state after the next request"
+    );
+    assert_eq!(
         allow.call_updated(InProgress, now),
         Some(Applied),
         "Qoder Accept: an in-progress update after the request"
+    );
+    assert_eq!(
+        allow.state(),
+        Applied,
+        "Qoder Accept: the state after an in-progress update after the request"
     );
 }
 
 /// A cancel sent after the dispatch stops Gemini's next request from being evidence and its reply
 /// from being evidence, and the reply ends the wait with `unknown`; Qoder's reply ends the wait
-/// with `unknown` as it did before. The case is red until the module does that.
+/// with `unknown` as it did before.
 #[test]
 fn a_cancel_after_the_dispatch_stops_geminis_next_request_and_reply_being_evidence() {
     let clock = ManualClock::new();
@@ -294,7 +302,7 @@ fn a_cancel_after_the_dispatch_stops_geminis_next_request_and_reply_being_eviden
 }
 
 /// An update that shows the call ran is evidence after a cancel too, for both agents: a call runs
-/// only after its permission is settled. The case is red until the module does that.
+/// only after its permission is settled.
 #[test]
 fn an_update_that_shows_the_call_ran_is_evidence_after_a_cancel() {
     let clock = ManualClock::new();
@@ -338,7 +346,7 @@ fn an_update_that_shows_the_call_ran_is_evidence_after_a_cancel() {
 }
 
 /// The agent's end ends the wait with `unknown` and leaves an answer that was confirmed as it is,
-/// for an allow and a decline of both agents. The case is red until the module does that.
+/// for an allow and a decline of both agents.
 #[test]
 fn the_agents_end_ends_the_wait_with_unknown_and_leaves_a_confirmed_answer_as_it_is() {
     let clock = ManualClock::new();
@@ -362,6 +370,11 @@ fn the_agents_end_ends_the_wait_with_unknown_and_leaves_a_confirmed_answer_as_it
                 Some(Applied),
                 "{who}: an in-progress update before the end"
             );
+            assert_eq!(
+                receipt.state(),
+                Applied,
+                "{who}: the state after an in-progress update before the end"
+            );
             assert_eq!(receipt.agent_ended(), None, "{who}: the end after it");
             assert_eq!(receipt.state(), Applied, "{who}: after the end");
         }
@@ -371,8 +384,7 @@ fn the_agents_end_ends_the_wait_with_unknown_and_leaves_a_confirmed_answer_as_it
 /// The deadline is 300 seconds after the dispatch, judged by the readings alone and whatever
 /// the traffic was: a quiet period closes nothing, one second short of the deadline the receipt
 /// still waits, and at exactly 300 seconds it reads `unknown`, for an allow and a decline of both
-/// agents. A reading from before the dispatch counts as no time passed and changes nothing. The
-/// case is red until the module does that.
+/// agents. A reading from before the dispatch counts as no time passed and changes nothing.
 #[test]
 fn the_deadline_is_300_seconds_after_the_dispatch_by_the_readings_alone() {
     assert_eq!(ANSWER_DEADLINE, Duration::from_secs(300), "the deadline");
@@ -404,9 +416,19 @@ fn the_deadline_is_300_seconds_after_the_dispatch_by_the_readings_alone() {
             "{who}: a reading from before the dispatch"
         );
         assert_eq!(
+            receipt.state(),
+            Dispatching,
+            "{who}: the state after a reading from before the dispatch"
+        );
+        assert_eq!(
             receipt.clock_reached(at_11),
             None,
             "{who}: eleven seconds after the dispatch"
+        );
+        assert_eq!(
+            receipt.state(),
+            Dispatching,
+            "{who}: the state after eleven seconds after the dispatch"
         );
         assert_eq!(
             receipt.clock_reached(at_299),
@@ -429,10 +451,10 @@ fn the_deadline_is_300_seconds_after_the_dispatch_by_the_readings_alone() {
     }
 }
 
-/// An update that shows an allow's call ran moves `unknown` to `applied` whenever it arrives and
-/// by whatever way the answer reached `unknown`, and nothing else moves `unknown`: not a failed or
-/// cancelled update, not a decline's update, not a request, a reply, the end or the clock. Every
-/// change is a move the receipt's states permit. The case is red until the module does that.
+/// An update that shows an allow's call ran moves `unknown` to `applied` after the deadline or
+/// after a reply that was no evidence. It does not after a failed update, a cancelled update or
+/// the agent's end, and nothing else moves `unknown`: not a decline's update, a request, a reply,
+/// the end or the clock. Every change is a move the receipt's states permit.
 #[test]
 fn a_late_update_moves_unknown_to_applied_for_an_allow_and_nothing_else_moves_unknown() {
     let clock = ManualClock::new();
@@ -453,25 +475,48 @@ fn a_late_update_moves_unknown_to_applied_for_an_allow_and_nothing_else_moves_un
             before.can_transition_to(Unknown),
             "{who}: the deadline's move from {before:?}"
         );
+        assert_eq!(
+            receipt.state(),
+            Unknown,
+            "{who}: the state after the deadline"
+        );
         let late = tick(&clock, 1);
         assert_eq!(receipt.next_request(late), None, "{who}: a request");
+        assert_eq!(receipt.state(), Unknown, "{who}: the state after a request");
         assert_eq!(receipt.prompt_replied(late), None, "{who}: a reply");
+        assert_eq!(receipt.state(), Unknown, "{who}: the state after a reply");
         assert_eq!(receipt.agent_ended(), None, "{who}: the end");
+        assert_eq!(receipt.state(), Unknown, "{who}: the state after the end");
         assert_eq!(receipt.clock_reached(late), None, "{who}: the clock");
         assert_eq!(receipt.state(), Unknown, "{who}: after the events");
 
         if decision == Decision::Accept {
             let mut receipt = AnswerReceipt::new(dialect, decision, start);
             assert_eq!(receipt.state(), Dispatching, "{who}: a second new receipt");
+            let before = receipt.state();
             assert_eq!(
                 receipt.clock_reached(deadline),
                 Some(Unknown),
                 "{who}: the deadline, a second time"
             );
+            assert!(
+                before.can_transition_to(Unknown),
+                "{who}: the deadline's move from {before:?}"
+            );
+            assert_eq!(
+                receipt.state(),
+                Unknown,
+                "{who}: the state after the deadline, a second time"
+            );
             assert_eq!(
                 receipt.call_updated(Failed, late),
                 None,
                 "{who}: a failed update"
+            );
+            assert_eq!(
+                receipt.state(),
+                Unknown,
+                "{who}: the state after a failed update"
             );
             assert_eq!(
                 receipt.call_updated(Cancelled, late),
@@ -482,10 +527,20 @@ fn a_late_update_moves_unknown_to_applied_for_an_allow_and_nothing_else_moves_un
 
             let mut receipt = AnswerReceipt::new(dialect, decision, start);
             assert_eq!(receipt.state(), Dispatching, "{who}: a third new receipt");
+            let before = receipt.state();
             assert_eq!(
                 receipt.clock_reached(deadline),
                 Some(Unknown),
                 "{who}: the deadline, a third time"
+            );
+            assert!(
+                before.can_transition_to(Unknown),
+                "{who}: the deadline's move from {before:?}"
+            );
+            assert_eq!(
+                receipt.state(),
+                Unknown,
+                "{who}: the state after the deadline, a third time"
             );
             let before = receipt.state();
             assert_eq!(
@@ -497,13 +552,28 @@ fn a_late_update_moves_unknown_to_applied_for_an_allow_and_nothing_else_moves_un
                 before.can_transition_to(Applied),
                 "{who}: the late update's move from {before:?}"
             );
+            assert_eq!(
+                receipt.state(),
+                Applied,
+                "{who}: the state after a late in-progress update"
+            );
 
             let mut receipt = AnswerReceipt::new(dialect, decision, start);
             assert_eq!(receipt.state(), Dispatching, "{who}: a fourth new receipt");
+            let before = receipt.state();
             assert_eq!(
                 receipt.clock_reached(deadline),
                 Some(Unknown),
                 "{who}: the deadline, a fourth time"
+            );
+            assert!(
+                before.can_transition_to(Unknown),
+                "{who}: the deadline's move from {before:?}"
+            );
+            assert_eq!(
+                receipt.state(),
+                Unknown,
+                "{who}: the state after the deadline, a fourth time"
             );
             let before = receipt.state();
             assert_eq!(
@@ -515,18 +585,38 @@ fn a_late_update_moves_unknown_to_applied_for_an_allow_and_nothing_else_moves_un
                 before.can_transition_to(Applied),
                 "{who}: the late completed update's move from {before:?}"
             );
+            assert_eq!(
+                receipt.state(),
+                Applied,
+                "{who}: the state after a late completed update"
+            );
         } else {
             let mut receipt = AnswerReceipt::new(dialect, decision, start);
             assert_eq!(receipt.state(), Dispatching, "{who}: a second new receipt");
+            let before = receipt.state();
             assert_eq!(
                 receipt.clock_reached(deadline),
                 Some(Unknown),
                 "{who}: the deadline, a second time"
             );
+            assert!(
+                before.can_transition_to(Unknown),
+                "{who}: the deadline's move from {before:?}"
+            );
+            assert_eq!(
+                receipt.state(),
+                Unknown,
+                "{who}: the state after the deadline, a second time"
+            );
             assert_eq!(
                 receipt.call_updated(InProgress, late),
                 None,
                 "{who}: a late in-progress update"
+            );
+            assert_eq!(
+                receipt.state(),
+                Unknown,
+                "{who}: the state after a late in-progress update"
             );
             assert_eq!(
                 receipt.call_updated(Completed, late),
@@ -551,6 +641,11 @@ fn a_late_update_moves_unknown_to_applied_for_an_allow_and_nothing_else_moves_un
         before.can_transition_to(Unknown),
         "Qoder Accept: the reply's move from {before:?}"
     );
+    assert_eq!(
+        receipt.state(),
+        Unknown,
+        "Qoder Accept: the state after the reply"
+    );
     let before = receipt.state();
     assert_eq!(
         receipt.call_updated(Completed, now),
@@ -561,12 +656,16 @@ fn a_late_update_moves_unknown_to_applied_for_an_allow_and_nothing_else_moves_un
         before.can_transition_to(Applied),
         "Qoder Accept: the late update's move from {before:?}"
     );
+    assert_eq!(
+        receipt.state(),
+        Applied,
+        "Qoder Accept: the state after a completed update after the reply"
+    );
 }
 
 /// An answer that was confirmed stays applied whatever follows, for an allow of each agent and for
 /// a Gemini decline that the next request confirmed: no update, request, reply, end or reading of
-/// the clock changes it, and a cancel sent afterwards leaves it as it is. The case is red until
-/// the module does that.
+/// the clock changes it, and a cancel sent afterwards leaves it as it is.
 #[test]
 fn a_confirmed_answer_stays_applied_whatever_follows() {
     let clock = ManualClock::new();
@@ -590,6 +689,11 @@ fn a_confirmed_answer_stays_applied_whatever_follows() {
             before.can_transition_to(Applied),
             "{who}: the confirmation's move from {before:?}"
         );
+        assert_eq!(
+            receipt.state(),
+            Applied,
+            "{who}: the state after the confirmation"
+        );
 
         assert_eq!(
             receipt.call_updated(InProgress, now),
@@ -597,9 +701,19 @@ fn a_confirmed_answer_stays_applied_whatever_follows() {
             "{who}: an in-progress update"
         );
         assert_eq!(
+            receipt.state(),
+            Applied,
+            "{who}: the state after an in-progress update"
+        );
+        assert_eq!(
             receipt.call_updated(Completed, now),
             None,
             "{who}: a completed update"
+        );
+        assert_eq!(
+            receipt.state(),
+            Applied,
+            "{who}: the state after a completed update"
         );
         assert_eq!(
             receipt.call_updated(Failed, now),
@@ -607,12 +721,24 @@ fn a_confirmed_answer_stays_applied_whatever_follows() {
             "{who}: a failed update"
         );
         assert_eq!(
+            receipt.state(),
+            Applied,
+            "{who}: the state after a failed update"
+        );
+        assert_eq!(
             receipt.call_updated(Cancelled, now),
             None,
             "{who}: a cancelled update"
         );
+        assert_eq!(
+            receipt.state(),
+            Applied,
+            "{who}: the state after a cancelled update"
+        );
         assert_eq!(receipt.next_request(now), None, "{who}: a request");
+        assert_eq!(receipt.state(), Applied, "{who}: the state after a request");
         assert_eq!(receipt.prompt_replied(now), None, "{who}: a reply");
+        assert_eq!(receipt.state(), Applied, "{who}: the state after a reply");
         assert_eq!(receipt.agent_ended(), None, "{who}: the end");
         assert_eq!(receipt.state(), Applied, "{who}: after the events");
         let later = tick(&clock, 3_600);
@@ -626,7 +752,7 @@ fn a_confirmed_answer_stays_applied_whatever_follows() {
 /// The deadline is judged before the event that comes after it, with no reading of the clock
 /// between: Gemini's reply at 299 seconds is evidence, its reply or request at 300 seconds is
 /// not, and an update at 300 seconds finds the answer already `unknown`, so a decline reads
-/// `unknown` and an allow is applied. The case is red until the module does that.
+/// `unknown` and an allow is applied.
 #[test]
 fn the_deadline_is_applied_before_the_event_that_comes_after_it() {
     let clock = ManualClock::new();
@@ -644,6 +770,11 @@ fn the_deadline_is_applied_before_the_event_that_comes_after_it() {
                 Some(Applied),
                 "{who}: a reply at 299 seconds"
             );
+            assert_eq!(
+                receipt.state(),
+                Applied,
+                "{who}: the state after a reply at 299 seconds"
+            );
 
             let mut receipt = AnswerReceipt::new(dialect, decision, start);
             assert_eq!(receipt.state(), Dispatching, "{who}: a second new receipt");
@@ -652,6 +783,11 @@ fn the_deadline_is_applied_before_the_event_that_comes_after_it() {
                 Some(Unknown),
                 "{who}: a reply at 300 seconds"
             );
+            assert_eq!(
+                receipt.state(),
+                Unknown,
+                "{who}: the state after a reply at 300 seconds"
+            );
 
             let mut receipt = AnswerReceipt::new(dialect, decision, start);
             assert_eq!(receipt.state(), Dispatching, "{who}: a third new receipt");
@@ -659,6 +795,11 @@ fn the_deadline_is_applied_before_the_event_that_comes_after_it() {
                 receipt.next_request(at_deadline),
                 Some(Unknown),
                 "{who}: a request at 300 seconds"
+            );
+            assert_eq!(
+                receipt.state(),
+                Unknown,
+                "{who}: the state after a request at 300 seconds"
             );
         }
 
@@ -680,7 +821,7 @@ fn the_deadline_is_applied_before_the_event_that_comes_after_it() {
 
 /// A first reading long after the dispatch finds the answer `unknown`, whatever the number of
 /// seconds is and for an allow and a decline of both agents; an update of a decline read that
-/// late leaves it `unknown` too. The case is red until the module does that.
+/// late leaves it `unknown` too.
 #[test]
 fn a_first_reading_long_after_the_dispatch_reads_unknown() {
     let clock = ManualClock::new();
@@ -724,7 +865,7 @@ fn a_first_reading_long_after_the_dispatch_reads_unknown() {
 
 /// An allow whose first reading after the deadline is its call's update, with no reading of the
 /// clock before it, reads `applied` and the call says so, with no `unknown` before it: a call
-/// returns only the state the receipt ends in. The case is red until the module does that.
+/// returns only the state the receipt ends in.
 #[test]
 fn an_allow_updated_after_the_deadline_with_no_clock_reading_before_it_reads_applied() {
     let clock = ManualClock::new();
@@ -767,7 +908,7 @@ fn an_allow_updated_after_the_deadline_with_no_clock_reading_before_it_reads_app
 
 /// An allow that reads `unknown` is applied by either update on each route that leaves the way
 /// open: the deadline, with a cancel sent while it reads `unknown` or not; the reply of Qoder; the
-/// reply of Gemini after a cancel. The case is red until the module does that.
+/// reply of Gemini after a cancel.
 #[test]
 fn an_allow_that_reads_unknown_is_applied_by_either_update_on_each_open_route() {
     let clock = ManualClock::new();
@@ -789,9 +930,19 @@ fn an_allow_that_reads_unknown_is_applied_by_either_update_on_each_open_route() 
             "{who}: the deadline"
         );
         assert_eq!(
+            receipt.state(),
+            Unknown,
+            "{who}: the state after the deadline"
+        );
+        assert_eq!(
             receipt.call_updated(InProgress, deadline),
             Some(Applied),
             "{who}: an in-progress update after the deadline"
+        );
+        assert_eq!(
+            receipt.state(),
+            Applied,
+            "{who}: the state after an in-progress update after the deadline"
         );
 
         let mut receipt = AnswerReceipt::new(dialect, decision, start);
@@ -802,9 +953,19 @@ fn an_allow_that_reads_unknown_is_applied_by_either_update_on_each_open_route() 
             "{who}: the deadline, a second time"
         );
         assert_eq!(
+            receipt.state(),
+            Unknown,
+            "{who}: the state after the deadline, a second time"
+        );
+        assert_eq!(
             receipt.call_updated(Completed, deadline),
             Some(Applied),
             "{who}: a completed update after the deadline"
+        );
+        assert_eq!(
+            receipt.state(),
+            Applied,
+            "{who}: the state after a completed update after the deadline"
         );
 
         let mut receipt = AnswerReceipt::new(dialect, decision, start);
@@ -814,12 +975,22 @@ fn an_allow_that_reads_unknown_is_applied_by_either_update_on_each_open_route() 
             Some(Unknown),
             "{who}: the deadline, a third time"
         );
+        assert_eq!(
+            receipt.state(),
+            Unknown,
+            "{who}: the state after the deadline, a third time"
+        );
         receipt.cancel_sent();
         assert_eq!(receipt.state(), Unknown, "{who}: a cancel while unknown");
         assert_eq!(
             receipt.call_updated(Completed, deadline),
             Some(Applied),
             "{who}: a completed update after a cancel that came while unknown"
+        );
+        assert_eq!(
+            receipt.state(),
+            Applied,
+            "{who}: the state after a completed update after a cancel that came while unknown"
         );
 
         let mut receipt = AnswerReceipt::new(dialect, decision, start);
@@ -831,9 +1002,19 @@ fn an_allow_that_reads_unknown_is_applied_by_either_update_on_each_open_route() 
             "{who}: the reply after a cancel"
         );
         assert_eq!(
+            receipt.state(),
+            Unknown,
+            "{who}: the state after the reply after a cancel"
+        );
+        assert_eq!(
             receipt.call_updated(Completed, now),
             Some(Applied),
             "{who}: a completed update after the reply"
+        );
+        assert_eq!(
+            receipt.state(),
+            Applied,
+            "{who}: the state after a completed update after the reply"
         );
 
         let mut receipt = AnswerReceipt::new(dialect, decision, start);
@@ -845,9 +1026,19 @@ fn an_allow_that_reads_unknown_is_applied_by_either_update_on_each_open_route() 
             "{who}: the reply after a cancel, a second time"
         );
         assert_eq!(
+            receipt.state(),
+            Unknown,
+            "{who}: the state after the reply after a cancel, a second time"
+        );
+        assert_eq!(
             receipt.call_updated(InProgress, now),
             Some(Applied),
             "{who}: an in-progress update after the reply"
+        );
+        assert_eq!(
+            receipt.state(),
+            Applied,
+            "{who}: the state after an in-progress update after the reply"
         );
     }
 
@@ -861,9 +1052,19 @@ fn an_allow_that_reads_unknown_is_applied_by_either_update_on_each_open_route() 
         "Qoder Accept: the reply"
     );
     assert_eq!(
+        receipt.state(),
+        Unknown,
+        "Qoder Accept: the state after the reply"
+    );
+    assert_eq!(
         receipt.call_updated(InProgress, now),
         Some(Applied),
         "Qoder Accept: an in-progress update after the reply"
+    );
+    assert_eq!(
+        receipt.state(),
+        Applied,
+        "Qoder Accept: the state after an in-progress update after the reply"
     );
 
     let mut receipt = AnswerReceipt::new(AcpDialect::Qoder, Decision::Accept, start);
@@ -878,16 +1079,25 @@ fn an_allow_that_reads_unknown_is_applied_by_either_update_on_each_open_route() 
         "Qoder Accept: the reply, a second time"
     );
     assert_eq!(
+        receipt.state(),
+        Unknown,
+        "Qoder Accept: the state after the reply, a second time"
+    );
+    assert_eq!(
         receipt.call_updated(Completed, now),
         Some(Applied),
         "Qoder Accept: a completed update after the reply"
+    );
+    assert_eq!(
+        receipt.state(),
+        Applied,
+        "Qoder Accept: the state after a completed update after the reply"
     );
 }
 
 /// A terminal result of the call and the agent's end close the receipt to a later update: after a
 /// failed or cancelled update, or after the end, an update that shows the call ran changes
-/// nothing and the receipt stays `unknown`, before the deadline and across it. The case is red
-/// until the module does that.
+/// nothing and the receipt stays `unknown`, before the deadline and across it.
 #[test]
 fn a_terminal_result_or_the_end_closes_the_receipt_to_a_later_update() {
     let clock = ManualClock::new();
@@ -909,9 +1119,19 @@ fn a_terminal_result_or_the_end_closes_the_receipt_to_a_later_update() {
             "{who}: a failed update"
         );
         assert_eq!(
+            receipt.state(),
+            Unknown,
+            "{who}: the state after a failed update"
+        );
+        assert_eq!(
             receipt.call_updated(InProgress, now),
             None,
             "{who}: an in-progress update after the failed one"
+        );
+        assert_eq!(
+            receipt.state(),
+            Unknown,
+            "{who}: the state after an in-progress update after the failed one"
         );
         assert_eq!(
             receipt.call_updated(Completed, now),
@@ -928,9 +1148,19 @@ fn a_terminal_result_or_the_end_closes_the_receipt_to_a_later_update() {
             "{who}: a cancelled update"
         );
         assert_eq!(
+            receipt.state(),
+            Unknown,
+            "{who}: the state after a cancelled update"
+        );
+        assert_eq!(
             receipt.call_updated(InProgress, now),
             None,
             "{who}: an in-progress update after the cancelled one"
+        );
+        assert_eq!(
+            receipt.state(),
+            Unknown,
+            "{who}: the state after an in-progress update after the cancelled one"
         );
         assert_eq!(
             receipt.call_updated(Completed, now),
@@ -946,10 +1176,16 @@ fn a_terminal_result_or_the_end_closes_the_receipt_to_a_later_update() {
         let mut receipt = AnswerReceipt::new(dialect, decision, start);
         assert_eq!(receipt.state(), Dispatching, "{who}: a third new receipt");
         assert_eq!(receipt.agent_ended(), Some(Unknown), "{who}: the end");
+        assert_eq!(receipt.state(), Unknown, "{who}: the state after the end");
         assert_eq!(
             receipt.call_updated(InProgress, now),
             None,
             "{who}: an in-progress update after the end"
+        );
+        assert_eq!(
+            receipt.state(),
+            Unknown,
+            "{who}: the state after an in-progress update after the end"
         );
         assert_eq!(
             receipt.call_updated(Completed, now),
@@ -966,9 +1202,19 @@ fn a_terminal_result_or_the_end_closes_the_receipt_to_a_later_update() {
             "{who}: the deadline"
         );
         assert_eq!(
+            receipt.state(),
+            Unknown,
+            "{who}: the state after the deadline"
+        );
+        assert_eq!(
             receipt.agent_ended(),
             None,
             "{who}: the end after the deadline"
+        );
+        assert_eq!(
+            receipt.state(),
+            Unknown,
+            "{who}: the state after the end after the deadline"
         );
         assert_eq!(
             receipt.call_updated(Completed, deadline),
@@ -989,9 +1235,19 @@ fn a_terminal_result_or_the_end_closes_the_receipt_to_a_later_update() {
             "{who}: the deadline, a second time"
         );
         assert_eq!(
+            receipt.state(),
+            Unknown,
+            "{who}: the state after the deadline, a second time"
+        );
+        assert_eq!(
             receipt.call_updated(Failed, deadline),
             None,
             "{who}: a failed update after the deadline"
+        );
+        assert_eq!(
+            receipt.state(),
+            Unknown,
+            "{who}: the state after a failed update after the deadline"
         );
         assert_eq!(
             receipt.call_updated(Completed, deadline),
@@ -1008,8 +1264,7 @@ fn a_terminal_result_or_the_end_closes_the_receipt_to_a_later_update() {
 
 /// A cancel changes no state by itself, and sending it twice is as sending it once. Only Gemini's
 /// next request and reply notice it, and Qoder's do not. After a cancel a failed or cancelled
-/// update, and each update of a decline, give what they give with no cancel. The case is red
-/// until the module does that.
+/// update, and each update of a decline, give what they give with no cancel.
 #[test]
 fn a_cancel_changes_no_state_and_only_geminis_next_request_and_reply_notice_it() {
     let clock = ManualClock::new();
@@ -1052,6 +1307,11 @@ fn a_cancel_changes_no_state_and_only_geminis_next_request_and_reply_notice_it()
             receipt.prompt_replied(now),
             Some(Unknown),
             "{who}: the reply after two cancels"
+        );
+        assert_eq!(
+            receipt.state(),
+            Unknown,
+            "{who}: the state after the reply after two cancels"
         );
 
         let mut receipt = AnswerReceipt::new(dialect, decision, start);
