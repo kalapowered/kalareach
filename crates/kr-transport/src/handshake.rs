@@ -878,8 +878,9 @@ fn client_offer(identity: &LocalIdentity) -> Result<ClientOffer> {
 ///   present another endpoint's identity under its own connection;
 /// * the negotiated limits have to leave a connection able to carry its own traffic, and the
 ///   control frame bound has to be at least `control_floor`, the client identity's own floor. The
-///   host is expected to have refused limits below that floor itself; a client that took them
-///   anyway would hold a connection whose transfers could never be admitted.
+///   hello does not carry that floor, so the host cannot apply it for the client. The selection
+///   is the smaller of the two declarations, so this one check holds both sides' declarations to
+///   the client's floor, and a client whose floor is raised refuses a selection below it.
 fn check_selection(
     offer: &ClientOffer,
     selection: &HostSelection,

@@ -2439,8 +2439,8 @@ async fn a_host_with_a_control_floor_refuses_a_smaller_declaration_at_the_hello(
 /// so a host made with it accepts a client that declares 16,384 and refuses, as it always did,
 /// one that declares 16,383, in the words it always used.
 ///
-/// This case holds before the floor is built: it is what keeps every other user of the transport
-/// unchanged.
+/// The case also states the floor as the field holds it: `control_floor` is 16,384 for an identity
+/// made with `new`.
 #[tokio::test]
 async fn an_identity_made_with_new_keeps_the_transports_control_floor() {
     let wait = Duration::from_secs(30);

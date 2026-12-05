@@ -946,8 +946,7 @@ mod tests {
     /// Each of the other four members is refused below its own floor, with the words it always
     /// had, whatever control floor is given, and is accepted at that floor.
     ///
-    /// This case holds before the floor is built; it is what keeps the floor a change of the
-    /// control member alone.
+    /// So the control floor given changes the question about the control member and no other.
     #[test]
     fn the_other_members_keep_their_floors_and_words_whatever_control_floor_is_given() {
         use kr_protocol::scalars::U64;
@@ -1028,8 +1027,9 @@ mod tests {
     /// it returns what `check_negotiated_at` returns at that floor, the error's code and words
     /// included.
     ///
-    /// This case holds before the floor is built; a wrapper that passed another floor would differ
-    /// from the check at the transport's own, and that is what its rows change.
+    /// The comparison runs over four limits values: both sides of the transport's own floor, a
+    /// size far below it and the default. A wrapper that passed a higher floor would refuse the
+    /// size at the transport's floor, which the check at that floor accepts.
     #[test]
     fn the_transports_check_is_the_check_at_the_transports_control_floor() {
         use kr_protocol::scalars::U64;

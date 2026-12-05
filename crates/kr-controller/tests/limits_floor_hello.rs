@@ -124,8 +124,8 @@ async fn a_device_that_declares_less_than_the_floor_is_refused_at_the_door_and_o
 /// KR-REQ-09.22: the declaration every production peer makes, `ReceiveLimits::default()`, is at
 /// least the floor the daemon's door holds a peer to, so the floor refuses no production peer.
 ///
-/// This case is a relation of two compiled values and holds before the floor is built: it is
-/// what makes the floor harmless to every peer that keeps the default.
+/// This case is a relation of two compiled values: the default declaration is at or above the
+/// daemon's floor, so a peer that keeps the default is not refused.
 #[test]
 fn the_default_declaration_is_not_below_the_floor() {
     let declared = ReceiveLimits::default().max_control_frame_len.get();
