@@ -5042,3 +5042,144 @@ async fn a_create_whose_wait_lapses_with_no_claim_is_told_the_worker_did_not_rep
     drop(ended.stdin.take());
     ended.wait().expect("the worker ends");
 }
+
+/// The refusal of a claim writes the row and only then tells the create. The order is read from
+/// the daemon's own state at the refusal's pause, which comes after the row is written and before
+/// the create is told: the create's entry in the list of waiting creates is removed by the telling,
+/// so an entry that is still there says the create has not been told, whatever the create's task
+/// has had time to do. The case commits the claim itself, on the reservation of a real create
+/// whose worker never connects, so no worker and no timer takes part.
+#[cfg(all(unix, feature = "testing"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refusal_writes_its_row_before_it_tells_the_create() {
+    const BOUND: Duration = Duration::from_secs(30);
+    let temp = kr_ipc::testing::TempHost::create();
+    let worker = Arc::new(Mutex::new(None));
+    let controller = daemon_supervised(
+        &temp,
+        temp.root().join("kr-worker"),
+        None,
+        Box::new(StartsAWorkerTheTestEnds {
+            worker: Arc::clone(&worker),
+        }),
+    )
+    .await;
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut create = tokio::spawn({
+        let controller = Arc::clone(&controller);
+        let order = a_nodes_create(
+            temp.environment_id(),
+            ActionId::new(kr_ipc::new_uuid()),
+            &asked,
+            || Ok(None),
+        );
+        async move { controller.workflow_session_create(order).await }
+    });
+
+    // The create has started its worker and waits for it to report.
+    let spawned = tokio::time::timeout(BOUND, async {
+        loop {
+            let waiting = {
+                let registry = controller.registry.lock().await;
+                registry
+                    .reservations_in(LaunchPhase::Spawned)
+                    .expect("reads the reservations")
+                    .into_iter()
+                    .find(|reservation| reservation.launcher_identity.is_some())
+            };
+            if let Some(reservation) = waiting {
+                return reservation;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the create started a worker within the bound");
+    let reservation_id = spawned.reservation_id;
+    let launcher = spawned
+        .launcher_identity
+        .clone()
+        .expect("the launcher is recorded");
+    let claimed = controller
+        .registry
+        .lock()
+        .await
+        .claim_rendezvous(
+            reservation_id,
+            *kr_crypto::keys::AuthorisationKeyPair::generate()
+                .expect("a key")
+                .public(),
+        )
+        .expect("the claim commits");
+    let (claim, _process) = an_admitted_claim(&claimed);
+    let (arrived, release) = controller.pause_the_refusal_before_it_tells();
+    let refusing = tokio::spawn({
+        let controller = Arc::clone(&controller);
+        async move {
+            controller
+                .refuse_unstarted_claim(
+                    &claim,
+                    launcher,
+                    crate::error::ControllerError::supervision("the specification does not fit"),
+                )
+                .await
+        }
+    });
+    tokio::time::timeout(BOUND, arrived)
+        .await
+        .expect("the refusal reaches its pause within the bound")
+        .expect("the pause is armed");
+
+    // At the pause: the row is written, and the create has not been told.
+    let phase = controller
+        .registry
+        .lock()
+        .await
+        .reservation(reservation_id)
+        .expect("reads")
+        .expect("the row is there")
+        .phase;
+    assert_eq!(
+        phase,
+        LaunchPhase::Failed,
+        "the refusal wrote its row before it told the create"
+    );
+    assert!(
+        controller
+            .pending
+            .lock()
+            .await
+            .contains_key(&reservation_id),
+        "the create's entry is still there at the pause, so it has not been told"
+    );
+    assert!(
+        !create.is_finished(),
+        "and the create's task has not finished"
+    );
+
+    // After the release the create is told its launch failed.
+    release.send(()).expect("the refusal goes on");
+    tokio::time::timeout(BOUND, refusing)
+        .await
+        .expect("the refusal ends within the bound")
+        .expect("the refusal's task ends");
+    let told = tokio::time::timeout(BOUND, &mut create)
+        .await
+        .expect("the create answers within the bound")
+        .expect("the create's task ends");
+    let Err(error) = told else {
+        panic!("a create whose claim was refused is not made");
+    };
+    assert_eq!(
+        error.to_protocol_error().code,
+        ErrorCode::ResourceUnavailable
+    );
+
+    let mut ended = worker
+        .lock()
+        .expect("the record is not poisoned")
+        .take()
+        .expect("the supervisor started the worker");
+    drop(ended.stdin.take());
+    ended.wait().expect("the worker ends");
+}
