@@ -2417,10 +2417,9 @@ async fn a_host_with_a_control_floor_refuses_a_smaller_declaration_at_the_hello(
                 panic!("the host admits a client that declares the floor");
             };
             let frame = ControlFrame::Request(request(Method::SessionList, 1));
-            authorised
-                .control_writer
-                .write_message(&frame)
+            tokio::time::timeout(wait, authorised.control_writer.write_message(&frame))
                 .await
+                .expect("the frame is sent in time")
                 .expect("sent");
             let heard = tokio::time::timeout(
                 wait,
