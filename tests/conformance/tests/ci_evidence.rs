@@ -5523,6 +5523,96 @@ fn every_job_of_the_conformance_workflow_builds_without_debug_information() {
     }
 }
 
+/// The conformance workflow's Linux job builds the test programs of every suite into one target
+/// directory, and the symbol tables are a large part of what those programs hold. Its profiles
+/// drop them, as the landing workflow's jobs do, so that the disk has room for the tests and for
+/// the releases that the update suite stages. Taking the two settings out is a decision about that
+/// room, so they are held here, in the job's own `env` map, where every step that builds has them.
+#[test]
+fn the_linux_job_of_the_conformance_workflow_builds_its_test_programs_without_symbol_tables() {
+    let report = fs::read_to_string(repository().join(".github/workflows/conformance.yml"))
+        .expect("the conformance workflow");
+    let environment = job_environment(&job(&report, "linux"));
+    for variable in [
+        "CARGO_PROFILE_DEV_STRIP: symbols",
+        "CARGO_PROFILE_TEST_STRIP: symbols",
+    ] {
+        assert!(
+            environment.iter().any(|line| line == variable),
+            "the Linux job of the conformance workflow does not set {variable} in its own environment"
+        );
+    }
+}
+
+/// The Linux job's longest suites are the ones that run its disk out, and a figure read before the
+/// build says nothing about the lowest point in it. So the job reports the disk twice, as the
+/// macOS job does: `begin` after the checkout, which is where the script is, starts the sampling of
+/// the free space, and `end` after the report stops it and lists the lowest of each interval. Both
+/// let the job go on where they fail, and the closing one runs after a failed or timed-out report,
+/// which is the run whose figures matter most.
+#[test]
+fn the_linux_job_of_the_conformance_workflow_reports_the_disk_around_the_build_and_the_report() {
+    let report = fs::read_to_string(repository().join(".github/workflows/conformance.yml"))
+        .expect("the conformance workflow");
+    let steps = steps_of(&job(&report, "linux"));
+    let named = |name: &str| -> Vec<usize> {
+        steps
+            .iter()
+            .enumerate()
+            .filter(|(_, step)| value_at(step, 8, "name").as_deref() == Some(name))
+            .map(|(at, _)| at)
+            .collect()
+    };
+    let reporting = |mode: &str| -> Vec<usize> {
+        let tool = format!("scripts/disk-report.sh {mode} ");
+        steps
+            .iter()
+            .enumerate()
+            .filter(|(_, step)| step.lines().any(|line| starts(line, &tool)))
+            .map(|(at, _)| at)
+            .collect()
+    };
+    let checkout = named("Check out");
+    let conformance = named("The conformance report");
+    let begin = reporting("begin");
+    let end = reporting("end");
+    assert_eq!(
+        (checkout.len(), conformance.len()),
+        (1, 1),
+        "the Linux job of the conformance workflow does not have one step named \"Check out\" and one named \"The conformance report\""
+    );
+    assert_eq!(
+        begin.len(),
+        1,
+        "the Linux job of the conformance workflow does not begin the disk report once"
+    );
+    assert_eq!(
+        end.len(),
+        1,
+        "the Linux job of the conformance workflow does not end the disk report once"
+    );
+    assert!(
+        checkout[0] < begin[0] && begin[0] < conformance[0],
+        "the Linux job of the conformance workflow does not begin the disk report after the checkout and before the report"
+    );
+    assert!(
+        conformance[0] < end[0],
+        "the Linux job of the conformance workflow does not end the disk report after the report"
+    );
+    for (at, what) in [(begin[0], "begin"), (end[0], "end")] {
+        assert_eq!(
+            value_at(&steps[at], 8, "continue-on-error").as_deref(),
+            Some("true"),
+            "the Linux job's step that does the disk report's {what} does not let the job go on where it fails"
+        );
+    }
+    assert_eq!(
+        value_at(&steps[end[0]], 8, "if").as_deref(),
+        Some("${{ !cancelled() }}"),
+        "the Linux job's step that ends the disk report does not run after a failed report"
+    );
+}
+
 /// The landing workflow's rust job, the legs of its rust-tests job and its contract-tests job build
 /// their test programs and keep them in a target directory each, and the symbol tables are a large
 /// part of what those programs hold. Their profiles drop them, so that the disk the job runs on has
