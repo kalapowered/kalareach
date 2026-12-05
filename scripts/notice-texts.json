@@ -188,9 +188,9 @@
       "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
     },
     {
-      "id": "wasmtime-6d94ceb1b955-LICENSE",
+      "id": "wasmtime-4a166e807614-LICENSE",
       "licence": "Apache-2.0",
-      "source": "https://raw.githubusercontent.com/bytecodealliance/wasmtime/6d94ceb1b955f52bafbe0892836b2a91a0bb6649/LICENSE",
+      "source": "https://raw.githubusercontent.com/bytecodealliance/wasmtime/4a166e807614dfd4fd21a7deff9b53983e1b7651/LICENSE",
       "sha256": "268872b9816f90fd8e85db5a28d33f8150ebb8dd016653fb39ef1f94f2686bc5"
     },
     {
@@ -311,37 +311,37 @@
     },
     {
       "name": "cranelift-assembler-x64",
-      "version": "0.135.9",
+      "version": "0.135.11",
       "texts": [
-        "wasmtime-6d94ceb1b955-LICENSE"
+        "wasmtime-4a166e807614-LICENSE"
       ]
     },
     {
       "name": "cranelift-assembler-x64-meta",
-      "version": "0.135.9",
+      "version": "0.135.11",
       "texts": [
-        "wasmtime-6d94ceb1b955-LICENSE"
+        "wasmtime-4a166e807614-LICENSE"
       ]
     },
     {
       "name": "cranelift-bitset",
-      "version": "0.135.9",
+      "version": "0.135.11",
       "texts": [
-        "wasmtime-6d94ceb1b955-LICENSE"
+        "wasmtime-4a166e807614-LICENSE"
       ]
     },
     {
       "name": "cranelift-isle",
-      "version": "0.135.9",
+      "version": "0.135.11",
       "texts": [
-        "wasmtime-6d94ceb1b955-LICENSE"
+        "wasmtime-4a166e807614-LICENSE"
       ]
     },
     {
       "name": "cranelift-srcgen",
-      "version": "0.135.9",
+      "version": "0.135.11",
       "texts": [
-        "wasmtime-6d94ceb1b955-LICENSE"
+        "wasmtime-4a166e807614-LICENSE"
       ]
     },
     {
@@ -837,16 +837,16 @@
     },
     {
       "name": "pulley-interpreter",
-      "version": "48.0.9",
+      "version": "48.0.11",
       "texts": [
-        "wasmtime-6d94ceb1b955-LICENSE"
+        "wasmtime-4a166e807614-LICENSE"
       ]
     },
     {
       "name": "pulley-macros",
-      "version": "48.0.9",
+      "version": "48.0.11",
       "texts": [
-        "wasmtime-6d94ceb1b955-LICENSE"
+        "wasmtime-4a166e807614-LICENSE"
       ]
     },
     {
@@ -914,44 +914,44 @@
     },
     {
       "name": "wasmtime-internal-component-macro",
-      "version": "48.0.9",
+      "version": "48.0.11",
       "texts": [
-        "wasmtime-6d94ceb1b955-LICENSE"
+        "wasmtime-4a166e807614-LICENSE"
       ]
     },
     {
       "name": "wasmtime-internal-component-util",
-      "version": "48.0.9",
+      "version": "48.0.11",
       "texts": [
-        "wasmtime-6d94ceb1b955-LICENSE"
+        "wasmtime-4a166e807614-LICENSE"
       ]
     },
     {
       "name": "wasmtime-internal-core",
-      "version": "48.0.9",
+      "version": "48.0.11",
       "texts": [
-        "wasmtime-6d94ceb1b955-LICENSE"
+        "wasmtime-4a166e807614-LICENSE"
       ]
     },
     {
       "name": "wasmtime-internal-jit-icache-coherence",
-      "version": "48.0.9",
+      "version": "48.0.11",
       "texts": [
-        "wasmtime-6d94ceb1b955-LICENSE"
+        "wasmtime-4a166e807614-LICENSE"
       ]
     },
     {
       "name": "wasmtime-internal-versioned-export-macros",
-      "version": "48.0.9",
+      "version": "48.0.11",
       "texts": [
-        "wasmtime-6d94ceb1b955-LICENSE"
+        "wasmtime-4a166e807614-LICENSE"
       ]
     },
     {
       "name": "wasmtime-internal-wit-bindgen",
-      "version": "48.0.9",
+      "version": "48.0.11",
       "texts": [
-        "wasmtime-6d94ceb1b955-LICENSE"
+        "wasmtime-4a166e807614-LICENSE"
       ]
     },
     {
