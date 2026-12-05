@@ -5451,8 +5451,8 @@ fn every_job_of_the_conformance_workflow_has_a_limit_under_githubs_and_its_steps
     }
     assert_eq!(
         minutes(&header(&job(&workflow, "linux")), 4),
-        Some(350),
-        "the linux job's limit of its own is not its 350 minutes"
+        Some(358),
+        "the linux job's limit of its own is not its 358 minutes"
     );
 }
 
