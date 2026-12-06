@@ -212,6 +212,10 @@ fn a_service_start_whose_daemon_cannot_start_its_library_says_so_in_seconds() {
     );
     // The time is the command's, taken before the manager is read for the message.
     let took = began.elapsed();
+    eprintln!(
+        "the command said: {}",
+        said["message"].as_str().unwrap_or_default()
+    );
     let held = what_the_manager_holds(&manager, &host);
     assert_eq!(
         output.status.code(),
@@ -547,6 +551,10 @@ fn a_service_start_through(
             .collect::<Vec<_>>(),
     );
     let took = began.elapsed();
+    eprintln!(
+        "the command said: {}",
+        said["message"].as_str().unwrap_or_default()
+    );
     let unit = format!("kr-controller-{}.service", host.tree.environment_id());
     let read = |line: &[&str]| {
         user_manager::bounded(manager.systemctl(line), user_manager::TEARDOWN_BOUND)
@@ -1122,6 +1130,10 @@ fn a_service_wait_does_not_stop_at_the_library_line_of_another_process() {
             .iter()
             .map(String::as_str)
             .collect::<Vec<_>>(),
+    );
+    eprintln!(
+        "the command said: {}",
+        said["message"].as_str().unwrap_or_default()
     );
     assert_eq!(output.status.code(), Some(1), "{said}");
     assert_eq!(said["code"], "ENVIRONMENT_UNAVAILABLE", "{said}");
