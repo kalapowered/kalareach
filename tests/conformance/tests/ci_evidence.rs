@@ -3425,8 +3425,8 @@ fn the_linux_runs_of_the_workspace_tests_require_fuse_a_second_group_and_a_conta
 /// Linux runner maps every user and runs in the machine's own process namespace, so a runner that
 /// loses one does not report those cases as passed without having run them. The landing workflow's
 /// `rust` job reads both, through `kr-ipc`, `kr-transfer` and `kr-perf`, so its Test step sets
-/// both; the case that derives each job's variables from the packages that read them holds the two
-/// legs.
+/// both; the case that derives each job's variables from the packages that read them holds three
+/// lists of packages, the `rust` job's and the two test legs'.
 #[test]
 fn the_linux_runs_of_the_workspace_tests_require_mapped_users_and_the_initial_process_namespace() {
     let variables = [
