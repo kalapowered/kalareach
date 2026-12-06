@@ -222,19 +222,18 @@ const STRIP_SETTINGS: [&str; 2] = [
     "CARGO_PROFILE_TEST_STRIP: symbols",
 ];
 
-/// Hold the two strip settings to the job's own `env` map, where every step that builds has them,
-/// and hold every step of the job to not naming either of them: a step's own `env`, or a line of
-/// its script, would set the profile again for that step alone, and the job's lines would still
-/// read right. `label` names the job in the failure. A step is the lines that stand deeper than the
-/// job's own keys, so the entries of a job-level `env` written after the steps are not a step's.
-fn assert_strip_settings_are_the_jobs_own(job_text: &str, label: &str) {
+/// What is wrong with a job's strip settings: the settings that its own `env` map, where every step
+/// that builds has them, lacks, and the steps that name either of them, since a step's own `env`, or
+/// a line of its script, would set the profile again for that step alone and the job's lines would
+/// still read right. A step is the lines that stand deeper than the job's own keys, so the entries
+/// of a job-level `env` written after the steps are not a step's. The cases that hold the settings
+/// assert on the two lists.
+fn strip_setting_faults(job_text: &str) -> (Vec<&'static str>, Vec<String>) {
     let environment = job_environment(job_text);
-    for variable in STRIP_SETTINGS {
-        assert!(
-            environment.iter().any(|line| line == variable),
-            "{label} does not set {variable} in its own environment"
-        );
-    }
+    let missing: Vec<&'static str> = STRIP_SETTINGS
+        .into_iter()
+        .filter(|variable| !environment.iter().any(|line| line == variable))
+        .collect();
     let naming: Vec<String> = steps_of(job_text)
         .iter()
         .filter(|step| {
@@ -247,10 +246,7 @@ fn assert_strip_settings_are_the_jobs_own(job_text: &str, label: &str) {
         })
         .map(|step| step_name(step))
         .collect();
-    assert!(
-        naming.is_empty(),
-        "{label} has steps that name a strip setting of their own, which can undo the job's: {naming:?}"
-    );
+    (missing, naming)
 }
 
 /// The command of the macOS job's Test step, which the three test legs share.
@@ -5595,9 +5591,15 @@ fn every_job_of_the_conformance_workflow_builds_without_debug_information() {
 fn the_linux_job_of_the_conformance_workflow_builds_its_test_programs_without_symbol_tables() {
     let report = fs::read_to_string(repository().join(".github/workflows/conformance.yml"))
         .expect("the conformance workflow");
-    assert_strip_settings_are_the_jobs_own(
-        &job(&report, "linux"),
-        "the Linux job of the conformance workflow",
+    let (missing, naming) = strip_setting_faults(&job(&report, "linux"));
+    assert!(
+        missing.is_empty(),
+        "the Linux job of the conformance workflow does not set {} in its own environment",
+        missing[0]
+    );
+    assert!(
+        naming.is_empty(),
+        "the Linux job of the conformance workflow has steps that name a strip setting of their own, which can undo the job's: {naming:?}"
     );
 }
 
@@ -5757,9 +5759,15 @@ fn the_rust_job_builds_its_test_programs_without_symbol_tables() {
     // The contract job builds the programs of this tree and its upgrade suite copies them, so each
     // copy is smaller.
     for name in ["rust", "rust-tests", "contract-tests"] {
-        assert_strip_settings_are_the_jobs_own(
-            &job(&workflow, name),
-            &format!("the {name} job of the landing workflow"),
+        let (missing, naming) = strip_setting_faults(&job(&workflow, name));
+        assert!(
+            missing.is_empty(),
+            "the {name} job of the landing workflow does not set {} in its own environment",
+            missing[0]
+        );
+        assert!(
+            naming.is_empty(),
+            "the {name} job of the landing workflow has steps that name a strip setting of their own, which can undo the job's: {naming:?}"
         );
     }
 }
