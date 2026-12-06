@@ -2140,34 +2140,43 @@ impl LinkControl {
     /// Waits until the newest heartbeat that the phone sent has been answered with an answer that
     /// tells the call is over: a state that is closed, or news that carries the call's end. The
     /// phone's loop reads an answer only inside its miss bound and while it waits for it, so an
-    /// answer to an earlier heartbeat does not count, and a heartbeat that goes out after it
-    /// makes the wait begin again. It does not say when the loop has done with the answer: a case
-    /// that needs that waits for the heartbeats to stop, which covers the hand-over by time and
-    /// not by a signal. An answer to the newest heartbeat that lands after the loop's miss bound
-    /// and before its next write is still counted, and the loop never reads it. It gives up at the
-    /// watchdog; a case that cannot wait that long bounds it by its own timings.
+    /// answer to an earlier heartbeat does not count. A heartbeat that goes out after the answer
+    /// clears the count, but a wait that has returned does not begin again by itself: a case that
+    /// must not act while a later heartbeat waits looks again after its window, with
+    /// `the_call_is_told_over`. The wait does not say when the loop has done with the answer: the
+    /// wait for the heartbeats to stop covers that hand-over by time and not by a signal. Two
+    /// residues stay. An answer to the newest heartbeat that lands after the loop's miss bound and
+    /// before its next write is counted, and the loop never reads it. The tap counts an answer
+    /// when it arrives, and the loop's miss timer wraps the link's write, which reads the answer
+    /// and settles the action before it returns, so the tap can count an answer that lands just
+    /// inside the miss bound and the timer can then cut it. It gives up at the watchdog; a case
+    /// that cannot wait that long bounds it by its own timings.
     pub async fn until_the_call_is_told_over(&self) -> Result<(), tokio::time::error::Elapsed> {
         tokio::time::timeout(WATCHDOG, async {
             loop {
                 let answered = self.answers.notified();
                 tokio::pin!(answered);
                 answered.as_mut().enable();
-                if self
-                    .state
-                    .lock()
-                    .expect("the record")
-                    .answered
-                    .get(CALL_OVER_ANSWER)
-                    .copied()
-                    .unwrap_or(0)
-                    >= 1
-                {
+                if self.the_call_is_told_over() {
                     return;
                 }
                 answered.await;
             }
         })
         .await
+    }
+
+    /// Whether the newest heartbeat stands answered with an answer that tells the call is over,
+    /// read now, with no wait.
+    pub fn the_call_is_told_over(&self) -> bool {
+        self.state
+            .lock()
+            .expect("the record")
+            .answered
+            .get(CALL_OVER_ANSWER)
+            .copied()
+            .unwrap_or(0)
+            >= 1
     }
 
     /// Forgets that the newest heartbeat was answered with the call's end: another goes out.
@@ -2842,8 +2851,8 @@ impl std::fmt::Debug for LinkControl {
 const CALL_OVER_ANSWER: &str = "voice.control: the call is over";
 
 /// Whether `response` is a heartbeat's answer that tells the call is over: a state that is closed,
-/// or news that carries the call's end. A refusal does not: the host refuses a request for
-/// reasons that leave the call standing.
+/// or news that carries the call's end. A refusal does not: it carries no word of the provider's
+/// close, and the case that waits for the end needs that word.
 fn tells_the_call_is_over(response: &kr_protocol::envelope::Response) -> bool {
     use kr_protocol::voice_host::{VoiceControlAnswer, VoiceHostCallState, VoiceNewsItem};
     let kr_protocol::envelope::Outcome::Ok(value) = &response.outcome else {
@@ -2861,7 +2870,13 @@ fn tells_the_call_is_over(response: &kr_protocol::envelope::Response) -> bool {
 }
 
 /// Whether `params` are those of a heartbeat of the phone's control, which is the request whose
-/// answer the phone's loop waits for; a note, a mute and a heard are not.
+/// answer the phone's loop waits for; a note, a mute and a heard are not. Two limits. The look for
+/// the host's final status sends the same arm, and the loop does not wait for its answer; the
+/// tap takes it for the newest heartbeat, and the case that waits for the end does not meet it,
+/// because the look runs only after the stop has been answered. If a change of the protocol made
+/// the arm of the loop's beat read as something else here, no id would be kept and no answer
+/// counted: every wait on the count would run to its own bound, and the case would pass on a
+/// correct product, slower, with no case to show the loss.
 fn is_a_heartbeat(params: &kr_protocol::envelope::ParamsValue) -> bool {
     use kr_protocol::voice_host::{VoiceControlArm, VoiceControlParams};
     matches!(
@@ -2886,7 +2901,11 @@ impl Tapped {
             _ => return,
         };
         if method == kr_protocol::method::Method::VoiceControl.as_str() && is_a_heartbeat(params) {
-            *self.newest_beat.lock().expect("the record") = Some(request_id);
+            // The id is taken and the count is cleared under one hold of the lock that
+            // `note_answered` takes to compare and count, so that an answer cannot be counted for a
+            // heartbeat that is no longer the newest.
+            let mut newest = self.newest_beat.lock().expect("the record");
+            *newest = Some(request_id);
             self.control.a_heartbeat_goes_out();
         }
         self.asked
@@ -2938,9 +2957,13 @@ impl Tapped {
         if let Some(method) = method {
             if method == kr_protocol::method::Method::VoiceControl.as_str()
                 && tells_the_call_is_over(response)
-                && *self.newest_beat.lock().expect("the record") == Some(response.request_id)
             {
-                self.control.answer_read(CALL_OVER_ANSWER);
+                // The comparison and the count are made whole under the lock that a heartbeat going
+                // out takes; no wait stands under it.
+                let newest = self.newest_beat.lock().expect("the record");
+                if *newest == Some(response.request_id) {
+                    self.control.answer_read(CALL_OVER_ANSWER);
+                }
             }
             self.control.answer_read(&method);
         }

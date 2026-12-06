@@ -9473,8 +9473,8 @@ async fn a_lost_host_path_ends_the_call_by_the_hosts_absent_rule_and_the_device_
             // control turns connected only when the host answers a beat within 8 s; a host that
             // answers no beat inside the miss bound before the absent bound of 10 s passes ends the
             // call before it is connected. These values hold for a host whose first answer comes up
-            // to 5 s late; a host that answers later still ends the call before the case loses an
-            // answer, and the values make that rare and do not remove it. The silence that ends the
+            // to 5 s late: an answer inside the miss bound connects the control. The condition
+            // above is what the values make rare and do not remove. The silence that ends the
             // call is made below by losing the answers. The link tells the phone the connection
             // ended after it writes each heartbeat, and the connection stays open, so the
             // heartbeats of the silent ten seconds queue at the host, which closes a connection that
@@ -11671,15 +11671,29 @@ async fn the_close_the_host_tells_while_the_phones_stop_waits_is_read_when_the_s
             sweep_the_hosts_call(&scene).await;
         }
         // The stop is released after the phone has read an answer to its newest heartbeat that
-        // tells the host's call is over, or when the case's own bound ends the wait: twice the
-        // miss bound, since an answer that comes later than the miss bound is not read by the
-        // phone's loop. The case then fails at its assertions on the ended words if the phone was
-        // not told. The wait for the heartbeats to stop that follows covers the hand-over of the
-        // answer inside the process by time and not by a signal.
-        let _ = tokio::time::timeout(
-            timings.host_miss * 2,
-            scene.link.until_the_call_is_told_over(),
-        )
+        // tells the host's call is over and no further request of the control went out in the
+        // 400 ms that follow: a heartbeat that goes out after the answer clears the count, and a
+        // wait that has returned does not begin again by itself, so the loop looks again. It ends
+        // too when the case's own bound ends it: twice the miss bound, since an answer that comes
+        // later than the miss bound is not read by the phone's loop. The case then fails at its
+        // assertions on the ended words if the phone was not told. The wait for the heartbeats to
+        // stop that follows covers the hand-over of the answer inside the process by time and not
+        // by a signal.
+        let _ = tokio::time::timeout(timings.host_miss * 2, async {
+            loop {
+                if scene.link.until_the_call_is_told_over().await.is_err() {
+                    return;
+                }
+                let sent = scene.link.sent(HostMethod::VoiceControl);
+                if !scene.link.the_call_is_told_over() {
+                    continue;
+                }
+                tokio::time::sleep(Duration::from_millis(400)).await;
+                if scene.link.sent(HostMethod::VoiceControl) == sent {
+                    return;
+                }
+            }
+        })
         .await;
         until_the_heartbeats_stop(&scene).await;
         scene.link.refuse_request(Some((
