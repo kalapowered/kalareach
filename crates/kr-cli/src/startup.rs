@@ -1864,15 +1864,10 @@ pub(crate) fn start_as_before(
 /// may be another start's otherwise. A wait that saw the daemon end has its own words
 /// (`library_unstarted`).
 fn library_record_said(library: &kr_ipc::listen::LibraryLine, expect: Expect<'_>) -> Shown {
-    macro_rules! record {
-        () => {
-            "the log ends with a record that a security library did not start"
-        };
-    }
     Shown::said(if expect.owns(library) {
-        record!()
+        "the log ends with a record that a security library did not start"
     } else {
-        concat!(record!(), "; it may not be from this start")
+        "the log ends with a record that a security library did not start; it may not be from this start"
     })
 }
 

@@ -401,7 +401,7 @@ fn names_plain_daemon(value: &str) -> bool {
 /// why none of them starts the plain daemon: the held build is placed under the installed name, and
 /// a fixture or a message holds the name without running anything. A string in any other function,
 /// or beyond a listed count, is refused.
-const PLAIN_DAEMON_NAMES: [(&str, &[Entry]); 21] = [
+const PLAIN_DAEMON_NAMES: [(&str, &[Entry]); 22] = [
     (
         "crates/kr-cli/tests/bridged_session.rs",
         &[
@@ -424,6 +424,36 @@ const PLAIN_DAEMON_NAMES: [(&str, &[Entry]); 21] = [
                 "programs_for_a_container",
                 1,
                 "the held daemon, or the script that hands over to it, placed under the installed name; nothing starts the plain build",
+            ),
+        ],
+    ),
+    (
+        "crates/kr-cli/tests/daemon_library_start.rs",
+        &[
+            (
+                "a_daemon_that_answers_late_is_waited_for_while_another_process_library_line_stands",
+                2,
+                "the held daemon, kept beside as `kr-controller-real`, and the script that hands over to it, placed under the installed name; nothing starts the plain build",
+            ),
+            (
+                "a_service_start_through",
+                1,
+                "a script of the case's own placed under the installed name, which answers `--version` and ends at once with status 1; nothing starts the plain build",
+            ),
+            (
+                "a_service_wait_does_not_stop_at_the_library_line_of_another_process",
+                1,
+                "a script of the case's own placed under the installed name, which writes one log line and waits; nothing starts the plain build",
+            ),
+            (
+                "a_standalone_wait_does_not_stop_at_a_library_line_while_its_daemon_is_still_running",
+                1,
+                "a script of the case's own placed under the installed name, which writes one log line and waits; nothing starts the plain build",
+            ),
+            (
+                "with_keys_in_files",
+                2,
+                "the held daemon, kept beside as `kr-controller-real`, and the script that hands over to it, placed under the installed name; nothing starts the plain build",
             ),
         ],
     ),
