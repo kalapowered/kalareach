@@ -17,6 +17,18 @@ const SESSION: &str = "session-1";
 /// How many tool calls the decoder holds open at most.
 const MAX_OPEN_TOOL_CALLS: usize = 256;
 
+/// The notice for an update, a plan or a mode report that cannot be shown.
+const NOT_SHOWN: &str = "an update that cannot be shown was dropped";
+
+/// The notice for a part of a message that is not text.
+const NOT_TEXT: &str = "a part of a message that is not text was dropped";
+
+/// The notice for a tool call that opens when the most possible are open.
+const TOO_MANY: &str = "too many tool calls are open";
+
+/// The notice for a tool call whose id, status and kind alone are over the bound.
+const TOO_LARGE: &str = "a tool call was too large to keep";
+
 /// The kinds of update that the decoder drops with no notice.
 const SILENT_KINDS: [&str; 5] = [
     "agent_thought_chunk",
@@ -35,9 +47,10 @@ fn member() -> AcpMember {
     }
 }
 
-/// The events that `core` has queued. A core gives at most one event for each frame it took, so
-/// the drain stops one past `frames` and the count is asserted before any event is used: a core
-/// that never runs dry fails here and does not fill the memory.
+/// The events that `core` has queued. For each frame that these cases feed (a handshake reply or a
+/// session update) a core gives at most one event, so the drain stops one past `frames` and the
+/// count is asserted before any event is used: a core that never runs dry fails here and does not
+/// fill the memory.
 fn queued_events(core: &mut Core, frames: usize) -> Vec<Event> {
     let events: Vec<Event> = std::iter::from_fn(|| core.next_event())
         .take(frames + 1)
@@ -192,6 +205,17 @@ fn cut_at(text: &str, bound: usize) -> usize {
         cut -= 1;
     }
     cut
+}
+
+/// The item of a text `whole` that the bound cuts: its start up to the bound, and the count of
+/// every byte left out.
+fn cut_item(kind: &'static str, whole: &str) -> Decoded {
+    let cut = cut_at(whole, MAX_ENTRY_TEXT_BYTES);
+    item_cut(
+        kind,
+        &whole[..cut],
+        u64::try_from(whole.len() - cut).unwrap_or(u64::MAX),
+    )
 }
 
 /// KR-REQ-12.27: message chunks that arrive one after another are joined into one message, and its
@@ -355,8 +379,14 @@ fn kr_req_12_27_the_257th_open_tool_call_is_shown_and_not_kept() {
     }
     assert_eq!(decoder.open_tool_calls(), MAX_OPEN_TOOL_CALLS);
     let over = decoder.decode(&delivered[MAX_OPEN_TOOL_CALLS], false);
-    assert_eq!(shown(&over), [("tool.call", "pending | read | Read")]);
-    assert_eq!(notices(&over), 1, "with a notice that too many are open");
+    assert_eq!(
+        over,
+        [
+            item("tool.call", "pending | read | Read"),
+            Decoded::Notice(TOO_MANY)
+        ],
+        "its item, then the notice that too many are open"
+    );
     assert_eq!(
         decoder.open_tool_calls(),
         MAX_OPEN_TOOL_CALLS,
@@ -513,17 +543,27 @@ fn kr_req_12_27_a_call_too_large_to_keep_is_shown_with_a_notice_and_kept_nowhere
     ]);
     let mut decoder = Decoder::new();
     let given = decoder.decode(&delivered[0], false);
-    let shown_items = items(&given);
-    assert_eq!(shown_items.len(), 1, "the call is shown");
-    assert!(shown_items[0].text.len() <= MAX_ENTRY_TEXT_BYTES);
-    assert_eq!(notices(&given), 1, "with a notice");
+    assert_eq!(
+        given,
+        [
+            cut_item("tool.call", &format!("pending | {huge} | Read")),
+            Decoded::Notice(TOO_LARGE)
+        ],
+        "the call is shown cut at the bound, then the notice"
+    );
     assert_eq!(decoder.open_tool_calls(), 0, "and no record is kept");
     assert_eq!(decoder.open_tool_record_bytes(), 0);
     assert_eq!(items(&decoder.decode(&delivered[1], false)).len(), 1);
     assert_eq!(decoder.open_tool_calls(), 1, "an ordinary call is kept");
     let given = decoder.decode(&delivered[2], false);
-    assert_eq!(items(&given).len(), 1, "the update is shown");
-    assert_eq!(notices(&given), 1, "with a notice");
+    assert_eq!(
+        given,
+        [
+            cut_item("tool.call", &format!("in_progress | {huge} | Read")),
+            Decoded::Notice(TOO_LARGE)
+        ],
+        "the update is shown cut at the bound, then the notice"
+    );
     assert_eq!(
         decoder.open_tool_calls(),
         0,
@@ -531,8 +571,68 @@ fn kr_req_12_27_a_call_too_large_to_keep_is_shown_with_a_notice_and_kept_nowhere
     );
 }
 
+/// KR-REQ-12.27: a tool call that ends at once, or an update that ends an open call, is shown with
+/// the same notice when its id, status and kind alone are more than the bound, though no record
+/// would stay for it either way.
+#[test]
+fn kr_req_12_27_a_terminal_call_too_large_to_keep_is_shown_with_a_notice() {
+    let huge = "k".repeat(MAX_ENTRY_TEXT_BYTES);
+    let id = json!("call_2");
+    let delivered = delivered!([
+        call("call_1", "completed", &huge, "Read"),
+        call("call_2", "pending", "read", "Read"),
+        tool_update(&id, &json!({"status": "completed", "kind": huge})),
+    ]);
+    let expected = [
+        cut_item("tool.finished", &format!("completed | {huge} | Read")),
+        Decoded::Notice(TOO_LARGE),
+    ];
+    let mut decoder = Decoder::new();
+    assert_eq!(
+        decoder.decode(&delivered[0], false),
+        expected,
+        "the call that ends at once is shown, then the notice"
+    );
+    assert_eq!(decoder.open_tool_calls(), 0, "and no record stays");
+    assert_eq!(items(&decoder.decode(&delivered[1], false)).len(), 1);
+    assert_eq!(decoder.open_tool_calls(), 1, "an ordinary call is kept");
+    assert_eq!(
+        decoder.decode(&delivered[2], false),
+        expected,
+        "the update that ends it is shown, then the notice"
+    );
+    assert_eq!(decoder.open_tool_calls(), 0, "and the record is removed");
+    assert_eq!(decoder.open_tool_record_bytes(), 0);
+}
+
+/// KR-REQ-12.27: a title that the bound leaves no room for, after the id, the status and the kind,
+/// adds no separator to the item's text; the bytes of the title are still counted in the item.
+#[test]
+fn kr_req_12_27_a_title_cut_to_nothing_leaves_no_separator_and_keeps_its_count() {
+    let kind = "k".repeat(MAX_ENTRY_TEXT_BYTES - "call_1pending".len());
+    let id = json!("call_1");
+    let delivered = delivered!([
+        call("call_1", "pending", &kind, "t"),
+        tool_update(&id, &json!({"title": "uu"})),
+    ]);
+    let mut decoder = Decoder::new();
+    assert_eq!(items(&decoder.decode(&delivered[0], false)).len(), 1);
+    assert_eq!(decoder.open_tool_calls(), 1, "the record is kept");
+    assert_eq!(
+        decoder.open_tool_record_bytes(),
+        MAX_ENTRY_TEXT_BYTES,
+        "the id, the status and the kind fill the bound and leave no room for the title"
+    );
+    assert_eq!(
+        decoder.decode(&delivered[1], false),
+        [item_cut("tool.call", &format!("pending | {kind}"), 2)],
+        "the text ends with the kind, and the item counts both bytes of the title"
+    );
+}
+
 /// KR-REQ-12.27: an update for a call that is not open, whether its id is unknown, not a string or
-/// missing, is shown from the parts it carries, and opens nothing.
+/// missing, is shown from the parts it carries, and opens nothing; an update of the kind alone for
+/// such a call gives nothing and ends no message.
 #[test]
 fn kr_req_12_27_an_update_for_a_call_that_is_not_open_is_shown_and_opens_nothing() {
     let delivered = delivered!([
@@ -554,6 +654,27 @@ fn kr_req_12_27_an_update_for_a_call_that_is_not_open_is_shown_and_opens_nothing
         );
         assert_eq!(notices(&given), 0, "no notice for update {index}");
         assert_eq!(decoder.open_tool_calls(), 0, "no record for update {index}");
+    }
+
+    let delivered = delivered!([
+        chunk("m"),
+        tool_update(&json!("never_opened"), &json!({"kind": "search"})),
+        json!({"sessionUpdate": "tool_call_update", "kind": "search"}),
+    ]);
+    let mut decoder = Decoder::new();
+    assert!(decoder.decode(&delivered[0], false).is_empty());
+    for (index, update) in delivered[1..].iter().enumerate() {
+        let given = decoder.decode(update, false);
+        assert!(
+            given.is_empty(),
+            "a kind alone is nothing to show ({index}): {given:?}"
+        );
+        assert_eq!(decoder.open_tool_calls(), 0, "no record for update {index}");
+        assert_eq!(
+            decoder.open_message_bytes(),
+            1,
+            "and the message stays open"
+        );
     }
 }
 
@@ -582,6 +703,7 @@ fn kr_req_12_27_a_call_with_no_usable_id_is_shown_and_kept_nowhere() {
             [("tool.call", texts[index])],
             "the item of call {index}"
         );
+        assert_eq!(notices(&given), 0, "no notice for call {index}");
         assert_eq!(decoder.open_tool_calls(), 0, "no record for call {index}");
     }
 }
@@ -794,11 +916,10 @@ fn kr_req_12_27_a_plan_line_has_what_the_entry_has() {
     for update in &delivered[4..] {
         let given = decoder.decode(update, false);
         assert_eq!(
-            notices(&given),
-            1,
+            given,
+            [Decoded::Notice(NOT_SHOWN)],
             "a plan with no list of entries: {update}"
         );
-        assert!(items(&given).is_empty());
         assert_eq!(
             decoder.open_message_bytes(),
             1,
@@ -864,8 +985,11 @@ fn kr_req_12_27_a_mode_report_with_no_usable_id_is_dropped_with_a_notice() {
     assert!(decoder.decode(&delivered[0], false).is_empty());
     for update in &delivered[1..5] {
         let given = decoder.decode(update, false);
-        assert_eq!(notices(&given), 1, "one notice for {update}");
-        assert!(items(&given).is_empty(), "and no item for {update}");
+        assert_eq!(
+            given,
+            [Decoded::Notice(NOT_SHOWN)],
+            "the one notice and no item for {update}"
+        );
     }
     assert!(decoder.decode(&delivered[5], false).is_empty());
     assert_eq!(
@@ -963,8 +1087,11 @@ fn kr_req_12_27_an_update_that_cannot_be_shown_is_dropped_with_one_notice() {
     assert!(decoder.decode(&delivered[0], false).is_empty());
     for update in &delivered[1..delivered.len() - 1] {
         let given = decoder.decode(update, false);
-        assert_eq!(notices(&given), 1, "one notice for {update}");
-        assert!(items(&given).is_empty(), "no item for {update}");
+        assert_eq!(
+            given,
+            [Decoded::Notice(NOT_SHOWN)],
+            "the one notice and no item for {update}"
+        );
         assert_eq!(decoder.open_message_bytes(), 1, "the message stays open");
     }
     assert!(
@@ -997,8 +1124,11 @@ fn kr_req_12_27_a_message_part_that_is_not_text_is_dropped_with_a_notice() {
     assert!(decoder.decode(&delivered[0], false).is_empty());
     for update in &delivered[1..4] {
         let given = decoder.decode(update, false);
-        assert_eq!(notices(&given), 1, "one notice for {update}");
-        assert!(items(&given).is_empty(), "and no item");
+        assert_eq!(
+            given,
+            [Decoded::Notice(NOT_TEXT)],
+            "the one notice and no item for {update}"
+        );
         assert_eq!(decoder.open_message_bytes(), 1, "nothing is appended");
     }
     assert!(decoder.decode(&delivered[4], false).is_empty());
@@ -1012,11 +1142,10 @@ fn kr_req_12_27_a_message_part_that_is_not_text_is_dropped_with_a_notice() {
     let mut decoder = Decoder::new();
     let given = decoder.decode(&alone[0], false);
     assert_eq!(
-        notices(&given),
-        1,
-        "one notice for an image with no message"
+        given,
+        [Decoded::Notice(NOT_TEXT)],
+        "the one notice and no item for an image with no message"
     );
-    assert!(items(&given).is_empty());
     assert_eq!(
         decoder.open_message_bytes(),
         0,
