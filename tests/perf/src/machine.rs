@@ -164,9 +164,15 @@ impl Machine {
 /// Where this process's process namespace cannot be read.
 #[cfg(target_os = "linux")]
 pub fn in_initial_process_namespace() -> Result<bool, String> {
-    let namespace = std::fs::read_link("/proc/self/ns/pid")
+    let link = std::fs::read_link("/proc/self/ns/pid")
         .map_err(|error| format!("read this process's process namespace: {error}"))?;
-    Ok(namespace.as_os_str() == platform::WHOLE_MACHINE)
+    Ok(names_the_initial_process_namespace(&link))
+}
+
+/// Whether `link`, where `/proc/self/ns/pid` points, names the initial process namespace.
+#[cfg(target_os = "linux")]
+fn names_the_initial_process_namespace(link: &std::path::Path) -> bool {
+    link.as_os_str() == platform::WHOLE_MACHINE
 }
 
 #[cfg(target_os = "linux")]
@@ -191,14 +197,12 @@ mod platform {
 
     impl Counts {
         pub fn open() -> Result<Self, String> {
-            let namespace = std::fs::read_link("/proc/self/ns/pid")
-                .map_err(|error| format!("read this process's process namespace: {error}"))?;
-            if namespace.as_os_str() != WHOLE_MACHINE {
-                return Err(format!(
-                    "this runs in process namespace {}, so its process table is not the whole \
-                     machine's",
-                    namespace.display()
-                ));
+            if !super::in_initial_process_namespace()? {
+                return Err(
+                    "this runs in a process namespace of its own, so its process table is \
+                            not the whole machine's"
+                        .to_owned(),
+                );
             }
             let configuration = kernel_configuration()?;
             let setting = |name: &str| {
@@ -661,5 +665,28 @@ mod platform {
         ) -> Result<Vec<Row>, String> {
             Err(NOT_READ.to_owned())
         }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use std::path::Path;
+
+    use super::names_the_initial_process_namespace;
+
+    /// The kernel fixes the initial process namespace's identifier; any other link, including one
+    /// that names another kind of namespace or no namespace, is not that namespace.
+    #[test]
+    fn a_link_names_the_initial_process_namespace_only_when_it_is_the_one_the_kernel_fixes() {
+        assert!(names_the_initial_process_namespace(Path::new(
+            "pid:[4026531836]"
+        )));
+        assert!(!names_the_initial_process_namespace(Path::new(
+            "pid:[4026532518]"
+        )));
+        assert!(!names_the_initial_process_namespace(Path::new(
+            "user:[4026531836]"
+        )));
+        assert!(!names_the_initial_process_namespace(Path::new("")));
     }
 }
