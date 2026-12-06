@@ -1,0 +1,1146 @@
+# Runs the cases of the control daemon's failed start command that need a hosted runner, and
+# nothing else. A push to the `proof/library-start-5` branch starts only the jobs below.
+#
+# Linux (11 legs): `service-case` runs each of the 13 service cases 5 times with
+# `KR_REQUIRE_SERVICE_MANAGER=1`: the four cases of the service wait (a daemon that cannot start its
+# library; the library line of another process; a daemon that ended before the manager was read; a
+# start time that does not grow), the three `kr new` cases of a failed start command (after a daemon
+# that wrote its library line; with no daemon started; after a daemon that ended at once) and the six
+# `kr host restart` cases (a start command that could not be run; a failed start command that
+# recorded a process which wrote its line, which wrote nothing, or none; a read of the manager that
+# failed before the start command, and one that failed after it). A run in which a case stands
+# down, or which starts no case, is red; each run prints the test's own seconds and the manager's
+# version. The other ten legs are the rows of the service wait, of the start's choice of process
+# and of the restart's record of the start. Each of them first runs the row's case on the UNMUTATED
+# source, once, as its own control, in the same job; a control that does not pass prints
+# `=== row <row>: CONTROL RED` and the leg is red, and no row is read. Then it applies one mutant to
+# the file the row names, rebuilds, and runs the same case once, alone (`--exact`). A row is killed
+# when only that case ran, the control passed, the case fails on the mutant at the place of the row's
+# OWN assertion (its line in the case's body, or, for a restart case, the call of the assertion
+# macro in the case's body or the macro's own line) AND the failure's message matches the row's
+# complete form from its first character to its last, where only an id, a number, a path or the
+# manager's own text is free (written from this file under $RUNNER_TEMP and checked by its SHA-256,
+# which a self-test step runs on samples first; the line says "form ok" or "form NOT as
+# expected" and names the place that the log shows). It survives when the case passes, and it is not
+# a kill when the case stands down, does not run, or fails outside its own assertion. Every line of
+# a row prints the test's own seconds, so that an early stop and a bound can be told apart. A mutant
+# leg is green when its row is killed in its form.
+#
+# macOS: the unit row of a failed `launchctl kickstart` (`kickstart`): its control on the unmutated
+# source, then its mutant, killed at the row's own assertion in its form.
+name: proof-library-start-5
+
+on:
+  push:
+    branches: ['proof/library-start-5']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: proof-library-start-5-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  KR_REQUIRE_PLUGIN_FIXTURES: "1"
+  KR_TEST_ARTIFACTS_DIR: /tmp/kr-test-artifacts
+  KR_CHECKPOINT_ORIGIN: "https://reach.kala.to"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  linux:
+    name: ${{ matrix.row }} (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        row: [service-case, service-listen-arm, service-number, service-words, service-other-number, retained-properties, retained-pick, retained-growth, record-left-out, pending-cleared, words-put-back]
+    env:
+      CARGO_PROFILE_DEV_STRIP: symbols
+      CARGO_PROFILE_TEST_STRIP: symbols
+      ROW: ${{ matrix.row }}
+    steps:
+      - name: Free the disk the build needs
+        timeout-minutes: 12
+        run: |
+          df -h /
+          for path in \
+            /usr/local/lib/android \
+            /usr/share/dotnet \
+            /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/share/swift \
+            /usr/share/miniconda \
+            /opt/hostedtoolcache/go \
+            /opt/az \
+            /usr/lib/google-cloud-sdk
+          do
+            if [ -e "$path" ]; then
+              sudo rm -rf -- "$path"
+            fi
+          done
+          df -h /
+
+      - name: Check out
+        timeout-minutes: 5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: What this runner is
+        timeout-minutes: 2
+        run: |
+          uname -srm
+          echo "processors: $(nproc)"
+          free -g | awk 'NR==2 {print "memory: " $2 " GiB"}'
+          systemctl --version | head -n 1
+          echo "XDG_RUNTIME_DIR: ${XDG_RUNTIME_DIR:-unset}"
+          echo "TMPDIR: ${TMPDIR:-unset}"
+
+      - name: Install the pinned toolchain
+        timeout-minutes: 5
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+          cargo --version
+
+      - name: Install the component target
+        timeout-minutes: 5
+        run: rustup target add wasm32-wasip2
+
+      - name: Restore the cargo cache
+        id: cargo-cache
+        timeout-minutes: 5
+        uses: ./.github/actions/cargo-cache-restore
+        with:
+          name: rust-tests-3
+          fallback-name: linux
+
+      - name: Fetch the crates of every target
+        timeout-minutes: 10
+        run: cargo fetch --locked
+
+      - name: Build the test components
+        timeout-minutes: 10
+        run: bash scripts/build-plugin-fixtures.sh
+
+      # The release that the case installs is assembled from these programs; the suite fails and
+      # says so where one is not built beside its test program. Built here from the unmutated
+      # source, for every leg: the control of a mutant leg runs on it.
+      - name: Build the programs the case's release holds
+        timeout-minutes: 60
+        run: |
+          cargo build --locked -p kr-controller -p kr-worker -p kr-hook -p kr-plugin-host -p kr-cli
+          cargo build --locked -p kr-describe-model --bin kr-describe-inference
+          cargo build --locked -p kr-controller --features testing --bin kr-controller-held
+
+      # Built once; each run below only starts it.
+      - name: Build the case's test program
+        timeout-minutes: 40
+        run: cargo test --locked -p kr-cli --test daemon_library_start --no-run
+
+      # The form check and the rows of the mutants are written here, from this file, and checked
+      # against the digests below before anything reads them.
+      - name: Write the form check and the rows file
+        if: ${{ matrix.row != 'service-case' }}
+        timeout-minutes: 1
+        run: |
+          cat > "$RUNNER_TEMP/library-start-forms.py" <<'FORMS_END'
+          # Judges the failure of a hosted mutant row against the row's COMPLETE expected form. A kill counts only
+          # where (i) only the row's named case ran, (ii) the panic is at the place of the row's OWN assertion: its
+          # line in the case's body, or, for a case that asserts through the macro `assert_a_restart_that_asked`,
+          # the macro's call in the case's body or the macro's own line for that assertion, and (iii) the panic's
+          # message matches the row's pattern from its first character to its last, where only an environment id,
+          # a process number, a path, or the manager's own text is free. The place that the log shows is printed.
+          # The test's seconds are checked where the row's claim is a time (a bound, or an early stop).
+          # usage: python3 -I forms.py judge <row> <exit code> <test seconds> <run log> <file of the case>
+          #        python3 -I forms.py self-test <test file>
+          #        python3 -I forms.py self-test-kickstart <file of the case>
+          import re
+          import sys
+
+          ID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+          PATH = r"/[^\n ]+/controller\.log"
+          HELD = r"(?:[A-Za-z]+=[0-9]+ ?)+"
+          WITH_PROCESS = r"the control daemon systemd started for environment " + ID + r" \(process [0-9]+\) did not answer within 30 seconds: connect: entity not found \(os error 2\); the log ends with a record that a security library did not start;"
+          WITHOUT_PROCESS = r"the control daemon systemd started for environment " + ID + r" did not answer within 30 seconds: connect: entity not found \(os error 2\); the log ends with a record that a security library did not start;"
+          LIBRARY = r"the control daemon did not start: This copy of KalaReach cannot start its security library, so it did not run and changed nothing; what it writes is in " + PATH + r"\. You can run the command again; if this message comes back, get help at reach\.kala\.to/support\."
+
+          ASSERT_EQ = "assertion `left == right` failed: "
+
+
+          def failed_start(first):
+              """The failed start command's own words; the first mention of the id defines it."""
+              named = "(?P<id>" + ID + ")" if first else "(?P=id)"
+              return (
+                  r"the service manager's start command for environment " + named
+                  + r" failed: systemctl --user start kr-controller-(?P=id)\.service ended with exit status: 1"
+              )
+
+
+          def framed(clause, first):
+              """The sentence that `kr host restart` frames, to its full stop."""
+              return r"This command's start failed: " + failed_start(first) + "; " + clause + r"\."
+
+
+          NEW_PROCESS = r"the manager recorded a new process for the daemon's unit \(process (?P<n>[0-9]+)\)"
+          NEW_PROCESS_AGAIN = r"the manager recorded a new process for the daemon's unit \(process (?P=n)\)"
+          WORDS_PUT_BACK = r"the service manager started the control daemon for the daemon's unit \(process (?P<n>[0-9]+)\)"
+          # The whole `launched` value that the macro expects, in either key order.
+          LAUNCHED = r"Object \{(?:\"pid\": Null, \"start\": String\(\"systemd\"\)|\"start\": String\(\"systemd\"\), \"pid\": Null)\}"
+
+          # The three assertions of the macro, by the form of their failure.
+          LAUNCHED_LEFT_OUT = ASSERT_EQ + r"\{[^\n]*\}\n  left: [^\n]*\n right: " + LAUNCHED
+          WORDS_BACK = (
+              ASSERT_EQ + r".*\n  left: \"" + framed(WORDS_PUT_BACK, True)
+              + r"\"\n right: \"" + framed(NEW_PROCESS_AGAIN, False) + r"\""
+          )
+          PENDING_GONE = (
+              r"(?!.*The requested daemon may still start\.)(?:(?!This command's start failed: ).)*"
+              + framed(NEW_PROCESS, True) + r"(?:\s.*)?"
+          )
+          KICKSTART_FORM = r"a failed kickstart was asked: Failed\(\"launchctl kickstart -p gui/501/x ended with exit status: 5\"\)"
+
+          PLAIN = "a_service_start_whose_daemon_cannot_start_its_library_says_so_in_seconds"
+          OTHER = "a_service_wait_does_not_stop_at_the_library_line_of_another_process"
+          ENDED = "a_service_wait_takes_the_process_of_a_daemon_that_ended_before_the_manager_was_read"
+          GROWTH = "a_service_wait_takes_no_retained_process_whose_start_time_did_not_grow"
+          WROTE_NOTHING = "a_restart_whose_failed_start_command_recorded_a_process_that_wrote_nothing_says_so"
+          RAN_NOTHING = "a_restart_whose_failed_start_command_ran_nothing_says_the_record_shows_no_new_process"
+          KICKSTART = "a_failed_kickstart_was_asked_and_shows_nothing_of_a_start"
+          MACRO = "macro_rules! assert_a_restart_that_asked {"
+          CALL = "assert_a_restart_that_asked!("
+
+          # row: (case, text of the row's own assertion, complete pattern of the panic's message,
+          #       seconds: a positive number is a bound (the test took at least that long), a negative one an
+          #       early stop (it took less than its absolute value), 0 no claim about time,
+          #       "macro" where the assertion is inside the macro, else "")
+          FORMS = {
+              "service-listen-arm": (PLAIN, "message.starts_with(WORDS_BEGIN)", WITH_PROCESS + r" what it writes is in " + PATH + r"\nthe manager held: " + HELD, 30, ""),
+              "service-number": (PLAIN, "message.starts_with(WORDS_BEGIN)", WITH_PROCESS + r" it may not be from this start; what it writes is in " + PATH + r"\nthe manager held: " + HELD, 30, ""),
+              "service-words": (PLAIN, "message.starts_with(WORDS_BEGIN)", r"the control daemon did not start\nthe manager held: " + HELD, -15, ""),
+              "service-other-number": (OTHER, "it waited out its bound", r"it waited out its bound: " + LIBRARY, -15, ""),
+              "retained-properties": (ENDED, "message.starts_with(WORDS_BEGIN)", WITHOUT_PROCESS + r" it may not be from this start; what it writes is in " + PATH, 30, ""),
+              "retained-pick": (ENDED, "message.starts_with(WORDS_BEGIN)", WITHOUT_PROCESS + r" it may not be from this start; what it writes is in " + PATH, 30, ""),
+              "retained-growth": (GROWTH, 'message.contains("did not answer within 30 seconds")', r"it waited out its bound: " + LIBRARY, -15, ""),
+              "record-left-out": (RAN_NOTHING, 'serde_json::json!({"start": "systemd", "pid": null}),', LAUNCHED_LEFT_OUT, 0, "macro"),
+              "pending-cleared": (WROTE_NOTHING, 'message.contains("The requested daemon may still start."),', PENDING_GONE, 0, "macro"),
+              "words-put-back": (WROTE_NOTHING, 'format!("This command\'s start failed: {sentence}."),', WORDS_BACK, 0, "macro"),
+              "kickstart": (KICKSTART, "matches!(refusal, Refusal::Refused { .. }),", KICKSTART_FORM, 0, ""),
+          }
+
+
+          def span(source, head):
+              """The first and last line (1-based) of the item whose head line holds `head`: from that line to the
+              first closing brace at the head line's own indentation."""
+              start = next(i for i, line in enumerate(source, 1) if head in line)
+              indent = source[start - 1][: len(source[start - 1]) - len(source[start - 1].lstrip())]
+              end = next(i for i, line in enumerate(source, 1) if i > start and line == indent + "}")
+              return start, end
+
+
+          def own_assertion(source, start, end, text):
+              """The line where the macro of the row's own assertion begins: the nearest `assert` line at or above the text."""
+              at = next(i for i in range(start, end + 1) if text in source[i - 1])
+              return next(i for i in range(at, start, -1) if source[i - 1].lstrip().startswith("assert"))
+
+
+          def places(row, source):
+              """The case's first and last line, and the lines at which a panic reads as the row's own, with their names."""
+              case, text, _, _, via = FORMS[row]
+              start, end = span(source, "fn %s()" % case)
+              if via == "macro":
+                  first, last = span(source, MACRO)
+                  call = next(i for i in range(start, end + 1) if source[i - 1].lstrip().startswith(CALL))
+                  return start, end, {call: "the macro's call in the case's body", own_assertion(source, first, last, text): "the macro's own line"}
+              return start, end, {own_assertion(source, start, end, text): "the row's own assertion"}
+
+
+          def judge_text(row, line, message, seconds, source):
+              """None where the failure is the row's kill in its complete form; else what is wrong."""
+              _, _, pattern, bound, _ = FORMS[row]
+              start, end, allowed = places(row, source)
+              if line not in allowed:
+                  where = "inside" if start < line < end else "outside"
+                  names = " or ".join("line %d (%s)" % (at, name) for at, name in sorted(allowed.items()))
+                  return "the panic is at line %d, %s the case's body (lines %d to %d), not at %s" % (line, where, start, end, names)
+              if re.fullmatch(pattern, message, re.S) is None:
+                  return "the message is not the row's complete form (%r)" % message[:300]
+              if bound:
+                  try:
+                      took = float(seconds)
+                  except ValueError:
+                      return "no test time"
+                  if bound > 0 and took < bound:
+                      return "took %s s, under the bound of %d" % (seconds, bound)
+                  if bound < 0 and took >= -bound:
+                      return "took %s s, not under %d" % (seconds, -bound)
+              return None
+
+
+          def judge(row, code, seconds, log, test_file):
+              output = open(log, errors="replace").read()
+              source = open(test_file).read().split("\n")
+              case = FORMS[row][0]
+              ran = re.findall(r"^test (\S+) \.\.\. ", output, re.M)
+              if "stood down " in output:
+                  print("=== row %s: STOOD DOWN (the case did not run)" % row)
+                  return 1
+              if len(ran) != 1 or not ran[0].endswith(case):
+                  print("=== row %s: NOT-RUN (the cases that ran: %s; only %s may run)" % (row, ", ".join(ran) or "none", case))
+                  return 1
+              if code == 0:
+                  print("=== row %s: SURVIVED (the case passed on the mutant; control green; test time %s s)" % (row, seconds))
+                  return 1
+              found = re.search(r"panicked at (" + re.escape(test_file) + r":(\d+):\d+):\n", output)
+              if not found:
+                  print("=== row %s: NOT A KILL (no panic of the case's file in the output, exit code %d, test time %s s)" % (row, code, seconds))
+                  return 1
+              line = int(found.group(2))
+              message = output[found.end():].split("\nnote: run with")[0]
+              problem = judge_text(row, line, message, seconds, source)
+              start, end, allowed = places(row, source)
+              if problem:
+                  print("=== row %s: KILLED, form NOT as expected (the log's place %s; %s; test time %s s)" % (row, found.group(1), problem, seconds))
+                  return 1
+              print("=== row %s: KILLED, form ok (the log's place %s: %s, in the case's body, lines %d to %d, and the message in its complete form; only the case ran; control green; test time %s s)" % (row, found.group(1), allowed[line], start, end, seconds))
+              return 0
+
+
+          def report(samples, row, source):
+              bad = 0
+              for label, line, message, wanted in samples:
+                  problem = judge_text(row, line, message, "3.85", source)
+                  verdict = "form ok" if problem is None else "form NOT as expected"
+                  print("self-test %-52s: %s%s" % (label, verdict, "" if problem is None else " (" + problem[:90] + ")"))
+                  if (problem is None) != wanted:
+                      bad += 1
+              return bad
+
+
+          def self_test(test_file):
+              source = open(test_file).read().split("\n")
+              start, _, allowed = places("service-words", source)
+              own = next(iter(allowed))
+              status = next(i for i in range(start, own) if source[i - 1].lstrip().startswith("assert_eq!") and "status.code()" in source[i])
+              held = "the manager held: MainPID=0 ExecMainStartTimestampMonotonic=1467017124 ExecMainPID=41640 ExecMainCode=1 ExecMainStatus=69 "
+              bad = report([
+                  ("the exact replacement sentence", own, "the control daemon did not start\n" + held, True),
+                  ("the same with a suffix", own, "the control daemon did not start: unrelated fault\n" + held, False),
+                  ("a cut library sentence", own, "the control daemon did not start: This copy of KalaReach cannot start its security library, so it did n", False),
+                  ("a status failure whose JSON holds the expected words", status, 'assertion `left == right` failed: {"code":"X","message":"the control daemon did not start"}\n' + held + "\n  left: Some(101)\n right: Some(1)", False),
+              ], "service-words", source)
+              _, _, places_back = places("words-put-back", source)
+              call = next(at for at, name in places_back.items() if "call" in name)
+              own_line = next(at for at, name in places_back.items() if "own line" in name)
+              sentence ="the service manager's start command for environment 0a1b2c3d-0a1b-0a1b-0a1b-0a1b2c3d4e5f failed: systemctl --user start kr-controller-0a1b2c3d-0a1b-0a1b-0a1b-0a1b2c3d4e5f.service ended with exit status: 1; "
+              said = "This command's start failed: " + sentence
+              back = ASSERT_EQ + 'the restart said it\n  left: "' + said + "the service manager started the control daemon for the daemon's unit (process 4242).\"\n right: \"" + said + "the manager recorded a new process for the daemon's unit (process 4242).\""
+              other = back.replace("(process 4242).\"\n right", "(process 4243).\"\n right", 1)
+              bad += report([
+                  ("the old words at the macro's call", call, back, True),
+                  ("the old words at the macro's own line", own_line, back, True),
+                  ("the old words at another line of the case", call - 1, back, False),
+                  ("the old words with another process on the left", call, other, False),
+                  ("the framed sentence cut short on the left", call, back.replace(" for the daemon's unit (process 4242).\"\n right", "\"\n right", 1), False),
+              ], "words-put-back", source)
+              print("self-test: %s" % ("only the exact forms read form ok" if not bad else "WRONG, %d sample(s) judged otherwise" % bad))
+              return 1 if bad else 0
+
+
+          def self_test_kickstart(test_file):
+              source = open(test_file).read().split("\n")
+              _, _, allowed = places("kickstart", source)
+              own = next(iter(allowed))
+              refused = 'a failed kickstart was asked: Failed("launchctl kickstart -p gui/501/x ended with exit status: 5")'
+              bad = report([
+                  ("the failed kickstart told before the ask", own, refused, True),
+                  ("the same with a suffix", own, refused + " and more", False),
+                  ("a failed kickstart told with another command", own, refused.replace("-p gui", "gui"), False),
+                  ("the same text at another line", own - 5, refused, False),
+              ], "kickstart", source)
+              print("self-test: %s" % ("only the exact form reads form ok" if not bad else "WRONG, %d sample(s) judged otherwise" % bad))
+              return 1 if bad else 0
+
+
+          if sys.argv[1] == "judge":
+              sys.exit(judge(sys.argv[2], int(sys.argv[3]), sys.argv[4], sys.argv[5], sys.argv[6]))
+          if sys.argv[1] == "self-test-kickstart":
+              sys.exit(self_test_kickstart(sys.argv[2]))
+          sys.exit(self_test(sys.argv[2]))
+          FORMS_END
+          sha256sum "$RUNNER_TEMP/library-start-forms.py"
+          echo "a12d247b9a468a54e2004724914688402d30290cce9d7899c97e70388f2568b9  $RUNNER_TEMP/library-start-forms.py" | sha256sum -c -
+          cat > "$RUNNER_TEMP/library-start-rows.json" <<'ROWS_END'
+          [
+           {
+            "id": "service-listen-arm",
+            "case": "a_service_start_whose_daemon_cannot_start_its_library_says_so_in_seconds",
+            "edits": [
+             [
+              "crates/kr-cli/src/startup.rs",
+              "answered_by(endpoint, deadline, majors, seen, || {\n        stop_on_last_line(&log, expect)\n    })",
+              "answered_by(endpoint, deadline, majors, seen, || {\n        log.listen_line(expect)\n            .map_or(Step::Continue, |line| Step::Stop(Stopped::Listen(line)))\n    })"
+             ]
+            ]
+           },
+           {
+            "id": "service-number",
+            "case": "a_service_start_whose_daemon_cannot_start_its_library_says_so_in_seconds",
+            "edits": [
+             [
+              "crates/kr-cli/src/startup.rs",
+              "        daemon: asked.pid,\n",
+              "        daemon: None,\n"
+             ]
+            ]
+           },
+           {
+            "id": "service-words",
+            "case": "a_service_start_whose_daemon_cannot_start_its_library_says_so_in_seconds",
+            "edits": [
+             [
+              "crates/kr-cli/src/startup.rs",
+              "                Stopped::Library => library_unstarted(&log),\n            }));\n        }\n    };\n    let said = log.said(",
+              "                Stopped::Library => Shown::said(\"the control daemon did not start\"),\n            }));\n        }\n    };\n    let said = log.said("
+             ]
+            ]
+           },
+           {
+            "id": "service-other-number",
+            "case": "a_service_wait_does_not_stop_at_the_library_line_of_another_process",
+            "edits": [
+             [
+              "crates/kr-cli/src/startup.rs",
+              "self.daemon == Some(library.daemon)",
+              "self.daemon.is_some()"
+             ]
+            ]
+           },
+           {
+            "id": "retained-properties",
+            "case": "a_service_wait_takes_the_process_of_a_daemon_that_ended_before_the_manager_was_read",
+            "edits": [
+             [
+              "crates/kr-cli/src/service_manager.rs",
+              "                \"--property=MainPID\",\n                \"--property=ExecMainPID\",\n                \"--property=ExecMainStartTimestampMonotonic\",\n                \"--property=Restart\",\n",
+              "                \"--property=MainPID\",\n                \"--property=Restart\",\n"
+             ]
+            ]
+           },
+           {
+            "id": "retained-pick",
+            "case": "a_service_wait_takes_the_process_of_a_daemon_that_ended_before_the_manager_was_read",
+            "edits": [
+             [
+              "crates/kr-cli/src/service_manager.rs",
+              "            .and_then(|found| started_process(found, before));\n",
+              "            .and_then(|found| found.pid);\n"
+             ]
+            ]
+           },
+           {
+            "id": "retained-growth",
+            "case": "a_service_wait_takes_no_retained_process_whose_start_time_did_not_grow",
+            "edits": [
+             [
+              "crates/kr-cli/src/service_manager.rs",
+              "(Some(at), Some(earlier)) if at > earlier)",
+              "(Some(at), Some(earlier)) if at != 0)"
+             ]
+            ]
+           },
+           {
+            "id": "record-left-out",
+            "case": "a_restart_whose_failed_start_command_ran_nothing_says_the_record_shows_no_new_process",
+            "edits": [
+             [
+              "crates/kr-cli/src/startup.rs",
+              "    if refusal.may_still_start() {\n        launched.start_made(Started {\n",
+              "    if refusal.may_still_start() && false {\n        launched.start_made(Started {\n"
+             ]
+            ]
+           },
+           {
+            "id": "pending-cleared",
+            "case": "a_restart_whose_failed_start_command_recorded_a_process_that_wrote_nothing_says_so",
+            "edits": [
+             [
+              "crates/kr-cli/src/startup.rs",
+              "            manager: Some(manager),\n        });\n    }\n    refusal\n}",
+              "            manager: Some(manager),\n        });\n        launched.process_ended();\n    }\n    refusal\n}"
+             ]
+            ]
+           },
+           {
+            "id": "words-put-back",
+            "case": "a_restart_whose_failed_start_command_recorded_a_process_that_wrote_nothing_says_so",
+            "edits": [
+             [
+              "crates/kr-cli/src/startup.rs",
+              "\"{}; the manager recorded a new process for the daemon's unit (process {})\",",
+              "\"{}; the service manager started the control daemon for the daemon's unit (process {})\","
+             ]
+            ]
+           },
+           {
+            "id": "kickstart",
+            "case": "service_manager::tests::a_failed_kickstart_was_asked_and_shows_nothing_of_a_start",
+            "edits": [
+             [
+              "crates/kr-cli/src/service_manager.rs",
+              "            return Err(Refusal::Refused {\n                why: refused(asked, output),\n                evidence: Evidence::NotShown,\n            });\n",
+              "            return Err(Refusal::Failed(refused(asked, output)));\n"
+             ]
+            ]
+           }
+          ]
+          ROWS_END
+          sha256sum "$RUNNER_TEMP/library-start-rows.json"
+          echo "5c64e67d6d1655f9d644d56ae5009cb6fc97ac5da2438e9a22b02850f3df1a03  $RUNNER_TEMP/library-start-rows.json" | sha256sum -c -
+
+      # The case a row is read on: the rows file names it.
+      - name: Name the case of this row
+        if: ${{ matrix.row != 'service-case' }}
+        timeout-minutes: 1
+        run: |
+          python3 -I - >> "$GITHUB_ENV" <<'PY'
+          import json
+          import os
+          rows = json.load(open(os.path.join(os.environ["RUNNER_TEMP"], "library-start-rows.json")))
+          row = next(entry for entry in rows if entry["id"] == os.environ["ROW"])
+          print("CASE_NAME=" + row["case"])
+          PY
+          grep -c CASE_NAME "$GITHUB_ENV"
+
+      # The form check is tried on samples before it judges a row: the exact replacement sentence of
+      # `service-words`, the same with a suffix, a cut library sentence, a status failure whose JSON
+      # holds the expected words; then the forms of `words-put-back` at the macro's call and at the
+      # macro's own line, and four samples that are not its form. Only the exact forms may read
+      # `form ok`.
+      - name: Self-test of the form check
+        if: ${{ matrix.row != 'service-case' }}
+        timeout-minutes: 1
+        run: python3 -I "$RUNNER_TEMP/library-start-forms.py" self-test crates/kr-cli/tests/daemon_library_start.rs
+
+      # The control of a mutant leg: the case it names, on the unmutated source, once. A control
+      # that stands down or does not pass ends the leg: no row is read after it.
+      - name: The control, the case on the unmutated source, once
+        if: ${{ matrix.row != 'service-case' }}
+        timeout-minutes: 20
+        env:
+          KR_REQUIRE_SERVICE_MANAGER: "1"
+        run: |
+          code=0
+          cargo test --locked -p kr-cli --test daemon_library_start -- --exact --nocapture --test-threads=1 "$CASE_NAME" > "$RUNNER_TEMP/control-run.log" 2>&1 || code=$?
+          cat "$RUNNER_TEMP/control-run.log"
+          python3 -I - "$code" "$RUNNER_TEMP/control-run.log" <<'PY'
+          import os
+          import re
+          import sys
+          code = int(sys.argv[1])
+          output = open(sys.argv[2], errors="replace").read()
+          row = os.environ["ROW"]
+          found = re.search(r"finished in ([0-9.]+)s", output)
+          seconds = found.group(1) if found else "unknown"
+          passed = re.search(r"^test result: ok\. 1 passed", output, re.M) is not None
+          if "stood down " in output or code != 0 or not passed:
+              print("=== row %s: CONTROL RED (the case on the unmutated source did not pass; exit code %d, test time %s s)" % (row, code, seconds))
+              sys.exit(1)
+          print("=== row %s: CONTROL GREEN (the case on the unmutated source passed; test time %s s)" % (row, seconds))
+          PY
+
+      # The mutant of a row, in the source of `kr` that the case runs. Each old text must occur once.
+      - name: Apply the mutant of this row
+        if: ${{ matrix.row != 'service-case' }}
+        timeout-minutes: 2
+        run: |
+          python3 -I - <<'PY'
+          import json
+          import os
+          rows = json.load(open(os.path.join(os.environ["RUNNER_TEMP"], "library-start-rows.json")))
+          row = next(entry for entry in rows if entry["id"] == os.environ["ROW"])
+          for path, old, new in row["edits"]:
+              text = open(path).read()
+              assert text.count(old) == 1, "the old text does not occur once"
+              open(path, "w").write(text.replace(old, new))
+          PY
+          git diff --stat
+
+      # The mutant is in the source of `kr`, which the case runs: both are built again from it.
+      - name: Build the programs and the test program again, from the mutant
+        if: ${{ matrix.row != 'service-case' }}
+        timeout-minutes: 60
+        run: |
+          cargo build --locked -p kr-controller -p kr-worker -p kr-hook -p kr-plugin-host -p kr-cli
+          cargo test --locked -p kr-cli --test daemon_library_start --no-run
+
+      # With the variable set, a case that finds no service manager fails where it would stand
+      # down. The loop reads the stand-down line too, so that a run without the case is red either
+      # way. The list is checked against the test file first: each name is a function there, and the
+      # number of cases that only Linux compiles is the number named here.
+      - name: Each of the 13 service cases, 5 times
+        if: ${{ matrix.row == 'service-case' }}
+        timeout-minutes: 120
+        env:
+          KR_REQUIRE_SERVICE_MANAGER: "1"
+        run: |
+          file=crates/kr-cli/tests/daemon_library_start.rs
+          cases="
+            a_service_start_whose_daemon_cannot_start_its_library_says_so_in_seconds
+            a_service_wait_takes_the_process_of_a_daemon_that_ended_before_the_manager_was_read
+            a_service_wait_takes_no_retained_process_whose_start_time_did_not_grow
+            a_failed_start_command_after_a_daemon_that_could_not_start_its_library_says_so
+            a_failed_start_command_with_no_daemon_started_says_the_record_shows_no_new_process
+            a_failed_start_command_after_a_daemon_that_ended_at_once_says_the_manager_recorded_it
+            a_restart_whose_start_command_could_not_be_run_asked_nothing_and_leaves_nothing_pending
+            a_restart_whose_failed_start_command_recorded_a_process_that_wrote_its_line_says_what_it_wrote
+            a_restart_whose_failed_start_command_recorded_a_process_that_wrote_nothing_says_so
+            a_restart_whose_failed_start_command_ran_nothing_says_the_record_shows_no_new_process
+            a_restart_whose_read_before_the_failed_start_command_failed_says_nothing_is_shown
+            a_restart_whose_read_after_the_failed_start_command_failed_says_nothing_is_shown
+            a_service_wait_does_not_stop_at_the_library_line_of_another_process
+          "
+          named=0
+          for case_name in $cases; do
+            named=$((named + 1))
+            grep -q -F "fn $case_name(" "$file" || { echo "=== $case_name is not a function of the test file"; exit 1; }
+          done
+          linux_only="$(awk 'prev == "#[cfg(target_os = \"linux\")]" && $0 == "#[test]" { n++ } { prev = $0 } END { print n + 0 }' "$file")"
+          echo "=== cases named here: $named; cases of the file that only Linux compiles: $linux_only"
+          [ "$named" -eq "$linux_only" ]
+          reds=0
+          for case_name in $cases; do
+            case_reds=0
+            for run in 1 2 3 4 5; do
+              echo "=== $case_name, run $run of 5"
+              code=0
+              output="$(cargo test --locked -p kr-cli --test daemon_library_start -- --exact --nocapture --test-threads=1 "$case_name" 2>&1)" || code=$?
+              printf '%s\n' "$output"
+              seconds="$(printf '%s\n' "$output" | grep -o -E 'finished in [0-9.]+' | head -n 1 | grep -o -E '[0-9.]+')" || seconds=""
+              if printf '%s\n' "$output" | grep -q -F 'stood down '; then
+                echo "=== $case_name, run $run of 5: STOOD DOWN (the case did not run)"
+                case_reds=$((case_reds + 1))
+              elif [ "$code" -ne 0 ] || ! printf '%s\n' "$output" | grep -q -E '^test result: ok\. 1 passed'; then
+                echo "=== $case_name, run $run of 5: RED (exit code $code; test time ${seconds:-unknown} s)"
+                case_reds=$((case_reds + 1))
+              else
+                echo "=== $case_name, run $run of 5: green (test time ${seconds:-unknown} s)"
+              fi
+            done
+            echo "=== $case_name: $case_reds reds in 5 runs"
+            reds=$((reds + case_reds))
+          done
+          echo "=== the $named service cases: $reds reds in $((named * 5)) runs"
+          [ "$reds" -eq 0 ]
+
+      - name: The case, once, on the mutant
+        if: ${{ matrix.row != 'service-case' }}
+        timeout-minutes: 20
+        env:
+          KR_REQUIRE_SERVICE_MANAGER: "1"
+        run: |
+          code=0
+          cargo test --locked -p kr-cli --test daemon_library_start -- --exact --nocapture --test-threads=1 "$CASE_NAME" > "$RUNNER_TEMP/row-$ROW.log" 2>&1 || code=$?
+          cat "$RUNNER_TEMP/row-$ROW.log"
+          seconds="$(grep -o -E 'finished in [0-9.]+' "$RUNNER_TEMP/row-$ROW.log" | head -n 1 | grep -o -E '[0-9.]+')" || seconds=unknown
+          python3 -I "$RUNNER_TEMP/library-start-forms.py" judge "$ROW" "$code" "$seconds" "$RUNNER_TEMP/row-$ROW.log" crates/kr-cli/tests/daemon_library_start.rs
+
+      - name: Keep the raw output of the mutant run
+        if: ${{ always() && matrix.row != 'service-case' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: row-${{ matrix.row }}
+          path: ${{ runner.temp }}/row-${{ matrix.row }}.log
+          if-no-files-found: warn
+
+  macos:
+    name: the failed kickstart row (macOS)
+    runs-on: macos-15
+    timeout-minutes: 120
+    env:
+      ROW: kickstart
+    steps:
+      - name: Check out
+        timeout-minutes: 5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: Free the disk the build needs
+        continue-on-error: true
+        timeout-minutes: 8
+        run: bash scripts/free-simulator-runtimes.sh
+
+      - name: What this runner is
+        timeout-minutes: 2
+        run: |
+          sw_vers
+          uname -srm
+          echo "processors: $(sysctl -n hw.logicalcpu) logical, $(sysctl -n machdep.cpu.brand_string)"
+          echo "memory: $(( $(sysctl -n hw.memsize) / 1073741824 )) GiB"
+          df -h /System/Volumes/Data
+          echo "CARGO_BUILD_JOBS=$(sysctl -n hw.logicalcpu)" >> "$GITHUB_ENV"
+
+      - name: Install the pinned toolchain
+        timeout-minutes: 5
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+          cargo --version
+
+      - name: Install the component target
+        timeout-minutes: 5
+        run: rustup target add wasm32-wasip2
+
+      - name: Restore the cargo cache
+        id: cargo-cache
+        timeout-minutes: 10
+        uses: ./.github/actions/cargo-cache-restore
+        with:
+          name: macos-tests-1
+          fallback-name: macos
+
+      - name: Fetch the crates of every target
+        timeout-minutes: 10
+        run: cargo fetch --locked
+
+      # Built once; the control and the mutant below only start it. The row is a unit case of
+      # the library of `kr-cli`: it builds no `Output` through a process, it only reads one made
+      # from a raw status.
+      - name: Build the library's test program
+        timeout-minutes: 60
+        run: cargo test --locked -p kr-cli --lib --no-run
+
+      - name: Write the form check and the rows file
+        timeout-minutes: 1
+        run: |
+          cat > "$RUNNER_TEMP/library-start-forms.py" <<'FORMS_END'
+          # Judges the failure of a hosted mutant row against the row's COMPLETE expected form. A kill counts only
+          # where (i) only the row's named case ran, (ii) the panic is at the place of the row's OWN assertion: its
+          # line in the case's body, or, for a case that asserts through the macro `assert_a_restart_that_asked`,
+          # the macro's call in the case's body or the macro's own line for that assertion, and (iii) the panic's
+          # message matches the row's pattern from its first character to its last, where only an environment id,
+          # a process number, a path, or the manager's own text is free. The place that the log shows is printed.
+          # The test's seconds are checked where the row's claim is a time (a bound, or an early stop).
+          # usage: python3 -I forms.py judge <row> <exit code> <test seconds> <run log> <file of the case>
+          #        python3 -I forms.py self-test <test file>
+          #        python3 -I forms.py self-test-kickstart <file of the case>
+          import re
+          import sys
+
+          ID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+          PATH = r"/[^\n ]+/controller\.log"
+          HELD = r"(?:[A-Za-z]+=[0-9]+ ?)+"
+          WITH_PROCESS = r"the control daemon systemd started for environment " + ID + r" \(process [0-9]+\) did not answer within 30 seconds: connect: entity not found \(os error 2\); the log ends with a record that a security library did not start;"
+          WITHOUT_PROCESS = r"the control daemon systemd started for environment " + ID + r" did not answer within 30 seconds: connect: entity not found \(os error 2\); the log ends with a record that a security library did not start;"
+          LIBRARY = r"the control daemon did not start: This copy of KalaReach cannot start its security library, so it did not run and changed nothing; what it writes is in " + PATH + r"\. You can run the command again; if this message comes back, get help at reach\.kala\.to/support\."
+
+          ASSERT_EQ = "assertion `left == right` failed: "
+
+
+          def failed_start(first):
+              """The failed start command's own words; the first mention of the id defines it."""
+              named = "(?P<id>" + ID + ")" if first else "(?P=id)"
+              return (
+                  r"the service manager's start command for environment " + named
+                  + r" failed: systemctl --user start kr-controller-(?P=id)\.service ended with exit status: 1"
+              )
+
+
+          def framed(clause, first):
+              """The sentence that `kr host restart` frames, to its full stop."""
+              return r"This command's start failed: " + failed_start(first) + "; " + clause + r"\."
+
+
+          NEW_PROCESS = r"the manager recorded a new process for the daemon's unit \(process (?P<n>[0-9]+)\)"
+          NEW_PROCESS_AGAIN = r"the manager recorded a new process for the daemon's unit \(process (?P=n)\)"
+          WORDS_PUT_BACK = r"the service manager started the control daemon for the daemon's unit \(process (?P<n>[0-9]+)\)"
+          # The whole `launched` value that the macro expects, in either key order.
+          LAUNCHED = r"Object \{(?:\"pid\": Null, \"start\": String\(\"systemd\"\)|\"start\": String\(\"systemd\"\), \"pid\": Null)\}"
+
+          # The three assertions of the macro, by the form of their failure.
+          LAUNCHED_LEFT_OUT = ASSERT_EQ + r"\{[^\n]*\}\n  left: [^\n]*\n right: " + LAUNCHED
+          WORDS_BACK = (
+              ASSERT_EQ + r".*\n  left: \"" + framed(WORDS_PUT_BACK, True)
+              + r"\"\n right: \"" + framed(NEW_PROCESS_AGAIN, False) + r"\""
+          )
+          PENDING_GONE = (
+              r"(?!.*The requested daemon may still start\.)(?:(?!This command's start failed: ).)*"
+              + framed(NEW_PROCESS, True) + r"(?:\s.*)?"
+          )
+          KICKSTART_FORM = r"a failed kickstart was asked: Failed\(\"launchctl kickstart -p gui/501/x ended with exit status: 5\"\)"
+
+          PLAIN = "a_service_start_whose_daemon_cannot_start_its_library_says_so_in_seconds"
+          OTHER = "a_service_wait_does_not_stop_at_the_library_line_of_another_process"
+          ENDED = "a_service_wait_takes_the_process_of_a_daemon_that_ended_before_the_manager_was_read"
+          GROWTH = "a_service_wait_takes_no_retained_process_whose_start_time_did_not_grow"
+          WROTE_NOTHING = "a_restart_whose_failed_start_command_recorded_a_process_that_wrote_nothing_says_so"
+          RAN_NOTHING = "a_restart_whose_failed_start_command_ran_nothing_says_the_record_shows_no_new_process"
+          KICKSTART = "a_failed_kickstart_was_asked_and_shows_nothing_of_a_start"
+          MACRO = "macro_rules! assert_a_restart_that_asked {"
+          CALL = "assert_a_restart_that_asked!("
+
+          # row: (case, text of the row's own assertion, complete pattern of the panic's message,
+          #       seconds: a positive number is a bound (the test took at least that long), a negative one an
+          #       early stop (it took less than its absolute value), 0 no claim about time,
+          #       "macro" where the assertion is inside the macro, else "")
+          FORMS = {
+              "service-listen-arm": (PLAIN, "message.starts_with(WORDS_BEGIN)", WITH_PROCESS + r" what it writes is in " + PATH + r"\nthe manager held: " + HELD, 30, ""),
+              "service-number": (PLAIN, "message.starts_with(WORDS_BEGIN)", WITH_PROCESS + r" it may not be from this start; what it writes is in " + PATH + r"\nthe manager held: " + HELD, 30, ""),
+              "service-words": (PLAIN, "message.starts_with(WORDS_BEGIN)", r"the control daemon did not start\nthe manager held: " + HELD, -15, ""),
+              "service-other-number": (OTHER, "it waited out its bound", r"it waited out its bound: " + LIBRARY, -15, ""),
+              "retained-properties": (ENDED, "message.starts_with(WORDS_BEGIN)", WITHOUT_PROCESS + r" it may not be from this start; what it writes is in " + PATH, 30, ""),
+              "retained-pick": (ENDED, "message.starts_with(WORDS_BEGIN)", WITHOUT_PROCESS + r" it may not be from this start; what it writes is in " + PATH, 30, ""),
+              "retained-growth": (GROWTH, 'message.contains("did not answer within 30 seconds")', r"it waited out its bound: " + LIBRARY, -15, ""),
+              "record-left-out": (RAN_NOTHING, 'serde_json::json!({"start": "systemd", "pid": null}),', LAUNCHED_LEFT_OUT, 0, "macro"),
+              "pending-cleared": (WROTE_NOTHING, 'message.contains("The requested daemon may still start."),', PENDING_GONE, 0, "macro"),
+              "words-put-back": (WROTE_NOTHING, 'format!("This command\'s start failed: {sentence}."),', WORDS_BACK, 0, "macro"),
+              "kickstart": (KICKSTART, "matches!(refusal, Refusal::Refused { .. }),", KICKSTART_FORM, 0, ""),
+          }
+
+
+          def span(source, head):
+              """The first and last line (1-based) of the item whose head line holds `head`: from that line to the
+              first closing brace at the head line's own indentation."""
+              start = next(i for i, line in enumerate(source, 1) if head in line)
+              indent = source[start - 1][: len(source[start - 1]) - len(source[start - 1].lstrip())]
+              end = next(i for i, line in enumerate(source, 1) if i > start and line == indent + "}")
+              return start, end
+
+
+          def own_assertion(source, start, end, text):
+              """The line where the macro of the row's own assertion begins: the nearest `assert` line at or above the text."""
+              at = next(i for i in range(start, end + 1) if text in source[i - 1])
+              return next(i for i in range(at, start, -1) if source[i - 1].lstrip().startswith("assert"))
+
+
+          def places(row, source):
+              """The case's first and last line, and the lines at which a panic reads as the row's own, with their names."""
+              case, text, _, _, via = FORMS[row]
+              start, end = span(source, "fn %s()" % case)
+              if via == "macro":
+                  first, last = span(source, MACRO)
+                  call = next(i for i in range(start, end + 1) if source[i - 1].lstrip().startswith(CALL))
+                  return start, end, {call: "the macro's call in the case's body", own_assertion(source, first, last, text): "the macro's own line"}
+              return start, end, {own_assertion(source, start, end, text): "the row's own assertion"}
+
+
+          def judge_text(row, line, message, seconds, source):
+              """None where the failure is the row's kill in its complete form; else what is wrong."""
+              _, _, pattern, bound, _ = FORMS[row]
+              start, end, allowed = places(row, source)
+              if line not in allowed:
+                  where = "inside" if start < line < end else "outside"
+                  names = " or ".join("line %d (%s)" % (at, name) for at, name in sorted(allowed.items()))
+                  return "the panic is at line %d, %s the case's body (lines %d to %d), not at %s" % (line, where, start, end, names)
+              if re.fullmatch(pattern, message, re.S) is None:
+                  return "the message is not the row's complete form (%r)" % message[:300]
+              if bound:
+                  try:
+                      took = float(seconds)
+                  except ValueError:
+                      return "no test time"
+                  if bound > 0 and took < bound:
+                      return "took %s s, under the bound of %d" % (seconds, bound)
+                  if bound < 0 and took >= -bound:
+                      return "took %s s, not under %d" % (seconds, -bound)
+              return None
+
+
+          def judge(row, code, seconds, log, test_file):
+              output = open(log, errors="replace").read()
+              source = open(test_file).read().split("\n")
+              case = FORMS[row][0]
+              ran = re.findall(r"^test (\S+) \.\.\. ", output, re.M)
+              if "stood down " in output:
+                  print("=== row %s: STOOD DOWN (the case did not run)" % row)
+                  return 1
+              if len(ran) != 1 or not ran[0].endswith(case):
+                  print("=== row %s: NOT-RUN (the cases that ran: %s; only %s may run)" % (row, ", ".join(ran) or "none", case))
+                  return 1
+              if code == 0:
+                  print("=== row %s: SURVIVED (the case passed on the mutant; control green; test time %s s)" % (row, seconds))
+                  return 1
+              found = re.search(r"panicked at (" + re.escape(test_file) + r":(\d+):\d+):\n", output)
+              if not found:
+                  print("=== row %s: NOT A KILL (no panic of the case's file in the output, exit code %d, test time %s s)" % (row, code, seconds))
+                  return 1
+              line = int(found.group(2))
+              message = output[found.end():].split("\nnote: run with")[0]
+              problem = judge_text(row, line, message, seconds, source)
+              start, end, allowed = places(row, source)
+              if problem:
+                  print("=== row %s: KILLED, form NOT as expected (the log's place %s; %s; test time %s s)" % (row, found.group(1), problem, seconds))
+                  return 1
+              print("=== row %s: KILLED, form ok (the log's place %s: %s, in the case's body, lines %d to %d, and the message in its complete form; only the case ran; control green; test time %s s)" % (row, found.group(1), allowed[line], start, end, seconds))
+              return 0
+
+
+          def report(samples, row, source):
+              bad = 0
+              for label, line, message, wanted in samples:
+                  problem = judge_text(row, line, message, "3.85", source)
+                  verdict = "form ok" if problem is None else "form NOT as expected"
+                  print("self-test %-52s: %s%s" % (label, verdict, "" if problem is None else " (" + problem[:90] + ")"))
+                  if (problem is None) != wanted:
+                      bad += 1
+              return bad
+
+
+          def self_test(test_file):
+              source = open(test_file).read().split("\n")
+              start, _, allowed = places("service-words", source)
+              own = next(iter(allowed))
+              status = next(i for i in range(start, own) if source[i - 1].lstrip().startswith("assert_eq!") and "status.code()" in source[i])
+              held = "the manager held: MainPID=0 ExecMainStartTimestampMonotonic=1467017124 ExecMainPID=41640 ExecMainCode=1 ExecMainStatus=69 "
+              bad = report([
+                  ("the exact replacement sentence", own, "the control daemon did not start\n" + held, True),
+                  ("the same with a suffix", own, "the control daemon did not start: unrelated fault\n" + held, False),
+                  ("a cut library sentence", own, "the control daemon did not start: This copy of KalaReach cannot start its security library, so it did n", False),
+                  ("a status failure whose JSON holds the expected words", status, 'assertion `left == right` failed: {"code":"X","message":"the control daemon did not start"}\n' + held + "\n  left: Some(101)\n right: Some(1)", False),
+              ], "service-words", source)
+              _, _, places_back = places("words-put-back", source)
+              call = next(at for at, name in places_back.items() if "call" in name)
+              own_line = next(at for at, name in places_back.items() if "own line" in name)
+              sentence ="the service manager's start command for environment 0a1b2c3d-0a1b-0a1b-0a1b-0a1b2c3d4e5f failed: systemctl --user start kr-controller-0a1b2c3d-0a1b-0a1b-0a1b-0a1b2c3d4e5f.service ended with exit status: 1; "
+              said = "This command's start failed: " + sentence
+              back = ASSERT_EQ + 'the restart said it\n  left: "' + said + "the service manager started the control daemon for the daemon's unit (process 4242).\"\n right: \"" + said + "the manager recorded a new process for the daemon's unit (process 4242).\""
+              other = back.replace("(process 4242).\"\n right", "(process 4243).\"\n right", 1)
+              bad += report([
+                  ("the old words at the macro's call", call, back, True),
+                  ("the old words at the macro's own line", own_line, back, True),
+                  ("the old words at another line of the case", call - 1, back, False),
+                  ("the old words with another process on the left", call, other, False),
+                  ("the framed sentence cut short on the left", call, back.replace(" for the daemon's unit (process 4242).\"\n right", "\"\n right", 1), False),
+              ], "words-put-back", source)
+              print("self-test: %s" % ("only the exact forms read form ok" if not bad else "WRONG, %d sample(s) judged otherwise" % bad))
+              return 1 if bad else 0
+
+
+          def self_test_kickstart(test_file):
+              source = open(test_file).read().split("\n")
+              _, _, allowed = places("kickstart", source)
+              own = next(iter(allowed))
+              refused = 'a failed kickstart was asked: Failed("launchctl kickstart -p gui/501/x ended with exit status: 5")'
+              bad = report([
+                  ("the failed kickstart told before the ask", own, refused, True),
+                  ("the same with a suffix", own, refused + " and more", False),
+                  ("a failed kickstart told with another command", own, refused.replace("-p gui", "gui"), False),
+                  ("the same text at another line", own - 5, refused, False),
+              ], "kickstart", source)
+              print("self-test: %s" % ("only the exact form reads form ok" if not bad else "WRONG, %d sample(s) judged otherwise" % bad))
+              return 1 if bad else 0
+
+
+          if sys.argv[1] == "judge":
+              sys.exit(judge(sys.argv[2], int(sys.argv[3]), sys.argv[4], sys.argv[5], sys.argv[6]))
+          if sys.argv[1] == "self-test-kickstart":
+              sys.exit(self_test_kickstart(sys.argv[2]))
+          sys.exit(self_test(sys.argv[2]))
+          FORMS_END
+          shasum -a 256 "$RUNNER_TEMP/library-start-forms.py"
+          echo "a12d247b9a468a54e2004724914688402d30290cce9d7899c97e70388f2568b9  $RUNNER_TEMP/library-start-forms.py" | shasum -a 256 -c -
+          cat > "$RUNNER_TEMP/library-start-rows.json" <<'ROWS_END'
+          [
+           {
+            "id": "service-listen-arm",
+            "case": "a_service_start_whose_daemon_cannot_start_its_library_says_so_in_seconds",
+            "edits": [
+             [
+              "crates/kr-cli/src/startup.rs",
+              "answered_by(endpoint, deadline, majors, seen, || {\n        stop_on_last_line(&log, expect)\n    })",
+              "answered_by(endpoint, deadline, majors, seen, || {\n        log.listen_line(expect)\n            .map_or(Step::Continue, |line| Step::Stop(Stopped::Listen(line)))\n    })"
+             ]
+            ]
+           },
+           {
+            "id": "service-number",
+            "case": "a_service_start_whose_daemon_cannot_start_its_library_says_so_in_seconds",
+            "edits": [
+             [
+              "crates/kr-cli/src/startup.rs",
+              "        daemon: asked.pid,\n",
+              "        daemon: None,\n"
+             ]
+            ]
+           },
+           {
+            "id": "service-words",
+            "case": "a_service_start_whose_daemon_cannot_start_its_library_says_so_in_seconds",
+            "edits": [
+             [
+              "crates/kr-cli/src/startup.rs",
+              "                Stopped::Library => library_unstarted(&log),\n            }));\n        }\n    };\n    let said = log.said(",
+              "                Stopped::Library => Shown::said(\"the control daemon did not start\"),\n            }));\n        }\n    };\n    let said = log.said("
+             ]
+            ]
+           },
+           {
+            "id": "service-other-number",
+            "case": "a_service_wait_does_not_stop_at_the_library_line_of_another_process",
+            "edits": [
+             [
+              "crates/kr-cli/src/startup.rs",
+              "self.daemon == Some(library.daemon)",
+              "self.daemon.is_some()"
+             ]
+            ]
+           },
+           {
+            "id": "retained-properties",
+            "case": "a_service_wait_takes_the_process_of_a_daemon_that_ended_before_the_manager_was_read",
+            "edits": [
+             [
+              "crates/kr-cli/src/service_manager.rs",
+              "                \"--property=MainPID\",\n                \"--property=ExecMainPID\",\n                \"--property=ExecMainStartTimestampMonotonic\",\n                \"--property=Restart\",\n",
+              "                \"--property=MainPID\",\n                \"--property=Restart\",\n"
+             ]
+            ]
+           },
+           {
+            "id": "retained-pick",
+            "case": "a_service_wait_takes_the_process_of_a_daemon_that_ended_before_the_manager_was_read",
+            "edits": [
+             [
+              "crates/kr-cli/src/service_manager.rs",
+              "            .and_then(|found| started_process(found, before));\n",
+              "            .and_then(|found| found.pid);\n"
+             ]
+            ]
+           },
+           {
+            "id": "retained-growth",
+            "case": "a_service_wait_takes_no_retained_process_whose_start_time_did_not_grow",
+            "edits": [
+             [
+              "crates/kr-cli/src/service_manager.rs",
+              "(Some(at), Some(earlier)) if at > earlier)",
+              "(Some(at), Some(earlier)) if at != 0)"
+             ]
+            ]
+           },
+           {
+            "id": "record-left-out",
+            "case": "a_restart_whose_failed_start_command_ran_nothing_says_the_record_shows_no_new_process",
+            "edits": [
+             [
+              "crates/kr-cli/src/startup.rs",
+              "    if refusal.may_still_start() {\n        launched.start_made(Started {\n",
+              "    if refusal.may_still_start() && false {\n        launched.start_made(Started {\n"
+             ]
+            ]
+           },
+           {
+            "id": "pending-cleared",
+            "case": "a_restart_whose_failed_start_command_recorded_a_process_that_wrote_nothing_says_so",
+            "edits": [
+             [
+              "crates/kr-cli/src/startup.rs",
+              "            manager: Some(manager),\n        });\n    }\n    refusal\n}",
+              "            manager: Some(manager),\n        });\n        launched.process_ended();\n    }\n    refusal\n}"
+             ]
+            ]
+           },
+           {
+            "id": "words-put-back",
+            "case": "a_restart_whose_failed_start_command_recorded_a_process_that_wrote_nothing_says_so",
+            "edits": [
+             [
+              "crates/kr-cli/src/startup.rs",
+              "\"{}; the manager recorded a new process for the daemon's unit (process {})\",",
+              "\"{}; the service manager started the control daemon for the daemon's unit (process {})\","
+             ]
+            ]
+           },
+           {
+            "id": "kickstart",
+            "case": "service_manager::tests::a_failed_kickstart_was_asked_and_shows_nothing_of_a_start",
+            "edits": [
+             [
+              "crates/kr-cli/src/service_manager.rs",
+              "            return Err(Refusal::Refused {\n                why: refused(asked, output),\n                evidence: Evidence::NotShown,\n            });\n",
+              "            return Err(Refusal::Failed(refused(asked, output)));\n"
+             ]
+            ]
+           }
+          ]
+          ROWS_END
+          shasum -a 256 "$RUNNER_TEMP/library-start-rows.json"
+          echo "5c64e67d6d1655f9d644d56ae5009cb6fc97ac5da2438e9a22b02850f3df1a03  $RUNNER_TEMP/library-start-rows.json" | shasum -a 256 -c -
+
+      - name: Name the case of this row
+        timeout-minutes: 1
+        run: |
+          python3 -I - >> "$GITHUB_ENV" <<'PY'
+          import json
+          import os
+          rows = json.load(open(os.path.join(os.environ["RUNNER_TEMP"], "library-start-rows.json")))
+          row = next(entry for entry in rows if entry["id"] == os.environ["ROW"])
+          print("CASE_NAME=" + row["case"])
+          PY
+          grep -c CASE_NAME "$GITHUB_ENV"
+
+      - name: Self-test of the form check
+        timeout-minutes: 1
+        run: python3 -I "$RUNNER_TEMP/library-start-forms.py" self-test-kickstart crates/kr-cli/src/service_manager.rs
+
+      # The control: the case on the unmutated source, once, alone. A case that does not pass, or
+      # that does not run, ends the job: no row is read after it.
+      - name: The control, the case on the unmutated source, once
+        timeout-minutes: 20
+        run: |
+          code=0
+          cargo test --locked -p kr-cli --lib -- --exact --nocapture --test-threads=1 "$CASE_NAME" > "$RUNNER_TEMP/control-run.log" 2>&1 || code=$?
+          cat "$RUNNER_TEMP/control-run.log"
+          python3 -I - "$code" "$RUNNER_TEMP/control-run.log" <<'PY'
+          import os
+          import re
+          import sys
+          code = int(sys.argv[1])
+          output = open(sys.argv[2], errors="replace").read()
+          row = os.environ["ROW"]
+          found = re.search(r"finished in ([0-9.]+)s", output)
+          seconds = found.group(1) if found else "unknown"
+          passed = re.search(r"^test result: ok\. 1 passed", output, re.M) is not None
+          if code != 0 or not passed:
+              print("=== row %s: CONTROL RED (the case on the unmutated source did not pass or did not run; exit code %d, test time %s s)" % (row, code, seconds))
+              sys.exit(1)
+          print("=== row %s: CONTROL GREEN (the case on the unmutated source passed; test time %s s)" % (row, seconds))
+          PY
+
+      - name: Apply the mutant of this row
+        timeout-minutes: 2
+        run: |
+          python3 -I - <<'PY'
+          import json
+          import os
+          rows = json.load(open(os.path.join(os.environ["RUNNER_TEMP"], "library-start-rows.json")))
+          row = next(entry for entry in rows if entry["id"] == os.environ["ROW"])
+          for path, old, new in row["edits"]:
+              text = open(path).read()
+              assert text.count(old) == 1, "the old text does not occur once"
+              open(path, "w").write(text.replace(old, new))
+          PY
+          git diff --stat
+
+      - name: Build the library's test program again, from the mutant
+        timeout-minutes: 60
+        run: cargo test --locked -p kr-cli --lib --no-run
+
+      - name: The case, once, on the mutant
+        timeout-minutes: 20
+        run: |
+          code=0
+          cargo test --locked -p kr-cli --lib -- --exact --nocapture --test-threads=1 "$CASE_NAME" > "$RUNNER_TEMP/row-$ROW.log" 2>&1 || code=$?
+          cat "$RUNNER_TEMP/row-$ROW.log"
+          seconds="$(grep -o -E 'finished in [0-9.]+' "$RUNNER_TEMP/row-$ROW.log" | head -n 1 | grep -o -E '[0-9.]+')" || seconds=unknown
+          python3 -I "$RUNNER_TEMP/library-start-forms.py" judge "$ROW" "$code" "$seconds" "$RUNNER_TEMP/row-$ROW.log" crates/kr-cli/src/service_manager.rs
+
+      - name: Keep the raw output of the mutant run
+        if: ${{ always() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: row-${{ env.ROW }}
+          path: ${{ runner.temp }}/row-${{ env.ROW }}.log
+          if-no-files-found: warn
