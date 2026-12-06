@@ -319,7 +319,7 @@ FEATURE_ROWS = [
      "asked for by kr-controller's and kr-ipc's tests only, which are tests-1's; it adds two items in retained.rs that only those tests call"),
     ('tests-1', 'kr-term', 'testing',
      OTHER),
-    ('tests-2 tests-3', 'kr-transfer', 'testing',
+    ('tests-3', 'kr-transfer', 'testing',
      "turned on by kr-transfer's own tests, which are tests-1's; it adds seams that act only where a case sets them"),
     ('tests-2', 'log', 'alloc std',
      OTHER),

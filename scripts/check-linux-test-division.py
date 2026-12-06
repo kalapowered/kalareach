@@ -879,7 +879,7 @@ FEATURE_ROWS = [
     ("tests-3", "target", ('kr-controller', 'kr-ipc'), PROTOCOL_LEVEL, (("kr-protocol", "testing"),)),
     ("tests-2", "target", ('kr-term', 'kr-worker'), TERM_ACCESSORS, (("kr-term", "testing"),)),
     ("tests-2 tests-3", "target", ('kr-client', 'kr-transport'), TOWER_EVENTS, (("tower", "log tracing"),)),
-    ("tests-2 tests-3", "target", ('kr-transfer',), TRANSFER_SEAMS, (("kr-transfer", "testing"),)),
+    ("tests-2", "target", ('kr-transfer',), TRANSFER_SEAMS, (("kr-transfer", "testing"),)),
     ("tests-3", "target", ('companion-tauri',), WINDOWS, (("open", "shellexecute-on-windows"),)),
     ("tests-3", "target", ('kr-client', 'kr-controller', 'kr-transport'), WINDOWS, (("chrono", "winapi windows-link"),)),
     ("tests-2 tests-3", "host", ('companion-platform', 'companion-tauri'), HOST_COPY, (("base64@0.23.1", "default simd-unsafe"), ("flate2", "default miniz_oxide runtime_detection rust_backend"), ("foldhash@0.2.0", "default std"), ("http", "default"), ("proc-macro2", "span-locations"), ("semver", "serde"), ("serde_core", "default"), ("simd-adler32", "const-generics default"), ("toml_datetime@1.1.1+spec-1.1.0", "serde"), ("zlib-rs", "std"),)),
