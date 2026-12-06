@@ -316,7 +316,7 @@ fn not_recorded_before_the_start(error: &kr_ipc::IpcError) -> CliError {
 fn holder_silent(id: EnvironmentId, record: &Record) -> CliError {
     CliError::Unfinished {
         code: ErrorCode::EnvironmentUnavailable,
-        message: failed_said(id, None, record, false, None),
+        message: failed_said(id, None, record, false, None, None),
     }
 }
 
@@ -800,6 +800,7 @@ async fn wait_for_the_successor(
         error: None,
         made: None,
         may_still_start: false,
+        ask: None,
     })
 }
 
@@ -973,13 +974,15 @@ fn launched_said(started: Option<&Started>) -> Shown {
 /// one: each present-tense phrase is from the last read, each phrase about the whole wait from
 /// the reads of any kind, and the lock is said only as it was read after the last read.
 /// `came` is none where this command stopped and started nothing, and `own` is the start's own
-/// words where the start failed.
+/// words where the start failed. `ask` is what a person can do, where the start's words give it
+/// apart: it follows the framed sentence as a sentence of its own.
 fn failed_said(
     id: EnvironmentId,
     came: Option<&Came>,
     record: &Record,
     launched: bool,
     own: Option<&Shown>,
+    ask: Option<&'static str>,
 ) -> Shown {
     let seen = record.greeted || record.replied;
     let mut parts = Vec::new();
@@ -989,6 +992,9 @@ fn failed_said(
     }
     if let Some(own) = own {
         parts.push(shown!("This command's start failed: {}.", *own));
+        if let Some(ask) = ask {
+            parts.push(Shown::from(ask));
+        }
     }
     parts.push(present_said(record, came.map_or(Old::None, Came::old)));
     parts.push(earlier_said(record));
@@ -1170,6 +1176,9 @@ pub(crate) struct StartFailed {
     pub(crate) made: Option<Started>,
     /// Whether the daemon that the start asked for may still come up.
     pub(crate) may_still_start: bool,
+    /// What a person can do, where the start's own words give it apart from the sentence that says
+    /// what failed: it follows the framed sentence as a sentence of its own.
+    pub(crate) ask: Option<&'static str>,
 }
 
 impl StartFailed {
@@ -1180,6 +1189,7 @@ impl StartFailed {
             error,
             made: launched.made(),
             may_still_start: launched.may_still_start(),
+            ask: launched.ask(),
         }
     }
 
@@ -1212,7 +1222,14 @@ impl StartFailed {
             progress.remove_marker();
         }
         let own = self.error.as_ref().map(Said::said);
-        let message = failed_said(id, Some(came), &read, self.may_still_start, own.as_ref());
+        let message = failed_said(
+            id,
+            Some(came),
+            &read,
+            self.may_still_start,
+            own.as_ref(),
+            self.ask,
+        );
         let facts = self.facts(facts);
         let error = match self.error {
             Some(CliError::HostUnavailable(_)) => CliError::HostUnavailable(message),
@@ -1534,6 +1551,7 @@ pub(crate) mod tests {
             error: None,
             made: None,
             may_still_start: false,
+            ask: None,
         };
         assert_eq!(
             nothing.facts(&facts).launched.map(Launched::parts),
@@ -1571,6 +1589,7 @@ pub(crate) mod tests {
                     error: None,
                     made: launching.made(),
                     may_still_start,
+                    ask: None,
                 };
                 let said = failed.facts(&facts).launched.map(Launched::parts);
                 assert_eq!(
@@ -1643,6 +1662,7 @@ pub(crate) mod tests {
             ))),
             made: Some(standalone(77)),
             may_still_start: true,
+            ask: None,
         }
         .reported(
             temp.paths(),
@@ -1803,6 +1823,7 @@ pub(crate) mod tests {
                 error: None,
                 made: None,
                 may_still_start: false,
+                ask: None,
             }
             .reported(
                 temp.paths(),
@@ -1835,6 +1856,7 @@ pub(crate) mod tests {
                 error: None,
                 made: None,
                 may_still_start: false,
+                ask: None,
             }
             .reported(
                 temp.paths(),
@@ -1930,14 +1952,14 @@ pub(crate) mod tests {
                 named: None,
             }),
         };
-        let nothing = failed_said(id, Some(&came), &record, true, None).to_string();
+        let nothing = failed_said(id, Some(&came), &record, true, None, None).to_string();
         assert!(
             nothing.contains("Paired devices cannot connect until a control daemon runs.")
                 && nothing.contains("The requested daemon may still start."),
             "{nothing}"
         );
         record.last = Some(Last::NothingInTime);
-        let silent = failed_said(id, Some(&came), &record, true, None).to_string();
+        let silent = failed_said(id, Some(&came), &record, true, None, None).to_string();
         assert!(
             !silent.contains("cannot connect") && !silent.contains("answers now"),
             "{silent}"
@@ -1948,7 +1970,7 @@ pub(crate) mod tests {
         );
         record.greeted = true;
         record.last = Some(Last::Greeting(None));
-        let greeted = failed_said(id, Some(&came), &record, true, None).to_string();
+        let greeted = failed_said(id, Some(&came), &record, true, None, None).to_string();
         assert!(
             greeted.contains("No control daemon gave a whole answer within 30 seconds.")
                 && !greeted.contains("may still start")
@@ -2306,7 +2328,7 @@ pub(crate) mod tests {
                 } else {
                     made.push((
                         (*label).to_owned(),
-                        failed_said(id, None, record, false, None),
+                        failed_said(id, None, record, false, None, None),
                         none,
                         Launched::Nothing,
                     ));
@@ -2341,7 +2363,14 @@ pub(crate) mod tests {
                 });
                 made.push((
                     late,
-                    failed_said(id, Some(came), record, started.is_some(), own.as_ref()),
+                    failed_said(
+                        id,
+                        Some(came),
+                        record,
+                        started.is_some(),
+                        own.as_ref(),
+                        None,
+                    ),
                     none,
                     asked,
                 ));

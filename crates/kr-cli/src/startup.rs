@@ -584,7 +584,10 @@ pub async fn open_or_start(
     paths: &HostPaths,
     environment: &KnownEnvironment,
 ) -> Result<(LocalClient, Option<Started>)> {
-    open_or_start_within(paths, environment, BOUNDS, &Launching::default(), &unseen).await
+    let launched = Launching::default();
+    open_or_start_within(paths, environment, BOUNDS, &launched, &unseen)
+        .await
+        .map_err(|error| launched.with_ask(error))
 }
 
 /// What a start made of its request, for a command that must tell a start that was never made from
@@ -592,11 +595,15 @@ pub async fn open_or_start(
 #[derive(Default)]
 pub(crate) struct Launching {
     /// The start that was made: the daemon this command started, or the start that the service
-    /// manager or the scheduled task was asked to make, or the daemon that the service manager ran
-    /// for a start command that then failed. It is none until a daemon was started or a request was
-    /// made, and stays none for a manager whose start command refused at once without running a
-    /// daemon, and for a request that was withdrawn before any starter took it.
+    /// manager or the scheduled task was asked to make, with no process number where the service
+    /// manager's start command ran and failed or gave no answer. It is none until a daemon was
+    /// started or a request was made, and stays none for a start command that was not run, and
+    /// for a request that was withdrawn before any starter took it.
     made: Mutex<Option<Started>>,
+    /// What a person can do after the start's failure, where the failure's sentence gives it
+    /// apart: the failure ends with the full stop of the sentence that frames it, and this follows
+    /// as a sentence of its own.
+    ask: Mutex<Option<&'static str>>,
     /// The daemon that was asked for may still come up.
     pending: AtomicBool,
 }
@@ -636,6 +643,29 @@ impl Launching {
     /// Whether the daemon that was asked for may still come up.
     pub(crate) fn may_still_start(&self) -> bool {
         self.pending.load(Ordering::SeqCst)
+    }
+
+    /// The failure's sentence gives its ask apart: it follows the sentence as a sentence of its own.
+    #[cfg(unix)]
+    fn ask_follows(&self, ask: &'static str) {
+        *self.ask.lock().unwrap_or_else(PoisonError::into_inner) = Some(ask);
+    }
+
+    /// What a person can do after the start's failure, where the failure's sentence gives it apart.
+    pub(crate) fn ask(&self) -> Option<&'static str> {
+        *self.ask.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// `error` as a command that prints it without a frame says it: where the start's failure gave
+    /// its ask apart, the ask follows the failure's sentence as a sentence of its own.
+    pub(crate) fn with_ask(&self, error: CliError) -> CliError {
+        match (error, self.ask()) {
+            (CliError::Unfinished { code, message }, Some(ask)) => CliError::Unfinished {
+                code,
+                message: shown!("{}. {}", message, ask),
+            },
+            (error, _) => error,
+        }
     }
 }
 
@@ -866,7 +896,8 @@ async fn service_is_set_up(environment: &EnvironmentPaths) -> std::result::Resul
         Ok(Err(
             service_manager::Refusal::Failed(why)
             | service_manager::Refusal::NoAnswer(why)
-            | service_manager::Refusal::Ran { why, .. },
+            | service_manager::Refusal::Unread(why)
+            | service_manager::Refusal::Refused { why, .. },
         )) => Err(Unstartable {
             why: shown!("the service manager could not be asked: {}", why),
             remedy: None,
@@ -980,15 +1011,17 @@ pub async fn start_by_service(
         Found::Answering(_) => return Ok(None),
         Found::Vacant(error) => error,
     };
+    let launched = Launching::default();
     let (_, started) = managed(
         &environment.paths,
         &endpoint,
         &error,
         BOUNDS,
         majors,
-        (&Launching::default(), &unseen),
+        (&launched, &unseen),
     )
-    .await?;
+    .await
+    .map_err(|error| launched.with_ask(error))?;
     Ok(started)
 }
 
@@ -1869,12 +1902,11 @@ fn last_line_said(line: &str, expect: Expect<'_>) -> Shown {
     }
 }
 
-/// Notes, in `launched`, the start that a refusal of `manager` says was made. A request that the
-/// manager was asked and did not answer in time may still be carried out: the requested daemon may
-/// still start. A start command that failed after the manager ran a daemon for it made a start with
-/// that daemon's process, which may still be running or be started again, unless the same read that
-/// named it showed that it ended and that the manager's policy holds no restart. A manager that
-/// could not be asked, or that refused at once, was asked nothing that it may still be doing.
+/// Notes, in `launched`, the start that a refusal of `manager` says was made. A start command that
+/// ran made the request through the manager, whatever it then gave (a failure, no answer within its
+/// bound, or an answer that could not be read): the record holds no process number, and the
+/// requested daemon may still start. Nothing that kr read clears it. A start command that was not
+/// run asked the manager nothing that it may still be doing.
 #[cfg(unix)]
 fn asked_and_unanswered(
     refusal: service_manager::Refusal,
@@ -1887,28 +1919,81 @@ fn asked_and_unanswered(
             start: ControllerStartup::Service,
             manager: Some(manager),
         });
-    } else if let service_manager::Refusal::Ran {
-        pid,
-        ended,
-        no_restart,
-        ..
-    } = refusal
-    {
-        launched.start_made(Started {
-            pid: Some(pid),
-            start: ControllerStartup::Service,
-            manager: Some(manager),
-        });
-        if ended && no_restart {
-            launched.process_ended();
-        }
     }
     refusal
 }
 
-/// What a start says where the service manager did not give a daemon. A manager that could not be
-/// asked, or refused at once, started none. One that was asked (`asked`) and gave no answer in time
-/// may still start it, so nothing says that it was not started.
+/// What a start says where the service manager's start command ran and ended with a failure, or a
+/// signal ended it: the command's failure (`why`) and one clause of what the manager's own record
+/// showed in the one read that followed it (`evidence`). It never says that the daemon did not
+/// start and never says that kr started it. `library` is the daemon's log, where it holds the
+/// library line of the process that the evidence names: the sentence then goes on with a clause
+/// that says what that process wrote. The sentence has no full stop; what frames it adds its own.
+#[cfg(unix)]
+fn start_command_failed(
+    id: kr_protocol::ids::EnvironmentId,
+    why: &Shown,
+    evidence: service_manager::Evidence,
+    library: Option<&std::path::Path>,
+) -> Shown {
+    let failed = shown!(
+        "the service manager's start command for environment {} failed: {}",
+        id,
+        *why
+    );
+    match evidence {
+        service_manager::Evidence::NewProcess(pid) => {
+            let recorded = shown!(
+                "{}; the manager recorded a new process for the daemon's unit (process {})",
+                failed,
+                pid
+            );
+            match library {
+                Some(log) => shown!("{}; {}", recorded, library_clause(pid, log)),
+                None => recorded,
+            }
+        }
+        service_manager::Evidence::NoNewStart => shown!(
+            "{}; the manager's record shows no new process for the daemon's unit",
+            failed
+        ),
+        service_manager::Evidence::NotShown => shown!(
+            "{}; what the manager holds does not show whether it started the daemon for this \
+             request",
+            failed
+        ),
+    }
+}
+
+/// The clause that says what the daemon's log holds of its process `pid`: the library line that
+/// process wrote, and where the log is. It has no full stop.
+#[cfg(unix)]
+fn library_clause(pid: u32, log: &std::path::Path) -> Shown {
+    shown!(
+        "process {} wrote into the daemon's log, {}, that its security library did not start",
+        pid,
+        Shown::root(log)
+    )
+}
+
+/// What a start says where the service manager's start command ran and gave no answer that kr
+/// could read: its output could not be read, or waiting for its end failed. It says what kr
+/// knows, that the command ran and that there was no answer to read, and it does not say that the
+/// manager was asked.
+#[cfg(unix)]
+fn start_command_unread(id: kr_protocol::ids::EnvironmentId, why: &Shown) -> Shown {
+    shown!(
+        "the service manager's start command for environment {} ran and gave no answer that kr \
+         could read: {}",
+        id,
+        *why
+    )
+}
+
+/// What a start says where the service manager's start command gave no daemon. Where the command
+/// was not run, because it could not be run or because kr refused before it, the manager started
+/// none. Where it was run (`asked`) and gave no answer within its bound, the manager may still start
+/// it, so nothing says that it was not started.
 #[cfg(unix)]
 fn manager_gave_no_start(id: kr_protocol::ids::EnvironmentId, why: &Shown, asked: bool) -> Shown {
     if asked {
@@ -1955,12 +2040,14 @@ async fn managed(
             &why,
             true,
         )),
-        service_manager::Refusal::Ran { why, pid, .. } => unanswered(shown!(
-            "the service manager started the control daemon for environment {} (process {}) and \
-             then reported the start as failed: {}",
+        service_manager::Refusal::Unread(why) => {
+            unanswered(start_command_unread(environment.environment_id(), &why))
+        }
+        service_manager::Refusal::Refused { why, evidence } => unanswered(start_command_failed(
             environment.environment_id(),
-            pid,
-            why
+            &why,
+            evidence,
+            None,
         )),
     };
     let blocked = |error: tokio::task::JoinError| {
@@ -1986,18 +2073,31 @@ async fn managed(
         .await
         .map_err(blocked)?
         .map_err(|refusal| match refusal {
-            // A failed start command whose daemon ran and wrote the library line since the log
-            // was opened: said as the stopped wait says it, after one look at the log.
-            service_manager::Refusal::Ran { pid, .. }
-                if log
-                    .library_line(Expect {
-                        environment,
-                        daemon: Some(pid),
-                    })
-                    .is_some() =>
+            // A failed start command after which the manager recorded a new process that wrote
+            // the library line into the log since it was opened: the clause says what it wrote,
+            // after one look at the log and with no wait.
+            service_manager::Refusal::Refused {
+                why,
+                evidence: evidence @ service_manager::Evidence::NewProcess(pid),
+            } if log
+                .library_line(Expect {
+                    environment,
+                    daemon: Some(pid),
+                })
+                .is_some() =>
             {
-                asked_and_unanswered(refusal, manager, launched);
-                unanswered(library_unstarted(&log))
+                launched.start_made(Started {
+                    pid: None,
+                    start: ControllerStartup::Service,
+                    manager: Some(manager),
+                });
+                launched.ask_follows(kr_crypto::start::words(kr_crypto::start::Ask::Command).ask);
+                unanswered(start_command_failed(
+                    environment.environment_id(),
+                    &why,
+                    evidence,
+                    Some(&log.path),
+                ))
             }
             refusal => refused(asked_and_unanswered(refusal, manager, launched)),
         })?;
@@ -3576,9 +3676,9 @@ mod tests {
         );
     }
 
-    /// What a start says of a manager that gave no daemon: that it did not start one where it could
-    /// not be asked or refused at once, and only that it was asked and gave no answer where it was
-    /// asked and did not answer in time, since the daemon may still start.
+    /// What a start says of a manager whose start command gave no daemon: that it did not start one
+    /// where the command was not run, and only that it was asked and gave no answer where it ran and
+    /// did not answer within its bound, since the daemon may still start.
     #[cfg(unix)]
     #[test]
     fn a_manager_that_was_asked_and_gave_no_answer_is_not_said_to_have_started_none() {
@@ -3601,13 +3701,13 @@ mod tests {
         );
     }
 
-    /// A start request that the manager was asked and did not answer in time sets `launched`, for
-    /// the requested daemon may still start, and so does a start command that failed after the
-    /// manager ran a daemon for it; one that the manager could not be asked, or refused at once,
-    /// sets nothing.
+    /// A start command that ran made the request through the manager, whatever it then gave: the
+    /// record holds the manager's start with no process number, and the requested daemon may still
+    /// start. Nothing that kr read clears it, a process that ended under a unit that is not started
+    /// again included. A start command that was not run, or a setup that is refused, sets nothing.
     #[cfg(unix)]
     #[test]
-    fn only_a_start_that_was_made_leaves_a_daemon_that_may_still_start() {
+    fn only_a_start_command_that_ran_makes_a_start_that_may_still_start() {
         let not_asked = Launching::default();
         for refusal in [
             service_manager::Refusal::Failed(Shown::said("the manager could not be asked")),
@@ -3624,110 +3724,151 @@ mod tests {
             service_manager::Manager::Launchd,
             service_manager::Manager::Systemd,
         ] {
-            let unanswered = Launching::default();
-            let kept = asked_and_unanswered(
-                service_manager::Refusal::NoAnswer(Shown::said("the manager did not answer")),
-                manager,
-                &unanswered,
-            );
-            assert!(matches!(kept, service_manager::Refusal::NoAnswer(_)));
-            assert_eq!(
-                unanswered.made(),
-                Some(Started {
-                    pid: None,
-                    start: ControllerStartup::Service,
-                    manager: Some(manager),
-                }),
-                "the start that was asked for is the manager's"
-            );
-            assert!(unanswered.may_still_start());
+            let why = || Shown::said("the start command");
+            for refusal in [
+                service_manager::Refusal::NoAnswer(why()),
+                service_manager::Refusal::Unread(why()),
+                service_manager::Refusal::Refused {
+                    why: why(),
+                    evidence: service_manager::Evidence::NotShown,
+                },
+                service_manager::Refusal::Refused {
+                    why: why(),
+                    evidence: service_manager::Evidence::NoNewStart,
+                },
+                service_manager::Refusal::Refused {
+                    why: why(),
+                    evidence: service_manager::Evidence::NewProcess(4242),
+                },
+            ] {
+                let launched = Launching::default();
+                let kept = asked_and_unanswered(refusal, manager, &launched);
+                assert_eq!(
+                    launched.made(),
+                    Some(Started {
+                        pid: None,
+                        start: ControllerStartup::Service,
+                        manager: Some(manager),
+                    }),
+                    "the start that was asked for is the manager's, with no process: {kept:?}"
+                );
+                assert!(launched.may_still_start(), "{kept:?}");
+                assert_eq!(launched.ask(), None, "{kept:?}");
+            }
         }
-        let ran = Launching::default();
-        let kept = asked_and_unanswered(
-            service_manager::Refusal::Ran {
-                why: Shown::said("the start command failed"),
-                pid: 4242,
-                ended: false,
-                no_restart: true,
-            },
-            service_manager::Manager::Systemd,
-            &ran,
+    }
+
+    /// The sentence of a start command that failed is its failure and one clause of what the
+    /// manager's record showed: a new process (with the library clause where the log holds the
+    /// process's library line), no new process, or nothing shown. It has no full stop, and it
+    /// never says that the daemon did not start or that kr started it.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_start_command_is_said_with_one_clause_of_what_the_manager_shows() {
+        let id = kr_ipc::testing::TempHost::create().environment_id();
+        let why = Shown::said("`systemctl --user start x` ended with exit status: 1");
+        let log = std::path::Path::new("/state/kr-controller.log");
+        let head = format!(
+            "the service manager's start command for environment {id} failed: `systemctl --user \
+             start x` ended with exit status: 1"
         );
-        assert!(
-            matches!(kept, service_manager::Refusal::Ran { .. }),
-            "{kept:?}"
+        let said =
+            |evidence, library| start_command_failed(id, &why, evidence, library).to_string();
+        assert_eq!(
+            said(service_manager::Evidence::NewProcess(4242), None),
+            format!(
+                "{head}; the manager recorded a new process for the daemon's unit (process 4242)"
+            )
         );
         assert_eq!(
-            ran.made(),
-            Some(Started {
-                pid: Some(4242),
-                start: ControllerStartup::Service,
-                manager: Some(service_manager::Manager::Systemd),
-            }),
-            "the start that ran a daemon was made"
+            said(service_manager::Evidence::NewProcess(4242), Some(log)),
+            format!(
+                "{head}; the manager recorded a new process for the daemon's unit (process 4242); \
+                 process 4242 wrote into the daemon's log, {}, that its security library did not \
+                 start",
+                Shown::root(log)
+            )
         );
-        assert!(ran.may_still_start());
-    }
-
-    /// What a failed start command leaves in `launched` where the manager ran the daemon `pid` for
-    /// it: the start that was made, and whether a daemon that it asked for may still come up.
-    #[cfg(unix)]
-    fn launched_after_a_failed_start_that_ran(
-        pid: u32,
-        ended: bool,
-        no_restart: bool,
-    ) -> Launching {
-        let launched = Launching::default();
-        asked_and_unanswered(
-            service_manager::Refusal::Ran {
-                why: Shown::said("the start command failed"),
-                pid,
-                ended,
-                no_restart,
-            },
-            service_manager::Manager::Systemd,
-            &launched,
+        assert_eq!(
+            said(service_manager::Evidence::NoNewStart, None),
+            format!("{head}; the manager's record shows no new process for the daemon's unit")
         );
-        launched
+        assert_eq!(
+            said(service_manager::Evidence::NotShown, None),
+            format!(
+                "{head}; what the manager holds does not show whether it started the daemon for \
+                 this request"
+            )
+        );
+        for evidence in [
+            service_manager::Evidence::NewProcess(4242),
+            service_manager::Evidence::NoNewStart,
+            service_manager::Evidence::NotShown,
+        ] {
+            let text = said(evidence, Some(log));
+            assert!(!text.ends_with('.'), "{text}");
+            assert!(!text.contains("did not start the control daemon"), "{text}");
+            assert!(!text.contains("started the control daemon"), "{text}");
+        }
     }
 
-    /// The start that a failed start command made, where the manager ran the daemon `pid` for it.
-    #[cfg(unix)]
-    fn start_that_ran(pid: u32) -> Option<Started> {
-        Some(Started {
-            pid: Some(pid),
-            start: ControllerStartup::Service,
-            manager: Some(service_manager::Manager::Systemd),
-        })
-    }
-
-    /// A daemon that the same read showed ended, under a policy that holds no restart, is a start
-    /// that was made and that nothing may still answer.
-    #[cfg(unix)]
-    #[test]
-    fn a_failed_start_command_whose_daemon_ended_under_no_restart_made_a_start_not_pending() {
-        let launched = launched_after_a_failed_start_that_ran(4242, true, true);
-        assert_eq!(launched.made(), start_that_ran(4242));
-        assert!(!launched.may_still_start());
-    }
-
-    /// A daemon that the read showed running is a start that was made, and it may still answer.
+    /// The library clause says what the process wrote into the daemon's log and where the log is,
+    /// and it draws no conclusion of its own and has no full stop.
     #[cfg(unix)]
     #[test]
-    fn a_failed_start_command_whose_daemon_still_runs_made_a_start_that_may_still_answer() {
-        let launched = launched_after_a_failed_start_that_ran(4242, false, true);
-        assert_eq!(launched.made(), start_that_ran(4242));
-        assert!(launched.may_still_start());
+    fn the_library_clause_says_what_the_process_wrote_and_where_the_log_is() {
+        let log = std::path::Path::new("/state/kr-controller.log");
+        assert_eq!(
+            library_clause(4242, log).to_string(),
+            format!(
+                "process 4242 wrote into the daemon's log, {}, that its security library did not \
+                 start",
+                Shown::root(log)
+            )
+        );
     }
 
-    /// A daemon that ended under a policy that may restart it is a start that was made, and the
-    /// manager may start it again.
+    /// A start command that ran and gave no answer that kr could read is said to have run and to
+    /// have given no answer that could be read: it does not say that the manager was asked.
     #[cfg(unix)]
     #[test]
-    fn a_failed_start_command_whose_daemon_ended_under_a_restart_made_a_start_that_may_answer() {
-        let launched = launched_after_a_failed_start_that_ran(4242, true, false);
-        assert_eq!(launched.made(), start_that_ran(4242));
-        assert!(launched.may_still_start());
+    fn an_unread_start_command_is_said_to_have_run_and_given_no_answer_that_could_be_read() {
+        let id = kr_ipc::testing::TempHost::create().environment_id();
+        let why = Shown::said("`systemctl --user start x`: its answer could not be read: broken");
+        assert_eq!(
+            start_command_unread(id, &why).to_string(),
+            format!(
+                "the service manager's start command for environment {id} ran and gave no answer \
+                 that kr could read: `systemctl --user start x`: its answer could not be read: \
+                 broken"
+            )
+        );
+    }
+
+    /// Where a failure gives its ask apart, a command that prints the failure without a frame says
+    /// the sentence, one full stop and the ask once; a failure that gives none is left as it is.
+    #[cfg(unix)]
+    #[test]
+    fn the_ask_of_a_failed_start_follows_its_sentence_once() {
+        let failure = || CliError::Unfinished {
+            code: kr_protocol::error::ErrorCode::EnvironmentUnavailable,
+            message: Shown::said("the start failed"),
+        };
+        let none = Launching::default();
+        let CliError::Unfinished { message, .. } = none.with_ask(failure()) else {
+            panic!("the failure keeps its kind");
+        };
+        assert_eq!(message.as_str(), "the start failed");
+        let asking = Launching::default();
+        asking.ask_follows("You can run the command again.");
+        assert_eq!(asking.ask(), Some("You can run the command again."));
+        let CliError::Unfinished { message, .. } = asking.with_ask(failure()) else {
+            panic!("the failure keeps its kind");
+        };
+        assert_eq!(
+            message.as_str(),
+            "the start failed. You can run the command again."
+        );
     }
 
     /// Something that accepts connections on an environment's endpoint and never says hello.
