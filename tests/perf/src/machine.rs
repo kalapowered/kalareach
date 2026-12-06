@@ -197,7 +197,15 @@ mod platform {
 
     impl Counts {
         pub fn open() -> Result<Self, String> {
-            if !super::in_initial_process_namespace()? {
+            Self::open_given(super::in_initial_process_namespace())
+        }
+
+        /// Opens the machine's counts, where `answer` is whether this process runs in the initial
+        /// process namespace, or why that could not be read. A process in a namespace of its own is
+        /// refused before any of the kernel's files is read, and an answer that could not be read
+        /// comes back unchanged.
+        pub(super) fn open_given(answer: Result<bool, String>) -> Result<Self, String> {
+            if !answer? {
                 return Err(
                     "this runs in a process namespace of its own, so its process table is \
                             not the whole machine's"
@@ -673,6 +681,7 @@ mod tests {
     use std::path::Path;
 
     use super::names_the_initial_process_namespace;
+    use super::platform::Counts;
 
     /// The kernel fixes the initial process namespace's identifier; any other link, including one
     /// that names another kind of namespace or no namespace, is not that namespace.
@@ -688,5 +697,26 @@ mod tests {
             "user:[4026531836]"
         )));
         assert!(!names_the_initial_process_namespace(Path::new("")));
+    }
+
+    /// A process in a process namespace of its own is refused before any of the kernel's files is
+    /// read, and an answer that could not be read comes back as it was.
+    #[test]
+    fn a_process_namespace_of_its_own_is_refused_and_an_unreadable_answer_is_passed_up() {
+        assert_eq!(
+            Counts::open_given(Ok(false)).err().as_deref(),
+            Some(
+                "this runs in a process namespace of its own, so its process table is not the \
+                 whole machine's"
+            )
+        );
+        assert_eq!(
+            Counts::open_given(Err(
+                "read this process's process namespace: no access".to_owned()
+            ))
+            .err()
+            .as_deref(),
+            Some("read this process's process namespace: no access")
+        );
     }
 }
