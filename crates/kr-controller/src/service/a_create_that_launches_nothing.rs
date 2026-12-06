@@ -4547,6 +4547,120 @@ async fn the_registration_of_a_session_closed_over_an_unaccounted_worker_ends_wi
     );
 }
 
+/// KR-REQ-14.32: a daemon that starts registers every session it finds alive as a writer, those
+/// of a closure that lists a worker it could not confirm ended as well as the open ones, so a
+/// restarted daemon grants no hold while such a worker may still write in the tree. A session
+/// whose request names a directory that opens is placed there; one whose request cannot be read
+/// stays unplaced, counts against every hold, and is counted in the notice the start returns,
+/// whichever of the two lists it is in.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_daemon_that_starts_registers_every_session_it_finds_alive_the_unaccounted_ones_too() {
+    use kr_project::holds::{Reach, Refusal, SessionPlace, session_place_in};
+
+    let (temp, controller, _started) = daemon().await;
+    // The daemon's first collection pass takes a closed session the registry holds no record of
+    // and would bring a journal forward under this case.
+    super::a_migration_and_a_recovery_of_one_session::after_the_first_pass(&controller).await;
+    let environment_id = temp.environment_id();
+    let actor_id = kr_protocol::ids::ActorId::new("local:test").expect("a principal");
+    let readable = kr_cbor::to_canonical_vec(&create_params(environment_id)).expect("encodes");
+    // This process, which is certainly running, stands for each session's worker.
+    let running =
+        kr_ipc::identity::current_process_start_identity().expect("this process's identity");
+    let (open, closed_in_the_root, closed_unread) = {
+        let mut registry = controller.registry.lock().await;
+        let mut found = |intent: &[u8], closure: bool| {
+            let reservation = registry
+                .reserve(
+                    &actor_id,
+                    kr_ipc::new_uuid(),
+                    kr_protocol::scalars::Digest256::from_bytes([0x71; 32]),
+                    intent,
+                    kr_ipc::now_ms(),
+                )
+                .expect("reserves")
+                .reservation;
+            registry
+                .record_launch(reservation.reservation_id, &running)
+                .expect("records the launcher");
+            registry
+                .set_phase(reservation.reservation_id, LaunchPhase::Spawned)
+                .expect("spawned");
+            if closure {
+                registry
+                    .record_closure(&a_workers_own_closure(
+                        reservation.session_id,
+                        vec![kr_protocol::session::SurvivingResource {
+                            kind: crate::archive::UNACCOUNTED_WORKER.to_owned(),
+                            detail: "the worker's end could not be confirmed".to_owned(),
+                        }],
+                    ))
+                    .expect("the closure is recorded");
+            }
+            reservation.session_id
+        };
+        (
+            found(&readable, false),
+            found(&readable, true),
+            found(b"not a request", true),
+        )
+    };
+    let holds = Arc::clone(controller.project().service().holds());
+    assert!(
+        !holds.has_session(open) && !holds.has_session(closed_unread),
+        "the daemon has found none of them yet"
+    );
+
+    let notice = controller
+        .register_the_sessions_found_alive()
+        .await
+        .expect("the registry reads");
+
+    for (session, what) in [
+        (open, "a session that is open"),
+        (closed_in_the_root, "a session whose closure lists a worker"),
+        (
+            closed_unread,
+            "a session whose closure lists a worker and whose request cannot be read",
+        ),
+    ] {
+        assert!(
+            holds.has_session(session),
+            "{what} may still write, so it is registered"
+        );
+    }
+    assert_eq!(
+        holds
+            .try_hold(Reach::default())
+            .expect_err("a session that cannot be placed is in the way of every hold"),
+        Refusal::SessionsUnplaced(1),
+        "only the session whose request cannot be read is unplaced"
+    );
+    let SessionPlace::Chain(root) = session_place_in(Some("/")) else {
+        panic!("the root of the file system opens");
+    };
+    assert_eq!(
+        holds
+            .try_hold(Reach {
+                covers: root,
+                ancestors: kr_project::holds::Identities::new(),
+            })
+            .expect_err("the sessions that started in the root are in the way of a hold there"),
+        Refusal::SessionsBound(2),
+        "the open session and the one whose closure lists a worker, each placed where its request \
+         says"
+    );
+    assert_eq!(
+        notice.as_deref(),
+        Some(
+            "kr-controller: 1 live session with no readable request could not be placed, so it \
+             counts against every capture until it closes or its worker ends"
+        ),
+        "the session whose request cannot be read is counted, though its closure is recorded"
+    );
+}
+
 /// A supervisor that says it started a worker, which is a process the test keeps and ends itself.
 #[cfg(unix)]
 #[derive(Debug)]
