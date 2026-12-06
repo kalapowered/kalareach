@@ -187,7 +187,8 @@ impl Decoder {
 
     /// A tool call: one item from the parts it carries, then its record. A terminal status keeps no
     /// record and removes one that is open under the same id; any other status keeps a record under
-    /// a usable id, or gives a notice when none can be kept.
+    /// a usable id, or gives a notice when none can be kept. A call whose id, status and kind alone
+    /// are over the bound gives the notice whatever its status.
     fn tool_call(&mut self, update: &Value) -> Vec<Decoded> {
         let id = usable_id(update.get("toolCallId"));
         let status = usable(update.get("status")).unwrap_or_default();
@@ -196,9 +197,8 @@ impl Decoder {
         let mut notice = None;
         if let Some(id) = id {
             self.calls.remove(id);
-            if !is_terminal(status) {
-                notice = self.keep(id, Call::fit(id.len(), status, kind, title, 0));
-            }
+            let call = Call::fit(id.len(), status, kind, title, 0);
+            notice = self.keep(id, call, is_terminal(status));
         }
         self.give(tool_item(status, kind, title, 0), notice)
     }
@@ -287,12 +287,17 @@ impl Decoder {
         self.give(Some(text.into_item("mode")), None)
     }
 
-    /// Keeps `call` under `id` when it can be kept, and says why not otherwise. The record under
-    /// `id` has been taken out, so a repeated id is never counted twice.
-    fn keep(&mut self, id: &str, call: Option<Call>) -> Option<&'static str> {
+    /// Keeps `call` under `id` when it can be kept, and says why not otherwise. A call with no
+    /// record to give is too large, whether or not it `ended`. A call that ended keeps no record
+    /// and has no other notice. A call that opens when the most possible are open is too many. The
+    /// record under `id` has been taken out, so a repeated id is never counted twice.
+    fn keep(&mut self, id: &str, call: Option<Call>, ended: bool) -> Option<&'static str> {
         let Some(call) = call else {
             return Some(TOO_LARGE);
         };
+        if ended {
+            return None;
+        }
         if self.calls.len() >= MAX_OPEN_TOOL_CALLS {
             return Some(TOO_MANY);
         }
@@ -419,7 +424,7 @@ fn tool_item(status: &str, kind: &str, title: &str, title_omitted: u64) -> Optio
     let parts = [
         (status, !status.is_empty()),
         (kind, !kind.is_empty()),
-        (title, !title.is_empty() || title_omitted > 0),
+        (title, !title.is_empty()),
     ];
     for (part, shown) in parts {
         if !shown {
