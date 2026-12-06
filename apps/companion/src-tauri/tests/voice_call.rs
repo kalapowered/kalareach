@@ -9534,7 +9534,7 @@ async fn a_lost_host_path_ends_the_call_by_the_hosts_absent_rule_and_the_device_
         // The wait is bounded by the case itself, at 50 s, five times the absent bound and 10 s under
         // the shared watchdog, so that a call the absent rule does not end fails here and not in a
         // wait of the shared helpers.
-        let ended = tokio::time::timeout(Duration::from_secs(50), async {
+        let waited = tokio::time::timeout(Duration::from_secs(50), async {
             if stop_answered {
                 scene
                     .link
@@ -9545,8 +9545,13 @@ async fn a_lost_host_path_ends_the_call_by_the_hosts_absent_rule_and_the_device_
                 .state_where("the end", |state| state["ended"]["cause"] == "host_silent")
                 .await
         })
-        .await
-        .unwrap_or_else(|_| panic!("the host's silence did not end the call: {}", scene.state()));
+        .await;
+        let state = scene.state();
+        assert_eq!(
+            state["ended"]["cause"], "host_silent",
+            "the host's silence did not end the call: {state}"
+        );
+        let ended = waited.unwrap_or(state);
         assert!(scene.platform.count("stop") >= 1, "the media is stopped");
         let owed_kinds: Vec<String> = ended["owed"]
             .as_array()
