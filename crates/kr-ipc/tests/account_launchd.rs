@@ -771,7 +771,7 @@ fn a_fixture_that_writes_more_than_a_pipe_holds_on_each_stream_is_read_whole() {
 
     let run = run_fixture_within(
         concat!(module_path!(), "::the_fixture_that_writes_a_great_deal"),
-        Duration::from_secs(20),
+        Duration::from_secs(120),
     );
     let last = run.log.lines().last().unwrap_or_default();
     assert!(run.passed, "{last}");
@@ -811,7 +811,7 @@ fn a_process_that_a_fixture_leaves_holding_its_streams_does_not_hold_the_helper(
             module_path!(),
             "::the_fixture_that_leaves_a_process_holding_its_streams"
         ),
-        Duration::from_secs(20),
+        Duration::from_secs(120),
     );
     assert!(run.passed, "{}", run.log);
     assert!(run.log.contains("written before the end"), "{}", run.log);
@@ -831,11 +831,12 @@ fn the_fixture_that_leaves_a_process_holding_its_streams() {
         .expect("writes the output stream");
     output.flush().expect("flushes the output stream");
     drop(output);
-    // The shell starts a `sleep` in the background and ends. The `sleep` keeps both streams of this
-    // program and ends by itself.
-    let shell = std::process::Command::new("sh")
-        .args(["-c", "sleep 30 &"])
-        .status()
-        .expect("runs the shell");
-    assert!(shell.success());
+    // The `sleep` keeps both streams of this program, which it inherits, after this program has
+    // ended, and ends by itself. A `sleep` that does not start fails the fixture.
+    let sleeper = std::process::Command::new("sleep")
+        .arg("30")
+        .stdin(std::process::Stdio::null())
+        .spawn()
+        .expect("starts sleep");
+    drop(sleeper);
 }

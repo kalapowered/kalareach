@@ -206,7 +206,10 @@ pub fn place_fake_in(folder: &Path) -> (PathBuf, PathBuf) {
 /// not end fails its case well inside the limit of the step that runs it.
 const FIXTURE_BOUND: Duration = Duration::from_secs(300);
 
-/// How long a fixture that the helper has ended is waited for.
+/// How long a fixture that the helper has ended is waited for. The system ends a killed process at
+/// once, so the wait is only for a loaded host to run the end and for the process to be collected:
+/// ten seconds covers that, and a process that is still not collected by then is not the helper's
+/// to wait for.
 const END_BOUND: Duration = Duration::from_secs(10);
 
 /// How long, after a fixture has ended, the helper waits for both of its streams to close. What the
@@ -406,8 +409,10 @@ impl Collected {
 
 /// Reads `stream` to its end on a thread of its own and sends what it reads to `to`. The thread ends
 /// at the end of the stream, or when the helper no longer takes what it sends. A process that the
-/// fixture started and left running may hold the stream open: the thread then waits at a read, and
-/// holds nothing else, until that process lets go of it.
+/// fixture started and left running may hold the stream open: the thread then waits at a read until
+/// that process lets go of the stream, and so may outlive the helper's call. Its memory is bounded:
+/// it holds one buffer of [`CHUNK`] bytes, and once the helper has returned, the next chunk that it
+/// reads finds the channel closed and ends the thread, so nothing it reads after that is kept.
 fn forward(
     mut stream: impl Read + Send + 'static,
     from: Stream,
@@ -471,7 +476,9 @@ fn run_fixture_command(
     command
         .args(["--ignored", "--exact", name, "--test-threads=1"])
         .args(options)
-        .stdin(Stdio::null());
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     for (variable, value) in environment {
         match value {
             Some(value) => command.env(variable, value),
