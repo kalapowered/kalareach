@@ -48,15 +48,18 @@ jobs:
     # for 2 minutes (it started 238.1 minutes in), and the workspace's tests alone took 10,630
     # seconds (177 minutes) of them. The plan has no build that opens it on Linux, and its rule puts
     # the workspace's tests by themselves in part 1, after the report's own build and fetch (2.2
-    # minutes): 179 minutes of the step's 240, which leaves 61 minutes, 34 percent, of room. Part 2
+    # minutes): from that night's figures, 179 minutes of the step's 240, which left 61 minutes, 34
+    # percent, of room. The night of 5 December measured part 1 itself: its one step, the workspace's
+    # tests, took 13,827 seconds (230 minutes), and the report step used 232 of its 240 minutes
+    # (11:10 to 15:02 UTC), which leaves 8 minutes, 3 percent, of room. Part 2
     # is every other step, the worker's build (127 seconds) first: that build and steps 3 to 31
     # took 3,526 seconds (59 minutes) on that night, step 32 had run for 125 seconds when the limit
     # ended it, and steps 33 and 34 did not run, so part 2's time is not fully measured; it also
     # compiles what part 1's workspace run compiled for it before, which no step of that night
     # shows, and the first run of the two parts says it. The report's 240 minutes are the limit of
     # the single job that it was, and the job's own 358 are 18 over the 340 it had before the
-    # summary's four steps took 8 minutes of their own and the disk steps 9 more: the steps' limits
-    # add up to 353 of the 358.
+    # summary's four steps took 8 minutes of their own and the disk steps 9 more, with 1 minute
+    # over: the steps' limits add up to 353 of the 358.
     timeout-minutes: 358
     strategy:
       fail-fast: false
@@ -68,11 +71,14 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_INCREMENTAL: "0"
-      # Test programs without symbol tables: they are a large part of what each program holds, and
-      # the report builds every suite's programs into one directory. These two lines set the dev and
-      # test profiles, so the release build of the measurements is not one of them. A backtrace
-      # asked for in a run names no function; to get the names back, run again without these two
-      # lines or rebuild the program where it failed.
+      # Programs without symbol tables: they are a large part of what each program holds, and the
+      # report builds every suite's programs into one directory. These two lines set the dev and
+      # test profiles, so every program linked in either has no symbol table: the test programs, the
+      # product programs that the cases start, the debug programs that the update suite copies into
+      # the releases it stages, and the report's own program. The release builds of the measurements
+      # and of the plugin components are not among them. A backtrace asked for in a run names no
+      # function; to get the names back, run again without these two lines or rebuild the program
+      # where it failed.
       CARGO_PROFILE_DEV_STRIP: symbols
       CARGO_PROFILE_TEST_STRIP: symbols
       # The plugin runtime's tests run real components, which the step below builds; a component
@@ -114,8 +120,9 @@ jobs:
       # are not started either: the end-to-end tests drive the Chromium and WebKit that Playwright
       # installs for itself, and the desktop packages that the workspace links come from apt.
       # `pwsh` itself stays, as do the C toolchain, Docker's program, Node and the rustup and cargo
-      # homes. Only the PowerShell modules the image adds (Az, Graph, Pester, PSScriptAnalyzer) go:
-      # the cases that load a module name the product's own, by path.
+      # homes. Only the PowerShell modules the image adds (Az, Graph, Pester, PSScriptAnalyzer) go.
+      # The cases load the product's own module by path, and PSReadLine, which that module requires
+      # and a case imports by name, is carried by `pwsh` in its own folder, which stays.
       - name: Free the disk the build needs
         timeout-minutes: 10
         run: |
@@ -283,16 +290,17 @@ jobs:
       # The groups of this platform's part of the plan, the applications fetched and built from the
       # pins in tests/conformance/applications.lock. The step fails when the run did. The whole plan
       # in one step took 152 to 207 minutes on the eleven nights of 30 October to 9 November (207 on
-      # 8 November), and over 240 on 21 November; part 1 of the two now takes about 179 (see the
-      # job's note above), and the job's whole run 155 to 210 on those nights. The limits of the job's
-      # steps add up to 353 of its 358 minutes (the summary's four steps carry 2 each), the other
-      # steps' each at least twice the longest its
-      # step took in those nights (the disk step, at 2.7 minutes with four paths to clear, has 10
-      # for the 25 it clears now), the two disk reports, not yet timed on this runner, 2 and 3
-      # minutes, the package install's 35 minutes the retries of its script, and the two cache
-      # steps around it 2 minutes each. The
-      # report's 240 minutes are 61 over part 1 as measured, and the fetch's worst case (22 and a
-      # half minutes, in scripts/run-conformance.sh) is inside that.
+      # 8 November), and over 240 on 21 November; part 1 of the two was put at about 179 from that
+      # night (see the job's note above) and took 232 of the step's 240 on 5 December, and the job's
+      # whole run took 155 to 210 on the eleven nights. The limits of the job's steps add up to 353
+      # of its 358 minutes (the summary's four steps carry 2 each), the other steps' each at least
+      # twice the longest its step took in those nights (the disk step, at 2.7 minutes with four
+      # paths to clear, has 10 for the 25 it clears now), the two disk reports, not yet timed on
+      # this runner, 2 and 3 minutes, the package install's 35 minutes the retries of its script,
+      # and the two cache steps around it 2 minutes each. The report's 240 minutes were 61 over the
+      # 179 that part 1 was put at and are 8 over the 232 it took on 5 December; the fetch's worst
+      # case (22 and a half minutes, in scripts/run-conformance.sh) was inside the 61 and is longer
+      # than the 8.
       - name: The conformance report
         timeout-minutes: 240
         env:
