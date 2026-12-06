@@ -564,15 +564,17 @@ mod tests {
     /// and a client that goes through the proxy with that login. The answer says that the origin
     /// closes, as a server that ends a connection after an answer does, so the client opens a new
     /// connection for its next request and writes none on a connection the origin ends. The
-    /// origin reads a request's head within a limit of its own and waits for a next head for five
-    /// seconds at most.
+    /// origin reads a request's head within a size limit of its own, and each step it takes (the
+    /// TLS handshake, the first head, the answer with its flush, the wait for a next head) ends
+    /// within five seconds or the task returns.
     async fn origin_answering_407(closes: Closes) -> Rig {
         use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
         // The legal request head here is under a kilobyte; a client that writes more is wrong, and
         // the origin ends its connection rather than keep reading.
         const HEAD_LIMIT: usize = 16 * 1024;
-        const NEXT_HEAD_WAIT: Duration = Duration::from_secs(5);
+        // The longest that any one step of the origin waits for its peer.
+        const STEP_WAIT: Duration = Duration::from_secs(5);
 
         /// Whether a whole request head arrived, within the limit.
         async fn read_head<S: AsyncRead + Unpin>(stream: &mut S) -> bool {
@@ -600,24 +602,41 @@ mod tests {
             while let Ok((stream, _)) = listener.accept().await {
                 let acceptor = acceptor.clone();
                 tokio::spawn(async move {
-                    let Ok(mut stream) = acceptor.accept(stream).await else {
+                    let Ok(Ok(mut stream)) =
+                        tokio::time::timeout(STEP_WAIT, acceptor.accept(stream)).await
+                    else {
                         return;
                     };
-                    if !read_head(&mut stream).await {
+                    if !matches!(
+                        tokio::time::timeout(STEP_WAIT, read_head(&mut stream)).await,
+                        Ok(true)
+                    ) {
                         return;
                     }
                     // The origin ends the connection, after this answer or at the next
                     // request, and says so: an answer that does not is for a persistent
-                    // connection, and the client keeps it for its next request.
-                    let _ = stream
-                        .write_all(
-                            b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"origin\"\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
-                        )
-                        .await;
+                    // connection, and the client keeps it for its next request. The answer is
+                    // flushed, so that it leaves the TLS layer before the connection ends; the
+                    // write and the flush share one limit.
+                    let answered = tokio::time::timeout(STEP_WAIT, async {
+                        stream
+                            .write_all(
+                                b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"origin\"\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+                            )
+                            .await?;
+                        stream.flush().await
+                    })
+                    .await;
+                    if !matches!(answered, Ok(Ok(()))) {
+                        return;
+                    }
                     if matches!(closes, Closes::AtNextRequest) {
                         // The connection stays open for the next request, and that request's
-                        // head ends it with no answer.
-                        let _ = tokio::time::timeout(NEXT_HEAD_WAIT, read_head(&mut stream)).await;
+                        // head ends it with no answer. The wait has three ends: a whole head,
+                        // the limit, and a failed read or the end of the stream. No case reads
+                        // which one it was: each ends the connection with no answer, and the cases
+                        // judge only what the client got from the origin.
+                        let _ = tokio::time::timeout(STEP_WAIT, read_head(&mut stream)).await;
                     }
                 });
             }
@@ -684,11 +703,12 @@ mod tests {
 
     /// A `407` from an origin that ends its connection at the next request's head, with no answer
     /// to it: the verdict on the login stays clear, and the next request is sent as before. The
-    /// case runs on one thread and reads each answer whole, so the first connection is back in
-    /// the pool before the second request asks for one, which fixes the order that the client's
-    /// pool and the end of the stream take in the case above: an answer that does not say that
-    /// the origin closes has the second request written on a connection that the origin then
-    /// ends. The origin's answer says so, so the second request goes through a new tunnel.
+    /// case runs on one thread and reads each answer whole. For an answer that does not say that
+    /// the origin closes, the first connection is back in the pool before the second request asks
+    /// for one, which fixes the order that the client's pool and the end of the stream take in
+    /// the case above, and the second request is written on a connection that the origin then
+    /// ends. The origin's answer does say so, so that connection never goes into the pool and the
+    /// second request goes through a new tunnel.
     ///
     /// Covers KR-REQ-10.02.
     #[tokio::test]
