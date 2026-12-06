@@ -86,7 +86,7 @@ use kr_protocol::voice::{
     VoiceAction, VoiceActionPlan, VoiceConfirmationRequest, VoiceDelegateParams,
     VoiceDelegateResult, VoiceDelegationId, VoiceDelegationOutcome,
 };
-use kr_protocol::voice_host::VoiceNote;
+use kr_protocol::voice_host::{VoiceControlArm, VoiceControlParams, VoiceNote};
 use net_support::Host;
 use serde_json::json;
 use support::call::{OFFER, ScriptedCalls};
@@ -10124,19 +10124,48 @@ async fn a_write_the_phone_gave_up_on_is_settled_in_the_connections_book() {
         .connection()
         .expect("the phone is connected")
         .session();
+    // The call's attach note is a voice.control write of its own, started with the control's
+    // attach and under no beat's gate. It has passed the writer once the host has written its
+    // words to the provider; the hold is set after that, so that it takes a heartbeat.
+    tokio::time::timeout(WATCHDOG, async {
+        while !written_of(&scene, "session.instructions.append")
+            .iter()
+            .any(|(content, _)| {
+                content == VoiceNote::HostActionsAvailable.words()
+                    || content == VoiceNote::HostActionsUnavailable.words()
+            })
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!(
+            "the host never wrote the attach note before the heartbeat was held: {:?}",
+            written(&scene)
+        )
+    });
     // The next heartbeat is held at the writer, before any of it is written.
     scene.link.hold_next_request(HostMethod::VoiceControl);
     scene.link.until_request_held().await;
     let written = scene.link.sent(HostMethod::VoiceControl);
     // The held write is the heartbeat the link has not sent. On a loaded machine an action it did
-    // send, an earlier write or the call's opening context, can still stand on the book now and
-    // leave it on its own while the notice is waited for.
+    // send, an earlier heartbeat or the call's opening context, can still stand on the book now
+    // and leave it on its own while the notice is waited for. The attach note, a voice.control
+    // write the link may not have sent yet, is no heartbeat, whatever its place on the book.
     let held: Vec<_> = session
         .submitted_actions()
         .await
         .iter()
         .filter(|action| {
             action.method == HostMethod::VoiceControl
+                && matches!(
+                    action.params.to_typed::<VoiceControlParams>(),
+                    Ok(VoiceControlParams {
+                        arm: VoiceControlArm::Heartbeat { .. },
+                        ..
+                    })
+                )
                 && !scene
                     .link
                     .sent_actions(action.method)
