@@ -566,15 +566,17 @@ mod tests {
     /// connection for its next request and writes none on a connection the origin ends. The
     /// origin reads a request's head within a size limit of its own, and each step it takes (the
     /// TLS handshake, the first head, the answer with its flush, the wait for a next head) ends
-    /// within five seconds or the task returns.
+    /// within a limit that is longer than the client's request time-out, or the task returns.
     async fn origin_answering_407(closes: Closes) -> Rig {
         use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
         // The legal request head here is under a kilobyte; a client that writes more is wrong, and
         // the origin ends its connection rather than keep reading.
         const HEAD_LIMIT: usize = 16 * 1024;
-        // The longest that any one step of the origin waits for its peer.
-        const STEP_WAIT: Duration = Duration::from_secs(5);
+        // The longest that any one step of the origin waits for its peer. It is derived from the
+        // client's request time-out and stands above it, so that a stall which the client's own
+        // limit names ends at the client with its error, and never first at the origin.
+        const STEP_WAIT: Duration = REQUEST_TIMEOUT.saturating_add(Duration::from_secs(5));
 
         /// Whether a whole request head arrived, within the limit.
         async fn read_head<S: AsyncRead + Unpin>(stream: &mut S) -> bool {
@@ -632,10 +634,10 @@ mod tests {
                     }
                     if matches!(closes, Closes::AtNextRequest) {
                         // The connection stays open for the next request, and that request's
-                        // head ends it with no answer. The wait has three ends: a whole head,
-                        // the limit, and a failed read or the end of the stream. No case reads
-                        // which one it was: each ends the connection with no answer, and the cases
-                        // judge only what the client got from the origin.
+                        // head ends it with no answer. The wait has four ends: a whole head, a
+                        // limit of time or of size, a failed read, or the end of the stream. No
+                        // case reads which one it was: each ends the connection with no answer,
+                        // and the cases judge only what the client got from the origin.
                         let _ = tokio::time::timeout(STEP_WAIT, read_head(&mut stream)).await;
                     }
                 });
