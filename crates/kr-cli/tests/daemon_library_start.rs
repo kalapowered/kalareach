@@ -456,13 +456,18 @@ struct Through {
     /// The environment's id.
     id: String,
     /// The process of the unit's last execution as the manager holds it, `ExecMainPID`, which is
-    /// the process the manager started for the command where the start ran a daemon.
+    /// the process the manager started for the command where the start ran a daemon. It is none
+    /// where the manager holds no execution of the unit: it answers `0` for a unit that it never
+    /// ran, and `0` is no process. An answer that is no number fails the command's helper.
     process: Option<u32>,
     /// The folder of the case's `systemctl` wrapper, which holds the markers of what it injected
     /// and the status of the real start command.
     wrapper: PathBuf,
     /// The daemon's log.
     log: PathBuf,
+    /// The host, kept so that its tree stands until the case ends: the wrapper's folder with its
+    /// markers and the daemon's log are read after the command has run, and go with the tree.
+    _host: Host,
 }
 
 /// The command that restarts the control daemon, and so starts one where none runs.
@@ -561,9 +566,14 @@ fn a_service_start_through(
             .map(|read| String::from_utf8_lossy(&read.stdout).trim().to_owned())
             .unwrap_or_else(|why| format!("not read: {why}"))
     };
-    let process = read(&["show", "--property=ExecMainPID", "--value", &unit])
-        .parse()
-        .ok();
+    // `0` is the manager's answer for a unit that it never ran: no process. An answer that is no
+    // number is not taken for that, so that a case that expects no process tests its set-up.
+    let answer = read(&["show", "--property=ExecMainPID", "--value", &unit]);
+    let process = match answer.parse::<u32>() {
+        Ok(0) => None,
+        Ok(number) => Some(number),
+        Err(why) => panic!("the manager's ExecMainPID for {unit} is no number ({why}): {answer}"),
+    };
     let version = read(&["--version"]);
     let status = std::fs::read_to_string(directory.join("start-status")).unwrap_or_default();
     eprintln!(
@@ -579,6 +589,7 @@ fn a_service_start_through(
         process,
         wrapper: directory,
         log: host.tree.environment().state_dir().join("controller.log"),
+        _host: host,
     })
 }
 
@@ -807,6 +818,7 @@ fn a_failed_start_command_after_a_daemon_that_could_not_start_its_library_says_s
         id,
         process,
         log,
+        _host,
         ..
     }) = a_service_start_through(
         Daemon::CannotStartItsLibrary,
@@ -924,6 +936,7 @@ fn a_restart_whose_start_command_could_not_be_run_asked_nothing_and_leaves_nothi
         id,
         process,
         wrapper,
+        _host,
         ..
     }) = a_service_start_through(Daemon::EndsAtOnce, restart_arguments, |root| {
         a_systemctl_wrapped(root, Wrapped::RemovesItselfBeforeTheStart)
