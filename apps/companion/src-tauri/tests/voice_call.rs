@@ -9469,13 +9469,18 @@ async fn a_lost_host_path_ends_the_call_by_the_hosts_absent_rule_and_the_device_
     // unknown, which is neither ending that this case accepts.
     for stop_answered in [true, false] {
         let timings = Timings {
-            // The link tells the phone the connection ended after it writes each heartbeat, and the
-            // connection stays open, so every heartbeat of the silent three seconds queues at the
-            // host, which closes a connection that has more than 64 frames unread. A beat of 250 ms
-            // writes about a dozen, however slowly the host serves them.
-            host_beat: Some(Duration::from_millis(250)),
-            host_miss: Duration::from_millis(150),
-            host_silent: Duration::from_secs(3),
+            // The beat is 500 ms, from 250 ms, the miss bound 8 s, from 150 ms, and the absent bound
+            // 10 s, from 3 s: they hold against a stand-in host whose answers come 5 s late. A host
+            // whose answers come later than the absent bound still ends the call before the case
+            // loses an answer; this makes that rare and does not remove it. The silence that ends
+            // the call is made below by losing the answers. The link tells the phone the connection
+            // ended after it writes each heartbeat, and the connection stays open, so every
+            // heartbeat of the silent ten seconds queues at the host, which closes a connection
+            // that has more than 64 frames unread. A beat of 500 ms writes about twenty, however
+            // slowly the host serves them.
+            host_beat: Some(Duration::from_millis(500)),
+            host_miss: Duration::from_secs(8),
+            host_silent: Duration::from_secs(10),
             ..own_timings()
         };
         let mut scene = own_scene(timings).await;
@@ -9526,15 +9531,22 @@ async fn a_lost_host_path_ends_the_call_by_the_hosts_absent_rule_and_the_device_
 
         // The host stays silent: the phone ends the call at the host's absent bound and asks the
         // host to stop the call. The host's answer to that stop is read before the ending is judged.
-        if stop_answered {
+        // The wait is bounded by the case itself, at 50 s, five times the absent bound and 10 s under
+        // the shared watchdog, so that a call the absent rule does not end fails here and not in a
+        // wait of the shared helpers.
+        let ended = tokio::time::timeout(Duration::from_secs(50), async {
+            if stop_answered {
+                scene
+                    .link
+                    .until_the_host_answers(1, HostMethod::VoiceStop)
+                    .await;
+            }
             scene
-                .link
-                .until_the_host_answers(1, HostMethod::VoiceStop)
-                .await;
-        }
-        let ended = scene
-            .state_where("the end", |state| state["ended"]["cause"] == "host_silent")
-            .await;
+                .state_where("the end", |state| state["ended"]["cause"] == "host_silent")
+                .await
+        })
+        .await
+        .unwrap_or_else(|_| panic!("the host's silence did not end the call: {}", scene.state()));
         assert!(scene.platform.count("stop") >= 1, "the media is stopped");
         let owed_kinds: Vec<String> = ended["owed"]
             .as_array()
