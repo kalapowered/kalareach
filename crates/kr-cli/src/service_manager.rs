@@ -3661,8 +3661,12 @@ mod tests {
         else {
             panic!("a kickstart that failed is a refusal");
         };
+        assert!(
+            matches!(refusal, Refusal::Refused { .. }),
+            "a failed kickstart was asked: {refusal:?}"
+        );
         let Refusal::Refused { why, evidence } = &refusal else {
-            panic!("not a failed start command's refusal: {refusal:?}");
+            unreachable!("asserted above");
         };
         assert_eq!(
             why.as_str(),
