@@ -18,10 +18,13 @@
 //! ask, so that a case without its head fails before any job loads.
 
 use std::ffi::OsStr;
+use std::io::Read;
 use std::path::Path;
 #[cfg(unix)]
 use std::path::PathBuf;
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
+use std::time::{Duration, Instant};
 
 /// The variable through which a run asks for the account's own launchd.
 pub const VARIABLE: &str = "KR_ALLOW_ACCOUNT_LAUNCHD";
@@ -198,17 +201,41 @@ pub fn place_fake_in(folder: &Path) -> (PathBuf, PathBuf) {
     (program, folder.join("ran"))
 }
 
+/// How long the runners let a fixture run before they end it. A fixture takes seconds: this is long
+/// enough that a loaded runner never fails one for being slow, and short enough that one that does
+/// not end fails its case well inside the limit of the step that runs it.
+const FIXTURE_BOUND: Duration = Duration::from_secs(300);
+
+/// How long a fixture that the helper has ended is waited for.
+const END_BOUND: Duration = Duration::from_secs(10);
+
+/// How long, after a fixture has ended, the helper waits for both of its streams to close. What the
+/// program wrote already sits in the pipes, so the wait is spent only where a process that the
+/// fixture started still holds a stream open.
+const OUTPUT_BOUND: Duration = Duration::from_secs(5);
+
+/// How often the helper looks at a running fixture.
+const POLL: Duration = Duration::from_millis(10);
+
+/// The bytes that one read of a stream takes, and how many reads can wait for the helper at once.
+const CHUNK: usize = 16 * 1024;
+const WAITING_CHUNKS: usize = 16;
+
 /// What a fixture run by [`run_fixture`] did.
 #[derive(Debug)]
 pub struct FixtureRun {
-    /// Whether the program ended with success and ran exactly one test that passed.
+    /// Whether the program ended in time with success and ran exactly one test that passed.
     pub passed: bool,
     /// What the program printed, both streams, for the case's message. When the program did not end
     /// with success, its last line says how it ended, so that a program the system killed before it
-    /// printed anything is told apart from one that printed nothing and ended.
+    /// printed anything is told apart from one that printed nothing and ended. When a process that
+    /// the program started still held a stream open after the program had ended, the line before
+    /// that one says that the output may be cut.
     pub log: String,
-    /// How the program ended: the exit code, or the signal that ended it.
-    pub status: std::process::ExitStatus,
+    /// How the program ended: the exit code, or the signal that ended it. A program that did not end
+    /// in time is ended by the helper, and this is what that gave; it is `None` when the program was
+    /// still not collected a short time after that.
+    pub status: Option<ExitStatus>,
 }
 
 /// Runs one `#[ignore]`d fixture of this test program in a child of its own, and says what it did.
@@ -221,9 +248,15 @@ pub struct FixtureRun {
 /// time, and it counts as passed only when the program reports that it ran one test and that test
 /// passed, so that a name that matches nothing is no pass.
 ///
+/// Both streams are read whole while the program runs. A program that has not ended within the
+/// helper's bound is ended through its own handle and does not pass: the last line of the log says
+/// that it did not end in time. A process that the program started and left running may hold a
+/// stream open after the program has ended; the helper then returns what it has read, and the log
+/// says that the output may be cut.
+///
 /// # Panics
 ///
-/// Panics when the program cannot be started.
+/// Panics when the program cannot be started or cannot be waited for.
 #[must_use]
 pub fn run_fixture(name: &str, asked: Option<&str>) -> FixtureRun {
     run_fixture_with(name, asked, &[])
@@ -234,7 +267,7 @@ pub fn run_fixture(name: &str, asked: Option<&str>) -> FixtureRun {
 ///
 /// # Panics
 ///
-/// Panics when the program cannot be started.
+/// Panics when the program cannot be started or cannot be waited for.
 #[must_use]
 pub fn run_fixture_with(name: &str, asked: Option<&str>, options: &[&str]) -> FixtureRun {
     run_fixture_command(
@@ -242,6 +275,7 @@ pub fn run_fixture_with(name: &str, asked: Option<&str>, options: &[&str]) -> Fi
         name,
         options,
         &[(VARIABLE, asked.map(OsStr::new))],
+        FIXTURE_BOUND,
     )
 }
 
@@ -250,23 +284,186 @@ pub fn run_fixture_with(name: &str, asked: Option<&str>, options: &[&str]) -> Fi
 ///
 /// # Panics
 ///
-/// Panics when the program cannot be started.
+/// Panics when the program cannot be started or cannot be waited for.
 #[must_use]
 pub fn run_fixture_as(
     program: &Path,
     name: &str,
     environment: &[(&str, Option<&OsStr>)],
 ) -> FixtureRun {
-    run_fixture_command(program, name, &[], environment)
+    run_fixture_command(program, name, &[], environment, FIXTURE_BOUND)
+}
+
+/// [`run_fixture`] with `bound` as the time that the fixture is let run, and with [`VARIABLE`]
+/// removed. It exists for the cases of this helper itself, which need a bound that they do not wait
+/// out: every other caller runs a fixture through the runners above, whose bound is the helper's own.
+///
+/// # Panics
+///
+/// Panics when the program cannot be started or cannot be waited for.
+#[must_use]
+pub fn run_fixture_within(name: &str, bound: Duration) -> FixtureRun {
+    run_fixture_command(
+        &std::env::current_exe().expect("this test program's path"),
+        name,
+        &[],
+        &[(VARIABLE, None)],
+        bound,
+    )
+}
+
+/// Which of a fixture's streams some bytes came from.
+#[derive(Clone, Copy)]
+enum Stream {
+    Out,
+    Err,
+}
+
+/// What a fixture's two streams have given so far. Each stream is read by a thread of its own, so
+/// that neither can fill and hold the program while the helper looks at the other stream or at the
+/// program. The threads pass what they read through a channel that the helper empties, and a thread
+/// waits at a full channel: a program that nobody looks at cannot make the helper's memory grow past
+/// what the program wrote.
+struct Collected {
+    chunks: Receiver<(Stream, Vec<u8>)>,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+    /// Whether any stream may still give bytes.
+    open: bool,
+}
+
+impl Collected {
+    /// Starts the reading of both streams of `child`, which must have them piped.
+    fn start(child: &mut Child) -> Self {
+        let (readers, chunks) = sync_channel(WAITING_CHUNKS);
+        forward(
+            child.stdout.take().expect("the output is piped"),
+            Stream::Out,
+            readers.clone(),
+        );
+        forward(
+            child.stderr.take().expect("the error output is piped"),
+            Stream::Err,
+            readers,
+        );
+        Self {
+            chunks,
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+            open: true,
+        }
+    }
+
+    /// Takes what the streams have given, waiting at most `wait` for the first of it. Where every
+    /// stream has closed, it only waits.
+    fn take(&mut self, wait: Duration) {
+        if !self.open {
+            std::thread::sleep(wait);
+            return;
+        }
+        match self.chunks.recv_timeout(wait) {
+            Ok(first) => {
+                self.keep(first);
+                while let Ok(next) = self.chunks.try_recv() {
+                    self.keep(next);
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => self.open = false,
+        }
+    }
+
+    /// Takes what the streams give until all of them have closed or `bound` has passed, and says
+    /// whether all of them closed.
+    fn finish(&mut self, bound: Duration) -> bool {
+        let by = Instant::now() + bound;
+        while self.open {
+            let left = by.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            self.take(left);
+        }
+        true
+    }
+
+    fn keep(&mut self, (stream, bytes): (Stream, Vec<u8>)) {
+        match stream {
+            Stream::Out => self.stdout.extend(bytes),
+            Stream::Err => self.stderr.extend(bytes),
+        }
+    }
+
+    /// What was taken: the output stream, then the error stream.
+    fn log(&self) -> String {
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&self.stdout),
+            String::from_utf8_lossy(&self.stderr)
+        )
+    }
+}
+
+/// Reads `stream` to its end on a thread of its own and sends what it reads to `to`. The thread ends
+/// at the end of the stream, or when the helper no longer takes what it sends. A process that the
+/// fixture started and left running may hold the stream open: the thread then waits at a read, and
+/// holds nothing else, until that process lets go of it.
+fn forward(
+    mut stream: impl Read + Send + 'static,
+    from: Stream,
+    to: SyncSender<(Stream, Vec<u8>)>,
+) {
+    std::thread::spawn(move || {
+        let mut buffer = vec![0; CHUNK];
+        loop {
+            match stream.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(count) => {
+                    if to.send((from, buffer[..count].to_vec())).is_err() {
+                        break;
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
+        }
+    });
+}
+
+/// Ends `child`, which has not ended within its bound, through its own handle, and waits for it for
+/// at most [`END_BOUND`] while its streams go on being read. Returns how it ended, or `None` when it
+/// was not collected in time.
+fn end(child: &mut Child, collected: &mut Collected) -> Option<ExitStatus> {
+    let _ = child.kill();
+    let by = Instant::now() + END_BOUND;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(status),
+            Ok(None) | Err(_) if Instant::now() < by => collected.take(POLL),
+            Ok(None) | Err(_) => return None,
+        }
+    }
+}
+
+/// Adds `line` to `log` as a line of its own.
+fn add_line(log: &mut String, line: &str) {
+    if !log.is_empty() && !log.ends_with('\n') {
+        log.push('\n');
+    }
+    log.push_str(line);
+    log.push('\n');
 }
 
 /// Runs the one `#[ignore]`d fixture `name` of the test program at `program` with `options`, and says
-/// what it did.
+/// what it did. The program is let run for `bound`, counted from its start to the end that
+/// `try_wait` shows, and is then ended. Its streams are read while it runs, and after its end until
+/// both have closed or [`OUTPUT_BOUND`] has passed.
 fn run_fixture_command(
     program: &Path,
     name: &str,
     options: &[&str],
     environment: &[(&str, Option<&OsStr>)],
+    bound: Duration,
 ) -> FixtureRun {
     // The program names a test without its crate: `module_path!()` begins with the crate's name.
     let name = name.split_once("::").map_or(name, |(_, rest)| rest);
@@ -281,28 +478,57 @@ fn run_fixture_command(
             None => command.env_remove(variable),
         };
     }
-    let output = command
-        .output()
+    let begun = Instant::now();
+    let mut child = command
+        .spawn()
         .unwrap_or_else(|error| panic!("the fixture {name} could not be started: {error}"));
-    let mut log = format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let passed = output.status.success() && log.contains("test result: ok. 1 passed;");
-    if !output.status.success() {
-        if !log.is_empty() && !log.ends_with('\n') {
-            log.push('\n');
+    let mut collected = Collected::start(&mut child);
+    let ended = loop {
+        collected.take(POLL);
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if begun.elapsed() < bound => {}
+            Ok(None) => break None,
+            // Where the child cannot be waited for, nothing is sent to it: its number may name
+            // another process by now.
+            Err(error) => panic!("the fixture {name} could not be waited for: {error}"),
         }
-        log.push_str(&format!(
-            "the program of fixture {name} did not end with success: {}\n",
-            output.status
-        ));
+    };
+    let late = ended.is_none();
+    let status = ended.or_else(|| end(&mut child, &mut collected));
+    let cut = !collected.finish(OUTPUT_BOUND);
+    let mut log = collected.log();
+    let passed = !late
+        && status.is_some_and(|status| status.success())
+        && log.contains("test result: ok. 1 passed;");
+    if cut {
+        add_line(
+            &mut log,
+            &format!(
+                "the output of fixture {name} may be cut: a process that the fixture started still held it open {OUTPUT_BOUND:?} after the program ended"
+            ),
+        );
+    }
+    if late {
+        let line = match status {
+            Some(_) => {
+                format!("the fixture {name} did not end within {bound:?} and the helper ended it")
+            }
+            None => format!(
+                "the fixture {name} did not end within {bound:?}; the helper tried to end it, and the program was not collected"
+            ),
+        };
+        add_line(&mut log, &line);
+    } else if let Some(status) = status.filter(|status| !status.success()) {
+        add_line(
+            &mut log,
+            &format!("the program of fixture {name} did not end with success: {status}"),
+        );
     }
     FixtureRun {
         passed,
         log,
-        status: output.status,
+        status,
     }
 }
 

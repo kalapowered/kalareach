@@ -6,6 +6,7 @@
 //! program cannot change its own environment.
 
 use std::path::Path;
+use std::time::Duration;
 
 use kr_ipc::testing::account_launchd::{REFUSAL, VARIABLE, refusal_given};
 
@@ -694,7 +695,7 @@ fn a_fixture_program_that_did_not_end_with_success_says_how_it_ended() {
         &[],
     );
     assert!(!killed.passed);
-    assert_eq!(killed.status.signal(), Some(9));
+    assert_eq!(killed.status.and_then(|status| status.signal()), Some(9));
     assert_eq!(
         killed.log,
         "the program of fixture the_fixture did not end with success: signal: 9 (SIGKILL)\n"
@@ -706,7 +707,7 @@ fn a_fixture_program_that_did_not_end_with_success_says_how_it_ended() {
         &[],
     );
     assert!(!failed.passed);
-    assert_eq!(failed.status.code(), Some(3));
+    assert_eq!(failed.status.and_then(|status| status.code()), Some(3));
     assert_eq!(
         failed.log,
         "said\nthe program of fixture b did not end with success: exit status: 3\n"
@@ -717,6 +718,124 @@ fn a_fixture_program_that_did_not_end_with_success_says_how_it_ended() {
         "the_fixture",
         &[],
     );
-    assert!(passed.passed && passed.status.success());
+    assert!(passed.passed && passed.status.is_some_and(|status| status.success()));
     assert_eq!(passed.log, "test result: ok. 1 passed;\n");
+}
+
+/// A fixture that has not ended within its bound is ended by the helper: the run did not pass, the
+/// last line of its log names the bound, and the program's status is the kill that ended it.
+#[test]
+fn a_fixture_that_outlives_its_bound_is_ended_and_does_not_pass() {
+    use kr_ipc::testing::account_launchd::run_fixture_within;
+
+    let bound = Duration::from_secs(2);
+    let run = run_fixture_within(
+        concat!(module_path!(), "::the_fixture_that_sleeps_past_its_bound"),
+        bound,
+    );
+    assert!(!run.passed, "{}", run.log);
+    let last = run.log.lines().last().unwrap_or_default();
+    assert!(
+        last.contains(&format!("did not end within {bound:?}")),
+        "{}",
+        run.log
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt as _;
+
+        assert_eq!(
+            run.status.and_then(|status| status.signal()),
+            Some(9),
+            "{}",
+            run.log
+        );
+    }
+}
+
+#[test]
+#[ignore = "run by a child of the case"]
+fn the_fixture_that_sleeps_past_its_bound() {
+    std::thread::sleep(Duration::from_secs(20));
+}
+
+/// How many bytes the fixture below writes to each stream: far more than a pipe holds.
+const GREAT: usize = 4 * 1024 * 1024;
+
+/// A fixture that writes far more than a pipe holds to each stream and ends in time passes, and its
+/// log holds every byte: the helper reads both streams while the program runs, so that neither
+/// holds the program.
+#[test]
+fn a_fixture_that_writes_more_than_a_pipe_holds_on_each_stream_is_read_whole() {
+    use kr_ipc::testing::account_launchd::run_fixture_within;
+
+    let run = run_fixture_within(
+        concat!(module_path!(), "::the_fixture_that_writes_a_great_deal"),
+        Duration::from_secs(20),
+    );
+    let last = run.log.lines().last().unwrap_or_default();
+    assert!(run.passed, "{last}");
+    assert_eq!(run.log.matches('#').count(), GREAT, "{last}");
+    assert_eq!(run.log.matches('%').count(), GREAT, "{last}");
+}
+
+#[test]
+#[ignore = "run by a child of the case"]
+fn the_fixture_that_writes_a_great_deal() {
+    use std::io::Write as _;
+
+    // The error stream first: a helper that read the output stream to its end before it looked at
+    // this one would hold the program here for good.
+    let mut error = std::io::stderr().lock();
+    error
+        .write_all(&vec![b'%'; GREAT])
+        .expect("writes the error stream");
+    error.flush().expect("flushes the error stream");
+    let mut output = std::io::stdout().lock();
+    output
+        .write_all(&vec![b'#'; GREAT])
+        .expect("writes the output stream");
+    output.flush().expect("flushes the output stream");
+}
+
+/// A process that a fixture started and left running holds the fixture's streams open after the
+/// fixture has ended. The helper returns what the fixture wrote, the run still reads as passed, and
+/// the log says that the output may be cut.
+#[test]
+#[cfg(unix)]
+fn a_process_that_a_fixture_leaves_holding_its_streams_does_not_hold_the_helper() {
+    use kr_ipc::testing::account_launchd::run_fixture_within;
+
+    let run = run_fixture_within(
+        concat!(
+            module_path!(),
+            "::the_fixture_that_leaves_a_process_holding_its_streams"
+        ),
+        Duration::from_secs(20),
+    );
+    assert!(run.passed, "{}", run.log);
+    assert!(run.log.contains("written before the end"), "{}", run.log);
+    let last = run.log.lines().last().unwrap_or_default();
+    assert!(last.contains("may be cut"), "{}", run.log);
+}
+
+#[test]
+#[ignore = "run by a child of the case"]
+#[cfg(unix)]
+fn the_fixture_that_leaves_a_process_holding_its_streams() {
+    use std::io::Write as _;
+
+    let mut output = std::io::stdout().lock();
+    output
+        .write_all(b"written before the end\n")
+        .expect("writes the output stream");
+    output.flush().expect("flushes the output stream");
+    drop(output);
+    // The shell starts a `sleep` in the background and ends. The `sleep` keeps both streams of this
+    // program and ends by itself.
+    let shell = std::process::Command::new("sh")
+        .args(["-c", "sleep 30 &"])
+        .status()
+        .expect("runs the shell");
+    assert!(shell.success());
 }
