@@ -1,0 +1,405 @@
+name: proof-changeset-apply-1
+
+# Runs the change-set `apply` test program on a macOS runner again and again, to catch the one case
+# that failed once there: `an_apply_never_writes_what_the_destination_keeps_its_own_data_in`. It
+# adopts a checkout whose Git directory is kept apart (`.git` is a file that names `meta`), and once
+# Git said that `meta` is not a Git directory. A step below adds to that case a report that is
+# printed only when the adoption is refused, and the job runs the program whole until it is red.
+on:
+  push:
+    branches: ['proof/changeset-apply-1']
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  proof:
+    name: apply program on macOS
+    runs-on: macos-15
+    timeout-minutes: 330
+    env:
+      KR_ALLOW_ACCOUNT_LAUNCHD: "1"
+    steps:
+      - name: Check out
+        timeout-minutes: 5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: Put Apple's Git first
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          newest=""
+          newest_version=""
+          for developer in /Applications/Xcode_*.app/Contents/Developer; do
+            application="${developer%/Contents/Developer}"
+            # The image gives each Xcode more than one name; the others are links to the same one.
+            if [ -L "$application" ] || [ ! -x "$developer/usr/bin/git" ]; then
+              continue
+            fi
+            version="$("$developer/usr/bin/git" --version | awk '{ print $3 }')"
+            later="$(printf '%s\n%s\n' "${newest_version:-0}" "$version" | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)"
+            if [ -z "$newest" ] || { [ "$later" = "$version" ] && [ "$version" != "$newest_version" ]; }; then
+              newest="$developer/usr/bin/git"
+              newest_version="$version"
+            fi
+          done
+          if [ -z "$newest" ]; then
+            echo "no Xcode on this runner has a Git in it" >&2
+            exit 1
+          fi
+          directory="$RUNNER_TEMP/apple-git"
+          mkdir -p "$directory"
+          printf '%s\n' '#!/bin/sh' "exec \"$newest\" \"\$@\"" > "$directory/git"
+          chmod +x "$directory/git"
+          echo "$directory" >> "$GITHUB_PATH"
+          cat "$directory/git"
+          "$directory/git" --version
+          "$directory/git" --exec-path
+
+      - name: Install the pinned toolchain
+        timeout-minutes: 5
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+          cargo --version
+
+      - name: Restore the cargo cache
+        id: cargo-cache
+        timeout-minutes: 10
+        uses: ./.github/actions/cargo-cache-restore
+        with:
+          name: macos-tests-1
+          fallback-name: macos
+
+      - name: Fetch the crates of every target
+        timeout-minutes: 10
+        run: cargo fetch --locked
+
+      # The report is built into the test file by this patch, which is made for the one version of
+      # the file named below. It prints only when the variable KR_SPLIT_LAYOUT_PROBE is set and the
+      # adoption is refused; it names no environment value and no process but Git's.
+      - name: Add the report to the case
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          expected=2d637c3f2ef845c37296208da1ea290cb55dd176
+          found="$(git hash-object crates/kr-changeset/tests/apply.rs)"
+          if [ "$found" != "$expected" ]; then
+            echo "the test file is not the version the report was made for: $found" >&2
+            exit 1
+          fi
+          cat > "$RUNNER_TEMP/report.patch" <<'REPORT_PATCH_END'
+          diff --git a/crates/kr-changeset/tests/apply.rs b/crates/kr-changeset/tests/apply.rs
+          index 2d637c3f2e..86818f5249 100644
+          --- a/crates/kr-changeset/tests/apply.rs
+          +++ b/crates/kr-changeset/tests/apply.rs
+          @@ -2003,0 +2004,7 @@ fn an_apply_never_writes_what_the_destination_keeps_its_own_data_in() {
+          +        split_probe_say(|| {
+          +            format!(
+          +                "source {name}: exists {}; size {:?}",
+          +                from.exists(),
+          +                from.metadata().map(|data| data.len())
+          +            )
+          +        });
+          @@ -2005,0 +2013,10 @@ fn an_apply_never_writes_what_the_destination_keeps_its_own_data_in() {
+          +            split_probe_say(|| {
+          +                format!(
+          +                    "copy {name}: size {:?}",
+          +                    destination
+          +                        .join("meta")
+          +                        .join(name)
+          +                        .metadata()
+          +                        .map(|data| data.len())
+          +                )
+          +            });
+          @@ -2016 +2033,14 @@ fn an_apply_never_writes_what_the_destination_keeps_its_own_data_in() {
+          -    let workspace = fixture.workspace("split-destination");
+          +    split_probe_break(&destination);
+          +    split_probe_report("before the adoption", &destination, false);
+          +    let workspace = if split_probe_enabled() {
+          +        match fixture.try_adopt("split-destination") {
+          +            Ok(project) => fixture.shared_workspace(project, "split-destination"),
+          +            Err(refusal) => {
+          +                println!("the adoption was refused: {refusal}");
+          +                split_probe_report("after the refusal", &destination, true);
+          +                fixture.workspace("split-destination")
+          +            }
+          +        }
+          +    } else {
+          +        fixture.workspace("split-destination")
+          +    };
+          @@ -2038,0 +2069,180 @@ fn an_apply_never_writes_what_the_destination_keeps_its_own_data_in() {
+          +/// True when `KR_SPLIT_LAYOUT_PROBE` is set: the case then says what the split layout looked like
+          +/// when the adoption refused it. A value other than the names below only switches the report on.
+          +#[cfg(not(windows))]
+          +fn split_probe_enabled() -> bool {
+          +    std::env::var_os("KR_SPLIT_LAYOUT_PROBE").is_some()
+          +}
+          +
+          +/// Prints one line of the report, built only when the report is on.
+          +#[cfg(not(windows))]
+          +fn split_probe_say(line: impl FnOnce() -> String) {
+          +    if split_probe_enabled() {
+          +        println!("{}", line());
+          +    }
+          +}
+          +
+          +/// Breaks the split layout the way `KR_SPLIT_LAYOUT_PROBE` names, right before the adoption.
+          +#[cfg(not(windows))]
+          +fn split_probe_break(destination: &Path) {
+          +    let meta = destination.join("meta");
+          +    match std::env::var("KR_SPLIT_LAYOUT_PROBE").as_deref() {
+          +        Ok("head-absent") => std::fs::remove_file(meta.join("HEAD")).expect("HEAD is removed"),
+          +        Ok("head-empty") => std::fs::write(meta.join("HEAD"), b"").expect("HEAD is emptied"),
+          +        Ok("commondir-absent") => {
+          +            std::fs::remove_file(meta.join("commondir")).expect("commondir is removed");
+          +        }
+          +        _ => {}
+          +    }
+          +}
+          +
+          +/// The names in one folder, sorted, with a slash after each folder.
+          +#[cfg(not(windows))]
+          +fn split_probe_names(folder: &Path) -> String {
+          +    let entries = match std::fs::read_dir(folder) {
+          +        Ok(entries) => entries,
+          +        Err(error) => return format!("unreadable: {error}"),
+          +    };
+          +    let mut names: Vec<String> = entries
+          +        .filter_map(Result::ok)
+          +        .map(|entry| {
+          +            let mut name = entry.file_name().to_string_lossy().into_owned();
+          +            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+          +                name.push('/');
+          +            }
+          +            name
+          +        })
+          +        .collect();
+          +    names.sort();
+          +    names.join(" ")
+          +}
+          +
+          +/// The bytes of one file of the case's own folder, or what stopped the read.
+          +#[cfg(not(windows))]
+          +fn split_probe_bytes(path: &Path) -> String {
+          +    match std::fs::read(path) {
+          +        Ok(bytes) => format!(
+          +            "{} bytes {:?}",
+          +            bytes.len(),
+          +            String::from_utf8_lossy(&bytes)
+          +        ),
+          +        Err(error) => format!("unreadable: {error}"),
+          +    }
+          +}
+          +
+          +/// The processes whose program is `git` or starts with `git-`: the number, the parent's number, the
+          +/// time it has run and its arguments cut at 120 characters. No other process is named.
+          +#[cfg(not(windows))]
+          +fn split_probe_git_processes() -> String {
+          +    let output = match std::process::Command::new("ps")
+          +        .args(["-ww", "-ax", "-o", "pid=,ppid=,etime=,command="])
+          +        .output()
+          +    {
+          +        Ok(output) => output,
+          +        Err(error) => return format!("    ps did not start: {error}"),
+          +    };
+          +    let lines: Vec<String> = String::from_utf8_lossy(&output.stdout)
+          +        .lines()
+          +        .filter_map(|line| {
+          +            let mut fields = line.split_whitespace();
+          +            let (pid, parent, elapsed) = (fields.next()?, fields.next()?, fields.next()?);
+          +            let program = fields.next()?;
+          +            let name = program.rsplit('/').next().unwrap_or(program);
+          +            if name != "git" && !name.starts_with("git-") {
+          +                return None;
+          +            }
+          +            let arguments: Vec<&str> = fields.collect();
+          +            let arguments: String = arguments.join(" ").chars().take(120).collect();
+          +            Some(format!(
+          +                "    process {pid} parent {parent} running {elapsed}: {name} {arguments}"
+          +            ))
+          +        })
+          +        .take(40)
+          +        .collect();
+          +    if lines.is_empty() {
+          +        "    none".to_owned()
+          +    } else {
+          +        lines.join("\n")
+          +    }
+          +}
+          +
+          +/// Prints what a reader needs when the adoption of the split destination is refused: the names,
+          +/// the files that make `meta` a Git directory and, once refused, the names of this process's `GIT_`
+          +/// variables (never their values), Git's own answer to the adoption's query and the Git processes.
+          +#[cfg(not(windows))]
+          +fn split_probe_report(when: &str, destination: &Path, with_git: bool) {
+          +    if !split_probe_enabled() {
+          +        return;
+          +    }
+          +    let real = std::fs::canonicalize(destination).unwrap_or_else(|_| destination.to_path_buf());
+          +    println!("split layout {when}:");
+          +    println!(
+          +        "  folder {} ({} characters); real path {} ({} characters)",
+          +        destination.display(),
+          +        destination.display().to_string().chars().count(),
+          +        real.display(),
+          +        real.display().to_string().chars().count()
+          +    );
+          +    println!("  destination: {}", split_probe_names(destination));
+          +    println!(
+          +        "  common: {}",
+          +        split_probe_names(&destination.join("common"))
+          +    );
+          +    println!("  meta: {}", split_probe_names(&destination.join("meta")));
+          +    println!("  .git: {}", split_probe_bytes(&destination.join(".git")));
+          +    println!(
+          +        "  meta/HEAD: {}",
+          +        split_probe_bytes(&destination.join("meta/HEAD"))
+          +    );
+          +    println!(
+          +        "  meta/commondir: {}",
+          +        split_probe_bytes(&destination.join("meta/commondir"))
+          +    );
+          +    println!(
+          +        "  common/HEAD: {}",
+          +        split_probe_bytes(&destination.join("common/HEAD"))
+          +    );
+          +    if !with_git {
+          +        return;
+          +    }
+          +    let mut names: Vec<String> = std::env::vars_os()
+          +        .filter_map(|(name, _)| name.into_string().ok())
+          +        .filter(|name| name.starts_with("GIT_"))
+          +        .collect();
+          +    names.sort();
+          +    println!(
+          +        "  variables of this process that start with GIT_: {}",
+          +        names.join(" ")
+          +    );
+          +    let output = std::process::Command::new("git")
+          +        .arg("-C")
+          +        .arg(destination)
+          +        .args([
+          +            "rev-parse",
+          +            "--path-format=absolute",
+          +            "--git-common-dir",
+          +            "--absolute-git-dir",
+          +            "--show-toplevel",
+          +            "--is-inside-work-tree",
+          +        ])
+          +        .env_clear()
+          +        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+          +        .env("GIT_CONFIG_NOSYSTEM", "1")
+          +        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+          +        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+          +        .output();
+          +    match output {
+          +        Ok(output) => {
+          +            let said = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+          +            println!(
+          +                "  git rev-parse: exit {:?}; stderr {:?} ({} characters); stdout {:?}",
+          +                output.status.code(),
+          +                said,
+          +                said.chars().count(),
+          +                String::from_utf8_lossy(&output.stdout).trim()
+          +            );
+          +        }
+          +        Err(error) => println!("  git rev-parse did not start: {error}"),
+          +    }
+          +    println!("  git processes:\n{}", split_probe_git_processes());
+          +}
+          +
+          REPORT_PATCH_END
+          git apply --unidiff-zero --check "$RUNNER_TEMP/report.patch"
+          git apply --unidiff-zero "$RUNNER_TEMP/report.patch"
+          git diff --stat
+
+      - name: Build the test program
+        timeout-minutes: 60
+        run: cargo test --locked -p kr-changeset --test apply --no-run
+
+      # The gate's macOS leg runs this program whole, beside its other programs, and skips the one
+      # case that needs another file system. The program runs whole up to 150 times or 200 minutes,
+      # and stops at the first red or the first refusal; then the case runs alone 200 times, up to 30 minutes.
+      - name: Run the program whole, then the case alone
+        timeout-minutes: 240
+        env:
+          KR_REQUIRE_SECOND_GROUP: "1"
+          KR_SPLIT_LAYOUT_PROBE: report
+        run: |
+          set -uo pipefail
+          case_name=an_apply_never_writes_what_the_destination_keeps_its_own_data_in
+          skipped=a_staged_name_on_another_filesystem_is_left_where_it_is_whatever_its_numbers
+          whole_max=${WHOLE_MAX:-150}
+          whole_seconds=$((200 * 60))
+          alone_max=${ALONE_MAX:-200}
+          alone_seconds=$((30 * 60))
+          output="$RUNNER_TEMP/apply-run.txt"
+          whole_runs=0
+          whole_red=0
+          alone_runs=0
+          alone_red=0
+          refusals=0
+          show_red() {
+            echo "::group::output of the red run"
+            if /usr/bin/grep -q '^failures:' "$output"; then
+              awk '/^failures:/ { on = 1 } on' "$output"
+            else
+              tail -n 80 "$output"
+            fi
+            echo "::endgroup::"
+          }
+          # A run can be green after a refusal: the case asks for the adoption again after its report. So
+          # each run also prints what the cases that passed wrote, and a run that reported a refusal counts.
+          show_refusal() {
+            echo "::group::what the case wrote in a run that reported a refusal"
+            awk -v name="$case_name" 'index($0, "---- " name " stdout ----") == 1 { on = 1; next } /^---- / || /^(successes|failures):$/ { on = 0 } on' "$output"
+            echo "::endgroup::"
+          }
+          echo "== the program whole, at most $whole_max runs and 200 minutes, stopping at the first red"
+          started=$SECONDS
+          while [ "$whole_runs" -lt "$whole_max" ] && [ $((SECONDS - started)) -lt "$whole_seconds" ]; do
+            whole_runs=$((whole_runs + 1))
+            cargo test --locked -p kr-changeset --test apply -- --skip "$skipped" --show-output > "$output" 2>&1
+            code=$?
+            echo "run $whole_runs exit $code"
+            if /usr/bin/grep -q '^the adoption was refused' "$output"; then
+              refusals=$((refusals + 1))
+              echo "run $whole_runs reported a refusal"
+            fi
+            if [ "$code" -ne 0 ]; then
+              whole_red=$((whole_red + 1))
+              show_red
+              break
+            fi
+            if [ "$refusals" -gt 0 ]; then
+              show_refusal
+              break
+            fi
+          done
+          echo "== the case alone, at most $alone_max runs and 30 minutes"
+          started=$SECONDS
+          while [ "$alone_runs" -lt "$alone_max" ] && [ $((SECONDS - started)) -lt "$alone_seconds" ]; do
+            alone_runs=$((alone_runs + 1))
+            cargo test --locked -p kr-changeset --test apply -- --exact "$case_name" --show-output > "$output" 2>&1
+            code=$?
+            echo "run $alone_runs exit $code"
+            if /usr/bin/grep -q '^the adoption was refused' "$output"; then
+              refusals=$((refusals + 1))
+              echo "run $alone_runs reported a refusal"
+              if [ "$code" -eq 0 ] && [ "$refusals" -le 3 ]; then
+                show_refusal
+              fi
+            fi
+            if [ "$code" -ne 0 ]; then
+              alone_red=$((alone_red + 1))
+              if [ "$alone_red" -le 3 ]; then
+                show_red
+              fi
+            fi
+          done
+          echo "whole: $whole_runs runs, $whole_red red; alone: $alone_runs runs, $alone_red red; runs that reported a refusal: $refusals"
+          [ $((whole_red + alone_red + refusals)) -eq 0 ]
