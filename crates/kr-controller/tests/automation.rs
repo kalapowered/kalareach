@@ -11697,10 +11697,12 @@ async fn a_specification_that_does_not_fit_is_refused_and_leaves_nothing_behind(
     assert_eq!(repeat.code, ErrorCode::ResourceUnavailable, "{repeat:?}");
 }
 
-/// Runs a refusal that settles after its create has stopped: the worker has claimed and the host
-/// holds the rendezvous before it builds the specification, the create stops (it waits out its
-/// time, or its task is aborted), and only then does the specification fail to fit. Where a
-/// process can be held the worker is stopped throughout.
+/// Runs a refusal that settles when its create's caller no longer matters: the worker has claimed
+/// and the host holds the rendezvous before it builds the specification. Then either the create
+/// waits out its time, or the client's task that sent it is aborted, which ends the client's
+/// connection and leaves the daemon's create waiting in line, since the daemon does not cancel a
+/// create when its connection ends. Only then does the specification fail to fit. Where a process
+/// can be held the worker is stopped throughout.
 async fn a_refusal_that_settles_after_its_create_stopped(
     abort_the_create: bool,
 ) -> SettledAfterTheCreateStopped {
@@ -11807,8 +11809,10 @@ async fn a_refusal_after_the_create_has_stopped_ends_the_registration_when_the_w
     );
 }
 
-/// The same when the create's task was aborted: the refusal starts the watch that the create, which
-/// started none, would have started.
+/// The same when the client's task that sent the create was aborted: the daemon's create goes on
+/// waiting, so the refusal settles while it still waits, and the registration still ends with the
+/// worker's process. A create whose own future is dropped is covered by the unit case of a refusal
+/// after its create was dropped.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_refusal_after_the_create_was_aborted_ends_the_registration_when_the_worker_has_ended() {
     let settled = a_refusal_that_settles_after_its_create_stopped(true).await;
