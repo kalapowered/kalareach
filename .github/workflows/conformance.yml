@@ -53,9 +53,9 @@ jobs:
     # tests, took 13,827 seconds (230 minutes), and the report step used 232 of its 240 minutes
     # (11:10 to 15:02 UTC), which leaves 8 minutes, 3 percent, of room. Part 2
     # is every other step, the worker's build (127 seconds) first: that build and steps 3 to 31
-    # took 3,526 seconds (59 minutes) on that night, step 32 had run for 125 seconds when the limit
+    # took 3,526 seconds (59 minutes) on 21 November, step 32 had run for 125 seconds when the limit
     # ended it, and steps 33 and 34 did not run, so part 2's time is not fully measured; it also
-    # compiles what part 1's workspace run compiled for it before, which no step of that night
+    # compiles what part 1's workspace run compiled for it before, which no step of 21 November
     # shows, and the first run of the two parts says it. The report's 240 minutes are the limit of
     # the single job that it was, and the job's own 358 are 18 over the 340 it had before the
     # summary's four steps took 8 minutes of their own and the disk steps 9 more, with 1 minute
