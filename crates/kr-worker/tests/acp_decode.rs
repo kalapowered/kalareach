@@ -571,27 +571,29 @@ fn kr_req_12_27_a_call_too_large_to_keep_is_shown_with_a_notice_and_kept_nowhere
     );
 }
 
-/// KR-REQ-12.27: a tool call that ends at once, or an update that ends an open call, is shown with
-/// the same notice when its id, status and kind alone are more than the bound, though no record
-/// would stay for it either way.
+/// KR-REQ-12.27: a tool call that ends at once, and an update that ends an open call, are shown
+/// alone when their id, status and kind are more than the bound, at any size: a call that ended
+/// keeps no record that a later update could join, so there is no notice, and no record stays.
 #[test]
-fn kr_req_12_27_a_terminal_call_too_large_to_keep_is_shown_with_a_notice() {
+fn kr_req_12_27_a_call_that_ends_is_shown_alone_whatever_its_size() {
     let huge = "k".repeat(MAX_ENTRY_TEXT_BYTES);
+    let just_over = "k".repeat(MAX_ENTRY_TEXT_BYTES - "call_3completed".len() + 1);
     let id = json!("call_2");
     let delivered = delivered!([
         call("call_1", "completed", &huge, "Read"),
         call("call_2", "pending", "read", "Read"),
         tool_update(&id, &json!({"status": "completed", "kind": huge})),
+        call("call_3", "completed", &just_over, ""),
     ]);
-    let expected = [
-        cut_item("tool.finished", &format!("completed | {huge} | Read")),
-        Decoded::Notice(TOO_LARGE),
-    ];
+    let expected = [cut_item(
+        "tool.finished",
+        &format!("completed | {huge} | Read"),
+    )];
     let mut decoder = Decoder::new();
     assert_eq!(
         decoder.decode(&delivered[0], false),
         expected,
-        "the call that ends at once is shown, then the notice"
+        "the call that ends at once is shown alone"
     );
     assert_eq!(decoder.open_tool_calls(), 0, "and no record stays");
     assert_eq!(items(&decoder.decode(&delivered[1], false)).len(), 1);
@@ -599,10 +601,16 @@ fn kr_req_12_27_a_terminal_call_too_large_to_keep_is_shown_with_a_notice() {
     assert_eq!(
         decoder.decode(&delivered[2], false),
         expected,
-        "the update that ends it is shown, then the notice"
+        "the update that ends it is shown alone"
     );
     assert_eq!(decoder.open_tool_calls(), 0, "and the record is removed");
     assert_eq!(decoder.open_tool_record_bytes(), 0);
+    assert_eq!(
+        decoder.decode(&delivered[3], false),
+        [item("tool.finished", &format!("completed | {just_over}"))],
+        "a call whose id, status and kind are one byte over the bound is shown whole and alone"
+    );
+    assert_eq!(decoder.open_tool_calls(), 0, "and no record stays for it");
 }
 
 /// KR-REQ-12.27: a title that the bound leaves no room for, after the id, the status and the kind,
