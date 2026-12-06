@@ -11404,12 +11404,15 @@ async fn the_create_again(
     let mut control = LocalClient::connect(&host.endpoint, LocalClientKind::Cli, build())
         .await
         .expect("connects to the control endpoint");
-    control.repeat(composed).await.unwrap_or_else(|error| {
-        Err(ProtocolError::new(
-            ErrorCode::OutcomeUnknown,
-            format!("the daemon did not answer: {error}"),
-        ))
-    })
+    tokio::time::timeout(LIVENESS, control.repeat(composed))
+        .await
+        .expect("the repeated create was answered within the liveness bound")
+        .unwrap_or_else(|error| {
+            Err(ProtocolError::new(
+                ErrorCode::OutcomeUnknown,
+                format!("the daemon did not answer: {error}"),
+            ))
+        })
 }
 
 /// A host whose creates wait `wait` for their worker, with a repository a hold can be asked for.
@@ -11533,16 +11536,16 @@ impl Refusing {
     }
 
     /// Waits until every watch over a worker's end has finished, so that a case reads the
-    /// registration once nothing is left that could still end it. The wait ends at that state: the
-    /// liveness bound only keeps a case that never gets there from running for ever, and the
-    /// assertion that follows decides.
-    async fn until_the_watches_finish(&self) {
+    /// registration once nothing is left that could still end it, and says whether they did within
+    /// the liveness bound. The wait ends at that state: the bound only keeps a case that never gets
+    /// there from running for ever, and the case asserts the answer in its own body.
+    async fn until_the_watches_finish(&self) -> bool {
         let controller = &self.host.controller;
-        let _ = held_within_liveness(|| {
+        held_within_liveness(|| {
             let phases = controller.watch_phases();
             phases.finished == phases.started
         })
-        .await;
+        .await
     }
 }
 
@@ -11565,13 +11568,17 @@ async fn until_the_refusal_pauses(
     arrived: tokio::sync::oneshot::Receiver<()>,
     create: &mut tokio::task::JoinHandle<CreateAnswer>,
 ) -> Option<String> {
-    tokio::select! {
-        reached = arrived => {
-            reached.expect("the refusal reached its pause");
-            None
+    tokio::time::timeout(LIVENESS, async {
+        tokio::select! {
+            reached = arrived => {
+                reached.expect("the refusal reached its pause");
+                None
+            }
+            answered = &mut *create => Some(format!("{answered:?}")),
         }
-        answered = &mut *create => Some(format!("{answered:?}")),
-    }
+    })
+    .await
+    .expect("the refusal reached its pause or the create was answered in time")
 }
 
 /// A process held through a descriptor, so that a signal reaches that process and never one that
@@ -11652,8 +11659,9 @@ async fn a_specification_that_does_not_fit_is_refused_and_leaves_nothing_behind(
         worker
     };
     release.send(()).expect("the refusal goes on");
-    let told = create
+    let told = tokio::time::timeout(LIVENESS, create)
         .await
+        .expect("the create was told within the liveness bound")
         .expect("the create's task ends")
         .expect_err("the create is told its launch was refused");
     assert_eq!(told.code, ErrorCode::ResourceUnavailable, "{told:?}");
@@ -11674,7 +11682,10 @@ async fn a_specification_that_does_not_fit_is_refused_and_leaves_nothing_behind(
         drop(worker);
     }
     refusing.until_the_worker_ends(&identity).await;
-    refusing.until_the_watches_finish().await;
+    assert!(
+        refusing.until_the_watches_finish().await,
+        "every watch finished"
+    );
     assert!(
         !refusing.hold_is_refused(),
         "the registration ends with the worker's process"
@@ -11713,14 +11724,16 @@ async fn a_refusal_that_settles_after_its_create_stopped(
     if abort_the_create {
         create.abort();
         assert!(
-            create
+            tokio::time::timeout(LIVENESS, create)
                 .await
+                .expect("the aborted task was joined within the liveness bound")
                 .expect_err("the create's task was aborted")
                 .is_cancelled()
         );
     } else {
-        let answered = create
+        let answered = tokio::time::timeout(LIVENESS, create)
             .await
+            .expect("the create was answered within the liveness bound")
             .expect("the create's task ends")
             .expect_err("a create that has waited its time is not told the launch");
         assert_eq!(answered.code, ErrorCode::OutcomeUnknown, "{answered:?}");
@@ -11741,10 +11754,11 @@ async fn a_refusal_that_settles_after_its_create_stopped(
     #[cfg(target_os = "linux")]
     drop(worker);
     refusing.until_the_worker_ends(&identity).await;
-    refusing.until_the_watches_finish().await;
+    let every_watch_finished = refusing.until_the_watches_finish().await;
     SettledAfterTheCreateStopped {
         refusal_paused,
         phase_at_the_pause,
+        every_watch_finished,
         #[cfg(target_os = "linux")]
         hold_refused_at_the_pause,
         hold_refused_at_the_end: refusing.hold_is_refused(),
@@ -11757,6 +11771,8 @@ struct SettledAfterTheCreateStopped {
     refusal_paused: bool,
     /// The row's phase at that pause.
     phase_at_the_pause: String,
+    /// Whether every watch over the worker's end had finished once the worker had ended.
+    every_watch_finished: bool,
     /// Whether a capture of the repository was turned away at that pause: where the worker is held
     /// stopped, its registration stands. Only where a worker can be held.
     #[cfg(target_os = "linux")]
@@ -11770,19 +11786,21 @@ struct SettledAfterTheCreateStopped {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_refusal_after_the_create_has_stopped_ends_the_registration_when_the_worker_has_ended() {
     let settled = a_refusal_that_settles_after_its_create_stopped(false).await;
-    assert!(
-        settled.refusal_paused,
-        "the refusal came to its pause once the specification was built"
-    );
+    // The row is read first: a state decides, and the wait for the pause is only a bound.
     assert_eq!(
         settled.phase_at_the_pause, "failed",
         "the refusal wrote its row after the create had stopped"
+    );
+    assert!(
+        settled.refusal_paused,
+        "the refusal came to its pause once the specification was built"
     );
     #[cfg(target_os = "linux")]
     assert!(
         settled.hold_refused_at_the_pause,
         "the registration stands while the worker's process lives"
     );
+    assert!(settled.every_watch_finished, "every watch finished");
     assert!(
         !settled.hold_refused_at_the_end,
         "the registration ends with the worker's process"
@@ -11794,19 +11812,21 @@ async fn a_refusal_after_the_create_has_stopped_ends_the_registration_when_the_w
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_refusal_after_the_create_was_aborted_ends_the_registration_when_the_worker_has_ended() {
     let settled = a_refusal_that_settles_after_its_create_stopped(true).await;
-    assert!(
-        settled.refusal_paused,
-        "the refusal came to its pause once the specification was built"
-    );
+    // The row is read first: a state decides, and the wait for the pause is only a bound.
     assert_eq!(
         settled.phase_at_the_pause, "failed",
         "the refusal wrote its row after the create had stopped"
+    );
+    assert!(
+        settled.refusal_paused,
+        "the refusal came to its pause once the specification was built"
     );
     #[cfg(target_os = "linux")]
     assert!(
         settled.hold_refused_at_the_pause,
         "the registration stands while the worker's process lives"
     );
+    assert!(settled.every_watch_finished, "every watch finished");
     assert!(
         !settled.hold_refused_at_the_end,
         "the registration ends with the worker's process"
@@ -11831,8 +11851,9 @@ async fn a_refusal_after_a_crash_closure_leaves_the_closure_and_starts_no_watch(
         .expect("the claim was committed");
     let identity = refusing.the_workers_identity();
     let worker = HeldProcess::of(&identity);
-    let answered = create
+    let answered = tokio::time::timeout(LIVENESS, create)
         .await
+        .expect("the create was answered within the liveness bound")
         .expect("the create's task ends")
         .expect_err("a create that has waited its time is not told the launch");
     assert_eq!(answered.code, ErrorCode::OutcomeUnknown, "{answered:?}");
@@ -11846,7 +11867,9 @@ async fn a_refusal_after_a_crash_closure_leaves_the_closure_and_starts_no_watch(
             "a list closed the session as a crash within {} s",
             LIVENESS.as_secs()
         );
-        let _ = all_sessions(&mut control).await;
+        tokio::time::timeout(LIVENESS, all_sessions(&mut control))
+            .await
+            .expect("the list was answered within the liveness bound");
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     assert_eq!(
@@ -11907,8 +11930,9 @@ async fn a_refusal_keeps_a_fence() {
     );
     assert_eq!(refusing.phase(), "fenced", "the refusal left the fence");
     release.send(()).expect("the refusal goes on");
-    let told = create
+    let told = tokio::time::timeout(LIVENESS, create)
         .await
+        .expect("the create was told within the liveness bound")
         .expect("the create's task ends")
         .expect_err("the create is told");
     assert_eq!(told.code, ErrorCode::ResourceUnavailable, "{told:?}");
@@ -11948,8 +11972,9 @@ async fn a_refusal_whose_registry_write_fails_leaves_the_base_result() {
         .expect_err("a repeat while the worker lives has no answer yet");
     assert_eq!(repeat.code, ErrorCode::OutcomeUnknown, "{repeat:?}");
     release.send(()).expect("the refusal goes on");
-    let told = create
+    let told = tokio::time::timeout(LIVENESS, create)
         .await
+        .expect("the create was told within the liveness bound")
         .expect("the create's task ends")
         .expect_err("the create is told");
     assert_eq!(told.code, ErrorCode::ResourceUnavailable, "{told:?}");
@@ -11962,7 +11987,9 @@ async fn a_refusal_whose_registry_write_fails_leaves_the_base_result() {
             "a list closed the session as a crash within {} s",
             LIVENESS.as_secs()
         );
-        let _ = all_sessions(&mut control).await;
+        tokio::time::timeout(LIVENESS, all_sessions(&mut control))
+            .await
+            .expect("the list was answered within the liveness bound");
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     assert_eq!(
@@ -12000,8 +12027,9 @@ async fn a_refusal_goes_on_watching_past_the_first_bound_until_the_worker_ends()
     let worker = HeldProcess::of(&identity);
     worker.stop();
     release.send(()).expect("the refusal goes on");
-    create
+    tokio::time::timeout(LIVENESS, create)
         .await
+        .expect("the create was told within the liveness bound")
         .expect("the create's task ends")
         .expect_err("the create is told");
     // The wait ends at a state: the refusal's watch is past its first bound, or it has finished.
@@ -12025,7 +12053,10 @@ async fn a_refusal_goes_on_watching_past_the_first_bound_until_the_worker_ends()
     assert!(refusing.hold_is_refused(), "the registration stands");
     drop(worker);
     refusing.until_the_worker_ends(&identity).await;
-    refusing.until_the_watches_finish().await;
+    assert!(
+        refusing.until_the_watches_finish().await,
+        "every watch finished"
+    );
     assert!(
         !refusing.hold_is_refused(),
         "the registration ends once the worker has ended"
@@ -12049,10 +12080,14 @@ async fn every_failure_after_the_claim_is_undone() {
             .host
             .controller
             .fail_the_next_step_after_the_claim(step);
-        let told = a_create_under(&refusing.host, kr_ipc::new_uuid(), &refusing.source)
-            .await
-            .expect("the create's task ends")
-            .expect_err("a create whose launch was undone is told so");
+        let told = tokio::time::timeout(
+            LIVENESS,
+            a_create_under(&refusing.host, kr_ipc::new_uuid(), &refusing.source),
+        )
+        .await
+        .expect("the create was told within the liveness bound")
+        .expect("the create's task ends")
+        .expect_err("a create whose launch was undone is told so");
         assert_eq!(
             told.code,
             ErrorCode::ResourceUnavailable,

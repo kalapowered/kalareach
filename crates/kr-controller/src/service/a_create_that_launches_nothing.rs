@@ -4873,7 +4873,10 @@ async fn a_refusal_waits_for_the_reservation_hold_before_it_writes_its_row() {
     drop(registry);
 
     drop(held);
-    refusing.await.expect("the refusal ends");
+    tokio::time::timeout(Duration::from_secs(30), refusing)
+        .await
+        .expect("the refusal ends within its bound")
+        .expect("the refusal's task ends");
     assert_eq!(
         controller
             .registry
@@ -4951,10 +4954,11 @@ async fn a_claim_that_finds_no_create_waiting_is_refused_before_it_commits() {
     };
     let folder = controller.paths.worker_dir(reservation.session_id);
     std::fs::create_dir_all(&folder).expect("the worker's folder is made");
-    assert!(
-        controller.pending.lock().await.is_empty(),
-        "no create waits for the worker"
-    );
+    let nothing_waits = tokio::time::timeout(Duration::from_secs(30), controller.pending.lock())
+        .await
+        .expect("the list of waiting creates is free within its bound")
+        .is_empty();
+    assert!(nothing_waits, "no create waits for the worker");
 
     let answered = tokio::time::timeout(
         Duration::from_secs(30),
@@ -5182,4 +5186,173 @@ async fn a_refusal_writes_its_row_before_it_tells_the_create() {
         .expect("the supervisor started the worker");
     drop(ended.stdin.take());
     ended.wait().expect("the worker ends");
+}
+
+/// A refusal that comes after its create was dropped writes the row, finds no create to tell, and
+/// starts the one watch that ends the session's registration when the worker's process has ended:
+/// the dropped create removed its entry and started no watch over the worker's end, so none else
+/// would. The case drops the create by aborting its task, which drops the create's own future, and
+/// commits the claim itself on the create's reservation, so no worker and no timer takes part.
+#[cfg(all(unix, feature = "testing"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refusal_after_its_create_was_dropped_starts_the_watch_that_ends_the_registration() {
+    const BOUND: Duration = Duration::from_secs(30);
+    let temp = kr_ipc::testing::TempHost::create();
+    let worker = Arc::new(Mutex::new(None));
+    let controller = daemon_supervised(
+        &temp,
+        temp.root().join("kr-worker"),
+        None,
+        Box::new(StartsAWorkerTheTestEnds {
+            worker: Arc::clone(&worker),
+        }),
+    )
+    .await;
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let create = tokio::spawn({
+        let controller = Arc::clone(&controller);
+        let order = a_nodes_create(
+            temp.environment_id(),
+            ActionId::new(kr_ipc::new_uuid()),
+            &asked,
+            || Ok(None),
+        );
+        async move { controller.workflow_session_create(order).await }
+    });
+
+    // The create has started its worker and waits for it to report.
+    let spawned = tokio::time::timeout(BOUND, async {
+        loop {
+            let waiting = {
+                let registry = controller.registry.lock().await;
+                registry
+                    .reservations_in(LaunchPhase::Spawned)
+                    .expect("reads the reservations")
+                    .into_iter()
+                    .find(|reservation| reservation.launcher_identity.is_some())
+            };
+            if let Some(reservation) = waiting {
+                return reservation;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the create started a worker within the bound");
+    let (reservation_id, session_id) = (spawned.reservation_id, spawned.session_id);
+    let launcher = spawned
+        .launcher_identity
+        .clone()
+        .expect("the launcher is recorded");
+    let holds = Arc::clone(controller.project().service().holds());
+    assert!(
+        holds.has_session(session_id),
+        "a process may be running, so the session counts"
+    );
+    let claimed = controller
+        .registry
+        .lock()
+        .await
+        .claim_rendezvous(
+            reservation_id,
+            *kr_crypto::keys::AuthorisationKeyPair::generate()
+                .expect("a key")
+                .public(),
+        )
+        .expect("the claim commits");
+    let (claim, _process) = an_admitted_claim(&claimed);
+
+    // The create is dropped: its task is aborted and joined, and its entry goes with it.
+    create.abort();
+    let Err(joined) = tokio::time::timeout(BOUND, create)
+        .await
+        .expect("the create's task is joined within the bound")
+    else {
+        panic!("a create whose task was aborted does not finish");
+    };
+    assert!(joined.is_cancelled(), "the create was dropped");
+    tokio::time::timeout(BOUND, async {
+        while controller
+            .pending
+            .lock()
+            .await
+            .contains_key(&reservation_id)
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the dropped create's entry was removed within the bound");
+    let watches_before = controller.watch_phases().started;
+
+    // The refusal settles after the create has gone.
+    let refused = tokio::time::timeout(
+        BOUND,
+        controller.refuse_unstarted_claim(
+            &claim,
+            launcher,
+            ControllerError::supervision("the specification does not fit"),
+        ),
+    )
+    .await
+    .expect("the refusal ends within the bound");
+    assert!(
+        refused
+            .to_string()
+            .contains("the specification does not fit"),
+        "the refusal returns the error it was given: {refused}"
+    );
+    assert_eq!(
+        controller
+            .registry
+            .lock()
+            .await
+            .reservation(reservation_id)
+            .expect("reads")
+            .expect("the row is there")
+            .phase,
+        LaunchPhase::Failed,
+        "the refusal wrote its row"
+    );
+    assert!(
+        !controller
+            .pending
+            .lock()
+            .await
+            .contains_key(&reservation_id),
+        "no create is left to tell"
+    );
+    assert_eq!(
+        controller.watch_phases().started,
+        watches_before + 1,
+        "the refusal started the one watch over the worker's end"
+    );
+
+    // The worker ends, and the watch ends the session's registration and finishes.
+    let mut ended = worker
+        .lock()
+        .expect("the record is not poisoned")
+        .take()
+        .expect("the supervisor started the worker");
+    drop(ended.stdin.take());
+    ended.wait().expect("the worker ends");
+    tokio::time::timeout(BOUND, async {
+        while holds.has_session(session_id) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the registration ended once the worker had");
+    let every_watch_finished = tokio::time::timeout(BOUND, async {
+        loop {
+            let phases = controller.watch_phases();
+            if phases.finished == phases.started {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .is_ok();
+    assert!(every_watch_finished, "every watch finished");
 }

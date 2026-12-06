@@ -499,23 +499,29 @@ async fn a_managed_create_launches_the_flags_its_package_declares() {
 
 /// Makes a managed create for zsh in `home` through the daemon and says what it is told: `Ok`
 /// where the session was created and the error's code where it was refused. The case asserts it.
+/// The wait for the daemon's answer has a bound of its own: a daemon that never answers fails the
+/// case here and does not leave it waiting.
 #[cfg(unix)]
 async fn the_managed_create_is_told(daemon: &Daemon, home: &Path) -> Result<(), ErrorCode> {
     let mut request = create(daemon.environment_id, ShellMode::Managed, Some("zsh"));
     request.cwd = Nullable::some(home.display().to_string());
-    daemon
-        .client()
-        .await
-        .mutate(
-            Method::SessionCreate,
-            ActionId::new(kr_ipc::new_uuid()),
-            target(daemon.environment_id),
-            &request,
-        )
-        .await
-        .expect("reaches the daemon")
-        .map(|_| ())
-        .map_err(|refused| refused.code)
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        daemon
+            .client()
+            .await
+            .mutate(
+                Method::SessionCreate,
+                ActionId::new(kr_ipc::new_uuid()),
+                target(daemon.environment_id),
+                &request,
+            )
+            .await
+            .expect("reaches the daemon")
+            .map(|_| ())
+            .map_err(|refused| refused.code)
+    })
+    .await
+    .expect("the daemon answers the create within the bound")
 }
 
 /// The phase the daemon's registry holds for its one reservation.
