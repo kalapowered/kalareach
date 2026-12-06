@@ -539,13 +539,60 @@ mod tests {
         assert_eq!(proxy.bytes_read(), 0);
     }
 
-    /// A `407` that the origin answers inside a tunnel that opened is the origin's own status: the
-    /// verdict on the login stays clear, and the next request is sent as before.
-    ///
-    /// Covers KR-REQ-10.02.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_407_from_the_origin_inside_a_tunnel_sets_no_verdict() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    /// Where a stand-in origin that answers `407` ends its connection.
+    #[derive(Clone, Copy)]
+    enum Closes {
+        /// Right after its answer.
+        AfterAnswer,
+        /// When the head of the next request arrives on the connection, with no answer to it.
+        AtNextRequest,
+    }
+
+    /// What a case of the origin's own `407` runs against.
+    struct Rig {
+        proxy: ConnectProxy,
+        login: ProxyCredential,
+        url: ProxyUrl,
+        client: reqwest::Client,
+        address: String,
+        /// Stops the origin when the case ends or panics.
+        stop: StopOnDrop,
+    }
+
+    /// An origin that answers the first request of each connection with a `407` of its own and
+    /// ends the connection at `closes`, the stand-in proxy that opens a tunnel to it for a login,
+    /// and a client that goes through the proxy with that login. The answer says that the origin
+    /// closes, as a server that ends a connection after an answer does, so the client opens a new
+    /// connection for its next request and writes none on a connection the origin ends. The
+    /// origin reads a request's head within a size limit of its own, and each step it takes (the
+    /// TLS handshake, the first head, the answer with its flush, the wait for a next head) ends
+    /// within a limit that is longer than the client's request time-out, or the task returns.
+    async fn origin_answering_407(closes: Closes) -> Rig {
+        use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+
+        // The legal request head here is under a kilobyte; a client that writes more is wrong, and
+        // the origin ends its connection rather than keep reading.
+        const HEAD_LIMIT: usize = 16 * 1024;
+        // The longest that any one step of the origin waits for its peer. It is derived from the
+        // client's request time-out and stands above it, so that a stall which the client's own
+        // limit names ends at the client with its error, and never first at the origin.
+        const STEP_WAIT: Duration = REQUEST_TIMEOUT.saturating_add(Duration::from_secs(5));
+
+        /// Whether a whole request head arrived, within the limit.
+        async fn read_head<S: AsyncRead + Unpin>(stream: &mut S) -> bool {
+            let mut head = Vec::new();
+            let mut chunk = [0_u8; 512];
+            while !head.ends_with(b"\r\n\r\n") {
+                match stream.read(&mut chunk).await {
+                    Ok(0) | Err(_) => return false,
+                    Ok(read) => head.extend_from_slice(&chunk[..read]),
+                }
+                if head.len() > HEAD_LIMIT {
+                    return false;
+                }
+            }
+            true
+        }
 
         let authority = tls::Authority::new("a pkarr origin authority");
         let acceptor = tokio_rustls::TlsAcceptor::from(authority.server_config("127.0.0.1"));
@@ -557,26 +604,45 @@ mod tests {
             while let Ok((stream, _)) = listener.accept().await {
                 let acceptor = acceptor.clone();
                 tokio::spawn(async move {
-                    let Ok(mut stream) = acceptor.accept(stream).await else {
+                    let Ok(Ok(mut stream)) =
+                        tokio::time::timeout(STEP_WAIT, acceptor.accept(stream)).await
+                    else {
                         return;
                     };
-                    let mut head = Vec::new();
-                    let mut chunk = [0_u8; 512];
-                    while !head.ends_with(b"\r\n\r\n") {
-                        match stream.read(&mut chunk).await {
-                            Ok(0) | Err(_) => return,
-                            Ok(read) => head.extend_from_slice(&chunk[..read]),
-                        }
+                    if !matches!(
+                        tokio::time::timeout(STEP_WAIT, read_head(&mut stream)).await,
+                        Ok(true)
+                    ) {
+                        return;
                     }
-                    let _ = stream
-                        .write_all(
-                            b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"origin\"\r\nContent-Length: 0\r\n\r\n",
-                        )
-                        .await;
+                    // The origin ends the connection, after this answer or at the next
+                    // request, and says so: an answer that does not is for a persistent
+                    // connection, and the client keeps it for its next request. The answer is
+                    // flushed, so that it leaves the TLS layer before the connection ends; the
+                    // write and the flush share one limit.
+                    let answered = tokio::time::timeout(STEP_WAIT, async {
+                        stream
+                            .write_all(
+                                b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"origin\"\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+                            )
+                            .await?;
+                        stream.flush().await
+                    })
+                    .await;
+                    if !matches!(answered, Ok(Ok(()))) {
+                        return;
+                    }
+                    if matches!(closes, Closes::AtNextRequest) {
+                        // The connection stays open for the next request, and that request's
+                        // head ends it with no answer. The wait has four ends: a whole head, a
+                        // limit of time or of size, a failed read, or the end of the stream. No
+                        // case reads which one it was: each ends the connection with no answer,
+                        // and the cases judge only what the client got from the origin.
+                        let _ = tokio::time::timeout(STEP_WAIT, read_head(&mut stream)).await;
+                    }
                 });
             }
         });
-        let _stop = StopOnDrop(origin);
         let proxy = ConnectProxy::authenticating("user", "password", "Basic").await;
         let login = login("password");
         let url = proxy
@@ -593,13 +659,81 @@ mod tests {
             .expect("a proxy the library takes")
             .build()
             .expect("a client");
-        let address = format!("https://127.0.0.1:{port}/key");
-        for _ in 0..2 {
-            let answered = get(&client, &url, &address)
-                .await
-                .expect("the origin's own answer");
+        Rig {
+            proxy,
+            login,
+            url,
+            client,
+            address: format!("https://127.0.0.1:{port}/key"),
+            stop: StopOnDrop(origin),
+        }
+    }
+
+    /// A `407` that the origin answers inside a tunnel that opened is the origin's own status: the
+    /// verdict on the login stays clear, and the next request is sent as before. The origin closes
+    /// after its answer and says so, so the second request goes through a new tunnel with the same
+    /// login, and the case does not order the client's pool against the end of the stream.
+    ///
+    /// Covers KR-REQ-10.02.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_407_from_the_origin_inside_a_tunnel_sets_no_verdict() {
+        let Rig {
+            proxy,
+            login,
+            url,
+            client,
+            address,
+            stop: _stop,
+        } = origin_answering_407(Closes::AfterAnswer).await;
+        for n in 1..=2 {
+            let answered = match get(&client, &url, &address).await {
+                Ok(answered) => answered,
+                Err(error) => panic!(
+                    "request {n} of 2: the origin's own answer: {error:?}; the logins so far: {:?}",
+                    proxy.logins()
+                ),
+            };
             assert_eq!(answered.status().as_u16(), 407);
             assert_eq!(login.stopped(), None, "the origin's 407 is not the proxy's");
+        }
+        assert!(
+            proxy.logins().iter().all(|login| *login == Login::Right),
+            "{:?}",
+            proxy.logins()
+        );
+    }
+
+    /// A `407` from an origin that ends its connection at the next request's head, with no answer
+    /// to it: the verdict on the login stays clear, and the next request is sent as before. The
+    /// case runs on one thread and reads each answer whole. For an answer that does not say that
+    /// the origin closes, the first connection is back in the pool before the second request asks
+    /// for one, which fixes the order that the client's pool and the end of the stream take in
+    /// the case above, and the second request is written on a connection that the origin then
+    /// ends. The origin's answer does say so, so that connection never goes into the pool and the
+    /// second request goes through a new tunnel.
+    ///
+    /// Covers KR-REQ-10.02.
+    #[tokio::test]
+    async fn a_407_from_an_origin_that_closes_at_the_next_request_sets_no_verdict() {
+        let Rig {
+            proxy,
+            login,
+            url,
+            client,
+            address,
+            stop: _stop,
+        } = origin_answering_407(Closes::AtNextRequest).await;
+        for n in 1..=2 {
+            let answered = match get(&client, &url, &address).await {
+                Ok(answered) => answered,
+                Err(error) => panic!(
+                    "request {n} of 2: the origin's own answer: {error:?}; the logins so far: {:?}",
+                    proxy.logins()
+                ),
+            };
+            assert_eq!(answered.status().as_u16(), 407);
+            assert_eq!(login.stopped(), None, "the origin's 407 is not the proxy's");
+            answered.bytes().await.expect("the complete answer");
         }
         assert!(
             proxy.logins().iter().all(|login| *login == Login::Right),

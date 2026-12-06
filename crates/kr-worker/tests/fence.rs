@@ -66,6 +66,16 @@ use kr_worker::session::{Session, SessionConfig};
 /// sixty seconds these waits had were not.
 const REAL_SHELL_LIVENESS: Duration = Duration::from_secs(120);
 
+/// How long a case waits for the worker to answer what the case itself set going: the next frame it
+/// sends the bridge, the publication of a fence the reader proved, the reply to a launch the reader
+/// accepted, or one ask of a read of a receipt. It is a liveness bound and decides nothing: the
+/// machine in these cases reads a clock that only the case moves, so its exchange, launch and write
+/// deadlines pass only when the case moves it, and no deadline of the host decides which answer
+/// comes. The wait only tells an answer that was lost from one that is late. `SOON` is too short
+/// for that on a loaded host, where the threads of the cases that run at once can go unscheduled
+/// for longer than it while the worker is right.
+const WORKER_ANSWER_LIVENESS: Duration = Duration::from_secs(60);
+
 /// How long a test waits for something that should already have happened.
 const SOON: Duration = Duration::from_secs(5);
 
@@ -193,7 +203,7 @@ impl Wired {
 
     /// Reads the next frame the worker sends the bridge, or fails.
     async fn next(&mut self) -> ToBridge {
-        tokio::time::timeout(SOON, self.bridge.recv())
+        tokio::time::timeout(WORKER_ANSWER_LIVENESS, self.bridge.recv())
             .await
             .expect("the worker answered")
             .expect("a frame")
@@ -1043,7 +1053,7 @@ async fn echoed(runtime: &SessionRuntime, keys: &[u8]) {
 
 /// Waits until the machine has published the fence its reader acknowledged.
 async fn until_fenced(runtime: &SessionRuntime) {
-    tokio::time::timeout(SOON, async {
+    tokio::time::timeout(WORKER_ANSWER_LIVENESS, async {
         while runtime.session().fence().expect("a driver").state() != FenceState::Fenced {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -7257,19 +7267,20 @@ async fn a_launch_to_a_session_that_runs_a_stock_shell_is_refused_before_it_is_d
         "{refused}"
     );
 
-    let read: kr_protocol::receipt::ActionReadResult = client
-        .request(
-            Method::ActionRead,
-            &kr_protocol::receipt::ActionReadParams {
-                action_id,
-                session_id: None,
-            },
-        )
-        .await
-        .expect("reaches the worker")
-        .expect("the receipt is read")
-        .to_typed()
-        .expect("decodes");
+    let read: kr_protocol::receipt::ActionReadResult = read_receipt(async || {
+        client
+            .request(
+                Method::ActionRead,
+                &kr_protocol::receipt::ActionReadParams {
+                    action_id,
+                    session_id: None,
+                },
+            )
+            .await
+    })
+    .await
+    .to_typed()
+    .expect("decodes");
     assert_eq!(
         read.receipt.state,
         kr_protocol::receipt::ReceiptState::Rejected,
@@ -7845,7 +7856,7 @@ async fn an_answer_queued_after_the_fence_invalidates_it_until_the_reader_proves
         )
         .await
         .expect("installs");
-    let _ = tokio::time::timeout(SOON, calling)
+    let _ = tokio::time::timeout(WORKER_ANSWER_LIVENESS, calling)
         .await
         .expect("the caller was answered");
     wired.close().await;
@@ -9790,24 +9801,365 @@ fn read_as_the_earlier_package(answer: &kr_protocol::envelope::ParamsValue) -> E
         .expect("a reader built from the 0.78 package reads the answer to a launch")
 }
 
+/// How long, counted from the first try, another try of a read of a receipt may start after the
+/// worker answered that it did not take the session in time. It is not a liveness bound: a client
+/// of the host sends an idempotent read again, at most three times, after a transient code, so a
+/// session that stays held for longer than a real client waits is a failure of the case, and this
+/// is that wait and not a ceiling for a slow machine. It does not cut a try that is under way: that
+/// one is bound by `WORKER_ANSWER_LIVENESS`.
+const RECEIPT_READ_DEADLINE: Duration = Duration::from_secs(2);
+
+/// How long a read of a receipt waits before it asks again.
+const RECEIPT_READ_PAUSE: Duration = Duration::from_millis(50);
+
+/// What the worker says of a read of a receipt that did not take the session in time, journal
+/// prefix included. The whole of it is compared and no part of it: the store's own answer holds
+/// "did not answer in time" as well, and it is a fault that a second ask must not hide.
+const RECEIPT_READ_MISSED_TAKE: &str = "the session journal is unavailable: \
+     The session did not answer in time, so the receipt was not read.";
+
+/// What the client gives back for a read: the host's answer or its refusal, or the failure of the
+/// connection.
+type ReceiptAnswer<E> =
+    Result<Result<kr_protocol::envelope::ParamsValue, kr_protocol::error::ProtocolError>, E>;
+
+/// Reads a receipt with `ask`, and asks again when the worker answered that it did not take the
+/// session in time, and for nothing else.
+///
+/// The worker gives up a read that does not get its session within a short bound, and answers
+/// `STORAGE_UNAVAILABLE` as transient. A client asks an idempotent read again for that, so the
+/// helper asks the same read again, `RECEIPT_READ_PAUSE` after each answer. The deadline of
+/// `RECEIPT_READ_DEADLINE` is taken once, before the first try, and it decides one thing: whether
+/// another try may start after a miss. At the deadline the failure gives the number of tries, the
+/// time they covered and the last refusal. Each miss says so on the process's standard error, past
+/// the output capture of a passing case, with the case's name, the try's number and the time since
+/// the first try, so that a log shows how often the take misses; the worker's diagnostics writer
+/// may drop a line, so the lines are a lower count.
+///
+/// The deadline cuts no try that is under way, and a receipt that comes after it is accepted: a
+/// loaded host answers late, and that is no fault of the worker. Each try is bound by
+/// `WORKER_ANSWER_LIVENESS` instead, which decides nothing but tells an answer that was lost from
+/// one that is late; a try with no answer by then fails the read, and the failure names the bound
+/// and the try.
+///
+/// Every other answer is the caller's at once: a receipt is returned, and a failure of the
+/// connection, a decode error, another refusal and the store's own sentence fail the read at the
+/// first try.
+async fn read_receipt<E: std::fmt::Debug>(
+    ask: impl AsyncFnMut() -> ReceiptAnswer<E>,
+) -> kr_protocol::envelope::ParamsValue {
+    try_read_receipt(ask)
+        .await
+        .unwrap_or_else(|failure| panic!("{failure}"))
+}
+
+/// [`read_receipt`] with its failure returned as text, so that a case can judge the failure itself.
+async fn try_read_receipt<E: std::fmt::Debug>(
+    mut ask: impl AsyncFnMut() -> ReceiptAnswer<E>,
+) -> Result<kr_protocol::envelope::ParamsValue, String> {
+    let started = tokio::time::Instant::now();
+    let deadline = started + RECEIPT_READ_DEADLINE;
+    let mut tries = 0_u32;
+    loop {
+        tries += 1;
+        let answer = tokio::time::timeout(WORKER_ANSWER_LIVENESS, ask())
+            .await
+            .map_err(|_| {
+                format!(
+                    "the read of the receipt had no answer within the liveness bound of {} s on \
+                     try {tries}",
+                    WORKER_ANSWER_LIVENESS.as_secs()
+                )
+            })?;
+        let refusal = match answer {
+            Ok(Ok(receipt)) => return Ok(receipt),
+            Ok(Err(refusal)) => refusal,
+            Err(error) => {
+                return Err(format!(
+                    "the read of the receipt did not reach the worker on try {tries}: {error:?}"
+                ));
+            }
+        };
+        let missed_take = refusal.code == ErrorCode::StorageUnavailable
+            && refusal.retry == kr_protocol::error::RetryCategory::Transient
+            && refusal.message == RECEIPT_READ_MISSED_TAKE;
+        if !missed_take {
+            return Err(format!(
+                "the receipt is not read on try {tries}: {refusal:?}"
+            ));
+        }
+        let covered = started.elapsed();
+        // Offered to the process's own standard error through the worker's diagnostics, which a
+        // passing case's output capture does not hold back: a miss that the case then survives is
+        // what this line is for. The writer may drop a line, so the lines are a lower count.
+        let thread = std::thread::current();
+        kr_worker::diagnostics::tell(format_args!(
+            "receipt-read-miss {} try {tries} after {} ms",
+            thread.name().unwrap_or("a thread with no name"),
+            covered.as_millis()
+        ));
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            return Err(format!(
+                "the receipt is not read after {tries} tries over {} ms, which is the deadline of \
+                 {} ms; the worker kept answering that it did not take the session in time: \
+                 {refusal:?}",
+                covered.as_millis(),
+                RECEIPT_READ_DEADLINE.as_millis()
+            ));
+        }
+        tokio::time::sleep_until((now + RECEIPT_READ_PAUSE).min(deadline)).await;
+    }
+}
+
+/// The worker's answer to a read of a receipt that did not take the session in time.
+fn a_missed_take() -> kr_protocol::error::ProtocolError {
+    kr_protocol::error::ProtocolError {
+        code: ErrorCode::StorageUnavailable,
+        message: RECEIPT_READ_MISSED_TAKE.to_owned(),
+        retry: kr_protocol::error::RetryCategory::Transient,
+        diagnostic_id: Nullable::null(),
+        link_fenced: false,
+    }
+}
+
+/// A read of a receipt whose every answer is that the worker did not take the session in time is
+/// asked again until its deadline, and then fails; the failure counts the tries.
+///
+/// The clock is paused, so the figures are exact: a try at the start and one every
+/// `RECEIPT_READ_PAUSE` up to the deadline, which is 41 tries, and the read ends at the deadline.
+/// The answerer has a count limit of its own: a helper that took a new deadline at each try would
+/// otherwise ask for ever.
+#[tokio::test(start_paused = true)]
+async fn a_receipt_read_that_misses_its_take_without_end_fails_at_its_deadline_and_counts_the_tries()
+ {
+    const SCRIPTED_ASKS_LIMIT: u32 = 100;
+    let expected_tries =
+        u32::try_from(RECEIPT_READ_DEADLINE.as_millis() / RECEIPT_READ_PAUSE.as_millis() + 1)
+            .expect("a count");
+    let started = tokio::time::Instant::now();
+    let mut asked = 0_u32;
+    let Err(failure) = try_read_receipt(async || -> ReceiptAnswer<std::convert::Infallible> {
+        asked += 1;
+        assert!(
+            asked <= SCRIPTED_ASKS_LIMIT,
+            "the read asked {asked} times and is still not at its deadline: it takes a new one at \
+             each try"
+        );
+        Ok(Err(a_missed_take()))
+    })
+    .await
+    else {
+        panic!("a take that is missed without end is no receipt");
+    };
+    assert_eq!(asked, expected_tries, "the read was asked at each pause");
+    assert!(
+        failure.contains(&format!("after {asked} tries")),
+        "the failure counts the tries, {asked}: {failure}"
+    );
+    assert_eq!(
+        started.elapsed(),
+        RECEIPT_READ_DEADLINE,
+        "the read ended at its deadline: {failure}"
+    );
+}
+
+/// The store's own sentence also says that something did not answer in time, and it is a fault: the
+/// read fails at the first answer and is not asked again.
+#[tokio::test(start_paused = true)]
+async fn a_receipt_read_refused_with_the_stores_sentence_fails_at_the_first_answer() {
+    let mut asked = 0_u32;
+    let Err(failure) = try_read_receipt(async || -> ReceiptAnswer<std::convert::Infallible> {
+        asked += 1;
+        Ok(Err(kr_protocol::error::ProtocolError {
+            message: "the session journal is unavailable: The session's store did not answer in \
+                      time, so the receipt was not read."
+                .to_owned(),
+            ..a_missed_take()
+        }))
+    })
+    .await
+    else {
+        panic!("the store's sentence is no receipt");
+    };
+    assert_eq!(asked, 1, "the read was asked once: {failure}");
+    assert!(
+        failure.contains("try 1") && failure.contains("The session's store did not answer"),
+        "the failure is the first answer, whole: {failure}"
+    );
+}
+
+/// A receipt that a script gives, which no other value of these cases equals.
+fn a_receipt_of(words: &str) -> kr_protocol::envelope::ParamsValue {
+    kr_protocol::envelope::ParamsValue::from_typed(words).expect("a value")
+}
+
+/// A read that misses its take once and is asked again returns the receipt of the second ask.
+#[tokio::test(start_paused = true)]
+async fn a_receipt_read_that_misses_its_take_once_returns_the_receipt_of_the_second_ask() {
+    let mut asked = 0_u32;
+    let result = try_read_receipt(async || -> ReceiptAnswer<std::convert::Infallible> {
+        asked += 1;
+        if asked == 1 {
+            Ok(Err(a_missed_take()))
+        } else {
+            Ok(Ok(a_receipt_of("the receipt of the second ask")))
+        }
+    })
+    .await;
+    let receipt = result.expect("the second ask gave the receipt");
+    assert!(
+        receipt == a_receipt_of("the receipt of the second ask"),
+        "the read returned the receipt that the second ask gave"
+    );
+    assert_eq!(asked, 2, "the read was asked twice");
+}
+
+/// A receipt that comes after the window for another try is accepted. The window decides whether
+/// another try starts and cuts no try that is under way: a loaded host answers late, and that is
+/// no fault of the worker.
+#[tokio::test(start_paused = true)]
+async fn a_receipt_that_comes_after_the_window_for_another_try_is_accepted() {
+    let late = RECEIPT_READ_DEADLINE + Duration::from_millis(250);
+    let started = tokio::time::Instant::now();
+    let mut asked = 0_u32;
+    let result = try_read_receipt(async || -> ReceiptAnswer<std::convert::Infallible> {
+        asked += 1;
+        if asked == 1 {
+            return Ok(Err(a_missed_take()));
+        }
+        tokio::time::sleep(late).await;
+        Ok(Ok(a_receipt_of("the late receipt")))
+    })
+    .await;
+    let receipt = result.expect("the late receipt was accepted");
+    assert!(
+        receipt == a_receipt_of("the late receipt"),
+        "the read returned the late receipt"
+    );
+    assert_eq!(asked, 2, "the read was asked twice");
+    assert_eq!(
+        started.elapsed(),
+        RECEIPT_READ_PAUSE + late,
+        "the receipt came after the window, which is what the case is about"
+    );
+    assert!(started.elapsed() > RECEIPT_READ_DEADLINE);
+}
+
+/// An ask that the worker never answers fails the read at the liveness bound, with the bound and
+/// the try in the failure; no other bound decides it. The case has a bound of its own, so a helper
+/// with none fails it in finite time: the clock is paused, and the bound is the one timer that
+/// moves it.
+#[tokio::test(start_paused = true)]
+async fn a_receipt_read_that_is_never_answered_fails_at_the_liveness_bound() {
+    let started = tokio::time::Instant::now();
+    let mut asked = 0_u32;
+    let read = tokio::time::timeout(
+        WORKER_ANSWER_LIVENESS * 2,
+        try_read_receipt(async || -> ReceiptAnswer<std::convert::Infallible> {
+            asked += 1;
+            std::future::pending().await
+        }),
+    )
+    .await
+    .expect("the helper bounds an ask that is never answered");
+    let Err(failure) = read else {
+        panic!("an ask that is never answered is no receipt");
+    };
+    assert_eq!(asked, 1, "the read was asked once: {failure}");
+    assert!(
+        failure.contains("try 1")
+            && failure.contains(&format!("{} s", WORKER_ANSWER_LIVENESS.as_secs())),
+        "the failure names the try and the bound: {failure}"
+    );
+    assert_eq!(
+        started.elapsed(),
+        WORKER_ANSWER_LIVENESS,
+        "the read ended at the liveness bound: {failure}"
+    );
+}
+
+/// A read is asked again only for the sentence of the missed take, whole, with its code and its
+/// class. Each of these answers is the caller's at the first try: a refusal that has the sentence
+/// and another code, one that has the code and the sentence and a class that is not transient, one
+/// whose message holds the sentence and more, and the failure of the connection.
+#[tokio::test(start_paused = true)]
+async fn a_receipt_read_is_asked_again_only_for_the_whole_sentence_with_its_code_and_class() {
+    let refusals = [
+        (
+            "another code",
+            kr_protocol::error::ProtocolError {
+                code: ErrorCode::EditorBusy,
+                ..a_missed_take()
+            },
+        ),
+        (
+            "a class that is not transient",
+            kr_protocol::error::ProtocolError {
+                retry: kr_protocol::error::RetryCategory::NoRetry,
+                ..a_missed_take()
+            },
+        ),
+        (
+            "the sentence and a word more",
+            kr_protocol::error::ProtocolError {
+                message: format!("{RECEIPT_READ_MISSED_TAKE} Try later."),
+                ..a_missed_take()
+            },
+        ),
+    ];
+    for (what, refusal) in refusals {
+        let mut asked = 0_u32;
+        let Err(failure) = try_read_receipt(async || -> ReceiptAnswer<std::convert::Infallible> {
+            asked += 1;
+            Ok(Err(refusal.clone()))
+        })
+        .await
+        else {
+            panic!("{what} is no receipt");
+        };
+        assert_eq!(asked, 1, "{what}: the read was asked once: {failure}");
+        assert!(
+            failure.contains("try 1"),
+            "{what}: the failure is the first answer: {failure}"
+        );
+    }
+
+    let mut asked = 0_u32;
+    let Err(failure) = try_read_receipt(async || -> ReceiptAnswer<String> {
+        asked += 1;
+        Err("the connection ended".to_owned())
+    })
+    .await
+    else {
+        panic!("a failed connection is no receipt");
+    };
+    assert_eq!(asked, 1, "the read was asked once: {failure}");
+    assert!(
+        failure.contains("try 1") && failure.contains("the connection ended"),
+        "the failure is the first answer, whole: {failure}"
+    );
+}
+
 /// What `action.read` returns as the result of `action_id`.
 async fn kept_result_of(
     client: &mut LocalClient,
     action_id: ActionId,
 ) -> kr_protocol::envelope::ParamsValue {
-    let read: kr_protocol::receipt::ActionReadResult = client
-        .request(
-            Method::ActionRead,
-            &kr_protocol::receipt::ActionReadParams {
-                action_id,
-                session_id: None,
-            },
-        )
-        .await
-        .expect("reaches the worker")
-        .expect("the receipt is read")
-        .to_typed()
-        .expect("decodes");
+    let read: kr_protocol::receipt::ActionReadResult = read_receipt(async || {
+        client
+            .request(
+                Method::ActionRead,
+                &kr_protocol::receipt::ActionReadParams {
+                    action_id,
+                    session_id: None,
+                },
+            )
+            .await
+    })
+    .await
+    .to_typed()
+    .expect("decodes");
     read.result.0.expect("the launch's result is kept")
 }
 

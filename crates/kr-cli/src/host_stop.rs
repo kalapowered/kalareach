@@ -3321,6 +3321,45 @@ pub(crate) mod tests {
         );
     }
 
+    /// A live process of a test's own making, whose program is no control daemon's. It ends by
+    /// itself after a bound; the guard ends it and collects it when the test returns or panics.
+    #[cfg(unix)]
+    struct LiveChild(std::process::Child);
+
+    #[cfg(unix)]
+    impl LiveChild {
+        fn start() -> Self {
+            Self(
+                std::process::Command::new("sleep")
+                    .arg("120")
+                    .spawn()
+                    .expect("starts a live process"),
+            )
+        }
+
+        fn id(&self) -> u32 {
+            self.0.id()
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for LiveChild {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    /// The whole text that `not_ended` writes for a stop where no process may be named: it names
+    /// no process.
+    #[cfg(unix)]
+    fn said_with_no_process_named(id: EnvironmentId, what: &Shown) -> String {
+        format!(
+            "The control daemon for environment {id} {what} after {} seconds. It may be finishing a write. If it stays, end the process that holds the lock file; the next daemon recovers as it does after a crash.",
+            END_BOUND.as_secs()
+        )
+    }
+
     /// The words of a daemon that has not ended where the answer to the stop named none name a
     /// process only as the lock file names it when the words are made, after the last look at the
     /// endpoint, and only where that process runs the daemon: the read starts nothing and stops
@@ -3341,13 +3380,7 @@ pub(crate) mod tests {
         std::fs::write(&lock, format!("{}\n", ended.id())).expect("names a process that has gone");
         let what = Shown::said("did not show whether it took the stop (x), and it has not ended");
         let said = not_ended(Which::Stop, &environment, id, &what, None).to_string();
-        assert!(
-            said.contains(
-                "If it stays, end the process that holds the lock file; the next daemon recovers as it does after a crash."
-            ),
-            "{said}"
-        );
-        assert!(!said.contains(&ended.id().to_string()), "{said}");
+        assert_eq!(said, said_with_no_process_named(id, &what));
     }
 
     /// The same for a lock file that names a live process that is no control daemon: it is not
@@ -3361,18 +3394,16 @@ pub(crate) mod tests {
         let id = environment.environment_id();
         let lock = environment.singleton_lock();
         std::fs::create_dir_all(lock.parent().expect("a state directory")).expect("a directory");
-        // This test program is a live process, and its program is not a control daemon's.
-        let own = std::process::id();
-        std::fs::write(&lock, format!("{own}\n")).expect("names a live process");
+        // A live process of this case's own: its program is not a control daemon's, and it is
+        // neither this process nor its parent, so a message may name it as the process to end.
+        let live = LiveChild::start();
+        let number = u64::from(live.id());
+        assert!(handover::may_tell_to_stop(number), "{number}");
+        identity::process_start_identity(live.id()).expect("a live process");
+        std::fs::write(&lock, format!("{number}\n")).expect("names a live process");
         let what = Shown::said("did not show whether it took the stop (x), and it has not ended");
         let said = not_ended(Which::Stop, &environment, id, &what, None).to_string();
-        assert!(
-            said.contains(
-                "If it stays, end the process that holds the lock file; the next daemon recovers as it does after a crash."
-            ),
-            "{said}"
-        );
-        assert!(!said.contains(&own.to_string()), "{said}");
+        assert_eq!(said, said_with_no_process_named(id, &what));
     }
 
     /// The ways to end the process that holds the environment name no command for a process number

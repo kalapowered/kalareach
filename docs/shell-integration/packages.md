@@ -6,9 +6,12 @@ which licence each part travels.
 
 Three of the four are built from an upstream release the manifest pins by URL and SHA-256. Nothing
 upstream is copied into this repository, except the twenty official patches of Bash 5.3, which GNU
-publishes as separate files and no tarball includes, and one fix to fish 4.9.3's install rules that
-no release contains yet: each is kept exactly as its project publishes it, and the manifest pins
-its SHA-256. What lives here is the patch sets, the bridge sources the
+publishes as separate files and no tarball includes, one fix to fish 4.9.3's install rules that
+no release contains yet, and one fix to zsh 5.9.2's line editor that the zsh-workers list carries
+and no release contains yet: the Bash and fish files are kept exactly as their project publishes
+them, and the manifest pins their SHA-256; the zsh diff is kept exactly as the list carries it, in a
+patch file with a header of this package's own, and the manifest does not pin it. What lives here
+is the patch sets, the bridge sources the
 patches bring with them, the guarded startup entry and the manifest that ties them together:
 
 ```
@@ -49,7 +52,7 @@ protocol, wraps the editor's own entry points and puts its decision on the gestu
 
 ## What Zsh changes
 
-There are six patches, against `zsh-5.9.2`.
+There are seven patches, against `zsh-5.9.2`.
 
 | Patch | Files | What it adds |
 | --- | --- | --- |
@@ -59,6 +62,7 @@ There are six patches, against `zsh-5.9.2`.
 | `0005-module-paths-from-executable` | `Src/init.c` | The default module path and function path, read from where the executable is |
 | `0006-zle-host-replies` | `Src/Zle/{zle.mdd,zle_keymap.c,zle_main.c}` | A host's answer to a terminal query, taken out of the keys before the key lookup |
 | `0007-emulate-option-scan` | `Src/options.c` | The scans of the option table that `emulate` and `emulate -l` run, with signals queued so that a trap runs after them |
+| `0008-zle-registers-guard` | `Src/Zle/zle_params.c` | The editor's `registers` hash, left as the enclosing call made it when a trap runs inside a trap |
 
 The first patch does five things, all inside `zle_main.c`:
 
@@ -142,6 +146,15 @@ there and leaves them as they were in its own array. `emulate -l` keeps the arra
 variable and has the same fault when a trap runs `emulate -l` in the middle of its scan. The patch queues
 signals for the length of each scan, so a trap runs after the scan has ended and its own `emulate` runs
 whole.
+
+The eighth patch changes no reader either. While the line editor is active, zsh makes the editor's
+parameters again before every trap, and `makezleparams` stores into the `registers` hash that
+`createspecialhash` returns. The commands of a trap that is set as a string run at the level of the
+hook that started them, so a trap that runs inside those commands finds the hash that the enclosing
+call made, `createspecialhash` returns nothing, and the store wrote through a null pointer. A trap that
+is a function runs one level deeper and makes a hash of its own. The patch stores only when a hash was
+made and leaves the enclosing call's hash as it is. It is the change that the zsh-workers list carries
+as message 55173.
 
 ## What Bash changes
 

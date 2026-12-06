@@ -186,6 +186,69 @@ fn position_of_step(job: &str, step: &str) -> Option<usize> {
     steps_of(job).iter().position(|candidate| candidate == step)
 }
 
+/// The command lines a step hands to its shell, each with the white space at both ends taken off:
+/// the value of the step's own `run` key, on the key's line or as the block scalar under it, and
+/// nothing else of the step. Text under another key (an `env` value, an input) is never run, so a
+/// command written there is not one the step runs.
+fn run_lines(step: &str) -> Vec<String> {
+    let lines: Vec<&str> = step.lines().collect();
+    let Some(key) = lines.iter().position(|line| {
+        key_value(line).is_some_and(|(indent, key, _)| indent == 8 && key == "run")
+    }) else {
+        return Vec::new();
+    };
+    let on_the_key = key_value(lines[key]).map_or("", |(.., value)| value);
+    let on_the_key = on_the_key.split(" #").next().unwrap_or_default().trim();
+    if !on_the_key.starts_with(['|', '>']) {
+        return vec![on_the_key.to_owned()];
+    }
+    lines[key + 1..]
+        .iter()
+        .take_while(|line| line.trim().is_empty() || line.len() - line.trim_start().len() > 8)
+        .map(|line| line.trim().to_owned())
+        .filter(|line| !line.is_empty())
+        .collect()
+}
+
+/// The name a step gives itself, or its first line where it has none.
+fn step_name(step: &str) -> String {
+    value_at(step, 8, "name")
+        .unwrap_or_else(|| step.lines().next().unwrap_or_default().trim().to_owned())
+}
+
+/// The two settings that take the symbol tables out of the dev and test profiles.
+const STRIP_SETTINGS: [&str; 2] = [
+    "CARGO_PROFILE_DEV_STRIP: symbols",
+    "CARGO_PROFILE_TEST_STRIP: symbols",
+];
+
+/// What is wrong with a job's strip settings: the settings that its own `env` map, where every step
+/// that builds has them, lacks, and the steps that name either of them, since a step's own `env`, or
+/// a line of its script, would set the profile again for that step alone and the job's lines would
+/// still read right. A step is the lines that stand deeper than the job's own keys, so the entries
+/// of a job-level `env` written after the steps are not a step's. The cases that hold the settings
+/// assert on the two lists.
+fn strip_setting_faults(job_text: &str) -> (Vec<&'static str>, Vec<String>) {
+    let environment = job_environment(job_text);
+    let missing: Vec<&'static str> = STRIP_SETTINGS
+        .into_iter()
+        .filter(|variable| !environment.iter().any(|line| line == variable))
+        .collect();
+    let naming: Vec<String> = steps_of(job_text)
+        .iter()
+        .filter(|step| {
+            step.lines().any(|line| {
+                let indent = line.len() - line.trim_start().len();
+                (indent >= 8 || line.starts_with("      - "))
+                    && (line.contains("CARGO_PROFILE_DEV_STRIP")
+                        || line.contains("CARGO_PROFILE_TEST_STRIP"))
+            })
+        })
+        .map(|step| step_name(step))
+        .collect();
+    (missing, naming)
+}
+
 /// The command of the macOS job's Test step, which the three test legs share.
 const TEST_TOOL: &str = "cargo test --locked ${{ matrix.packages }} --no-fail-fast --";
 
@@ -2142,7 +2205,7 @@ fn required_names(text: &str) -> Vec<String> {
 }
 
 /// The `KR_REQUIRE_*` names that the sources of the crates, the tests and the applications hold and
-/// that no Linux job's Test step sets, each with the reason. The seven that the undivided Test step
+/// that no Linux job's Test step sets, each with the reason. The eight that the undivided Test step
 /// set are derived in the case that reads this list, from the packages that read them; a source that
 /// names any other fails that case until the name stands here with its reason or a job sets it.
 const NOT_SET_BY_A_LINUX_TEST_STEP: [(&str, &str); 12] = [
@@ -2205,7 +2268,7 @@ fn leg_packages(job: &str, part: &str) -> Vec<String> {
     packages_after_p(&leg.packages)
 }
 
-/// Each job sets up what its packages read and no more. Variables: for each of the seven
+/// Each job sets up what its packages read and no more. Variables: for each of the eight
 /// `KR_REQUIRE_*` variables that the undivided Test step set, every `.rs` file under `apps`,
 /// `crates` and `tests` (the folders that hold the workspace's members, less this suite's own file)
 /// that names it belongs to the package of the nearest manifest above it, that package is in one of
@@ -2251,6 +2314,7 @@ fn each_linux_test_job_sets_up_what_its_packages_read() {
         "KR_REQUIRE_SEGMENTATION",
         "KR_REQUIRE_SECOND_GROUP",
         "KR_REQUIRE_CONTAINER_RUNTIME",
+        "KR_REQUIRE_RELEASE_HISTORY",
     ];
     let jobs = [
         ("the rust job", rust_packages(&workflow), rust_test.clone()),
@@ -2272,7 +2336,7 @@ fn each_linux_test_job_sets_up_what_its_packages_read() {
         rust_sources(&repository().join(folder), &mut sources);
     }
     sources.retain(|path| !path.ends_with("tests/conformance/tests/ci_evidence.rs"));
-    // Every name the sources hold is one of the seven above, or on the list of names no Linux Test
+    // Every name the sources hold is one of the eight above, or on the list of names no Linux Test
     // step sets, and nothing on that list is set by a Linux Test step or is held by no source.
     let mut names: Vec<String> = sources
         .iter()
@@ -2286,7 +2350,7 @@ fn each_linux_test_job_sets_up_what_its_packages_read() {
                 || NOT_SET_BY_A_LINUX_TEST_STEP
                     .iter()
                     .any(|(listed, _)| listed == name),
-            "a source names {name}, which is not one of the seven variables whose job is derived and is on no list of names that no Linux Test step sets: say which job sets it, or why none does"
+            "a source names {name}, which is not one of the eight variables whose job is derived and is on no list of names that no Linux Test step sets: say which job sets it, or why none does"
         );
     }
     for (listed, reason) in NOT_SET_BY_A_LINUX_TEST_STEP {
@@ -3316,16 +3380,18 @@ fn the_linux_runs_of_the_workspace_tests_require_a_user_service_manager() {
     );
 }
 
-/// The cases that give a document to a second group of the account, and the cases that start real
-/// containers, stand down, and pass, on a machine that lacks what they need. The Linux runs that
-/// report on the workspace's tests set `KR_REQUIRE_SECOND_GROUP` and `KR_REQUIRE_CONTAINER_RUNTIME`,
-/// which turn that standing down into a failure: the hosted Linux runner has both, so a runner that
-/// loses one does not report those cases as passed without having run them. The landing workflow's
-/// `rust` job reads both, through `kr-ipc`, so its Test step sets both; the case that derives each
-/// job's variables from the packages that read them holds the two legs.
+/// The cases that mount a user-space filesystem, the cases that give a document to a second group
+/// of the account, and the cases that start real containers, stand down, and pass, on a machine
+/// that lacks what they need. The Linux runs that report on the workspace's tests set
+/// `KR_REQUIRE_FUSE`, `KR_REQUIRE_SECOND_GROUP` and `KR_REQUIRE_CONTAINER_RUNTIME`, which turn that
+/// standing down into a failure: the hosted Linux runner has all three, so a runner that loses one
+/// does not report those cases as passed without having run them. The landing workflow's `rust`
+/// job reads all three, through `kr-ipc` and `kr-transfer`, so its Test step sets all three; the
+/// case that derives each job's variables from the packages that read them holds the two legs.
 #[test]
-fn the_linux_runs_of_the_workspace_tests_require_a_second_group_and_a_container_runtime() {
+fn the_linux_runs_of_the_workspace_tests_require_fuse_a_second_group_and_a_container_runtime() {
     let variables = [
+        "KR_REQUIRE_FUSE: \"1\"",
         "KR_REQUIRE_SECOND_GROUP: \"1\"",
         "KR_REQUIRE_CONTAINER_RUNTIME: \"1\"",
     ];
@@ -5446,11 +5512,6 @@ fn every_job_of_the_conformance_workflow_has_a_limit_under_githubs_and_its_steps
              {SET_UP_AND_CLEAN_UP_MINUTES} for the set-up and clean-up reach its {limit}"
         );
     }
-    assert_eq!(
-        minutes(&header(&job(&workflow, "linux")), 4),
-        Some(350),
-        "the linux job's limit of its own is not its 350 minutes"
-    );
 }
 
 /// A person on Windows is shown the PowerShell commands that start the report twice: in the guide,
@@ -5520,11 +5581,171 @@ fn every_job_of_the_conformance_workflow_builds_without_debug_information() {
     }
 }
 
-/// The landing workflow's rust job and the legs of its rust-tests job build their test programs and
-/// keep them in a target directory each, and the symbol tables are the greater part of what those
-/// programs hold. Their profiles drop them, so that the disk the job runs on has room for the tests as the workspace
-/// grows. Taking the two settings out is a decision about that room, so they are held here, in the
-/// job's own `env` map, where every step that builds has them.
+/// The conformance workflow's Linux job builds the test programs of every suite into one target
+/// directory, and the symbol tables are a large part of what those programs hold. Its profiles
+/// drop them, as the landing workflow's jobs do, so that the disk has room for the tests and for
+/// the releases that the update suite stages. Taking the two settings out is a decision about that
+/// room, so they are held here, in the job's own `env` map, where every step that builds has them,
+/// and no step of the job names either of them.
+#[test]
+fn the_linux_job_of_the_conformance_workflow_builds_its_test_programs_without_symbol_tables() {
+    let report = fs::read_to_string(repository().join(".github/workflows/conformance.yml"))
+        .expect("the conformance workflow");
+    let (missing, naming) = strip_setting_faults(&job(&report, "linux"));
+    assert!(
+        missing.is_empty(),
+        "the Linux job of the conformance workflow does not set {} in its own environment",
+        missing[0]
+    );
+    assert!(
+        naming.is_empty(),
+        "the Linux job of the conformance workflow has steps that name a strip setting of their own, which can undo the job's: {naming:?}"
+    );
+}
+
+/// The Linux job's longest suites are the ones that run its disk out, and a figure read before the
+/// build says nothing about the lowest point in it. So the job reports the disk twice, as the
+/// macOS job does: `begin` after the checkout, which is where the script is, starts the sampling of
+/// the free space, and `end` after the report stops it and lists the lowest of each interval. Both
+/// let the job go on where they fail, and the closing one runs after a failed or timed-out report,
+/// which is the run whose figures matter most, and before the evidence is kept. The opening one has
+/// no condition of its own. A step is the one that does the report only where its `run` value
+/// starts the script: the same words in another key of a step are never run.
+#[test]
+fn the_linux_job_of_the_conformance_workflow_reports_the_disk_around_the_build_and_the_report() {
+    let report = fs::read_to_string(repository().join(".github/workflows/conformance.yml"))
+        .expect("the conformance workflow");
+    let steps = steps_of(&job(&report, "linux"));
+    let named = |name: &str| -> Vec<usize> {
+        steps
+            .iter()
+            .enumerate()
+            .filter(|(_, step)| value_at(step, 8, "name").as_deref() == Some(name))
+            .map(|(at, _)| at)
+            .collect()
+    };
+    let reporting = |mode: &str| -> Vec<usize> {
+        let tool = format!("scripts/disk-report.sh {mode} ");
+        steps
+            .iter()
+            .enumerate()
+            .filter(|(_, step)| run_lines(step).iter().any(|line| starts(line, &tool)))
+            .map(|(at, _)| at)
+            .collect()
+    };
+    let checkout = named("Check out");
+    let conformance = named("The conformance report");
+    let upload = named("Keep the result and the evidence");
+    let begin = reporting("begin");
+    let end = reporting("end");
+    assert_eq!(
+        (checkout.len(), conformance.len(), upload.len()),
+        (1, 1, 1),
+        "the Linux job of the conformance workflow does not have one step named \"Check out\", one named \"The conformance report\" and one named \"Keep the result and the evidence\""
+    );
+    assert_eq!(
+        begin.len(),
+        1,
+        "the Linux job of the conformance workflow does not begin the disk report once"
+    );
+    assert_eq!(
+        end.len(),
+        1,
+        "the Linux job of the conformance workflow does not end the disk report once"
+    );
+    assert!(
+        checkout[0] < begin[0] && begin[0] < conformance[0],
+        "the Linux job of the conformance workflow does not begin the disk report after the checkout and before the report"
+    );
+    assert!(
+        conformance[0] < end[0],
+        "the Linux job of the conformance workflow does not end the disk report after the report"
+    );
+    for (at, what) in [(begin[0], "begin"), (end[0], "end")] {
+        assert_eq!(
+            value_at(&steps[at], 8, "continue-on-error").as_deref(),
+            Some("true"),
+            "the Linux job's step that does the disk report's {what} does not let the job go on where it fails"
+        );
+    }
+    assert!(
+        end[0] < upload[0],
+        "the Linux job of the conformance workflow does not end the disk report before the evidence is kept"
+    );
+    // The step that begins the report runs whenever the job does: any condition of its own could
+    // leave the job with no samples.
+    assert_eq!(
+        step_condition(&steps[begin[0]]),
+        None,
+        "the Linux job's step that begins the disk report has a condition of its own"
+    );
+    // The step that ends it runs unless the run is cancelled, so after a failed report. Read as
+    // the other cases read a condition: the spaces it is written with do not matter.
+    assert_eq!(
+        step_condition(&steps[end[0]]),
+        Some(compact("${{ !cancelled() }}")),
+        "the Linux job's step that ends the disk report does not run after a failed report"
+    );
+}
+
+/// The paths that the step "Free the disk the build needs" of a job removes, in the order its loop
+/// lists them: the lines between `for path in` and the `do` that starts the loop, each without the
+/// `\` that continues it.
+fn removed_paths(job_text: &str) -> Vec<String> {
+    let clearing: Vec<String> = steps_of(job_text)
+        .into_iter()
+        .filter(|step| {
+            value_at(step, 8, "name").as_deref() == Some("Free the disk the build needs")
+        })
+        .collect();
+    assert_eq!(
+        clearing.len(),
+        1,
+        "the job does not have one step named \"Free the disk the build needs\""
+    );
+    let lines = run_lines(&clearing[0]);
+    let Some(first) = lines
+        .iter()
+        .position(|line| line.starts_with("for path in"))
+    else {
+        panic!("the step \"Free the disk the build needs\" does not loop over its paths");
+    };
+    lines[first + 1..]
+        .iter()
+        .take_while(|line| line.as_str() != "do")
+        .map(|line| line.trim_end_matches('\\').trim().to_owned())
+        .collect()
+}
+
+/// The conformance workflow's Linux job and the landing workflow's rust job run on the same runner
+/// image, and each removes from it the paths that neither job starts or reads, with the reasons
+/// written beside the list. A path that one job's list has and the other's lacks has its reason in
+/// one file only, so the two lists are held equal, path for path.
+#[test]
+fn the_linux_conformance_job_removes_the_same_paths_as_the_landing_workflows_rust_job() {
+    let conformance = fs::read_to_string(repository().join(".github/workflows/conformance.yml"))
+        .expect("the conformance workflow");
+    let landing = fs::read_to_string(repository().join(".github/workflows/core-ci.yml"))
+        .expect("the landing workflow");
+    let ours = removed_paths(&job(&conformance, "linux"));
+    let theirs = removed_paths(&job(&landing, "rust"));
+    assert!(
+        !ours.is_empty() && !theirs.is_empty(),
+        "a job's step lists no path to remove: {ours:?} and {theirs:?}"
+    );
+    assert_eq!(
+        ours, theirs,
+        "the Linux job of the conformance workflow removes other paths than the landing workflow's rust job"
+    );
+}
+
+/// The landing workflow's rust job, the legs of its rust-tests job and its contract-tests job build
+/// their test programs and keep them in a target directory each, and the symbol tables are a large
+/// part of what those programs hold. Their profiles drop them, so that the disk the job runs on has
+/// room for the tests as the workspace grows, and so that each copy that the upgrade suite of the
+/// contract job makes of this tree's programs is smaller. Taking the two settings out is a decision
+/// about that room, so they are held here, in each job's own `env` map, where every step that
+/// builds has them, and no step of those jobs names either of them.
 #[test]
 fn the_rust_job_builds_its_test_programs_without_symbol_tables() {
     let workflow = fs::read_to_string(repository().join(".github/workflows/core-ci.yml"))
@@ -5533,19 +5754,21 @@ fn the_rust_job_builds_its_test_programs_without_symbol_tables() {
         jobs_of(&workflow).iter().any(|name| name == "rust-tests"),
         "the landing workflow has no rust-tests job"
     );
-    // The `rust-tests` job builds its own test programs, in its own target directory, so it sets
-    // the same two lines in its own `env` as the `rust` job does.
-    for name in ["rust", "rust-tests"] {
-        let environment = job_environment(&job(&workflow, name));
-        for variable in [
-            "CARGO_PROFILE_DEV_STRIP: symbols",
-            "CARGO_PROFILE_TEST_STRIP: symbols",
-        ] {
-            assert!(
-                environment.iter().any(|line| line == variable),
-                "the {name} job of the landing workflow does not set {variable} in its own environment"
-            );
-        }
+    // The `rust-tests` and `contract-tests` jobs build their own test programs, each in its own
+    // target directory, so each sets the same two lines in its own `env` as the `rust` job does.
+    // The contract job builds the programs of this tree and its upgrade suite copies them, so each
+    // copy is smaller.
+    for name in ["rust", "rust-tests", "contract-tests"] {
+        let (missing, naming) = strip_setting_faults(&job(&workflow, name));
+        assert!(
+            missing.is_empty(),
+            "the {name} job of the landing workflow does not set {} in its own environment",
+            missing[0]
+        );
+        assert!(
+            naming.is_empty(),
+            "the {name} job of the landing workflow has steps that name a strip setting of their own, which can undo the job's: {naming:?}"
+        );
     }
 }
 

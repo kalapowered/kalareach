@@ -1094,10 +1094,15 @@ const FUNNELS: [(&str, &str, Way, &str); 9] = [
 
 /// The functions of a gated file that hold a launch form and start nothing themselves: file,
 /// function, and the call (`Type::name`) that reaches the funnel, which holds the guard.
-const THROUGH_A_FUNNEL: [(&str, &str, &str); 2] = [
+const THROUGH_A_FUNNEL: [(&str, &str, &str); 3] = [
     (
         "crates/kr-cli/tests/upgrade.rs",
         "a_stored_apply_node_is_held_across_an_update_and_the_rollback_is_refused",
+        "Updated::prepare",
+    ),
+    (
+        "crates/kr-cli/tests/upgrade.rs",
+        "a_rollback_is_refused_for_a_journal_a_rearm_raised",
         "Updated::prepare",
     ),
     (

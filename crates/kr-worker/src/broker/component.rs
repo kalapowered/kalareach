@@ -66,6 +66,9 @@ pub struct ComponentWant {
     pub streams: super::binder::Streams,
     /// Whether the binding holds the `Observation` grant, without which it is offered nothing.
     pub observing: bool,
+    /// The generation of the instance's source: a new execution of the instance advances it. State
+    /// held for a component is restored only into the generation it was taken in.
+    pub generation: u64,
     /// What the instance's bound execution is, as a component is told it.
     pub execution: Execution,
 }
@@ -469,6 +472,10 @@ impl Broker {
                     observing: binding
                         .grants
                         .holds(kr_protocol::broker::BrokerGrant::Observation),
+                    generation: state
+                        .instances
+                        .get(&binding.application_instance_id)
+                        .map_or(0, |instance| instance.source_generation.get()),
                     execution: state
                         .instances
                         .get(&binding.application_instance_id)

@@ -130,7 +130,7 @@ impl Controller {
         // the managed broker otherwise. The own-key provider is never among the managed
         // services this host reports.
         let provider: Option<Arc<dyn kr_client::services::voice::VoiceProviderService>> =
-            if self.started.own_voice.provider().is_some() {
+            if self.started.served().own_voice.provider().is_some() {
                 Some(Arc::clone(&self.own_voice) as _)
             } else {
                 self.clients.managed_inference.clone()
@@ -143,11 +143,26 @@ impl Controller {
             self.sharing.host_device_id(),
             self.paths.environment_id(),
             self.started
+                .served()
                 .voice
                 .broker_origin()
                 .unwrap_or_default()
                 .to_owned(),
         );
+        // A broker or a provider of the owner's own key that the document names and the closed
+        // route leaves unreached says why, in place of saying that no voice service is configured.
+        let declared = &self.started.declared;
+        let module = match self.route_closed_for(
+            declared.voice.broker_origin().is_some() || declared.own_voice.provider().is_some(),
+        ) {
+            Some(closed) => module.with_closed_because(format!(
+                "this host's voice service is not reached, {}, so it starts no call until it \
+                     starts again with a setting it can use. The agent already running in the \
+                     session still works.",
+                closed.tail()
+            )),
+            None => module,
+        };
         let clocked = Arc::downgrade(self);
         let module = Arc::new(module.with_clock(crate::voice::Clock::new(move || {
             clocked

@@ -89,9 +89,11 @@ impl Controller {
             SignInUnavailable::NotUsable
         };
         let origin = account_origin();
-        let broker = started.voice.broker_origin();
-        let managed_storage = started.storage.origin() == Some(origin.as_str());
-        let relay_is_account_service = started.relay.origin() == Some(origin.as_str());
+        // The account is built over the route's refusal when the route is closed, and keeps the
+        // scopes it is owed: it reads what the document declares, not what is served.
+        let broker = started.declared.voice.broker_origin();
+        let managed_storage = started.declared.storage.origin() == Some(origin.as_str());
+        let relay_is_account_service = started.declared.relay.origin() == Some(origin.as_str());
         let mut scopes = Vec::new();
         if broker == Some(origin.as_str()) {
             scopes.push(kr_client::services::voice::VOICE_SCOPE);
@@ -106,7 +108,11 @@ impl Controller {
         let closed = matches!(&route, Ok(Outbound::Closed(_)));
         // A host over a document it cannot use selects nothing, so it would read as naming no
         // service; it is the document that stands in the way, and the refusals say so.
-        let refused = if closed {
+        // A usable document that names no managed service keeps its own sentence on a closed route:
+        // the account service is not what the closure keeps it from.
+        let names_the_account_service =
+            broker == Some(origin.as_str()) || managed_storage || relay_is_account_service;
+        let refused = if closed && (started.unusable.is_some() || names_the_account_service) {
             Some(SignInUnavailable::NotUsable)
         } else {
             match (broker, managed_storage) {
@@ -126,7 +132,8 @@ impl Controller {
                     if let Outbound::Closed(refusal) = &route {
                         eprintln!("kr-controller: no request to the account service: {refusal}");
                     }
-                    Ok(Service::at_origin(&gateway, scopes, route))
+                    Ok(Service::at_origin(&gateway, scopes, route)
+                        .over_an_unusable_document(started.unusable.is_some()))
                 }
                 Err(error) => Err(unusable(&error)),
             });
@@ -156,6 +163,7 @@ impl Controller {
 
         let managed_origin = account_origin();
         let Some(storage) = started
+            .declared
             .storage
             .origin()
             .filter(|storage| *storage != managed_origin)

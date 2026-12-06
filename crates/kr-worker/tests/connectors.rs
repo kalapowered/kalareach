@@ -819,6 +819,10 @@ fn kr_req_11_30_the_broker_reads_a_session_s_frames_as_the_installed_table_class
 
 /// KR-REQ-11.30: no table is compiled for an executable that no signed record names, or whose
 /// version the table is not qualified for, and nothing is pinned for it.
+///
+/// KR-REQ-12.24: an executable that no signed record names, and a version outside the table's
+/// qualified range, each get no compiled table; nothing is pinned for the launched instance, and it
+/// opens no native connection. This is shown for a fixture connector, not for a shipped table.
 #[test]
 fn kr_req_11_30_no_table_is_compiled_for_an_executable_the_signed_records_do_not_qualify() {
     for (what, version, expected) in [

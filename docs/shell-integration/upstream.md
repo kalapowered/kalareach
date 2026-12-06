@@ -17,6 +17,10 @@ applied and the module tree it installed. The qualification reads all three and 
 whose record does not agree with the pin, so the pins in the table of sources below cannot drift from
 what is installed without a test failing.
 
+`shells/psreadline-editor/patches/License.txt` is PSReadLine's licence text as the source archive of
+PSReadLine 2.4.5 carries it, the release that the patch beside it is made against. No manifest holds
+a digest for this file.
+
 ## The sources each package tracks
 
 <!-- kr:pins -->

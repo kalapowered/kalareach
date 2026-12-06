@@ -8,6 +8,7 @@
 use kr_protocol::hostinfo::export::Sentence;
 
 use super::Started;
+use crate::service::net::platform_proxy::Followed;
 
 /// What the start check found at the proxy. Set once, after the check.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -36,7 +37,8 @@ pub enum ProxyItem {
     /// No login is stored.
     #[default]
     Absent,
-    /// A login is stored for the proxy the document names, and the route holds it.
+    /// A login is stored for the proxy the route goes through, whether the document names it or
+    /// this host follows it from its machine's settings, and the route holds it.
     Held,
     /// The item could not be read or did not decode; the route holds no login.
     Unreadable,
@@ -287,10 +289,17 @@ pub(super) fn words(mut detail: Sentence, started: &Started, reading: ProxyReadi
         }
         ProxyItem::Absent | ProxyItem::Held => {}
     }
-    let clear_text = started
-        .network
-        .proxy_url()
-        .is_some_and(|proxy| proxy.starts_with("http://"));
+    // The scheme of the proxy the route goes through, whether the document named it or the
+    // platform did.
+    let clear_text = match &started.followed {
+        Followed::Through(proxy, ..) => proxy.as_url().scheme() == "http",
+        Followed::NotFollowed => started
+            .declared
+            .network
+            .proxy_url()
+            .is_some_and(|proxy| proxy.starts_with("http://")),
+        Followed::Direct(..) | Followed::Closed(_) => false,
+    };
     if held
         && clear_text
         && matches!(
@@ -304,6 +313,7 @@ pub(super) fn words(mut detail: Sentence, started: &Started, reading: ProxyReadi
         );
     }
     let http_relay = started
+        .declared
         .network
         .relay_urls()
         .iter()

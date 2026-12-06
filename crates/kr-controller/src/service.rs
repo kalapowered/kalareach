@@ -690,6 +690,10 @@ pub struct Controller {
     /// What reads the signed release matrix, when this host's `relay.origin` is the managed
     /// service, and what the relay lease service asks before it sends a request for a new lease.
     release_matrix: Option<crate::release_matrix::ReleaseMatrixRuntime>,
+    /// The closure that keeps the release matrix unread, when the route is closed and the
+    /// document's relay is the managed service. Decided in the start, where a suite's managed
+    /// origin stands.
+    release_matrix_closed: Option<crate::service::net::platform_proxy::Closed>,
     /// Wakes the task that gives the owner's inbox its notices about the authority feed.
     feed_notice_wake: Arc<tokio::sync::Notify>,
     /// That task, which ends when the daemon is dropped.
@@ -725,6 +729,10 @@ pub struct Controller {
     /// Both are built once, at startup, from the document on disk then, so these are what the
     /// daemon acts on until it next starts, and a later edit is reported as applying then.
     started: crate::config::Started,
+    /// The platform's proxy settings, as this daemon reads them. The doctor reads them again
+    /// through this handle, so what it says of the machine now comes from the reader the start
+    /// used.
+    platform_settings: Arc<dyn net::platform_proxy::PlatformSettings>,
     /// What the check at the start found at the proxy. Set once, after the check; it stays unset
     /// when the start made none, and then reads as no proxy.
     proxy_start: std::sync::OnceLock<crate::config::ProxyStart>,
@@ -1819,6 +1827,59 @@ impl Controller {
         self.directory.lock().await.remove(session_id);
     }
 
+    /// Lists a worker for `session_id` in the directory, standing for a worker that the shipped
+    /// path reached, for this host's own tests that share a session no worker runs behind. A
+    /// session whose worker the directory already holds keeps it, and the answer says whether this
+    /// call listed one. Nothing runs behind the listed worker: a share that names no approval and
+    /// no question asks it nothing, and a revision that it must acknowledge waits for it.
+    #[cfg(feature = "testing")]
+    pub async fn list_worker_for_tests(&self, session_id: SessionId) -> bool {
+        use kr_protocol::ids::SessionEpoch;
+        use kr_protocol::session::DisplayNumber;
+
+        let mut directory = self.directory.lock().await;
+        if directory.get(session_id).is_some() {
+            return false;
+        }
+        let display_number = DisplayNumber::new(1);
+        let identity = kr_ipc::verify::WorkerIdentity::generate(
+            session_id,
+            SessionEpoch::V1,
+            kr_ipc::identity::boot_identity().expect("a boot identity"),
+            kr_ipc::identity::process_start_identity(std::process::id())
+                .expect("this process's start identity"),
+            kr_protocol::hello::PROTOCOL_VERSION,
+        )
+        .expect("a worker identity");
+        let endpoint = self
+            .paths
+            .worker_endpoint(display_number)
+            .expect("a worker endpoint");
+        directory.insert(
+            crate::directory::KnownWorker {
+                level: kr_protocol::retained::Level::this(),
+                release: None,
+                gateway_peer_check: None,
+                descriptor: kr_protocol::worker::WorkerDescriptor {
+                    session_id,
+                    session_epoch: SessionEpoch::V1,
+                    environment_id: self.paths.environment_id(),
+                    display_number,
+                    boot_identity: identity.boot_identity().clone(),
+                    process_start_identity: identity.process_start_identity().clone(),
+                    protocol_version: kr_protocol::hello::PROTOCOL_VERSION,
+                    endpoint: endpoint.as_text(),
+                    worker_public_key: *identity.public_key(),
+                    worker_profile: kr_protocol::identity::WorkerProfile::HeadlessUser,
+                    published_at_ms: kr_ipc::now_ms(),
+                },
+                endpoint,
+            },
+            None,
+        );
+        true
+    }
+
     /// Closes the worker's one connection and leaves its slot empty, as an exchange that failed
     /// leaves it, so that the next ask opens a link, for this host's own tests.
     #[cfg(feature = "testing")]
@@ -2280,6 +2341,14 @@ mod a_voice_start_that_ends_late;
 #[cfg(test)]
 mod a_transfer_left_unanswered;
 
+/// A transfer of control asked of a host whose route to its services is closed.
+#[cfg(test)]
+mod a_transfer_on_a_closed_route;
+
+/// The voice service of a host whose route to its services is closed.
+#[cfg(test)]
+mod a_voice_on_a_closed_route;
+
 /// What an answer that another copy of an action recorded goes back under, where each service
 /// looks for it after the door's own look.
 #[cfg(test)]
@@ -2318,6 +2387,10 @@ mod a_transfer_to_a_device_revoked_since;
 /// A share whose recipient's pairing ran out between the check made before the write and the write.
 #[cfg(test)]
 mod a_share_whose_recipient_ran_out_since;
+
+/// A share of a session whose worker this daemon has not reached.
+#[cfg(test)]
+mod a_share_for_a_worker_the_host_has_not_reached;
 
 /// A withdrawal of the invitations over a closed session that meets an end a request found and has
 /// not written down yet.

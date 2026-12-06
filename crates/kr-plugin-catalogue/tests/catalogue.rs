@@ -7968,6 +7968,206 @@ fn kr_req_11_15_the_runtime_state_vocabulary_is_one_vocabulary() {
     }
 }
 
+/// The one vocabulary table of the capability record (seven states, six sources, seven triggers)
+/// is what the SDK, the catalogue's wire, the broker and the desktop each name a part of, and the
+/// desktop's own spellings of a source and a trigger map to the table's.
+#[test]
+fn kr_req_11_15_the_four_shapes_name_the_one_vocabulary_table() {
+    use kr_plugin_sdk::capability::InvalidationTrigger;
+    use kr_protocol::broker::{
+        InstanceCapabilityState, InstanceEvidenceSource, InstanceInvalidation,
+    };
+    use kr_protocol::capability::{Record, Source, State, Trigger};
+    use kr_protocol::catalogue::{PluginEvidenceSource, PluginInvalidationTrigger};
+    use kr_protocol::desktop::{
+        CapabilityEvidenceSource, CapabilityIdentity, CapabilityInvalidation, CapabilityRecord,
+        CapabilityState as DesktopState, CapabilitySubject,
+    };
+
+    let table = |names: &[&str]| {
+        names
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect::<Vec<_>>()
+    };
+    let json_names = |values: &[serde_json::Value]| {
+        values
+            .iter()
+            .map(|value| value.as_str().expect("a name").to_owned())
+            .collect::<Vec<_>>()
+    };
+    let states = State::ALL.map(State::as_str);
+    let sources = Source::ALL.map(Source::as_str);
+    let triggers = Trigger::ALL.map(Trigger::as_str);
+    assert_eq!((states.len(), sources.len(), triggers.len()), (7, 6, 7));
+
+    // States: the SDK, the catalogue and the broker name all seven.
+    let sdk_states = [
+        CapabilityState::QualifiedAvailable,
+        CapabilityState::VersionQualified,
+        CapabilityState::MissingInstallation,
+        CapabilityState::PermissionRequired,
+        CapabilityState::Incompatible,
+        CapabilityState::TemporarilyUnavailable,
+        CapabilityState::NotTested,
+    ]
+    .map(|state| serde_json::to_value(state).expect("serialisable"));
+    assert_eq!(json_names(&sdk_states), table(&states));
+    assert_eq!(
+        kr_protocol::catalogue::PluginCapabilityState::ALL
+            .iter()
+            .map(|state| state.as_str().to_owned())
+            .collect::<Vec<_>>(),
+        table(&states)
+    );
+    assert_eq!(
+        InstanceCapabilityState::ALL
+            .iter()
+            .map(|state| state.as_str().to_owned())
+            .collect::<Vec<_>>(),
+        table(&states)
+    );
+
+    // Sources: the SDK, the catalogue and the broker name the first four.
+    let sdk_sources = [
+        EvidenceSource::HostProbe,
+        EvidenceSource::LiveBinding,
+        EvidenceSource::SignedRecord,
+        EvidenceSource::PackageDeclaration,
+    ]
+    .map(|source| serde_json::to_value(source).expect("serialisable"));
+    assert_eq!(json_names(&sdk_sources), table(&sources[..4]));
+    assert_eq!(
+        PluginEvidenceSource::ALL
+            .iter()
+            .map(|source| source.as_str().to_owned())
+            .collect::<Vec<_>>(),
+        table(&sources[..4])
+    );
+    assert_eq!(
+        InstanceEvidenceSource::ALL
+            .iter()
+            .map(|source| source.as_str().to_owned())
+            .collect::<Vec<_>>(),
+        table(&sources[..4])
+    );
+
+    // Triggers: the SDK and the catalogue name the first six, the broker the first two.
+    let sdk_triggers = [
+        InvalidationTrigger::BinaryChanged,
+        InvalidationTrigger::BindingChanged,
+        InvalidationTrigger::SchemaChanged,
+        InvalidationTrigger::OsPermissionChanged,
+        InvalidationTrigger::DesktopGenerationChanged,
+        InvalidationTrigger::ProfileChanged,
+    ]
+    .map(|trigger| serde_json::to_value(trigger).expect("serialisable"));
+    assert_eq!(json_names(&sdk_triggers), table(&triggers[..6]));
+    assert_eq!(
+        PluginInvalidationTrigger::ALL
+            .iter()
+            .map(|trigger| trigger.as_str().to_owned())
+            .collect::<Vec<_>>(),
+        table(&triggers[..6])
+    );
+    assert_eq!(
+        InstanceInvalidation::ALL
+            .iter()
+            .map(|trigger| trigger.as_str().to_owned())
+            .collect::<Vec<_>>(),
+        table(&triggers[..2])
+    );
+
+    // The desktop: six states, the first seven's names without `version_qualified`, and its own
+    // words for four sources and six triggers, each reading to one of the table's.
+    let desktop = |state, evidence_source, invalidation| CapabilityRecord {
+        capability: kr_protocol::ids::CapabilityId::new("desktop.screen_capture/1")
+            .expect("a capability"),
+        version: kr_protocol::scalars::U64::new(1),
+        subject: CapabilitySubject {
+            environment_id: kr_protocol::ids::EnvironmentId::new(
+                kr_protocol::scalars::Uuid::from_bytes([1; 16]),
+            ),
+            desktop_session_id: kr_protocol::scalars::Nullable::null(),
+            session_id: kr_protocol::scalars::Nullable::null(),
+            application: kr_protocol::scalars::Nullable::null(),
+            terminal: kr_protocol::scalars::Nullable::null(),
+        },
+        revision: kr_protocol::ids::CapabilityRevision::new(1),
+        state,
+        evidence_source,
+        identity: CapabilityIdentity::none(),
+        invalidation: vec![invalidation],
+        disabled_reason: kr_protocol::scalars::Nullable::null(),
+        observed_at_ms: kr_protocol::scalars::TimestampMs::new(1),
+    };
+    let desktop_states = [
+        DesktopState::QualifiedAvailable,
+        DesktopState::MissingInstallation,
+        DesktopState::PermissionRequired,
+        DesktopState::Incompatible,
+        DesktopState::TemporarilyUnavailable,
+        DesktopState::NotTested,
+    ];
+    let mut desktop_names = table(&states);
+    desktop_names.retain(|name| name != "version_qualified");
+    assert_eq!(
+        desktop_states
+            .iter()
+            .map(|state| state.as_str().to_owned())
+            .collect::<Vec<_>>(),
+        desktop_names
+    );
+    let mapped_sources = [
+        (CapabilityEvidenceSource::DisclosedProbe, "host_probe"),
+        (CapabilityEvidenceSource::PlatformQuery, "platform_query"),
+        (
+            CapabilityEvidenceSource::SignedCompatibilityRecord,
+            "signed_record",
+        ),
+        (CapabilityEvidenceSource::NotProbed, "not_probed"),
+    ];
+    for (source, name) in mapped_sources {
+        let record = Record::from(&desktop(
+            DesktopState::NotTested,
+            source,
+            CapabilityInvalidation::BinaryIdentity,
+        ));
+        assert_eq!(record.source.as_str(), name);
+        assert!(sources.contains(&name));
+    }
+    let mapped_triggers = [
+        (CapabilityInvalidation::BinaryIdentity, "binary_changed"),
+        (CapabilityInvalidation::BindingIdentity, "binding_changed"),
+        (CapabilityInvalidation::PackageSchema, "schema_changed"),
+        (
+            CapabilityInvalidation::OsPermission,
+            "os_permission_changed",
+        ),
+        (
+            CapabilityInvalidation::DesktopGeneration,
+            "desktop_generation_changed",
+        ),
+        (CapabilityInvalidation::WorkerProfile, "worker_profile"),
+    ];
+    for (trigger, name) in mapped_triggers {
+        let record = Record::from(&desktop(
+            DesktopState::NotTested,
+            CapabilityEvidenceSource::NotProbed,
+            trigger,
+        ));
+        assert_eq!(record.invalidated_by[0].as_str(), name);
+        assert!(triggers.contains(&name));
+    }
+    // What the desktop has no word for stays out: the table's other trigger is the catalogue's.
+    assert!(triggers.contains(&"profile_changed"));
+    assert!(
+        !mapped_triggers
+            .iter()
+            .any(|(_, name)| *name == "profile_changed")
+    );
+}
+
 /// Adds a grant to the first build an entry names, as no record of a catalogue may.
 fn adds_a_grant_to_a_build(index: &mut serde_json::Value) {
     index["entries"][0]["builds"][0]["grant"] =

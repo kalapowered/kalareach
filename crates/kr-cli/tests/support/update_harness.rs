@@ -1625,12 +1625,6 @@ impl Drop for Host {
             self.remove_the_standalone_start();
             forget_the_keys(self.tree.environment_id());
         }
-        // An installed release is sealed, and the tree goes whole: on Unix its directories are
-        // opened to removal first, and on Windows the store is removed as a release is.
-        #[cfg(unix)]
-        writable(self.store.root());
-        #[cfg(windows)]
-        let _ = kr_ipc::install::remove_sealed_tree(self.store.root());
     }
 }
 
@@ -1783,6 +1777,18 @@ fn finish_within(mut child: std::process::Child, limit: Duration) -> Output {
             .join()
             .expect("what the program printed to standard error"),
     }
+}
+
+/// What a program ended with: its status, what it printed and what it printed to standard error.
+/// A command run with `--json` gives its reason on standard output, so a failure that names only
+/// standard error can name nothing.
+fn what_it_said(output: &Output) -> String {
+    format!(
+        "{}, standard output: {:?}, standard error: {:?}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
 }
 
 /// Describes the program `pid`, which has not ended: the program with its arguments and its state,
@@ -2313,12 +2319,11 @@ impl Host {
     /// the product's own step, run once, which is the only way a daemon is created on Windows.
     #[cfg(windows)]
     fn register_the_standalone_start(&self) {
-        let (output, said) = self.kr_json(&["host", "startup", "--set", "standalone", "--json"]);
+        let (output, _) = self.kr_json(&["host", "startup", "--set", "standalone", "--json"]);
         assert!(
             output.status.success(),
-            "kr host startup said {}: {said}{}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr)
+            "kr host startup ended with {}",
+            what_it_said(&output)
         );
     }
 
@@ -2587,8 +2592,8 @@ impl Host {
         );
         assert!(
             output.status.success(),
-            "kr new: {}",
-            String::from_utf8_lossy(&output.stderr)
+            "kr new ended with {}",
+            what_it_said(&output)
         );
         let created: Value = serde_json::from_slice(&output.stdout).expect("kr printed JSON");
         let session_id = created["session_id"]
@@ -2675,8 +2680,8 @@ impl Host {
         );
         assert!(
             output.status.success(),
-            "kr new: {}",
-            String::from_utf8_lossy(&output.stderr)
+            "kr new ended with {}",
+            what_it_said(&output)
         );
         let created: Value = serde_json::from_slice(&output.stdout).expect("kr printed JSON");
         let session_id = created["session_id"]
@@ -2799,11 +2804,13 @@ impl Host {
 
     /// Closes a session with a release's `kr`.
     fn close(&self, kr: &Path, display: &str) {
+        let started = Instant::now();
         let output = self.run(kr, &["close", display, "--json"]);
         assert!(
             output.status.success(),
-            "kr close: {}",
-            String::from_utf8_lossy(&output.stderr)
+            "kr close {display} ended after {:.1} seconds with {}",
+            started.elapsed().as_secs_f64(),
+            what_it_said(&output)
         );
     }
 

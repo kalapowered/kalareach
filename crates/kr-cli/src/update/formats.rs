@@ -58,9 +58,70 @@ enum Why {
     /// The store of applied organisation policies states an adapter list for each of these
     /// organisations, and the target names no store that would apply it.
     AppliedLists(Vec<OrganisationId>),
-    /// The target does not read the owner's limits (`ceilings.limits`), and one of the places it
-    /// would read them from sets them.
-    LimitsSet(Held),
+    /// The target does not read a member of the configuration document, and one of the places it
+    /// would read the document from sets it.
+    MemberSet(DocumentMember, Held),
+}
+
+/// A member of the configuration document that a release from before it refuses whole, whatever it
+/// holds, so that a switch to such a release is refused while the document sets it.
+#[derive(Clone, Copy)]
+enum DocumentMember {
+    /// The owner's limits, `ceilings.limits`.
+    Limits,
+    /// The switch that follows the machine's proxy settings, `network.platform_proxy`.
+    PlatformProxy,
+}
+
+impl DocumentMember {
+    /// The members, in the order a refusal meets them.
+    const ALL: [Self; 2] = [Self::Limits, Self::PlatformProxy];
+
+    /// The first version of the configuration document that may hold the member.
+    fn first_version(self) -> u64 {
+        use kr_protocol::hostinfo::configuration::{
+            FIRST_VERSION_WITH_LIMITS, FIRST_VERSION_WITH_PLATFORM_PROXY,
+        };
+
+        match self {
+            Self::Limits => FIRST_VERSION_WITH_LIMITS,
+            Self::PlatformProxy => FIRST_VERSION_WITH_PLATFORM_PROXY,
+        }
+    }
+
+    /// Whether the document `text` names the member in any form, or why that is not known.
+    fn named_in(self, text: &[u8]) -> Result<bool, serde_json::Error> {
+        use kr_protocol::hostinfo::configuration::{holds_limits, holds_platform_proxy};
+
+        match self {
+            Self::Limits => holds_limits(text),
+            Self::PlatformProxy => holds_platform_proxy(text),
+        }
+    }
+
+    /// How a refusal names it.
+    fn called(self) -> &'static str {
+        match self {
+            Self::Limits => "limits (ceilings.limits)",
+            Self::PlatformProxy => "the platform proxy switch (network.platform_proxy)",
+        }
+    }
+
+    /// What it says of the release that does not read it.
+    fn read_as(self) -> &'static str {
+        match self {
+            Self::Limits => "them",
+            Self::PlatformProxy => "it",
+        }
+    }
+
+    /// What a person does to the file to have the switch made.
+    fn removal(self) -> &'static str {
+        match self {
+            Self::Limits => "remove the limits member from ceilings",
+            Self::PlatformProxy => "remove the platform_proxy member from network",
+        }
+    }
 }
 
 /// Where the owner's limits are set.
@@ -138,27 +199,31 @@ impl Refusal {
                 ),
                 release
             ),
-            Why::LimitsSet(Held::File) => shown!(
-                "{} at {} sets limits (ceilings.limits), and the target release {} does not read \
-                 them: it would refuse that file whole and keep the last copy it accepted, so \
-                 nothing set in the file would take effect; remove the limits member from ceilings \
-                 in the file, keeping a file this release reads as a document, run `kr doctor` \
-                 with the control daemon running so that it accepts the file, and then the switch \
-                 can be made again",
+            Why::MemberSet(member, Held::File) => shown!(
+                "{} at {} sets {}, and the target release {} does not read {}: it would refuse \
+                 that file whole and keep the last copy it accepted, so nothing set in the file \
+                 would take effect; {} in the file, keeping a file this release reads as a \
+                 document, run `kr doctor` with the control daemon running so that it accepts the \
+                 file, and then the switch can be made again",
                 self.called(),
                 Shown::root(&self.place),
-                release
+                member.called(),
+                release,
+                member.read_as(),
+                member.removal()
             ),
-            Why::LimitsSet(Held::AcceptedCopy) => shown!(
-                "the {} at {} records an accepted configuration that sets limits \
-                 (ceilings.limits), and the target release {} does not read them: it would refuse \
-                 that copy whole, and the control daemon would not start; remove the limits member \
-                 from ceilings in the configuration file, keeping a file this release reads as a \
-                 document, run `kr doctor` with the control daemon running so that it records the \
-                 file as accepted, and then the switch can be made again",
+            Why::MemberSet(member, Held::AcceptedCopy) => shown!(
+                "the {} at {} records an accepted configuration that sets {}, and the target \
+                 release {} does not read {}: it would refuse that copy whole, and the control \
+                 daemon would not start; {} in the configuration file, keeping a file this \
+                 release reads as a document, run `kr doctor` with the control daemon running so \
+                 that it records the file as accepted, and then the switch can be made again",
                 self.called(),
                 Shown::root(&self.place),
-                release
+                member.called(),
+                release,
+                member.read_as(),
+                member.removal()
             ),
         }
     }
@@ -329,7 +394,7 @@ pub fn check(
     _writers: &kr_ipc::install::ExclusiveWriters,
 ) -> Checked {
     let mut refusals = unlookable(target);
-    let lacks_limits = lacks_limits(target);
+    let unread = unread_members(target);
     let mut unreached = Vec::new();
     let registered = registered(install, environments, &mut refusals, &mut unreached);
     let documents = install.recorded_documents().unwrap_or_else(|error| {
@@ -366,7 +431,9 @@ pub fn check(
                         if let Some(why) = look(listed, &file, carries) {
                             refuse(file.clone(), why);
                         }
-                        if lacks_limits && let Some(why) = sets_limits(listed, &file) {
+                        if !unread.is_empty()
+                            && let Some(why) = sets_member(listed, &file, &unread)
+                        {
                             refuse(file, why);
                         }
                     }
@@ -386,29 +453,37 @@ pub fn check(
     }
 }
 
-/// Whether `target` does not read the owner's limits: it lists the configuration store below the
-/// version where they arrived, read from its manifest and not from a release number, so a release
-/// that lists the version where they arrived or a later one is never refused for them.
-fn lacks_limits(target: &ReleaseManifest) -> bool {
-    target.stores.iter().any(|listed| {
-        listed.store == crate::doctor::configuration::WRITTEN.store
-            && u64::from(listed.version)
-                < kr_protocol::hostinfo::configuration::FIRST_VERSION_WITH_LIMITS
-    })
+/// The members of the configuration document that `target` does not read: it lists the
+/// configuration store below the version where each arrived, read from its manifest and not from a
+/// release number, so a release that lists the version where a member arrived or a later one is
+/// never refused for it.
+fn unread_members(target: &ReleaseManifest) -> Vec<DocumentMember> {
+    DocumentMember::ALL
+        .into_iter()
+        .filter(|member| {
+            target.stores.iter().any(|listed| {
+                listed.store == crate::doctor::configuration::WRITTEN.store
+                    && u64::from(listed.version) < member.first_version()
+            })
+        })
+        .collect()
 }
 
-/// Says why a switch to a release that does not read the owner's limits is refused for `file`, a
-/// place of the store `listed`, when it sets them: the member `ceilings.limits` in any form, in a
-/// configuration file, and in the accepted copy of a registry.
+/// Says why a switch to a release that does not read the `unread` members of the configuration
+/// document is refused for `file`, a place of the store `listed`, when it sets one of them: the
+/// member in any form, in a configuration file, and in the accepted copy of a registry.
 ///
 /// Only those two stores hold a document. A file that is not there has none to refuse for; one that
-/// cannot be read, or is not JSON, is refused, because whether it sets limits is not known, unlike
-/// the version of a configuration document, which a daemon that cannot read it fails closed on.
-/// One refusal for each file, whatever the number of copies it holds.
-fn sets_limits(listed: &ReleaseStore, file: &Path) -> Option<Why> {
-    use kr_protocol::hostinfo::configuration::holds_limits;
-
-    const UNKNOWN: &str = "so whether it sets limits (ceilings.limits) is not known";
+/// cannot be read, or is not JSON, is refused, because whether it sets a member is not known,
+/// unlike the version of a configuration document, which a daemon that cannot read it fails closed
+/// on. One refusal for each file, whatever the number of copies it holds or members it sets: it
+/// names the first member of `unread` that the file sets, and the switch is refused again for the
+/// next once that one is removed.
+fn sets_member(listed: &ReleaseStore, file: &Path, unread: &[DocumentMember]) -> Option<Why> {
+    let unknown = |what: &'static str| {
+        let first = unread.first().map_or("a member", |member| member.called());
+        shown!("{}, so whether it sets {} is not known", what, first)
+    };
     if listed.store == crate::doctor::configuration::WRITTEN.store {
         let bytes = match kr_ipc::install::read_regular_file(file, super::RECORD_LIMIT) {
             Ok(bytes) => bytes,
@@ -425,13 +500,9 @@ fn sets_limits(listed: &ReleaseStore, file: &Path) -> Option<Why> {
                 )));
             }
         };
-        return match holds_limits(&bytes) {
-            Ok(true) => Some(Why::LimitsSet(Held::File)),
-            Ok(false) => None,
-            Err(_) => Some(Why::Unreadable(shown!(
-                "it is not JSON, {}",
-                Shown::said(UNKNOWN)
-            ))),
+        return match set_in(&bytes, unread, Held::File) {
+            Ok(why) => why,
+            Err(_) => Some(Why::Unreadable(unknown("it is not JSON"))),
         };
     }
     if listed.store == REGISTRY_STORE {
@@ -440,19 +511,37 @@ fn sets_limits(listed: &ReleaseStore, file: &Path) -> Option<Why> {
             Err(refusal) => return Some(Why::Unreadable(unread_copy(refusal))),
         };
         for copy in copies {
-            match holds_limits(copy.as_bytes()) {
-                Ok(true) => return Some(Why::LimitsSet(Held::AcceptedCopy)),
-                Ok(false) => {}
+            match set_in(copy.as_bytes(), unread, Held::AcceptedCopy) {
+                Ok(Some(why)) => return Some(why),
+                Ok(None) => {}
                 Err(_) => {
-                    return Some(Why::Unreadable(shown!(
-                        "the configuration it records as accepted is not JSON, {}",
-                        Shown::said(UNKNOWN)
+                    return Some(Why::Unreadable(unknown(
+                        "the configuration it records as accepted is not JSON",
                     )));
                 }
             }
         }
     }
     None
+}
+
+/// Why a switch is refused for the document `text` held in `held`: the first of `unread` that it
+/// sets, or nothing when it sets none.
+///
+/// # Errors
+///
+/// Returns the reason when `text` is not JSON: whether it sets a member is not known.
+fn set_in(
+    text: &[u8],
+    unread: &[DocumentMember],
+    held: Held,
+) -> Result<Option<Why>, serde_json::Error> {
+    for &member in unread {
+        if member.named_in(text)? {
+            return Ok(Some(Why::MemberSet(member, held)));
+        }
+    }
+    Ok(None)
 }
 
 /// What a registry's refusal to give the configuration it accepted says.
@@ -1860,7 +1949,8 @@ mod tests {
 
     /// KR-REQ-26.10, KR-REQ-09.22: a source that cannot be checked for the limits is refused, and
     /// never taken to have none: a configuration file and an accepted copy that are not JSON, and
-    /// a registry that has no table of environments.
+    /// a registry that has no table of environments. A release that reads every member of the
+    /// document, the limits and the platform proxy switch, does not need to know.
     #[test]
     fn a_source_that_cannot_be_checked_for_the_limits_is_refused() {
         use kr_controller::registry::{AcceptedConfiguration, Registry};
@@ -1875,7 +1965,7 @@ mod tests {
             .expect("asks")
             .expect("no command is writing");
         let without = target_reading_configuration(4, 5);
-        let reading = target_reading_configuration(5, 6);
+        let reading = target_reading_configuration(6, 7);
         let looked =
             |target: &ReleaseManifest| check(target, &store, &[&environment], &[], false, &writers);
         let file = environment.paths.state_dir().join("config.json");
@@ -1894,7 +1984,7 @@ mod tests {
         }
         assert!(
             looked(&reading).refusals.is_empty(),
-            "a release that reads the member does not need to know"
+            "a release that reads every member does not need to know"
         );
         std::fs::remove_file(&file).expect("the file goes");
         assert!(looked(&without).refusals.is_empty(), "no file, no refusal");
@@ -1933,6 +2023,238 @@ mod tests {
         let said = told(&checked, &without);
         assert_eq!(checked.refusals.len(), 1, "{said:?}");
         assert!(said[0].contains("cannot be read"), "{}", said[0]);
+        assert!(looked(&reading).refusals.is_empty());
+    }
+
+    /// KR-REQ-10.02: a release that lists the configuration store below the version where the
+    /// platform proxy switch arrived refuses a document with the `platform_proxy` member in
+    /// `network` whole, in any form, so a switch to it is refused for a configuration file that has
+    /// the member. A file without it, one that names the owner's limits and nothing else, and a
+    /// release that lists the version where the switch arrived, are not refused. A release that
+    /// reads neither member refuses a file that holds both once, for the member it met first.
+    #[test]
+    fn a_release_that_does_not_read_the_platform_proxy_switch_is_refused_for_a_configuration_file_that_names_it()
+     {
+        let directory = tempfile::tempdir().expect("a directory");
+        let store = kr_ipc::install::Store::at(directory.path().join("host"));
+        store.create_directories().expect("the store");
+        let temp = kr_ipc::testing::TempHost::create();
+        let environment = environment_of(&temp);
+        let writers = store
+            .try_lock_writers()
+            .expect("asks")
+            .expect("no command is writing");
+        let without = target_reading_configuration(5, 6);
+        let reading = target_reading_configuration(6, 7);
+        let looked =
+            |target: &ReleaseManifest| check(target, &store, &[&environment], &[], false, &writers);
+        let file = environment.paths.state_dir().join("config.json");
+        let write = |text: &str| {
+            kr_ipc::paths::write_owner_only_file(&file, text.as_bytes()).expect("a document");
+        };
+
+        for text in [
+            r#"{"version": 6}"#,
+            r#"{"version": 6, "network": {}}"#,
+            r#"{"version": 6, "ceilings": {"limits": {"outstanding_mutations": 8}}}"#,
+            r#"{"version": 6, "voice": {"platform_proxy": true}}"#,
+        ] {
+            write(text);
+            let checked = looked(&without);
+            assert!(
+                checked.refusals.is_empty(),
+                "{text} names no switch: {:?}",
+                told(&checked, &without)
+            );
+        }
+
+        // The member in a form each: a value either way, null, an empty object, and with no version
+        // and with the version before it arrived.
+        for text in [
+            r#"{"version": 6, "network": {"platform_proxy": true}}"#,
+            r#"{"version": 6, "network": {"platform_proxy": false}}"#,
+            r#"{"version": 6, "network": {"platform_proxy": null}}"#,
+            r#"{"version": 6, "network": {"platform_proxy": {}}}"#,
+            r#"{"network": {"platform_proxy": true}}"#,
+            r#"{"version": 5, "ceilings": {"session_limit": 2}, "network": {"platform_proxy": true}}"#,
+        ] {
+            write(text);
+            let checked = looked(&without);
+            let said = told(&checked, &without);
+            assert_eq!(checked.refusals.len(), 1, "{text}: {said:?}");
+            for part in [
+                format!(
+                    "configuration of environment {} at ",
+                    environment.environment_id
+                ),
+                file.display().to_string(),
+                "sets the platform proxy switch (network.platform_proxy)".to_owned(),
+                "0.2.0+bbbbbbbbbbbb".to_owned(),
+                "run `kr doctor` with the control daemon running".to_owned(),
+            ] {
+                assert!(said[0].contains(&part), "{part}: {}", said[0]);
+            }
+            let checked = looked(&reading);
+            assert!(
+                checked.refusals.is_empty(),
+                "a release that lists the version where the switch arrived reads it: {:?}",
+                told(&checked, &reading)
+            );
+        }
+
+        write(r#"{"version": 5, "ceilings": {"limits": {}}, "network": {"platform_proxy": true}}"#);
+        let neither = target_reading_configuration(4, 5);
+        let checked = looked(&neither);
+        let said = told(&checked, &neither);
+        assert_eq!(checked.refusals.len(), 1, "once for the file: {said:?}");
+        assert!(
+            said[0].contains("sets limits (ceilings.limits)"),
+            "the member met first: {}",
+            said[0]
+        );
+        let checked = looked(&without);
+        let said = told(&checked, &without);
+        assert_eq!(checked.refusals.len(), 1, "{said:?}");
+        assert!(
+            said[0].contains("sets the platform proxy switch (network.platform_proxy)"),
+            "{}",
+            said[0]
+        );
+    }
+
+    /// KR-REQ-10.02: a release that does not read the platform proxy switch is refused for the
+    /// accepted copy that the registry records when it names the member, as it is for the file: the
+    /// daemon of that release would refuse the copy whole and not start. A copy without the member,
+    /// no copy, a copy that names only the owner's limits and a release that reads the member are
+    /// not refused.
+    #[test]
+    fn a_release_that_does_not_read_the_platform_proxy_switch_is_refused_for_an_accepted_copy_that_names_it()
+     {
+        use kr_controller::registry::{AcceptedConfiguration, Registry};
+
+        let directory = tempfile::tempdir().expect("a directory");
+        let store = kr_ipc::install::Store::at(directory.path().join("host"));
+        store.create_directories().expect("the store");
+        let temp = kr_ipc::testing::TempHost::create();
+        let environment = environment_of(&temp);
+        let database = environment.paths.registry_database();
+        let writers = store
+            .try_lock_writers()
+            .expect("asks")
+            .expect("no command is writing");
+        let without = target_reading_configuration(5, 6);
+        let reading = target_reading_configuration(6, 7);
+        let looked =
+            |target: &ReleaseManifest| check(target, &store, &[&environment], &[], false, &writers);
+        let accept = |document: Option<&str>| {
+            let mut registry =
+                Registry::open(&database, environment.environment_id).expect("a registry");
+            registry
+                .record_accepted_configuration(&AcceptedConfiguration {
+                    revision: 1,
+                    document: document.map(str::to_owned),
+                })
+                .expect("records the copy");
+        };
+
+        accept(None);
+        assert!(looked(&without).refusals.is_empty(), "no copy");
+        for copy in [
+            r#"{"version": 6, "ceilings": {"session_limit": 2}}"#,
+            r#"{"version": 6, "ceilings": {"limits": {"outstanding_mutations": 8}}}"#,
+        ] {
+            accept(Some(copy));
+            assert!(
+                looked(&without).refusals.is_empty(),
+                "{copy} names no switch"
+            );
+        }
+
+        accept(Some(
+            r#"{"version": 6, "network": {"platform_proxy": false}}"#,
+        ));
+        let checked = looked(&without);
+        let said = told(&checked, &without);
+        assert_eq!(checked.refusals.len(), 1, "{said:?}");
+        for part in [
+            format!("registry of environment {} at ", environment.environment_id),
+            database.display().to_string(),
+            "records an accepted configuration that sets the platform proxy switch \
+             (network.platform_proxy)"
+                .to_owned(),
+            "0.2.0+bbbbbbbbbbbb".to_owned(),
+            "the control daemon would not start".to_owned(),
+            "records the file as accepted".to_owned(),
+        ] {
+            assert!(said[0].contains(&part), "{part}: {}", said[0]);
+        }
+        assert!(
+            looked(&reading).refusals.is_empty(),
+            "a release that reads the member is not refused"
+        );
+    }
+
+    /// KR-REQ-10.02: a source that cannot be checked for the platform proxy switch is refused, and
+    /// never taken to have none: a configuration file and an accepted copy that are not JSON.
+    #[test]
+    fn a_source_that_cannot_be_checked_for_the_platform_proxy_switch_is_refused() {
+        use kr_controller::registry::{AcceptedConfiguration, Registry};
+
+        let directory = tempfile::tempdir().expect("a directory");
+        let store = kr_ipc::install::Store::at(directory.path().join("host"));
+        store.create_directories().expect("the store");
+        let temp = kr_ipc::testing::TempHost::create();
+        let environment = environment_of(&temp);
+        let writers = store
+            .try_lock_writers()
+            .expect("asks")
+            .expect("no command is writing");
+        let without = target_reading_configuration(5, 6);
+        let reading = target_reading_configuration(6, 7);
+        let looked =
+            |target: &ReleaseManifest| check(target, &store, &[&environment], &[], false, &writers);
+        let file = environment.paths.state_dir().join("config.json");
+        let database = environment.paths.registry_database();
+        let unknown =
+            "whether it sets the platform proxy switch (network.platform_proxy) is not known";
+
+        kr_ipc::paths::write_owner_only_file(&file, b"{ not a document").expect("a file");
+        let checked = looked(&without);
+        let said = told(&checked, &without);
+        assert_eq!(checked.refusals.len(), 1, "{said:?}");
+        for part in [
+            file.display().to_string(),
+            "cannot be read".to_owned(),
+            unknown.to_owned(),
+        ] {
+            assert!(said[0].contains(&part), "{part}: {}", said[0]);
+        }
+        assert!(
+            looked(&reading).refusals.is_empty(),
+            "a release that reads the member does not need to know"
+        );
+        std::fs::remove_file(&file).expect("the file goes");
+        assert!(looked(&without).refusals.is_empty(), "no file, no refusal");
+
+        let mut registry =
+            Registry::open(&database, environment.environment_id).expect("a registry");
+        registry
+            .record_accepted_configuration(&AcceptedConfiguration {
+                revision: 1,
+                document: Some("{ not a document".to_owned()),
+            })
+            .expect("records the copy");
+        drop(registry);
+        let checked = looked(&without);
+        let said = told(&checked, &without);
+        assert_eq!(checked.refusals.len(), 1, "{said:?}");
+        for part in [
+            database.display().to_string(),
+            "cannot be read".to_owned(),
+            unknown.to_owned(),
+        ] {
+            assert!(said[0].contains(&part), "{part}: {}", said[0]);
+        }
         assert!(looked(&reading).refusals.is_empty());
     }
 }

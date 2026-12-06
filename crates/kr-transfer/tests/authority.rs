@@ -680,15 +680,22 @@ fn reparse_point(entry: &Entry, root: &Path, path: &Path) -> Result<(), String> 
         return std::os::windows::fs::symlink_file(&target, path)
             .map_err(|error| format!("a file symbolic link could not be made: {error}"));
     }
-    // A directory junction needs no privilege, which is why it is the reparse point this fixture
-    // relies on.
+    junction(path, &target)
+}
+
+/// Makes `link` a directory junction to the directory `target`.
+///
+/// A directory junction needs no privilege, which is why it is the reparse point the fixtures rely
+/// on.
+#[cfg(windows)]
+fn junction(link: &Path, target: &Path) -> Result<(), String> {
     let status = std::process::Command::new("cmd")
         .args([
             "/C",
             "mklink",
             "/J",
-            &command_line_path(path),
-            &command_line_path(&target),
+            &command_line_path(link),
+            &command_line_path(target),
         ])
         .status()
         .map_err(|error| format!("mklink could not be run: {error}"))?;
@@ -2038,6 +2045,163 @@ fn a_windows_list_separates_what_an_object_carries_from_what_it_inherits() {
     assert!(
         read.is_ok(),
         "a directory handle answers about its own list: {read:?}"
+    );
+}
+
+/// KR-REQ-14.29: an entry marked not to propagate reaches a file made in its directory and not a
+/// copy staged inside a directory made there, and exactly those entries are the ones the classifier
+/// refuses.
+///
+/// This is the platform's own answer to what an apply meets, driven by the authority's own
+/// operations with no repository and no checkout. For each combination of inheritance flags that
+/// carries object-inherit or container-inherit, one entry is put on a fresh directory: the owner's
+/// account, a right no other entry of these objects holds, and the combination's flags. A file is
+/// made directly in the directory, and so is a child directory with a file inside it, made as an
+/// apply makes its staging directory and its copy: the child by the plain creation, which gives it
+/// the directory's list by inheritance, and opened as an authority, and the copy created in it. The
+/// case reads both files' whole lists and says whether the entry reached each. The row of each
+/// combination is printed before anything is asserted, so a run that fails still records the table.
+#[cfg(windows)]
+#[test]
+fn an_entry_marked_not_to_propagate_reaches_a_file_in_its_directory_and_not_a_copy_staged_inside_it()
+ {
+    /// Reading a file's content, its attributes and its list.
+    const FILE_GENERIC_READ: u32 = 0x0012_0089;
+    /// Writing an object's list, which a handle has to ask for before a write is allowed.
+    const WRITE_DAC: u32 = 0x0004_0000;
+    /// Opening a directory rather than a file.
+    const BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    /// Reading and writing extended attributes: a right that no other entry of these objects holds,
+    /// and that means the same on a file as on a directory, so no mapping changes it on the way down.
+    const PLANTED_MASK: u32 = 0x0000_0018;
+    /// An entry that allows.
+    const ALLOW: u8 = 0;
+
+    use std::os::windows::fs::OpenOptionsExt as _;
+    use std::os::windows::io::AsHandle as _;
+
+    /// Whether a whole list holds the entry this case planted, wherever the object got it from.
+    fn holds(list: &kr_transfer::WindowsAcl, account: &kr_transfer::Sid) -> bool {
+        list.explicit().iter().chain(list.inherited()).any(|entry| {
+            entry.kind() == ALLOW && entry.mask() == PLANTED_MASK && entry.account() == account
+        })
+    }
+
+    let root = kr_ipc::testing::PrivateTempDir::create();
+    let account = {
+        let authority = AuthorisedDirectory::open_root(environment(), root.path())
+            .expect("the authority opens");
+        let probe_name = RelativeName::parse("probe.txt").expect("a name");
+        let probe = authority.create_new(&probe_name).expect("a probe file");
+        let account = probe.owner().expect("this account").account().clone();
+        drop(probe);
+        authority.remove(&probe_name).expect("the probe goes away");
+        account
+    };
+
+    // Each row: the flags, whether the directory held the entry before it was planted, whether the
+    // file made in the directory has it, whether the copy staged inside a child has it.
+    let mut table: Vec<(u8, bool, bool, bool)> = Vec::new();
+    for flags in [
+        0x01_u8, 0x02, 0x03, 0x05, 0x06, 0x07, 0x09, 0x0a, 0x0b, 0x0d, 0x0e, 0x0f,
+    ] {
+        let directory = root.path().join(format!("flags-{flags:02x}"));
+        std::fs::create_dir(&directory).expect("a fresh directory");
+        let handle = std::fs::OpenOptions::new()
+            .read(true)
+            .access_mode(FILE_GENERIC_READ | WRITE_DAC)
+            .custom_flags(BACKUP_SEMANTICS)
+            .open(&directory)
+            .expect("the directory opens with the right to write its list");
+        let clean = !holds(
+            &kr_transfer::read_access_control(handle.as_handle()).expect("its list is read"),
+            &account,
+        );
+        // Not protected, so what the directory above gives still reaches it and the account keeps
+        // its way into the directory beside the one entry planted.
+        kr_transfer::set_access_control(
+            handle.as_handle(),
+            Some(&kr_transfer::WindowsAcl::new(
+                false,
+                vec![kr_transfer::AclEntry::new(
+                    ALLOW,
+                    flags,
+                    PLANTED_MASK,
+                    account.clone(),
+                )],
+                Vec::new(),
+            )),
+        )
+        .expect("the directory takes the entry");
+        drop(handle);
+
+        let authority =
+            AuthorisedDirectory::open_root(environment(), &directory).expect("the authority opens");
+        let beside = authority
+            .create_new(&RelativeName::parse("beside.txt").expect("a name"))
+            .expect("a file made directly in the directory");
+        let in_file = holds(
+            &kr_transfer::read_access_control(beside.handle().as_handle())
+                .expect("the file's whole list is read"),
+            &account,
+        );
+        // The staging directory as an apply makes it: created plainly against the directory's own
+        // handle, then opened as an authority, then the copy created inside it.
+        let staging_name = RelativeName::parse(".kr-staging").expect("a name");
+        authority
+            .handle()
+            .create_dir(staging_name.as_str())
+            .expect("the child directory is made");
+        let staging = authority
+            .subdirectory(&staging_name)
+            .expect("the child directory opens");
+        let copy = staging
+            .create_new(&RelativeName::parse("copy.txt").expect("a name"))
+            .expect("the copy is made inside the child directory");
+        let in_copy = holds(
+            &kr_transfer::read_access_control(copy.handle().as_handle())
+                .expect("the copy's whole list is read"),
+            &account,
+        );
+        println!(
+            "flags {flags:#04x}: the file made in the directory has the entry: {in_file}; the \
+             copy staged inside a directory made there has it: {in_copy}"
+        );
+        table.push((flags, clean, in_file, in_copy));
+    }
+
+    for (flags, clean, _, _) in &table {
+        assert!(
+            *clean,
+            "flags {flags:#04x}: the directory held no entry with the planted right before it was planted"
+        );
+    }
+    for (flags, _, in_file, in_copy) in &table {
+        let lost = *in_file && !*in_copy;
+        let refused = !kr_transfer::non_propagating_entries(&[*flags]).is_empty();
+        assert_eq!(
+            lost, refused,
+            "flags {flags:#04x}: an entry that reaches the file and not the copy is the entry the \
+             classifier refuses"
+        );
+    }
+    let row = |flags: u8| {
+        table
+            .iter()
+            .find(|row| row.0 == flags)
+            .map(|row| (row.2, row.3))
+            .expect("the combination ran")
+    };
+    assert_eq!(
+        row(0x05),
+        (true, false),
+        "an entry for the objects in a directory that is marked not to propagate reaches the file \
+         and not the copy"
+    );
+    assert_eq!(
+        row(0x01),
+        (true, true),
+        "an entry for the objects in a directory that propagates reaches both"
     );
 }
 
@@ -4373,4 +4537,385 @@ fn a_directory_put_over_a_new_one_before_it_is_opened_is_never_adopted_with_anyt
         *outcomes.entry(label).or_default() += 1;
     }
     println!("{outcomes:?}");
+}
+
+/// Makes `link` a link to the directory `target`: a symbolic link where there are such links, a
+/// directory junction on Windows, which needs no privilege.
+fn make_directory_link(target: &Path, link: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).expect("makes the link");
+    #[cfg(windows)]
+    junction(link, target).expect("makes the junction");
+}
+
+/// A reader of a destination directory that records how often it ran, and answers `answer`.
+fn counting_reader(
+    reads: &std::cell::Cell<u32>,
+    answer: kr_transfer::DestinationDirectory,
+) -> impl FnOnce(&AuthorisedDirectory) -> kr_transfer::DestinationDirectory + '_ {
+    move |_| {
+        reads.set(reads.get() + 1);
+        answer
+    }
+}
+
+/// KR-REQ-14.29: a work tree whose handle could not be had is a destination that cannot be opened,
+/// said with the reason, and is never read and never taken for a directory that is not there.
+#[test]
+fn a_destination_whose_root_could_not_be_had_is_unopenable_and_never_read() {
+    use kr_transfer::DestinationDirectory;
+
+    let reads = std::cell::Cell::new(0);
+    for parents in [&["src"][..], &["src", "deeper"][..], &[][..]] {
+        let answer = kr_transfer::classify_destination_directory(
+            Err::<&AuthorisedDirectory, _>("the work tree could not be cloned: out of handles"),
+            parents,
+            counting_reader(&reads, DestinationDirectory::Matches),
+        );
+        let DestinationDirectory::Unopenable(reason) = answer else {
+            panic!(
+                "a root that is an error is unopenable for {parents:?}, and it answered {answer:?}"
+            );
+        };
+        assert!(
+            reason.contains("out of handles"),
+            "the reason is the root's own: {reason}"
+        );
+    }
+    assert_eq!(reads.get(), 0, "no directory was read");
+}
+
+/// KR-REQ-14.29: a directory below a link is a destination that cannot be opened, not one that is
+/// not there, and it is never read; the same walk through no link reaches and reads the directory.
+/// A component that is not a name is as unopenable, with the reason the name's own check gave.
+#[test]
+fn a_destination_below_a_link_is_unopenable_and_never_read() {
+    use kr_transfer::DestinationDirectory;
+
+    let scratch = kr_ipc::testing::PrivateTempDir::create();
+    let tree = scratch.path().join("tree");
+    let outside = scratch.path().join("outside");
+    std::fs::create_dir_all(tree.join("real")).expect("a directory inside the tree");
+    std::fs::create_dir_all(outside.join("kept")).expect("a directory outside it");
+    make_directory_link(&outside, &tree.join("link"));
+    let root = AuthorisedDirectory::open_root(environment(), &tree).expect("the authority opens");
+
+    let reads = std::cell::Cell::new(0);
+    for parents in [&["link"][..], &["link", "kept"][..]] {
+        let answer = kr_transfer::classify_destination_directory(
+            Ok::<_, Escape>(&root),
+            parents,
+            counting_reader(&reads, DestinationDirectory::Matches),
+        );
+        assert!(
+            matches!(
+                &answer,
+                DestinationDirectory::Unopenable(reason) if reason.contains("is a link")
+            ),
+            "a path through a link is unopenable as a link for {parents:?}, and it answered \
+             {answer:?}"
+        );
+    }
+    let answer = kr_transfer::classify_destination_directory(
+        Ok::<_, Escape>(&root),
+        &["real", ".."],
+        counting_reader(&reads, DestinationDirectory::Matches),
+    );
+    let refusal = RelativeName::parse("..").expect_err("a parent segment is no name");
+    assert_eq!(
+        answer,
+        DestinationDirectory::Unopenable(refusal.to_string()),
+        "a component that is not a name is unopenable, with the check's own reason"
+    );
+    assert_eq!(
+        reads.get(),
+        0,
+        "nothing below a link, or past a component that is not a name, was read"
+    );
+
+    let answer = kr_transfer::classify_destination_directory(
+        Ok::<_, Escape>(&root),
+        &["real"],
+        counting_reader(&reads, DestinationDirectory::Matches),
+    );
+    assert_eq!(
+        answer,
+        DestinationDirectory::Matches,
+        "a directory with no link in its path reads"
+    );
+    assert_eq!(reads.get(), 1, "and it was read once");
+}
+
+/// KR-REQ-14.29: a directory that is not there carries no entry of its own, so the walk ends with
+/// "absent" at the first name that is missing, wherever it stands, and reads nothing.
+#[test]
+fn a_destination_directory_that_is_not_there_is_absent_and_never_read() {
+    use kr_transfer::DestinationDirectory;
+
+    let scratch = kr_ipc::testing::PrivateTempDir::create();
+    std::fs::create_dir_all(scratch.path().join("a")).expect("a directory that is there");
+    let root =
+        AuthorisedDirectory::open_root(environment(), scratch.path()).expect("the authority opens");
+
+    let reads = std::cell::Cell::new(0);
+    for parents in [
+        &["missing"][..],
+        &["a", "missing"][..],
+        &["missing", "deeper"][..],
+    ] {
+        let answer = kr_transfer::classify_destination_directory(
+            Ok::<_, Escape>(&root),
+            parents,
+            counting_reader(&reads, DestinationDirectory::Matches),
+        );
+        assert_eq!(
+            answer,
+            DestinationDirectory::Absent,
+            "a directory that is not there is absent for {parents:?}"
+        );
+    }
+    assert_eq!(reads.get(), 0, "no directory was read");
+}
+
+/// KR-REQ-14.29: the directory the walk reaches is the one given to the reader, however deep, and
+/// the reader's own answer is the walk's answer, each of the five kinds as it was given.
+#[test]
+fn the_directory_a_walk_reaches_is_the_one_its_reader_is_given() {
+    use kr_transfer::DestinationDirectory;
+
+    let scratch = kr_ipc::testing::PrivateTempDir::create();
+    std::fs::create_dir_all(scratch.path().join("a/b")).expect("a nested directory");
+    for (directory, marker) in [("", "root-marker"), ("a", "a-marker"), ("a/b", "b-marker")] {
+        std::fs::write(scratch.path().join(directory).join(marker), b"here").expect("a marker");
+    }
+    let root =
+        AuthorisedDirectory::open_root(environment(), scratch.path()).expect("the authority opens");
+
+    for (parents, marker) in [
+        (&[][..], "root-marker"),
+        (&["a"][..], "a-marker"),
+        (&["a", "b"][..], "b-marker"),
+    ] {
+        let marker = RelativeName::parse(marker).expect("a name");
+        let answer = kr_transfer::classify_destination_directory(
+            Ok::<_, Escape>(&root),
+            parents,
+            |directory| match directory.occupied(&marker) {
+                Ok(true) => DestinationDirectory::DoesNotPropagate,
+                Ok(false) => DestinationDirectory::Matches,
+                Err(error) => DestinationDirectory::Unreadable(error.to_string()),
+            },
+        );
+        assert_eq!(
+            answer,
+            DestinationDirectory::DoesNotPropagate,
+            "the reader was given the directory at {parents:?}, which holds {}",
+            marker.as_str()
+        );
+    }
+
+    for given in [
+        DestinationDirectory::Absent,
+        DestinationDirectory::Matches,
+        DestinationDirectory::DoesNotPropagate,
+        DestinationDirectory::Unopenable("closed".to_owned()),
+        DestinationDirectory::Unreadable("unread".to_owned()),
+    ] {
+        let reads = std::cell::Cell::new(0);
+        let answer = kr_transfer::classify_destination_directory(
+            Ok::<_, Escape>(&root),
+            &["a"],
+            counting_reader(&reads, given.clone()),
+        );
+        assert_eq!(answer, given, "the reader's answer is the walk's answer");
+        assert_eq!(reads.get(), 1, "the reader ran once");
+    }
+}
+
+/// KR-REQ-14.29: a list that could not be read is a directory that cannot be said to match, with
+/// the reason the read gave, and is never taken for one that matches.
+#[test]
+fn a_list_that_could_not_be_read_is_unreadable_with_its_reason() {
+    use kr_transfer::DestinationDirectory;
+
+    let answer = kr_transfer::classify_destination_list(Err::<(&[u8], &[u8]), _>(
+        "the list could not be read: access denied",
+    ));
+    let DestinationDirectory::Unreadable(reason) = answer else {
+        panic!("a list that could not be read is unreadable, and it answered {answer:?}");
+    };
+    assert!(
+        reason.contains("access denied"),
+        "the reason is the read's own: {reason}"
+    );
+}
+
+/// KR-REQ-14.29: a list is classified in the entries the object carries itself and in the entries
+/// it inherits together: an entry that does not propagate counts in either, and entries that all
+/// reach the copy count for nothing.
+#[test]
+fn a_list_is_classified_in_its_own_entries_and_in_its_inherited_ones() {
+    use kr_transfer::DestinationDirectory::{DoesNotPropagate, Matches};
+
+    let answer = |own: &[u8], inherited: &[u8]| {
+        kr_transfer::classify_destination_list(Ok::<_, Escape>((own, inherited)))
+    };
+    assert_eq!(answer(&[], &[]), Matches, "an empty list matches");
+    assert_eq!(
+        answer(&[0x05], &[]),
+        DoesNotPropagate,
+        "an entry of its own that does not propagate"
+    );
+    assert_eq!(
+        answer(&[], &[0x05]),
+        DoesNotPropagate,
+        "an inherited entry that does not propagate, alone"
+    );
+    assert_eq!(
+        answer(&[0x01], &[0x0b]),
+        Matches,
+        "entries that reach the copy, own and inherited, match"
+    );
+}
+
+/// The account the current user is, read from a file made in `directory`.
+#[cfg(windows)]
+fn this_account(directory: &Path) -> kr_transfer::Sid {
+    let authority =
+        AuthorisedDirectory::open_root(environment(), directory).expect("the authority opens");
+    let name = RelativeName::parse("probe.txt").expect("a name");
+    let probe = authority.create_new(&name).expect("a probe file");
+    let account = probe.owner().expect("this account").account().clone();
+    drop(probe);
+    authority.remove(&name).expect("the probe goes away");
+    account
+}
+
+/// Puts one entry for `account` on the directory `path`, with `flags`, and leaves the list
+/// unprotected, so what the directory above gives still reaches it.
+#[cfg(windows)]
+fn put_entry_on_directory(path: &Path, account: &kr_transfer::Sid, flags: u8) {
+    /// Reading a directory's content, its attributes and its list.
+    const FILE_GENERIC_READ: u32 = 0x0012_0089;
+    /// Writing an object's list, which a handle has to ask for before a write is allowed.
+    const WRITE_DAC: u32 = 0x0004_0000;
+    /// Opening a directory rather than a file.
+    const BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    /// An entry that allows.
+    const ALLOW: u8 = 0;
+
+    use std::os::windows::fs::OpenOptionsExt as _;
+    use std::os::windows::io::AsHandle as _;
+
+    let handle = std::fs::OpenOptions::new()
+        .read(true)
+        .access_mode(FILE_GENERIC_READ | WRITE_DAC)
+        .custom_flags(BACKUP_SEMANTICS)
+        .open(path)
+        .expect("the directory opens with the right to write its list");
+    kr_transfer::set_access_control(
+        handle.as_handle(),
+        Some(&kr_transfer::WindowsAcl::new(
+            false,
+            vec![kr_transfer::AclEntry::new(
+                ALLOW,
+                flags,
+                0x0000_0018,
+                account.clone(),
+            )],
+            Vec::new(),
+        )),
+    )
+    .expect("the directory takes the entry");
+}
+
+/// KR-REQ-14.29: reading a real directory's list says "does not propagate" for an entry of its own
+/// that holds object-inherit and no-propagate, and "matches" for every other kind of list, so a
+/// directory that holds only entries that reach the copy is not refused.
+#[cfg(windows)]
+#[test]
+fn a_directory_that_holds_an_entry_marked_not_to_propagate_is_told_apart_by_its_list() {
+    use kr_transfer::DestinationDirectory;
+
+    let scratch = kr_ipc::testing::PrivateTempDir::create();
+    let account = this_account(scratch.path());
+    let root =
+        AuthorisedDirectory::open_root(environment(), scratch.path()).expect("the authority opens");
+
+    std::fs::create_dir(scratch.path().join("none")).expect("a directory with no entry planted");
+    let mut rows = vec![("none".to_owned(), None, DestinationDirectory::Matches)];
+    for (flags, answer) in [
+        (0x01_u8, DestinationDirectory::Matches),
+        (0x02, DestinationDirectory::Matches),
+        (0x03, DestinationDirectory::Matches),
+        (0x05, DestinationDirectory::DoesNotPropagate),
+        (0x07, DestinationDirectory::DoesNotPropagate),
+        (0x09, DestinationDirectory::Matches),
+        (0x0d, DestinationDirectory::DoesNotPropagate),
+        (0x0f, DestinationDirectory::DoesNotPropagate),
+    ] {
+        let name = format!("flags-{flags:02x}");
+        std::fs::create_dir(scratch.path().join(&name)).expect("a fresh directory");
+        put_entry_on_directory(&scratch.path().join(&name), &account, flags);
+        rows.push((name, Some(flags), answer));
+    }
+
+    let answers: Vec<_> = rows
+        .iter()
+        .map(|(name, _, _)| {
+            let answer =
+                kr_transfer::read_destination_directory(Ok::<_, Escape>(&root), &[name.as_str()]);
+            println!("{name}: {answer:?}");
+            answer
+        })
+        .collect();
+    for ((name, flags, expected), answer) in rows.iter().zip(&answers) {
+        assert_eq!(
+            answer, expected,
+            "{name}: the list with the entry flags {flags:?} is read as the rule says"
+        );
+    }
+}
+
+/// KR-REQ-14.29: a list gives the inheritance flags of the entries the object carries itself and
+/// of the entries it inherits, each in the order they were read and the two kept apart, so an
+/// inherited entry that does not propagate reaches the classifier, which the platform never makes
+/// but a descriptor on disk may hold.
+#[cfg(windows)]
+#[test]
+fn a_list_gives_the_flags_of_its_own_entries_and_of_its_inherited_ones() {
+    use kr_transfer::{AclEntry, WindowsAcl};
+
+    let scratch = kr_ipc::testing::PrivateTempDir::create();
+    let account = this_account(scratch.path());
+    let entries = |flags: &[u8]| -> Vec<AclEntry> {
+        flags
+            .iter()
+            .map(|flags| AclEntry::new(0, *flags, 0x0000_0018, account.clone()))
+            .collect()
+    };
+    let flags = |explicit: &[u8], inherited: &[u8]| -> (Vec<u8>, Vec<u8>) {
+        WindowsAcl::new(false, entries(explicit), entries(inherited)).inheritance_flags()
+    };
+
+    assert_eq!(
+        flags(&[], &[]),
+        (Vec::new(), Vec::new()),
+        "an empty list holds none"
+    );
+    assert_eq!(
+        flags(&[0x05], &[]),
+        (vec![0x05], Vec::new()),
+        "an entry of its own"
+    );
+    assert_eq!(
+        flags(&[], &[0x05]),
+        (Vec::new(), vec![0x05]),
+        "an inherited entry alone"
+    );
+    assert_eq!(
+        flags(&[0x01], &[0x05, 0x02, 0x07]),
+        (vec![0x01], vec![0x05, 0x02, 0x07]),
+        "own entries and inherited ones apart, each in the order read"
+    );
 }

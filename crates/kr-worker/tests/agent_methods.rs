@@ -782,6 +782,11 @@ async fn kr_req_23_40_the_five_mutations_carry_the_registrys_rights_and_check_th
 ///
 /// Every snapshot names the binding it was read under: the owner's revision, its thread and its
 /// turn, each as it stood at the read, and one instance's change leaves the other's as it was.
+///
+/// KR-REQ-12.24: a second instance that selects a conversation the first owns is refused with
+/// `ConversationAlreadyLive`, and a request observed before the owner changed is not interpreted
+/// afterwards. Both instances belong to one session and run against a recording stand-in for the
+/// upstream; no other process and no other backend is shown.
 #[tokio::test]
 async fn kr_req_12_04_an_observation_is_bound_to_its_instance_owner_session_and_turn() {
     let upstream = std::sync::Arc::new(RecordingUpstream::default());

@@ -1005,6 +1005,12 @@ pub fn table() -> Vec<Store> {
                     "crates/kr-automation/src/store.rs",
                     &["StoredEvent", "JournalEventKind", "EventChain"],
                 ),
+                // The start of the text a node's receipt keeps for a refusal of its chain's
+                // budget, which a rearm reads back to find the runs the budget paused.
+                Kept::Words(
+                    "the start of a chain's refusal text",
+                    vec![kr_automation::error::CHAIN_REFUSAL_PREFIX.to_owned()],
+                ),
             ],
         },
         Store {

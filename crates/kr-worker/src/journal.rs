@@ -286,6 +286,10 @@ pub struct Journal {
     /// every shipped build.
     #[cfg(feature = "testing")]
     host_event_stall: crate::testing::Stall,
+    /// Where this host's own tests stop the writer of a turn, a command or a package's revocation
+    /// once its row is committed. Compiled away in every shipped build.
+    #[cfg(feature = "testing")]
+    event_write_stall: crate::testing::Stall,
     /// Where this host's own tests stop the read of a retained result, as a call that blocks its
     /// thread. Compiled away in every shipped build.
     #[cfg(feature = "testing")]
@@ -359,6 +363,15 @@ impl StoredEvidence {
             boot_epoch,
             boot_ms,
         })
+    }
+}
+
+/// The two cells a row's stamp is written to, both NULL where the row has none: a row is stamped
+/// whole or not at all, in the statement that makes it.
+fn stamp_cells(stamp: Option<crate::production::OrderStamp>) -> (Option<Vec<u8>>, Option<i64>) {
+    match stamp.map(|stamp| stamp.columns()) {
+        Some((epoch, reading)) => (Some(epoch), Some(reading)),
+        None => (None, None),
     }
 }
 
@@ -563,6 +576,8 @@ impl Journal {
             prune_stall: crate::testing::Stall::default(),
             #[cfg(feature = "testing")]
             host_event_stall: crate::testing::Stall::default(),
+            #[cfg(feature = "testing")]
+            event_write_stall: crate::testing::Stall::default(),
             #[cfg(feature = "testing")]
             result_read_stall: crate::testing::Stall::default(),
             #[cfg(feature = "testing")]
@@ -1284,6 +1299,12 @@ impl Journal {
     /// on that package's revoked releases. The package is the detail's first line and the words
     /// the rest, so the transition and the package travel whether or not the words are served.
     ///
+    /// The `stamp` is the one the decision of the transition took, which the caller kept with the
+    /// notice until the journal took it, and never one read at the write. The same statement
+    /// writes it to the row's two evidence columns, so both cells are filled or both stay NULL;
+    /// `None` means no order clock was set where the transition was decided. `now_ms` is the
+    /// moment of the write and is no part of the order.
+    ///
     /// # Errors
     ///
     /// Returns [`WorkerError::JournalUnavailable`] when the write fails.
@@ -1294,23 +1315,30 @@ impl Journal {
         text: &str,
         output_cursor: u64,
         now_ms: TimestampMs,
+        stamp: Option<crate::production::OrderStamp>,
     ) -> Result<()> {
         let kind = match transition {
             kr_protocol::attention::AdapterTransition::Revoked => ADAPTER_REVOKED,
             kr_protocol::attention::AdapterTransition::Cleared => ADAPTER_CLEARED,
         };
+        let (epoch, reading) = stamp_cells(stamp);
         self.connection
             .execute(
-                "INSERT INTO host_events (kind, detail, output_cursor, recorded_at_ms)
-                 VALUES (?1, ?2, ?3, ?4)",
+                "INSERT INTO host_events (kind, detail, output_cursor, recorded_at_ms,
+                                          produced_boot_epoch, produced_boot_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 params![
                     kind,
                     format!("{plugin_id}\n{text}"),
                     i64::try_from(output_cursor).unwrap_or(i64::MAX),
-                    i64::try_from(now_ms.get()).unwrap_or(i64::MAX)
+                    i64::try_from(now_ms.get()).unwrap_or(i64::MAX),
+                    epoch,
+                    reading
                 ],
             )
             .map_err(|error| faulted(&self.health, error))?;
+        #[cfg(feature = "testing")]
+        self.event_write_stall.stand();
         self.attention_changes.notify_waiters();
         Ok(())
     }
@@ -1326,6 +1354,12 @@ impl Journal {
     /// from it. The attention store takes it as the version of a turn's result and as the identity
     /// of a command.
     ///
+    /// The `stamp` is the one the decision of the notice took, which the caller kept with the
+    /// notice until the journal took it, and never one read at the write. The same statement
+    /// writes it to the row's two evidence columns, so both cells are filled or both stay NULL;
+    /// `None` means no order clock was set where the notice was decided. `now_ms` is the moment of
+    /// the write and is no part of the order.
+    ///
     /// # Errors
     ///
     /// Returns [`WorkerError::JournalUnavailable`] when the write fails.
@@ -1334,6 +1368,7 @@ impl Journal {
         notice: &kr_protocol::attention::SessionEventNotice,
         output_cursor: u64,
         now_ms: TimestampMs,
+        stamp: Option<crate::production::OrderStamp>,
     ) -> Result<()> {
         let (kind, detail) = match notice {
             kr_protocol::attention::SessionEventNotice::TurnCompleted { turn_id } => (
@@ -1349,18 +1384,24 @@ impl Journal {
             ),
         };
         crate::input_domain::assert_not_held("a journal commit");
+        let (epoch, reading) = stamp_cells(stamp);
         self.connection
             .execute(
-                "INSERT INTO host_events (kind, detail, output_cursor, recorded_at_ms)
-                 VALUES (?1, ?2, ?3, ?4)",
+                "INSERT INTO host_events (kind, detail, output_cursor, recorded_at_ms,
+                                          produced_boot_epoch, produced_boot_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 params![
                     kind,
                     detail,
                     i64::try_from(output_cursor).unwrap_or(i64::MAX),
-                    i64::try_from(now_ms.get()).unwrap_or(i64::MAX)
+                    i64::try_from(now_ms.get()).unwrap_or(i64::MAX),
+                    epoch,
+                    reading
                 ],
             )
             .map_err(|error| faulted(&self.health, error))?;
+        #[cfg(feature = "testing")]
+        self.event_write_stall.stand();
         self.attention_changes.notify_waiters();
         Ok(())
     }
@@ -4254,6 +4295,22 @@ impl Journal {
         self.host_event_stall.arm()
     }
 
+    /// Stops the writer of the next turn, command or package revocation once its row is
+    /// committed, for this host's own tests.
+    ///
+    /// Returns the end that says the writer has arrived, and the end that lets it go. The stop
+    /// fires once.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn stall_after_event_write(
+        &self,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        std::sync::mpsc::Sender<()>,
+    ) {
+        self.event_write_stall.arm()
+    }
+
     /// Stops the commit of the next batch of host events as a call that blocks its thread, for
     /// this host's own tests: the thread the commit runs on is not handed back to its runtime.
     #[cfg(feature = "testing")]
@@ -4426,6 +4483,8 @@ impl Journal {
             prune_stall: crate::testing::Stall::default(),
             #[cfg(feature = "testing")]
             host_event_stall: crate::testing::Stall::default(),
+            #[cfg(feature = "testing")]
+            event_write_stall: crate::testing::Stall::default(),
             #[cfg(feature = "testing")]
             result_read_stall: crate::testing::Stall::default(),
             #[cfg(feature = "testing")]

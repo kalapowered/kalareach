@@ -256,6 +256,9 @@ pub struct AdapterNotice {
     pub transition: AdapterTransition,
     /// What a person reads.
     pub text: String,
+    /// Where in the order of the boot the transition was decided, where the broker had an order
+    /// clock to read: the journal writes it with the transition and never reads another.
+    pub stamp: Option<crate::production::OrderStamp>,
 }
 
 /// The program a binding is made for: where it is and the digest its bytes hashed to.
@@ -962,6 +965,11 @@ impl BrokerState {
             self.revoked_settled(&plugin_id, binding_id);
             return;
         };
+        // Read before the words are made, which the binding's effect and the notice both hold.
+        let stamp = self
+            .order_clock
+            .as_ref()
+            .map(crate::production::OrderClock::stamp);
         let reason = format!(
             "{plugin_id} {version} was revoked by its repository ({}): {}",
             revocation.reason, revocation.statement
@@ -988,6 +996,7 @@ impl BrokerState {
                 plugin_id,
                 transition: AdapterTransition::Revoked,
                 text: reason,
+                stamp,
             });
         }
     }
@@ -1172,6 +1181,11 @@ impl BrokerState {
         if !noticed.remove(&binding_id) || !noticed.is_empty() {
             return;
         }
+        // Read once the clearance is certain, before its words are made.
+        let stamp = self
+            .order_clock
+            .as_ref()
+            .map(crate::production::OrderClock::stamp);
         self.revoked.remove(plugin_id);
         self.notices.push(AdapterNotice {
             plugin_id: plugin_id.clone(),
@@ -1179,6 +1193,7 @@ impl BrokerState {
             text: format!(
                 "this session holds no binding on a revoked release of {plugin_id} any more"
             ),
+            stamp,
         });
     }
 }

@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use kr_ipc::identity::{ProcessState, process_state};
+use kr_protocol::attachment::PresentationReason;
 use kr_protocol::session::Dimensions;
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 
@@ -2525,8 +2526,9 @@ async fn what_an_application_that_asked_for_is_given(
         hex(&told),
         hex(expected),
         "the application, which asked for modes {modes}, was given what it should have been; the \
-         end of what the outer console shows: {:?}",
-        end_of(&console.output.text())
+         end of what the outer console shows: {:?}; the typist's terminal: {}",
+        end_of(&console.output.text()),
+        typist.what_the_worker_holds().await
     );
     let shown = console.output.text();
 
@@ -2792,24 +2794,34 @@ async fn the_console_spells_its_keys_while_bracketed_paste_is_on_and_is_given_ba
     let environment = host.tree.environment();
     let mut typist = WorkerTerminal::attach(&environment, session_id, dimensions).await;
     let gates = tempfile::tempdir().expect("a directory on the internal disk");
-    let gates_at = gates.path().display().to_string();
+    // The application is a script in a file, and the line typed names the file: cmd titles the
+    // console with the line it runs, and a title past the bound of what the worker keeps for one
+    // moves every terminal of the session from the raw stream to a projection of the screen. The
+    // script reads its gates beside itself, by its own folder, so that its text holds no path.
+    let application = gates.path().join("application.ps1");
+    std::fs::write(
+        &application,
+        "Write-Host ('kr-rea' + 'dy.'); \
+         $esc = [string][char]27; \
+         while (-not (Test-Path (Join-Path $PSScriptRoot 'on'))) { Start-Sleep -Milliseconds 20 }; \
+         [Console]::Out.Write($esc + '[?2004h'); Write-Host ('kr-o' + 'n.'); \
+         while (-not (Test-Path (Join-Path $PSScriptRoot 'off'))) { Start-Sleep -Milliseconds 20 }; \
+         [Console]::Out.Write($esc + '[?2004l'); Write-Host ('kr-o' + 'ff.'); \
+         $seen = @(); \
+         while ($seen.Count -lt 4) { \
+           $key = $Host.UI.RawUI.ReadKey('NoEcho,IncludeKeyDown,IncludeKeyUp'); \
+           if ($seen.Count -gt 0 -or $key.VirtualKeyCode -eq 16) { \
+             $seen += ('{0}{1}' -f $key.VirtualKeyCode, $(if ($key.KeyDown) { 'd' } else { 'u' })) } }; \
+         Write-Host (('kr-events:' + ($seen -join ',') + ':kr-') + 'end'); \
+         while (-not (Test-Path (Join-Path $PSScriptRoot 'again'))) { Start-Sleep -Milliseconds 20 }; \
+         [Console]::Out.Write($esc + '[?2004h'); Write-Host ('kr-a' + 'gain.'); \
+         Start-Sleep -Seconds 300",
+    )
+    .expect("the application's script");
     typist
         .type_line(&format!(
-            "powershell -NoProfile -Command \"Write-Host ('kr-rea' + 'dy.'); \
-             $esc = [string][char]27; \
-             while (-not (Test-Path '{gates_at}\\on')) {{ Start-Sleep -Milliseconds 20 }}; \
-             [Console]::Out.Write($esc + '[?2004h'); Write-Host ('kr-o' + 'n.'); \
-             while (-not (Test-Path '{gates_at}\\off')) {{ Start-Sleep -Milliseconds 20 }}; \
-             [Console]::Out.Write($esc + '[?2004l'); Write-Host ('kr-o' + 'ff.'); \
-             $seen = @(); \
-             while ($seen.Count -lt 4) {{ \
-               $key = $Host.UI.RawUI.ReadKey('NoEcho,IncludeKeyDown,IncludeKeyUp'); \
-               if ($seen.Count -gt 0 -or $key.VirtualKeyCode -eq 16) {{ \
-                 $seen += ('{{0}}{{1}}' -f $key.VirtualKeyCode, $(if ($key.KeyDown) {{ 'd' }} else {{ 'u' }})) }} }}; \
-             Write-Host (('kr-events:' + ($seen -join ',') + ':kr-') + 'end'); \
-             while (-not (Test-Path '{gates_at}\\again')) {{ Start-Sleep -Milliseconds 20 }}; \
-             [Console]::Out.Write($esc + '[?2004h'); Write-Host ('kr-a' + 'gain.'); \
-             Start-Sleep -Seconds 300\""
+            "powershell -NoProfile -ExecutionPolicy Bypass -File \"{}\"",
+            application.display()
         ))
         .await;
     typist
@@ -2877,6 +2889,7 @@ async fn the_console_spells_its_keys_while_bracketed_paste_is_on_and_is_given_ba
         )
         .await;
     probe_reports(&report, "kr-probe:spelled-again:", &mut typist, &mut probe).await;
+    println!("kr-markers: {:?}", typist.markers());
     let closed = host.kr(&["close", &session_id.to_string()], &[]).await;
     assert!(
         closed.status.success(),
@@ -3015,4 +3028,167 @@ fn paste_mode_probe_in_the_console() {
         after.input, after.output
     ));
     say("kr-probe:end".to_owned());
+}
+
+/// A terminal that takes a session's output goes on taking it after the worker says its view of the
+/// session is no longer continuous.
+///
+/// The terminal owns the session's size. It types a line and reads the shell's answer, resizes the
+/// session, which has the worker send it a resynchronisation marker and nothing more until it
+/// subscribes again, and types a second line, whose answer it must be given.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_terminal_is_given_the_sessions_output_after_the_worker_asks_it_to_resynchronise() {
+    let host = WorkerHost::start().await;
+    let (session_id, dimensions) = host
+        .kr_new(&["--shell-mode", "native_compat", "--shell", &command_shell()])
+        .await
+        .session();
+    let environment = host.tree.environment();
+    let mut typist =
+        WorkerTerminal::attach_owning_the_size(&environment, session_id, dimensions).await;
+    typist.type_line("echo kr-bef^ore").await;
+    typist
+        .shown(
+            "kr-before",
+            "the shell answers before the session's size changes",
+        )
+        .await;
+    typist
+        .resize(Dimensions::new(
+            dimensions.columns.get() + 10,
+            dimensions.rows.get(),
+        ))
+        .await;
+    typist.type_line("echo kr-aft^er").await;
+    let after = typist.written("kr-after").await;
+    assert!(
+        after.is_ok(),
+        "the terminal was given nothing of the shell's answer after the session's size changed: {}",
+        after.as_ref().err().map_or("", String::as_str)
+    );
+    assert!(
+        !typist.markers().is_empty(),
+        "the worker did not ask the terminal to resynchronise when the session's size changed"
+    );
+    println!("kr-markers: {:?}", typist.markers());
+    let closed = host.kr(&["close", &session_id.to_string()], &[]).await;
+    assert!(
+        closed.status.success(),
+        "kr close: {}{}",
+        String::from_utf8_lossy(&closed.stdout),
+        String::from_utf8_lossy(&closed.stderr)
+    );
+}
+
+/// A terminal whose worker does not answer it ends its wait with the words of the exchange that was
+/// not answered, and with what it had taken, instead of waiting on the worker.
+///
+/// The terminal owns the session's size and resizes the session, which has the worker send it a
+/// resynchronisation marker, and a terminal answers a marker by subscribing again. A worker that
+/// holds its session answers nothing, which no case can make a real worker do, so the terminal is
+/// given exchanges with no time left, which it does not start. Its wait for output the shell never
+/// writes must end at once with the words of the subscription and of the snapshot that the worker
+/// was not asked for, and must not panic.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_terminal_whose_worker_does_not_answer_ends_its_wait_with_the_words_of_the_exchange() {
+    let host = WorkerHost::start().await;
+    let (session_id, dimensions) = host
+        .kr_new(&["--shell-mode", "native_compat", "--shell", &command_shell()])
+        .await
+        .session();
+    let environment = host.tree.environment();
+    let mut typist =
+        WorkerTerminal::attach_owning_the_size(&environment, session_id, dimensions).await;
+    typist.type_line("echo kr-bef^ore").await;
+    typist
+        .shown(
+            "kr-before",
+            "the shell answers before the session's size changes",
+        )
+        .await;
+    typist
+        .resize(Dimensions::new(
+            dimensions.columns.get() + 10,
+            dimensions.rows.get(),
+        ))
+        .await;
+    typist.gives_its_exchanges(Duration::ZERO);
+    let started = Instant::now();
+    let words = typist
+        .written("kr-never-written")
+        .await
+        .expect_err("the shell never writes the words the terminal waits for");
+    let waited = started.elapsed();
+    let well_under_the_deadline = Duration::from_secs(30);
+    assert!(
+        waited < well_under_the_deadline,
+        "the wait did not end at once when the worker was not answering: it took {waited:?}, \
+         and the liveness deadline is {LIVENESS_DEADLINE:?}: {words}"
+    );
+    assert!(
+        words.contains("was not asked the terminal's subscription again"),
+        "the words of the wait do not say that the worker was not asked for the terminal's \
+         subscription again: {words}"
+    );
+    assert!(
+        words.contains("was not asked the snapshot"),
+        "the words of the wait do not say that the worker was not asked for the snapshot: {words}"
+    );
+    assert!(
+        typist
+            .markers()
+            .first()
+            .is_some_and(|marker| words.contains(marker.as_str())),
+        "the words of the wait do not carry the marker the terminal had taken: {words}"
+    );
+    let closed = host.kr(&["close", &session_id.to_string()], &[]).await;
+    assert!(
+        closed.status.success(),
+        "kr close: {}{}",
+        String::from_utf8_lossy(&closed.stdout),
+        String::from_utf8_lossy(&closed.stderr)
+    );
+}
+
+/// A terminal that waits for output the worker will not send it is told, in the words of its
+/// failure, why the worker shows it a projection of the screen instead.
+///
+/// A terminal narrower than the session, which holds no size of its own, is drawn a projection of
+/// the screen and is sent none of the session's output. The terminal here reads only the output,
+/// as a case's typist does, so its wait for words it is never sent ends at the bound the case gives
+/// it, and the words of that failure must name the attachment's reason: its size is not the
+/// session's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_terminal_the_worker_projects_is_told_why_when_it_stops_waiting_for_output() {
+    let host = WorkerHost::start().await;
+    let (session_id, dimensions) = host
+        .kr_new(&["--shell-mode", "native_compat", "--shell", &command_shell()])
+        .await
+        .session();
+    let environment = host.tree.environment();
+    let narrower = Dimensions::new(dimensions.columns.get() - 20, dimensions.rows.get());
+    let mut typist = WorkerTerminal::attach(&environment, session_id, narrower).await;
+    let projected = typist.waits_for_projection().await;
+    assert!(
+        projected.is_ok(),
+        "the worker did not project a terminal narrower than the session: {}",
+        projected.as_ref().err().map_or("", String::as_str)
+    );
+    let words = typist
+        .written_within("kr-never-written", Duration::from_secs(5))
+        .await
+        .expect_err("a projected terminal is sent none of the session's output");
+    let reason = PresentationReason::SizeMismatch.as_str();
+    assert!(
+        words.contains(&format!("presentation reason: {reason}")),
+        "the words of a stall do not say that the terminal is projected because its size is not \
+         the session's ({reason}): {words}"
+    );
+    let closed = host.kr(&["close", &session_id.to_string()], &[]).await;
+    assert!(
+        closed.status.success(),
+        "kr close: {}{}",
+        String::from_utf8_lossy(&closed.stdout),
+        String::from_utf8_lossy(&closed.stderr)
+    );
 }

@@ -228,6 +228,18 @@ impl WindowsAcl {
         &self.inherited
     }
 
+    /// Returns the inheritance flags of the entries the object carries itself and of the entries it
+    /// inherits, each list in the order its entries were read.
+    ///
+    /// The flags are what [`crate::classify_destination_list`] classifies, so that an entry that
+    /// reaches a file made in a directory and not a copy staged inside it is found in either list.
+    #[must_use]
+    pub fn inheritance_flags(&self) -> (Vec<u8>, Vec<u8>) {
+        let flags =
+            |entries: &[AclEntry]| -> Vec<u8> { entries.iter().map(AclEntry::flags).collect() };
+        (flags(&self.explicit), flags(&self.inherited))
+    }
+
     /// Returns true when the object carries protection of its own.
     ///
     /// A list every file has is not protection a replacement has to carry: an inherited-only list

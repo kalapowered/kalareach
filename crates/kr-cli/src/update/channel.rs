@@ -16,8 +16,8 @@
 //! shown that the channel's root is the held one.
 //!
 //! The channel is reached with the client this product builds for its own requests, which brings
-//! its trust and the proxy the configuration document names, and nothing of the environment's. It
-//! follows no redirect and makes no second try: the next update is the retry.
+//! its trust and the proxy the configuration document gives it, and nothing of the environment's.
+//! It follows no redirect and makes no second try: the next update is the retry.
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -29,6 +29,7 @@ use futures::StreamExt as _;
 use kr_client::ProxyUrl;
 use kr_client::shown;
 use kr_client::shown::{Said, Shown};
+use kr_controller::service::net::platform_proxy::PlatformSettings;
 use kr_ipc::install::Store;
 use kr_ipc::paths::{HostPaths, create_private_tree, write_owner_only_file};
 use kr_protocol::update::{ReleaseManifest, ReleaseName};
@@ -122,14 +123,15 @@ pub struct Named {
 
 kr_client::debug_as_name!(Named);
 
-/// Reads the channel the default environment's configuration document names, and the proxy it
-/// names for this host's requests.
+/// Reads the channel the default environment's configuration document names, and the proxy this
+/// host's requests go through: the one `network.proxy_url` names, or the one the machine's own
+/// settings name when the document follows them.
 ///
 /// # Errors
 ///
 /// Returns [`CliError::Usage`] when the document names no channel, and a refusal when the document
-/// cannot be used.
-pub fn named(paths: &HostPaths) -> Result<Named> {
+/// cannot be used or follows a machine setting that this host cannot follow.
+pub fn named(paths: &HostPaths, settings: &dyn PlatformSettings) -> Result<Named> {
     let environment = crate::resolve::select(paths, None)?;
     let loaded = crate::doctor::configuration::load(&environment.paths);
     if loaded.fails_closed() {
@@ -150,18 +152,7 @@ pub fn named(paths: &HostPaths) -> Result<Named> {
              <address>",
         )));
     };
-    let proxy = loaded
-        .document
-        .as_ref()
-        .and_then(|document| document.network.proxy_url())
-        .map(str::parse::<ProxyUrl>)
-        .transpose()
-        .map_err(|_| {
-            CliError::Other(Shown::said(
-                "the proxy this host's configuration document names cannot be read, so the update \
-                 channel cannot be reached; kr host update --archive <file> updates this host",
-            ))
-        })?;
+    let proxy = crate::network::followed_proxy(settings, &loaded)?;
     Ok(Named {
         source: source.to_owned(),
         proxy,
@@ -783,6 +774,9 @@ fn publish_files(copy: &Path, stored: &Path) -> std::result::Result<(), Shown> {
 
 #[cfg(test)]
 mod tests {
+    use kr_controller::service::net::platform_proxy::{MacOsSettings, Raw, Reading};
+    use kr_protocol::hostinfo::configuration::{ConfigurationDocument, contents};
+    use kr_protocol::scalars::Nullable;
     use serde_json::json;
 
     use super::*;
@@ -909,5 +903,73 @@ mod tests {
         let (metadata, targets) = addresses("https://updates.example/host").expect("an address");
         assert_eq!(metadata.as_str(), "https://updates.example/host/metadata/");
         assert_eq!(targets.as_str(), "https://updates.example/host/targets/");
+    }
+
+    /// A machine whose proxy settings are the plain data it was given.
+    struct Machine(Reading);
+
+    impl PlatformSettings for Machine {
+        fn read(&self) -> Reading {
+            self.0.clone()
+        }
+    }
+
+    /// A host whose document names a channel and follows the proxy its machine's settings name.
+    fn host_that_follows_its_machine() -> (kr_ipc::testing::TempHost, HostPaths) {
+        let temp = kr_ipc::testing::TempHost::create();
+        let paths = HostPaths::new(temp.root().join("r"), temp.root().join("s")).expect("roots");
+        let environment = paths.environment(paths.open_environment_id().expect("an environment"));
+        let mut document = ConfigurationDocument::empty();
+        document.revision = 1;
+        document.updates.source = Nullable::some("https://updates.example/host".to_owned());
+        document.network.platform_proxy = Nullable::some(true);
+        let path = crate::doctor::configuration::document_path(&environment);
+        std::fs::create_dir_all(path.parent().expect("a directory")).expect("the state directory");
+        write_owner_only_file(&path, contents(&document).as_bytes()).expect("the document");
+        (temp, paths)
+    }
+
+    /// KR-REQ-10.02: a host whose document follows its machine's proxy settings reads the channel
+    /// through the proxy they name, directly when they name none, and not at all, with the reason,
+    /// when they name a setting this host cannot follow.
+    #[test]
+    fn the_channel_is_read_through_the_proxy_the_machines_settings_name() {
+        let (_temp, paths) = host_that_follows_its_machine();
+
+        let through = Machine(Reading::Read(Raw::MacOs(MacOsSettings {
+            https_enable: Some(1),
+            https_host: Some("127.0.0.1".to_owned()),
+            https_port: Some(3128),
+            ..Default::default()
+        })));
+        let named_through = named(&paths, &through).expect("a channel");
+        assert_eq!(
+            named_through
+                .proxy
+                .as_ref()
+                .and_then(|proxy| proxy.as_url().port()),
+            Some(3128),
+            "the proxy the machine names is the channel's"
+        );
+
+        let direct = Machine(Reading::Read(Raw::MacOs(MacOsSettings::default())));
+        let named_direct = named(&paths, &direct).expect("a channel");
+        assert!(
+            named_direct.proxy.is_none(),
+            "a machine that names no proxy gives the channel none"
+        );
+
+        let script = Machine(Reading::Read(Raw::MacOs(MacOsSettings {
+            pac_enable: Some(1),
+            ..Default::default()
+        })));
+        match named(&paths, &script) {
+            Err(CliError::Usage(said)) => assert!(
+                said.to_string().contains("proxy auto-configuration script"),
+                "{said}"
+            ),
+            Err(other) => panic!("a refusal of the command was expected, not {other}"),
+            Ok(_) => panic!("a setting this host cannot follow reads no channel"),
+        }
     }
 }

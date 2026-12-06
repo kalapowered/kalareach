@@ -356,7 +356,7 @@ echo
 # conformance vectors the two packages publish. The terminal fixtures have their own generator and
 # are in neither package, so they are not part of this.
 echo "holding the generated artefacts to their sources"
-cargo run --locked -p kr-protocol --bin kr-protocol-gen -- --check
+cargo run --locked -p kr-protocol-gen -- --check
 cargo run --locked -p kr-crypto --bin kr-crypto-vectors -- --check
 cargo run --locked -p kr-pairing --bin kr-pairing-vectors -- --check
 cargo run --locked -p kr-plugin-sdk --bin kr-plugin-sdk-gen -- --check

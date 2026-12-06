@@ -40,8 +40,8 @@ A release is one commit's output. Fetch the release tags and run the two checks 
 
 ```bash
 git fetch --force --prune origin '+refs/tags/packages/v*:refs/tags/packages/v*'
-cargo run --locked -p kr-protocol --bin kr-protocol-gen -- --in-level
-cargo run --locked -p kr-protocol --bin kr-protocol-gen -- --public-contract
+cargo run --locked -p kr-protocol-gen -- --in-level
+cargo run --locked -p kr-protocol-gen -- --public-contract
 commit=$(git rev-parse HEAD)
 version=$(node -p "require('./packages/protocol/package.json').version")
 git tag "packages/v${version}+${commit:0:12}" "$commit"
@@ -360,7 +360,7 @@ TypeScript exports, the rest of `package-contract.json` (it reads the SDK versio
 arrivals) and the component interface. A difference it fails on
 that is harmless, such as a tighter bound in an answer, a read-only marker added to an object, a
 renamed type or a new generated form of the schema, takes a cut, or a reviewed change of the
-comparison in `crates/kr-protocol/src/bin/kr-protocol-gen/public_contract.rs` in a commit of its
+comparison in `crates/kr-protocol-gen/src/public_contract.rs` in a commit of its
 own.
 
 core-ci runs the check in its `rust` job, and `package-release.yml` runs it before it packs and

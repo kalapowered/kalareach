@@ -187,6 +187,7 @@ pub(super) fn numbered_owner_share(
             shared.preview.invitation_id,
             holder,
             now_ms + 1,
+            &std::collections::BTreeSet::new(),
             || Ok(()),
             None,
         )

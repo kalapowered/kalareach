@@ -216,6 +216,12 @@ fn encoded(images: &[SessionImage], next: Option<SessionImagesCursor>) -> u64 {
     .len() as u64
 }
 
+/// The room `image` takes in a page: the whole encoding of a page of it alone, followed by the
+/// cursor that names it.
+fn room_of(image: &SessionImage) -> u64 {
+    encoded(std::slice::from_ref(image), Some(cursor_of(image)))
+}
+
 /// The whole canonical encoding of `page`.
 fn encoded_page(page: &SessionImagesResult) -> u64 {
     kr_cbor::to_canonical_vec(page).expect("encodes").len() as u64
@@ -303,12 +309,13 @@ fn budgets_around(list: &[SessionImage], windows: &[(usize, usize)]) -> BTreeSet
     budgets
 }
 
-/// A copy of one picture, bound to a draft of its own and prompted to the session at the clock's
-/// moment: every file made this way takes the same room in a page, whatever ran before it.
-fn prompted_copy(harness: &Harness) -> TransferId {
+/// A copy of one picture, named `name`, bound to a draft of its own and prompted to the session at
+/// the clock's moment: the room a file made this way takes in a page depends on the length of
+/// `name` alone, whatever ran before it.
+fn prompted_copy(harness: &Harness, name: &str) -> TransferId {
     let created = draft(harness);
     let file = harness
-        .publish(&support::png(4, 2), "image/png", "photo.png")
+        .publish(&support::png(4, 2), "image/png", name)
         .transfer_id;
     bind_file(harness, &created, file);
     prompt(harness, created.draft_id, 2).expect("records");
@@ -321,7 +328,7 @@ fn served_files(harness: &Harness, count: u64) -> Vec<TransferId> {
     let mut files = Vec::new();
     for number in 0..count {
         harness.clock.set(moment(100 + number));
-        files.push(prompted_copy(harness));
+        files.push(prompted_copy(harness, "photo.png"));
     }
     files.reverse();
     files
@@ -1090,16 +1097,9 @@ fn a_file_whose_retention_ended_is_not_listed() {
 #[test]
 fn pages_cover_every_file_once_within_the_budget() {
     let harness = Harness::create();
-    // A prompt for each file, in its own draft so that the moments differ.
-    let mut files = Vec::new();
-    for number in 0..6_u64 {
-        let created = draft(&harness);
-        let (_, file) = bind(&harness, &created, "photo.png");
-        harness.clock.set(moment(100 + number));
-        prompt(&harness, created.draft_id, 2).expect("records");
-        files.push(file);
-    }
-    files.reverse();
+    // A prompt for each file, in its own draft so that the moments differ, and a copy of one
+    // picture so that the budget below is every file's room, whatever ran before.
+    let files = served_files(&harness, 6);
     let theirs = draft_for(&harness, another_session());
     bind(&harness, &theirs, "theirs.png");
     prompt_to(&harness, theirs.draft_id, another_session(), 2).expect("records");
@@ -1107,15 +1107,13 @@ fn pages_cover_every_file_once_within_the_budget() {
     let whole = page_of(&harness, session(), 2, 0).expect("reads");
     assert_eq!(ids(&whole.images), files, "newest first");
     assert_eq!(whole.next, Nullable::null());
-    let one = kr_cbor::to_canonical_vec(&SessionImagesResult {
-        images: whole.images[..1].to_vec(),
-        next: Nullable::some(SessionImagesCursor {
-            sent_at_ms: whole.images[0].sent_at_ms,
-            transfer_id: files[0],
-        }),
-    })
-    .expect("encodes")
-    .len() as u64;
+    // The budget below is one file's room, so every file must take the same.
+    let rooms: Vec<u64> = whole.images.iter().map(room_of).collect();
+    let one = rooms[0];
+    assert!(
+        rooms.iter().all(|room| *room == one),
+        "every file takes the same room in a page: {rooms:?}"
+    );
     // Room for two files and not for three.
     let budget = one * 2 + one / 2;
 
@@ -1149,10 +1147,8 @@ fn pages_cover_every_file_once_within_the_budget() {
             // A prompt between the pages, stamped before and after the cursor: no page already
             // returned changes, and neither file is required to appear.
             for at in [moment(1), moment(900)] {
-                let created = draft(&harness);
-                bind(&harness, &created, "between.png");
                 harness.clock.set(at);
-                prompt(&harness, created.draft_id, 2).expect("records");
+                prompted_copy(&harness, "between.png");
             }
         }
         seen.extend(ids(&page.images));
@@ -1231,7 +1227,9 @@ fn files_prompted_at_one_moment_are_paged_in_the_order_of_their_transfer_ids() {
     harness.clock.set(moment(100));
     // Copies of one picture: the budget below is one file's room, and pictures of different sizes
     // would let five files fit in two pages.
-    let mut expected: Vec<_> = (0..5).map(|_| prompted_copy(&harness)).collect();
+    let mut expected: Vec<_> = (0..5)
+        .map(|_| prompted_copy(&harness, "photo.png"))
+        .collect();
     expected.sort_by_key(|file| std::cmp::Reverse(*file.get().as_bytes()));
 
     let whole = page_of(&harness, session(), 2, 0).expect("reads");
@@ -1484,13 +1482,29 @@ fn a_page_with_a_successor_is_filled_to_the_exact_budget() {
 #[test]
 fn a_list_is_split_where_measuring_each_page_whole_splits_it() {
     let harness = Harness::create();
-    // Files of different lengths: the pictures and the names differ.
+    // Files of different lengths: the names differ and the picture is one.
     for number in 0..6_u64 {
         harness.clock.set(moment(100 + number));
-        a_served_file(&harness, &"n".repeat(1 + number as usize * 13));
+        prompted_copy(&harness, &"n".repeat(1 + number as usize * 13));
     }
     let list = page_of(&harness, session(), 2, 0).expect("reads").images;
     assert_eq!(list.len(), 6);
+    // Only the names are meant to differ: a larger thumbnail would set the floor above most windows.
+    let thumbnails: Vec<usize> = list
+        .iter()
+        .map(|image| {
+            image
+                .handle
+                .preview
+                .0
+                .as_ref()
+                .map_or(0, |p| p.thumbnail.len())
+        })
+        .collect();
+    assert!(
+        thumbnails.iter().all(|len| *len == thumbnails[0]) && thumbnails[0] > 0,
+        "the files differ in their names only: thumbnails of {thumbnails:?} bytes"
+    );
     let windows: Vec<_> = (0..list.len())
         .flat_map(|start| (start + 1..=list.len()).map(move |end| (start, end)))
         .collect();

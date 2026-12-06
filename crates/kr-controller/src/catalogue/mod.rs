@@ -49,6 +49,9 @@ use kr_plugin_sdk::capability::PluginCapability;
 use kr_plugin_sdk::digest::PayloadDigest;
 use kr_plugin_sdk::version::PackageVersion;
 use kr_protocol::actor::ActorIngress;
+use kr_protocol::capability::{
+    Digest, Identity, Reason, Record, Source, State, Subject, Trigger, Version,
+};
 use kr_protocol::catalogue as wire;
 use kr_protocol::envelope::{
     ControlFrame, MutationRequest, Outcome, ParamsValue, Request, Response,
@@ -293,6 +296,9 @@ pub struct CatalogueModule {
     /// computed for: rounds at an unchanged revision reuse it. Nothing a snapshot carries moves
     /// without the revision moving, the bridges included (see [`Self::write`]).
     snapshots: Arc<std::sync::Mutex<Option<CachedSnapshot>>>,
+    /// Why this host is not on the network when its route to its services is closed, which a
+    /// confirmed method says in place of "select a network", or none.
+    off_the_network_clause: Option<String>,
     /// The adapters the catalogue admits under now, or none stated for every adapter the host
     /// qualifies: what the catalogue holds, kept beside its lock and written under it, so a caller
     /// can tell that nothing has to change without waiting for a synchronisation that holds the
@@ -469,6 +475,14 @@ impl CatalogueModule {
         )
     }
 
+    /// Has a confirmed method say `clause` where this host is not on the network because its route
+    /// to its services is closed, in place of telling the person to select a network.
+    #[must_use]
+    pub fn with_off_the_network_clause(mut self, clause: Option<String>) -> Self {
+        self.off_the_network_clause = clause;
+        self
+    }
+
     /// Opens the environment's catalogue, applying native bridges where `bridges` says, and asking
     /// `broker` what the workers hold live whenever a reclaim needs room.
     ///
@@ -518,6 +532,7 @@ impl CatalogueModule {
             catalogue: Arc::new(Mutex::new(catalogue)),
             environment_id,
             bridges,
+            off_the_network_clause: None,
             adapters_in_force: std::sync::Mutex::new(allowed),
             setting_adapters: std::sync::atomic::AtomicBool::new(false),
             #[cfg(feature = "testing")]
@@ -1817,6 +1832,7 @@ impl CatalogueModule {
                     action_digest,
                     params.owner_confirmation.as_ref(),
                     "enrolment",
+                    self.off_the_network_clause.as_deref(),
                 )?;
                 let confirmed = Confirmed {
                     admission,
@@ -1935,6 +1951,7 @@ impl CatalogueModule {
                                     action_digest,
                                     proof,
                                     "installation",
+                                    self.off_the_network_clause.as_deref(),
                                 ) {
                                     Ok((confirmations, confirmed)) => (
                                         Some(Confirmed {
@@ -1967,7 +1984,12 @@ impl CatalogueModule {
                             Err(_) if proof.is_none() => (None, None),
                             Err(error) => return Err(error),
                         },
-                        (Some(_), None) => return Err(off_the_network("installation")),
+                        (Some(_), None) => {
+                            return Err(off_the_network(
+                                "installation",
+                                self.off_the_network_clause.as_deref(),
+                            ));
+                        }
                     };
                 let authority: &dyn Authority = match &confirmed {
                     Some(confirmed) => confirmed,
@@ -1999,7 +2021,7 @@ impl CatalogueModule {
                         if confirmations.is_none()
                             && error.code == ErrorCode::OwnerConfirmationRequired
                         {
-                            off_the_network("installation")
+                            off_the_network("installation", self.off_the_network_clause.as_deref())
                         } else {
                             error
                         }
@@ -2117,6 +2139,7 @@ impl CatalogueModule {
                     action_digest,
                     Some(&params.owner_confirmation),
                     "grant",
+                    self.off_the_network_clause.as_deref(),
                 )?;
                 let confirmed = Confirmed {
                     admission,
@@ -2683,30 +2706,41 @@ fn fallback_evidence(
         .requested
         .iter()
         .map(|request| {
-            Ok(wire::PluginCapabilityEvidence {
-                capability: capability_id(request.capability)?,
-                capability_version: installation.version.to_string(),
-                revision,
-                subject: wire::PluginEvidenceSubject {
-                    environment_id: installation.environment_id,
-                    application: Nullable::null(),
-                    terminal: Nullable::null(),
-                    desktop_generation: Nullable::null(),
+            wire_record(&Record {
+                capability_id: capability_id(request.capability)?,
+                capability_version: Version::Text(installation.version.to_string()),
+                subject: Subject {
+                    environment_id: Some(installation.environment_id),
+                    ..Subject::default()
                 },
-                state: wire::PluginCapabilityState::NotTested,
-                source: wire::PluginEvidenceSource::PackageDeclaration,
-                package_digest: installation.package_digest.to_string(),
-                profile_digest: Nullable::null(),
+                revision,
+                state: State::NotTested,
+                source: Source::PackageDeclaration,
+                identity: Identity {
+                    package_digest: Some(record_digest(&installation.package_digest)),
+                    ..Identity::default()
+                },
                 invalidated_by: Vec::new(),
-                disabled_reason: Nullable(Some(
+                disabled_reason: Some(Reason::Plain(
                     "the package is installed offline and the catalogue has no qualification \
                      data for it"
                         .to_owned(),
                 )),
-                observed_at_ms: now,
+                observed_at: now,
             })
         })
         .collect()
+}
+
+/// Renders a capability record as the evidence `plugin.capabilities` answers with.
+fn wire_record(record: &Record) -> Answer<wire::PluginCapabilityEvidence> {
+    wire::PluginCapabilityEvidence::try_from(record)
+        .map_err(|refusal| ProtocolError::new(ErrorCode::InvalidArgument, refusal.to_string()))
+}
+
+/// A package or profile digest as the record holds it.
+fn record_digest(digest: &kr_plugin_sdk::digest::PayloadDigest) -> Digest {
+    Digest::Bytes(Digest256::from_bytes(*digest.as_bytes()))
 }
 
 fn grants(
@@ -2756,26 +2790,28 @@ fn evidence(
             // A qualification this host will not read is reported as refused rather than left
             // out. Dropping it would make a publisher's rejected claim look the same as no claim
             // at all, and the person deciding whether to trust this package would not be told.
-            Err(refusal) => records.push(wire::PluginCapabilityEvidence {
-                capability: qualification.capability_id.clone(),
-                capability_version: qualification.capability_version.to_string(),
-                revision,
-                subject: wire::PluginEvidenceSubject {
-                    environment_id: installation.environment_id,
-                    application: Nullable(Some(qualification.subject.to_string())),
-                    terminal: Nullable(None),
-                    desktop_generation: Nullable(None),
+            Err(refusal) => records.push(wire_record(&Record {
+                capability_id: qualification.capability_id.clone(),
+                capability_version: Version::Text(qualification.capability_version.to_string()),
+                subject: Subject {
+                    environment_id: Some(installation.environment_id),
+                    application: Some(qualification.subject.to_string()),
+                    ..Subject::default()
                 },
-                state: wire::PluginCapabilityState::NotTested,
-                source: wire::PluginEvidenceSource::SignedRecord,
-                package_digest: installation.package_digest.to_string(),
-                profile_digest: Nullable(Some(qualification.profile_digest.to_string())),
-                invalidated_by: vec![wire::PluginInvalidationTrigger::ProfileChanged],
-                disabled_reason: Nullable(Some(format!(
+                revision,
+                state: State::NotTested,
+                source: Source::SignedRecord,
+                identity: Identity {
+                    package_digest: Some(record_digest(&installation.package_digest)),
+                    profile_digest: Some(record_digest(&qualification.profile_digest)),
+                    ..Identity::default()
+                },
+                invalidated_by: vec![Trigger::ProfileChanged],
+                disabled_reason: Some(Reason::Plain(format!(
                     "this host refused the publisher's qualification: {refusal}"
                 ))),
-                observed_at_ms: now,
-            }),
+                observed_at: now,
+            })?),
         }
     }
     // What the installed package asks for is what its own manifest declared. The current entry is
@@ -2800,103 +2836,7 @@ fn evidence(
 fn wire_evidence(
     record: &kr_plugin_sdk::capability::CapabilityEvidence,
 ) -> Answer<wire::PluginCapabilityEvidence> {
-    use kr_plugin_sdk::capability::{CapabilityState, EvidenceSource, InvalidationTrigger};
-    Ok(wire::PluginCapabilityEvidence {
-        capability: record.capability_id.clone(),
-        capability_version: record.capability_version.to_string(),
-        revision: record.revision,
-        subject: wire::PluginEvidenceSubject {
-            environment_id: record.subject.environment_id,
-            application: Nullable(
-                record
-                    .subject
-                    .application
-                    .0
-                    .as_ref()
-                    .map(|label| label.as_str().to_owned()),
-            ),
-            terminal: Nullable(
-                record
-                    .subject
-                    .terminal
-                    .0
-                    .as_ref()
-                    .map(|label| label.as_str().to_owned()),
-            ),
-            desktop_generation: Nullable(
-                record
-                    .subject
-                    .desktop_generation
-                    .0
-                    .as_ref()
-                    .map(|label| label.as_str().to_owned()),
-            ),
-        },
-        state: match record.state {
-            CapabilityState::QualifiedAvailable => wire::PluginCapabilityState::QualifiedAvailable,
-            CapabilityState::VersionQualified => wire::PluginCapabilityState::VersionQualified,
-            CapabilityState::MissingInstallation => {
-                wire::PluginCapabilityState::MissingInstallation
-            }
-            CapabilityState::PermissionRequired => wire::PluginCapabilityState::PermissionRequired,
-            CapabilityState::Incompatible => wire::PluginCapabilityState::Incompatible,
-            CapabilityState::TemporarilyUnavailable => {
-                wire::PluginCapabilityState::TemporarilyUnavailable
-            }
-            CapabilityState::NotTested => wire::PluginCapabilityState::NotTested,
-        },
-        source: match record.source {
-            EvidenceSource::HostProbe => wire::PluginEvidenceSource::HostProbe,
-            EvidenceSource::LiveBinding => wire::PluginEvidenceSource::LiveBinding,
-            EvidenceSource::SignedRecord => wire::PluginEvidenceSource::SignedRecord,
-            EvidenceSource::PackageDeclaration => wire::PluginEvidenceSource::PackageDeclaration,
-        },
-        package_digest: record
-            .identity
-            .package_digest
-            .0
-            .map(|digest| digest.to_string())
-            .unwrap_or_default(),
-        profile_digest: Nullable(
-            record
-                .identity
-                .profile_digest
-                .0
-                .map(|digest| digest.to_string()),
-        ),
-        invalidated_by: record
-            .invalidated_by
-            .iter()
-            .map(|trigger| match trigger {
-                InvalidationTrigger::BinaryChanged => {
-                    wire::PluginInvalidationTrigger::BinaryChanged
-                }
-                InvalidationTrigger::BindingChanged => {
-                    wire::PluginInvalidationTrigger::BindingChanged
-                }
-                InvalidationTrigger::SchemaChanged => {
-                    wire::PluginInvalidationTrigger::SchemaChanged
-                }
-                InvalidationTrigger::OsPermissionChanged => {
-                    wire::PluginInvalidationTrigger::OsPermissionChanged
-                }
-                InvalidationTrigger::DesktopGenerationChanged => {
-                    wire::PluginInvalidationTrigger::DesktopGenerationChanged
-                }
-                InvalidationTrigger::ProfileChanged => {
-                    wire::PluginInvalidationTrigger::ProfileChanged
-                }
-            })
-            .collect(),
-        disabled_reason: Nullable(
-            record
-                .disabled_reason
-                .0
-                .as_ref()
-                .map(|reason| reason.as_str().to_owned()),
-        ),
-        observed_at_ms: record.observed_at,
-    })
+    wire_record(&Record::from(record))
 }
 
 fn capability_id(capability: PluginCapability) -> Answer<kr_protocol::ids::CapabilityId> {
@@ -3035,8 +2975,9 @@ fn confirm<'a>(
     action_digest: Digest256,
     proof: Option<&kr_protocol::pairing::OwnerConfirmationProof>,
     subject: &str,
+    closed: Option<&str>,
 ) -> Answer<(&'a dyn OwnerConfirmations, ConfirmedAction)> {
-    let confirmations = confirmations.ok_or_else(|| off_the_network(subject))?;
+    let confirmations = confirmations.ok_or_else(|| off_the_network(subject, closed))?;
     // A catalogue action sends authority to no device and grants no session right. What it
     // changes is what this host will trust or run.
     let rights = kr_protocol::scalars::CanonicalSet::new();
@@ -3058,13 +2999,18 @@ fn confirm<'a>(
 }
 
 /// What a confirmed method answers on a host that is not on the network: it has no owner device to
-/// ask, whether or not the request carries a proof.
-fn off_the_network(subject: &str) -> ProtocolError {
+/// ask, whether or not the request carries a proof. `closed` says why the host is not on the
+/// network when its route to its services is closed.
+fn off_the_network(subject: &str, closed: Option<&str>) -> ProtocolError {
+    let reason = match closed {
+        Some(clause) => format!(": {clause}"),
+        None => "; select a network and restart it".to_owned(),
+    };
     ProtocolError::new(
         ErrorCode::HostNotConfigured,
         format!(
             "this {subject} needs an owner device's confirmation, and this host is not on the \
-             network, so it has none to ask; select a network and restart it"
+             network, so it has none to ask{reason}"
         ),
     )
 }

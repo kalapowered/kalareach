@@ -3314,6 +3314,71 @@ fn kr_host_push_gateways_says_a_restart_is_needed_when_the_document_put_right_is
     );
 }
 
+/// KR-REQ-10.02: a host that follows its machine's proxy setting where this build has no reader
+/// closes its route, and `kr host push-gateways` says so, for a list and for a change alike: the
+/// note for a closed route goes to standard error, and the line the command ends on names the
+/// gateways in force and does not say the host delivers through them. The answer on standard output
+/// is the one a host with open routes gives.
+#[cfg(target_os = "linux")]
+#[test]
+fn kr_host_push_gateways_says_the_route_is_closed_on_a_host_that_follows_a_setting_it_cannot_read()
+{
+    const OTHER: &str = "https://push.other.example";
+    let Some(host) = Standalone::create() else {
+        return;
+    };
+    kr_ipc::paths::write_owner_only_file(
+        &host.document(),
+        br#"{"version": 1, "revision": 1, "startup": {"controller": "standalone"}, "network": {"platform_proxy": true}}"#,
+    )
+    .expect("writes the configuration document");
+    host.start_a_daemon_by_hand();
+    let push_gateways = |json: bool, arguments: &[&str]| {
+        let mut command = if json {
+            vec!["--json", "host", "push-gateways"]
+        } else {
+            vec!["host", "push-gateways"]
+        };
+        command.extend_from_slice(arguments);
+        let output = start(host.kr(&command)).finish("kr host push-gateways");
+        (
+            output.status.success(),
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    };
+    let closed = |said: &str| {
+        said.contains("route to its services is closed") && said.contains("configuration-route")
+    };
+
+    let (ok, line, said) = push_gateways(false, &[]);
+    assert!(ok, "{line}: {said}");
+    assert!(closed(&said), "a closed route is said: {said}");
+    assert!(
+        line.contains("in force") && !line.contains("deliver"),
+        "the line it ends on does not say the host delivers: {line}"
+    );
+    let (ok, line, said) = push_gateways(false, &["--set", OTHER]);
+    assert!(ok, "{line}: {said}");
+    assert!(
+        closed(&said),
+        "a change on a closed route says so too: {said}"
+    );
+    assert!(
+        line.contains(OTHER) && !line.contains("deliver"),
+        "the line it ends on names the gateway and does not say the host delivers: {line}"
+    );
+    let (ok, shown, said) = push_gateways(true, &[]);
+    assert!(ok, "{shown}: {said}");
+    let shown: Value = serde_json::from_str(&shown).expect("a document on standard output");
+    assert_eq!(
+        shown["push_gateways"],
+        serde_json::json!([OTHER]),
+        "{shown}"
+    );
+    assert!(closed(&said), "{said}");
+}
+
 /// KR-REQ-08.02: `kr status` reports each terminal attachment's presentation and the reason for it.
 ///
 /// Two terminals attach to a session the started daemon holds: one at the session's own size that

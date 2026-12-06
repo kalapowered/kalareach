@@ -11,8 +11,9 @@ use serde_json::Value;
 use super::{Levelled, Newer, Release, THIS_RELEASE};
 use crate::hostinfo::configuration::OwnVoiceProvider;
 use crate::hostinfo::configuration::{
-    BASE_LEVEL, Change, ConfigurationDocument, DocumentState, EditRefused, TestSuite, VERSION,
-    contents_in, edit_in, is_known_term, load_in, still_current,
+    AcpAnswer, AcpCause, BASE_LEVEL, Change, ConfigurationDocument, DocumentState, EditRefused,
+    Loaded, READS_THROUGH, TestSuite, VERSION, contents_in, edit_in, is_known_term, load_in,
+    still_current, unreadable,
 };
 use crate::hostinfo::export::Sentence;
 use crate::scalars::Nullable;
@@ -2024,6 +2025,164 @@ fn the_acp_list_is_refused_with_its_own_reason_when_an_entry_is_not_one_package(
             loaded.status
         );
     }
+}
+
+/// The document `text` as this release reads it, which must be a document the host can use.
+fn usable(text: &str, why: &str) -> Loaded {
+    let loaded = load_in(Some(text.as_bytes()), &THIS_RELEASE);
+    assert!(
+        !loaded.fails_closed(),
+        "{why} is a document the host can use: {:?}",
+        loaded.status
+    );
+    loaded
+}
+
+/// With no document, no `acp` section, a null list or an empty list, nothing is listed, and the
+/// answer says so for every package, the empty name included: a package is not on, and the cause is
+/// not that the host could not use the document or that a list left it out.
+#[test]
+fn an_unset_section_and_an_empty_list_answer_that_nothing_is_listed() {
+    let nothing = AcpAnswer::Off(AcpCause::NothingListed);
+
+    let no_document = load_in(None, &THIS_RELEASE);
+    assert_eq!(no_document.status.state, DocumentState::Absent);
+    assert_eq!(
+        no_document.acp_answer(ACP_PACKAGES[0]),
+        nothing,
+        "no document"
+    );
+
+    let mut push_only = ConfigurationDocument::empty();
+    push_only.push.gateways = Nullable::some(vec![GATEWAYS[0].to_owned()]);
+    let written_without_section = contents_in(&push_only, &THIS_RELEASE);
+    for (why, text) in [
+        (
+            "a document with no section",
+            written_without_section.as_str(),
+        ),
+        (
+            "a null list",
+            r#"{"version": 3, "level": 8, "acp": {"packages": null}}"#,
+        ),
+        (
+            "an empty list",
+            r#"{"version": 3, "level": 8, "acp": {"packages": []}}"#,
+        ),
+    ] {
+        let loaded = usable(text, why);
+        assert_eq!(loaded.acp_answer(ACP_PACKAGES[0]), nothing, "{why}");
+        assert_eq!(loaded.acp_answer(""), nothing, "{why}: no package");
+    }
+}
+
+/// A package is on when the list names it exactly, and every other is off and named as not listed
+/// when a list exists: another package, a name that starts with a listed one, a name a listed one
+/// starts, the empty name, a listed name in another case and a listed name with a space before or
+/// after it (the answer trims nothing).
+#[test]
+fn a_listed_package_is_on_and_an_unlisted_one_is_named_as_not_listed() {
+    let written = contents_in(&with_acp_packages(), &THIS_RELEASE);
+    let loaded = usable(&written, "a document that lists two packages");
+    for package in ACP_PACKAGES {
+        assert_eq!(loaded.acp_answer(package), AcpAnswer::On, "{package}");
+    }
+    let not_listed = AcpAnswer::Off(AcpCause::NotListed);
+    for (why, package) in [
+        ("another package", "kalareach/codex"),
+        (
+            "a name that starts with a listed one",
+            "kalareach/gemini-cli-next",
+        ),
+        ("a name that a listed one starts", "kalareach/gemini"),
+        ("no package", ""),
+        ("a listed name in another case", "Kalareach/Gemini-Cli"),
+        (
+            "a listed name with a space before it",
+            " kalareach/gemini-cli",
+        ),
+        (
+            "a listed name with a space after it",
+            "kalareach/gemini-cli ",
+        ),
+    ] {
+        assert_eq!(loaded.acp_answer(package), not_listed, "{why}");
+    }
+}
+
+/// A document the host cannot use answers off with the state it is in, whatever its bytes list:
+/// an invalid list (sixty-five names, a name twice), a document that states a level below the
+/// section's, a version this release does not read and a file that could not be read. The control
+/// is the same list in a document the host can use, which is on.
+#[test]
+fn a_document_the_host_cannot_use_answers_off_with_its_state() {
+    let package = ACP_PACKAGES[0];
+    let on_list = |names: Vec<String>| {
+        let mut document = ConfigurationDocument::empty();
+        document.acp.packages = Nullable::some(names);
+        document.level = 8;
+        serde_json::to_string(&document).expect("serialises")
+    };
+    // Sixty-four others and the package asked about: one more than a document may list.
+    let many: Vec<String> = (0..64)
+        .map(|n| format!("kalareach/agent-{n}"))
+        .chain([package.to_owned()])
+        .collect();
+    let level_7 = r#"{"version": 3, "level": 7, "acp": {"packages": ["kalareach/gemini-cli"]}}"#;
+    let newer_version = format!(
+        r#"{{"version": {}, "level": 8, "acp": {{"packages": ["kalareach/gemini-cli"]}}}}"#,
+        READS_THROUGH + 1
+    );
+    let unusable = [
+        (
+            "more than sixty-four names",
+            on_list(many),
+            DocumentState::Invalid,
+        ),
+        (
+            "a name twice",
+            on_list(vec![
+                package.to_owned(),
+                ACP_PACKAGES[1].to_owned(),
+                package.to_owned(),
+            ]),
+            DocumentState::Invalid,
+        ),
+        (
+            "a level below the section's",
+            level_7.to_owned(),
+            DocumentState::Invalid,
+        ),
+        (
+            "a version this release does not read",
+            newer_version,
+            DocumentState::UnknownVersion,
+        ),
+    ];
+    for (why, text, state) in unusable {
+        let loaded = load_in(Some(text.as_bytes()), &THIS_RELEASE);
+        assert_eq!(loaded.status.state, state, "{why}: {:?}", loaded.status);
+        assert_eq!(
+            loaded.acp_answer(package),
+            AcpAnswer::Off(AcpCause::DocumentUnusable(state)),
+            "{why}"
+        );
+    }
+
+    let unread = unreadable(Sentence::new().stated("the file is larger than the bound"));
+    assert_eq!(unread.status.state, DocumentState::Unreadable);
+    assert_eq!(
+        unread.acp_answer(package),
+        AcpAnswer::Off(AcpCause::DocumentUnusable(DocumentState::Unreadable)),
+        "a file that could not be read"
+    );
+
+    // The control: the same package alone on the list, in a document the host can use.
+    let control = on_list(vec![package.to_owned()]);
+    assert_eq!(
+        usable(&control, "the control").acp_answer(package),
+        AcpAnswer::On
+    );
 }
 
 /// A document that names the own voice provider and a ceiling, as this build writes it.

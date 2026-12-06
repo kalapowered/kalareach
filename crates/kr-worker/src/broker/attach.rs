@@ -649,6 +649,10 @@ impl NativeGateway {
             Opening::Launch(_) => Err(BrokerError::denied(
                 "this connection presents a launch, and this endpoint admits bridges here",
             )),
+            #[cfg(unix)]
+            Opening::Acp(_) => Err(BrokerError::denied(
+                "this connection presents a launcher, and this endpoint admits bridges here",
+            )),
         }
     }
 
@@ -668,37 +672,93 @@ impl NativeGateway {
     ///
     /// Nothing past that frame is read. A bridge's hello goes on to
     /// [`NativeGateway::authenticate_bridge`];
-    /// an invocation presenting itself goes to the command backend that owns this endpoint.
+    /// an invocation presenting itself goes to the command backend that owns this endpoint. A
+    /// launcher's frame is read before the connection is split, and the connection stays whole.
     ///
     /// # Errors
     ///
     /// Returns [`BrokerError::PermissionDenied`] for a connection that says nothing in time, closes
-    /// first, or opens with anything else.
+    /// first, or opens with anything else, and for a launcher whose frame has any byte after it.
     pub async fn open(&self, accepted: Accepted) -> Result<Opening> {
         let Accepted { peer, stream } = accepted;
-        let (mut reader, writer) = split_stream(stream);
-        let (frame, held) = self.first_frame(&mut reader).await?;
-        match frame {
-            FirstFrame::Hello(hello, credential) => Ok(Opening::Bridge(PendingBridge {
-                peer,
+        // A launcher's connection stays whole, since the descriptors it sends next arrive on the
+        // connection itself: the frame is read before the connection is split, and only a hello or
+        // an invocation splits it.
+        #[cfg(unix)]
+        {
+            let Stream::Socket(mut socket) = stream;
+            let (frame, held) = self.first_frame(&mut socket).await?;
+            match frame {
+                FirstFrame::Hello(hello, credential) => Ok(opened_bridge(
+                    peer,
+                    split_stream(Stream::Socket(socket)),
+                    hello,
+                    credential,
+                    held,
+                )),
+                FirstFrame::Launch(launch, credential) => Ok(self.opened_launch(
+                    peer,
+                    split_stream(Stream::Socket(socket)),
+                    launch,
+                    credential,
+                    held,
+                )),
+                FirstFrame::Acp(frame) => {
+                    if !held.is_empty() {
+                        return Err(BrokerError::denied(
+                            "this launcher sent more after its first frame, and nothing is read \
+                             that it has not been asked for",
+                        ));
+                    }
+                    Ok(Opening::Acp(PresentedAcp {
+                        peer,
+                        socket,
+                        wire: frame.wire,
+                        release: frame.release,
+                        hello: frame.hello,
+                    }))
+                }
+            }
+        }
+        #[cfg(windows)]
+        {
+            let (mut reader, writer) = split_stream(stream);
+            let (frame, held) = self.first_frame(&mut reader).await?;
+            match frame {
+                FirstFrame::Hello(hello, credential) => Ok(opened_bridge(
+                    peer,
+                    (reader, writer),
+                    hello,
+                    credential,
+                    held,
+                )),
+                FirstFrame::Launch(launch, credential) => {
+                    Ok(self.opened_launch(peer, (reader, writer), launch, credential, held))
+                }
+            }
+        }
+    }
+
+    /// An invocation that presented itself, with the connection it came on.
+    fn opened_launch(
+        &self,
+        peer: PeerIdentity,
+        (reader, writer): Halves,
+        launch: LaunchHello,
+        credential: Vec<u8>,
+        held: Vec<u8>,
+    ) -> Opening {
+        Opening::Launch(PresentedLaunch {
+            peer,
+            credential,
+            launch,
+            stream: crate::broker::bridge::BridgeStream::new(
                 reader,
                 writer,
-                hello,
-                credential,
                 held,
-            })),
-            FirstFrame::Launch(launch, credential) => Ok(Opening::Launch(PresentedLaunch {
-                peer,
-                credential,
-                launch,
-                stream: crate::broker::bridge::BridgeStream::new(
-                    reader,
-                    writer,
-                    held,
-                    self.launch.framing,
-                ),
-            })),
-        }
+                self.launch.framing,
+            ),
+        })
     }
 
     /// Authenticates one bridge whose hello [`NativeGateway::open`] has read, against the
@@ -1005,23 +1065,49 @@ impl NativeGateway {
                 let credential = decode_credential(&kr_launch.credential)?;
                 FirstFrame::Launch(kr_launch, credential)
             }
+            #[cfg(unix)]
+            FirstFrameWire::Acp { kr_acp } => FirstFrame::Acp(kr_acp),
         };
         Ok((frame, buffer))
     }
 }
 
-/// One connection's first frame on the wire: a bridge's hello or a launch presenting itself.
+/// One connection's first frame on the wire: a bridge's hello, a launch presenting itself or a
+/// launcher.
 #[derive(serde::Deserialize)]
 #[serde(untagged)]
 enum FirstFrameWire {
-    Hello { kr_hello: Hello },
-    Launch { kr_launch: LaunchHello },
+    Hello {
+        kr_hello: Hello,
+    },
+    Launch {
+        kr_launch: LaunchHello,
+    },
+    #[cfg(unix)]
+    Acp {
+        kr_acp: AcpFrame,
+    },
+}
+
+/// What a launcher says first: the wire and the release it was built as, then the hello it
+/// presents.
+///
+/// Only `wire` and `release` are read before the build match. The members of `hello` are not
+/// interpreted until the worker has decided that the launcher and the worker are one build.
+#[cfg(unix)]
+#[derive(serde::Deserialize)]
+struct AcpFrame {
+    wire: u32,
+    release: Option<String>,
+    hello: serde_json::Value,
 }
 
 /// One connection's first frame, read, with its credential decoded.
 enum FirstFrame {
     Hello(Hello, Vec<u8>),
     Launch(LaunchHello, Vec<u8>),
+    #[cfg(unix)]
+    Acp(AcpFrame),
 }
 
 /// What an invocation presents to the backend before it becomes the program it runs.
@@ -1107,6 +1193,51 @@ pub enum Opening {
     Bridge(PendingBridge),
     /// An invocation presenting itself to the backend, not yet authenticated.
     Launch(PresentedLaunch),
+    /// A launcher that said which build it is and presented its hello, not yet authenticated.
+    #[cfg(unix)]
+    Acp(PresentedAcp),
+}
+
+/// A launcher's connection after its first frame, which nothing has checked yet.
+///
+/// The whole connection is kept, because the launcher's next message carries descriptors and is
+/// read from the connection itself, not from a split half.
+#[cfg(unix)]
+pub struct PresentedAcp {
+    peer: PeerIdentity,
+    #[expect(
+        dead_code,
+        reason = "the admission of a launcher reads the connection for its descriptors"
+    )]
+    socket: tokio::net::UnixStream,
+    wire: u32,
+    release: Option<String>,
+    hello: serde_json::Value,
+}
+
+#[cfg(unix)]
+impl PresentedAcp {
+    /// The build the launcher said it is: its wire version and its release, when it sent one.
+    pub(crate) fn build(&self) -> (u32, Option<&str>) {
+        (self.wire, self.release.as_deref())
+    }
+
+    /// What the launcher presented. Its members are not interpreted before the build is matched.
+    pub(crate) const fn hello(&self) -> &serde_json::Value {
+        &self.hello
+    }
+}
+
+#[cfg(unix)]
+impl std::fmt::Debug for PresentedAcp {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PresentedAcp")
+            .field("peer", &self.peer)
+            .field("wire", &self.wire)
+            .field("release", &self.release)
+            .finish_non_exhaustive()
+    }
 }
 
 /// A bridge that has said who it is and is waiting to be admitted.
@@ -1212,6 +1343,24 @@ fn split_stream(stream: Stream) -> Halves {
             (Box::new(reader), Box::new(writer))
         }
     }
+}
+
+/// A bridge that said who it is, with the connection it came on.
+fn opened_bridge(
+    peer: PeerIdentity,
+    (reader, writer): Halves,
+    hello: Hello,
+    credential: Vec<u8>,
+    held: Vec<u8>,
+) -> Opening {
+    Opening::Bridge(PendingBridge {
+        peer,
+        reader,
+        writer,
+        hello,
+        credential,
+        held,
+    })
 }
 
 /// Reads back from the operating system the process a hello presents.

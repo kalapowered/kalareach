@@ -35,6 +35,20 @@ impl Controller {
         crate::config::open(&self.paths)
     }
 
+    /// Whether the configuration document lets one package start in ACP mode, and the cause when it
+    /// does not.
+    ///
+    /// The answer is read from the document on disk at each call and from nothing else: the copy
+    /// the registry records of the document it accepted can lack the section after a release that
+    /// does not read it has run, so it never decides. Nothing is written. A caller that also reads
+    /// another member of the document, or the reading's status, takes one reading through
+    /// [`Self::configuration`] and asks that reading, so every answer comes from one reading of
+    /// the file.
+    #[must_use]
+    pub fn acp_answer(&self, package: &str) -> kr_protocol::hostinfo::configuration::AcpAnswer {
+        self.configuration().loaded().acp_answer(package)
+    }
+
     /// The ordinary preferences the last acceptance put in force.
     pub(super) fn in_force(&self) -> crate::config::InForce {
         self.in_force
@@ -80,6 +94,7 @@ impl Controller {
             self.hard_limits(),
             crate::desktop::default_profile(&self.desktop().await.0),
             workers,
+            &self.started.followed,
         )
     }
 
@@ -1031,5 +1046,219 @@ mod tests {
             Some(GIB),
             "a reading taken now is the file as it is now"
         );
+    }
+
+    /// The answer for ACP mode, as the daemon gives it from the document on disk.
+    mod acp_answer {
+        use kr_protocol::hostinfo::configuration::{
+            AcpAnswer, AcpCause, ConfigurationDocument, DocumentState, MAX_LEN, READS_THROUGH,
+        };
+
+        use crate::registry::AcceptedConfiguration;
+        use crate::service::Controller;
+        use crate::service::a_floor_owed_its_record::daemon;
+
+        const LISTED: &str = "kalareach/gemini-cli";
+        const OTHER: &str = "kalareach/qoder-cli";
+
+        /// A document an owner wrote by hand, with its own spacing, listing both packages.
+        const BOTH: &str = "{ \"version\": 3, \"level\": 8,\n  \"acp\": { \"packages\": [\n    \
+                            \"kalareach/gemini-cli\", \"kalareach/qoder-cli\" ] } }\n";
+
+        /// The same hand-written document after the owner takes the first package off the list.
+        const ONLY_THE_OTHER: &str = "{ \"version\": 3, \"level\": 8,\n  \"acp\": { \"packages\": \
+                                      [ \"kalareach/qoder-cli\" ] } }\n";
+
+        fn write_document(controller: &Controller, bytes: &[u8]) {
+            kr_ipc::paths::write_owner_only_file(
+                &kr_worker::config::document_path(&controller.paths),
+                bytes,
+            )
+            .expect("writes the document");
+        }
+
+        /// Makes the registry's copy of the accepted document the one a release that does not read
+        /// the section records: a document with no `acp` member.
+        async fn record_a_copy_without_the_section(controller: &Controller) {
+            let accepted = AcceptedConfiguration {
+                revision: 9,
+                document: crate::config::recorded(Some(&ConfigurationDocument::empty())),
+            };
+            controller
+                .registry
+                .lock()
+                .await
+                .record_accepted_configuration(&accepted)
+                .expect("records the copy");
+        }
+
+        async fn accepted_copy(controller: &Controller) -> (u64, Option<String>) {
+            let copy = controller
+                .registry
+                .lock()
+                .await
+                .accepted_configuration()
+                .expect("reads the copy");
+            (copy.revision, copy.document)
+        }
+
+        fn too_large() -> Vec<u8> {
+            vec![b'x'; usize::try_from(MAX_LEN).expect("a usize") + 1]
+        }
+
+        /// The answer is read from the file at each call, and the registry's copy of the document
+        /// the daemon accepted never decides it. After a release that does not read the section has
+        /// run and the host has moved forward again, the copy can lack a section that the file
+        /// holds, until a start records it; an edit of the file reaches the next answer without a
+        /// restart, and each answer reads the document once.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn the_answer_follows_the_file_at_each_call_and_not_the_registrys_copy() {
+            let temp = kr_ipc::testing::TempHost::create();
+            let controller = daemon(&temp).await;
+
+            // The two are made to differ after the start, because a start accepts a file that
+            // differs from the copy and records the section again.
+            write_document(&controller, BOTH.as_bytes());
+            record_a_copy_without_the_section(&controller).await;
+            let (_, copy) = accepted_copy(&controller).await;
+            let copy = copy.expect("a copy is recorded");
+            assert!(!copy.contains("acp"), "the copy has no section: {copy}");
+
+            let before = crate::config::reads::of(&controller.paths);
+            assert_eq!(
+                controller.acp_answer(LISTED),
+                AcpAnswer::On,
+                "the file lists it and the copy does not"
+            );
+            assert_eq!(
+                crate::config::reads::of(&controller.paths) - before,
+                1,
+                "one answer reads the document once"
+            );
+
+            // The owner edits the file and the daemon is not restarted.
+            write_document(&controller, ONLY_THE_OTHER.as_bytes());
+            let before = crate::config::reads::of(&controller.paths);
+            assert_eq!(
+                controller.acp_answer(LISTED),
+                AcpAnswer::Off(AcpCause::NotListed),
+                "the next answer is the file as it now is"
+            );
+            assert_eq!(
+                crate::config::reads::of(&controller.paths) - before,
+                1,
+                "the next answer reads the document once again"
+            );
+            assert_eq!(controller.acp_answer(OTHER), AcpAnswer::On);
+        }
+
+        /// A file the daemon cannot read answers off with that state, even after a call read a
+        /// usable list from it, and the first call after the file is put right answers from it
+        /// again.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn an_unreadable_file_answers_off_with_its_state() {
+            let temp = kr_ipc::testing::TempHost::create();
+            let controller = daemon(&temp).await;
+            let unreadable = AcpAnswer::Off(AcpCause::DocumentUnusable(DocumentState::Unreadable));
+
+            write_document(&controller, BOTH.as_bytes());
+            assert_eq!(
+                controller.acp_answer(LISTED),
+                AcpAnswer::On,
+                "the file lists it and the daemon reads it"
+            );
+
+            write_document(&controller, &too_large());
+            assert_eq!(
+                controller.acp_answer(LISTED),
+                unreadable,
+                "a file larger than the bound is not read, and the list read before is not kept"
+            );
+
+            write_document(&controller, BOTH.as_bytes());
+            assert_eq!(
+                controller.acp_answer(LISTED),
+                AcpAnswer::On,
+                "the control: the file as it now is"
+            );
+
+            write_document(&controller, &too_large());
+            assert_eq!(
+                controller.acp_answer(LISTED),
+                unreadable,
+                "a file larger than the bound once more"
+            );
+        }
+
+        /// Answering changes no byte of the document, no file beside it and nothing
+        /// the registry records of the accepted document, whatever state the document is in. The
+        /// document is hand-written with its own spacing and the registry's copy differs from it, so
+        /// a write-back of the canonical text or a record of the reading would show.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn answering_writes_nothing() {
+            let temp = kr_ipc::testing::TempHost::create();
+            let controller = daemon(&temp).await;
+            let folder = kr_worker::config::document_path(&controller.paths)
+                .parent()
+                .expect("a folder")
+                .to_path_buf();
+            let newer_version = format!(
+                "{{ \"version\": {}, \"level\": 8,\n  \"acp\": {{ \"packages\": [ \
+                 \"kalareach/gemini-cli\" ] }} }}\n",
+                READS_THROUGH + 1
+            );
+
+            let states: [(&str, Vec<u8>); 7] = [
+                ("a section that is unset", b"{ \"version\": 3 }\n".to_vec()),
+                (
+                    "an empty list",
+                    b"{ \"version\": 3, \"level\": 8,\n  \"acp\": { \"packages\": [ ] } }\n"
+                        .to_vec(),
+                ),
+                ("a listed package", BOTH.as_bytes().to_vec()),
+                (
+                    "a package that is not listed",
+                    ONLY_THE_OTHER.as_bytes().to_vec(),
+                ),
+                (
+                    "an invalid document",
+                    b"{ \"version\": 3, \"level\": 7,\n  \"acp\": { \"packages\": [ \
+                      \"kalareach/gemini-cli\" ] } }\n"
+                        .to_vec(),
+                ),
+                ("a version that is not read", newer_version.into_bytes()),
+                ("a file that cannot be read", too_large()),
+            ];
+            for (state, bytes) in states {
+                write_document(&controller, &bytes);
+                record_a_copy_without_the_section(&controller).await;
+                let stored = |controller: &Controller| {
+                    let mut names: Vec<String> = std::fs::read_dir(&folder)
+                        .expect("reads the folder")
+                        .map(|entry| {
+                            entry
+                                .expect("an entry")
+                                .file_name()
+                                .to_string_lossy()
+                                .into_owned()
+                        })
+                        .collect();
+                    names.sort();
+                    (
+                        std::fs::read(kr_worker::config::document_path(&controller.paths))
+                            .expect("reads the document"),
+                        names,
+                    )
+                };
+
+                let before = (stored(&controller), accepted_copy(&controller).await);
+                let _ = controller.acp_answer(LISTED);
+                let after = (stored(&controller), accepted_copy(&controller).await);
+                assert!(
+                    before == after,
+                    "answering changed what is stored for {state}"
+                );
+            }
+        }
     }
 }

@@ -1103,10 +1103,36 @@ impl FeedRuntime {
     }
 
     /// What `kr doctor` says of a host that reads no authority feed: one that selects none, or
-    /// whose configuration document cannot be used. `removed` is whether the feed it read before
-    /// removed it, which stands until a document it can use selects another feed or none.
+    /// whose configuration document cannot be used, and one whose route is closed. `removed` is
+    /// whether the feed it read before removed it, which stands until a document it can use
+    /// selects another feed or none. `closed` is the closure, given only when the document selects
+    /// a feed.
     #[must_use]
-    pub fn unconfigured_check(removed: bool) -> DoctorCheck {
+    pub fn unconfigured_check(
+        removed: bool,
+        closed: Option<&crate::service::net::platform_proxy::Closed>,
+    ) -> DoctorCheck {
+        if let Some(closed) = closed {
+            // The feed's removal of this host stands whatever the route is; no remedy tells the
+            // owner to point `authority.origin` elsewhere, since the route is what is closed.
+            let detail = closed.said_in(Sentence::new().stated(
+                "the authority feed this host's configuration selects is not read, because this \
+                 host's route to its services is closed (",
+            ));
+            let detail = detail.stated("); `kr doctor` says how to open it");
+            let detail = if removed {
+                detail.stated("; the feed that removed this host stands as removed")
+            } else {
+                detail
+            };
+            return DoctorCheck::new(
+                "authority-feed",
+                "This host reads its remote revocations from its authority feed",
+                DoctorStatus::Warning,
+                detail,
+                Some(crate::service::net::platform_proxy::CLOSED_FORM_REMEDY),
+            );
+        }
         if removed {
             return DoctorCheck::new(
                 "authority-feed",

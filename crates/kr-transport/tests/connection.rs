@@ -2345,3 +2345,252 @@ async fn a_candidate_refuses_limits_below_the_floor() {
         error.message
     );
 }
+
+/// KR-REQ-09.22: a host whose identity holds a control floor of 262,144 refuses at the hello a
+/// client that declares 262,143, in the words that name the field and the value, and yields no
+/// connection; a client that declares 262,144 connects and its first control frame arrives.
+#[tokio::test]
+async fn a_host_with_a_control_floor_refuses_a_smaller_declaration_at_the_hello() {
+    let wait = Duration::from_secs(30);
+    for (declared, refused) in [(262_143_u64, true), (262_144, false)] {
+        let (mut host, mut client) = paired_pair().await;
+        Arc::get_mut(&mut host.identity)
+            .expect("the host's identity is not shared yet")
+            .control_floor = 262_144;
+        Arc::get_mut(&mut client.identity)
+            .expect("the client's identity is not shared yet")
+            .max_receive = ReceiveLimits {
+            max_control_frame_len: kr_protocol::scalars::U64::new(declared),
+            ..ReceiveLimits::default()
+        };
+        assert_eq!(host.identity.control_floor, 262_144);
+        assert_eq!(
+            client.identity.max_receive.max_control_frame_len.get(),
+            declared
+        );
+        let accepting = spawn_accept(&host, one_device(&client), ManualClock::new());
+
+        let connection =
+            tokio::time::timeout(wait, client.endpoint.connect(direct_addr(&host), ALPN))
+                .await
+                .expect("a connection is made in time")
+                .expect("a connection");
+        let outcome = tokio::time::timeout(
+            wait,
+            handshake::connect(&connection, &client.identity, &host.record),
+        )
+        .await
+        .expect("the hello ends in time");
+        if refused {
+            let error = match outcome {
+                Ok(_) => {
+                    connection.close(0u32.into(), b"done");
+                    panic!("a client that declares 262,143 is refused at the hello, and connected");
+                }
+                Err(error) => error,
+            };
+            let TransportError::Refused(error) = error else {
+                panic!("the floor's refusal is the host's own answer, not {error}");
+            };
+            assert_eq!(error.code, ErrorCode::InvalidArgument);
+            assert_eq!(
+                error.message,
+                "max_control_frame_len is 262143; this host needs at least 262144 for a network \
+                 connection; raise it on the side that declared it"
+            );
+            let (_host_connection, admitted) = tokio::time::timeout(wait, accepting)
+                .await
+                .expect("the host finishes in time")
+                .expect("the host's task");
+            let Err(TransportError::Handshake(host_error)) = admitted else {
+                panic!("the host yields no connection to a client below the floor");
+            };
+            assert_eq!(host_error.code, error.code);
+            assert_eq!(host_error.message, error.message);
+        } else {
+            let mut authorised = outcome.expect("a client that declares the floor connects");
+            let (_host_connection, admitted) = tokio::time::timeout(wait, accepting)
+                .await
+                .expect("the host finishes in time")
+                .expect("the host's task");
+            let Ok(Admitted::Authorised(mut host_side)) = admitted else {
+                panic!("the host admits a client that declares the floor");
+            };
+            let frame = ControlFrame::Request(request(Method::SessionList, 1));
+            tokio::time::timeout(wait, authorised.control_writer.write_message(&frame))
+                .await
+                .expect("the frame is sent in time")
+                .expect("sent");
+            let heard = tokio::time::timeout(
+                wait,
+                host_side.control_reader.read_message::<ControlFrame>(),
+            )
+            .await
+            .expect("the frame arrives in time")
+            .expect("a frame")
+            .expect("the stream did not end");
+            assert_eq!(heard, frame);
+        }
+        connection.close(0u32.into(), b"done");
+    }
+}
+
+/// KR-REQ-09.22: an identity made with `new` keeps the transport's own control floor of 16,384,
+/// so a host made with it accepts a client that declares 16,384 and refuses, as it always did,
+/// one that declares 16,383, in the words it always used.
+///
+/// The case also states the floor as the field holds it: `control_floor` is 16,384 for an identity
+/// made with `new`.
+#[tokio::test]
+async fn an_identity_made_with_new_keeps_the_transports_control_floor() {
+    let wait = Duration::from_secs(30);
+    for (declared, refused) in [(16_384_u64, false), (16_383, true)] {
+        let (host, mut client) = paired_pair().await;
+        assert_eq!(
+            host.identity.control_floor, 16_384,
+            "the host's identity is as `new` made it"
+        );
+        Arc::get_mut(&mut client.identity)
+            .expect("the client's identity is not shared yet")
+            .max_receive = ReceiveLimits {
+            max_control_frame_len: kr_protocol::scalars::U64::new(declared),
+            ..ReceiveLimits::default()
+        };
+        assert_eq!(
+            client.identity.max_receive.max_control_frame_len.get(),
+            declared
+        );
+        let accepting = spawn_accept(&host, one_device(&client), ManualClock::new());
+
+        let connection =
+            tokio::time::timeout(wait, client.endpoint.connect(direct_addr(&host), ALPN))
+                .await
+                .expect("a connection is made in time")
+                .expect("a connection");
+        let outcome = tokio::time::timeout(
+            wait,
+            handshake::connect(&connection, &client.identity, &host.record),
+        )
+        .await
+        .expect("the hello ends in time");
+        if refused {
+            let error = match outcome {
+                Ok(_) => {
+                    connection.close(0u32.into(), b"done");
+                    panic!("a client that declares 16,383 is refused at the hello, and connected");
+                }
+                Err(error) => error,
+            };
+            let TransportError::Refused(error) = error else {
+                panic!("the refusal is the host's own answer, not {error}");
+            };
+            assert_eq!(error.code, ErrorCode::InvalidArgument);
+            assert_eq!(
+                error.message,
+                "a negotiated max_control_frame_len of 16383 is below the 16384 this connection \
+                 needs to carry its own traffic"
+            );
+        } else {
+            let _authorised = outcome.expect("a client that declares 16,384 connects");
+            let (_host_connection, admitted) = tokio::time::timeout(wait, accepting)
+                .await
+                .expect("the host finishes in time")
+                .expect("the host's task");
+            assert!(
+                matches!(admitted, Ok(Admitted::Authorised(_))),
+                "the host admits a client that declares the transport's own floor"
+            );
+        }
+        connection.close(0u32.into(), b"done");
+    }
+}
+
+/// KR-REQ-09.22: a client whose identity holds a control floor of 262,144 refuses, where it reads
+/// the host's selection, a host whose declaration is 262,143, through the paired path and through
+/// the candidate path alike, and connects to a host that declares 262,144.
+///
+/// The host here is made with `new`, so its own check passes 262,143 and the refusal is the
+/// client's.
+#[tokio::test]
+async fn a_client_with_a_control_floor_refuses_a_smaller_selection_on_both_paths() {
+    let wait = Duration::from_secs(30);
+    for candidate in [false, true] {
+        for declared in [262_143_u64, 262_144] {
+            let (mut host, mut client) = paired_pair().await;
+            Arc::get_mut(&mut host.identity)
+                .expect("the host's identity is not shared yet")
+                .max_receive = ReceiveLimits {
+                max_control_frame_len: kr_protocol::scalars::U64::new(declared),
+                ..ReceiveLimits::default()
+            };
+            Arc::get_mut(&mut client.identity)
+                .expect("the client's identity is not shared yet")
+                .control_floor = 262_144;
+            assert_eq!(
+                host.identity.control_floor, 16_384,
+                "the host's own check passes this declaration"
+            );
+            assert_eq!(
+                host.identity.max_receive.max_control_frame_len.get(),
+                declared
+            );
+            assert_eq!(client.identity.control_floor, 262_144);
+            let directory: Arc<dyn PairedDirectory> = if candidate {
+                Arc::new(NoDevices)
+            } else {
+                one_device(&client)
+            };
+            let accepting = spawn_accept(&host, directory, ManualClock::new());
+
+            let connection =
+                tokio::time::timeout(wait, client.endpoint.connect(direct_addr(&host), ALPN))
+                    .await
+                    .expect("a connection is made in time")
+                    .expect("a connection");
+            let outcome = if candidate {
+                tokio::time::timeout(
+                    wait,
+                    handshake::connect_unpaired(&connection, &client.identity),
+                )
+                .await
+                .expect("the hello ends in time")
+                .map(|_| ())
+            } else {
+                tokio::time::timeout(
+                    wait,
+                    handshake::connect(&connection, &client.identity, &host.record),
+                )
+                .await
+                .expect("the hello ends in time")
+                .map(|_| ())
+            };
+            if declared < 262_144 {
+                let error = match outcome {
+                    Ok(()) => {
+                        connection.close(0u32.into(), b"done");
+                        accepting.abort();
+                        panic!(
+                            "a client with a floor of 262,144 refuses a selection of 262,143 \
+                             (candidate path: {candidate}), and connected"
+                        );
+                    }
+                    Err(error) => error,
+                };
+                let TransportError::Handshake(error) = error else {
+                    panic!("the client's own refusal is a handshake error, not {error}");
+                };
+                assert_eq!(error.code, ErrorCode::InvalidArgument, "{}", error.message);
+                assert_eq!(
+                    error.message,
+                    "max_control_frame_len is 262143; this host needs at least 262144 for a \
+                     network connection; raise it on the side that declared it",
+                    "candidate path: {candidate}"
+                );
+            } else {
+                outcome.expect("a client connects to a host that declares the floor");
+            }
+            connection.close(0u32.into(), b"done");
+            accepting.abort();
+        }
+    }
+}

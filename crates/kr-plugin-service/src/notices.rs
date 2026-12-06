@@ -413,18 +413,34 @@ impl NoticeSink {
         self.offer(Some(origin), notice, beyond)
     }
 
+    /// Offers one notice that no registration is named for, with what the fourth protocol adds to
+    /// it.
+    pub fn send_with(&self, notice: Notice, beyond: Beyond) -> Offered {
+        self.offer(None, notice, beyond)
+    }
+
     /// Offers what the instance of `origin`'s registration has consumed, replacing the report that
     /// registration has not been told yet.
     ///
     /// A reader of the fourth protocol is given it after every notice queued before it.
     pub fn send_consumed_from(&self, origin: Origin, report: ConsumedReport) -> Offered {
+        self.consumed(Some(origin), report)
+    }
+
+    /// Offers what an instance has consumed, as [`Self::send_consumed_from`] does, for a producer
+    /// that names no registration.
+    pub fn send_consumed(&self, report: ConsumedReport) -> Offered {
+        self.consumed(None, report)
+    }
+
+    fn consumed(&self, origin: Option<Origin>, report: ConsumedReport) -> Offered {
         let Ok(mut queue) = self.shared.queue.lock() else {
             return Offered::Closed;
         };
         if queue.closed {
             return Offered::Closed;
         }
-        let offered = queue.report_consumed(Some(origin), report);
+        let offered = queue.report_consumed(origin, report);
         let offered = if queue.overflowed {
             Offered::Overflowed
         } else {
@@ -1897,5 +1913,28 @@ mod tests {
         };
         assert_eq!(left.origin, Some(other));
         assert_eq!(stream.held_bytes(), 0);
+    }
+
+    #[test]
+    fn kr_req_24_24_a_producer_that_names_no_registration_gives_a_fault_its_event_and_a_report() {
+        let (sink, mut stream) = channel();
+        let trapped = Beyond {
+            event: Some(handle(7)),
+            generation: 2,
+            ..Beyond::default()
+        };
+        assert_eq!(
+            sink.send_with(fault(binding(1)), trapped.clone()),
+            Offered::Kept
+        );
+        assert_eq!(sink.send_consumed(report(binding(1), 6)), Offered::Kept);
+        let taken = four(&mut stream);
+        let [Delivery::Notice(notice), Delivery::Consumed(consumed)] = taken.as_slice() else {
+            panic!("a notice and a report were expected, got {taken:?}");
+        };
+        assert_eq!(notice.origin, None);
+        assert_eq!(notice.beyond, trapped);
+        assert_eq!(consumed.origin, None);
+        assert_eq!(consumed.report, report(binding(1), 6));
     }
 }

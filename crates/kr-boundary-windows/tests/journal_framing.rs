@@ -252,3 +252,158 @@ fn a_record_may_be_as_long_as_the_limit_and_no_longer() {
         Err(FramingError::TooLong(MAX_RECORD + 1))
     );
 }
+
+// The cases below read the file a group of records leaves after a stop of the process that cuts the
+// group's write. A stop of the process is all they show: a loss of power may leave other bytes.
+
+const GROUP: [&[u8]; 3] = [
+    b"the first row of the group",
+    b"the second row of the group, long enough to be cut in many places",
+    b"the third row of the group",
+];
+
+/// The group as one buffer, as a writer makes it, and where each row starts.
+fn group() -> (Vec<u8>, [usize; 3]) {
+    let mut bytes = Vec::new();
+    let mut starts = [0; 3];
+    for (start, payload) in starts.iter_mut().zip(GROUP) {
+        *start = bytes.len();
+        bytes.extend(encode(payload).unwrap());
+    }
+    (bytes, starts)
+}
+
+/// Control: the group's first row landed and the others never did, so the file keeps the group's
+/// length and holds zeros from the second row's start.
+#[test]
+fn zeros_from_the_start_of_a_row_to_the_end_of_a_group_are_a_torn_tail() {
+    let (group, starts) = group();
+    let mut bytes = group;
+    bytes[starts[1]..].fill(0);
+    let reading = read_all(&bytes);
+    assert_eq!(reading.damage, None);
+    assert_eq!(reading.records, GROUP[..1]);
+    assert_eq!(reading.valid_len, starts[1]);
+    assert_eq!(reading.torn_len(bytes.len()), bytes.len() - starts[1]);
+}
+
+/// Control: a row whose checksum fails is damage when a non-zero byte follows it, whether the byte
+/// comes right after the row or far into the zeros, so a hole is never read as a cut.
+#[test]
+fn a_failed_row_with_a_non_zero_byte_after_it_is_damage_however_far_the_byte_is() {
+    let (group, starts) = group();
+    let zeros = group.len() - starts[2] + 64;
+    for offset in [0, 1, 40, zeros - 1] {
+        let mut bytes = group[..starts[2]].to_vec();
+        *bytes.last_mut().unwrap() ^= 0x01;
+        bytes.resize(starts[2] + zeros, 0);
+        bytes[starts[2] + offset] = 0x01;
+        let reading = read_all(&bytes);
+        assert_eq!(
+            reading.damage,
+            Some(FramingError::Damaged {
+                index: 1,
+                offset: starts[1]
+            }),
+            "byte {offset} after the row"
+        );
+        assert_eq!(reading.records, GROUP[..1], "byte {offset} after the row");
+        assert_eq!(reading.valid_len, starts[1], "byte {offset} after the row");
+        assert_eq!(reading.torn_len(bytes.len()), 0);
+    }
+}
+
+/// A group cut inside its second row at any offset, the file keeping the group's length with zeros
+/// after the cut, is a torn tail: the first row is read, and the file is cut back to the second
+/// row's start.
+#[test]
+fn a_group_cut_inside_its_second_row_with_zeros_after_the_cut_is_a_torn_tail() {
+    let (group, starts) = group();
+    for cut in starts[1] + 1..starts[2] {
+        let mut bytes = group.clone();
+        bytes[cut..].fill(0);
+        let reading = read_all(&bytes);
+        assert_eq!(reading.damage, None, "cut {cut}");
+        assert_eq!(reading.records, GROUP[..1], "cut {cut}");
+        assert_eq!(reading.valid_len, starts[1], "cut {cut}");
+        assert_eq!(reading.torn_len(bytes.len()), bytes.len() - starts[1]);
+    }
+}
+
+/// Control: a group cut inside its second row, the file ending at the cut, is a torn tail.
+#[test]
+fn a_group_cut_inside_its_second_row_with_the_file_ending_there_is_a_torn_tail() {
+    let (group, starts) = group();
+    for cut in starts[1] + 1..starts[2] {
+        let reading = read_all(&group[..cut]);
+        assert_eq!(reading.damage, None, "cut {cut}");
+        assert_eq!(reading.records, GROUP[..1], "cut {cut}");
+        assert_eq!(reading.valid_len, starts[1], "cut {cut}");
+        assert_eq!(reading.torn_len(cut), cut - starts[1]);
+    }
+}
+
+/// Control: a group cut between two rows loses the later rows and nothing else, whether the file
+/// ends there or keeps the group's length with zeros after the cut.
+#[test]
+fn a_group_cut_between_two_rows_loses_the_later_rows_only() {
+    let (group, starts) = group();
+    let ending = read_all(&group[..starts[2]]);
+    assert_eq!(ending.damage, None);
+    assert_eq!(ending.records, GROUP[..2]);
+    assert_eq!(ending.valid_len, starts[2]);
+    assert_eq!(ending.torn_len(starts[2]), 0);
+
+    let mut kept = group.clone();
+    kept[starts[2]..].fill(0);
+    let zero_filled = read_all(&kept);
+    assert_eq!(zero_filled.damage, None);
+    assert_eq!(zero_filled.records, GROUP[..2]);
+    assert_eq!(zero_filled.valid_len, starts[2]);
+    assert_eq!(zero_filled.torn_len(kept.len()), kept.len() - starts[2]);
+}
+
+/// Control: a hole in an earlier row with a later row intact is damage, and the rows before the
+/// hole are kept: the later row shows that nothing was cut.
+#[test]
+fn a_hole_in_an_earlier_row_with_a_later_row_intact_is_damage() {
+    let (group, starts) = group();
+    let mut bytes = group;
+    bytes[starts[1] + 10..starts[1] + 16].fill(0);
+    let reading = read_all(&bytes);
+    assert_eq!(
+        reading.damage,
+        Some(FramingError::Damaged {
+            index: 1,
+            offset: starts[1]
+        })
+    );
+    assert_eq!(reading.records, GROUP[..1]);
+    assert_eq!(reading.valid_len, starts[1]);
+    assert_eq!(reading.torn_len(bytes.len()), 0);
+}
+
+/// Control: a row whose checksum fails with only zeros after it is still damage when a valid record
+/// begins inside the row's own bytes: its length is the damage, and nothing was cut.
+#[test]
+fn a_failed_row_with_only_zeros_after_it_is_damage_when_a_valid_record_begins_inside_it() {
+    let first = encode(GROUP[0]).unwrap();
+    let mut payload = vec![0xAA_u8; 8];
+    payload.extend(encode(b"a record inside another").unwrap());
+    let mut failed = encode(&payload).unwrap();
+    *failed.last_mut().unwrap() ^= 0x01;
+    let mut bytes = first.clone();
+    bytes.extend(failed);
+    bytes.resize(bytes.len() + 100, 0);
+    let reading = read_all(&bytes);
+    assert_eq!(
+        reading.damage,
+        Some(FramingError::Damaged {
+            index: 1,
+            offset: first.len()
+        })
+    );
+    assert_eq!(reading.records, GROUP[..1]);
+    assert_eq!(reading.valid_len, first.len());
+    assert_eq!(reading.torn_len(bytes.len()), 0);
+}

@@ -685,7 +685,7 @@ const DAEMON_STARTS: &[Counted] = &[
         holds: |text| text.contains("snapshot_home("),
     },
     Counted {
-        file: "tests/perf/tests/stress.rs",
+        file: "tests/perf/tests/stress_harness/mod.rs",
         places: 1,
         reason: "its daemon cannot be given a host environment without the controller's `testing` \
                  feature, which builds the daemon with hooks that the measurement would then \

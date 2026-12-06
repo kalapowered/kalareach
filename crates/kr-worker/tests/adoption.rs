@@ -631,10 +631,14 @@ fn replace_with_other_bytes(program: &Path) {
     std::fs::rename(&beside, program).expect("the replacement takes the program's place");
 }
 
-/// KR-REQ-12.07: a program the root shell ran that the integration did not launch is recorded as
-/// a native terminal instance with the profile it was observed running, and nothing else: no
-/// process record, so nothing a bridge could authenticate against, and an announcement that says
-/// its bridges are refused. It is adopted once, and ended when it exits.
+/// KR-REQ-12.07 and KR-REQ-12.24: a program the root shell ran that the integration did not
+/// launch is recorded as a native terminal instance with the profile it was observed running, and
+/// nothing else: no process record, so nothing a bridge could authenticate against, and an
+/// announcement that says its bridges are refused. It is adopted once, and ended when it exits.
+///
+/// For 12.24 this shows that an observed program holds no launch record and that its bridge is
+/// refused. It does not show that its native connection is refused; the broker's case for an
+/// observed instance shows that.
 #[test]
 fn kr_req_12_07_a_program_the_integration_did_not_launch_is_adopted_without_a_launch_record() {
     let setup = Setup::new();

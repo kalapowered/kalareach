@@ -412,6 +412,7 @@ async fn kr_req_18_12_a_session_that_closes_while_the_share_waits_takes_no_invit
     };
 
     let (standing, _) = an_open_session(&host);
+    net_support::reach_the_worker_of(&host, standing).await;
     let (arrived, go) = at_the_store();
     let request = held_share(standing, host.client().await);
     arrived
@@ -426,6 +427,7 @@ async fn kr_req_18_12_a_session_that_closes_while_the_share_waits_takes_no_invit
     assert_eq!(offers(), 1);
 
     let (ending, _) = an_open_session(&host);
+    net_support::reach_the_worker_of(&host, ending).await;
     let (arrived, go) = at_the_store();
     let request = held_share(ending, host.client().await);
     arrived

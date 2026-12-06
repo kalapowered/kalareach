@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Thin xUnit project for the patched editor's reader state machine -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>PSReadLine.Tests</AssemblyName>
+    <RootNamespace>KalaReach.Tests</RootNamespace>
+    <LangVersion>9.0</LangVersion>
+    <IsPackable>false</IsPackable>
+    <SuppressNETCoreSdkPreviewMessage>true</SuppressNETCoreSdkPreviewMessage>
+    <!-- xUnit1031 (a blocking wait in a test method) is off on purpose: each case starts a thread of the reader's state machine
+         and waits for it with a time bound to read its outcome. The wait is the point of the case, it always has a bound, and
+         an async test method would not change what the case checks. -->
+    <NoWarn>$(NoWarn);CA1416;NU1701;xUnit1031</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.PowerShell.SDK" Version="7.6.8" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers</IncludeAssets>
+    </PackageReference>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\PSReadLine\PSReadLine.csproj" />
+  </ItemGroup>
+</Project>

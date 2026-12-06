@@ -781,7 +781,7 @@ mod tests {
             .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
         assert!(
             committed == render(),
-            "{} is out of date; run `cargo run -p kr-protocol --bin kr-protocol-gen`",
+            "{} is out of date; run `cargo run -p kr-protocol-gen`",
             path.display()
         );
     }

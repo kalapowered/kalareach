@@ -1,0 +1,119 @@
+# The functions of the observation lane, each with the way it reaches the lane's state.
+#
+# Held in both directions by the scan in `lane_tickets.rs`: every `pub` function of every `impl
+# ObservationLane` block, and every function of `observation.rs` outside the `guard` module that
+# calls `unchecked(`, has exactly one line here, and a line with no function fails.
+#
+# <function> <class> [<part>] [<reason>]
+#
+# classes:
+#   issue    makes a ticket: names no ticket, returns a Ticket, CheckpointTicket, Offer or Owed
+#   ticket   names a `&Ticket` or `&CheckpointTicket` and does its whole write inside `with_current`
+#   end      ends a registration, or what a registration holds, with no ticket (reason)
+#   queue    takes or hands over an entry of the lane's queue (reason)
+#   link     a step the link or the broker takes outside any registration (reason)
+#   section  one decision and its write in one section, with no ticket (reason)
+#   read     returns what it reads, and writes nothing a registration holds
+#   hook     behind `testing`, for the host's own tests
+#   pending  not yet converted: names the part that removes the line, then a reason
+#
+# guard <function>: the three entries of the `guard` module, which the scan does not read as lane
+# functions. The window table's surface (window.rs) is not rostered here.
+
+guard new
+guard with_current
+guard unchecked
+
+new read
+set_wanted link sets two atomic flags the producers read; touches no registration
+wants_native read
+wants_terminal read
+push_terminal queue puts an entry on the queue under the lane's lock
+push_native queue puts an entry on the queue under the lane's lock
+push queue the one function that numbers and queues an entry, called by both pushers
+take queue takes the next entry off the queue and the loss that goes with it
+finish queue ends the hand-over of an entry the pump took
+idle read
+nudge read
+account read
+held_bytes read
+waiting read
+connection read
+set_ready issue
+has_been_ready read
+set_ready_for_rebuild issue
+dropped section counts or records a loss, with the window's hole, for a binding the pump names; no registration is acted for
+rebuilds_due issue
+rebuild_owed_on ticket
+finish_rebuild ticket
+is_ready read
+all_not_ready link the runtime was lost: every registration on it ends, which no ticket stands for
+forget end the link drops a binding it ended; no ticket stands for a binding that is going
+forget_for ticket
+forget_unwanted end drops the views of bindings that take nothing, which have no registration to name
+view read
+lose ticket
+snapshot_answered ticket
+snapshot_failed ticket
+go_silent ticket
+answered ticket
+owing issue
+snapshot_due ticket
+next_due read
+expose section marks the connection's words in one section, before a hand-over, for any registration
+is_marked read
+privacy_epoch read
+privacy_mark read
+unchanged_since read
+set_private link privacy mode turns on or off for the whole lane
+is_private read
+privacy_changed read
+runtime_was_told hook
+runtime_told hook
+began_connection link a new connection to the runtime begins; the registrations on it follow
+document_was_read hook
+highest_document_read hook
+words_withheld read
+in_flight read
+writer_open read
+set_writer_open_for_tests hook
+set_reports_dropped_for_tests hook
+session_changed link the session's replay capability changed; the windows follow
+is_capturing read
+capture section records an entry in the window of each binding that would be offered it, with no registration to name
+lose_to_window section the window's hole for a lost entry, under the windows' lock
+hold ticket
+holds hook
+restore_of pending P1c takes the held state for a restore, with no ticket yet
+replay_start read
+replay_step pending P3 reads a step of the window for a replay, with no ticket yet
+dispose_held pending P1c drops a held state with no ticket yet
+states_held read
+window_of read
+window_bytes read
+begin_batch pending P3 charges a batch against the windows with no ticket yet
+remove_windows end drops every window when the session cannot replay
+batches_in_flight read
+offered ticket
+until_state_is_owed read
+checkpoint_due read
+next_checkpoint read
+begin_checkpoint issue
+set_ready_for_replay issue
+replay_stepped ticket
+replay_refilled ticket
+replay_of read
+replaying issue
+offerable issue
+consumed pending P1c records the host's report of what the instance consumed, with no ticket yet
+replay_proved pending P1c reads whether a replay is proved, and is pub only for the pump until the replay takes a ticket
+replay_overdue pending P1c reads whether a replay's proof is overdue, and is pub only for the pump until the replay takes a ticket
+next_replay read
+finish_replay pending P1c ends a replay by its binding with no ticket yet
+abandon_replay pending P1c ends a replay by its binding with no ticket yet
+take_resets queue hands the link the bindings that are to be reset, once
+hold_pump hook
+held_by_a_test hook
+hold_pushes hook
+pause_at hook
+paused_at hook

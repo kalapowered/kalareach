@@ -70,11 +70,11 @@ mod narrower_table;
 #[path = "retained_surface/probes.rs"]
 mod probes;
 // The reader that `kr-protocol-gen` records a level's table of public majors with.
-#[path = "../../kr-protocol/src/bin/kr-protocol-gen/public_majors.rs"]
+#[path = "../../kr-protocol-gen/src/public_majors.rs"]
 mod public_majors;
 // The tags of the repository and origin's list, which `kr-protocol-gen` reads the same way.
 #[allow(dead_code)]
-#[path = "../../kr-protocol/src/bin/kr-protocol-gen/releases.rs"]
+#[path = "../../kr-protocol-gen/src/releases.rs"]
 mod releases;
 #[path = "retained_surface/walker.rs"]
 mod walker;

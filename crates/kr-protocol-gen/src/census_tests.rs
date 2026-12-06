@@ -1,5 +1,5 @@
 //! The census, against temporary git repositories that have a local bare origin: a release tag, a
-//! later commit, and the eight inputs the census reads at both.
+//! later commit, and the inputs the census reads at both.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -7,6 +7,7 @@ use std::process::Command;
 use serde_json::{Value, json};
 
 use crate::census::{CensusOptions, CensusReport, census, check_identities};
+use crate::command_line::Crawls;
 use crate::public_contract::DIALECT;
 use crate::{Invocation, invocation};
 
@@ -81,7 +82,17 @@ struct Tree {
     /// The plugin host protocol names the source declares: one name is a constant, more are a list.
     host: Option<&'static str>,
     majors: Option<Vec<Major>>,
+    /// `stored-formats.lock`.
+    lock: Option<Value>,
+    /// The source of a file of the wire crate that holds limit constants; none where it is empty.
+    limits: &'static str,
+    /// Further files of the wire crate: each one's path below `crates/kr-protocol/src` and its source.
+    wire_files: &'static [(&'static str, &'static str)],
+    /// The source of a file of another crate; none where it is empty.
+    elsewhere: &'static str,
     record: Record,
+    /// The recorded frames of the fourth plugin host protocol, as the text of the file.
+    frames: Option<String>,
 }
 
 fn protocol(definitions: Value, properties: Value) -> Value {
@@ -133,6 +144,82 @@ fn contract(version: &str) -> Value {
 
 const WIT: &str = "package kalareach:plugin@0.1.0;\n\ninterface host {\n  read: func();\n}\n";
 
+/// Where a commit keeps the recorded frames of the fourth plugin host protocol.
+const FRAMES_PATH: &str = "crates/kr-plugin-service/tests/recorded/host-4-frames.json";
+
+/// A session of the recorded frames: two frames kept as bytes, one kept as its length and digest,
+/// two notices and the shape of one exchange.
+fn frames_session() -> Value {
+    json!({
+        "frames": [
+            { "connection": 0, "kind": "request:hello", "hex": "a164626f6479a0" },
+            { "connection": 0, "kind": "response:hello", "hex": "a164626f6479a1" },
+            {
+                "connection": 1,
+                "kind": "response:document",
+                "length": 9000,
+                "digest": "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0",
+            },
+        ],
+        "notices": ["notice:document", "notice:gap"],
+        "shape": [["request:hello", "response:hello"]],
+    })
+}
+
+/// The smallest record of the frames that reads: the two sessions and the two descriptors.
+fn frames_record() -> Value {
+    json!({
+        "open": frames_session(),
+        "closed": frames_session(),
+        "descriptors": {
+            "descriptor-3-served-by-the-test": { "protocol": "fixture-host/3" },
+            "descriptor-4-stated-by-the-hello": { "protocol": "fixture-host/4" },
+        },
+    })
+}
+
+/// A store of the lock, with the values the lock holds for each member of its entry.
+fn store(
+    scope: &str,
+    name: &str,
+    version: u64,
+    migrates_from: u64,
+    reads_through: Option<u64>,
+) -> Value {
+    let mut entry = json!({
+        "store": name,
+        "scope": scope,
+        "path": format!("{name}/*.json"),
+        "recording": { "kind": "json_member", "member": "version", "absent": 0 },
+        "version": version,
+        "migrates_from": migrates_from,
+    });
+    if let Some(through) = reads_through {
+        entry["reads_through"] = json!(through);
+    }
+    json!({
+        "entry": entry,
+        "digest": "229a74397c636e7453e591bc3c9bd0df702823e8e6d8b67f7e8b27363cbfe672",
+        "kept": ["Record", "Result (crates/kr-controller/src/records.rs)"],
+    })
+}
+
+/// A named entry of the lock.
+fn named(scope: &str, path: &str, reason: &str) -> Value {
+    json!({
+        "scope": scope,
+        "path": path,
+        "reason": reason,
+        "children": [],
+        "opaque": false,
+        "databases": false,
+    })
+}
+
+fn lock(stores: Vec<Value>, named: Vec<Value>) -> Value {
+    json!({ "format": 1, "stores": stores, "named": named })
+}
+
 impl Tree {
     /// A tree at `version` that every input of the census can be read from.
     fn at(version: &'static str) -> Self {
@@ -163,7 +250,21 @@ impl Tree {
             wit: Some(WIT.to_owned()),
             host: Some("fixture-host/3"),
             majors: Some(vec![Major::first()]),
+            lock: Some(lock(
+                vec![store("environment", "agent-tools", 1, 0, None)],
+                vec![named(
+                    "environment",
+                    "*.partial",
+                    "a temporary file an interrupted write left",
+                )],
+            )),
+            limits: "",
+            wire_files: &[],
+            elsewhere: "",
             record: Record::Absent,
+            frames: Some(
+                serde_json::to_string_pretty(&frames_record()).expect("the recorded frames"),
+            ),
         }
     }
 
@@ -247,6 +348,8 @@ impl Repo {
 
     /// A commit holding `tree`; its full hash.
     fn commit(&self, tree: &Tree, note: &str) -> String {
+        // The wire crate's files of the commit before are not the files of this one.
+        let _ = std::fs::remove_dir_all(self.directory.join("crates/kr-protocol/src"));
         let pretty = |value: &Option<Value>| {
             value
                 .as_ref()
@@ -305,6 +408,19 @@ impl Repo {
                      pub const PUBLIC_MAJORS: &[PublicMajor] = &[\n{rows}];\n"
                 )
             }),
+        );
+        self.put("stored-formats.lock", pretty(&tree.lock));
+        self.put(FRAMES_PATH, tree.frames.clone());
+        self.put(
+            "crates/kr-protocol/src/wire_limits.rs",
+            (!tree.limits.is_empty()).then(|| tree.limits.to_owned()),
+        );
+        for (path, source) in tree.wire_files {
+            self.write(&format!("crates/kr-protocol/src/{path}"), source);
+        }
+        self.put(
+            "crates/kr-other/src/lib.rs",
+            (!tree.elsewhere.is_empty()).then(|| tree.elsewhere.to_owned()),
         );
         self.put(
             "crates/kr-protocol/retained/0.78/RELEASE",
@@ -374,6 +490,7 @@ fn options(base: &str, head: &str) -> CensusOptions {
         complete: false,
         content: false,
         strict_base: false,
+        command_line: None,
     }
 }
 
@@ -454,7 +571,8 @@ fn census_prints_the_fixed_list_of_kinds() {
         report.text.lines().any(|line| line
             == "== kinds added, removed, changed, definition added, definition removed, \
                 definition changed, root-entry added, root-entry removed, root-entry changed, \
-                root-keywords changed, walker added, walker removed, walker changed, required, text"),
+                root-keywords changed, walker added, walker removed, walker changed, required, text, \
+                member, reach, update, not listed, absent"),
         "{}",
         report.text
     );
@@ -611,22 +729,25 @@ fn census_refuses_two_lines_of_one_identity() {
 
 #[test]
 fn census_prints_an_optional_member_of_a_read_only_metadata_object() {
-    let definitions = |extra: bool| {
+    let definitions = |extra: bool, marked: bool| {
         let mut meta = json!({
             "type": "object",
-            "x-kalareach-read-only-metadata": true,
             "properties": { "id": { "type": "string" } },
             "required": ["id"],
         });
+        if marked {
+            meta["x-kalareach-read-only-metadata"] = json!(true);
+        }
         if extra {
             meta["properties"]["extra"] = json!({ "type": "string" });
         }
         json!({ "Meta": meta })
     };
-    let base = Tree::at("0.78.0").with_schema(definitions(false), json!({}));
-    let head = Tree::at("0.79.0").with_schema(definitions(true), json!({}));
+    let base = Tree::at("0.78.0").with_schema(definitions(false, true), json!({}));
+    let head = Tree::at("0.79.0").with_schema(definitions(true, true), json!({}));
     // The premise: the public contract's own report leaves this member out, because an earlier
-    // reader skips a member of a read-only metadata object; it keeps a member that is required.
+    // reader skips a member of a read-only metadata object, and the marker alone is the reason:
+    // the same two schemas without it report the member.
     let (old, new) = (
         base.schema.as_ref().expect("a schema"),
         head.schema.as_ref().expect("a schema"),
@@ -636,10 +757,10 @@ fn census_prints_an_optional_member_of_a_read_only_metadata_object() {
         !rejected.iter().any(|line| line.contains("Meta.extra")),
         "{rejected:?}"
     );
-    let mut required = definitions(true);
-    required["Meta"]["required"] = json!(["id", "extra"]);
-    let stricter = protocol(required, json!({}));
-    let rejected = crate::public_contract::compare(old, &stricter).expect("both schemas are cut");
+    let unmarked_old = protocol(definitions(false, false), json!({}));
+    let unmarked_new = protocol(definitions(true, false), json!({}));
+    let rejected = crate::public_contract::compare(&unmarked_old, &unmarked_new)
+        .expect("both schemas are cut");
     assert!(
         rejected.iter().any(|line| line.contains("Meta.extra")),
         "{rejected:?}"
@@ -705,6 +826,13 @@ fn census_exits_2_for_an_input_absent_at_the_head() {
             },
         ),
         (
+            "lock",
+            Tree {
+                lock: None,
+                ..whole.clone()
+            },
+        ),
+        (
             "plugin-host",
             Tree {
                 host: None,
@@ -715,6 +843,13 @@ fn census_exits_2_for_an_input_absent_at_the_head() {
             "public-majors",
             Tree {
                 majors: None,
+                ..whole.clone()
+            },
+        ),
+        (
+            "host-record",
+            Tree {
+                frames: None,
                 ..whole.clone()
             },
         ),
@@ -819,6 +954,96 @@ fn census_exits_2_for_a_base_input_absent() {
             report.errors
         );
         assert!(records(&report).is_empty(), "{input}: {}", report.text);
+    }
+}
+
+#[test]
+fn census_prints_one_absent_line_for_a_file_that_a_release_below_the_first_level_lacks() {
+    let base = Tree {
+        frames: None,
+        ..Tree::at("0.78.0")
+    };
+    let fixture = pair("absent-line", &base, &Tree::at("0.79.0"));
+    let report = run_pair(&fixture);
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    let digest =
+        digest12(r#"{"after":{"present":true},"before":{"present":false},"kind":"absent"}"#);
+    assert_eq!(
+        lines_of(&report, "host-record"),
+        vec![(FRAMES_PATH, "absent", digest.as_str())],
+        "{}",
+        report.text
+    );
+    let wanted = format!(
+        "== input host-record read {FRAMES_PATH} at {} only (absent at the base)",
+        &fixture.head[..12]
+    );
+    assert!(
+        report.text.lines().any(|line| line == wanted),
+        "{}",
+        report.text
+    );
+    for count in [
+        "== count host-record absent 1",
+        "== count host-record total 1",
+    ] {
+        assert!(
+            report.text.lines().any(|line| line == count),
+            "{count}: {}",
+            report.text
+        );
+    }
+    // The other inputs are read as before.
+    assert!(
+        report
+            .text
+            .lines()
+            .any(|line| line.starts_with("== input lock read ")),
+        "{}",
+        report.text
+    );
+}
+
+#[test]
+fn census_exits_2_for_a_file_that_a_release_at_the_first_level_lacks() {
+    let base = Tree {
+        frames: None,
+        ..Tree::at("0.79.0")
+    };
+    let fixture = pair("absent-first-level", &base, &Tree::at("0.80.0"));
+    let report = run_pair(&fixture);
+    assert_eq!(report.exit, 2, "{}", report.text);
+    assert!(
+        names_an_input(&report, "host-record"),
+        "{:?}",
+        report.errors
+    );
+    assert!(records(&report).is_empty(), "{}", report.text);
+}
+
+#[test]
+fn census_exits_2_for_a_file_absent_at_the_head_whatever_the_base() {
+    let without = |version: &'static str| Tree {
+        frames: None,
+        ..Tree::at(version)
+    };
+    for (name, base) in [
+        ("base-has-it", Tree::at("0.78.0")),
+        ("base-lacks-it", without("0.78.0")),
+    ] {
+        let fixture = pair(&format!("absent-head-{name}"), &base, &without("0.79.0"));
+        let report = run_pair(&fixture);
+        assert_eq!(report.exit, 2, "{name}: {}", report.text);
+        assert!(
+            report
+                .errors
+                .iter()
+                .any(|error| error.starts_with("host-record")
+                    && error.contains("absent at the head")),
+            "{name}: {:?}",
+            report.errors
+        );
+        assert!(records(&report).is_empty(), "{name}: {}", report.text);
     }
 }
 
@@ -1329,19 +1554,327 @@ fn census_prints_a_renamed_event_of_the_worker_table() {
     assert_eq!(lines_of(&report, "worker-table").len(), 2);
 }
 
+/// A crawl file for `commit`: its first line, the line of the command `kr`, and `rows`. The digest
+/// of the binary follows the commit, as two builds of two commits give two binaries.
+fn crawl_text(commit: &str, rows: &[&str]) -> String {
+    let mut text = format!(
+        "== crawl commit {commit} binary-sha256 {commit:0<64} platform x86_64-unknown-linux-gnu profile release width none\n\
+         command\tkr\t-\n"
+    );
+    for row in rows {
+        text.push_str(row);
+        text.push('\n');
+    }
+    text
+}
+
+/// The census of `fixture` with the crawl files that hold `base` and `head`.
+fn crawled(fixture: &Pair, base: &str, head: &str) -> CensusReport {
+    let root = fixture.repo.directory.parent().expect("a root");
+    let (base_file, head_file) = (root.join("crawl-base.txt"), root.join("crawl-head.txt"));
+    std::fs::write(&base_file, base).expect("a crawl file");
+    std::fs::write(&head_file, head).expect("a crawl file");
+    crawled_files(fixture, base_file, head_file)
+}
+
+fn crawled_files(fixture: &Pair, base: PathBuf, head: PathBuf) -> CensusReport {
+    census(
+        &fixture.repo.directory,
+        &CensusOptions {
+            command_line: Some(Crawls { base, head }),
+            ..options(&fixture.tag, &fixture.head)
+        },
+    )
+}
+
+const LIST_FLAG: &str = "option\tkr list --include-closed\t-\t-\t-";
+const EXPORT_FORMAT: &str = "option\tkr export --format\t-\t<FORMAT>\tjson";
+
 #[test]
-fn census_complete_exits_2_while_an_input_is_not_implemented() {
-    let fixture = pair("complete", &Tree::at("0.78.0"), &Tree::at("0.79.0"));
-    let report = run_pair(&fixture);
+fn census_prints_a_planted_flag_of_the_command_line() {
+    let fixture = pair("cli-planted", &Tree::at("0.78.0"), &Tree::at("0.79.0"));
+    let planted = "option\tkr list --planted\t-\t<WHAT>\t-";
+    let report = crawled(
+        &fixture,
+        &crawl_text(&fixture.base, &[LIST_FLAG]),
+        &crawl_text(&fixture.head, &[LIST_FLAG, planted]),
+    );
     assert_eq!(report.exit, 0, "{:?}", report.errors);
-    for input in ["lock", "limits", "command-line"] {
-        let line = format!("== input {input} not implemented");
+    assert_eq!(
+        lines_of(&report, "command-line"),
+        [(
+            "option kr list --planted",
+            "added",
+            digest12(r#"{"after":"-\t<WHAT>\t-","before":null,"kind":"added"}"#).as_str()
+        )],
+        "{}",
+        report.text
+    );
+    let detail = format!(
+        "== input command-line read the crawls of kr at {} and {} (2 and 3 lines; platforms \
+         x86_64-unknown-linux-gnu and x86_64-unknown-linux-gnu; profiles release and release)",
+        &fixture.base[..12],
+        &fixture.head[..12]
+    );
+    assert!(
+        report.text.lines().any(|line| line == detail),
+        "{}",
+        report.text
+    );
+    assert!(
+        report
+            .text
+            .lines()
+            .any(|line| line == "== count command-line added 1"),
+        "{}",
+        report.text
+    );
+}
+
+#[test]
+fn census_prints_a_changed_default_of_the_command_line() {
+    let fixture = pair("cli-default", &Tree::at("0.78.0"), &Tree::at("0.79.0"));
+    let report = crawled(
+        &fixture,
+        &crawl_text(&fixture.base, &[LIST_FLAG, EXPORT_FORMAT]),
+        &crawl_text(
+            &fixture.head,
+            &[
+                LIST_FLAG,
+                "option\tkr export --format\t-\t<FORMAT>\tasciicast",
+            ],
+        ),
+    );
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    assert_eq!(
+        lines_of(&report, "command-line"),
+        [(
+            "option kr export --format",
+            "changed",
+            digest12(
+                r#"{"after":"-\t<FORMAT>\tasciicast","before":"-\t<FORMAT>\tjson","kind":"changed"}"#
+            )
+            .as_str()
+        )],
+        "{}",
+        report.text
+    );
+}
+
+#[test]
+fn census_prints_a_removed_flag_of_the_command_line() {
+    let fixture = pair("cli-removed", &Tree::at("0.78.0"), &Tree::at("0.79.0"));
+    let report = crawled(
+        &fixture,
+        &crawl_text(&fixture.base, &[LIST_FLAG, EXPORT_FORMAT]),
+        &crawl_text(&fixture.head, &[EXPORT_FORMAT]),
+    );
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    assert_eq!(
+        lines_of(&report, "command-line"),
+        [(
+            "option kr list --include-closed",
+            "removed",
+            digest12(r#"{"after":null,"before":"-\t-\t-","kind":"removed"}"#).as_str()
+        )],
+        "{}",
+        report.text
+    );
+}
+
+#[test]
+fn census_exits_2_when_a_crawl_names_another_commit() {
+    let fixture = pair("cli-commit", &Tree::at("0.78.0"), &Tree::at("0.79.0"));
+    let other = "f".repeat(40);
+    // Each file is right for the other side of the pair, or for neither.
+    for (base, head) in [
+        (&fixture.head, &fixture.head),
+        (&fixture.base, &fixture.base),
+        (&fixture.base, &other),
+        (&other, &fixture.head),
+    ] {
+        let report = crawled(
+            &fixture,
+            &crawl_text(base, &[LIST_FLAG]),
+            &crawl_text(head, &[LIST_FLAG, EXPORT_FORMAT]),
+        );
+        assert_eq!(report.exit, 2, "{base} {head}: {}", report.text);
         assert!(
-            report.text.lines().any(|found| found == line),
+            names_an_input(&report, "command-line"),
+            "{:?}",
+            report.errors
+        );
+        assert!(
+            lines_of(&report, "command-line").is_empty(),
             "{}",
             report.text
         );
     }
+    let right = crawled(
+        &fixture,
+        &crawl_text(&fixture.base, &[LIST_FLAG]),
+        &crawl_text(&fixture.head, &[LIST_FLAG]),
+    );
+    assert_eq!(right.exit, 0, "{:?}", right.errors);
+}
+
+/// The census of the fixture's two crawls, each header rewritten by the function for its side.
+fn crawled_as(
+    fixture: &Pair,
+    base: impl FnOnce(String) -> String,
+    head: impl FnOnce(String) -> String,
+) -> CensusReport {
+    crawled(
+        fixture,
+        &base(crawl_text(&fixture.base, &[LIST_FLAG])),
+        &head(crawl_text(&fixture.head, &[LIST_FLAG, EXPORT_FORMAT])),
+    )
+}
+
+fn is_refused_for(report: &CensusReport, word: &str) -> bool {
+    report.exit == 2
+        && names_an_input(report, "command-line")
+        && report.errors.iter().any(|error| error.contains(word))
+        && lines_of(report, "command-line").is_empty()
+}
+
+/// The census of two crawls that both carry `other` in place of the usual value of the header's
+/// `word`, then of a pair where only the head does, then of a pair where only the base does.
+fn header_word_reports(name: &str, word: &str, usual: &str, other: &str) -> [CensusReport; 3] {
+    let fixture = pair(name, &Tree::at("0.78.0"), &Tree::at("0.79.0"));
+    let set =
+        |text: String| text.replacen(&format!("{word} {usual}"), &format!("{word} {other}"), 1);
+    [
+        crawled_as(&fixture, set, set),
+        crawled_as(&fixture, |text| text, set),
+        crawled_as(&fixture, set, |text| text),
+    ]
+}
+
+#[test]
+fn census_exits_2_when_two_crawls_differ_in_platform() {
+    let [alike, head_differs, base_differs] = header_word_reports(
+        "cli-platform",
+        "platform",
+        "x86_64-unknown-linux-gnu",
+        "aarch64-apple-darwin",
+    );
+    assert_eq!(alike.exit, 0, "{:?}", alike.errors);
+    assert!(
+        is_refused_for(&head_differs, "platform"),
+        "{}",
+        head_differs.text
+    );
+    assert!(
+        is_refused_for(&base_differs, "platform"),
+        "{}",
+        base_differs.text
+    );
+}
+
+#[test]
+fn census_exits_2_when_two_crawls_differ_in_profile() {
+    let [alike, head_differs, base_differs] =
+        header_word_reports("cli-profile", "profile", "release", "debug");
+    assert_eq!(alike.exit, 0, "{:?}", alike.errors);
+    assert!(
+        is_refused_for(&head_differs, "profile"),
+        "{}",
+        head_differs.text
+    );
+    assert!(
+        is_refused_for(&base_differs, "profile"),
+        "{}",
+        base_differs.text
+    );
+}
+
+#[test]
+fn census_exits_2_when_two_crawls_differ_in_width() {
+    let [alike, head_differs, base_differs] =
+        header_word_reports("cli-width", "width", "none", "80");
+    assert_eq!(alike.exit, 0, "{:?}", alike.errors);
+    assert!(
+        is_refused_for(&head_differs, "width"),
+        "{}",
+        head_differs.text
+    );
+    assert!(
+        is_refused_for(&base_differs, "width"),
+        "{}",
+        base_differs.text
+    );
+}
+
+#[test]
+fn census_exits_2_when_two_commits_have_one_binary() {
+    let fixture = pair("cli-binary", &Tree::at("0.78.0"), &Tree::at("0.79.0"));
+    let one = "1".repeat(64);
+    let with_digest = |text: String| {
+        let at = text.find("binary-sha256 ").expect("a digest") + "binary-sha256 ".len();
+        format!("{}{one}{}", &text[..at], &text[at + 64..])
+    };
+    // The control: two binaries of two commits are read.
+    let right = crawled_as(&fixture, |text| text, |text| text);
+    assert_eq!(right.exit, 0, "{:?}", right.errors);
+    let same = crawled_as(&fixture, with_digest, with_digest);
+    assert!(is_refused_for(&same, "binary"), "{}", same.text);
+}
+
+#[test]
+fn census_exits_2_for_a_crawl_it_cannot_read() {
+    let fixture = pair("cli-unreadable", &Tree::at("0.78.0"), &Tree::at("0.79.0"));
+    let good = crawl_text(&fixture.head, &[LIST_FLAG]);
+    let base = crawl_text(&fixture.base, &[LIST_FLAG]);
+    let unreadable = [
+        // The first line lacks the width.
+        good.replacen(" width none", "", 1),
+        // A commit that is not a full hash.
+        good.replacen(&fixture.head, &fixture.head[..12], 1),
+        // A line that is not a command, an option or an argument.
+        format!("{good}flag\tkr list --x\t-\n"),
+        // A flag without its three cells.
+        format!("{good}option\tkr list --x\t-\n"),
+        // Two lines of one key.
+        format!("{good}{LIST_FLAG}\n"),
+        // No line for the command kr.
+        good.replacen("command\tkr\t-\n", "", 1),
+        String::new(),
+    ];
+    for head in unreadable {
+        let report = crawled(&fixture, &base, &head);
+        assert_eq!(report.exit, 2, "{head:?}: {}", report.text);
+        assert!(
+            names_an_input(&report, "command-line"),
+            "{:?}",
+            report.errors
+        );
+    }
+    let root = fixture.repo.directory.parent().expect("a root");
+    let missing = crawled_files(&fixture, root.join("no-base.txt"), root.join("no-head.txt"));
+    assert_eq!(missing.exit, 2, "{}", missing.text);
+    assert!(
+        names_an_input(&missing, "command-line"),
+        "{:?}",
+        missing.errors
+    );
+}
+
+#[test]
+fn census_without_crawls_does_not_see_the_command_line() {
+    let fixture = pair("cli-not-seen", &Tree::at("0.78.0"), &Tree::at("0.79.0"));
+    let report = run_pair(&fixture);
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    assert!(
+        report
+            .text
+            .lines()
+            .any(|line| line == "== input command-line not seen"),
+        "{}",
+        report.text
+    );
+    assert!(lines_of(&report, "command-line").is_empty());
+    // A complete census does not fail on this input.
     let complete = census(
         &fixture.repo.directory,
         &CensusOptions {
@@ -1349,14 +1882,11 @@ fn census_complete_exits_2_while_an_input_is_not_implemented() {
             ..options(&fixture.tag, &fixture.head)
         },
     );
-    assert_eq!(complete.exit, 2, "{}", complete.text);
-    for input in ["lock", "limits", "command-line"] {
-        assert!(
-            names_an_input(&complete, input),
-            "{input}: {:?}",
-            complete.errors
-        );
-    }
+    assert!(
+        !names_an_input(&complete, "command-line"),
+        "{:?}",
+        complete.errors
+    );
 }
 
 #[test]
@@ -1384,6 +1914,64 @@ fn census_prints_a_root_keyword_change_in_layer_n() {
     assert!(has(&report, "protocol", "$root", "root-keywords changed"));
     // Both definitions are in both commits and equal: the walker follows the reference and is silent.
     assert_eq!(lines_of(&report, "protocol").len(), 1, "{}", report.text);
+}
+
+#[test]
+fn census_prints_nothing_for_the_title_and_description_of_a_schemas_own_root() {
+    // The title and the description of the root, inside its keywords and inside the entry of its
+    // properties, are in no record: a change of any of them prints nothing, in either schema.
+    let schema = |root_text: &str, entry_text: &str, definition_text: &str| {
+        let mut schema = protocol(
+            json!({ "Existing": { "type": "object", "description": definition_text } }),
+            json!({ "entry": {
+                "$ref": "#/$defs/Existing",
+                "title": entry_text,
+                "description": entry_text,
+            } }),
+        );
+        schema["title"] = json!(root_text);
+        schema["description"] = json!(root_text);
+        // The same texts inside another keyword of the root.
+        schema["allOf"] = json!([{ "title": root_text, "description": root_text }]);
+        schema
+    };
+    let tree = |version: &'static str, text: &str, definition_text: &str| Tree {
+        schema: Some(schema(text, text, definition_text)),
+        sdk: Some(schema(text, text, definition_text)),
+        ..Tree::at(version)
+    };
+    let base = tree("0.78.0", "first", "first");
+    let fixture = pair("root-text", &base, &tree("0.79.0", "second", "first"));
+    let report = run_pair(&fixture);
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    assert!(records(&report).is_empty(), "{}", report.text);
+    assert!(
+        report
+            .text
+            .lines()
+            .find_map(|line| line.strip_prefix("== not seen "))
+            .is_some_and(|line| line.contains("title") && line.contains("root")),
+        "{}",
+        report.text
+    );
+    // The control: the text of a definition is a record, so the fixture does read annotations.
+    let moved = pair(
+        "root-text-control",
+        &base,
+        &tree("0.79.0", "second", "second"),
+    );
+    let control = run_pair(&moved);
+    assert_eq!(control.exit, 0, "{:?}", control.errors);
+    assert!(
+        has(&control, "protocol", "Existing#text", "text"),
+        "{}",
+        control.text
+    );
+    assert!(
+        has(&control, "sdk", "Existing#text", "text"),
+        "{}",
+        control.text
+    );
 }
 
 #[test]
@@ -1586,6 +2174,25 @@ fn census_checks_a_same_level_base_against_the_kept_releases() {
 }
 
 #[test]
+fn census_reads_agree_yes_for_a_same_level_base_that_lies_after_the_head() {
+    // Whether the base agrees is a question of the kept releases, not of history.
+    let repo = Repo::new("base-after-head");
+    let head = repo.commit(&Tree::at("0.78.0"), "the head");
+    let later = repo.commit(&Tree::at("0.78.0"), "a release after the head");
+    let tag = repo.release("0.78.0", &later);
+    let report = strict(&repo, &tag, &head);
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    assert!(
+        report
+            .text
+            .lines()
+            .any(|found| found.starts_with("== base ") && found.ends_with(" agree yes")),
+        "{}",
+        report.text
+    );
+}
+
+#[test]
 fn census_exits_2_when_the_base_is_above_the_head_level() {
     let repo = Repo::new("above-level");
     let lower = repo.commit(&Tree::at("0.78.0"), "the lower level");
@@ -1761,8 +2368,15 @@ fn census_exits_2_for_an_input_that_does_not_parse() {
             "packages/plugin-sdk/schema/package-contract.json",
             json,
         ),
+        ("lock", "stored-formats.lock", json),
         ("plugin-host", "crates/kr-protocol/src/retained.rs", source),
         ("public-majors", "crates/kr-protocol/src/hello.rs", source),
+        (
+            "limits",
+            "crates/kr-protocol/src/wire_limits.rs",
+            "pub const MAX_FRAME_BYTES: usize = ;\n",
+        ),
+        ("host-record", FRAMES_PATH, json),
     ];
     // At the head.
     let repo = Repo::new("unparseable-head");
@@ -1873,9 +2487,229 @@ fn census_exits_2_when_the_release_tags_are_not_origins() {
     assert!(records(&report).is_empty(), "{}", report.text);
 }
 
+const LIMITS_BEFORE: &str = "\
+pub const MAX_FRAME_BYTES: usize = 8 * 1024;
+pub const QUEUE_MAX: u32 = 16;
+pub const HOST_NEWS_LIMIT: usize = 64;
+pub const MAX_GONE: u32 = 1;
+pub const BURST: u32 = 3;
+";
+
+const LIMITS_AFTER: &str = "\
+pub const MAX_FRAME_BYTES: usize = 16 * 1024;
+pub const QUEUE_MAX: u32 = 16;
+/// Spelled in another layout, with the same tokens.
+pub const HOST_NEWS_LIMIT:usize=64;
+pub const MAX_NEW: u32 = 5;
+pub const WINDOW_LIMIT_MS: u64 = 300;
+pub const NEW_MAX: u8 = 2;
+pub const BURST: u32 = 4;
+";
+
+#[test]
+fn census_prints_each_limit_of_the_wire_crate_that_one_side_lacks_or_has_differently() {
+    let base = Tree {
+        limits: LIMITS_BEFORE,
+        ..Tree::at("0.78.0")
+    };
+    let head = Tree {
+        limits: LIMITS_AFTER,
+        ..Tree::at("0.79.0")
+    };
+    let report = run_pair(&pair("limits-changes", &base, &head));
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    let mut printed: Vec<(&str, &str)> = lines_of(&report, "limits")
+        .into_iter()
+        .map(|(key, kind, _)| (key, kind))
+        .collect();
+    printed.sort_unstable();
+    // `BURST` matches no pattern of the name rule, and `HOST_NEWS_LIMIT` has the same tokens.
+    assert_eq!(
+        printed,
+        vec![
+            ("MAX_FRAME_BYTES", "changed"),
+            ("MAX_GONE", "removed"),
+            ("MAX_NEW", "added"),
+            ("NEW_MAX", "added"),
+            ("WINDOW_LIMIT_MS", "added"),
+        ],
+        "{}",
+        report.text
+    );
+    // The value of a line is the item's token text, a space between each two tokens.
+    assert_eq!(
+        digest_of(&report, "limits", "MAX_FRAME_BYTES", "changed"),
+        Some(digest12(
+            r#"{"after":"pub const MAX_FRAME_BYTES : usize = 16 * 1024 ;","before":"pub const MAX_FRAME_BYTES : usize = 8 * 1024 ;","kind":"changed"}"#
+        ))
+    );
+    assert_eq!(
+        digest_of(&report, "limits", "MAX_GONE", "removed"),
+        Some(digest12(
+            r#"{"after":null,"before":"pub const MAX_GONE : u32 = 1 ;","kind":"removed"}"#
+        ))
+    );
+}
+
+#[test]
+fn census_prints_a_change_to_an_earlier_definition_of_a_limit_name() {
+    // The retained record keeps the later definition of a name that two files define; a change to
+    // the earlier one is still a change of the wire crate.
+    let base = Tree {
+        wire_files: &[
+            ("a_first.rs", "pub const MAX_TWICE: usize = 1;\n"),
+            ("z_last.rs", "pub const MAX_TWICE: usize = 2;\n"),
+        ],
+        ..Tree::at("0.78.0")
+    };
+    let head = Tree {
+        wire_files: &[
+            ("a_first.rs", "pub const MAX_TWICE: usize = 3;\n"),
+            ("z_last.rs", "pub const MAX_TWICE: usize = 2;\n"),
+        ],
+        ..Tree::at("0.79.0")
+    };
+    let report = run_pair(&pair("limits-defined-twice", &base, &head));
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    let printed: Vec<(&str, &str)> = lines_of(&report, "limits")
+        .into_iter()
+        .map(|(key, kind, _)| (key, kind))
+        .collect();
+    assert_eq!(printed, vec![("MAX_TWICE", "changed")], "{}", report.text);
+    // The value of the line is the text of each definition, in path order, one on each line.
+    assert_eq!(
+        digest_of(&report, "limits", "MAX_TWICE", "changed"),
+        Some(digest12(
+            r#"{"after":"pub const MAX_TWICE : usize = 3 ;\npub const MAX_TWICE : usize = 2 ;","before":"pub const MAX_TWICE : usize = 1 ;\npub const MAX_TWICE : usize = 2 ;","kind":"changed"}"#
+        ))
+    );
+}
+
+#[test]
+fn census_does_not_read_test_code_in_any_form_of_file() {
+    // Each file below holds test code that no product build reads, in one of the ways a file can:
+    // an out-of-line module under `cfg(test)`, in the two layouts of a module's folder, and under
+    // `cfg(all(.., test, ..))`; a file whose own attributes say `cfg(test)`; the module of a
+    // `lib.rs` or a `mod.rs`, whose file lies beside it and not in a folder named for it; a module
+    // inside an inline test module; and the folders under those. Each names a limit, and the same
+    // name as the product's where it can.
+    const PRODUCT: &str = "\
+pub const MAX_PRODUCT: usize = 1;
+#[cfg(any(test, unix))]
+mod any_configuration {
+    pub const MAX_ANY_CONFIGURATION: usize = 7;
+}
+#[cfg(not(test))]
+mod not_test {
+    pub const MAX_NOT_TEST: usize = 8;
+}
+#[cfg(all(unix, test))]
+mod all_inline {
+    pub const MAX_ALL_INLINE: usize = 9;
+}
+#[cfg(test)]
+mod tests;
+#[cfg(test)]
+mod checks;
+#[cfg(all(test, unix))]
+mod all_checks;
+";
+    let base = Tree {
+        wire_files: &[("product.rs", "pub const MAX_PRODUCT: usize = 1;\n")],
+        ..Tree::at("0.78.0")
+    };
+    let head = Tree {
+        wire_files: &[
+            ("product.rs", PRODUCT),
+            (
+                "product/tests.rs",
+                "pub const MAX_PRODUCT: usize = 2;\nmod deeper;\n",
+            ),
+            (
+                "product/tests/deeper.rs",
+                "pub const MAX_DEEPER_THAN_TESTS: usize = 3;\n",
+            ),
+            (
+                "product/checks/mod.rs",
+                "pub const MAX_CHECKS_MOD: usize = 4;\nmod more;\n",
+            ),
+            (
+                "product/checks/more.rs",
+                "pub const MAX_BELOW_CHECKS_MOD: usize = 5;\n",
+            ),
+            (
+                "product/all_checks.rs",
+                "pub const MAX_ALL_MODULE: usize = 6;\n",
+            ),
+            (
+                "attribute_only.rs",
+                "#![cfg(test)]\nmod inside;\npub const MAX_FILE_ATTRIBUTE: usize = 10;\n",
+            ),
+            (
+                "attribute_only/inside.rs",
+                "pub const MAX_BELOW_FILE_ATTRIBUTE: usize = 11;\n",
+            ),
+            ("lib.rs", "#[cfg(test)]\nmod beside_lib;\n"),
+            ("beside_lib.rs", "pub const MAX_BESIDE_LIB: usize = 12;\n"),
+            ("folder/mod.rs", "#[cfg(test)]\nmod beside_mod;\n"),
+            (
+                "folder/beside_mod.rs",
+                "pub const MAX_BESIDE_MOD: usize = 13;\n",
+            ),
+            (
+                "enclosed.rs",
+                "#[cfg(test)]\nmod outer {\n    mod inner;\n}\n",
+            ),
+            (
+                "enclosed/outer/inner.rs",
+                "pub const MAX_IN_ENCLOSED_MODULE: usize = 14;\n",
+            ),
+        ],
+        ..Tree::at("0.79.0")
+    };
+    let report = run_pair(&pair("limits-test-code-files", &base, &head));
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    // The two constants whose `cfg` is not test-only are product code: they are the control that
+    // the case does not skip every constant under a `cfg`.
+    let printed: Vec<(&str, &str)> = lines_of(&report, "limits")
+        .into_iter()
+        .map(|(key, kind, _)| (key, kind))
+        .collect();
+    assert_eq!(
+        printed,
+        vec![
+            ("MAX_ANY_CONFIGURATION", "added"),
+            ("MAX_NOT_TEST", "added")
+        ],
+        "{}",
+        report.text
+    );
+}
+
+#[test]
+fn census_does_not_read_a_limit_of_another_crate() {
+    let head = Tree {
+        elsewhere: "pub const MAX_OTHER_BYTES: usize = 9;\n",
+        ..Tree::at("0.79.0")
+    };
+    let report = run_pair(&pair("limits-elsewhere", &Tree::at("0.78.0"), &head));
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    assert!(lines_of(&report, "limits").is_empty(), "{}", report.text);
+    assert!(
+        report
+            .text
+            .lines()
+            .any(|line| line.starts_with("== not seen ") && line.contains("another crate")),
+        "{}",
+        report.text
+    );
+}
+
 #[test]
 fn census_names_what_it_does_not_see() {
     // None of these changes prints a record, and the lines of `== not seen` say so.
+    let mut spelled = contract("0.1.6");
+    spelled["weight"] = json!(1.5);
     let base = Tree {
         worker: Some(worker(
             &["ControlFrame"],
@@ -1884,6 +2718,7 @@ fn census_names_what_it_does_not_see() {
             &[],
         )),
         host: Some("fixture-host/3,fixture-host/4"),
+        contract: Some(spelled.clone()),
         ..Tree::at("0.78.0")
     };
     let mut head_worker = worker(
@@ -1899,6 +2734,7 @@ fn census_names_what_it_does_not_see() {
     let mut head = Tree {
         worker: Some(head_worker),
         host: Some("fixture-host/4,fixture-host/3"),
+        contract: Some(spelled.clone()),
         ..Tree::at("0.79.0")
     };
     head.schema
@@ -1911,10 +2747,28 @@ fn census_names_what_it_does_not_see() {
     let relaid = commit_over(
         &fixture.repo,
         "packages/plugin-sdk/schema/package-contract.json",
-        &contract("0.1.6").to_string(),
+        &spelled.to_string(),
         "the same contract in one line",
     );
     let report = run(&fixture.repo, &fixture.tag, &relaid);
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    assert!(records(&report).is_empty(), "{}", report.text);
+    // The same text with an escape for a character and another spelling of a number.
+    let escaped = spelled
+        .to_string()
+        .replace("\"0.1.6\"", "\"0\\u002e1\\u002e6\"")
+        .replace("\"weight\":1.5", "\"weight\":1.50");
+    assert!(
+        escaped.contains("\\u002e") && escaped.contains("1.50"),
+        "{escaped}"
+    );
+    let respelled = commit_over(
+        &fixture.repo,
+        "packages/plugin-sdk/schema/package-contract.json",
+        &escaped,
+        "the same contract with an escape and a number spelled otherwise",
+    );
+    let report = run(&fixture.repo, &fixture.tag, &respelled);
     assert_eq!(report.exit, 0, "{:?}", report.errors);
     assert!(records(&report).is_empty(), "{}", report.text);
     let unseen: Vec<&str> = report
@@ -1930,7 +2784,29 @@ fn census_names_what_it_does_not_see() {
     assert!(says(&["order", "names"]), "{unseen:?}");
     assert!(says(&["absent", "empty"]), "{unseen:?}");
     assert!(says(&["layout"]), "{unseen:?}");
+    assert!(says(&["escape", "spelling of a number"]), "{unseen:?}");
     assert!(says(&["keyword"]), "{unseen:?}");
+    assert!(says(&["wire crate", "no pattern"]), "{unseen:?}");
+    assert!(says(&["another crate"]), "{unseen:?}");
+    assert!(says(&["limit constant", "not plain pub"]), "{unseen:?}");
+    assert!(says(&["pub limit constant", "attribute"]), "{unseen:?}");
+    assert!(says(&["names another constant"]), "{unseen:?}");
+    // What the help shows and the crawl does not keep, and what help does not show at all.
+    for words in [
+        &["aliases"][..],
+        &["possible", "values"],
+        &["required"],
+        &["exit", "codes"],
+        &["--json", "output"],
+        &["standard", "input"],
+        &["hidden", "arguments"],
+    ] {
+        assert!(says(words), "{words:?}: {unseen:?}");
+    }
+    assert!(
+        says(&["recorded frame", "reads and writes back"]),
+        "{unseen:?}"
+    );
 }
 
 #[test]
@@ -2053,6 +2929,53 @@ fn census_refuses_a_flag_where_a_value_is_required() {
     };
     assert!(options.complete && options.strict_base && !options.content);
     assert_eq!(options.head, "HEAD");
+    let crawls = options.command_line.expect("two crawl files");
+    assert_eq!(
+        (crawls.base, crawls.head),
+        (PathBuf::from("base.txt"), PathBuf::from("head.txt"))
+    );
+}
+
+#[test]
+fn census_refuses_a_census_flag_given_twice() {
+    // Each flag that a census takes, with the value it takes. The second copy is refused whether
+    // its value is the first one's or another.
+    let flags: [(&str, Option<(&str, &str)>); 8] = [
+        ("--census", None),
+        (
+            "--base",
+            Some((
+                "packages/v0.78.0+0123456789ab",
+                "packages/v0.78.1+ba9876543210",
+            )),
+        ),
+        ("--head", Some(("HEAD", "main"))),
+        ("--cli-base", Some(("base.txt", "other-base.txt"))),
+        ("--cli-head", Some(("head.txt", "other-head.txt"))),
+        ("--complete", None),
+        ("--content", None),
+        ("--strict-base", None),
+    ];
+    let control: Vec<&str> = CENSUS_ARGUMENTS
+        .iter()
+        .copied()
+        .chain(["--complete", "--content", "--strict-base"])
+        .collect();
+    assert!(
+        matches!(invocation(&words(&control)), Invocation::Census(_)),
+        "{control:?}"
+    );
+    for (flag, values) in flags {
+        let again: Vec<Vec<&str>> = match values {
+            Some((first, second)) => vec![vec![flag, first], vec![flag, second]],
+            None => vec![vec![flag]],
+        };
+        for copy in again {
+            let mut arguments = control.clone();
+            arguments.extend(copy);
+            assert!(is_refused(&arguments), "{arguments:?}");
+        }
+    }
 }
 
 #[test]
@@ -2080,3 +3003,6 @@ fn census_refuses_a_census_flag_without_the_census() {
         "base.txt",
     ]));
 }
+
+mod host_record;
+mod lock;

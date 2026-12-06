@@ -1191,14 +1191,14 @@ fn one_step(
 }
 
 /// KR-REQ-25.17: a rearm under a grant without the management right changes nothing; an
-/// authorised one continues the chain once, and a late descendant stays refused.
+/// authorised one continues the chain once, and a run that is executing moves with the chain.
 ///
 /// An authorised rearm continues the chain it rearms: the descendant the exhausted budget refused
-/// runs once, in the same chain and the new generation, and spends the new budget. A descendant
-/// of a run from the old generation that settles after the rearm stays refused, and a second
-/// rearm has nothing left to continue.
+/// runs once, in the same chain and the new generation, and spends the new budget. A run that is
+/// executing when the rearm comes moves to the new generation, so what its node triggers after
+/// the rearm is admitted against the new budget, and a second rearm has nothing left to continue.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_rearm_continues_its_chain_once_and_late_descendants_stay_refused() {
+async fn a_rearm_continues_its_chain_once_and_a_running_run_moves_with_it() {
     let runner = Arc::new(Selective {
         permits: Arc::new(tokio::sync::Semaphore::new(0)),
         entered: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
@@ -1336,33 +1336,31 @@ async fn a_rearm_continues_its_chain_once_and_late_descendants_stay_refused() {
     );
     assert!(!rearmed.exhausted);
 
-    // The slow run is from the old generation. What its success triggers is refused.
+    // The slow run was executing when the rearm came, so it moved to the new generation. What
+    // its success triggers after the rearm belongs to the new budget and spends it.
     runner.permits.add_permits(1);
     let slow_ran = executing
         .await
         .expect("the task ends")
         .expect("the slow run answers");
     assert_eq!(slow_ran.status, WorkflowRunStatus::Completed);
-    let stale = only(service.dispatch_triggers(1_500).await.expect("a pass"));
-    assert_eq!(stale.workflow_id, late.workflow_id);
-    let refusal = stale
+    let moved = only(service.dispatch_triggers(1_500).await.expect("a pass"));
+    assert_eq!(moved.workflow_id, late.workflow_id);
+    let admitted = moved
         .outcome
-        .expect_err("a late descendant cannot spend the new budget");
-    assert!(
-        refusal.to_string().contains("stale causal generation"),
-        "{refusal}"
-    );
-    assert!(
+        .expect("a descendant of the moved run is admitted in the new generation");
+    assert_eq!(
         service
             .store()
-            .list_runs(Some(late.workflow_id))
+            .get_run_record(admitted)
             .unwrap()
-            .is_empty(),
-        "the late descendant never ran"
+            .expect("recorded")
+            .generation,
+        1
     );
 
     // The continuation was spent: the same request again is told the chain went on, starts
-    // nothing, and leaves the new budget as the continuation spent it.
+    // nothing, and leaves the new budget as the two runs of the new generation spent it.
     let again = service
         .submit_rearm(root, test_grant_id(1), 0, 1_600)
         .expect("the same request is answered");
@@ -1370,7 +1368,7 @@ async fn a_rearm_continues_its_chain_once_and_late_descendants_stay_refused() {
     assert_eq!(again.result.generation.get(), 1);
     let kept = service.store().get_budget(root).unwrap().unwrap();
     assert_eq!(kept.generation, 1);
-    assert_eq!(kept.total_runs, 1, "no second budget");
+    assert_eq!(kept.total_runs, 2, "no second budget");
 }
 
 /// KR-REQ-25.17: an authorised rearm is what gives a chain its depth ceiling stopped a new budget.
@@ -1869,10 +1867,13 @@ async fn a_rearm_refused_for_its_chains_state_waits_for_its_admission() {
     assert!(detail.contains("causal root not found"), "{detail}");
 }
 
-/// KR-REQ-25.17: a rearm that fails part way leaves the chain as it was, the refused descendant
-/// still waiting for the rearm that will continue it.
+/// KR-REQ-25.17: a rearm that fails part way leaves the chain, the item and the version as they
+/// were, the refused descendant still waiting for the rearm that will continue it.
+///
+/// The continuation that fails has been reached, so the record that ends the item and the raise
+/// of the version were written before it. Neither survives the rollback.
 #[test]
-fn a_rearm_that_fails_part_way_leaves_the_chain_as_it_was() {
+fn a_rearm_that_fails_part_way_leaves_the_chain_the_item_and_the_version_as_they_were() {
     use kr_automation::{CausalContext, CausalParent};
     let journal = tempfile::tempdir().expect("a journal directory");
     let store = WorkflowStore::open(journal.path()).expect("the journal opens");
@@ -1903,9 +1904,14 @@ fn a_rearm_that_fails_part_way_leaves_the_chain_as_it_was() {
         .expect_err("past the ceiling");
 
     // The grant store cannot be read when the continuation is admitted.
+    let types = attention_types(journal.path());
+    let version = version_in(journal.path());
+    assert_eq!(types, ["attention.causal_limit"]);
+    let mut reached = 0;
     let failed = store
         .guarded(&common::admitted, |journal| {
             journal.rearm_budget(root, 0, 1_200, |_, _, _| {
+                reached += 1;
                 Err::<Option<()>, _>(AutomationError::AuthorityUnavailable(
                     "the grant store is down".to_owned(),
                 ))
@@ -1913,6 +1919,9 @@ fn a_rearm_that_fails_part_way_leaves_the_chain_as_it_was() {
         })
         .expect_err("the rearm fails");
     assert!(matches!(failed, AutomationError::AuthorityUnavailable(_)));
+    assert_eq!(reached, 1, "the continuation ran before it failed");
+    assert_eq!(attention_types(journal.path()), types);
+    assert_eq!(version_in(journal.path()), version);
     let kept = store.get_budget(root).unwrap().unwrap();
     assert_eq!((kept.generation, kept.exhausted), (0, true));
 
@@ -2177,5 +2186,322 @@ async fn a_rearm_that_finds_the_chain_already_rearmed_says_it_was_answered_from_
     assert!(
         copy.load(std::sync::atomic::Ordering::Acquire),
         "a rearm that finds the chain rearmed says that it was answered from a record"
+    );
+}
+
+/// The event types of the attention records the journal holds, oldest first.
+fn attention_types(journal: &std::path::Path) -> Vec<String> {
+    let connection =
+        rusqlite::Connection::open(journal.join(kr_automation::store::WORKFLOW_DB_NAME))
+            .expect("the journal opens");
+    let mut statement = connection
+        .prepare("SELECT event_type FROM outbox_events WHERE event_type LIKE 'attention.%' ORDER BY outbox_id")
+        .expect("the statement");
+    statement
+        .query_map([], |row| row.get::<_, String>(0))
+        .expect("the rows")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("the types")
+}
+
+/// The schema version the journal at `journal` records.
+fn version_in(journal: &std::path::Path) -> u32 {
+    rusqlite::Connection::open(journal.join(kr_automation::store::WORKFLOW_DB_NAME))
+        .expect("the journal opens")
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .expect("the version")
+}
+
+/// A chain whose first run finished and whose lifetime ran out at a reservation, which leaves the
+/// attention record a chain the host stops owes. `run_out` flips the budget and writes none.
+async fn a_chain_that_ran_out(service: &AutomationService, number: u8) -> CausalRootId {
+    let def = recurring_workflow(
+        number,
+        "exhausted",
+        "tests.passed",
+        WorkflowActionKind::RunTests,
+    );
+    install_and_enable(service, &def, 1_000);
+    let root = service
+        .submit_run(&run_params(&def, "evt-root"), 1_000)
+        .await
+        .expect("the root runs")
+        .causal_root_id;
+    service
+        .store()
+        .reserve_budget_action(root, 0, 0, 1_000 + 3_600_001)
+        .expect_err("the chain is out of lifetime");
+    root
+}
+
+/// The attention state takes what the journal owes it at `now_ms`, and says how many items it
+/// raised.
+fn deliver(service: &AutomationService, attention: &mut Attention, now_ms: u64) -> usize {
+    service
+        .deliver_attention(
+            attention,
+            AttentionSource::Semantic,
+            reading(now_ms),
+            now_ms,
+        )
+        .expect("the attention records deliver")
+}
+
+/// KR-REQ-25.17: an authorised rearm ends the item the exhausted chain raised.
+///
+/// The chain runs out at a reservation and the attention state raises its item, which has a
+/// reminder due. The rearm writes the record that ends it: delivered, the item is gone, no
+/// reminder is due even far past the time one would have been, and the same holds after both the
+/// journal and the attention state are opened again.
+#[tokio::test]
+async fn a_rearm_ends_the_item_the_exhausted_chain_raised() {
+    let journal = tempfile::tempdir().expect("a journal directory");
+    let clock = Arc::new(ManualClock::new(1_000));
+    let service = open(journal.path(), &clock);
+    let root = a_chain_that_ran_out(&service, 70).await;
+    let inbox = journal.path().join("attention.state");
+    let mut attention = attention_at(&inbox, 3_700_000);
+    assert_eq!(deliver(&service, &mut attention, 3_700_000), 1);
+    assert_eq!(attention.engine().expect("the engine").items().count(), 1);
+    assert!(
+        attention
+            .next_deadline_of(&kr_attention::Origin::Environment, reading(3_700_000))
+            .expect("the deadline reads")
+            .is_some(),
+        "an open item keeps a reminder"
+    );
+
+    service
+        .submit_rearm(root, test_grant_id(1), 0, 3_800_000)
+        .expect("an authorised rearm");
+    deliver(&service, &mut attention, 3_800_000);
+    assert_eq!(
+        attention.engine().expect("the engine").items().count(),
+        0,
+        "the rearm ended the item"
+    );
+    let far = 3_800_000 + 86_400_000;
+    assert_eq!(
+        attention
+            .next_deadline_of(&kr_attention::Origin::Environment, reading(far))
+            .expect("the deadline reads"),
+        None,
+        "no reminder is due for an item that ended"
+    );
+    let outcomes = attention
+        .tick(reading(far), &|_| Some(far))
+        .expect("the attention state ticks");
+    assert!(outcomes.is_empty(), "{outcomes:?}");
+
+    drop(attention);
+    drop(service);
+    let service = open(journal.path(), &clock);
+    let mut attention = attention_at(&inbox, far);
+    assert_eq!(deliver(&service, &mut attention, far), 0);
+    assert_eq!(
+        attention.engine().expect("the engine").items().count(),
+        0,
+        "the item stays ended after a restart"
+    );
+}
+
+/// KR-REQ-25.17: a chain that runs out again after a rearm raises a new item.
+///
+/// The second exhaustion is a new condition, so it enters the inbox as a raise with its count
+/// reset, not as one more occurrence of the first item.
+#[tokio::test]
+async fn a_chain_that_runs_out_again_after_a_rearm_raises_a_new_item() {
+    let journal = tempfile::tempdir().expect("a journal directory");
+    let clock = Arc::new(ManualClock::new(1_000));
+    let service = open(journal.path(), &clock);
+    let root = a_chain_that_ran_out(&service, 71).await;
+    let mut attention = attention_at(&journal.path().join("attention.state"), 3_700_000);
+    assert_eq!(deliver(&service, &mut attention, 3_700_000), 1);
+
+    service
+        .submit_rearm(root, test_grant_id(1), 0, 3_800_000)
+        .expect("an authorised rearm");
+    service
+        .store()
+        .reserve_budget_action(root, 1, 0, 3_800_000 + 3_600_001)
+        .expect_err("the new budget runs out too");
+    let raised = deliver(&service, &mut attention, 7_500_000);
+    assert_eq!(raised, 1, "the second exhaustion is a raise of its own");
+    let engine = attention.engine().expect("the engine");
+    let items = engine.items().collect::<Vec<_>>();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].occurrences, 1, "the count started again");
+}
+
+/// KR-REQ-25.17: a continuation that runs the new budget out leaves the item open.
+///
+/// The rearm's own record that ends the old item comes before the continuation's refusal, so the
+/// refusal raises the new one: the stream reads limit, ending, limit, and through the attention
+/// state the chain ends with one open item that was raised twice.
+#[tokio::test]
+async fn a_continuation_that_runs_the_new_budget_out_leaves_the_item_open() {
+    use kr_automation::{CausalContext, CausalParent, Inherited, Placement};
+    let journal = tempfile::tempdir().expect("a journal directory");
+    let clock = Arc::new(ManualClock::new(1_000));
+    let service = open(journal.path(), &clock);
+    let store = service.store();
+    let def = recurring_workflow(72, "deep", "tests.passed", WorkflowActionKind::RunTests);
+    store.save_definition(&def, 1_000).unwrap();
+    let root_context = CausalContext::new_root();
+    let root = root_context.root_id;
+    let root_run = kr_protocol::ids::WorkflowRunId::new(Uuid::from_bytes([0x71; 16]));
+    store
+        .commit_trigger_and_run(root_run, &def, "evt-root", &root_context, 1_000)
+        .expect("the root is admitted");
+    let past = |generation: u64, depth: u64| CausalContext {
+        root_id: root,
+        generation,
+        depth,
+        parent: Some(CausalParent {
+            run_id: root_run,
+            node_id: "step".to_owned(),
+        }),
+    };
+    store
+        .commit_trigger_and_run(
+            kr_protocol::ids::WorkflowRunId::new(Uuid::from_bytes([0x72; 16])),
+            &def,
+            "evt-deep",
+            &past(0, DEFAULT_CAUSAL_DEPTH_LIMIT + 1),
+            1_100,
+        )
+        .expect_err("past the ceiling");
+    let mut attention = attention_at(&journal.path().join("attention.state"), 1_200);
+    assert_eq!(deliver(&service, &mut attention, 1_200), 1);
+
+    store
+        .guarded(&common::admitted, |journal| {
+            journal.rearm_budget(root, 0, 1_300, |journal, continuation, generation| {
+                journal
+                    .commit_trigger_and_run(
+                        kr_protocol::ids::WorkflowRunId::new(Uuid::from_bytes([0x73; 16])),
+                        &def,
+                        &continuation.event_id,
+                        &past(generation, 1_000),
+                        1_300,
+                        Placement::Start,
+                        Inherited::DEFAULTS,
+                    )
+                    .expect_err("the new budget refuses it as well");
+                Ok(None::<()>)
+            })
+        })
+        .expect("the rearm");
+
+    assert_eq!(
+        attention_types(journal.path()),
+        [
+            "attention.causal_limit",
+            "attention.causal_rearmed",
+            "attention.causal_limit"
+        ],
+        "the ending comes between the two refusals"
+    );
+    assert_eq!(
+        deliver(&service, &mut attention, 1_400),
+        1,
+        "the second refusal is a raise, not a repeat"
+    );
+    let engine = attention.engine().expect("the engine");
+    let items = engine.items().collect::<Vec<_>>();
+    assert_eq!(items.len(), 1, "the chain's item is open at the end");
+    assert_eq!(items[0].occurrences, 1);
+}
+
+/// KR-REQ-25.17: the repeat of a rearm ends the item once.
+///
+/// The first rearm writes one record that ends the item. The same request sent again, because
+/// its reply was lost, finds the chain past the generation it leaves and writes nothing.
+#[tokio::test]
+async fn the_repeat_of_a_rearm_ends_the_item_once() {
+    let journal = tempfile::tempdir().expect("a journal directory");
+    let clock = Arc::new(ManualClock::new(1_000));
+    let service = open(journal.path(), &clock);
+    let root = a_chain_that_ran_out(&service, 73).await;
+    let endings = || {
+        attention_types(journal.path())
+            .iter()
+            .filter(|kind| *kind == "attention.causal_rearmed")
+            .count()
+    };
+    assert_eq!(endings(), 0);
+
+    service
+        .submit_rearm(root, test_grant_id(1), 0, 2_000)
+        .expect("an authorised rearm");
+    assert_eq!(endings(), 1, "the rearm ended the item");
+
+    run_out(&service, root);
+    service
+        .submit_rearm(root, test_grant_id(1), 0, 3_000)
+        .expect("the repeat is answered");
+    assert_eq!(endings(), 1, "the repeat ended nothing a second time");
+}
+
+/// The kinds of the alerts a read of `workflow` shows (every workflow when none is named), after
+/// the chain `root` was rearmed, and whether the journal held a record ending its item then.
+async fn alerts_after_a_rearm(
+    number: u8,
+    workflow: Option<WorkflowId>,
+) -> (Vec<kr_protocol::automation::WorkflowAlertKind>, bool) {
+    let journal = tempfile::tempdir().expect("a journal directory");
+    let clock = Arc::new(ManualClock::new(1_000));
+    let service = open(journal.path(), &clock);
+    let root = a_chain_that_ran_out(&service, number).await;
+    service
+        .submit_rearm(root, test_grant_id(1), 0, 3_800_000)
+        .expect("an authorised rearm");
+    let ending_is_pending = service
+        .store()
+        .pending_attention()
+        .expect("the journal")
+        .iter()
+        .any(|record| {
+            record.ends_condition && record.subject == AttentionSubject::CausalRoot(root)
+        });
+    let read = service
+        .read(
+            &kr_protocol::automation::WorkflowReadParams {
+                workflow_id: Nullable::from(workflow),
+                ..kr_protocol::automation::WorkflowReadParams::default()
+            },
+            None,
+            3_900_000,
+        )
+        .expect("a read");
+    (
+        read.alerts.iter().map(|alert| alert.kind).collect(),
+        ending_is_pending,
+    )
+}
+
+/// KR-REQ-25.17: a read that selects nothing lists the alert of the chain's exhaustion and no
+/// second alert for its rearm.
+///
+/// The record that ends the item stays in the journal for the attention state to take. It is not
+/// an alert of its own, so the list does not grow by one for a chain that was put right.
+#[tokio::test]
+async fn the_alert_listing_shows_no_second_alert_for_a_rearm_in_a_whole_read() {
+    let (kinds, ending_is_pending) = alerts_after_a_rearm(75, None).await;
+    assert!(ending_is_pending, "the record that ends the item is owed");
+    assert_eq!(
+        kinds,
+        [kr_protocol::automation::WorkflowAlertKind::CausalLimit]
+    );
+}
+
+/// KR-REQ-25.17: a read that names the chain's workflow lists the same and no more.
+#[tokio::test]
+async fn the_alert_listing_shows_no_second_alert_for_a_rearm_in_a_narrowed_read() {
+    let (kinds, ending_is_pending) = alerts_after_a_rearm(76, Some(test_wf_id(76))).await;
+    assert!(ending_is_pending, "the record that ends the item is owed");
+    assert_eq!(
+        kinds,
+        [kr_protocol::automation::WorkflowAlertKind::CausalLimit]
     );
 }

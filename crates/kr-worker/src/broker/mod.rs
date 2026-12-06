@@ -92,6 +92,7 @@ pub mod stream;
 pub mod tokens;
 pub mod volatile;
 pub mod websocket;
+pub mod window;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -956,8 +957,13 @@ struct BrokerState {
     /// The bindings whose rows the store owes: a live binding's record a write could not bring to
     /// what it holds, and a forgotten binding's removal.
     owed_rows: std::collections::BTreeSet<BrokerBindingId>,
-    /// The adapter notices still to be written to the session's journal.
+    /// The adapter notices still to be written to the session's journal, each with the stamp it
+    /// was decided at.
     notices: Vec<binder::AdapterNotice>,
+    /// The order clock a revocation and its clearance are stamped from, and the turns that end
+    /// are, once the worker's service has handed it over. A broker that no service owns has none,
+    /// and what it decides holds no stamp.
+    order_clock: Option<crate::production::OrderClock>,
     /// Each package with a binding on one of its revoked releases, with those bindings.
     revoked: BTreeMap<PluginId, std::collections::BTreeSet<BrokerBindingId>>,
     /// Why each admitted package's declared actions were refused, by package hash.
@@ -1034,6 +1040,10 @@ pub struct Broker {
     decoding: Arc<decoding::DecodeQueue>,
     /// What this worker asks the control daemon about drafts.
     drafts: Arc<crate::daemon_link::Drafts>,
+    /// The jobs, in all the helpers of this worker together, that may be unfinished. The creation of
+    /// the application server draws on them, and that is a start Unix makes through a helper.
+    #[cfg(unix)]
+    rooms: crate::helper::Rooms,
     /// How many times each bundled adapter has failed to answer, and how: the failures the host
     /// reports about itself.
     adapter_failures: kr_protocol::metrics::Recorder,
@@ -1188,6 +1198,7 @@ impl Broker {
                 admitted: binder::Admitted::default(),
                 owed_rows: std::collections::BTreeSet::new(),
                 notices: Vec::new(),
+                order_clock: None,
                 revoked: BTreeMap::new(),
                 action_refusals: BTreeMap::new(),
                 component_states: BTreeMap::new(),
@@ -1207,6 +1218,8 @@ impl Broker {
             observation: Arc::new(observation::ObservationLane::new()),
             decoding,
             drafts: Arc::new(crate::daemon_link::Drafts::new()),
+            #[cfg(unix)]
+            rooms: crate::helper::Rooms::new(crate::helper::HELPER_ROOM),
             adapter_failures: kr_protocol::metrics::Recorder::new(
                 kr_ipc::install::measured_environment(),
             ),
@@ -1225,6 +1238,13 @@ impl Broker {
             #[cfg(feature = "testing")]
             queued_pause: Mutex::new(None),
         })
+    }
+
+    /// The count of unfinished jobs that every helper of this worker draws on: one count for the
+    /// worker, made once when the broker is opened.
+    #[cfg(unix)]
+    pub(crate) fn rooms(&self) -> &crate::helper::Rooms {
+        &self.rooms
     }
 
     /// Wakes `changes` after every transition event this broker commits from now on, on both of
@@ -1252,6 +1272,12 @@ impl Broker {
     /// turn that ends is queued there.
     pub fn set_session_notices(&self, notices: Arc<crate::notices::SessionNotices>) {
         let _ = self.session_notices.set(notices);
+    }
+
+    /// Hands the broker the order clock the notices it decides are stamped from, once: a second
+    /// call changes nothing.
+    pub fn set_order_clock(&self, clock: crate::production::OrderClock) {
+        self.state().order_clock.get_or_insert(clock);
     }
 
     /// Holds the broker's state lock, as a commit to a store that has stopped does while it waits,

@@ -666,6 +666,12 @@ mod tests {
     /// each of those failing refuses it, and a session identifier changes none of them. The
     /// application here is this test's parent process, which started this one, and admission names
     /// it as the bridge's starter.
+    ///
+    /// KR-REQ-12.24: a bridge belongs to a process this host launched: it is admitted only when the
+    /// kernel names its process, it presents that process, the application this host launched
+    /// started it, and it is the installed forwarder, and each of five failures is refused as
+    /// permission denied. The application here is this test's own parent process; the case shows no
+    /// native connection, no agent launched and no desktop reading.
     // Unix only: a private socket is where the kernel names the connecting process.
     #[cfg(unix)]
     #[test]

@@ -42,18 +42,19 @@ use tokio::sync::oneshot;
 
 use kr_plugin_sdk::identity::PluginIdentity;
 
-use crate::dialect::{self, Registrations};
+pub use crate::dialect::RegistrationNo;
+use crate::dialect::{self, Added, Read, Registrations};
 use crate::error::{ServiceError, ServiceResult};
 #[cfg(feature = "testing")]
 use crate::hold::{Hold, HoldHandle};
 use crate::launcher::{self, LaunchError};
-use crate::notices::{self, MAX_NOTICE_BYTES, NoticeSink, NoticeStream, Offered};
+use crate::notices::{self, Delivery, MAX_NOTICE_BYTES, NoticeSink, NoticeStream, Offered};
 use crate::protocol::{
     BindingRegistration, CallValue, ComponentSource, DecodeCall, EncodeCall, Frame, HostDescriptor,
     HostHealth, HostProtocol, Notice, PrepareActionCall, Request, RequestBody, ResponseBody,
     WireDecoded, WireEncoded, WireNamedArgument, WirePlan, WireRequestSnapshot, WireToken,
 };
-use crate::protocol4::{Frame4, HostDescriptor4};
+use crate::protocol4::{Consumed, Frame4, HostDescriptor4, RecordState, Through};
 use crate::vocabulary::{
     Admission, AttachmentFact, BindingFacts, BindingId, COMPILE_DEADLINE_MS, MAX_NODE_BYTES,
     ScopedSourceEvent, wire_attachments, wire_event, wire_facts,
@@ -347,7 +348,8 @@ impl Drop for Removing {
 /// What an event handed over without waiting became.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Handoff {
-    /// The event is on its way to the host.
+    /// The client's queue took the event. The task that writes the queue can still refuse it, when
+    /// the registration it was offered under has ended before the write.
     Accepted,
     /// The queue is full. The event was not taken, and the caller records the loss.
     Refused {
@@ -366,7 +368,7 @@ pub enum Handoff {
 }
 
 /// One request's answer, on its way back to whoever asked.
-type Answer = oneshot::Sender<ResponseBody>;
+type Answer = oneshot::Sender<(ResponseBody, Added)>;
 
 /// What one client shuts down when its connection ends.
 ///
@@ -404,12 +406,12 @@ struct Waiter {
 
 impl Waiter {
     /// Acts on the answer, and hands it to the caller if the caller still waits.
-    fn answered(self, body: ResponseBody) {
+    fn answered(self, body: ResponseBody, added: Added) {
         if let Some(settle) = self.settle {
             settle.answered(&body);
         }
         if let Some(caller) = self.caller {
-            let _delivered = caller.send(body);
+            let _delivered = caller.send((body, added));
         }
     }
 }
@@ -590,6 +592,16 @@ impl Drop for Waiting<'_> {
     }
 }
 
+/// What writing one request came to. A write that fails is an error of the connection and ends it;
+/// a request that is refused is neither, and leaves the connection as it was.
+enum Written {
+    /// The frame was written. The number is the one the client gave the registration the request
+    /// is, where it is one.
+    Sent(Option<RegistrationNo>),
+    /// The request acts under a registration that has ended. Nothing was written.
+    Refused,
+}
+
 /// Which protocol a connection speaks.
 ///
 /// Everything above the connection is written in the words of `/3`. Over `/4` each request is
@@ -597,7 +609,7 @@ impl Drop for Waiting<'_> {
 /// comes to, by [`crate::dialect`].
 #[derive(Clone, Debug)]
 enum Dialect {
-    Three,
+    Three(Arc<Registrations>),
     Four(Arc<Registrations>),
 }
 
@@ -605,36 +617,73 @@ impl Dialect {
     /// The protocol this dialect is.
     const fn protocol(&self) -> HostProtocol {
         match self {
-            Self::Three => HostProtocol::V3,
+            Self::Three(_) => HostProtocol::V3,
             Self::Four(_) => HostProtocol::V4,
         }
     }
 
-    /// Writes one request as a frame of this protocol.
+    /// The registrations of this connection, which both protocols keep in the same book.
+    fn registrations(&self) -> &Registrations {
+        match self {
+            Self::Three(registrations) | Self::Four(registrations) => registrations,
+        }
+    }
+
+    /// Writes one request as a frame of this protocol, and returns the number the client gave the
+    /// registration that the request is, where it is one.
+    ///
+    /// The caller holds the writer, so the admission below, the book's notes of the request and the
+    /// write itself are one step with respect to every other request of the connection: a request
+    /// written after a removal is admitted against a book that holds the removal.
+    ///
+    /// `through` is the position a restore's state covers, which only the fourth protocol carries.
+    /// `under` is the registration number a recovery decision was made under, for a request that is
+    /// one. Such a request is written only while that registration is the binding's live one and no
+    /// removal written covers it; otherwise nothing is written, the connection is as it was, and the
+    /// result is [`Written::Refused`].
     async fn write(
         &self,
         writer: &mut FrameWriter,
         request: Request,
-    ) -> Result<(), kr_ipc::IpcError> {
+        through: Option<Through>,
+        under: Option<RegistrationNo>,
+    ) -> Result<Written, kr_ipc::IpcError> {
+        if let (Some(number), Some(binding_id)) = (under, request.body.binding_id())
+            && !self.registrations().admit(binding_id, number)
+        {
+            return Ok(Written::Refused);
+        }
         match self {
-            Self::Three => writer.write_message(&request).await,
-            Self::Four(registrations) => {
+            Self::Three(registrations) => {
+                let minted = dialect::noted(&request, registrations);
                 writer
-                    .write_message(&dialect::request_of(request, registrations, true))
+                    .write_message(&request)
                     .await
+                    .map(|()| Written::Sent(minted))
+            }
+            Self::Four(registrations) => {
+                let (frame, minted) = dialect::request_of(request, registrations, true, through);
+                writer
+                    .write_message(&frame)
+                    .await
+                    .map(|()| Written::Sent(minted))
             }
         }
     }
 
-    /// Reads the next frame, in the words of `/3`. A frame the client has no use for is skipped.
-    async fn read(&self, reader: &mut FrameReader) -> Result<Frame, kr_ipc::IpcError> {
+    /// Reads the next frame, in the words of `/3` and what the fourth protocol adds to them. A
+    /// frame the client has no use for is skipped.
+    async fn read(&self, reader: &mut FrameReader) -> Result<Read, kr_ipc::IpcError> {
         loop {
             match self {
-                Self::Three => return reader.read_message_without_schema().await,
+                Self::Three(registrations) => {
+                    let frame: Frame = reader.read_message_without_schema().await?;
+                    return Ok(Read::of_three(frame, registrations));
+                }
                 Self::Four(registrations) => {
                     let frame: Frame4 = reader.read_message_without_schema().await?;
-                    if let Some(frame) = dialect::frame_of(frame, registrations) {
-                        return Ok(frame);
+                    if let Some(read) = dialect::frame_of(frame, registrations) {
+                        return Ok(read);
                     }
                 }
             }
@@ -645,12 +694,12 @@ impl Dialect {
     fn fits(&self, request: Request) -> bool {
         let limit = StreamKind::Control.max_payload_len();
         match self {
-            Self::Three => {
+            Self::Three(_) => {
                 kr_cbor::to_canonical_vec(&request).is_ok_and(|bytes| bytes.len() <= limit)
             }
             Self::Four(registrations) => {
-                kr_cbor::to_canonical_vec(&dialect::request_of(request, registrations, false))
-                    .is_ok_and(|bytes| bytes.len() <= limit)
+                let (frame, _unminted) = dialect::request_of(request, registrations, false, None);
+                kr_cbor::to_canonical_vec(&frame).is_ok_and(|bytes| bytes.len() <= limit)
             }
         }
     }
@@ -666,7 +715,7 @@ pub struct PluginClient {
     notices: tokio::sync::Mutex<NoticeStream>,
     /// The other end of the notice queue, so a binding that goes takes its records with it.
     sink: NoticeSink,
-    offered: tokio::sync::mpsc::Sender<Request>,
+    offered: tokio::sync::mpsc::Sender<Queued>,
     offered_bytes: Arc<AtomicU64>,
     #[cfg(feature = "testing")]
     offer_hold: Arc<Hold>,
@@ -783,7 +832,12 @@ impl PluginClient {
     ///
     /// Returns the handshake or verification failure.
     pub async fn over(connection: Connection, descriptor: HostDescriptor) -> ServiceResult<Self> {
-        Self::open(connection, descriptor, Dialect::Three).await
+        Self::open(
+            connection,
+            descriptor,
+            Dialect::Three(Arc::new(Registrations::default())),
+        )
+        .await
     }
 
     /// Opens a client over an existing connection to a host of `/4` and verifies the host.
@@ -822,7 +876,7 @@ impl PluginClient {
 
         // The handoff the terminal path uses: bounded, written by a task of its own, never waited
         // on by whoever offered the event.
-        let (offered, waiting_events) = tokio::sync::mpsc::channel::<Request>(MAX_OFFERED_EVENTS);
+        let (offered, waiting_events) = tokio::sync::mpsc::channel::<Queued>(MAX_OFFERED_EVENTS);
         let offered_bytes = Arc::new(AtomicU64::new(0));
         #[cfg(feature = "testing")]
         let offer_hold = Arc::new(Hold::default());
@@ -915,7 +969,7 @@ impl PluginClient {
         component: &ComponentSource,
     ) -> ServiceResult<Registration> {
         let registering = Registering::begin(&self.pending.churning, &self.sink, binding_id.get());
-        let body = self
+        let Answered { body, minted, .. } = self
             .request_settling(
                 RequestBody::RegisterBinding(Box::new(BindingRegistration {
                     binding_id: binding_id.get(),
@@ -928,14 +982,24 @@ impl PluginClient {
                 Some(Settle::Registration(registering)),
             )
             .await?;
-        match body {
-            ResponseBody::Registered { origin, elapsed_ms } => Ok(Registration {
+        match (body, minted) {
+            (ResponseBody::Registered { origin, elapsed_ms }, Some(number)) => Ok(Registration {
                 cached: origin == "cached",
                 elapsed_ms,
+                number,
             }),
-            ResponseBody::Refused { detail, .. } => Err(ServiceError::Protocol { detail }),
-            other => Err(protocol_error(&other)),
+            (ResponseBody::Refused { detail, .. }, _) => Err(ServiceError::Protocol { detail }),
+            (other, _) => Err(protocol_error(&other)),
         }
+    }
+
+    /// The number of the registration the host answered as the binding's live one over this
+    /// connection, where there is one. For the tests of a crate that asks a client it does not own,
+    /// such as the one a worker's link holds, and so was never given the number `register` returned.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn live_registration(&self, binding_id: BindingId) -> Option<RegistrationNo> {
+        self.dialect.registrations().live(binding_id.get())
     }
 
     /// Hands one source event over without waiting for anything.
@@ -944,7 +1008,16 @@ impl PluginClient {
     /// waits for no answer: the event goes on a bounded queue and a task of this client's own
     /// writes it. A full queue is an immediate refusal the caller records as a gap, which is the
     /// same answer the host's own queue gives when it overflows and for the same reason.
-    pub fn offer(&self, binding_id: BindingId, event: &ScopedSourceEvent) -> Handoff {
+    ///
+    /// The event is a recovery decision made under `number`. The task that writes it admits it as
+    /// every other write is admitted, when its turn comes: if the registration has ended by then,
+    /// nothing is written, the event's charge is let go and the next event is written.
+    pub fn offer(
+        &self,
+        binding_id: BindingId,
+        number: RegistrationNo,
+        event: &ScopedSourceEvent,
+    ) -> Handoff {
         if self.pending.is_closed() {
             return Handoff::Unavailable;
         }
@@ -980,7 +1053,7 @@ impl PluginClient {
                 event: wire,
             },
         };
-        match self.offered.try_send(request) {
+        match self.offered.try_send(Queued { request, number }) {
             Ok(()) => {
                 // The connection can end between the check above and this point, and closing sets
                 // the total to zero rather than subtracting: a charge made after that would be a
@@ -1003,13 +1076,17 @@ impl PluginClient {
         }
     }
 
-    /// Returns how many bytes of offered events have been handed over and not yet written.
+    /// Returns how many bytes of offered events have been handed over and not yet written or
+    /// refused.
     ///
-    /// An event counts until its write has finished, the one being written included, so zero says
-    /// that every event handed over has been written, or that the connection is over and refuses
-    /// every request. A request made on this connection after the count was read as zero is
-    /// written after those events. That is the order the host receives them in; whether the
-    /// component has observed them by then is not something the count says.
+    /// An event counts until its write has finished or it has been refused, the one being written
+    /// included, so zero says that each event handed over has finished its write or its refusal, or
+    /// that the connection is over and refuses every request. An event offered under a registration
+    /// that has ended is refused: it writes nothing and leaves the connection open, so a zero total
+    /// on an open connection does not say that the host received every event. A request made on
+    /// this connection after the count was read as zero is written after the events that were
+    /// written. That is the order the host receives them in; whether the component has observed
+    /// them by then is not something the count says.
     #[must_use]
     pub fn offered_bytes(&self) -> u64 {
         self.offered_bytes.load(Ordering::Acquire)
@@ -1083,36 +1160,83 @@ impl PluginClient {
     ///
     /// # Errors
     ///
-    /// Returns the host's refusal or [`ServiceError::Unavailable`].
+    /// Returns the host's refusal or [`ServiceError::Unavailable`]. Both come with `number`, which
+    /// the event was made under.
     pub async fn deliver(
         &self,
         binding_id: BindingId,
+        number: RegistrationNo,
         event: &ScopedSourceEvent,
-    ) -> ServiceResult<Admission> {
-        let body = self
-            .request(RequestBody::Event {
-                binding_id: binding_id.get(),
-                event: wire_event(event),
-            })
+    ) -> Result<Under<Admission>, Under<ServiceError>> {
+        under(
+            number,
+            self.admit(binding_id, number, event)
+                .await
+                .map(|admitted| admitted.admission),
+        )
+    }
+
+    /// Offers one source event as [`Self::deliver`] does, and says how much room the host's queue
+    /// has left after it, where the host says. A caller that sends a run of events one after the
+    /// other paces itself by that room: the third protocol does not report it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the host's refusal or [`ServiceError::Unavailable`]. Both come with `number`, which
+    /// the event was made under.
+    pub async fn deliver_paced(
+        &self,
+        binding_id: BindingId,
+        number: RegistrationNo,
+        event: &ScopedSourceEvent,
+    ) -> Result<Under<Admitted>, Under<ServiceError>> {
+        under(number, self.admit(binding_id, number, event).await)
+    }
+
+    async fn admit(
+        &self,
+        binding_id: BindingId,
+        number: RegistrationNo,
+        event: &ScopedSourceEvent,
+    ) -> ServiceResult<Admitted> {
+        let Answered { body, added, .. } = self
+            .request_full(
+                RequestBody::Event {
+                    binding_id: binding_id.get(),
+                    event: wire_event(event),
+                },
+                DEFAULT_DEADLINE,
+                None,
+                None,
+                Some(number),
+            )
             .await?;
         match body {
             ResponseBody::Admitted {
                 admission,
                 lost_events,
                 lost_bytes,
-            } => match admission.as_str() {
-                "queued" => Ok(Admission::Queued),
-                "queued_with_gap" => Ok(Admission::QueuedWithGap {
-                    events: lost_events,
-                    bytes: lost_bytes,
-                }),
-                "refused" => Ok(Admission::Refused {
-                    held_bytes: lost_bytes,
-                }),
-                other => Err(ServiceError::Protocol {
-                    detail: format!("{other} is not an admission this client knows"),
-                }),
-            },
+            } => {
+                let admission = match admission.as_str() {
+                    "queued" => Admission::Queued,
+                    "queued_with_gap" => Admission::QueuedWithGap {
+                        events: lost_events,
+                        bytes: lost_bytes,
+                    },
+                    "refused" => Admission::Refused {
+                        held_bytes: lost_bytes,
+                    },
+                    other => {
+                        return Err(ServiceError::Protocol {
+                            detail: format!("{other} is not an admission this client knows"),
+                        });
+                    }
+                };
+                Ok(Admitted {
+                    admission,
+                    free_bytes: added.free_bytes,
+                })
+            }
             ResponseBody::Refused {
                 detail, disabled, ..
             } => Err(refused(detail, disabled)),
@@ -1124,62 +1248,118 @@ impl PluginClient {
     ///
     /// # Errors
     ///
-    /// Returns the host's refusal or [`ServiceError::Unavailable`].
+    /// Returns the host's refusal or [`ServiceError::Unavailable`], with `number`, which the call
+    /// was made under.
     pub async fn snapshot(
         &self,
         binding_id: BindingId,
+        number: RegistrationNo,
         deadline: core::time::Duration,
-    ) -> ServiceResult<Called> {
-        self.call(
-            RequestBody::Snapshot {
-                binding_id: binding_id.get(),
-                deadline_ms: millis(deadline),
-            },
-            deadline,
+    ) -> Result<Under<Called>, Under<ServiceError>> {
+        under(
+            number,
+            self.call_through(
+                RequestBody::Snapshot {
+                    binding_id: binding_id.get(),
+                    deadline_ms: millis(deadline),
+                },
+                deadline,
+                None,
+                Some(number),
+            )
+            .await,
         )
-        .await
     }
 
     /// Takes a binding's resumable state.
     ///
     /// # Errors
     ///
-    /// Returns the host's refusal or [`ServiceError::Unavailable`].
+    /// Returns the host's refusal or [`ServiceError::Unavailable`], with `number`, which the call
+    /// was made under.
     pub async fn checkpoint(
         &self,
         binding_id: BindingId,
+        number: RegistrationNo,
         deadline: core::time::Duration,
-    ) -> ServiceResult<Called> {
-        self.call(
-            RequestBody::Checkpoint {
-                binding_id: binding_id.get(),
-                deadline_ms: millis(deadline),
-            },
-            deadline,
+    ) -> Result<Under<Called>, Under<ServiceError>> {
+        under(
+            number,
+            self.call_through(
+                RequestBody::Checkpoint {
+                    binding_id: binding_id.get(),
+                    deadline_ms: millis(deadline),
+                },
+                deadline,
+                None,
+                Some(number),
+            )
+            .await,
         )
-        .await
     }
 
     /// Restores a binding from a checkpoint.
     ///
     /// # Errors
     ///
-    /// Returns the host's refusal or [`ServiceError::Unavailable`].
+    /// Returns the host's refusal or [`ServiceError::Unavailable`], with `number`, which the call
+    /// was made under.
     pub async fn restore(
         &self,
         binding_id: BindingId,
+        number: RegistrationNo,
         state: Vec<u8>,
         deadline: core::time::Duration,
-    ) -> ServiceResult<Called> {
-        self.call(
-            RequestBody::Restore {
-                binding_id: binding_id.get(),
-                state,
-                deadline_ms: millis(deadline),
-            },
-            deadline,
+    ) -> Result<Under<Called>, Under<ServiceError>> {
+        under(
+            number,
+            self.call_through(
+                RequestBody::Restore {
+                    binding_id: binding_id.get(),
+                    state,
+                    deadline_ms: millis(deadline),
+                },
+                deadline,
+                None,
+                Some(number),
+            )
+            .await,
         )
-        .await
+    }
+
+    /// Restores a binding from a checkpoint, and says which events the state covers.
+    ///
+    /// Over the fourth protocol the host, whose writer is open, sets its record of what the
+    /// instance consumed from `through`, and the answer says whether it did
+    /// ([`Called::record`]). Over the third protocol, or with no position, the state is restored
+    /// plainly.
+    ///
+    /// # Errors
+    ///
+    /// Returns the host's refusal or [`ServiceError::Unavailable`], with `number`, which the call
+    /// was made under.
+    pub async fn restore_through(
+        &self,
+        binding_id: BindingId,
+        number: RegistrationNo,
+        state: Vec<u8>,
+        through: Option<Through>,
+        deadline: core::time::Duration,
+    ) -> Result<Under<Called>, Under<ServiceError>> {
+        under(
+            number,
+            self.call_through(
+                RequestBody::Restore {
+                    binding_id: binding_id.get(),
+                    state,
+                    deadline_ms: millis(deadline),
+                },
+                deadline,
+                through,
+                Some(number),
+            )
+            .await,
+        )
     }
 
     /// Removes a binding.
@@ -1221,7 +1401,8 @@ impl PluginClient {
                 self.unbind_deadline,
                 Some(Settle::Removal(removing)),
             )
-            .await?;
+            .await?
+            .body;
         match body {
             ResponseBody::Unbound { existed } => Ok(existed),
             ResponseBody::Refused {
@@ -1247,6 +1428,13 @@ impl PluginClient {
     /// Waits for the next notice a binding produced.
     pub async fn notice(&self) -> Option<Notice> {
         self.notices.lock().await.recv().await
+    }
+
+    /// Waits for the next notice a binding produced, with what the fourth protocol adds to it, or
+    /// for what an instance has consumed. Over the third protocol nothing is added and nothing is
+    /// consumed.
+    pub async fn delivery(&self) -> Option<Delivery> {
+        self.notices.lock().await.recv_four().await
     }
 
     /// Asks a binding's component to turn an invoked control into a proposed effect.
@@ -1415,11 +1603,41 @@ impl PluginClient {
         body: RequestBody,
         deadline: core::time::Duration,
     ) -> ServiceResult<Called> {
+        self.call_through(body, deadline, None, None).await
+    }
+
+    /// Makes a call. `under` is the registration number of a recovery decision. Of the seven calls
+    /// that carry one, `snapshot`, `checkpoint`, `restore` and `restore_through` pass it here,
+    /// `deliver` and `deliver_paced` pass it through `admit` to `request_full`, and `offer` queues
+    /// it with the event for `write_offered`.
+    ///
+    /// `decode`, `encode`, `prepare_action`, `revise_facts` and `revise_attachments` pass no number.
+    /// They carry the broker's own requests and write no lane state from their answers, so the
+    /// registration number does not guard them. The order they leave open: a reset registers the
+    /// binding again on the same connection between the broker's decision and the write, so the
+    /// host can answer such a request from the newer registration.
+    async fn call_through(
+        &self,
+        body: RequestBody,
+        deadline: core::time::Duration,
+        through: Option<Through>,
+        under: Option<RegistrationNo>,
+    ) -> ServiceResult<Called> {
         // The component's own deadline plus the round trip, rather than a fixed figure: a caller
         // that allowed ten milliseconds for a component did not mean to wait five seconds for the
         // answer when the host stops answering.
-        let answered = self
-            .request_within(body, deadline.saturating_add(ROUND_TRIP_ALLOWANCE))
+        let Answered {
+            body: answered,
+            added,
+            ..
+        } = self
+            .request_full(
+                body,
+                deadline.saturating_add(ROUND_TRIP_ALLOWANCE),
+                None,
+                through,
+                under,
+            )
             .await?;
         match answered {
             ResponseBody::Called {
@@ -1434,6 +1652,8 @@ impl PluginClient {
                     encoded: None,
                     fault,
                     document,
+                    consumed: added.consumed,
+                    record: added.record,
                 };
                 match value {
                     Some(CallValue::State(state)) => called.state = Some(state),
@@ -1494,7 +1714,7 @@ impl PluginClient {
         body: RequestBody,
         deadline: core::time::Duration,
     ) -> ServiceResult<ResponseBody> {
-        self.request_settling(body, deadline, None).await
+        Ok(self.request_settling(body, deadline, None).await?.body)
     }
 
     /// Sends one request as [`Self::request_within`] does, and has `settle` acted on its answer
@@ -1508,7 +1728,22 @@ impl PluginClient {
         body: RequestBody,
         deadline: core::time::Duration,
         settle: Option<Settle>,
-    ) -> ServiceResult<ResponseBody> {
+    ) -> ServiceResult<Answered> {
+        self.request_full(body, deadline, settle, None, None).await
+    }
+
+    /// Sends one request as [`Self::request_settling`] does, and returns what the fourth protocol
+    /// adds to its answer, and the number the client gave the registration the request wrote.
+    /// `through` is the position a restore's state covers, written only over the fourth protocol.
+    /// `under` is the registration number a recovery decision was made under.
+    async fn request_full(
+        &self,
+        body: RequestBody,
+        deadline: core::time::Duration,
+        settle: Option<Settle>,
+        through: Option<Through>,
+        under: Option<RegistrationNo>,
+    ) -> ServiceResult<Answered> {
         if self.pending.is_closed() {
             return Err(ServiceError::Unavailable {
                 detail: "the plugin host closed the connection".to_owned(),
@@ -1529,7 +1764,7 @@ impl PluginClient {
         };
 
         let exchange = async {
-            {
+            let minted = {
                 let mut held = self.writer.lock().await;
                 // Taken out for the write and put back only if the frame finished. A frame that is
                 // half written and then abandoned -- by a failure, by a deadline, or by a caller
@@ -1560,10 +1795,12 @@ impl PluginClient {
                 };
                 let written = self
                     .dialect
-                    .write(&mut writer, Request { request_id, body })
+                    .write(&mut writer, Request { request_id, body }, through, under)
                     .await;
+                // A refusal wrote no byte, so the frame is as finished as one that was written and
+                // the writer goes back; it is not a failure, and the connection stays open.
                 frame.finished(written.is_ok());
-                if written.is_ok() {
+                if matches!(written, Ok(Written::Sent(_))) {
                     self.pending.written(request_id);
                 }
                 if written.is_ok() && !self.pending.is_closed() {
@@ -1582,12 +1819,21 @@ impl PluginClient {
                 {
                     let _closed = slot.take();
                 }
-                written.map_err(|error| ServiceError::Unavailable {
+                match written.map_err(|error| ServiceError::Unavailable {
                     detail: error.to_string(),
-                })?;
-            }
+                })? {
+                    Written::Sent(minted) => minted,
+                    // Nothing was written, so no answer is coming: the request leaves the waiting set
+                    // as this call returns, and the caller is told why.
+                    Written::Refused => return Err(ServiceError::RegistrationEnded),
+                }
+            };
             match reply.await {
-                Ok(body) => Ok(body),
+                Ok((body, added)) => Ok(Answered {
+                    body,
+                    added,
+                    minted,
+                }),
                 // The reader dropped the sender, which means the connection is gone.
                 Err(_closed) => Err(ServiceError::Unavailable {
                     detail: "the plugin host closed the connection".to_owned(),
@@ -1611,6 +1857,14 @@ impl Drop for PluginClient {
     }
 }
 
+/// What a request came back with: the host's answer, what the fourth protocol adds to it, and the
+/// number the client gave the registration that the request wrote, where it wrote one.
+struct Answered {
+    body: ResponseBody,
+    added: Added,
+    minted: Option<RegistrationNo>,
+}
+
 /// What a registration produced.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Registration {
@@ -1618,6 +1872,59 @@ pub struct Registration {
     pub cached: bool,
     /// How long obtaining the compiled component took.
     pub elapsed_ms: u64,
+    /// The number the client gave this registration. A recovery decision made about it carries
+    /// the number, and the client writes the request only while this registration is the
+    /// binding's live one.
+    pub number: RegistrationNo,
+}
+
+/// What a request that acts under a registration came back with, together with the number it was
+/// made under.
+///
+/// The value leaves only through [`Under::checked`], which gives it when the number a caller
+/// expects is the one the request was made under. A caller that stored a result and reads it later,
+/// after the binding was registered again, thus cannot take the earlier registration's answer for
+/// the later one's. Nothing outside the client can make one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Under<T> {
+    number: RegistrationNo,
+    value: T,
+}
+
+impl<T> Under<T> {
+    /// The registration number the request was made under.
+    #[must_use]
+    pub const fn registration(&self) -> RegistrationNo {
+        self.number
+    }
+
+    /// The value, when `expected` is the number the request was made under.
+    #[must_use]
+    pub fn checked(self, expected: RegistrationNo) -> Option<T> {
+        (self.number == expected).then_some(self.value)
+    }
+}
+
+/// Stamps the result of a call with the number it was made under, on the answer and on the failure
+/// alike.
+fn under<T>(
+    number: RegistrationNo,
+    result: ServiceResult<T>,
+) -> Result<Under<T>, Under<ServiceError>> {
+    match result {
+        Ok(value) => Ok(Under { number, value }),
+        Err(value) => Err(Under { number, value }),
+    }
+}
+
+/// What the host's queue did with an event, and the room it has left.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Admitted {
+    /// What happened to the event.
+    pub admission: Admission,
+    /// The bytes the host's queue can still take after the event, where the host says: the fourth
+    /// protocol does, the third does not.
+    pub free_bytes: Option<u64>,
 }
 
 /// What a call produced.
@@ -1641,6 +1948,12 @@ pub struct Called {
     /// The notices that carry that document name the same number, so a caller can tell which
     /// document belongs to which call, and nothing here means the call drew nothing.
     pub document: Option<u64>,
+    /// For a checkpoint over the fourth protocol: what the instance has consumed, where the host's
+    /// writer is open.
+    pub consumed: Option<Consumed>,
+    /// For the answer to a restore over the fourth protocol: whether the host set its record of
+    /// what the instance consumed.
+    pub record: Option<RecordState>,
 }
 
 impl Called {
@@ -1679,58 +1992,70 @@ async fn read_frames(
 ) {
     let _account = ClearsWhenTheReaderEnds(Arc::clone(&pending));
     loop {
-        let frame: Frame = match dialect.read(&mut reader).await {
-            Ok(frame) => frame,
+        let read = match dialect.read(&mut reader).await {
+            Ok(read) => read,
             // The connection is gone, or the host sent something this protocol does not admit.
             // Either way every caller waiting on it is told now: an answer that cannot arrive is
             // not something to make each of them wait out its own deadline for.
             Err(_error) => break,
         };
-        match frame {
-            Frame::Response { reply_to, body } => {
+        let offered = match read {
+            Read::Answer {
+                reply_to,
+                body,
+                added,
+            } => {
                 // No await between taking the waiter and acting on its answer: a task is stopped
                 // only at an await, so the guard above never empties the account between the two.
                 if let Some(waiter) = pending.take(reply_to) {
-                    waiter.answered(body);
+                    waiter.answered(body, added);
                 }
+                continue;
             }
-            Frame::Notice(notice) => {
-                // A queue that cannot hold what must arrive is a connection this worker cannot
-                // trust to tell it when a binding stops working, so it ends here rather than
-                // carrying on with a partial account.
-                match notices.send(notice) {
-                    Offered::Kept | Offered::Dropped | Offered::Withheld => {}
-                    Offered::Overflowed | Offered::Closed => break,
-                }
-            }
+            // A queue that cannot hold what must arrive is a connection this worker cannot trust
+            // to tell it when a binding stops working, so it ends here rather than carrying on
+            // with a partial account.
+            Read::Notice { notice, beyond } => notices.send_with(notice, beyond),
+            Read::Consumed(report) => notices.send_consumed(report),
+        };
+        match offered {
+            Offered::Kept | Offered::Dropped | Offered::Withheld => {}
+            Offered::Overflowed | Offered::Closed => break,
         }
     }
     pending.close();
     notices.close();
 }
 
+/// An event handed over without waiting, with the registration number it was made under.
+struct Queued {
+    request: Request,
+    number: RegistrationNo,
+}
+
 /// Writes the events a caller handed over without waiting.
 async fn write_offered(
-    mut offered: tokio::sync::mpsc::Receiver<Request>,
+    mut offered: tokio::sync::mpsc::Receiver<Queued>,
     writer: Writer,
     held: Arc<AtomicU64>,
     pending: Arc<Pending>,
     dialect: Dialect,
     #[cfg(feature = "testing")] hold: Arc<Hold>,
 ) {
-    while let Some(request) = offered.recv().await {
+    while let Some(Queued { request, number }) = offered.recv().await {
         let cost = offered_bytes_of(&request);
         #[cfg(feature = "testing")]
         hold.pause().await;
-        // The charge is kept until the write has finished, so that the count is zero only when
-        // every event handed over has been written or the connection is over: a caller that waits
-        // for it and then makes a request on this connection has the request written after those
-        // events, since both take the writer, or refused. A charge released before the write would
-        // leave the last event uncounted while it is still to be written, and one released after a
-        // failure but before the close would leave a connection that still takes requests with an
-        // unwritten event uncounted. This task can be stopped at any await below, which leaves the
-        // charge in place; closing the connection sets the count to zero, so nothing survives the
-        // queue it was for.
+        // The charge is kept until the write has finished or the event is refused, so that the
+        // count is zero only when each event handed over has finished its write or its refusal, or
+        // the connection is over: a caller that waits for it and then makes a request on this
+        // connection has the request written after the events that were written, since both take
+        // the writer, or refused. A refused event writes nothing and leaves the connection open.
+        // A charge released before the write would leave the last event uncounted while it is
+        // still to be written, and one released after a failure but before the close would leave
+        // a connection that still takes requests with an unwritten event uncounted. This task can
+        // be stopped at any await below, which leaves the charge in place; closing the connection
+        // sets the count to zero, so nothing survives the queue it was for.
         // Bounded, the wait for the writer included: a host that stopped reading would otherwise
         // hold this task and the lock every request on this connection needs.
         let written = tokio::time::timeout(OFFER_WRITE_DEADLINE, async {
@@ -1745,7 +2070,7 @@ async fn write_offered(
                 drop(owned);
                 return Err(kr_ipc::IpcError::PeerClosed);
             }
-            let written = dialect.write(&mut owned, request).await;
+            let written = dialect.write(&mut owned, request, None, Some(number)).await;
             if written.is_ok() && !pending.is_closed() {
                 *held = Some(owned);
             }
@@ -1760,7 +2085,10 @@ async fn write_offered(
             written
         })
         .await;
-        if !matches!(written, Ok(Ok(()))) {
+        // An event refused for its registration wrote no byte and ended nothing: the writer is back
+        // in its slot and the connection is open, so it is released below like one that was
+        // written, and the next event is taken.
+        if !matches!(written, Ok(Ok(Written::Sent(_) | Written::Refused))) {
             // A frame that failed or was never taken leaves the writer with a part-written frame,
             // and nothing after it could be delivered. The connection is over, and everything
             // waiting on it is told rather than left to time out one by one. Closing sets the
@@ -1770,7 +2098,7 @@ async fn write_offered(
             pending.close();
             offered.close();
             while let Some(abandoned) = offered.recv().await {
-                release(&held, offered_bytes_of(&abandoned));
+                release(&held, offered_bytes_of(&abandoned.request));
             }
             return;
         }
@@ -1884,6 +2212,8 @@ mod tests {
             encoded: None,
             fault: None,
             document: Some(1),
+            consumed: None,
+            record: None,
         };
         assert!(answered.answered());
         let refused = Called {
@@ -1893,6 +2223,8 @@ mod tests {
             encoded: None,
             fault: Some("refused: not mine".to_owned()),
             document: None,
+            consumed: None,
+            record: None,
         };
         assert!(!refused.answered());
     }

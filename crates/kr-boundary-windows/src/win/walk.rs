@@ -10,7 +10,8 @@
 //! and attributes are known. A child that fails any of these is a lost containment proof: the
 //! caller changes nothing on it and reports it. Every directory from the start to the current one
 //! stays open, without delete sharing, until the walk of its subtree ends, so no ancestor can be
-//! renamed or removed while a descendant is acted on.
+//! renamed or removed while a descendant is acted on. A caller of [`walk_handing_over`] takes each
+//! directory when its subtree ends and may keep it open.
 //!
 //! The volume's kind is checked once, on the first directory: NTFS on a local fixed volume only.
 
@@ -527,6 +528,13 @@ impl DirHandle {
         &self.handle
     }
 
+    /// The open handle, moved out of the directory, for a caller that keeps the handle open. The
+    /// directory's key and path are dropped with it, so a caller reads them first.
+    #[must_use]
+    pub fn into_handle(self) -> Handle {
+        self.handle
+    }
+
     /// The children the directory lists now, with their identifiers, and not `.` or `..`.
     ///
     /// # Errors
@@ -754,7 +762,8 @@ impl Entry<'_> {
 ///
 /// A directory is entered only when the visitor says so, only when it is a directory and not a
 /// reparse point, and only when it opens and reads back as described at [`DirHandle::open_child`];
-/// a child that fails that is listed in the report and nothing is done to it.
+/// a child that fails that is listed in the report and nothing is done to it. A directory is closed
+/// when the walk of its subtree ends; [`walk_handing_over`] gives it to the caller instead.
 ///
 /// # Errors
 ///
@@ -765,8 +774,33 @@ pub fn walk(
     bounds: Bounds,
     visit: &mut dyn FnMut(&Entry<'_>) -> Result<Verdict>,
 ) -> std::result::Result<Report, WalkError> {
+    walk_handing_over(start, bounds, visit, &mut drop)
+}
+
+/// Walks the tree below `start` as [`walk`] does, and gives each directory it entered to `left`
+/// when the walk of its subtree has ended, instead of closing it.
+///
+/// `left` receives the directory open and held, without delete sharing, so it cannot be renamed or
+/// removed until the caller drops it. A directory is handed over after the last child below it was
+/// shown to the visitor and before the directory that holds it, so a directory comes after every
+/// directory below it. An empty directory is handed over too. These are not handed over: `start`,
+/// which the caller holds already; a file; a directory that the visitor skipped; and a child that
+/// is lost, which the report lists. When the walk fails, the directories already handed over stay
+/// with the caller; the directory where it failed and every directory on the way to it from
+/// `start` are not handed over, and they close.
+///
+/// # Errors
+///
+/// Returns an error when the platform refuses a call, the tree is larger than `bounds` or the
+/// visitor fails.
+pub fn walk_handing_over(
+    start: &DirHandle,
+    bounds: Bounds,
+    visit: &mut dyn FnMut(&Entry<'_>) -> Result<Verdict>,
+    left: &mut dyn FnMut(DirHandle),
+) -> std::result::Result<Report, WalkError> {
     let mut report = Report::default();
-    walk_directory(start, 1, bounds, visit, &mut report)?;
+    walk_directory(start, 1, bounds, visit, left, &mut report)?;
     Ok(report)
 }
 
@@ -775,6 +809,7 @@ fn walk_directory(
     depth: usize,
     bounds: Bounds,
     visit: &mut dyn FnMut(&Entry<'_>) -> Result<Verdict>,
+    left: &mut dyn FnMut(DirHandle),
     report: &mut Report,
 ) -> std::result::Result<(), WalkError> {
     // No more children are read than the walk may still visit: a folder of millions of names is
@@ -804,7 +839,8 @@ fn walk_directory(
         match dir.open_child(&child, LIST)? {
             Ok(opened) if opened.kind == Kind::Directory => {
                 let held = DirHandle::from_opened(opened)?;
-                walk_directory(&held, depth + 1, bounds, visit, report)?;
+                walk_directory(&held, depth + 1, bounds, visit, left, report)?;
+                left(held);
             }
             Ok(_) => report.problems.push(Problem {
                 name: child.display(),

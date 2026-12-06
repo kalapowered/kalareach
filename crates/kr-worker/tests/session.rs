@@ -3046,3 +3046,133 @@ async fn no_program_is_started_for_a_session_that_is_closing() {
         "no line was written for a program that was refused"
     );
 }
+
+/// What a start of the root shell waits for before it is asked whether it may go ahead. Apple
+/// only: the start lock is a real lock there, and a unit value on Linux.
+#[cfg(target_vendor = "apple")]
+mod admission_during_contention {
+    use std::time::{Duration, Instant};
+
+    use kr_protocol::session::Dimensions;
+    use kr_worker::error::WorkerError;
+    use kr_worker::pty::{Pty, RootShell};
+    use kr_worker::testing::{StartLockHold, start_lock_busy};
+
+    use super::leaves_mark;
+
+    /// How long a case waits for something that has to happen before it says it did not.
+    const CASE_WAIT: Duration = Duration::from_secs(30);
+
+    /// How long a root shell that an unexpected success returned is given to be gone.
+    const GUARD_WAIT: Duration = Duration::from_secs(5);
+
+    /// How long the thread of the case that lets the lock go waits for the start to be seen
+    /// waiting.
+    const RELEASE_MAX: Duration = Duration::from_secs(3);
+
+    /// Waits until `condition` holds, and says by `what` that it did not within `bound`.
+    fn until(mut condition: impl FnMut() -> bool, bound: Duration, what: &str) {
+        let end = Instant::now() + bound;
+        while !condition() {
+            assert!(Instant::now() < end, "{what}: not so after {bound:?}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// The root shells a case was handed, which it ends by their child handle however it ends.
+    #[derive(Default)]
+    struct Shells(Vec<RootShell>);
+
+    impl Drop for Shells {
+        fn drop(&mut self) {
+            for shell in &mut self.0 {
+                let _ = shell.force_stop();
+                let end = Instant::now() + GUARD_WAIT;
+                while matches!(shell.try_wait(), Ok(None)) && Instant::now() < end {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
+        }
+    }
+
+    /// A command that leaves a mark when it runs and ends at once.
+    fn marking(
+        host: &kr_ipc::testing::TempHost,
+        marker: &std::path::Path,
+    ) -> kr_worker::pty::ShellCommand {
+        let mut command = kr_worker::testing::posix_script(&leaves_mark(marker));
+        command.cwd = host.root().display().to_string();
+        command
+    }
+
+    /// KR-REQ-11.26: a start that waits for the start lock is asked whether it may go ahead after
+    /// the wait and not before it: where the moment it was accepted for passes while another thread
+    /// holds the lock, the start is refused for that moment, and its command never ran.
+    ///
+    /// A start with its moment still ahead goes through first, so that a start that never runs does
+    /// not pass for one that is refused.
+    #[test]
+    fn kr_req_11_26_a_start_that_waited_for_the_lock_is_admitted_after_the_wait() {
+        let host = kr_ipc::testing::TempHost::create();
+        let mut shells = Shells::default();
+
+        let ran = host.root().join("the-first-command-ran");
+        let mut pty = Pty::open(Dimensions::new(80, 24)).expect("a terminal");
+        shells.0.push(
+            pty.launch(&marking(&host, &ran), |_| Ok(()))
+                .expect("a start with nothing in its way goes through"),
+        );
+        until(|| ran.exists(), CASE_WAIT, "the first command ran");
+
+        let marker = host.root().join("the-command-ran");
+        let mut pty = Pty::open(Dimensions::new(80, 24)).expect("a terminal");
+        let command = marking(&host, &marker);
+        let hold = StartLockHold::take();
+        until(
+            || hold.taken(),
+            CASE_WAIT,
+            "another thread holds the start lock",
+        );
+        let moment = Instant::now() + Duration::from_millis(300);
+        let busy_before = start_lock_busy();
+        // A plain thread lets the lock go once the moment has passed and the start is seen waiting:
+        // before the case's own bound for it, and long before the lock's.
+        let letting_go = std::thread::spawn(move || {
+            let end = Instant::now() + RELEASE_MAX;
+            while Instant::now() < end
+                && (Instant::now() < moment || start_lock_busy() == busy_before)
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            hold.release();
+        });
+        let answer = pty.launch(&command, |_| {
+            if Instant::now() >= moment {
+                Err(WorkerError::PermissionDenied {
+                    detail: "the moment this start was accepted for passed before its process \
+                             could be created"
+                        .to_owned(),
+                })
+            } else {
+                Ok(())
+            }
+        });
+        letting_go.join().expect("the thread that lets the lock go");
+        let refused = match answer {
+            Ok(shell) => {
+                shells.0.push(shell);
+                panic!("a start whose moment passed while it waited for the lock went ahead");
+            }
+            Err(error) => error,
+        };
+        assert_eq!(
+            refused.code(),
+            kr_protocol::error::ErrorCode::PermissionDenied,
+            "the start was refused for another reason: {refused:?}"
+        );
+        assert!(
+            !marker.exists(),
+            "the command ran though its moment had passed"
+        );
+    }
+}

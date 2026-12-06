@@ -16,10 +16,15 @@
 //!    answering workers as a process the daemon might still refuse.
 //! 5. Serve workers on the listeners from step 3 until a termination signal arrives.
 //!
-//! A host that cannot do step 2 or 3 says why on the connection of step 1, waits for the launcher
-//! to take it and close, and exits without serving; one that cannot do step 1 or 4 exits without
-//! serving. A host that has done all of them is the process the descriptor names, and a worker can
-//! prove it with a challenge.
+//! The security library starts between steps 1 and 2: before the host makes a key, a folder or an
+//! endpoint, and with the connection of step 1 open so that a host whose library cannot start can
+//! say so there. It is the only step that comes before the host's own work and after the
+//! connection.
+//!
+//! A host that cannot do step 2 or 3, or whose security library cannot start, says why on the
+//! connection of step 1, waits for the launcher to take it and close, and exits without serving;
+//! one that cannot do step 1 or 4 exits without serving. A host that has done all of them is the
+//! process the descriptor names, and a worker can prove it with a challenge.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -36,21 +41,56 @@ use kr_protocol::frame::StreamKind;
 
 use crate::options::Options;
 
+/// What the launcher is told when the host's security library cannot start.
+const LIBRARY_REASON: &str = "the plugin host could not start: its security library did not start";
+
+/// Why a host stopped before it served.
+#[derive(Debug)]
+pub enum Stopped {
+    /// The security library did not start: the program ends with the library's own status and
+    /// words, which are the library's to say.
+    Library(kr_crypto::start::StartFailure),
+    /// Any other startup failure.
+    Launch(LaunchError),
+}
+
+impl From<LaunchError> for Stopped {
+    fn from(error: LaunchError) -> Self {
+        Self::Launch(error)
+    }
+}
+
 /// Runs the plugin host until it is told to stop.
 ///
 /// # Errors
 ///
 /// Returns the startup failure. A host that could not report in never served anything, which is
 /// what keeps a worker from talking to a process the daemon did not start.
-pub async fn run(options: Options) -> LaunchResult<()> {
-    let rendezvous = kr_ipc::paths::Endpoint::from_path(&options.rendezvous)?;
-    let connection = Connection::connect(&rendezvous).await?;
+pub async fn run(options: Options) -> Result<(), Stopped> {
+    let rendezvous =
+        kr_ipc::paths::Endpoint::from_path(&options.rendezvous).map_err(LaunchError::from)?;
+    let connection = Connection::connect(&rendezvous)
+        .await
+        .map_err(LaunchError::from)?;
     let (mut reader, mut writer) = split(connection, StreamKind::Control);
+    // The security library starts here: the launcher is waiting on the connection, so a host that
+    // stopped before it existed would be a start nobody hears about, and nothing the host makes
+    // comes before the check.
+    if let Err(failure) = kr_crypto::start::start() {
+        tell_the_launcher(
+            &mut reader,
+            &mut writer,
+            &options,
+            &failure_reason_line(LIBRARY_REASON),
+        )
+        .await;
+        return Err(Stopped::Library(failure));
+    }
     let prepared = match prepare(&options) {
         Ok(prepared) => prepared,
         Err(failure) => {
-            tell_the_launcher(&mut reader, &mut writer, &options, &failure).await;
-            return Err(failure.error);
+            tell_the_launcher(&mut reader, &mut writer, &options, &failure.reason).await;
+            return Err(failure.error.into());
         }
     };
     report_in(
@@ -83,7 +123,9 @@ pub async fn run(options: Options) -> LaunchResult<()> {
             None => Ok(()),
         }
     };
-    tokio::try_join!(third, fourth).map(|((), ())| ())
+    tokio::try_join!(third, fourth)
+        .map(|((), ())| ())
+        .map_err(Stopped::from)
 }
 
 /// Resolves when the signal that stops the host has arrived.
@@ -195,6 +237,8 @@ fn prepare(options: &Options) -> Result<Prepared, Box<StartFailure>> {
             );
         })
         .ok();
+    #[cfg(feature = "testing")]
+    let listener4 = if options.three_only { None } else { listener4 };
 
     let config = HostConfig {
         endpoint: endpoint.clone(),
@@ -209,7 +253,14 @@ fn prepare(options: &Options) -> Result<Prepared, Box<StartFailure>> {
     };
     #[cfg(not(feature = "testing"))]
     let host = PluginHost::new(identity, config);
-    let host = Arc::new(host.map_err(|error| StartFailure::at(Step::Host, error))?);
+    let host = host.map_err(|error| StartFailure::at(Step::Host, error))?;
+    #[cfg(feature = "testing")]
+    let host = if options.writer_open {
+        host.with_writer_open(true)
+    } else {
+        host
+    };
+    let host = Arc::new(host);
     Ok(Prepared {
         listener,
         listener4,
@@ -260,12 +311,12 @@ async fn tell_the_launcher(
     reader: &mut FrameReader,
     writer: &mut FrameWriter,
     options: &Options,
-    failure: &StartFailure,
+    reason: &str,
 ) {
     let frame = HostStartFailure {
         reservation_id: options.reservation_id(),
         environment_id: options.environment_id(),
-        reason: failure.reason.clone(),
+        reason: reason.to_owned(),
     };
     let _ended = hand_off(
         FAILURE_HANDOFF,
@@ -464,12 +515,19 @@ mod tests {
             packages_dir: packages,
             #[cfg(feature = "testing")]
             hold_epoch: false,
+            #[cfg(feature = "testing")]
+            writer_open: false,
+            #[cfg(feature = "testing")]
+            three_only: false,
         };
         let error = run(options)
             .await
             .expect_err("there is nothing to report to");
         // The host connects to the rendezvous endpoint before it binds its own, so nothing is
         // left listening for a worker that read a stale descriptor.
-        assert!(matches!(error, LaunchError::Endpoint(_)), "{error}");
+        assert!(
+            matches!(error, Stopped::Launch(LaunchError::Endpoint(_))),
+            "{error:?}"
+        );
     }
 }

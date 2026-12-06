@@ -97,6 +97,29 @@ pub(crate) fn proxy_login_timing() -> Option<crate::service::net::proxy_login::T
 }
 
 tokio::task_local! {
+    /// What the platform's proxy settings hold, for the daemon being started in this task.
+    static PLATFORM_SETTINGS: Arc<dyn crate::service::net::platform_proxy::PlatformSettings>;
+}
+
+/// Runs `start` so that the daemon it starts reads the proxy its machine names from `settings`
+/// instead of from the platform's own store.
+///
+/// The settings answer with the plain data a real store gives, so a suite that scripts them
+/// reaches the same interpretation, refusals and closure as a daemon on a machine that holds them.
+pub async fn with_platform_settings<F: Future>(
+    settings: Arc<dyn crate::service::net::platform_proxy::PlatformSettings>,
+    start: F,
+) -> F::Output {
+    PLATFORM_SETTINGS.scope(settings, start).await
+}
+
+/// The settings a suite gave the start in progress, when it did.
+pub(crate) fn platform_settings()
+-> Option<Arc<dyn crate::service::net::platform_proxy::PlatformSettings>> {
+    PLATFORM_SETTINGS.try_with(Arc::clone).ok()
+}
+
+tokio::task_local! {
     /// The bound a brokered Git read is given, for the daemon being started in this task.
     static GIT_READ_BOUND: Duration;
 }

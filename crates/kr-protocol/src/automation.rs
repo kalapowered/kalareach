@@ -516,7 +516,10 @@ pub struct WorkflowRunSummary {
 /// pauses it, or when a trigger that a node produced finds its stored definition refused at
 /// admission, and one that ends the pause when it is enabled again, whatever caused the pause, a
 /// request for it included. A record stays in the journal, and in `workflow.read`, until the
-/// environment's attention state has taken it.
+/// environment's attention state has taken it. A re-arm of a chain writes a further record that
+/// ends the chain's item; the journal keeps it for the attention state to take, and
+/// `workflow.read` does not list it, because it shows every record of a chain as a limit the chain
+/// reached, and the ending record would read as a new one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WorkflowAlert {

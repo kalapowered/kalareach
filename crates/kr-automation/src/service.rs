@@ -731,10 +731,10 @@ impl AutomationService {
     /// The dispatcher is a registered consumer of the journal's settled-node events. It reads
     /// them one at a time, and for each successful node whose action kind produces an event it
     /// admits a run of every enabled, unpaused workflow whose trigger names that event. Each
-    /// descendant's root, depth, generation and parent come from the journal's record of the run
-    /// that produced the event, and its trigger's identifier is the producing node's action
-    /// identifier under [`DERIVED_TRIGGER_PREFIX`], a namespace no external trigger may use, so
-    /// a replay of the event is the same trigger and runs once.
+    /// descendant's root, depth and parent come from the journal's record of the run that produced
+    /// the event, its generation is the one the event recorded, and its trigger's identifier is
+    /// the producing node's action identifier under [`DERIVED_TRIGGER_PREFIX`], a namespace no
+    /// external trigger may use, so a replay of the event is the same trigger and runs once.
     ///
     /// The runs an event starts, the refusals it earned (a self-retrigger, a breached rate and the
     /// pause it owes, an exhausted chain and the one attention item it owes) and the dispatcher's
@@ -820,12 +820,14 @@ impl AutomationService {
         };
         for workflow_id in workflows {
             loop {
-                // Held from inside the transaction that makes it running, as an admitted run is.
+                // Held from inside the transaction that makes it running, before it writes. A run
+                // whose place an earlier execution still holds is left waiting: that execution's
+                // give-back wakes the next pass, which finds the place free.
                 let claimed = self.store.claim_queued_run(
                     workflow_id,
                     kr_protocol::automation::DEFAULT_WORKFLOW_CONCURRENT_RUNS,
                     now_ms,
-                    |run_id| self.executing.hold_new(run_id),
+                    |run_id| self.executing.hold(run_id),
                 );
                 match claimed {
                     Ok(Some((run, definition, executes))) => started.started.push(StartedRun {
@@ -858,6 +860,7 @@ impl AutomationService {
             action_id,
             status: NodeStatus::Success,
             produced: Some(produced),
+            chain,
             ..
         } = &event.kind
         else {
@@ -880,7 +883,10 @@ impl AutomationService {
             }
             let definition = installed.definition;
             let trigger_id = format!("{DERIVED_TRIGGER_PREFIX}{action_id}");
+            // The descendant belongs to the generation the event was written in, whatever
+            // generation a rearm has since moved its parent run to.
             let outcome = descendant_context(journal, &definition, &parent, node_id)
+                .map(|causal| causal.in_generation(chain.generation))
                 .and_then(|causal| self.admit(journal, &definition, &trigger_id, causal, now_ms));
             let outcome = match outcome {
                 Ok(Admitted::Started(run)) => {
@@ -1155,14 +1161,18 @@ impl AutomationService {
             .pending_attention()?
             .into_iter()
             .filter(|record| {
-                whole
-                    || match record.subject {
-                        AttentionSubject::Workflow {
-                            workflow_id,
-                            revision,
-                        } => revisions.contains(&(workflow_id, revision)),
-                        AttentionSubject::CausalRoot(root) => roots.contains(&root),
-                    }
+                // The record that ends a chain's item stays in the journal for the attention
+                // state to take. It is not an alert of its own, so no read lists it, whatever it
+                // selects.
+                !is_causal_ending(record)
+                    && (whole
+                        || match record.subject {
+                            AttentionSubject::Workflow {
+                                workflow_id,
+                                revision,
+                            } => revisions.contains(&(workflow_id, revision)),
+                            AttentionSubject::CausalRoot(root) => roots.contains(&root),
+                        })
             })
             .map(|record| alert(&record))
             .collect::<Vec<_>>();
@@ -1191,10 +1201,12 @@ impl AutomationService {
     /// In one transaction the chain's budget moves from the generation the request names to the
     /// next, with fresh counters, and every descendant the exhausted budget refused is admitted
     /// once, as a run of the same chain in the new generation, under its own workflow's grant and
-    /// limits: the chain goes on from where it was stopped. A continuation whose workflow no
-    /// longer runs, or whose admission is refused, is spent all the same. A descendant of a run
-    /// from the old generation that arrives afterwards is refused, and so is a replay of one the
-    /// rearm continued.
+    /// limits: the chain goes on from where it was stopped. The runs of the chain that a ceiling
+    /// paused at a node are resumed in the new generation and go on from that node, and the runs
+    /// that wait or run move to it, as [`Self::start_queued`] and the engine then find them. A
+    /// continuation whose workflow no longer runs, or whose admission is refused, is spent all
+    /// the same. A descendant of a node that settled in the old generation, which arrives
+    /// afterwards, is refused, and so is a replay of one the rearm continued.
     ///
     /// The generation is what recognises a repeat. The request names the generation it leaves, so
     /// the same request sent again, because its reply was lost, finds the chain already on the
@@ -1458,8 +1470,11 @@ impl AutomationService {
 /// Derives a descendant's causal context from the journal's record of the run that produced its
 /// trigger.
 ///
-/// Everything comes from `parent`, which this journal wrote when it recorded that run: the root,
-/// the depth and the budget generation. A definition does not retrigger on its own descendants.
+/// Everything comes from `parent`, which this journal wrote when it recorded that run: the root
+/// and the depth. The budget generation is the one the producing event recorded, which the caller
+/// sets: a rearm can move the run's row on before the event is read, and a run it left behind
+/// keeps its old generation, which the budget refuses. A definition does not retrigger on its own
+/// descendants.
 /// Only a definition that was reviewed and installed with explicit recurrence may, and even then
 /// the root stays the parent's: recurrence buys another turn in the chain, not a fresh budget.
 fn descendant_context(
@@ -1576,6 +1591,11 @@ fn chain_acts_under(journal: &Journal<'_>, run: &StoredRunRecord, grant: GrantId
         link = parent;
     }
     Ok(false)
+}
+
+/// Whether `record` ends the item of an exhausted chain.
+fn is_causal_ending(record: &crate::store::AttentionOutboxRecord) -> bool {
+    record.ends_condition && matches!(record.subject, AttentionSubject::CausalRoot(_))
 }
 
 /// An attention record as `workflow.read` shows it.

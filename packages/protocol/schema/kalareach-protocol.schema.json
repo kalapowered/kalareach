@@ -9970,7 +9970,7 @@
           "description": "How this host changes release: the owner's update policy and the update channel it\nreads.\n\nA section of level 10: written when either member is not null, and ignored, with a\ncount, by a release that reads level 9. A release that does not know it has no update\npolicy, so a host rolled back to one changes release only when a person runs\n`kr host update`, and its command that reads the channel does not exist. Read by\n`kr host update` when it runs, from the document as it then stands. No profile,\nrequest or environment variable can set it."
         },
         "version": {
-          "default": 5,
+          "default": 6,
           "description": "The schema version this document is written against.",
           "format": "uint64",
           "minimum": 0,
@@ -24720,7 +24720,7 @@
         },
         {
           "const": "workflow.rearm",
-          "description": "Give a causal chain whose budget ran out a new one, under a grant this host holds with the right to manage automation, and continue the chain from the descendants the exhausted budget refused. A chain whose budget has not run out is refused. The request names the generation it leaves, so a repeat of it after a lost reply is answered with the generation the chain went to while the chain is still on it, and no repeat gives a second budget. Nothing an event carries can rearm a chain.",
+          "description": "Give a causal chain whose budget ran out a new one, under a grant this host holds with the right to manage automation, and continue the chain from the descendants the exhausted budget refused. A chain whose budget has not run out is refused. The re-arm also resumes the runs that a ceiling of the chain paused at a node, moves the runs that wait or run onto the new budget, and ends the attention item the chain raised. The request names the generation it leaves, so a repeat of it after a lost reply is answered with the generation the chain went to while the chain is still on it, and no repeat gives a second budget. Nothing an event carries can rearm a chain.",
           "type": "string"
         },
         {
@@ -25452,6 +25452,17 @@
           ],
           "default": null,
           "description": "The Pkarr server this host resolves peers from."
+        },
+        "platform_proxy": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Whether this host follows the proxy this machine's own settings name when\n`network.proxy_url` names none: on macOS the network settings, on Windows the user's\nInternet settings. It governs the same routes as `network.proxy_url`. This host reads no\nproxy setting on Linux, where a proxy is named in `network.proxy_url`. Absent means\nfalse, and an absent key is not written. It is this machine's own choice: no invitation\nor host bundle carries it."
         },
         "proxy_url": {
           "anyOf": [
@@ -44955,7 +44966,7 @@
             }
           ],
           "default": null,
-          "description": "The broker's origin: an absolute `https` address, or an `http` one on `localhost`,\n`127.0.0.1` or `[::1]`, of at most 128 bytes, in lower case, with no path, no trailing\nslash and no port its scheme already implies. An `http` origin cannot be combined with\n`network.proxy_url`, because a proxy would carry the account token in clear text."
+          "description": "The broker's origin: an absolute `https` address, or an `http` one on `localhost`,\n`127.0.0.1` or `[::1]`, of at most 128 bytes, in lower case, with no path, no trailing\nslash and no port its scheme already implies. An `http` origin cannot be combined with\n`network.proxy_url` or with `network.platform_proxy` set to true, because a proxy would\ncarry the account token in clear text."
         }
       },
       "type": "object"
@@ -46028,7 +46039,7 @@
     },
     "WorkflowAlert": {
       "additionalProperties": false,
-      "description": "One attention record the automation journal holds and no attention state has acknowledged.\n\nAn exhausted causal chain owes one. A workflow revision owes one when one of its own limits\npauses it, or when a trigger that a node produced finds its stored definition refused at\nadmission, and one that ends the pause when it is enabled again, whatever caused the pause, a\nrequest for it included. A record stays in the journal, and in `workflow.read`, until the\nenvironment's attention state has taken it.",
+      "description": "One attention record the automation journal holds and no attention state has acknowledged.\n\nAn exhausted causal chain owes one. A workflow revision owes one when one of its own limits\npauses it, or when a trigger that a node produced finds its stored definition refused at\nadmission, and one that ends the pause when it is enabled again, whatever caused the pause, a\nrequest for it included. A record stays in the journal, and in `workflow.read`, until the\nenvironment's attention state has taken it. A re-arm of a chain writes a further record that\nends the chain's item; the journal keeps it for the attention state to take, and\n`workflow.read` does not list it, because it shows every record of a chain as a limit the chain\nreached, and the ending record would read as a new one.",
       "properties": {
         "causal_root_id": {
           "anyOf": [

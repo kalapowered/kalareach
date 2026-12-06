@@ -30,10 +30,17 @@
 //!
 //! A binding is reported `Registered` as soon as the runtime has its component, and is offered
 //! observations (`crate::plugin_observation`) only once the link has made it ready. A component
-//! registered again after the runtime was lost is a new instance and holds nothing: the link takes
-//! no state from a component and restores none, and the pump gives the component the requests the
-//! broker holds for it before anything else. Every thirty seconds the link asks the runtime what it
-//! is doing; a runtime that does not answer twice running is treated as lost.
+//! registered again after the runtime was lost is a new instance and holds nothing, unless the link
+//! can give it the state it took from it: on a session that can replay (the fourth protocol, to a
+//! host whose writer is open) the link takes the state of a binding that has been offered events
+//! and has been quiet for two seconds (or whose last attempt is a minute old, or that was never
+//! asked), with what the component had consumed, and holds it in the lane with the window of what
+//! was offered since. A binding registered again is restored from that state at the position it
+//! covers and replayed what the window holds above it (the pump does that, and proves it with the
+//! host's report of what the instance consumed); where that cannot be done, or the replay does not
+//! hold, the link unbinds the binding and registers it again, and the pump gives the new component
+//! the requests the broker holds for it before anything else. Every thirty seconds the link asks
+//! the runtime what it is doing; a runtime that does not answer twice running is treated as lost.
 //!
 //! # When the runtime is lost
 //!
@@ -57,9 +64,11 @@ use kr_plugin_sdk::digest::PayloadDigest;
 use kr_plugin_sdk::identity::PluginIdentity;
 use kr_plugin_sdk::ids::RepositoryGeneration;
 use kr_plugin_sdk::version::PackageVersion;
-use kr_plugin_service::client::PluginClient;
+use kr_plugin_service::client::{PluginClient, RegistrationNo};
 use kr_plugin_service::error::ServiceError;
+use kr_plugin_service::notices::{ConsumedDelivered, Delivered, Delivery};
 use kr_plugin_service::protocol::{ComponentSource, Notice};
+use kr_plugin_service::protocol4::{RecordState, Through};
 use kr_plugin_service::vocabulary::{BindingActivity, BindingFacts};
 use kr_protocol::admission::{
     ComponentState, PluginRuntimeState, PluginRuntimeUnavailable, PluginRuntimeWanted,
@@ -69,10 +78,11 @@ use kr_protocol::ids::{BrokerBindingId, SessionId};
 
 use crate::broker::Broker;
 use crate::broker::component::{ComponentNote, ComponentWant, Execution, FaultNote};
-use crate::broker::observation::ObservationLane;
+use crate::broker::observation::{NotRestored, ObservationLane};
+use crate::broker::window::{Cursor, Held};
 #[cfg(feature = "testing")]
 use crate::plugin_link_trace as link_trace;
-use crate::plugin_observation::service_id;
+use crate::plugin_observation::{CALL_WAIT, held_under, service_id};
 
 /// How long a request to the control daemon is given.
 ///
@@ -141,7 +151,7 @@ pub async fn link(request: RuntimeRequest, broker: Weak<Broker>) {
     let mut link = Link {
         request,
         client: None,
-        registered: BTreeSet::new(),
+        registered: BTreeMap::new(),
         abandoned: BTreeMap::new(),
         refused: BTreeMap::new(),
         told_facts: BTreeMap::new(),
@@ -258,11 +268,22 @@ impl Drop for AbortOnDrop {
     }
 }
 
+/// What the link holds of one registration it made on its client.
+#[derive(Clone, Copy)]
+struct Registered {
+    /// The source generation of the binding's instance when it was registered.
+    generation: u64,
+    /// The number the client minted for the registration.
+    number: RegistrationNo,
+}
+
 struct Link {
     request: RuntimeRequest,
     client: Option<Arc<PluginClient>>,
-    /// The bindings registered on `client`.
-    registered: BTreeSet<BrokerBindingId>,
+    /// The bindings registered on `client`, each with the source generation of its instance when it
+    /// was registered, and the number the client minted for the registration: the component holds
+    /// what it was offered since, whichever generation the instance has reached.
+    registered: BTreeMap<BrokerBindingId, Registered>,
     /// How many registration calls on `client` were given up for each binding because the binding
     /// went while the runtime held the call: the runtime may register any of them all the same, and
     /// each is removed, one for each call, when the runtime next answers a registration or the
@@ -395,7 +416,7 @@ impl Link {
                 .any(|want| want.observing && want.streams.terminal),
         );
         let registering = self.register_wanted(broker, changes, &wants).await;
-        let keeping = self.keep_up(broker).await;
+        let keeping = self.keep_up(broker, &wants).await;
         self.revise_facts(broker, &wants).await;
         match (registering, keeping) {
             (Some(first), Some(second)) => Some(first.min(second)),
@@ -412,11 +433,19 @@ impl Link {
     ) -> Option<Duration> {
         let wanted: BTreeSet<BrokerBindingId> = wants.iter().map(|want| want.binding_id).collect();
 
+        // A binding whose replay did not hold is unbound, so that it is registered again as a
+        // new instance below, whatever state and events the old one holds.
+        for binding_id in self.lane.take_resets() {
+            if self.registered.contains_key(&binding_id) && !self.reset(broker, binding_id).await {
+                return Some(self.pace.remaining(tokio::time::Instant::now()));
+            }
+        }
+
         // What is registered and no longer wanted is unbound: its binding ended, was forgotten or
         // lost its rich capabilities, and the instance it holds in the runtime goes with it.
         let gone: Vec<BrokerBindingId> = self
             .registered
-            .iter()
+            .keys()
             .filter(|binding| !wanted.contains(binding))
             .copied()
             .collect();
@@ -471,7 +500,7 @@ impl Link {
         let pending: Vec<&ComponentWant> = wants
             .iter()
             .filter(|want| {
-                !self.registered.contains(&want.binding_id)
+                !self.registered.contains_key(&want.binding_id)
                     && self
                         .refused
                         .get(&want.binding_id)
@@ -603,7 +632,17 @@ impl Link {
                     // accepted means it held nothing of a call given up for the same binding, and
                     // there is nothing of that call to remove: removing it would remove this one.
                     self.abandoned.remove(&want.binding_id);
-                    self.registered.insert(want.binding_id);
+                    // Read now, not with the rest of `want`: the instance may have reached another
+                    // execution of its source while the runtime held the registration, and what
+                    // the component holds belongs to the one it has now.
+                    let generation = generation_now(broker, want);
+                    self.registered.insert(
+                        want.binding_id,
+                        Registered {
+                            generation,
+                            number: registration.number,
+                        },
+                    );
                     self.told_facts
                         .insert(want.binding_id, want.execution.clone());
                     self.refused.remove(&want.binding_id);
@@ -621,7 +660,22 @@ impl Link {
                         );
                     }
                     report(broker, want.binding_id, ComponentState::Registered, None);
-                    self.make_ready(broker, want.binding_id, connection);
+                    if !self
+                        .make_ready(broker, want, generation, connection, registration.number)
+                        .await
+                    {
+                        // The runtime was lost while the binding's state was restored.
+                        let reason = self.last_reason.clone().unwrap_or_default();
+                        for want in wants {
+                            report(
+                                broker,
+                                want.binding_id,
+                                ComponentState::Unavailable,
+                                Some(&reason),
+                            );
+                        }
+                        return Some(self.pace.remaining(tokio::time::Instant::now()));
+                    }
                 }
                 // The runtime answered and said no: this component, not the runtime. The reason is
                 // the binding's, and it is offered again after a wait that grows.
@@ -854,19 +908,39 @@ impl Link {
                 match client.as_ref() {
                     // A document is read and dropped here, since nothing in the worker presents
                     // one, so the many a busy component draws do not each cost a pass of the link.
+                    // What an instance has consumed goes to the lane, which judges a replay by it.
                     Some(client) => loop {
-                        match client.notice().await {
+                        match client.delivery().await {
+                            Some(Delivery::Consumed(ConsumedDelivered { report, .. })) => {
+                                self.lane.consumed(
+                                    BrokerBindingId::new(report.binding_id),
+                                    Cursor {
+                                        native: report.native,
+                                        terminal: report.terminal,
+                                        clean: report.clean,
+                                    },
+                                    report.restores,
+                                );
+                            }
                             #[cfg(feature = "testing")]
-                            Some(Notice::Document {
-                                binding_id,
-                                document,
+                            Some(Delivery::Notice(Delivered {
+                                notice:
+                                    Notice::Document {
+                                        binding_id,
+                                        document,
+                                        ..
+                                    },
                                 ..
-                            }) => self
+                            })) => self
                                 .lane
                                 .document_was_read(BrokerBindingId::new(binding_id), document),
                             #[cfg(not(feature = "testing"))]
-                            Some(Notice::Document { .. }) => {}
-                            other => break other,
+                            Some(Delivery::Notice(Delivered {
+                                notice: Notice::Document { .. },
+                                ..
+                            })) => {}
+                            Some(Delivery::Notice(Delivered { notice, .. })) => break Some(notice),
+                            None => break None,
                         }
                     },
                     None => std::future::pending().await,
@@ -874,6 +948,7 @@ impl Link {
             };
             tokio::select! {
                 () = changes.notified() => Event::Changed,
+                () = self.lane.until_state_is_owed() => Event::Changed,
                 () = timer => Event::Timer,
                 notice = notice => Event::Notice(notice),
             }
@@ -912,6 +987,8 @@ impl Link {
                 // words may come from anything a component was handed, however long ago and
                 // however many notices are waiting behind this one.
                 let withheld = self.lane.words_withheld();
+                // An instance that faulted may have lost what a replay gave it.
+                self.end_replay(BrokerBindingId::new(binding_id));
                 if let Some(broker) = broker.upgrade() {
                     broker.note_component(
                         BrokerBindingId::new(binding_id),
@@ -925,6 +1002,18 @@ impl Link {
             }
             // The runtime's own queue lost observations and asked its component for a fresh
             // snapshot. A document gap concerns a presentation nothing here reads.
+            Event::Notice(Some(Notice::Gap {
+                binding_id, events, ..
+            })) if events > 0
+                && self
+                    .lane
+                    .replay_of(BrokerBindingId::new(binding_id))
+                    .is_some() =>
+            {
+                // The runtime's queue dropped events a replay was giving the component: the replay
+                // does not hold, and what is told of it is its own words.
+                self.end_replay(BrokerBindingId::new(binding_id));
+            }
             Event::Notice(Some(Notice::Gap {
                 binding_id,
                 events,
@@ -946,25 +1035,154 @@ impl Link {
         }
     }
 
-    /// Makes a binding ready to be offered observations.
+    /// Makes a binding ready to be offered observations. Returns false where the runtime was lost
+    /// on the way.
     ///
     /// A binding that has been ready before is a component that started again after the plugin
-    /// runtime was lost: it holds nothing, and the worker gives it nothing it saved. It is made
-    /// ready owed what the broker holds for it, which the pump gives it (see
-    /// [`crate::plugin_observation`]), and the requests nobody has interpreted are queued to be
-    /// decoded by it. A binding that has not been ready before starts from the live point.
+    /// runtime was lost: it holds nothing unless the lane holds a state for it that can be restored
+    /// and replayed to (a session that can replay, the state taken under this package and this
+    /// source generation, and no hole in the window above what it covers). Then the state is
+    /// restored at the position it covers, and the binding is owed the replay of what the window
+    /// holds above it (see [`crate::plugin_observation`]); a state the runtime does not take ends
+    /// the attempt, and the binding is registered again from nothing. Any other binding that has
+    /// been ready is made ready owed what the broker holds for it, which the pump gives it, and the
+    /// requests nobody has interpreted are queued to be decoded by it. A binding that has not been
+    /// ready before starts from the live point.
     ///
-    /// `connection` is the one the registration was made on.
-    fn make_ready(&self, broker: &Weak<Broker>, binding: BrokerBindingId, connection: u64) {
-        if self.lane.has_been_ready(binding) {
+    /// `generation` is the source generation of the binding's instance as it stands now that the
+    /// registration is made, which is not `want`'s when the instance moved while it was made, and
+    /// `connection` is the one the registration was made on, and `number` the one the client minted
+    /// for it.
+    async fn make_ready(
+        &mut self,
+        broker: &Weak<Broker>,
+        want: &ComponentWant,
+        generation: u64,
+        connection: u64,
+        number: RegistrationNo,
+    ) -> bool {
+        let binding = want.binding_id;
+        if !self.lane.has_been_ready(binding) {
+            self.lane.set_ready(binding, connection, number);
+            return true;
+        }
+        let restorable = if self.lane.is_capturing() {
+            self.lane
+                .restore_of(binding, want.package_digest, generation)
+                .ok()
+        } else {
+            None
+        };
+        let (Some(restorable), Some(client)) = (restorable, self.client.clone()) else {
             let decoded = broker
                 .upgrade()
                 .map(|broker| broker.redecode(binding))
                 .unwrap_or_default();
-            self.lane
-                .set_ready_for_rebuild(binding, connection, decoded.queued, decoded.full);
-        } else {
-            self.lane.set_ready(binding, connection);
+            self.lane.set_ready_for_rebuild(
+                binding,
+                connection,
+                number,
+                decoded.queued,
+                decoded.full,
+            );
+            return true;
+        };
+        #[cfg(feature = "testing")]
+        let began = link_trace::began(
+            link_trace::Call::Restore,
+            Some(binding),
+            CALL_WAIT + kr_plugin_service::client::ROUND_TRIP_ALLOWANCE,
+        );
+        let restored = held_under(
+            client
+                .restore_through(
+                    service_id(binding),
+                    number,
+                    restorable.state,
+                    Some(Through {
+                        native: restorable.native,
+                        terminal: restorable.terminal,
+                    }),
+                    CALL_WAIT,
+                )
+                .await,
+            number,
+        );
+        #[cfg(feature = "testing")]
+        link_trace::ended(
+            began,
+            match &restored {
+                Ok(called) if !called.answered() => link_trace::Outcome::Faulted,
+                _ => link_trace::Outcome::of(&restored),
+            },
+        );
+        match restored {
+            Ok(called) if called.answered() && called.record == Some(RecordState::Set) => {
+                let decoded = broker
+                    .upgrade()
+                    .map(|broker| broker.redecode(binding))
+                    .unwrap_or_default();
+                self.lane.set_ready_for_replay(
+                    binding,
+                    connection,
+                    number,
+                    decoded.queued,
+                    decoded.full,
+                );
+                true
+            }
+            Err(ServiceError::Unavailable { detail }) => {
+                #[cfg(feature = "testing")]
+                link_trace::lost(link_trace::Why::Unavailable);
+                self.lose(broker, &detail);
+                false
+            }
+            // The runtime did not take the state or its position: the component it holds may
+            // hold the state, and is replaced by one that holds nothing.
+            Ok(_) | Err(_) => {
+                self.lane.abandon_replay(binding, NotRestored::Refused);
+                self.reset(broker, binding).await
+            }
+        }
+    }
+
+    /// Removes a binding's registration, so that the next pass registers it again as a component
+    /// that holds nothing. Returns false where the runtime was lost on the way. What the lane holds
+    /// of the binding stays: the restart's words are told when the component is given its baseline.
+    async fn reset(&mut self, broker: &Weak<Broker>, binding_id: BrokerBindingId) -> bool {
+        let Some(client) = self.client.clone() else {
+            self.registered.remove(&binding_id);
+            return true;
+        };
+        #[cfg(feature = "testing")]
+        let began = link_trace::began(
+            link_trace::Call::Unbind,
+            Some(binding_id),
+            kr_plugin_service::client::DEFAULT_DEADLINE,
+        );
+        let unbound = client.unbind(service_id(binding_id)).await;
+        #[cfg(feature = "testing")]
+        link_trace::ended(began, link_trace::Outcome::of(&unbound));
+        match unbound {
+            Ok(_) | Err(ServiceError::Protocol { .. } | ServiceError::Disabled { .. }) => {
+                self.registered.remove(&binding_id);
+                self.told_facts.remove(&binding_id);
+                true
+            }
+            Err(error) => {
+                #[cfg(feature = "testing")]
+                link_trace::lost(link_trace::Why::of(&error));
+                self.lose(broker, &error.to_string());
+                false
+            }
+        }
+    }
+
+    /// Ends the replay a binding is owed, where it is owed one: the component's state is not one the
+    /// worker can vouch for any more.
+    fn end_replay(&self, binding: BrokerBindingId) {
+        if self.lane.replay_of(binding).is_some() {
+            self.lane.abandon_replay(binding, NotRestored::Interrupted);
         }
     }
 
@@ -980,7 +1198,7 @@ impl Link {
             return;
         };
         for want in wants {
-            if !self.registered.contains(&want.binding_id)
+            if !self.registered.contains_key(&want.binding_id)
                 || self.told_facts.get(&want.binding_id) == Some(&want.execution)
             {
                 continue;
@@ -1018,9 +1236,13 @@ impl Link {
         }
     }
 
-    /// Asks the runtime what it is doing when it is time. Says how long to leave before it is due
-    /// again.
-    async fn keep_up(&mut self, broker: &Weak<Broker>) -> Option<Duration> {
+    /// Takes the state of the binding that is due it, and asks the runtime what it is doing when it
+    /// is time. Says how long to leave before either is due again.
+    async fn keep_up(
+        &mut self,
+        broker: &Weak<Broker>,
+        wants: &[ComponentWant],
+    ) -> Option<Duration> {
         let client = self.client.clone()?;
         if self.registered.is_empty() {
             self.health_due = None;
@@ -1063,10 +1285,84 @@ impl Link {
                 }
             }
         }
+        // One binding's state at a time; the next is taken on the next pass.
         let now = tokio::time::Instant::now();
+        // The lane begins the checkpoint in one section, under the number this link holds for the
+        // registration: privacy mode may have come on since the choice, or the binding been
+        // registered again, and then nothing is asked.
+        let due = self
+            .lane
+            .checkpoint_due(now)
+            .into_iter()
+            .find_map(|binding| {
+                let held = self.registered.get(&binding).copied()?;
+                let checkpoint = self.lane.begin_checkpoint(binding, held.number, now)?;
+                Some((binding, held, checkpoint))
+            });
+        if let Some((binding, held, checkpoint)) = due {
+            let want = wants.iter().find(|want| want.binding_id == binding);
+            let Registered { generation, number } = held;
+            #[cfg(feature = "testing")]
+            let began = link_trace::began(
+                link_trace::Call::Checkpoint,
+                Some(binding),
+                CALL_WAIT + kr_plugin_service::client::ROUND_TRIP_ALLOWANCE,
+            );
+            let checkpointed = held_under(
+                client
+                    .checkpoint(service_id(binding), number, CALL_WAIT)
+                    .await,
+                number,
+            );
+            #[cfg(feature = "testing")]
+            link_trace::ended(
+                began,
+                match &checkpointed {
+                    Ok(called) if !called.answered() => link_trace::Outcome::Faulted,
+                    _ => link_trace::Outcome::of(&checkpointed),
+                },
+            );
+            match checkpointed {
+                Ok(called) => {
+                    // A state with no position says nothing the worker can replay from.
+                    if let (Some(state), Some(consumed), Some(want)) =
+                        (called.state, called.consumed, want)
+                    {
+                        self.lane.hold(
+                            &checkpoint,
+                            Held {
+                                package_digest: want.package_digest,
+                                generation,
+                                state,
+                                cursor: Cursor {
+                                    native: consumed.native,
+                                    terminal: consumed.terminal,
+                                    clean: consumed.clean,
+                                },
+                            },
+                        );
+                    }
+                }
+                Err(ServiceError::Unavailable { detail }) => {
+                    #[cfg(feature = "testing")]
+                    link_trace::lost(link_trace::Why::Unavailable);
+                    self.lose(broker, &detail);
+                    return Some(self.pace.remaining(tokio::time::Instant::now()));
+                }
+                // The registration the state was asked for has ended: nothing was written for it
+                // and the state of a registration that follows is asked for in its turn.
+                Err(ServiceError::RegistrationEnded) => {}
+                Err(_) => {}
+            }
+        }
+        let now = tokio::time::Instant::now();
+        let health = self
+            .health_due
+            .map_or(HEALTH_EVERY, |due| due.saturating_duration_since(now));
         Some(
-            self.health_due
-                .map_or(HEALTH_EVERY, |due| due.saturating_duration_since(now)),
+            self.lane
+                .next_checkpoint(now)
+                .map_or(health, |checkpoint| checkpoint.min(health)),
         )
     }
 
@@ -1077,7 +1373,7 @@ impl Link {
         self.told_facts.clear();
         self.health_due = None;
         self.health_failures = 0;
-        for binding_id in std::mem::take(&mut self.registered) {
+        for binding_id in std::mem::take(&mut self.registered).into_keys() {
             report(
                 broker,
                 binding_id,
@@ -1101,10 +1397,14 @@ impl Link {
     fn hold(&mut self, broker: &Weak<Broker>, client: Option<Arc<PluginClient>>) {
         // Registrations belong to the connection they were made on.
         self.abandoned.clear();
-        if client.is_some() {
+        if let Some(client) = &client {
             // Before anything is registered on it, so that its notices are judged by privacy mode
             // from the start of the connection.
             self.lane.began_connection();
+            // Whether this session can replay decides whether the lane records anything for it.
+            self.lane.session_changed(
+                client.protocol() == kr_plugin_service::protocol::HostProtocol::V4,
+            );
         }
         if let Some(broker) = broker.upgrade() {
             broker.component_calls().set(client.clone());
@@ -1141,6 +1441,20 @@ fn report(
     if let Some(broker) = broker.upgrade() {
         broker.set_component_state(binding_id, state, reason);
     }
+}
+
+/// The source generation of a binding's instance as the broker has it now, or the one `want` read
+/// where the binding is not wanted any more.
+fn generation_now(broker: &Weak<Broker>, want: &ComponentWant) -> u64 {
+    broker
+        .upgrade()
+        .and_then(|broker| {
+            broker
+                .component_wants()
+                .into_iter()
+                .find(|current| current.binding_id == want.binding_id)
+        })
+        .map_or(want.generation, |current| current.generation)
 }
 
 /// Which code the runtime is asked to run: the package, its release, the generation of its

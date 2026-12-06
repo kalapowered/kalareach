@@ -130,6 +130,10 @@ kr-ipc = { workspace = true, features = ["testing"] }
 # The cases of the start's compare make one step of the climb above the start fail without changing
 # any permission.
 kr-transfer = { workspace = true, features = ["testing"] }
+# The seam of the security library's start, which lets a case fail one worker's start by naming the
+# file it runs from. It is a dev-dependency and `testing` above does not turn it on: a harness that
+# depends on this crate with that feature would compile the seam into the worker program.
+kr-crypto = { workspace = true, features = ["testing"] }
 # The committed time fixture is JSON, and so is the shell package manifest the host tests describe:
 # one records what three operating systems report, the other an installation of their own.
 serde_json.workspace = true

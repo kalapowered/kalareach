@@ -1,0 +1,41 @@
+Subject: [PATCH] zle: leave $registers as it is when a trap runs inside another trap
+
+zlebeforetrap runs before every trap while the line editor is active. It opens a parameter scope and calls
+makezleparams(1) (Src/Zle/zle_main.c). makezleparams makes the special hash $registers with
+createspecialhash and stores through the pointer it gets back (Src/Zle/zle_params.c:224 to 227).
+createparam returns NULL when a parameter of that name already exists at the level it creates at
+(Src/params.c:1005 to 1030). The commands of a trap that is set as a string run at the level of the hook
+that started them (Src/signals.c:1181), so when a trap runs inside those commands, for instance a SIGINT
+that arrives while the EXIT trap of a function that a widget called is running, the call finds the hash
+that the enclosing call made, createspecialhash returns NULL, and the store at zle_params.c:226 writes
+through a null pointer. A trap that is a function runs one level deeper and makes a hash of its own. The
+loop above it, which makes the other parameters of the editor, already looks the existing parameter up
+when createparam returns NULL (zle_params.c:200 to 203).
+
+The patch stores the two fields only when a hash was made, so the nested call leaves the hash of the
+enclosing call as it is.
+
+The diff is the patch that the zsh project's mailing list carries as zsh-workers 55173,
+https://zsh.org/mla/workers/2026/msg01020.html, as that message gives it (the cover letter is 55170,
+https://zsh.org/mla/workers/2026/msg01017.html). It applies to zsh 5.9.2 as it stands.
+
+This patch is a derivative work of Zsh and carries the Zsh licence; see shells/zsh/LICENSE.
+
+diff --git a/Src/Zle/zle_params.c b/Src/Zle/zle_params.c
+index b828e145c..5c1592da2 100644
+--- a/Src/Zle/zle_params.c
++++ b/Src/Zle/zle_params.c
+@@ -223,8 +223,11 @@ makezleparams(int ro)
+ 
+     reg_param = createspecialhash("registers", get_registers, &scan_registers,
+ 	    PM_LOCAL|PM_REMOVABLE);
+-    reg_param->gsu.h = &registers_gsu;
+-    reg_param->level = locallevel + 1;
++    /* NULL if already made by an enclosing (e.g. interrupted) scope */
++    if (reg_param) {
++	reg_param->gsu.h = &registers_gsu;
++	reg_param->level = locallevel + 1;
++    }
+ }
+ 
+ /* Special unset function for ZLE special parameters: act like the standard *

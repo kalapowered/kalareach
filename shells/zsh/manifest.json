@@ -67,6 +67,12 @@
       "file": "patches/0007-emulate-option-scan.patch",
       "revision": "1",
       "purpose": "The scans of the option table that emulate and emulate -l run queue signals while they run, so a trap that arrives in the middle of a scan runs when it has ended: the scan fills the array of its own call, and the emulate that the trap runs never changes the variables the scan is still reading."
+    },
+    {
+      "name": "zle-registers-guard",
+      "file": "patches/0008-zle-registers-guard.patch",
+      "revision": "1",
+      "purpose": "A trap that runs inside another trap's body while the line editor is active makes the editor's parameters again: where the registers hash already exists from the enclosing call, the call leaves it as it is and no longer stores through the missing parameter. The patch is the one published on the zsh-workers list as 55173 (https://zsh.org/mla/workers/2026/msg01020.html)."
     }
   ],
   "sources": [

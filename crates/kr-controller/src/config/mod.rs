@@ -23,9 +23,13 @@
 
 pub mod catalogue;
 pub mod ceilings;
+pub mod declared;
 pub mod proxy_login;
 
 pub use proxy_login::{ProxyChange, ProxyItem, ProxyPhase, ProxyReading, ProxyStart, ProxyState};
+
+mod proxy_checks;
+pub use proxy_checks::{PROXY_CHECK_ID, ROUTE_CHECK_ID, proxy_check, route_check};
 
 use kr_ipc::paths::EnvironmentPaths;
 use kr_protocol::desktop::{CapabilityInvalidation, SleepInhibitionSetting};
@@ -37,6 +41,7 @@ use kr_protocol::scalars::{Nullable, U64};
 use kr_worker::config::{Resolver, effective_value};
 
 use crate::error::{ControllerError, Result};
+use crate::service::net::platform_proxy;
 
 pub use ceilings::HardLimits;
 
@@ -715,28 +720,28 @@ impl Outbound {
 /// then. A later edit applies at the next start, and `kr doctor` compares the two so an owner who
 /// changed one can see that it is not in force yet. Two readings are equal when they select the
 /// same and both leave the outbound route open or both close it: why a document could not be used
-/// is not a selection.
+/// is not a selection, and neither is what the platform said.
+///
+/// The sections are held as two views (see [`declared`]). [`Started::declared`] is the document's
+/// own, which every decision about stored state reads; [`Started::served`] is what the daemon
+/// builds services from, and is empty while [`Started::route_closed`] is set.
 #[derive(Clone, Debug, Default)]
 pub struct Started {
-    /// The network section this daemon joined, or did not join, the network under.
-    pub network: configuration::NetworkSelection,
-    /// The voice broker this daemon starts its paired devices' calls at.
-    pub voice: configuration::VoiceSelection,
-    /// The provider whose account this daemon runs its own voice calls on.
-    pub own_voice: configuration::OwnVoiceSelection,
-    /// The managed storage service this daemon uploads its backups to.
-    pub storage: configuration::StorageSelection,
-    /// The authority feed this daemon reads its remote revocations from.
-    pub authority: configuration::AuthoritySelection,
-    /// The mailbox service this daemon places the encrypted objects of its notifications in.
-    pub mailbox: configuration::MailboxSelection,
-    /// The relay lease service this daemon keeps a lease with for each paired device.
-    pub relay: configuration::RelaySelection,
+    /// The seven sections as the document says them.
+    pub declared: declared::Declared,
     /// Why every outbound route the proxy governs is closed, when the document could not be used.
     pub unusable: Option<Unusable>,
-    /// The login the stored item holds for the proxy the document names, read once at the start.
-    /// Every client that goes through the proxy holds a clone, so they share one verdict. It is
-    /// no selection: the written equality below does not compare it.
+    /// Why the route is closed, when the document is usable and follows the platform's proxy
+    /// settings and the platform's setting cannot be followed or read. It is no reason to refuse a
+    /// session: the host serves its local socket and says that the route is closed.
+    pub route_closed: Option<platform_proxy::Closed>,
+    /// What the platform's settings held when the daemon started, or that it did not read them.
+    pub reading: platform_proxy::Reading,
+    /// The route the document and that reading gave.
+    pub followed: platform_proxy::Followed,
+    /// The login the stored item holds for the proxy the route goes through, read once at the
+    /// start. Every client that goes through the proxy holds a clone, so they share one verdict.
+    /// It is no selection: the written equality below does not compare it.
     pub proxy_login: Option<kr_transport::proxy::ProxyCredential>,
     /// What reading the stored login at the start found, kept after any state of the check.
     pub proxy_item: ProxyItem,
@@ -744,14 +749,16 @@ pub struct Started {
 
 impl PartialEq for Started {
     fn eq(&self, other: &Self) -> bool {
-        network_selects_alike(&self.network, &other.network)
-            && self.voice == other.voice
-            && self.own_voice == other.own_voice
-            && self.storage == other.storage
-            && self.authority == other.authority
-            && self.mailbox == other.mailbox
-            && self.relay == other.relay
+        let (this, that) = (&self.declared, &other.declared);
+        network_selects_alike(&this.network, &that.network)
+            && this.voice == that.voice
+            && this.own_voice == that.own_voice
+            && this.storage == that.storage
+            && this.authority == that.authority
+            && this.mailbox == that.mailbox
+            && this.relay == that.relay
             && self.unusable.is_some() == other.unusable.is_some()
+            && self.route_closed.is_some() == other.route_closed.is_some()
     }
 }
 
@@ -781,6 +788,7 @@ fn network_selects_alike(
         local_discovery: _,
         mainline_dht: _,
         proxy_url: _,
+        platform_proxy: _,
     } = one;
     one.joins() == other.joins()
         && one.bind_address() == other.bind_address()
@@ -793,32 +801,78 @@ fn network_selects_alike(
         && one.local_discovery() == other.local_discovery()
         && one.mainline_dht() == other.mainline_dht()
         && one.proxy_url() == other.proxy_url()
+        && one.platform_proxy() == other.platform_proxy()
 }
 
 impl Started {
-    /// Reads the selections from one reading of the document: its own when it is usable, and the
-    /// narrowest, selecting nothing and sending nothing, when this host cannot use it. A document
-    /// that is absent selects nothing and leaves the outbound route direct.
+    /// Reads the selections from one reading of the document and one reading of the platform: the
+    /// document's own when it is usable, and the narrowest, selecting nothing and sending
+    /// nothing, when this host cannot use it. A document that is absent selects nothing and
+    /// leaves the outbound route direct.
+    ///
+    /// `reading` is what the platform's settings held, or [`platform_proxy::Reading::NotRead`]
+    /// when the start did not follow them. A followed setting that cannot be followed closes the
+    /// route and leaves the document's sections as they are.
     #[must_use]
-    pub fn of(loaded: &configuration::Loaded) -> Self {
-        loaded.document.as_ref().map_or_else(
-            || Self {
+    pub fn of(loaded: &configuration::Loaded, reading: &platform_proxy::Reading) -> Self {
+        let Some(document) = loaded.document.as_ref() else {
+            return Self {
                 unusable: Unusable::of(loaded),
                 ..Self::default()
-            },
-            |document| Self {
-                network: document.network.clone(),
-                voice: document.voice.clone(),
-                own_voice: document.own_voice.clone(),
-                storage: document.storage.clone(),
-                authority: document.authority.clone(),
-                mailbox: document.mailbox.clone(),
-                relay: document.relay.clone(),
-                unusable: None,
-                proxy_login: None,
-                proxy_item: ProxyItem::Absent,
-            },
-        )
+            };
+        };
+        let declared = declared::Declared {
+            network: document.network.clone(),
+            voice: document.voice.clone(),
+            own_voice: document.own_voice.clone(),
+            storage: document.storage.clone(),
+            authority: document.authority.clone(),
+            mailbox: document.mailbox.clone(),
+            relay: document.relay.clone(),
+        };
+        let followed = platform_proxy::route_of(&declared.network, reading);
+        let route_closed = match &followed {
+            platform_proxy::Followed::Closed(closed) => Some(*closed),
+            _ => None,
+        };
+        Self {
+            declared,
+            unusable: None,
+            route_closed,
+            reading: reading.clone(),
+            followed,
+            proxy_login: None,
+            proxy_item: ProxyItem::Absent,
+        }
+    }
+
+    /// The sections this daemon starts services from: the document's while the route is open,
+    /// and none while it is closed.
+    #[must_use]
+    pub fn served(&self) -> declared::Served<'_> {
+        declared::Served::over(&self.declared, self.route_closed.is_some())
+    }
+
+    /// What a refusal says of a closed route (clause S of the sentences a person reads), or none
+    /// while the route is open.
+    #[must_use]
+    pub fn route_closed_clause(&self) -> Option<String> {
+        self.route_closed
+            .as_ref()
+            .map(platform_proxy::Closed::refusal)
+    }
+
+    /// What a request that needs a network says of a closed route: clause S, and clause N when the
+    /// document selects no network either, which a restart would not change.
+    #[must_use]
+    pub fn route_closed_network_clause(&self) -> Option<String> {
+        self.route_closed_clause().map(|clause| {
+            if self.declared.network.joins() {
+                clause
+            } else {
+                format!("{clause}; this host's configuration selects no network either")
+            }
+        })
     }
 }
 
@@ -1043,6 +1097,7 @@ pub fn effective(
     limits: HardLimits,
     platform_profile: WorkerProfile,
     workers: ceilings::LimitWorkers,
+    followed: &platform_proxy::Followed,
 ) -> EffectiveConfiguration {
     let resolver = &accepted.resolver;
     let ceilings = resolver.ceilings();
@@ -1094,6 +1149,15 @@ pub fn effective(
         resolver.loaded().document.as_ref(),
         &resolver.document().display().to_string(),
     ));
+    // The proxy this host follows from its machine's settings, as it read them when it started.
+    // Nothing in it comes from the document as it stands now, so it stays what is in force until
+    // the next start whatever the document says.
+    if let platform_proxy::Followed::Through(proxy, _, source) = followed {
+        values.push(configuration::platform_proxy_origin_row(
+            &proxy.to_string(),
+            source.label(),
+        ));
+    }
     // The owner's two settings for descriptions, read by the daemon through the same resolver, and
     // applied as soon as they are written.
     values.extend(configuration::descriptions_rows(
@@ -1821,7 +1885,7 @@ pub fn network_check(
         "; its voice service names no managed broker"
     });
     // Compared with what the document says now.
-    let moved = Started::of(loaded) != *started;
+    let moved = Started::of(loaded, &started.reading) != *started;
     let unusable_now = loaded.fails_closed();
     if started.unusable.is_some() {
         detail = detail.stated(
@@ -1830,10 +1894,26 @@ pub fn network_check(
              can use",
         );
     }
+    if started.route_closed.is_some() {
+        detail = detail.stated(
+            "; this host's route to its services is closed (see the check of the proxy), so it is \
+             not on the network and serves its local endpoint alone",
+        );
+    }
+    // Whether the document, as it stands now, makes the next start follow the platform's setting,
+    // which only the check of the proxy can say the outcome of.
+    let follows_now = loaded
+        .document
+        .as_ref()
+        .is_some_and(|document| platform_proxy::follows(&document.network));
     if moved {
         detail = detail.stated(if unusable_now {
             "; the configuration document cannot be used now, so the next start closes the \
              network, the voice broker, storage and every route a proxy governs"
+        } else if started.unusable.is_some() && follows_now {
+            "; the configuration document can be used now, so what it selects is read again at \
+             the next start; whether every route a proxy governs opens then depends on the proxy \
+             setting it follows, which the configuration-proxy check says"
         } else if started.unusable.is_some() {
             "; the configuration document can be used now, so what it selects and every route a \
              proxy governs open at the next start"
@@ -1842,6 +1922,12 @@ pub fn network_check(
              service, authority feed, mailbox service or relay lease service from the one this \
              host started with, which applies at the next start"
         });
+    }
+    if moved && started.route_closed.is_some() && !unusable_now && !follows_now {
+        detail = detail.stated(
+            "; the configuration document now lets every route a proxy governs open at the next \
+             start",
+        );
     }
     let proxy = proxy_login::words(detail, started, running.proxy);
     DoctorCheck::new(

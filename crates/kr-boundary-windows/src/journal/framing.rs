@@ -4,15 +4,22 @@
 //! CRC-32C of the length and the bytes together. Covering the length means a damaged length cannot
 //! pass for a short record, and a region the file system zero-filled never reads as a valid one.
 //!
-//! The writer makes each record in one buffer so that it reaches the file in one write. A crash
-//! can leave the last record cut short, so the reader treats a record that does not complete, a
-//! last record whose checksum is wrong and a tail of zero bytes as a torn tail: it returns the
-//! complete records before it and says how many bytes it dropped. A record that is not the last
-//! and whose checksum is wrong cannot come from a cut write, and neither can a length over
-//! [`MAX_RECORD`], or a length that runs past the end of the journal or ends exactly there with a
-//! failed checksum, while a valid record begins inside it: the reader returns the records before the damage and the damage, so that the invocation's
-//! first rows are still known. A cut record is the last thing in the file, so a valid record found
-//! after a record that does not complete shows the length is damaged and nothing was cut.
+//! The writer makes each record in one buffer so that it reaches the file in one write, and may
+//! put the records of a group in one buffer, one write and one flush. A crash can leave the last
+//! record cut short, so the reader treats a record that does not complete, a last record whose
+//! checksum is wrong and a tail of zero bytes as a torn tail: it returns the complete records
+//! before it and says how many bytes it dropped. A write cut inside a record that keeps the
+//! write's length leaves the bytes after the cut zero, so a record whose checksum is wrong and
+//! that only zero bytes follow is a torn tail too. A record whose checksum is wrong and that a
+//! byte that is not zero follows cannot come from a cut write, and neither can a length over
+//! [`MAX_RECORD`], or a length that runs past the end of the journal, or ends exactly there or
+//! before a tail of zeros with a failed checksum, while a valid record begins inside it: the
+//! reader returns the records before the damage and the damage, so that the invocation's first
+//! rows are still known. A cut record is the last thing in the file, so a valid record found
+//! after a record that does not complete shows the length is damaged and nothing was cut. A cut
+//! that is not a prefix of the write, with a later part of a group on the disk and an earlier part
+//! not, leaves a failed record with a byte that is not zero after it, and is read as damage: such a
+//! journal is not taken up again.
 //!
 //! This module knows nothing of what a record means, where the bytes live or when they are
 //! durable.
@@ -118,10 +125,10 @@ pub fn encode(payload: &[u8]) -> Result<Vec<u8>, FramingError> {
 
 /// Whether a valid record begins after the first record's own length and checksum within `rest`.
 ///
-/// It is asked only of the last bytes of a journal, which either end before the length at their start
-/// says they should or end exactly there with a checksum that fails, so `rest` is no longer than one
-/// record can be and the search is bounded by that: it tries each starting point whose length is
-/// plausible and checks one record's checksum there.
+/// It is asked of one record's bytes only: those of a record that runs past the end of the journal,
+/// and those of a record whose checksum fails and that the journal ends at or only zero bytes follow.
+/// So `rest` is no longer than one record can be and the search is bounded by that: it tries each
+/// starting point whose length is plausible and checks one record's checksum there.
 fn a_valid_record_follows(rest: &[u8]) -> bool {
     for start in LENGTH_BYTES + CHECKSUM_BYTES..rest.len() {
         let Some(length) = rest[start..].first_chunk::<LENGTH_BYTES>() else {
@@ -150,10 +157,10 @@ fn a_valid_record_follows(rest: &[u8]) -> bool {
 
 /// Reads every complete record in a journal's bytes, and says how the reading ended.
 ///
-/// A torn tail ends the reading with no damage. A record before the tail whose checksum is wrong,
-/// a length over [`MAX_RECORD`] and a length that runs past the end, or ends exactly at it with a
-/// failed checksum, while a valid record begins inside it end it with [`FramingError::Damaged`], and
-/// the records before that point are returned.
+/// A torn tail ends the reading with no damage. A record whose checksum is wrong and that a byte
+/// that is not zero follows, a length over [`MAX_RECORD`] and a length that runs past the end, or
+/// ends at it or before a tail of zeros with a failed checksum, while a valid record begins inside
+/// it, end it with [`FramingError::Damaged`], and the records before that point are returned.
 #[must_use]
 pub fn read_all(bytes: &[u8]) -> Reading<'_> {
     let mut records = Vec::new();
@@ -192,10 +199,12 @@ pub fn read_all(bytes: &[u8]) -> Reading<'_> {
             rest[total - 1],
         ]);
         if crc32c(covered) != stored {
-            // A record that ends where the journal ends may be a cut write. It is not when a valid
-            // record begins inside it: a cut write leaves nothing valid after its own start, so the
-            // length is the damage.
-            if rest.len() != total || a_valid_record_follows(rest) {
+            // A record that ends where the journal ends, or that only zero bytes follow, may be a
+            // cut write: the bytes after the cut never landed. It is not when a byte that is not zero
+            // follows it, which a cut write cannot leave, or when a valid record begins inside it: a
+            // cut write leaves nothing valid after its own start, so the length is the damage.
+            if rest[total..].iter().any(|byte| *byte != 0) || a_valid_record_follows(&rest[..total])
+            {
                 damage = Some(damaged);
             }
             break;

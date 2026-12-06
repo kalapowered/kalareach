@@ -98,6 +98,20 @@ pub(crate) fn managed_origin() -> Option<String> {
     crate::testing::account_origin()
 }
 
+/// Whether `origin`, a relay's, is the managed service's own: the one comparison that both the
+/// start, which reads the matrix only then, and the doctor, which says why it does not when the
+/// route is closed, make. False when no managed origin exists.
+#[must_use]
+pub(crate) fn names_the_managed_relay(origin: Option<&str>) -> bool {
+    let (Some(origin), Some(managed)) = (origin, managed_origin()) else {
+        return false;
+    };
+    match (GatewayOrigin::new(origin), GatewayOrigin::new(&managed)) {
+        (Ok(origin), Ok(managed)) => origin.as_str() == managed.as_str(),
+        _ => false,
+    }
+}
+
 /// The keys the matrix is verified against: this build's pin, or the one a suite gave the start.
 #[cfg(not(any(test, feature = "testing")))]
 fn pins() -> Pins {
@@ -171,15 +185,13 @@ impl ReleaseMatrixRuntime {
         outbound: &Outbound,
         timer: Arc<dyn Timer>,
     ) -> crate::error::Result<Option<Self>> {
-        let Some(relay) = started.relay.origin() else {
-            return Ok(None);
-        };
-        let (Ok(relay), Some(managed)) = (GatewayOrigin::new(relay), managed_origin()) else {
-            return Ok(None);
-        };
-        if GatewayOrigin::new(&managed).map_or(true, |managed| managed.as_str() != relay.as_str()) {
+        let relay = started.served().relay.origin();
+        if !names_the_managed_relay(relay) {
             return Ok(None);
         }
+        let Some(Ok(relay)) = relay.map(GatewayOrigin::new) else {
+            return Ok(None);
+        };
         let http: Arc<dyn ServiceHttp> = Arc::new(
             HttpService::through(
                 relay.clone(),
@@ -201,7 +213,7 @@ impl ReleaseMatrixRuntime {
             http,
             pins(),
             kr_protocol::hello::PACKAGE_VERSION,
-            started.network.relay_only(),
+            started.served().network.relay_only(),
             state_dir,
             timer,
         )))
@@ -301,9 +313,21 @@ impl ReleaseMatrixRuntime {
         )
     }
 
-    /// What `kr doctor` says of a host that reads no matrix.
+    /// What `kr doctor` says of a host that reads no matrix: one whose relay is not the managed
+    /// service, or one whose route is closed (`closed`, given only when the document's relay is
+    /// the managed service).
     #[must_use]
-    pub fn unconfigured_check() -> DoctorCheck {
+    pub fn unconfigured_check(
+        closed: Option<&crate::service::net::platform_proxy::Closed>,
+    ) -> DoctorCheck {
+        if let Some(closed) = closed {
+            return closed.unreached_check(
+                "release-matrix",
+                "This build against the release matrix",
+                "the release matrix this host's configuration selects is not read, ",
+                ", so it asks no tier of this build until it starts again with a setting it can use",
+            );
+        }
         DoctorCheck::new(
             "release-matrix",
             "This build against the release matrix",

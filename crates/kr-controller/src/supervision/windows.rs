@@ -1622,21 +1622,21 @@ pub(crate) fn refuse_work_in_another_session(
     // process that still runs.
     left.sort();
     left.dedup();
-    let seen: Vec<Seen> = left
-        .iter()
-        .filter_map(|identity| {
-            let pid = u32::try_from(identity.pid.get()).unwrap_or(u32::MAX);
-            let state = kr_ipc::identity::process_state(identity);
-            // What has ended is not read again.
-            (state != kr_ipc::identity::ProcessState::Ended).then(|| Seen {
-                pid,
-                state,
-                facts: kr_ipc::starter::process_facts(pid)
-                    .map(|facts| (facts.session, facts.same_user)),
-            })
-        })
-        .collect();
-    let (elsewhere, unread) = work_elsewhere(&seen, here);
+    let settled = settle_unread(
+        &left,
+        here,
+        read_recorded_process,
+        std::thread::sleep,
+        std::time::Instant::now,
+    );
+    // So that a log that shows a start that waited, or a refusal that came after the readings,
+    // says so.
+    for line in &settled.decided {
+        eprintln!("kr-controller: {line}");
+    }
+    let Settled {
+        elsewhere, unread, ..
+    } = settled;
     if elsewhere.is_empty() && unread.is_empty() {
         return Ok(());
     }
@@ -1705,6 +1705,155 @@ fn work_elsewhere(seen: &[Seen], here: u32) -> (Vec<String>, Vec<String>) {
         }
     }
     (elsewhere, unread)
+}
+
+/// The most that a daemon waits, counted from the start of the readings, for a process that runs
+/// where this account cannot read its login session. A start can wait longer: for the first pass,
+/// which is not bounded, or for the one reading that began before this time (see
+/// [`settle_unread`]).
+#[cfg(any(windows, test))]
+const UNREAD_BOUND: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// How long to wait between two readings of such a process.
+#[cfg(any(windows, test))]
+const UNREAD_PAUSE: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// How many times such a process is read again: with [`UNREAD_PAUSE`], [`UNREAD_BOUND`] in all.
+/// A reading takes time and a pause lasts at least as long as it is told to, so the bound ends
+/// the readings first and a daemon reads a process at most 40 times in all; the 41 of the first
+/// reading and these 40 are reached only by a clock that stands still while a reading is made.
+#[cfg(any(windows, test))]
+const UNREAD_PAUSES: u32 = 40;
+
+/// What [`settle_unread`] made of the recorded processes.
+#[cfg(any(windows, test))]
+#[derive(Debug, Default)]
+struct Settled {
+    /// The processes that run in a login session other than this daemon's, each with its session.
+    elsewhere: Vec<String>,
+    /// The processes still running, or not established as ended, whose session could not be read.
+    unread: Vec<String>,
+    /// One line, for the daemon's log, for each process that a reading after the first decided,
+    /// and for each that was read more than once and is still unresolved.
+    decided: Vec<String>,
+}
+
+/// The process number of a recorded identity, as the kernel is asked about it.
+#[cfg(any(windows, test))]
+fn recorded_pid(identity: &kr_protocol::identity::ProcessStartIdentity) -> u32 {
+    u32::try_from(identity.pid.get()).unwrap_or(u32::MAX)
+}
+
+/// Reads the recorded processes as [`work_elsewhere`] judges them, and reads again those that run
+/// where this account cannot read their login session.
+///
+/// A worker that is ending can be refused a reading of its session for a moment before the
+/// kernel reports it gone, and a process whose session this account may not read is refused one
+/// for as long as it runs; one reading cannot tell the two apart. So a process that is running
+/// and unreadable is read again, and only that process, [`UNREAD_PAUSE`] apart, at most
+/// [`UNREAD_PAUSES`] times and within [`UNREAD_BOUND`] of the start, by the clock `now`: each
+/// pause is cut to the time left, and no later reading begins after it. The first pass is not
+/// bounded: it reads every identity once, however long that takes. So a start waits at most as
+/// long as that pass, or as the bound and the one reading that began before it, whichever is
+/// longer; and if the first pass alone takes the bound or more, no process is read again.
+///
+/// A process stops counting only when the kernel says that it ended or its session is read: one
+/// that read as running and then cannot be read or established stays unresolved, and so does one
+/// the time ran out on. Each is returned as unread, as a single reading returns a process that is
+/// running and unreadable. Work that is readable in another session ends the readings at once: it
+/// is refused whatever else is unread. `read` answers `None` for a process that has ended, and
+/// `pause` waits for the time it is given.
+#[cfg(any(windows, test))]
+fn settle_unread(
+    left: &[kr_protocol::identity::ProcessStartIdentity],
+    here: u32,
+    mut read: impl FnMut(&kr_protocol::identity::ProcessStartIdentity) -> Option<Seen>,
+    mut pause: impl FnMut(std::time::Duration),
+    mut now: impl FnMut() -> std::time::Instant,
+) -> Settled {
+    let deadline = now() + UNREAD_BOUND;
+    let mut settled = Settled::default();
+    // The identities not yet resolved, each with how many times it was read.
+    let mut waiting: Vec<(&kr_protocol::identity::ProcessStartIdentity, u32)> =
+        left.iter().map(|identity| (identity, 0)).collect();
+    for reading in 0..=UNREAD_PAUSES {
+        if reading > 0 {
+            let remaining = deadline.saturating_duration_since(now());
+            if remaining.is_zero() {
+                break;
+            }
+            pause(remaining.min(UNREAD_PAUSE));
+        }
+        let mut unresolved = Vec::new();
+        let mut rest = waiting.into_iter();
+        while let Some((identity, earlier)) = rest.next() {
+            if reading > 0 && now() > deadline {
+                unresolved.push((identity, earlier));
+                unresolved.extend(rest.by_ref());
+                break;
+            }
+            let times = earlier + 1;
+            let pid = recorded_pid(identity);
+            let Some(one) = read(identity) else {
+                if reading > 0 {
+                    settled.decided.push(decision(pid, times, "it has ended"));
+                }
+                continue;
+            };
+            let (there, unseen) = work_elsewhere(std::slice::from_ref(&one), here);
+            // What was running when it was first read does not stop counting for being read
+            // by no session later, whether it still runs or the kernel no longer establishes it.
+            if !unseen.is_empty() || (reading > 0 && one.facts.is_err()) {
+                unresolved.push((identity, times));
+                continue;
+            }
+            if reading > 0 {
+                let outcome = if there.is_empty() {
+                    "it is not work outside this daemon's login session"
+                } else {
+                    "it runs in another login session"
+                };
+                settled.decided.push(decision(pid, times, outcome));
+            }
+            settled.elsewhere.extend(there);
+        }
+        waiting = unresolved;
+        if waiting.is_empty() || !settled.elsewhere.is_empty() {
+            break;
+        }
+    }
+    for (identity, times) in waiting {
+        let pid = recorded_pid(identity);
+        settled.unread.push(pid.to_string());
+        if times > 1 {
+            settled.decided.push(decision(
+                pid,
+                times,
+                "its login session could not be read, and it is not known to have ended",
+            ));
+        }
+    }
+    settled
+}
+
+/// The line of the daemon's log that says what the readings after the first made of a process.
+#[cfg(any(windows, test))]
+fn decision(pid: u32, times: u32, outcome: &str) -> String {
+    format!("recorded process {pid}, read {times} times: {outcome}")
+}
+
+/// What the kernel says of the recorded process `identity` now: `None` when it has ended, and
+/// otherwise its state and the facts of its login session.
+#[cfg(windows)]
+fn read_recorded_process(identity: &kr_protocol::identity::ProcessStartIdentity) -> Option<Seen> {
+    let pid = recorded_pid(identity);
+    let state = kr_ipc::identity::process_state(identity);
+    // What has ended is not read again.
+    (state != kr_ipc::identity::ProcessState::Ended).then(|| Seen {
+        pid,
+        state,
+        facts: kr_ipc::starter::process_facts(pid).map(|facts| (facts.session, facts.same_user)),
+    })
 }
 
 #[cfg(windows)]
@@ -2861,6 +3010,437 @@ mod tests {
             unread.is_empty(),
             "a number this account cannot open is not work: {unread:?}"
         );
+    }
+
+    use kr_protocol::identity::{ProcessStartIdentity, ProcessStartSource};
+    use std::time::{Duration, Instant};
+
+    fn recorded_at(pid: u64, start: u64) -> ProcessStartIdentity {
+        ProcessStartIdentity::new(pid, ProcessStartSource::WindowsProcessCreationTime, start)
+    }
+
+    fn recorded(pid: u64) -> ProcessStartIdentity {
+        recorded_at(pid, 1)
+    }
+
+    /// One reading of a process: `None` where it has ended, and otherwise its state and, where it
+    /// could be read, its login session and whether it is this account's.
+    type Reading = Option<(ProcessState, Option<(u32, bool)>)>;
+
+    /// What a settling did: its verdict, each reading it made (the process number and start it
+    /// read, and the time since the settling began that the reading began at) and each time it
+    /// waited, with how long it was told to wait.
+    struct Trace {
+        settled: Settled,
+        reads: Vec<(u64, u64, Duration)>,
+        pauses: Vec<Duration>,
+    }
+
+    /// Settles `left` in session 2 with a reader that gives the identity it is asked about the
+    /// answer `answer` names for it (the identity, and how many readings of it came before), and a
+    /// clock that each reading moves on by `cost` and each pause by the time it was told to wait,
+    /// so that no case waits or reads the real clock.
+    fn settling(
+        left: &[ProcessStartIdentity],
+        cost: Duration,
+        mut answer: impl FnMut(&ProcessStartIdentity, usize) -> Reading,
+    ) -> Trace {
+        let start = Instant::now();
+        let elapsed = std::cell::Cell::new(Duration::ZERO);
+        let reads = std::cell::RefCell::new(Vec::new());
+        let pauses = std::cell::RefCell::new(Vec::new());
+        let settled = settle_unread(
+            left,
+            2,
+            |identity| {
+                let (pid, from) = (identity.pid.get(), identity.start_value.get());
+                let earlier = reads
+                    .borrow()
+                    .iter()
+                    .filter(|(number, began, _)| (*number, *began) == (pid, from))
+                    .count();
+                reads.borrow_mut().push((pid, from, elapsed.get()));
+                elapsed.set(elapsed.get() + cost);
+                answer(identity, earlier)
+                    .map(|(state, facts)| seen(recorded_pid(identity), state, facts))
+            },
+            |wait| {
+                pauses.borrow_mut().push(wait);
+                elapsed.set(elapsed.get() + wait);
+            },
+            || start + elapsed.get(),
+        );
+        Trace {
+            settled,
+            reads: reads.into_inner(),
+            pauses: pauses.into_inner(),
+        }
+    }
+
+    /// The settling of one process, number 10, that gives `answers` to its first readings and
+    /// `last` to every reading after those, with readings that take no time.
+    fn single(answers: &[Reading], last: Reading) -> Trace {
+        settling(&[recorded(10)], Duration::ZERO, |_, earlier| {
+            answers
+                .get(earlier)
+                .cloned()
+                .unwrap_or_else(|| last.clone())
+        })
+    }
+
+    /// Each reading of a settling as the process number it read and the time it began at.
+    fn reads_at(run: &Trace) -> Vec<(u64, Duration)> {
+        run.reads.iter().map(|(pid, _, at)| (*pid, *at)).collect()
+    }
+
+    /// KR-REQ-07.58: a worker that is ending is unreadable for a few milliseconds before the
+    /// kernel reports it gone, and a daemon that starts then does not refuse for it. A process
+    /// that is running and unreadable is read again, and one that has ended by then is not work.
+    #[test]
+    fn a_process_that_ends_while_it_is_unreadable_is_not_work() {
+        let run = single(&[Some((ProcessState::Running, None)), None], None);
+        let Settled {
+            elsewhere,
+            unread,
+            decided,
+        } = &run.settled;
+        assert!(elsewhere.is_empty(), "{elsewhere:?}");
+        assert!(
+            unread.is_empty(),
+            "a process that ended is not work: {unread:?}"
+        );
+        assert_eq!(
+            (run.reads.len(), run.pauses.len()),
+            (2, 1),
+            "it was read again once, after one pause"
+        );
+        assert!(
+            decided.len() == 1
+                && decided[0].contains("process 10")
+                && decided[0].contains("2 times")
+                && decided[0].contains("ended"),
+            "the second reading that decided it is said once: {decided:?}"
+        );
+    }
+
+    /// KR-REQ-07.58: a process that stays running and unreadable is still refused, after the
+    /// readings are used up, and not before: the daemon takes none of what it cannot place.
+    #[test]
+    fn a_process_that_stays_unreadable_is_refused_after_its_last_reading() {
+        let run = single(&[], Some((ProcessState::Running, None)));
+        assert!(
+            run.settled.elsewhere.is_empty(),
+            "{:?}",
+            run.settled.elsewhere
+        );
+        assert_eq!(run.settled.unread, vec!["10".to_owned()]);
+        assert_eq!(
+            (run.reads.len(), run.pauses.len()),
+            (41, 40),
+            "one reading and then each of the readings again, a pause before each"
+        );
+        // The pauses are 40 of 50 ms, which are the at most two seconds that the daemon waits
+        // besides the first pass and the one reading that began before the bound. The clock here
+        // stands still while a reading is made, so all 41 readings are made; a real clock moves
+        // during each reading and reaches the bound at 40 readings or fewer.
+        assert!(
+            run.pauses
+                .iter()
+                .all(|wait| *wait == Duration::from_millis(50)),
+            "{:?}",
+            run.pauses
+        );
+        assert_eq!(run.pauses.iter().sum::<Duration>(), Duration::from_secs(2));
+        assert!(
+            run.settled.decided.len() == 1 && run.settled.decided[0].contains("41 times"),
+            "the refusal after the readings is said once, with their number: {:?}",
+            run.settled.decided
+        );
+    }
+
+    /// KR-REQ-07.58: a process that is unreadable at first and can be read on a later reading is
+    /// judged by its session, so work that runs in another session is refused, and work in this
+    /// daemon's own session is not.
+    #[test]
+    fn a_process_that_becomes_readable_is_judged_by_its_session() {
+        let there = single(
+            &[
+                Some((ProcessState::Running, None)),
+                Some((ProcessState::Running, Some((3, true)))),
+            ],
+            None,
+        );
+        assert_eq!(there.settled.elsewhere, vec!["10 in session 3".to_owned()]);
+        assert!(
+            there.settled.unread.is_empty(),
+            "{:?}",
+            there.settled.unread
+        );
+
+        let here = single(
+            &[
+                Some((ProcessState::Running, None)),
+                Some((ProcessState::Running, Some((2, true)))),
+            ],
+            None,
+        );
+        assert!(here.settled.elsewhere.is_empty());
+        assert!(here.settled.unread.is_empty());
+        assert_eq!(
+            here.reads.len(),
+            2,
+            "a process in this session is not read again"
+        );
+    }
+
+    /// KR-REQ-07.58: a process stops counting only when the kernel says that it ended or its
+    /// session is read. One that read as running, and then cannot be established or read, is
+    /// still unresolved, and is refused after the last reading as a process that stays running
+    /// and unreadable is; one whose session is then read is judged by it.
+    #[test]
+    fn a_process_that_read_as_running_is_not_let_go_when_it_is_no_longer_established() {
+        let run = single(
+            &[Some((ProcessState::Running, None))],
+            Some((not_established(), None)),
+        );
+        assert!(
+            run.settled.elsewhere.is_empty(),
+            "{:?}",
+            run.settled.elsewhere
+        );
+        assert_eq!(run.settled.unread, vec!["10".to_owned()]);
+        assert_eq!(
+            run.reads.len(),
+            41,
+            "it was read until the readings ran out"
+        );
+
+        let read = single(
+            &[Some((ProcessState::Running, None))],
+            Some((not_established(), Some((3, true)))),
+        );
+        assert_eq!(read.settled.elsewhere, vec!["10 in session 3".to_owned()]);
+        assert!(read.settled.unread.is_empty(), "{:?}", read.settled.unread);
+    }
+
+    /// KR-REQ-07.58: the readings are bounded by the clock as well as by their number. Each pause
+    /// is cut to the time left, and no later reading begins after the bound, so that slow
+    /// readings, or many processes, cannot hold the start for longer than the first pass, or the
+    /// bound and one reading, whichever is longer; what was not resolved is refused.
+    #[test]
+    fn slow_readings_end_at_the_bound_with_the_process_unresolved() {
+        let run = settling(&[recorded(10)], Duration::from_millis(700), |_, _| {
+            Some((ProcessState::Running, None))
+        });
+        assert_eq!(run.settled.unread, vec!["10".to_owned()]);
+        assert_eq!(
+            run.reads.iter().map(|(_, _, at)| *at).collect::<Vec<_>>(),
+            [0, 750, 1500].map(Duration::from_millis),
+            "a reading begins before the bound and the next would begin after it"
+        );
+        assert!(run.reads.iter().all(|(_, _, at)| *at < UNREAD_BOUND));
+        assert_eq!(run.pauses, vec![Duration::from_millis(50); 2]);
+
+        let late = settling(&[recorded(10)], Duration::from_millis(1990), |_, _| {
+            Some((ProcessState::Running, None))
+        });
+        assert_eq!(late.settled.unread, vec!["10".to_owned()]);
+        assert_eq!(
+            late.pauses,
+            vec![Duration::from_millis(10)],
+            "the pause is cut to the time that is left"
+        );
+        assert_eq!(
+            late.reads.iter().map(|(_, _, at)| *at).collect::<Vec<_>>(),
+            [0, 2000].map(Duration::from_millis),
+            "the pause ends at the bound, the reading after it is the last, and none begins later"
+        );
+    }
+
+    /// KR-REQ-07.58: a reading that would begin after the bound is not begun in the middle of a
+    /// pass either: the processes that the pass did not reach stay unresolved and are refused,
+    /// and the one that the kernel reports ended is the only one let go.
+    #[test]
+    fn a_reading_that_would_begin_after_the_bound_is_not_begun_and_its_process_stays_refused() {
+        // Each reading takes 700 ms. The two processes are read at 0 and 700 ms, the pass after
+        // one pause begins at 1450 ms, and its first reading ends at 2150 ms, after the bound.
+        let run = settling(
+            &[recorded(10), recorded(11)],
+            Duration::from_millis(700),
+            |_, _| Some((ProcessState::Running, None)),
+        );
+        assert_eq!(
+            reads_at(&run),
+            [(10, 0), (11, 700), (10, 1450)].map(|(pid, ms)| (pid, Duration::from_millis(ms))),
+            "the second process is not read in the pass that crossed the bound"
+        );
+        assert_eq!(run.pauses, vec![Duration::from_millis(50)]);
+        assert!(
+            run.settled.elsewhere.is_empty(),
+            "{:?}",
+            run.settled.elsewhere
+        );
+        assert_eq!(
+            run.settled.unread,
+            vec!["10".to_owned(), "11".to_owned()],
+            "the process that was not reached is refused with the one that was"
+        );
+
+        let ended = settling(
+            &[recorded(10), recorded(11)],
+            Duration::from_millis(700),
+            |identity, earlier| match (identity.pid.get(), earlier) {
+                (10, 1..) => None,
+                _ => Some((ProcessState::Running, None)),
+            },
+        );
+        assert_eq!(
+            reads_at(&ended),
+            reads_at(&run),
+            "the process that ended is the last that is read"
+        );
+        assert_eq!(
+            ended.settled.unread,
+            vec!["11".to_owned()],
+            "only the process that the kernel reported ended is let go"
+        );
+
+        // With three processes and readings of 500 ms, the second pass begins at 1550 ms and its
+        // first reading ends at 2050 ms: the second process is the one that would begin after the
+        // bound, and the third, which the pass never reached, is refused with it.
+        let three = settling(
+            &[recorded(10), recorded(11), recorded(12)],
+            Duration::from_millis(500),
+            |_, _| Some((ProcessState::Running, None)),
+        );
+        assert_eq!(
+            reads_at(&three),
+            [(10, 0), (11, 500), (12, 1000), (10, 1550)]
+                .map(|(pid, ms)| (pid, Duration::from_millis(ms))),
+            "neither 11 nor 12 is read in the pass whose first reading crossed the bound"
+        );
+        assert_eq!(three.pauses, vec![Duration::from_millis(50)]);
+        assert_eq!(
+            three.settled.unread,
+            vec!["10".to_owned(), "11".to_owned(), "12".to_owned()],
+            "every process the pass did not reach is refused"
+        );
+        assert!(
+            three.settled.decided.len() == 1
+                && three.settled.decided[0].contains("process 10")
+                && three.settled.decided[0].contains("read 2 times"),
+            "only the process that was read twice is said, once, with its number of readings: {:?}",
+            three.settled.decided
+        );
+    }
+
+    /// KR-REQ-07.58: the first pass is not bounded: it reads every recorded process once, however
+    /// long that takes, so that no process is left unread for the time the pass took. When the
+    /// pass alone takes the bound or more, no process is read again, none is waited for, and
+    /// each that read as running is refused.
+    #[test]
+    fn a_first_pass_that_outlasts_the_bound_reads_every_process_once_and_none_again() {
+        let run = settling(
+            &[recorded(10), recorded(11), recorded(12)],
+            Duration::from_millis(1100),
+            |_, _| Some((ProcessState::Running, None)),
+        );
+        assert_eq!(
+            reads_at(&run),
+            [(10, 0), (11, 1100), (12, 2200)].map(|(pid, ms)| (pid, Duration::from_millis(ms))),
+            "the third process is read in the first pass, after the bound, and none is read again"
+        );
+        assert!(run.pauses.is_empty(), "{:?}", run.pauses);
+        assert!(
+            run.settled.elsewhere.is_empty(),
+            "{:?}",
+            run.settled.elsewhere
+        );
+        assert_eq!(
+            run.settled.unread,
+            vec!["10".to_owned(), "11".to_owned(), "12".to_owned()],
+            "each process that read as running and could not be read is refused"
+        );
+        assert!(run.settled.decided.is_empty(), "{:?}", run.settled.decided);
+    }
+
+    /// KR-REQ-07.58: a process that the kernel does not establish and whose session cannot be
+    /// read is not work at its first reading, as `work_elsewhere` judges it: it is not read
+    /// again, there is no pause for it, and it is not refused.
+    #[test]
+    fn a_process_that_is_not_established_at_its_first_reading_is_not_work() {
+        let run = single(&[Some((not_established(), None))], None);
+        assert!(
+            run.settled.elsewhere.is_empty(),
+            "{:?}",
+            run.settled.elsewhere
+        );
+        assert!(run.settled.unread.is_empty(), "{:?}", run.settled.unread);
+        assert_eq!((run.reads.len(), run.pauses.len()), (1, 0));
+        assert!(run.settled.decided.is_empty(), "{:?}", run.settled.decided);
+    }
+
+    /// KR-REQ-07.58: a process that had ended at its first reading is not work, is not read
+    /// again, and is not said in the daemon's log, which says what a later reading decided.
+    #[test]
+    fn a_process_that_ended_at_its_first_reading_is_not_work_and_is_not_logged() {
+        let run = single(&[None], None);
+        assert!(
+            run.settled.elsewhere.is_empty(),
+            "{:?}",
+            run.settled.elsewhere
+        );
+        assert!(run.settled.unread.is_empty(), "{:?}", run.settled.unread);
+        assert_eq!((run.reads.len(), run.pauses.len()), (1, 0));
+        assert!(run.settled.decided.is_empty(), "{:?}", run.settled.decided);
+    }
+
+    /// KR-REQ-07.58: a later reading is made of the processes that are unresolved and of no
+    /// others, whatever else is recorded under the same number.
+    #[test]
+    fn only_the_processes_that_are_unresolved_are_read_again() {
+        let run = settling(
+            &[recorded_at(10, 1), recorded_at(10, 2), recorded_at(11, 1)],
+            Duration::ZERO,
+            |identity, earlier| match (identity.pid.get(), identity.start_value.get(), earlier) {
+                (10, 1, 0) => Some((ProcessState::Running, None)),
+                (10, 1, _) => None,
+                (10, 2, _) => Some((ProcessState::Running, Some((2, true)))),
+                (11, 1, 0 | 1) => Some((ProcessState::Running, None)),
+                _ => Some((ProcessState::Running, Some((2, true)))),
+            },
+        );
+        assert!(run.settled.elsewhere.is_empty());
+        assert!(run.settled.unread.is_empty(), "{:?}", run.settled.unread);
+        assert_eq!(
+            run.reads
+                .iter()
+                .map(|(pid, start, _)| (*pid, *start))
+                .collect::<Vec<_>>(),
+            vec![(10, 1), (10, 2), (11, 1), (10, 1), (11, 1), (11, 1)],
+            "the number that has a successor under it is read once, and an unresolved one until it is"
+        );
+        assert_eq!(run.settled.decided.len(), 2, "{:?}", run.settled.decided);
+    }
+
+    /// KR-REQ-07.58: work readable in another session is refused at once, with no pause, and a
+    /// process that is unreadable beside it is not waited for.
+    #[test]
+    fn work_in_another_session_is_refused_without_waiting_for_what_is_unreadable() {
+        let run = settling(
+            &[recorded(10), recorded(11)],
+            Duration::ZERO,
+            |identity, _| {
+                Some(match identity.pid.get() {
+                    10 => (ProcessState::Running, Some((3, true))),
+                    _ => (ProcessState::Running, None),
+                })
+            },
+        );
+        assert_eq!(run.settled.elsewhere, vec!["10 in session 3".to_owned()]);
+        assert_eq!(run.settled.unread, vec!["11".to_owned()]);
+        assert!(run.pauses.is_empty(), "{:?}", run.pauses);
+        assert!(run.settled.decided.is_empty(), "{:?}", run.settled.decided);
     }
 
     /// KR-REQ-07.69: the setup step registers a task that logs on as the user in a session where

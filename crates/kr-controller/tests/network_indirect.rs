@@ -145,6 +145,7 @@ async fn viewer_selecting(
     grant.session_selector = selector;
     let record = pair_with(host, &device, owner, grant).await;
     let session_id = net_support::an_open_session(host).0;
+    net_support::reach_the_worker_of(host, session_id).await;
     let selection = RoleSelection::plain(SessionRole::Viewer);
     let issued: GrantCreateResult = host
         .client()

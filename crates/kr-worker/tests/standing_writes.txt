@@ -188,7 +188,7 @@ allow crates/kr-worker/src/questions/mod.rs check_create check_text
 allow crates/kr-worker/src/questions/mod.rs check_resolvable_reaching get
 allow crates/kr-worker/src/questions/mod.rs locked lock
 allow crates/kr-worker/src/questions/store.rs check_request clone
-allow crates/kr-worker/src/questions/store.rs hydrate_row as_str new read text
+allow crates/kr-worker/src/questions/store.rs hydrate_row as_str new number read text
 allow crates/kr-worker/src/questions/store.rs payload_digest as_str collect get iter text
 allow crates/kr-worker/src/questions/store.rs row get
 allow crates/kr-worker/src/questions/token.rs covered get len

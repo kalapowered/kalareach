@@ -34,6 +34,7 @@ use kr_worker::broker::Broker;
 use kr_worker::broker::adoption::{ADOPTED_REFUSAL, Adoptions, Foreground};
 use kr_worker::broker::binder::Recognition;
 use kr_worker::broker::catalogue::{Admissions, testing};
+use kr_worker::broker::connectors::InstalledConnector;
 use kr_worker::broker::connectors::{ConnectorSource, ConnectorSources, QualifiedExecutable};
 use kr_worker::persistence::JournalHealth;
 
@@ -126,6 +127,25 @@ fn bundled(also: &[PluginCapability]) -> Vec<(String, ConnectorSource)> {
         ));
     }
     packages.sort_by(|left, right| left.0.cmp(&right.0));
+    packages
+}
+
+/// The shipped packages as [`bundled`] gives them under the seed's grant, with one synthetic record
+/// on each package that `pins` names: the executable with `digest`, at the version that `pins` pairs
+/// with the package's name.
+fn with_stand_in_records(
+    digest: Digest256,
+    pins: &[(&str, &str)],
+) -> Vec<(String, ConnectorSource)> {
+    let mut packages = bundled(&[]);
+    for (name, source) in &mut packages {
+        if let Some((_, version)) = pins.iter().find(|(package, _)| *package == name.as_str()) {
+            source.qualified = vec![QualifiedExecutable {
+                digest,
+                version: (*version).to_owned(),
+            }];
+        }
+    }
     packages
 }
 
@@ -776,6 +796,157 @@ fn an_opencode_build_that_only_the_opencode_profile_names_is_bound_to_it_alone()
             !grants.holds(acting),
             "no control surface the ceiling does not give: {acting:?}"
         );
+    }
+}
+
+/// KR-REQ-12.24: the gateway's table compiler compiles the shipped Codex table, and refuses each of
+/// the seven other shipped connector tables with the whole words of the rule that table meets
+/// first. The tables of `claude-code`, `opencode` and `opencode-attach` are refused for their
+/// transport, which is not the standard streams the gateway reads a backend over; the tables of
+/// `gemini-cli`, `kimi-cli`, `kimi-code-cli` and `qoder-cli` are refused for naming no message
+/// members. The shipped repository holds nine packages and eight of them carry a connector table,
+/// and the case names both lists, so a package or a table it has no expectation for fails it at
+/// that package's name.
+///
+/// Three steps, each over the eight tables. As the loader gives the packages, with no executable
+/// qualified, every table is refused first for that. Of the eight, only the Codex package declares
+/// a backend, the application server the gateway serves a terminal through. Then each package gets
+/// one record that names a stand-in executable at the version its own table's range pins: the
+/// Codex table compiles, pinned to that version, and every other table is refused with the words
+/// above, so a shipped table that changes to meet another rule fails the case at its own name.
+///
+/// What it does not show: it calls the table compiler and nothing else, so it starts no gateway,
+/// runs no launch and reads no executable. The records are synthetic and prove no signed
+/// qualification: the shipped index lists one Codex build, and the loader here qualifies none. The
+/// channels' own gate repeats the first two rules with the same words, and this case does not run
+/// it.
+#[test]
+fn kr_req_12_24_the_gateway_compiles_the_shipped_codex_table_and_refuses_every_other_shipped_table_for_its_own_reason()
+ {
+    // What the table compiler says of an executable no signed record names, of a table whose
+    // transport is not the standard streams, and of a table that names no message members.
+    const NO_RECORD: &str = "no signed qualification record names the executable running, so its \
+                             version is unknown and the connector's table is not qualified \
+                             against it";
+    const OTHER_TRANSPORT: &str = "the gateway reads a backend over its standard streams, and the \
+                                   table's transport is another";
+    const NO_MESSAGES: &str =
+        "the table names no message members (messages), so it is not a backend's";
+    // Each shipped table: its package, the version its range pins, and what the compiler says of
+    // it once a record names that version, which is nothing where it compiles.
+    const TABLES: [(&str, &str, Option<&str>); 8] = [
+        ("claude-code", "2.1.278", Some(OTHER_TRANSPORT)),
+        ("codex", "0.155.1", None),
+        ("gemini-cli", "0.60.0", Some(NO_MESSAGES)),
+        ("kimi-cli", "1.51.0", Some(NO_MESSAGES)),
+        ("kimi-code-cli", "2.0.2", Some(NO_MESSAGES)),
+        ("opencode", "1.18.31", Some(OTHER_TRANSPORT)),
+        ("opencode-attach", "1.18.31", Some(OTHER_TRANSPORT)),
+        ("qoder-cli", "1.1.63", Some(NO_MESSAGES)),
+    ];
+    // A digest that no real executable has.
+    let stand_in = Digest256::from_bytes([0xA7; 32]);
+
+    // The shipped repository holds these nine packages, and these eight carry a connector table.
+    let as_loaded = bundled(&[]);
+    let names: Vec<&str> = as_loaded.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "claude-code",
+            "codex",
+            "example-declarative",
+            "gemini-cli",
+            "kimi-cli",
+            "kimi-code-cli",
+            "opencode",
+            "opencode-attach",
+            "qoder-cli",
+        ],
+        "the packages the shipped repository holds"
+    );
+    let carrying: Vec<&str> = as_loaded
+        .iter()
+        .filter(|(_, source)| source.package_dir.join("connector.json").is_file())
+        .map(|(name, _)| name.as_str())
+        .collect();
+    let expected: Vec<&str> = TABLES.iter().map(|(name, _, _)| *name).collect();
+    assert_eq!(
+        carrying, expected,
+        "the packages that carry a connector table"
+    );
+
+    // As the loader gives them, no executable is qualified: each table is refused for that. Of
+    // the eight, only the Codex package declares a backend.
+    let mut declaring_a_backend = Vec::new();
+    for (name, source) in as_loaded
+        .iter()
+        .filter(|(name, _)| expected.contains(&name.as_str()))
+    {
+        let connector = InstalledConnector::read(source.clone()).unwrap_or_else(|refusal| {
+            panic!(
+                "{name}: the worker does not read the package: {}",
+                refusal.detail
+            )
+        });
+        let Err(refusal) = connector.native_tables(&stand_in) else {
+            panic!("{name}: a table is compiled with no executable qualified");
+        };
+        assert_eq!(
+            refusal.detail, NO_RECORD,
+            "{name}: as loaded, with no executable qualified"
+        );
+        if connector
+            .manifest()
+            .command_integration
+            .as_ref()
+            .is_some_and(|declared| declared.backend.is_some())
+        {
+            declaring_a_backend.push(name.as_str());
+        }
+    }
+    assert_eq!(
+        declaring_a_backend,
+        ["codex"],
+        "the packages that declare a backend"
+    );
+
+    // With one stand-in record on each package, at the version its own table pins.
+    let pins: Vec<(&str, &str)> = TABLES
+        .iter()
+        .map(|(name, version, _)| (*name, *version))
+        .collect();
+    let recorded = with_stand_in_records(stand_in, &pins);
+    for (name, version, said) in TABLES {
+        let (_, source) = recorded
+            .iter()
+            .find(|(package, _)| package == name)
+            .unwrap_or_else(|| panic!("the shipped repository has no {name}"));
+        let connector = InstalledConnector::read(source.clone()).unwrap_or_else(|refusal| {
+            panic!(
+                "{name}: the worker does not read the package: {}",
+                refusal.detail
+            )
+        });
+        assert_eq!(
+            connector.qualified_version(&stand_in),
+            Some(version),
+            "{name}: the record names the version its table pins"
+        );
+        match (connector.native_tables(&stand_in), said) {
+            (Ok(tables), None) => assert_eq!(
+                tables.protocol_version, version,
+                "{name}: the compiled table is pinned to the recorded version"
+            ),
+            (Ok(_), Some(_)) => panic!("{name}: the gateway compiles a table it should refuse"),
+            (Err(refusal), None) => {
+                panic!("{name}: the gateway refuses the table: {}", refusal.detail)
+            }
+            (Err(refusal), Some(words)) => assert_eq!(
+                refusal.detail, words,
+                "{name}: refused, but not for the words of its own rule"
+            ),
+        }
     }
 }
 

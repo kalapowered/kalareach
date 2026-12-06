@@ -1,0 +1,1205 @@
+--- a/PSReadLine/ReadLine.cs
++++ b/PSReadLine/ReadLine.cs
+@@ -91,10 +91,10 @@
+             return runspace?.ConnectionInfo != null;
+         }
+ 
+-        private void ReadOneOrMoreKeys()
++        private bool ReadOneOrMoreKeys()
+         {
+             _readkeyStopwatch.Restart();
+-            while (_console.KeyAvailable)
++            while (KalaReachKeyAvailable())
+             {
+                 // _charMap is only guaranteed to accumulate input while KeyAvailable
+                 // returns false. Make sure to check KeyAvailable after every ProcessKey call,
+@@ -121,7 +121,7 @@
+                     // Don't want to block when there is an escape sequence being read.
+                     if (_charMap.InEscapeSequence)
+                     {
+-                        if (_console.KeyAvailable)
++                        if (KalaReachKeyAvailable())
+                         {
+                             _charMap.ProcessKey(_console.ReadKey());
+                         }
+@@ -138,6 +138,11 @@
+                     }
+                     else
+                     {
++                        if (KalaReachActive && !KalaReachAwaitConsole())
++                        {
++                            // Parked or closing: no key was read.
++                            return false;
++                        }
+                         _charMap.ProcessKey(_console.ReadKey());
+                     }
+                 }
+@@ -148,6 +153,8 @@
+                     _queuedKeys.Enqueue(key);
+                 }
+             }
++
++            return true;
+         }
+ 
+         private void ReadKeyThreadProc()
+@@ -157,17 +164,53 @@
+                 // Wait until ReadKey tells us to read a key (or it's time to exit).
+                 int handleId = WaitHandle.WaitAny(_threadProcWaitHandles);
+                 if (handleId == 1) // It was the _closingWaitHandle that was signaled.
++                {
++                    if (KalaReachActive)
++                    {
++                        Interlocked.Exchange(ref _krState, KrClosed);
++                    }
+                     break;
++                }
+ 
+-                ReadOneOrMoreKeys();
++                if (KalaReachActive)
++                {
++                    // A wake is a hint: the thread reads only when the state says it was asked.
++                    _krSeamGate?.Invoke("take");
++                    if (Interlocked.CompareExchange(ref _krState, KrReading, KrAsked) != KrAsked)
++                    {
++                        continue;
++                    }
++                }
+ 
++                if (!ReadOneOrMoreKeys())
++                {
++                    // Parked (no key; the reader is not told) or closing.
++                    if (KalaReachActive && Volatile.Read(ref _krState) == KrClosed)
++                    {
++                        break;
++                    }
++                    continue;
++                }
++
++                if (KalaReachActive)
++                {
++                    _krSeamGate?.Invoke("enqueued");
++                    Volatile.Write(ref _krMapPending, (_charMap.HoldsInput || KalaReachKeyAvailableRaw()) ? 1 : 0);
++                    if (Interlocked.CompareExchange(ref _krState, KrDone, KrReading) != KrReading)
++                    {
++                        // Revoked while reading (Reading to Stopping): the keys read stay queued, Stopping to Done (a close leaves the word)
++                        Interlocked.CompareExchange(ref _krState, KrDone, KrStopping);
++                    }
++                }
++
+                 // One or more keys were read - let ReadKey know we're done.
+                 _keyReadWaitHandle.Set();
+             }
+         }
+ 
+-        internal static PSKeyInfo ReadKey()
++        internal static PSKeyInfo ReadKey(bool topLevel = false)
+         {
++            bool kr = _singleton.KalaReachActive;
+             // Reading a key is handled on a different thread.  During process shutdown,
+             // PowerShell will wait in it's ConsoleCtrlHandler until the pipeline has completed.
+             // If we're running, we're most likely blocked waiting for user input.
+@@ -179,7 +222,12 @@
+             // By waiting for a key on a different thread, our pipeline execution thread
+             // (the thread ReadLine is called from) avoid being blocked in code that can't
+             // be unblocked and instead blocks on events we control.
+-            if (_singleton._lineAcceptedExceptionThrown)
++            if (kr)
++            {
++                // The state machine asks the thread, from the head of the wait loop, and no other place does.
++                _singleton._lineAcceptedExceptionThrown = false;
++            }
++            else if (_singleton._lineAcceptedExceptionThrown)
+             {
+                 // If we threw a 'LineAcceptedException', it means that "AcceptLine" was called within an 'OnIdle' handler the last time
+                 // this method was called, and thus we didn't wait for '_keyReadWaitHandle' to be signalled by the 'readkey thread'.
+@@ -194,19 +242,61 @@
+ 
+             int handleId;
+             System.Management.Automation.PowerShell ps = null;
++            var idleClock = Stopwatch.StartNew();
+ 
++            if (kr)
++            {
++                Interlocked.Increment(ref _singleton._krReads);
++            }
++
+             try
+             {
+                 while (true)
+                 {
++                    if (kr && _singleton.KalaReachHead(topLevel))
++                    {
++                        // The console is closing.
++                        handleId = ConsoleExiting;
++                        break;
++                    }
++
+                     // Next, wait for one of three things:
+                     //   - a key is pressed
+                     //   - the console is exiting
+                     //   - 300ms timeout - to process events if we're idle
+-                    handleId = WaitHandle.WaitAny(_singleton._requestKeyWaitHandles, 300);
++                    handleId = kr
++                        ? WaitHandle.WaitAny(_singleton._krRequestKeyWaitHandles, Math.Max(0, 300 - (int)idleClock.ElapsedMilliseconds))
++                        : WaitHandle.WaitAny(_singleton._requestKeyWaitHandles, 300);
++                    if (kr)
++                    {
++                        if (handleId != WaitHandle.WaitTimeout)
++                        {
++                            Interlocked.Increment(ref _singleton._krWakes);
++                        }
++                        if (handleId == 0)
++                        {
++                            _singleton.KalaReachTakeDone();
++                        }
++                        else if (handleId == 2)
++                        {
++                            // A request is a hint. It never ends the wait, and it never starves the tick; the head of the next pass serves it.
++                            if (idleClock.ElapsedMilliseconds < 300)
++                            {
++                                continue;
++                            }
++                            handleId = WaitHandle.WaitTimeout;
++                        }
++                    }
++
+                     if (handleId != WaitHandle.WaitTimeout)
+                     {
+                         break;
++                    }
++
++                    if (kr)
++                    {
++                        idleClock.Restart();
++                        Volatile.Write(ref _singleton._krRetryWait, 0);   // the tick: a retry may be served at the next head
+                     }
+ 
+                     if (_handleIdleOverride is not null)
+@@ -291,7 +381,7 @@
+                                 }
+                             }
+ 
+-                            if (_singleton._inputAccepted && RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
++                            if (_singleton._inputAccepted && _singleton._krWindows)
+                             {
+                                 // 'AcceptLine' was called by an 'OnIdle' handler.
+                                 // In this case, we only want to break out of the loop and accept the current input on Windows, because
+@@ -307,6 +397,10 @@
+             finally
+             {
+                 ps?.Dispose();
++                if (kr)
++                {
++                    Interlocked.Decrement(ref _singleton._krReads);
++                }
+             }
+ 
+             if (handleId == ConsoleExiting)
+@@ -398,6 +492,7 @@
+             if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+             {
+                 PlatformWindows.Init(ref _singleton._charMap);
++                _singleton.KalaReachAttachConsole();
+             }
+             else
+             {
+@@ -556,7 +651,7 @@
+ 
+                 try
+                 {
+-                    var key = ReadKey();
++                    var key = ReadKey(topLevel: true);
+                     ProcessOneKey(key, _dispatchTable, ignoreIfNoAction: false, arg: null);
+                 }
+                 catch (LineAcceptedException)
+@@ -721,6 +816,10 @@
+             _console = RuntimeInformation.IsOSPlatform(OSPlatform.Windows)
+                 ? PlatformWindows.OneTimeInit(this)
+                 : new VirtualTerminal();
++            if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
++            {
++                _krPlatformConsole = _console;
++            }
+             _charMap = new DotNetCharMap();
+ 
+             _buffer = new StringBuilder(8 * 1024);
+@@ -927,6 +1026,7 @@
+             _keyReadWaitHandle = new AutoResetEvent(false);
+             _closingWaitHandle = new ManualResetEvent(false);
+             _requestKeyWaitHandles = new WaitHandle[] {_keyReadWaitHandle, _closingWaitHandle};
++            _krRequestKeyWaitHandles = new WaitHandle[] {_keyReadWaitHandle, _closingWaitHandle, _krRequest};
+             _threadProcWaitHandles = new WaitHandle[] {_readKeyWaitHandle, _closingWaitHandle};
+ 
+             // This is for a "being hosted in an alternate appdomain scenario" (the
+--- a/PSReadLine/CharMap.cs
++++ b/PSReadLine/CharMap.cs
+@@ -21,6 +21,9 @@
+         // If this is true, we don't want to block on `Console.ReadKey` or
+         // the escape won't get seen until the next key is pressed.
+         bool InEscapeSequence { get; }
++        // True while the map holds any input: a partial sequence, a key made but not yet read, or a
++        // sequence whose timeout has expired. Unlike InEscapeSequence it does not depend on the timer.
++        bool HoldsInput { get; }
+         // Read a key from the processing buffer. An unspecified value
+         // is returned if `KeyAvailable` is false.
+         ConsoleKeyInfo ReadKey();
+@@ -47,6 +50,8 @@
+ 
+         public bool InEscapeSequence { get; } = false;
+ 
++        public bool HoldsInput => KeyAvailable;
++
+         public ConsoleKeyInfo ReadKey()
+         {
+             KeyAvailable = false;
+@@ -134,6 +139,8 @@
+             }
+         }
+ 
++        public bool HoldsInput => _readKeyIndexFrom < _readKeyIndexTo || _addKeyIndex > 0;
++
+         public ConsoleKeyInfo ReadKey()
+         {
+             if (_readKeyIndexFrom < _readKeyIndexTo)
+--- a/PSReadLine/ConsoleLib.cs
++++ b/PSReadLine/ConsoleLib.cs
+@@ -16,6 +16,8 @@
+         private static Func<bool, ConsoleKeyInfo> _readKeyOverride;
+         #pragma warning restore CS0649
+ 
++        internal static bool KalaReachReadKeyOverridden => _readKeyOverride != null;
++
+         private static Lazy<Func<bool, ConsoleKeyInfo>> _readKeyMethod = new Lazy<Func<bool, ConsoleKeyInfo>>(
+             () => _readKeyOverride == null ? Console.ReadKey : _readKeyOverride);
+ 
+--- a/PSReadLine/PSReadLine.csproj
++++ b/PSReadLine/PSReadLine.csproj
+@@ -5,9 +5,9 @@
+     <RootNamespace>Microsoft.PowerShell.PSReadLine</RootNamespace>
+     <AssemblyName>Microsoft.PowerShell.PSReadLine</AssemblyName>
+     <NoWarn>$(NoWarn);CA1416</NoWarn>
+-    <AssemblyVersion>2.4.5.0</AssemblyVersion>
+-    <FileVersion>2.4.5</FileVersion>
+-    <InformationalVersion>2.4.5</InformationalVersion>
++    <AssemblyVersion>2.4.5.1</AssemblyVersion>
++    <FileVersion>2.4.5.1</FileVersion>
++    <InformationalVersion>2.4.5.1+kalareach.1</InformationalVersion>
+     <CheckForOverflowUnderflow>true</CheckForOverflowUnderflow>
+     <TargetFramework>netstandard2.0</TargetFramework>
+     <SuppressNETCoreSdkPreviewMessage>true</SuppressNETCoreSdkPreviewMessage>
+--- /dev/null
++++ b/PSReadLine/KalaReachReader.cs
+@@ -0,0 +1,912 @@
++// Copyright (c) 2013, Jason Shirk
++// Copyright (c) Microsoft Corporation.  All rights reserved.
++// Copyright (c) 2026, KalaReach contributors
++//
++// Distributed under the licence of PSReadLine: the file License.txt that stands beside the patch that holds this file.
++//
++// The KalaReach reader patch for PSReadLine 2.4.5 (patch level 1)
++//
++// The key thread of the editor blocks inside the console's ReadKey, so the reader (the thread that
++// runs ReadLine) cannot hand a request from the host to the editor's owner while a prompt is idle.
++// This file replaces that block, on a real Windows console only, by a wait on the console's input
++// handle, and gives the host four things: an exact view of whether input is pending, a way to park
++// the key thread before a launch, a stamp for the moment a pipe read completes, and a wake for the
++// reader. Every member acts only when the platform console set `_krInput`; elsewhere the editor
++// runs as upstream wrote it.
++using System;
++using System.Diagnostics;
++using System.IO;
++using System.Management.Automation;
++using System.Runtime.InteropServices;
++using System.Threading;
++using System.Threading.Tasks;
++using Microsoft.PowerShell.Internal;
++using Microsoft.Win32.SafeHandles;
++
++namespace Microsoft.PowerShell
++{
++    /// <summary>The token of one serve of the host's request: live from the claim to the end of the serve, and good only on the thread that serves.</summary>
++    public sealed class KalaReachRequestToken
++    {
++        internal const int Dead = 0, Live = 1, Taken = 2;
++        internal int State = Live;
++        internal readonly int Owner = Environment.CurrentManagedThreadId;   // the reader's thread
++    }
++
++    /// <summary>One completed read of the pipe: its bytes and the stamp taken after the read returned, the end of the stream, or a fault.</summary>
++    public sealed class KalaReachChunk
++    {
++        /// <summary>The bytes the read returned; empty at the end of the stream and after a fault.</summary>
++        public byte[] Data { get; }
++
++        /// <summary>The number of bytes the read returned (0 at the end of the stream, as a plain read gives).</summary>
++        public int Count { get { return Data.Length; } }
++
++        /// <summary>
++        /// The Stopwatch timestamp taken in the statement after the underlying blocking read returned. Every chunk read after
++        /// the queue was full, up to and including the first read that returns fewer bytes than its buffer (a short read of a
++        /// byte-mode pipe: nothing older is left), carries the moment the queue became full, because its bytes may have waited
++        /// in the pipe since then; an earlier stamp can only make a judge by age stricter, and costs one refusal of fresh bytes
++        /// at most. A read's own stamp is taken after the read returns; with a pipe opened for overlapped I/O that can be later
++        /// than the completion (see <see cref="KalaReachStampedReader"/>).
++        /// </summary>
++        public long Ticks { get; }
++
++        /// <summary>The stream's exception when the read faulted, otherwise null. A fault and the end of the stream end the reading.</summary>
++        public Exception Error { get; }
++
++        internal KalaReachChunk(byte[] data, long ticks, Exception error)
++        {
++            Data = data;
++            Ticks = ticks;
++            Error = error;
++        }
++    }
++
++    /// <summary>
++    /// Reads a stream on a thread of its own and stamps each completed read. The thread keeps ONE blocking Read pending while
++    /// fewer than the capacity's bytes wait in its queue, and the statement after the read returns takes the stamp: no scheduler
++    /// or pool thread of this code stands between the read's return and the stamp. Then the chunk is queued and the reader is
++    /// woken. The consumer takes every completed chunk at once with Take. The stream's own blocking Read is the only read.
++    /// Limit of the runtime's pipe, not of this reader: a blocking Read of a pipe opened for overlapped I/O is completed
++    /// through the thread pool, so while every pool worker is blocked the read returns, and the stamp is taken, only when a
++    /// worker is free again. The stamp is then late, never early, and stays late: the chunk looks younger than it is by that wait.
++    /// A stream that completes without the pool is stamped in the statement after the read returns; a paused thread can delay that.
++    /// The detach (Dispose) ends the thread once it holds no read: the caller closes the stream, which ends a read in flight.
++    /// </summary>
++    public sealed class KalaReachStampedReader : IDisposable
++    {
++        internal const int ReadSize = 8192;
++        private readonly Func<byte[], int, int, int> _read;
++        private readonly int _capacity;
++        private readonly Thread _thread;
++        private readonly AutoResetEvent _room = new AutoResetEvent(false);
++        private readonly object _gate = new object();
++        private readonly System.Collections.Generic.List<KalaReachChunk> _chunks = new System.Collections.Generic.List<KalaReachChunk>();
++        private int _queued;
++        private long _fullSince;
++        private bool _detached;
++
++        internal KalaReachStampedReader(Func<byte[], int, int, int> blockingRead, int capacity)
++        {
++            _read = blockingRead;
++            _capacity = capacity;
++            _thread = new Thread(Run) { IsBackground = true, Name = "KalaReach stamped reader" };
++            _thread.Start();
++        }
++
++        internal bool Running { get { return _thread.IsAlive; } }
++
++        internal bool IsBackground { get { return _thread.IsBackground; } }
++
++        /// <summary>Every completed chunk, in the order the reads completed; the queue is then empty and the thread may read on.</summary>
++        public KalaReachChunk[] Take()
++        {
++            KalaReachChunk[] taken;
++            lock (_gate)
++            {
++                taken = _chunks.ToArray();
++                _chunks.Clear();
++                _queued = 0;
++            }
++            _room.Set();
++            return taken;
++        }
++
++        /// <summary>The detach: the thread ends once it holds no read. A read in flight ends with the stream.</summary>
++        public void Dispose()
++        {
++            lock (_gate)
++            {
++                _detached = true;
++            }
++            _room.Set();
++        }
++
++        private void Run()
++        {
++            var buffer = new byte[Math.Min(ReadSize, _capacity)];
++            while (true)
++            {
++                bool full;
++                lock (_gate)
++                {
++                    if (_detached)
++                    {
++                        return;
++                    }
++                    full = _queued >= _capacity;
++                }
++                if (full)
++                {
++                    _room.WaitOne();
++                    continue;
++                }
++
++                byte[] data = null;
++                Exception error = null;
++                long stamp = 0;
++                try
++                {
++                    int read = _read(buffer, 0, buffer.Length);
++                    stamp = Stopwatch.GetTimestamp();   // the statement after the read returns
++                    data = new byte[read];
++                    Buffer.BlockCopy(buffer, 0, data, 0, read);
++                }
++                catch (Exception e)
++                {
++                    stamp = Stopwatch.GetTimestamp();
++                    error = e;
++                }
++
++                bool ended = error != null || data.Length == 0;
++                bool shortRead = data != null && data.Length < buffer.Length;
++                lock (_gate)
++                {
++                    // Bytes may have waited in the pipe since the queue became full, so every chunk read after that carries the
++                    // moment the queue became full, until a read returns fewer bytes than its buffer holds: a byte-mode pipe
++                    // returns every byte that waits, so a short read emptied the pipe and nothing older is left behind it.
++                    // The order, per read: select the chunk's stamp; clear on a short read; then, with the queue at or above its
++                    // capacity and no stamp held, this read's completion stamp is the one to keep (so a short read that fills the
++                    // queue sets it, and one that clears an old stamp and fills sets the new one).
++                    long ticks = _fullSince != 0 ? _fullSince : stamp;
++                    _chunks.Add(new KalaReachChunk(data ?? new byte[0], ticks, error));
++                    _queued += data == null ? 0 : data.Length;
++                    if (shortRead)
++                    {
++                        _fullSince = 0;
++                    }
++                    if (_fullSince == 0 && _queued >= _capacity)
++                    {
++                        _fullSince = stamp;
++                    }
++                }
++                PSConsoleReadLine.KalaReachWakeSingleton();
++                if (ended)
++                {
++                    return;
++                }
++            }
++        }
++    }
++
++    public partial class PSConsoleReadLine
++    {
++        // The whole truth about the key thread. Only Interlocked and Volatile touch it.
++        //   Idle     the thread waits for an ask; nothing is asked
++        //   Asked    the reader asked; the thread has not started
++        //   Reading  the thread is in ReadOneOrMoreKeys and may hold a record, a key or half a sequence
++        //   Waiting  the thread waits on the console handle and holds nothing
++        //   Stopping the reader revoked the right (from Waiting; for a cancel also from Reading, by one exchange): the thread takes no new
++        //            record and leaves by itself, to Idle, or to Done when it holds keys. The only other write from this state is the
++        //            cancel's restore of a word that its exchange replaced (Done, Idle or Closed: the thread was not in Stopping then).
++        //   Done     the thread queued at least one key and signalled; the reader has not taken it
++        //   Closed   the console is closing
++        internal const int KrIdle = 0, KrAsked = 1, KrReading = 2, KrWaiting = 3, KrStopping = 4, KrDone = 5, KrClosed = 6;
++
++        // The longest the park waits for the thread to leave its wait (a test sets it higher for one case).
++        internal static int _krParkBoundMs = 50;
++
++        internal int _krState;
++        internal int _krMapPending;     // 1 when the thread's character map or console still holds input; written by the thread only
++        internal int _krDeferred;       // 1 while a request from the host waits for service; the authoritative pending work
++        internal int _krReads;          // how many ReadKey calls are active, all frames
++        internal int _krServing;        // 1 while a request is being served
++        internal int _krServeOwner;     // the managed thread id of the thread that serves the request; 0 outside a serve
++        internal int _krWakes;          // how many times the reader's wait returned with a signal (test counter)
++        internal int _krBounds;         // how many times a park or a stop of a read reached its bound (test counter)
++        internal WaitHandle _krInput;   // the console input handle, wrapped; null unless the platform console set it
++        internal IConsole _krPlatformConsole;   // the console object the platform created when the editor was built; null elsewhere
++
++        // True when the patched paths run: the platform console attached and `_console` is still the object the
++        // platform created. A replaced console (upstream's tests put a mock there) runs upstream's code.
++        internal bool KalaReachActive { get { return _krInput != null && ReferenceEquals(_console, _krPlatformConsole); } }
++        internal Func<bool> _krPeek;    // true when the console holds a record that ReadKey would return
++        internal AutoResetEvent _krStop = new AutoResetEvent(false);
++        internal AutoResetEvent _krRequest = new AutoResetEvent(false);
++        internal WaitHandle[] _krRequestKeyWaitHandles;
++        internal bool _krWindows = RuntimeInformation.IsOSPlatform(OSPlatform.Windows);
++
++        // Test seams; all null in production. The thread calls the gate at named points; the reader
++        // calls the others. A test blocks inside one to force an interleaving.
++        internal Action<string> _krSeamGate;
++        internal Action _krSeamBetweenReads;
++        internal Action<string> _krSeamReader;
++
++        /// <summary>The patch level of this editor build.</summary>
++        public static int KalaReachPatchLevel { get { return 1; } }
++
++        /// <summary>The source identifier of the engine event that carries a request from the host to the reader.</summary>
++        public static string KalaReachRequestSource { get { return "KalaReach.ReaderRequest"; } }
++
++        // How many consecutive serves may end with the action not having taken the request before it is given up,
++        // and how many times one serve runs its pipeline while the action waits behind other queued actions.
++        internal const int KrRearmLimit = 3, KrServeRuns = 3;
++        internal int _krUntaken;        // consecutive serves whose action did not take the request
++        internal int _krRetryWait;      // 1 from a re-arm to the next tick: a retry never comes sooner than a tick, whatever hints are set
++        internal int _krDropped;        // requests given up after the re-arm limit (a count for the host to read)
++
++        // The key thread's check of the console. The runtime's KeyAvailable (.NET 8, PowerShell 7.4) removes each record at the
++        // front that is not a key-down, and with it an Alt key-up that carries a character, which its ReadKey returns. So the
++        // console's own peek comes first: when it sees a record that ReadKey returns, the record is available and KeyAvailable
++        // is not called.
++        // NAMED LIMIT (accepted). A record that arrives after a clear peek and before the runtime's call
++        // is lost on .NET 8. The window runs from the peek to the end of the runtime's discard loop (one peek and one read for
++        // each record that is no key), so it grows with each such record and with any preemption of this thread. Its duration
++        // is not measured and no code here bounds it, and more than one Alt character can be lost in one loop. Every call of
++        // the runtime's KeyAvailable on this thread is a site: the head and the batch of ReadOneOrMoreKeys and the escape branch
++        // (upstream calls it there too, with a window that the peek makes smaller), the DONE publication and the wait loop
++        // (new against upstream, which waits inside ReadKey and keeps the record). The records lost are an Alt key-up that
++        // carries a character (an Alt+numpad entry, an IME character or a pasted character with no key) and a modifier key-down
++        // that carries a character (the same discard removes it, and the .NET 8 ReadKey returns it). A typed Alt+numpad
++        // entry is not exposed: the peek counts its digit key-downs and the thread is inside ReadKey when the character comes;
++        // only a source that sends the key-up alone, with no counted record before it, is. Closing the window needs the thread
++        // to consume the counted records itself and to follow the runtime's repeat cache, which is a design of its own.
++        //
++        // The key thread's every check that leads to consuming a record reads the word AFTER the console's answer, and answers false in
++        // Stopping: a thread that is stopped starts no further call of ReadKey. NAMED LIMIT R2: a ReadKey call that the check already
++        // authorised is not reached by the stop (the peek can answer true for a record that ReadKey skips, such as an Alt key-down with
++        // a numpad or navigation key on .NET 8, or for a full or failed peek); that call can return a record that arrived after the
++        // cancel. The thread queues it and goes Stopping to Done, and the next read gets it once.
++        internal bool KalaReachKeyAvailable()
++        {
++            return KalaReachKeyAvailableRaw() && Volatile.Read(ref _krState) != KrStopping;
++        }
++
++        // The same query without the word: for the DONE publication, which sets the map flag and reads nothing.
++        internal bool KalaReachKeyAvailableRaw()
++        {
++            if (!KalaReachActive)
++            {
++                return _console.KeyAvailable;
++            }
++            var peek = _krPeek;
++            if (peek != null && peek())
++            {
++                return true;
++            }
++            return _console.KeyAvailable;
++        }
++
++        // ---- the reader side -------------------------------------------------------------------
++
++        // The head of the reader's wait, run before every wait in every ReadKey frame. It is the only
++        // place that serves and the only place that asks.
++        // Returns true when the console is closing.
++        private bool KalaReachHead(bool topLevel)
++        {
++            KalaReachServe(topLevel);
++            if (Volatile.Read(ref _krState) == KrClosed)
++            {
++                return true;
++            }
++            KalaReachAsk();
++            _krSeamReader?.Invoke("head");
++            return false;
++        }
++
++        // Ask the thread to read, if it is idle. A hint that finds another state is ignored.
++        internal bool KalaReachAsk()
++        {
++            if (Interlocked.CompareExchange(ref _krState, KrAsked, KrIdle) != KrIdle)
++            {
++                return false;
++            }
++            _readKeyWaitHandle.Set();
++            return true;
++        }
++
++        // The reader takes the thread's signal: Done becomes Idle.
++        internal bool KalaReachTakeDone()
++        {
++            return Interlocked.CompareExchange(ref _krState, KrIdle, KrDone) == KrDone;
++        }
++
++        private bool KalaReachEligible(bool topLevel)
++        {
++            return topLevel
++                && Volatile.Read(ref _krReads) == 1
++                && Volatile.Read(ref _krServing) == 0
++                && Volatile.Read(ref _krState) != KrClosed
++                && !_cancelReadCancellationToken.IsCancellationRequested;
++        }
++
++        // Serve the host's request if it is pending and everything allows it. The pending flag is the
++        // state; events only hint. Every check comes before the claim, so a request that cannot run
++        // keeps its flag, and one flag runs one action. The action takes the serve's token first
++        // (KalaReachTakeRequest) and acts only if it got it; the token is live from the claim to the end of
++        // this serve, so an action that the engine left in its queue cannot act in a later pipeline.
++        private void KalaReachServe(bool topLevel)
++        {
++            if (Volatile.Read(ref _krDeferred) == 0 || !KalaReachEligible(topLevel))
++            {
++                return;
++            }
++            if (Volatile.Read(ref _krRetryWait) != 0)
++            {
++                // A retry of an action that did not take the request waits for the next tick; a hint (the host's, or the key
++                // thread's) never serves it sooner. The flag stays.
++                return;
++            }
++            if (KalaReachInputPending() != 0)
++            {
++                return;
++            }
++            var events = _engineIntrinsics?.Events;
++            if (events == null || !KalaReachHasRequestAction(events))
++            {
++                // Nobody listens: the flag stays and nothing is generated; a subscriber that appears is served at the next head.
++                return;
++            }
++            if (Interlocked.CompareExchange(ref _krDeferred, 0, 1) != 1)
++            {
++                return;
++            }
++
++            // The serve records its thread before it says that it serves: the guard and the park answer to no other thread meanwhile.
++            Volatile.Write(ref _krServeOwner, Environment.CurrentManagedThreadId);
++            Interlocked.Exchange(ref _krServing, 1);
++            var token = new KalaReachRequestToken();
++            bool stopped = false;
++            try
++            {
++                _krSeamReader?.Invoke("claimed");
++                try
++                {
++                    // In this thread: the action is queued before the call returns, and the pipeline below runs
++                    // it on this thread, inside the serve. The overload without these arguments hands the event
++                    // to a pool thread, so the action would run when the pool and a later pipeline allow.
++                    // Waiting for completion in the call would add a fixed 250 ms and could never end for a
++                    // stopped pipeline, so the pipeline below is the boundary. The engine runs a few queued
++                    // actions per pipeline step, so the request may stand behind others: the pipeline runs a
++                    // bounded number of times while the action has not taken the token.
++                    events.GenerateEvent(KalaReachRequestSource, sender: null, args: new object[] { token }, extraData: null,
++                        processInCurrentThread: true, waitForCompletionInCurrentThread: false);
++                    for (int run = 0; run < KrServeRuns && Volatile.Read(ref token.State) != KalaReachRequestToken.Taken && !_inputAccepted; run++)
++                    {
++                        using (var ps = System.Management.Automation.PowerShell.Create(RunspaceMode.CurrentRunspace))
++                        {
++                            ps.AddScript("[System.Diagnostics.DebuggerHidden()]param() 0", useLocalScope: true);
++                            _krSeamReader?.Invoke("invoke");
++                            ps.Invoke();
++                            _krSeamReader?.Invoke("invoked");
++                        }
++                    }
++                }
++                catch (LineAcceptedException)
++                {
++                    throw;
++                }
++                catch (OperationCanceledException)
++                {
++                    throw;
++                }
++                catch (PipelineStoppedException)
++                {
++                    // The outer pipeline was stopped: this read ends as a cancellation (below), never as an error or an accept.
++                    stopped = true;
++                }
++                catch
++                {
++                    // The engine reports an error of the host's action itself; nothing else reaches the editor's catch-all.
++                }
++            }
++            finally
++            {
++                // The outcome, on every exit: the token dies (a late action finds nothing to take), the work that arrived
++                // during the serve keeps its hint, and a request whose action did not take the token is armed again
++                // without a hint (the next tick serves it) up to a limit, then given up.
++                bool taken = Interlocked.Exchange(ref token.State, KalaReachRequestToken.Dead) == KalaReachRequestToken.Taken;
++                Interlocked.Exchange(ref _krServing, 0);
++                Volatile.Write(ref _krServeOwner, 0);
++                bool newWork = Volatile.Read(ref _krDeferred) != 0;
++                if (stopped)
++                {
++                    // A stop gives the request one outcome in every order: it is kept, whether or not the action took the token
++                    // before the stop (the engine puts an interrupted action back in its queue, and its copy finds a dead token),
++                    // and the serve does not count toward the re-arm limit. The action is repeatable: the module's binding entry may run the action again.
++                    Interlocked.Exchange(ref _krDeferred, 1);
++                }
++                else if (taken)
++                {
++                    Volatile.Write(ref _krUntaken, 0);
++                }
++                else if (Interlocked.Increment(ref _krUntaken) <= KrRearmLimit)
++                {
++                    Volatile.Write(ref _krRetryWait, 1);
++                    Interlocked.Exchange(ref _krDeferred, 1);
++                }
++                else
++                {
++                    Volatile.Write(ref _krUntaken, 0);
++                    Interlocked.Increment(ref _krDropped);
++                }
++                if (newWork)
++                {
++                    _krRequest.Set();
++                }
++                _krSeamReader?.Invoke("dispatched");
++            }
++
++            if (stopped)
++            {
++                // The cancelled read leaves no producer armed: a key typed after it stays in the console. A revoke is final: the
++                // thread is marked (Asked to Idle; Waiting or Reading to Stopping by one exchange), the result is ignored, and the thread itself
++                // goes Stopping to Idle (or to Done when it holds keys). NAMED LIMIT R2: a thread already inside the console's
++                // ReadKey is not reached by the mark; it can take the next record that call returns, one that arrived after
++                // the cancel. It queues it and the next read gets it once.
++                KalaReachWithdraw(cancel: true);
++                throw new OperationCanceledException();
++            }
++            if (_inputAccepted && _krWindows)
++            {
++                // The host's launch accepted a line and parked the thread; this is the accept of the
++                // idle subscriber's path, taken here.
++                _lineAcceptedExceptionThrown = true;
++                throw new LineAcceptedException();
++            }
++            // Nothing accepted: the next head asks the thread again.
++        }
++
++        private static bool KalaReachHasRequestAction(PSEventManager events)
++        {
++            foreach (var subscriber in events.GetEventSubscribers(KalaReachRequestSource))
++            {
++                if (subscriber.Action != null)
++                {
++                    return true;
++                }
++            }
++            return false;
++        }
++
++        /// <summary>
++        /// The first thing the action of the host's request does, with the token it finds in its source arguments
++        /// (<c>$Event.SourceArgs[0]</c>): true once, and only while its serve runs and on the reader's thread (the engine may
++        /// run a queued action on a pool thread). The action acts only on true; an action that runs later, elsewhere or a second
++        /// time gets false and does nothing.
++        /// </summary>
++        public static bool KalaReachTakeRequest(object token)
++        {
++            var t = token as KalaReachRequestToken;
++            return t != null && t.Owner == Environment.CurrentManagedThreadId
++                && Interlocked.CompareExchange(ref t.State, KalaReachRequestToken.Taken, KalaReachRequestToken.Live) == KalaReachRequestToken.Live;
++        }
++
++        // ---- the surface ----------------------------------------------------------------------
++
++        /// <summary>
++        /// Call on the reader's thread (the action of the host's request). 1 when input may be pending (a record in the console, a key being read, a key in the queue,
++        /// or input held by the character map or the runtime), 0 only when none is. While a serve runs, a call from any thread but the serve's answers 1
++        /// without a look at the state.
++        /// A record that the peek counts and the runtime's ReadKey skips holds the key thread in Reading until the next record that ReadKey returns (that record
++        /// ends the wait and is read as any key). Two kinds are known: an Alt key-down with a numpad key or a navigation key (on .NET 8 any such key; on .NET 9 and 10
++        /// the numpad keys and the navigation keys without the enhanced flag), and, on .NET 9 and 10, a modifier key-down that carries a character (only the
++        /// .NET 8 ReadKey returns it). While the hold lasts the answer stays 1 and every park returns false. A request raised meanwhile is not lost and is not
++        /// promised a launch: its flag stays set, each tick tries again, and the first read head that finds no input pending after the next key serves it. A launch is
++        /// refused only for an action that is already in its serve (its park returns false). Measured with six console records injected through WriteConsoleInputW
++        /// (Alt+Up, which carries the enhanced flag, held 600 ms; not a key held on hardware) and a request raised while it was held and after its release: on
++        /// PowerShell 7.4.22 (.NET 8) the word stayed Reading, the answer 1 and the request unserved, in a classic console window and in a pseudoconsole, and on
++        /// PowerShell 7.6.10 (.NET 10) the word was Waiting, the answer 0 and the request served, in both.
++        /// </summary>
++        public static int KalaReachInputPending()
++        {
++            var s = _singleton;
++            if (s == null || !s.KalaReachActive)
++            {
++                return 0;
++            }
++            return s.KalaReachGuard();
++        }
++
++        internal int KalaReachGuard()
++        {
++            int owner = Volatile.Read(ref _krServeOwner);
++            if (owner != 0 && owner != Environment.CurrentManagedThreadId)
++            {
++                // The word has one writer on the reader's side, the serve's thread. Another thread asks while a serve runs: pending.
++                // The serve's own call (the check before its claim) finds no owner and runs as it always did.
++                return 1;
++            }
++            int first = Volatile.Read(ref _krState);
++            _krSeamBetweenReads?.Invoke();
++            if (first == KrReading || first == KrStopping || first == KrClosed)
++            {
++                // A thread that is Stopping may hold a record in hand that no flag shows, as one that is Reading does.
++                return 1;
++            }
++            var peek = _krPeek;
++            if (peek == null || peek())
++            {
++                return 1;
++            }
++            if (_queuedKeys.Count > 0)
++            {
++                return 1;
++            }
++            if (Volatile.Read(ref _krMapPending) != 0)
++            {
++                return 1;
++            }
++            int second = Volatile.Read(ref _krState);
++            return second == first && second != KrReading ? 0 : 1;
++        }
++
++        /// <summary>
++        /// Call on the reader's thread only, from the action of the host's request while it is served: false
++        /// at any other time and from any other thread. Park the key thread: true when it is not reading and will not read until asked, false
++        /// when it could not be stopped within the bound or a nested read is active. A true park can leave the key thread in Done with a key
++        /// in the queue (the thread read it before it stopped), so the action reads KalaReachInputPending AFTER a true park and
++        /// launches only when it answers 0: a guard read only before the park would launch while that key waits, and the key would then come after the launched line.
++        /// </summary>
++        public static bool KalaReachPark()
++        {
++            var s = _singleton;
++            if (s == null || !s.KalaReachActive)
++            {
++                return false;
++            }
++            return s.KalaReachParkCore();
++        }
++
++        internal bool KalaReachParkCore()
++        {
++            if (Volatile.Read(ref _krServeOwner) != Environment.CurrentManagedThreadId)
++            {
++                // Only the thread that serves the request writes the word on the reader's side: a park from another thread could
++                // pause and then move the word under the cancel of the serve. It changes nothing.
++                return false;
++            }
++            if (Volatile.Read(ref _krReads) != 1 || Volatile.Read(ref _krServing) != 1)
++            {
++                // Exactly one read is active, and the host's action is being served: the launch decision.
++                // With a nested read active, stopping the thread would strand it.
++                return false;
++            }
++            return KalaReachWithdraw(cancel: false);
++        }
++
++        // Take the key thread out of Asked or Waiting: the park's own loop, within the bound, which a stop of the read also runs
++        // (cancel true). Every change here is a revoke and a revoke is final: nothing in this class gives the right back, and the
++        // bound changes no state. A cancel that reads Waiting or Reading revokes with one exchange, whatever the thread did since the
++        // read (KalaReachRevokeByExchange), so it cannot be kept in a loop by a thread that changes the word at every pass; the
++        // park waits for a thread that is Reading to leave Reading, up to the bound (the named hold of the park). A cancel that reads
++        // Asked loses its swap at most once (only the reader's Ask writes Asked), and the bound ends a cancel only once the word is
++        // Stopping. True when the thread is not reading and will not read until asked, and the console is not closing. The
++        // guarantee holds until the next Ask: an action that parks and then enters a nested read can grant a new right with that
++        // read's head, so it parks again and then reads the guard before a later launch. Called only on the thread that serves the request.
++        private bool KalaReachWithdraw(bool cancel)
++        {
++            var clock = Stopwatch.StartNew();
++            while (true)
++            {
++                int word = Volatile.Read(ref _krState);
++                _krSeamReader?.Invoke("revoke");
++                if (cancel && (word == KrWaiting || word == KrReading))
++                {
++                    return KalaReachRevokeByExchange(clock);
++                }
++                switch (word)
++                {
++                    case KrIdle:
++                    case KrDone:
++                        return !_closingWaitHandle.WaitOne(0);
++                    case KrAsked:
++                        // A stale wake will find Idle and wait again.
++                        if (Interlocked.CompareExchange(ref _krState, KrIdle, KrAsked) == KrAsked)
++                        {
++                            return !_closingWaitHandle.WaitOne(0);
++                        }
++                        break;
++                    case KrWaiting:
++                        if (Interlocked.CompareExchange(ref _krState, KrStopping, KrWaiting) == KrWaiting)
++                        {
++                            _krStop.Set();
++                            return KalaReachAwaitStopped(clock);
++                        }
++                        break;
++                    case KrReading:
++                        // Only the park gets here (a cancel in Reading is the exchange above): it waits for the thread to leave
++                        // Reading, up to the bound, and revokes nothing.
++                        break;
++                    case KrClosed:
++                        return false;
++                }
++                // A cancel never leaves with a right standing: a swap from Asked that failed means the thread moved, so the bound ends a
++                // cancel only when the word read now is Stopping (or Idle, Done, Closed, which the switch above returns). Every other
++                // word is a right to revoke, and the next pass reads it and revokes it. The park (cancel false) ends at the bound with
++                // nothing changed.
++                if (clock.ElapsedMilliseconds >= _krParkBoundMs && (!cancel || Volatile.Read(ref _krState) == KrStopping))
++                {
++                    Interlocked.Increment(ref _krBounds);
++                    return false;
++                }
++                Thread.Yield();
++            }
++        }
++
++        // A cancel that read Waiting or Reading: ONE exchange to Stopping, whatever the thread did since the read, and the cancel acts
++        // on the word that the exchange replaced. Waiting: set the stop handle and wait up to the bound. Reading: return at once, the
++        // thread leaves Stopping itself (Idle, or Done when it holds keys). Done, Idle or Closed (the thread moved on after the read,
++        // and in none of them is it at an exit from Stopping): put that word back with a swap from Stopping, so that a key that the
++        // thread already queued stays Done and a close stays Closed; a close that wrote Closed meanwhile wins, since the swap then
++        // fails. Asked and Stopping cannot be replaced here (only the reader writes either, and the reader is in this call): no
++        // restore, the cancel waits for the thread as for a Stopping that it found. Each restore is a literal swap, never a swap
++        // whose new value is the word that was replaced.
++        private bool KalaReachRevokeByExchange(Stopwatch clock)
++        {
++            switch (Interlocked.Exchange(ref _krState, KrStopping))
++            {
++                case KrWaiting:
++                    _krStop.Set();
++                    return KalaReachAwaitStopped(clock);
++                case KrReading:
++                    return false;
++                case KrDone:
++                    Interlocked.CompareExchange(ref _krState, KrDone, KrStopping);
++                    return !_closingWaitHandle.WaitOne(0);
++                case KrIdle:
++                    Interlocked.CompareExchange(ref _krState, KrIdle, KrStopping);
++                    return !_closingWaitHandle.WaitOne(0);
++                case KrClosed:
++                    Interlocked.CompareExchange(ref _krState, KrClosed, KrStopping);
++                    return false;
++                default:
++                    return KalaReachAwaitStopped(clock);
++            }
++        }
++
++        // The reader has set Stopping. It waits for the thread to reach Idle, up to the bound, then reads the word once and
++        // changes nothing: Stopping stays, and the thread leaves it.
++        private bool KalaReachAwaitStopped(Stopwatch clock)
++        {
++            while (Volatile.Read(ref _krState) != KrIdle)
++            {
++                if (Volatile.Read(ref _krState) == KrClosed)
++                {
++                    return false;
++                }
++                if (clock.ElapsedMilliseconds >= _krParkBoundMs)
++                {
++                    Interlocked.Increment(ref _krBounds);
++                    break;
++                }
++                Thread.Yield();
++            }
++            _krSeamReader?.Invoke("bound");
++            return Volatile.Read(ref _krState) == KrIdle && !_closingWaitHandle.WaitOne(0);
++        }
++
++        /// <summary>
++        /// Attach a stream to a reader thread of its own. The thread starts here, keeps one blocking Read of the stream
++        /// pending while fewer than 64 KiB wait in its queue, and ends when the reader is disposed (the detach); it is a
++        /// background thread and never holds the process open. The stream is the caller's: it closes it, which ends a read in flight.
++        /// </summary>
++        public static KalaReachStampedReader KalaReachAttachStream(Stream stream)
++        {
++            return KalaReachAttachStream(stream, 64 * 1024);
++        }
++
++        internal static KalaReachStampedReader KalaReachAttachStream(Stream stream, int capacity)
++        {
++            return new KalaReachStampedReader(stream.Read, capacity);
++        }
++
++        internal static void KalaReachWakeSingleton()
++        {
++            _singleton?.KalaReachWake();
++        }
++
++        // The host has work for the reader: record it, then hint.
++        internal void KalaReachWake()
++        {
++            Interlocked.Exchange(ref _krDeferred, 1);
++            _krRequest.Set();
++        }
++
++        // ---- the console attach ---------------------------------------------------------------
++
++        [StructLayout(LayoutKind.Explicit, Size = 20)]
++        private struct KrInputRecord
++        {
++            [FieldOffset(0)] public ushort EventType;
++            [FieldOffset(4)] public int KeyDown;
++            [FieldOffset(8)] public ushort RepeatCount;
++            [FieldOffset(10)] public ushort VirtualKey;
++            [FieldOffset(14)] public ushort Char;
++        }
++
++        [DllImport("kernel32.dll", SetLastError = true)]
++        private static extern bool PeekConsoleInputW(IntPtr handle, [Out] KrInputRecord[] buffer, uint length, out uint read);
++
++        [DllImport("kernel32.dll", SetLastError = true)]
++        private static extern bool GetConsoleMode(IntPtr handle, out uint mode);
++
++        private const ushort KrKeyEvent = 1;
++        private const int KrPeekCapacity = 256;
++
++        // True when a record that ReadKey of the runtime returns is in the console. The filter is a
++        // superset of both predicates in the supported runtimes: a key-down that is not Shift, Control,
++        // Alt, Caps Lock, Num Lock or Scroll Lock (or that carries a character), and an Alt key-up that
++        // carries a character. The records that the runtime's ReadKey then skips count too (an Alt key-down with a numpad or
++        // navigation key and, on .NET 9 and 10, a modifier key-down that carries a character): the thread waits inside the
++        // runtime's ReadKey until the next record that it returns (see KalaReachInputPending). A key-up alone is clear. A full
++        // buffer or a failed call counts.
++        internal static bool KalaReachPeekConsole(IntPtr handle)
++        {
++            var buffer = new KrInputRecord[KrPeekCapacity];
++            if (!PeekConsoleInputW(handle, buffer, KrPeekCapacity, out uint read))
++            {
++                return true;
++            }
++            if (read >= KrPeekCapacity)
++            {
++                return true;
++            }
++            for (int i = 0; i < read; i++)
++            {
++                if (KalaReachIsReadKeyRecord(buffer[i].EventType, buffer[i].KeyDown, buffer[i].VirtualKey, buffer[i].Char))
++                {
++                    return true;
++                }
++            }
++            return false;
++        }
++
++        // The predicate of the runtime's ReadKey, copied from System.Console's ConsolePal.Windows.cs (dotnet/runtime). The file is one text at
++        // the tags v8.0.0, v8.0.32 and v8.0.33 (.NET 8, PowerShell 7.4) and another one text at v9.0.0, v9.0.21, v9.0.22, v10.0.0, v10.0.13 and
++        // v10.0.15 (.NET 9, PowerShell 7.5, and .NET 10, PowerShell 7.6). No qualified PowerShell line runs on .NET 11.
++        //
++        // .NET 9 and 10, IsReadKeyEvent, the one predicate of ReadKey and KeyAvailable:
++        //   a record that is not a key event is skipped;
++        //   a key-up is returned only when its virtual key is Alt (0x12) and its character is not 0;
++        //   a key-down is skipped when its virtual key is 0x10 to 0x12, 0x14, 0x90 or 0x91 and, while an Alt key is held, when the key is
++        //   NumPad0 to NumPad9 or, with the enhanced-key flag clear, Clear, Insert or PageUp to DownArrow; any other key-down is returned.
++        // .NET 8, ReadKey: a key-up is skipped unless its virtual key is Alt; a record whose character is 0 and whose virtual key is 0x10 to
++        //   0x12, 0x14, 0x90 or 0x91 is skipped (so a modifier key-down that carries a character is returned); while an Alt key is held,
++        //   NumPad0 to NumPad9, Clear, Insert and PageUp to DownArrow are skipped with or without the enhanced-key flag.
++        // .NET 8, KeyAvailable: it removes the first record unless that record is a key-down whose virtual key is not 0x10 to 0x12, 0x14,
++        //   0x90 or 0x91; so it removes an Alt key-up that carries a character, which ReadKey returns, and it answers true for an Alt key-down
++        //   with a numpad or navigation key, which ReadKey skips. On .NET 9 and 10 it removes only the records that ReadKey skips.
++        // The cache, the same on every line: a key-down whose repeat count is above 1 is kept in a static record with the count lowered by one.
++        //   While the record stands, KeyAvailable answers true without a look at the console and ReadKey returns the record again, until its
++        //   count has reached 0 (a record of repeat count N above 1 is returned N + 1 times in all). The console's peek does not see it.
++        //
++        // This filter counts every record that a ReadKey of a supported line returns. It also counts two kinds that a ReadKey skips: an Alt
++        // key-down with a numpad or navigation key (see KalaReachInputPending), and, on .NET 9 and 10, a modifier key-down that carries a
++        // character (only the .NET 8 ReadKey returns it). The key thread then waits in the runtime's ReadKey as for the first kind.
++        internal static bool KalaReachIsReadKeyRecord(ushort eventType, int keyDown, ushort vk, ushort ch)
++        {
++            if (eventType != KrKeyEvent)
++            {
++                return false;
++            }
++            if (keyDown != 0)
++            {
++                // A modifier key-down is a key only when it carries a character: the .NET 8 ReadKey returns that record.
++                return ch != 0 || !((vk >= 0x10 && vk <= 0x12) || vk == 0x14 || vk == 0x90 || vk == 0x91);
++            }
++            return vk == 0x12 && ch != 0;
++        }
++
++        // Wrap the console's input handle (the handle the runtime reads) so the key thread can wait on
++        // it, if the console is the one the platform created (not a mock that replaced it), this is a real
++        // console and nothing overrides ReadKey. Run on every ReadLine; it acts once.
++        private void KalaReachAttachConsole()
++        {
++            if (_krInput != null || !_krWindows || !ReferenceEquals(_console, _krPlatformConsole) || VirtualTerminal.KalaReachReadKeyOverridden)
++            {
++                return;
++            }
++            IntPtr handle = PlatformWindows.GetStdHandle((uint)PlatformWindows.StandardHandleId.Input);
++            if (handle == IntPtr.Zero || handle == PlatformWindows.INVALID_HANDLE_VALUE
++                || PlatformWindows.GetFileType(handle) != PlatformWindows.FILE_TYPE_CHAR
++                || !GetConsoleMode(handle, out uint _))
++            {
++                return;
++            }
++            var wait = new ManualResetEvent(false) { SafeWaitHandle = new SafeWaitHandle(handle, ownsHandle: false) };
++            _krPeek = () => KalaReachPeekConsole(handle);
++            Volatile.Write(ref _krInput, wait);
++        }
++
++        // ---- the thread side ------------------------------------------------------------------
++
++        // Called by the key thread in the branch where upstream blocks in the console's ReadKey. The
++        // state is Reading. Returns true with the state Reading and a key available to read; false when
++        // the thread was parked or the console is closing (the caller then ends the read with no key).
++        private bool KalaReachAwaitConsole()
++        {
++            var handles = new WaitHandle[] { _krInput, _closingWaitHandle, _krStop };
++            while (true)
++            {
++                _charMapPendingPublish();
++                if (Interlocked.CompareExchange(ref _krState, KrWaiting, KrReading) != KrReading)
++                {
++                    // A cancel revoked the right while this thread was reading (Reading to Stopping), or the console closes.
++                    KalaReachLeaveStopping();
++                    return false;
++                }
++                // The reader sets the pending flag and then reads the state; this thread sets the
++                // state and then reads the flag. At least one sees the other.
++                if (Volatile.Read(ref _krDeferred) != 0)
++                {
++                    _krRequest.Set();
++                }
++                while (true)
++                {
++                    int id = WaitHandle.WaitAny(handles);
++                    _krSeamGate?.Invoke("woke");
++                    if (id == 1)
++                    {
++                        Interlocked.Exchange(ref _krState, KrClosed);
++                        return false;
++                    }
++                    int state = Volatile.Read(ref _krState);
++                    if (state == KrClosed)
++                    {
++                        return false;
++                    }
++                    if (state == KrStopping)
++                    {
++                        KalaReachLeaveStopping();
++                        return false;
++                    }
++                    if (state != KrWaiting || id != 0)
++                    {
++                        continue; // a hint for a state it does not belong to
++                    }
++                    if (Interlocked.CompareExchange(ref _krState, KrReading, KrWaiting) != KrWaiting)
++                    {
++                        continue; // the reader changed the state first: read it again
++                    }
++                    // A record that ReadKey returns is read; a record that is no key is discarded by KeyAvailable (see its note).
++                    if (KalaReachKeyAvailable())
++                    {
++                        return true;
++                    }
++                    break; // a record that is no key: back to Waiting
++                }
++            }
++        }
++
++        // The thread's way out of Stopping when it holds nothing: Idle, and a hint to the reader. The reader's only write from
++        // Stopping is the cancel's restore, which runs only when the word it replaced was Done, Idle or Closed, a word at which the
++        // thread is at none of its exits from Stopping, so the compare-and-swap cannot lose to the reader; it loses only to the
++        // console closing. The reader's Ask fails while the word says Stopping, so the hint makes the next Ask prompt (without it,
++        // the next tick would).
++        private void KalaReachLeaveStopping()
++        {
++            if (Interlocked.CompareExchange(ref _krState, KrIdle, KrStopping) == KrStopping)
++            {
++                _krRequest.Set();
++            }
++        }
++
++        // The thread publishes what its character map holds; the reader never reads the map.
++        private void _charMapPendingPublish()
++        {
++            Volatile.Write(ref _krMapPending, _charMap.HoldsInput ? 1 : 0);
++        }
++    }
++}

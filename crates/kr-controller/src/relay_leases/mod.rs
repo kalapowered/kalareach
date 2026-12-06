@@ -867,9 +867,39 @@ impl RelayKeeper {
         DoctorCheck::new("relay-leases", title, status, detail, remedy)
     }
 
-    /// What `kr doctor` says of a host that selects no relay lease service.
+    /// What `kr doctor` says of a host that keeps no relay lease: one whose document selects no
+    /// relay lease service, or one whose route is closed. `closed` is the closure when there is
+    /// one, and `selected` whether the document selects the service.
     #[must_use]
-    pub fn unconfigured_check() -> DoctorCheck {
+    pub fn unconfigured_check(
+        closed: Option<&crate::service::net::platform_proxy::Closed>,
+        selected: bool,
+    ) -> DoctorCheck {
+        match (closed, selected) {
+            (Some(closed), true) => {
+                return closed.unreached_check(
+                    "relay-leases",
+                    "This host keeps a relay lease for each paired device",
+                    "the relay lease service this host's configuration selects is not reached, ",
+                    ", so this host asks for no lease, and the leases it holds run out",
+                );
+            }
+            // No device reaches a host that is not on the network, so the sentence that says one
+            // does is not told on a closed route.
+            (Some(closed), false) => {
+                return DoctorCheck::new(
+                    "relay-leases",
+                    "This host keeps a relay lease for each paired device",
+                    DoctorStatus::NotApplicable,
+                    closed.tail_in(Sentence::new().stated(
+                        "no relay lease service is selected, so this host asks for no \
+                             lease; no device reaches this host, ",
+                    )),
+                    None,
+                );
+            }
+            (None, _) => {}
+        }
         DoctorCheck::new(
             "relay-leases",
             "This host keeps a relay lease for each paired device",
@@ -2196,14 +2226,20 @@ fn forget_unknown(shared: &Shared, lease: RelayLeaseId) {
 /// truncate and goes on.
 #[cfg(all(test, windows))]
 mod a_previous_holder_that_is_letting_go {
-    use super::record::{Kept, RELAY_LEASE_RECORD, Record};
+    use super::record::{RELAY_LEASE_RECORD, Record};
 
     #[test]
     fn the_open_succeeds_and_reads_what_the_previous_holder_committed() {
         let directory = tempfile::tempdir().expect("a directory");
         let database = directory.path().join(RELAY_LEASE_RECORD);
         kr_flush::release::assert_an_open_succeeds_while_a_holder_maps_the_index(&database, || {
-            Record::open(directory.path(), Kept::Nothing).map(drop)
+            Record::open_for(
+                directory.path(),
+                &crate::config::declared::Declared::default(),
+                false,
+                &[0; 32],
+            )
+            .map(drop)
         });
     }
 }

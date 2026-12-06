@@ -482,6 +482,8 @@ impl Scene {
     async fn around(owner: DeviceKeys, host: Host) -> Self {
         let (device, record) = recipient(&host, &owner).await;
         let (session_id, _) = an_open_session(&host);
+        // A share is issued only for a session whose worker the host has reached.
+        net_support::reach_the_worker_of(&host, session_id).await;
         let issuer_faults = Arc::new(Faults::default());
         let phone_faults = Arc::new(Faults::default());
         let environment = host.tree().environment();
@@ -512,6 +514,12 @@ impl Scene {
 
     /// The person's computer, started again over the same data directory: a new backend and a new
     /// connection that loses nothing.
+    /// Takes out of the host's directory the worker that `around` listed: nothing runs behind it, so
+    /// a revocation made while it is listed waits for an acknowledgement it never gives.
+    async fn let_the_worker_go(&self) {
+        net_support::let_the_worker_go(&self.host, self.session_id, true).await;
+    }
+
     async fn restart_issuer(&mut self) {
         let data = Arc::clone(&self.issuer.data);
         let faults = Arc::new(Faults::default());

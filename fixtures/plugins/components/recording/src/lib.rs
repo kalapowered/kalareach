@@ -2,8 +2,8 @@
 //!
 //! The worker does not read a component's document, so a case that wants to know what the worker
 //! offered a component asks the component. This one counts what it was asked to do and keeps, for
-//! each of the last eight events it observed, where the event came from, the request identifier it
-//! carried, how long it was and a digest of its bytes, and the identifiers of the last thirty-two
+//! each of the last sixty-four events it observed, where the event came from, the request identifier
+//! it carried, how long it was and a digest of its bytes, and the identifiers of the last thirty-two
 //! requests it was offered, however many events came after them. It also keeps what it reads of its
 //! binding and of the draft's attachments when it is asked for its checkpoint, so that a case reads
 //! what the worker told it. Its checkpoint is that account, in text, so
@@ -16,6 +16,7 @@
 //! | `!spin-observe` | never returns from `observe` |
 //! | `!spin-snapshot` | never returns from the next `snapshot` |
 //! | `!trap` | traps in `observe` |
+//! | `!decline` | declines the event: `observe` answers with a refusal |
 //!
 //! Any other bytes are recorded and nothing else happens.
 
@@ -47,7 +48,7 @@ use kalareach::plugin::types::ActionToken;
 use kalareach::plugin::upstream::{self, Activity};
 
 /// How many events the account keeps.
-const KEPT: usize = 8;
+const KEPT: usize = 64;
 
 /// How many request identifiers the account keeps.
 const KEPT_REQUESTS: usize = 32;
@@ -176,6 +177,9 @@ impl Guest for Component {
         }
         if holds(&event.bytes, b"!trap") {
             core::arch::wasm32::unreachable();
+        }
+        if holds(&event.bytes, b"!decline") {
+            return Err(Fault::Refused("this event is declined".to_string()));
         }
         draw("observed", state.observes)
     }

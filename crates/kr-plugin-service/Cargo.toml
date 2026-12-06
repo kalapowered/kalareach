@@ -22,8 +22,11 @@ thiserror.workspace = true
 tokio.workspace = true
 
 [features]
-# The hold a test uses to stop the task that writes offered events between taking an event off the
-# queue and writing it. It compiles to nothing without this feature, and no shipped build enables it.
+# What a test uses that no shipped build needs: the hold that stops the task that writes offered
+# events between taking an event off the queue and writing it, a way to name a registration number
+# for a request that no registration stands behind, and a way to read the number of the live
+# registration of a client the test does not own. It compiles to nothing without this feature, and
+# no shipped build enables it.
 testing = []
 
 [dev-dependencies]

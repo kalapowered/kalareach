@@ -312,7 +312,7 @@ fn the_pass_at_a_start_takes_the_settled_reading_before_the_transaction_and_the_
     };
     let standing = text_of("service/standing.rs");
     let pass = standing
-        .split("pub(crate) fn give_starts_at_start(")
+        .split("pub(crate) async fn give_starts_at_start(")
         .nth(1)
         .expect("the controller's pass")
         .split("\n    }\n")

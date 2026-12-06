@@ -167,7 +167,7 @@ configuration file this host reads.
 
 | Rule | What it means |
 | --- | --- |
-| `version` | The schema version, 4. A document at version 1, 2 or 3 is read as one at version 4 with the sections it lacks left out, and the next edit writes it at version 4. A document at version 5 is read the same way, and edited under the rules of its level, when it holds no member of `ceilings` this build lacks, in any form; one that holds such a member is refused whole, as a document with a misspelled key is. A document declaring any other version is left exactly as it is, nothing is read out of it, the host fails closed until it is put right, and `kr doctor` reports the version it found and what to do |
+| `version` | The schema version, 6. A document at version 1, 2, 3, 4 or 5 is read as one at version 6 with the sections it lacks left out, and the next edit writes it at version 6. A document at version 7 is read the same way, and edited under the rules of its level, when it holds no member inside a section it reads that this build lacks, in any form; one that holds such a member is refused whole, as a document with a misspelled key is. A document declaring any other version is left exactly as it is, nothing is read out of it, the host fails closed until it is put right, and `kr doctor` reports the version it found and what to do |
 | `level` | The highest level among the sections the document holds that arrived with a level. A writer sets it, and a document that states none is at level 1. See "Levels" below |
 | `revision` | Rises by one with each validated edit. An edit names the revision it was built on and is refused if another writer moved it first, so no edit silently erases another |
 | 64 KiB | The most of the document that is ever read. A larger file is not one of ours and is refused rather than parsed |
@@ -253,8 +253,8 @@ the description the service publishes of itself and writes the eight settings a 
 origins of the authority feed, the mailbox and the relay lease service) as one validated revision
 of this document, at the level the sections then need; `kr host network --clear` takes them out. It
 leaves `network.bind_address`, `network.relay_trust_anchors`, `network.relay_only`,
-`network.local_discovery`, `network.mainline_dht` and `network.proxy_url` and every other section as
-they are, because those are the machine's own, and it does not replace a value the document holds
+`network.local_discovery`, `network.mainline_dht`, `network.proxy_url` and
+`network.platform_proxy` and every other section as they are, because those are the machine's own, and it does not replace a value the document holds
 without `--replace`. No relay or discovery address is compiled into the release, which pins only the
 managed service's origin and the key it signs its description with: a relay added to the service
 reaches a host when its person joins again with `--replace`, and the daemon never rewrites the
@@ -290,7 +290,8 @@ document. The fields below remain the whole contract for a document written by h
 | `network.local_discovery` | discovery of peers on the local network | `true` or `false` |
 | `network.mainline_dht` | the public Mainline DHT, which carries no KalaReach service guarantee | `true` or `false` |
 | `network.proxy_url` | the HTTP proxy this host's connections to services go through: the endpoint's relay connection, relay latency probe, captive-portal check and Pkarr servers, the rendezvous, delivery and webhooks, mail submission, the managed voice broker and account service, backups to the managed storage service, the authority feed, the mailbox service, the relay lease service, the model's files, and plugin repositories; the host's own name lookups do not use it, and absent everything goes directly | an absolute `http` or `https` origin, with no user information, no path and no trailing slash |
-| `voice.broker_origin` | the managed broker this host starts a device's voice session at, through the proxy `network.proxy_url` selects | an absolute `https` origin, or an `http` origin on `localhost`, `127.0.0.1` or `[::1]`, of at most 128 bytes, in lower case, with no path and no port its scheme already implies; a plain-HTTP origin cannot be combined with `network.proxy_url`, because the proxy would carry the account token in clear text |
+| `network.platform_proxy` | whether this host follows the proxy this machine's own settings name when `network.proxy_url` names none: on macOS the network settings, on Windows the user's Internet settings; it governs the same routes as `network.proxy_url`, and this host reads no proxy setting on Linux, where a proxy is named in `network.proxy_url`; absent means `false` | `true` or `false` |
+| `voice.broker_origin` | the managed broker this host starts a device's voice session at, through the proxy `network.proxy_url` selects | an absolute `https` origin, or an `http` origin on `localhost`, `127.0.0.1` or `[::1]`, of at most 128 bytes, in lower case, with no path and no port its scheme already implies; a plain-HTTP origin cannot be combined with `network.proxy_url` or with `network.platform_proxy` set to `true`, because the proxy would carry the account token in clear text |
 | `own_voice.provider` | the provider whose account this host's own voice calls run on, with the key its owner holds in the host's secret store, in place of the managed broker; a section of level 9, so a release that reads level 8 ignores it and builds the broker the document also names, and a document that names both a provider here and `voice.broker_origin` is refused by a release at level 9 | `openai_live`, or null or absent for no provider |
 | `storage.origin` | the managed storage service this host uploads its backups to | an `https` origin, or an `http` origin on a loopback address, in the spelling a gateway origin has, with no path and no trailing slash; the daemon refuses to start unless it is the managed account service |
 | `authority.origin` | the authority feed this host reads its remote revocations from, and where it reads its own mailbox, in which a remote owner announces a change to the feed; a section of level 2: a release that reads level 1 ignores it, and its host takes a device's revocation only from the owner at the machine | an `https` origin, or an `http` origin on a loopback address, in the spelling a gateway origin has, with no path and no trailing slash |
@@ -368,12 +369,61 @@ What only the start can find out, a trust anchor file that is missing or empty o
 somebody else holds, stops the start with the key named, rather than leaving a host that appears to
 run and cannot be reached.
 
+### The platform's proxy
+
+`network.platform_proxy` set to `true` makes this host follow, once, when it starts, the proxy that
+this machine's own settings name: the network settings on macOS and the Internet settings of the
+user the daemon runs as on Windows. `network.proxy_url` comes first: when the document names a
+proxy, the platform is not consulted. With the key absent or `false` the platform is not read for
+the route. No proxy environment variable is read in any case, and this host reads no proxy setting
+on Linux, where a proxy is named in `network.proxy_url`. The key is this machine's own choice: no
+invitation or host bundle carries it, and a change applies when the daemon starts again.
+
+This host follows the HTTPS entry of the setting, and one proxy serves every request it sends. The
+bypass list (`ExceptionsList` on macOS, `ProxyOverride` on Windows) is not applied, so a request to
+a service on this machine's own network goes through the proxy like any other. A proxy
+auto-configuration script is not run, and an entry for another protocol alone is not used.
+
+On Windows the plain values are those of the user the daemon runs as, or of this machine where the
+policy `ProxySettingsPerUser` is 0. This host also reads the connection record that sits beside
+them, `Connections\DefaultConnectionSettings`, and uses it only when its version is 70, whatever
+bytes follow the script address that it holds. The record can switch on the proxy that `ProxyServer`
+names when `ProxyEnable` does not, and it never removes a proxy or a script that the plain values
+name. It adds no address, and it counts only for what it switches on. A proxy or a script that the
+record switches on must match the plain value of the same name, `ProxyServer` or `AutoConfigURL`:
+where that value is missing or differs, the route closes. A proxy that the plain values switch on,
+or a script address that they name, closes the route when the record's flag for it is off. An
+address that the record holds with its flag off is a stale string and is ignored. A manual proxy
+that is switched on with no server closes the route whatever the record says. The record is not
+used when its version is another, when it is cut short, when a length in it runs past its data, or
+when its text is not ASCII: the plain values decide, and where they name nothing the route closes
+as a setting this host cannot read. A value over 64 KiB, the record or any other, closes the route
+as a setting this host cannot read, whatever the plain values name, and so does a `ProxyServer`,
+`AutoConfigURL` or `ProxyOverride` string of an odd number of bytes, which is not text. This host
+does not read the record's flag for automatic proxy discovery, so on Windows `kr doctor` gives no
+note about it, and a proxy that only discovery would name is not used.
+
+A setting this host cannot follow closes its route when it starts: a script, a SOCKS proxy with no
+HTTPS entry, an address this host cannot use as a proxy, an address that carries a user name or a
+password, a setting it cannot read, and the key set on a platform with no reader. A closed route is
+an outage of every service. This host sends nothing to any service, and nothing goes around the
+proxy. Credentials and leases still expire, and local backup production stops as well as uploads.
+The daemon keeps running and answers `kr doctor`, which gives the reason in the
+`configuration-route` check and what to do in the `configuration-proxy` check. The route stays
+closed until the daemon starts again, also when the machine's setting is put right in the meantime.
+Put the setting right, name the proxy in `network.proxy_url` or set the key to `false`, then run
+`kr host stop`; the daemon uses the change from its next start.
+
+A plain-HTTP `voice.broker_origin` is refused while the key is `true`, because the proxy this
+machine names would carry the account token in clear text.
+
 ### The proxy login
 
 A proxy that asks for a sign-in gets a user name and a password by HTTP Basic authentication and by
 no other method. The address in `network.proxy_url` names no user and no password. The login is kept
-in this host's secret store, under one item for the proxy the document names, and the daemon reads
-it once, when it starts. It is never in the document, a backup, an answer or a log.
+in this host's secret store, under one item for the proxy the route goes through, whether
+`network.proxy_url` names it or this host follows it from the machine's settings, and the daemon
+reads it once, when it starts. It is never in the document, a backup, an answer or a log.
 
 `kr host network --proxy-login --proxy-credential-file <file>` sends the login to the daemon, which
 is the only process that writes the store; `network.proxy_login.set` is the method it calls, and `kr
@@ -382,7 +432,10 @@ host network --proxy-logout` calls `network.proxy_login.clear`. The file holds o
 a control character or more than 255 bytes. Both commands answer that the change applies when the
 daemon starts again: run `kr host stop` from outside a KalaReach session, and the daemon starts
 again at the next `kr new` when `kr host startup` chose `service` or `standalone`. A login stored
-for another proxy is not used.
+for another proxy is not used: the item records the address of the proxy it was made for, and a
+proxy at another scheme, host or port gets none, a followed proxy included; `kr doctor` says that
+the login was made for another proxy. A login sent to an `http` proxy goes in clear, and `kr doctor`
+says so.
 
 The daemon tries the proxy once when it starts, with one `CONNECT` to the first relay, Pkarr server
 or service address the document names. A proxy that asks for a login this host does not hold, that
@@ -1595,13 +1648,16 @@ binding's life.
 The worker also feeds the components it registered. The terminal's read loop and the gateway's
 reader push what a component may observe onto a 4 MiB lane and carry on, and a task of the worker's
 link makes the calls, so nothing on the terminal waits for a component. What a ready component
-misses is counted, and it is asked for a fresh snapshot before it is offered anything else. The
-worker takes no state from a component and restores nothing into one. A component that is registered
-again, after the runtime was replaced for example, is a new instance: the worker gives it each
-request the broker still holds as unanswered (pending, or claimed for a rich answer that nothing
-marks as sent), once each, in the order the broker recorded them, and
-queues the requests nobody decoded to be decoded again. `docs/plugins/runtime.md` has the calls, the
-bounds and the order.
+misses is counted, and it is asked for a fresh snapshot before it is offered anything else. A
+component that is registered again, after the runtime was replaced for example, is a new instance:
+the worker gives it each request the broker still holds as unanswered (pending, or claimed for a
+rich answer that nothing marks as sent), once each, in the order the broker recorded them, and
+queues the requests nobody decoded to be decoded again. Where the host writes consumed positions
+(its writer is open only when every worker level the build retains speaks the fourth protocol), the
+worker also keeps a window of what each binding was offered and a checkpoint of its state with the
+position it covers, restores that state into the new instance and replays the window above the
+position, and falls back to the baseline above when the replay cannot be shown to hold.
+`docs/plugins/runtime.md` has the calls, the bounds and the order.
 
 The worker also asks a component to decode the native requests it records, for a binding whose
 package ships a component and is trusted to decode the request's method; the connector's table reads
@@ -8643,6 +8699,9 @@ judge. Until then the registry is the restored one, a device an owner revoked th
 after the copy is live in it, and the list may belong to a registry that an earlier restore left
 behind; a confirmation would end the refusal that holds it back. The refusal says so, the doctor's
 `restored-policy` check says it until the scan is done, and the host asks its feed again by itself.
+A host whose route to its services is closed, or that started over a configuration document it
+cannot use, reads no feed in that run and does not retry: it asks its feed only after a start with
+the route open or over a document it can use.
 A request whose issuer's standing the host cannot decide, because the clock lost its continuity,
 waits and does not hold the confirmation back: what it names is owed, and the refusal names those
 devices and shares. The feed check of `kr doctor` names the issuing device. A reboot of the machine

@@ -928,6 +928,11 @@ async fn kr_req_12_18_no_channel_holds_a_recovery_open() {
 /// KR-REQ-12.18: a channel is served only for a version its table is qualified for, and the
 /// version is the one a signed record names for the executable's digest: a version outside the
 /// table's range, or an executable no record names, has its channel closed unread.
+///
+/// KR-REQ-12.24: a version outside the table's range, and no version at all, each leave the channel
+/// closed unread and refused as an unsupported capability, and the channel of the qualified version
+/// is served. The package is a fixture Claude Code package, not the shipped one, and the case
+/// checks the refusal's code, not its words.
 #[tokio::test]
 async fn kr_req_12_18_a_channel_is_served_only_for_a_version_its_table_is_qualified_for() {
     let broker = memory_broker();

@@ -1831,7 +1831,14 @@ pub mod configuration {
     /// host may do as the budgets do, so a release that lacks them refuses a document that holds
     /// them whole, and a switch to such a release is refused while the document holds the member
     /// ([`FIRST_VERSION_WITH_LIMITS`]).
-    pub const VERSION: u64 = 5;
+    ///
+    /// Version 6 is where the platform proxy switch arrived (`network.platform_proxy`). A host that
+    /// follows its machine's proxy settings sends requests the way a release without the member
+    /// does not, so a release that lacks it must not read the document as one without it. A
+    /// release before this one reads a document at version 6 as one at the version it reads
+    /// through, and refuses it whole when it holds the member. The member is written only when
+    /// the owner set it, so the document of a host that never did is read by both.
+    pub const VERSION: u64 = 6;
 
     /// The first version of the document that may hold `ceilings.limits`.
     ///
@@ -1858,18 +1865,44 @@ pub mod configuration {
             .is_some())
     }
 
+    /// The first version of the document that may hold `network.platform_proxy`.
+    ///
+    /// A release whose manifest lists the configuration store below this version does not read
+    /// the member, so an update to it is refused while a document or an accepted copy holds it,
+    /// in any form.
+    pub const FIRST_VERSION_WITH_PLATFORM_PROXY: u64 = 6;
+
+    /// Whether the document `text` has a `platform_proxy` member in its `network`, in any form: a
+    /// value, `null` or an empty object.
+    ///
+    /// A release that lists the configuration store below [`FIRST_VERSION_WITH_PLATFORM_PROXY`]
+    /// refuses a document that names the member whole, whatever it holds, so the updater asks
+    /// whether the member is there and not what this build would make of it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the reason when `text` is not JSON: whether it names the member is not known.
+    pub fn holds_platform_proxy(text: &[u8]) -> Result<bool, serde_json::Error> {
+        let document: serde_json::Value = serde_json::from_slice(text)?;
+        Ok(document
+            .get("network")
+            .and_then(|network| network.get("platform_proxy"))
+            .is_some())
+    }
+
     /// The newest version above [`VERSION`] that this build reads without writing it.
     ///
     /// A document at that version is read strictly, as one at [`VERSION`]: a member this build
     /// does not know inside a member it reads, at any depth, makes the document unusable whole and
     /// leaves it as it is, as it does at every version, and nothing is read out of it. (A document
     /// above this build's level has its unknown top-level sections ignored and counted before that
-    /// read.) The release that writes that version adds members that narrow what a host may do,
-    /// so this build never reads past one: a document it cannot read is not read as no document,
-    /// and the copy of the accepted document that the registry keeps is held to the same rule (a
-    /// daemon does not start over a copy it cannot read). A document that holds none of those
-    /// members is the document this build writes, and the next edit writes it at [`VERSION`].
-    pub const READS_THROUGH: u64 = 6;
+    /// read.) The release that writes that version adds members that narrow or redirect what a
+    /// host may do, so this build never reads past one: a document it cannot read is not read as
+    /// no document, and the copy of the accepted document that the registry keeps is held to the
+    /// same rule (a daemon does not start over a copy it cannot read). A document that holds none
+    /// of those members is the document this build writes, and the next edit writes it at
+    /// [`VERSION`].
+    pub const READS_THROUGH: u64 = 7;
 
     /// The oldest version this build reads and brings forward.
     ///
@@ -2825,6 +2858,20 @@ pub mod configuration {
         /// login the proxy asks for is stored with `kr host network --proxy-login
         /// --proxy-credential-file <file>`.
         pub proxy_url: Nullable<String>,
+        /// Whether this host follows the proxy this machine's own settings name when
+        /// `network.proxy_url` names none: on macOS the network settings, on Windows the user's
+        /// Internet settings. It governs the same routes as `network.proxy_url`. This host reads no
+        /// proxy setting on Linux, where a proxy is named in `network.proxy_url`. Absent means
+        /// false, and an absent key is not written. It is this machine's own choice: no invitation
+        /// or host bundle carries it.
+        #[serde(default, skip_serializing_if = "is_unset")]
+        pub platform_proxy: Nullable<bool>,
+    }
+
+    /// Whether a switch is absent, which is the one state that is left out of the written document,
+    /// so that a release that does not know the key reads the document of a host that never set it.
+    fn is_unset(value: &Nullable<bool>) -> bool {
+        !value.is_present()
     }
 
     impl NetworkSelection {
@@ -2893,6 +2940,13 @@ pub mod configuration {
         pub fn proxy_url(&self) -> Option<&str> {
             self.proxy_url.as_ref().map(String::as_str)
         }
+
+        /// Whether this host follows the proxy its machine's own settings name, when
+        /// `network.proxy_url` names none.
+        #[must_use]
+        pub fn platform_proxy(&self) -> bool {
+            self.platform_proxy.0.unwrap_or(false)
+        }
     }
 
     /// The managed voice broker this host starts its paired devices' calls at.
@@ -2907,7 +2961,8 @@ pub mod configuration {
         /// The broker's origin: an absolute `https` address, or an `http` one on `localhost`,
         /// `127.0.0.1` or `[::1]`, of at most 128 bytes, in lower case, with no path, no trailing
         /// slash and no port its scheme already implies. An `http` origin cannot be combined with
-        /// `network.proxy_url`, because a proxy would carry the account token in clear text.
+        /// `network.proxy_url` or with `network.platform_proxy` set to true, because a proxy would
+        /// carry the account token in clear text.
         pub broker_origin: Nullable<String>,
     }
 
@@ -3512,6 +3567,32 @@ pub mod configuration {
         pub newer: Option<Newer>,
     }
 
+    /// What the host configuration says about ACP mode for one package.
+    ///
+    /// The answer comes from the document and starts nothing: it is the switch's value, and the
+    /// caller that starts an agent is the one that acts on it.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum AcpAnswer {
+        /// The document lists the package.
+        On,
+        /// The package does not start in ACP mode, for the cause named.
+        Off(AcpCause),
+    }
+
+    /// Why a package is not on for ACP mode.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum AcpCause {
+        /// No package is listed: there is no document, the document has no `acp` section, or its
+        /// list is null or empty.
+        NothingListed,
+        /// The document lists packages and this one is not among them.
+        NotListed,
+        /// The host cannot use the document, so it fails closed and no package is on. The state is
+        /// one of the three that [`DocumentState::is_a_problem`] names: an unknown version, an
+        /// unreadable file or an invalid document.
+        DocumentUnusable(DocumentState),
+    }
+
     impl Loaded {
         /// Returns true when the host fails closed because it cannot use the document: the one
         /// predicate every consumer asks, [`DocumentState::is_a_problem`].
@@ -3562,6 +3643,28 @@ pub mod configuration {
                 enabled_source,
                 on_battery,
                 on_battery_source,
+            }
+        }
+
+        /// Returns whether the document lets one package start in ACP mode, and the cause when it
+        /// does not.
+        ///
+        /// A document in a state that `DocumentState::is_a_problem` names answers off with that
+        /// state, whatever its bytes hold. A package is on only when the list names it exactly.
+        #[must_use]
+        pub fn acp_answer(&self, package: &str) -> AcpAnswer {
+            if self.fails_closed() {
+                return AcpAnswer::Off(AcpCause::DocumentUnusable(self.status.state));
+            }
+            let Some(document) = self.document.as_ref() else {
+                return AcpAnswer::Off(AcpCause::NothingListed);
+            };
+            if document.acp.packages().is_empty() {
+                AcpAnswer::Off(AcpCause::NothingListed)
+            } else if document.acp_enabled(package) {
+                AcpAnswer::On
+            } else {
+                AcpAnswer::Off(AcpCause::NotListed)
             }
         }
 
@@ -4279,6 +4382,20 @@ pub mod configuration {
                                 ") is a plain-HTTP address, which network.proxy_url would carry \
                                  in clear text with the account token: use an https broker or \
                                  select no proxy",
+                            ),
+                    );
+                } else if origin.starts_with("http://") && document.network.platform_proxy() {
+                    // The proxy this machine names is not known here, so a plain-HTTP broker is
+                    // refused whether or not the machine names one.
+                    problems.push(
+                        Sentence::new()
+                            .stated("voice.broker_origin (")
+                            .withheld(super::export::ContentClass::Location, origin)
+                            .stated(
+                                ") is a plain-HTTP address, and network.platform_proxy is true, \
+                                 so a proxy this machine names would carry the account token in \
+                                 clear text: use an https broker or turn network.platform_proxy \
+                                 off",
                             ),
                     );
                 }
@@ -5881,6 +5998,14 @@ pub mod configuration {
                 service, the model's files and plugin repositories",
     };
 
+    /// Whether this host follows the proxy this machine's own settings name.
+    pub const NETWORK_PLATFORM_PROXY: Selection = Selection {
+        key: "network.platform_proxy",
+        about: "whether this host follows the proxy this machine's own settings name when \
+                network.proxy_url names none: on macOS the network settings, on Windows the \
+                user's Internet settings",
+    };
+
     /// The managed voice broker this host starts its devices' calls at.
     pub const VOICE_BROKER_ORIGIN: Selection = Selection {
         key: "voice.broker_origin",
@@ -5934,7 +6059,7 @@ pub mod configuration {
     };
 
     /// Every selection this host reads when it starts, in the order `kr doctor` prints them.
-    pub const SELECTIONS: [Selection; 19] = [
+    pub const SELECTIONS: [Selection; 20] = [
         NETWORK_ENABLED,
         NETWORK_BIND_ADDRESS,
         NETWORK_RELAY_URLS,
@@ -5946,6 +6071,7 @@ pub mod configuration {
         NETWORK_LOCAL_DISCOVERY,
         NETWORK_MAINLINE_DHT,
         NETWORK_PROXY_URL,
+        NETWORK_PLATFORM_PROXY,
         VOICE_BROKER_ORIGIN,
         STORAGE_ORIGIN,
         AUTHORITY_ORIGIN,
@@ -6358,6 +6484,11 @@ pub mod configuration {
                 location(network.proxy_url()),
             ),
             row(
+                NETWORK_PLATFORM_PROXY,
+                network.platform_proxy.is_present(),
+                switch(network.platform_proxy()),
+            ),
+            row(
                 VOICE_BROKER_ORIGIN,
                 document.voice.broker_origin.is_present(),
                 location(document.voice.broker_origin()),
@@ -6679,6 +6810,31 @@ pub mod configuration {
     /// The key of the row [`ignored_row`] contributes.
     pub const IGNORED_MEMBERS_KEY: &str = "configuration.ignored_members";
 
+    /// The row of the proxy this host follows from its machine's own settings, as it read them
+    /// when it started.
+    ///
+    /// It is derived: the document has no such member, and nothing in the document decides the
+    /// row's value after the start. `proxy` is the address in force and `from` the words that say
+    /// where it came from, which the row carries as its origin. The address is a location, so the
+    /// owner reading their own report sees it and an export carries its class and length.
+    #[must_use]
+    pub fn platform_proxy_origin_row(proxy: &str, from: &str) -> super::EffectiveValue {
+        super::EffectiveValue::new(
+            PLATFORM_PROXY_ORIGIN_KEY,
+            "the proxy this host follows from this machine's own settings, as read when this host \
+             started, so the one in force; this row is derived from those settings, and the \
+             configuration document has no such member",
+            &super::export::Declared::location(proxy),
+            ValueSource::HostConfiguration,
+            Nullable::some(from.to_owned()),
+            Nullable::null(),
+            Selection::EFFECT,
+        )
+    }
+
+    /// The key of the row [`platform_proxy_origin_row`] contributes.
+    pub const PLATFORM_PROXY_ORIGIN_KEY: &str = "network.platform_proxy.origin";
+
     // ---------------------------------------------------------------------------------------
     // The environment
     // ---------------------------------------------------------------------------------------
@@ -6746,11 +6902,12 @@ pub mod configuration {
     /// than a choice about it. The network variable is read by the endpoint's library, which
     /// offers no way not to: on Windows the endpoint's resolver reads the hosts file under
     /// `SystemRoot`. It moves where a lookup goes; it chooses no relay, no service and no trust.
-    /// No proxy variable is read: with no proxy selected, iroh's relay latency probe and
-    /// captive-portal check are built with no proxy, and the Pkarr clients and the resolver are
+    /// No proxy variable is read: with no proxy selected or followed, iroh's relay latency probe
+    /// and captive-portal check are built with no proxy, and the Pkarr clients and the resolver are
     /// this build's own and take none.
     ///
-    /// Every network selection, the proxy included, the voice broker's origin, the managed
+    /// Every network selection, the proxy and the switch that follows this machine's own proxy
+    /// setting included, the voice broker's origin, the managed
     /// storage service's origin, the authority feed's origin, the mailbox service's origin and the
     /// relay lease service's origin are this host's configuration document's
     /// ([`NetworkSelection`], [`VoiceSelection`], [`StorageSelection`], [`AuthoritySelection`],
@@ -6939,6 +7096,7 @@ pub mod configuration {
             || value == DESCRIPTION_RESERVE_KEY
             || LIMITS_KEYS.contains(&value)
             || value == IGNORED_MEMBERS_KEY
+            || value == PLATFORM_PROXY_ORIGIN_KEY
             || SELECTION_WORDS.contains(&value)
             || CEILINGS.contains(&value)
             || BUDGETS.contains(&value)
@@ -10354,6 +10512,7 @@ mod tests {
             local_discovery: Nullable::some(false),
             mainline_dht: Nullable::some(false),
             proxy_url: Nullable::some("http://proxy.example.com:3128".to_owned()),
+            platform_proxy: Nullable::null(),
         };
         document.voice.broker_origin = Nullable::some("https://voice.example.com".to_owned());
         document.storage.origin = Nullable::some("https://reach.example.com".to_owned());
@@ -10846,6 +11005,65 @@ mod tests {
             )
         );
         assert_eq!(row.origin.0.as_deref(), Some("/config.json"));
+    }
+
+    /// KR-REQ-10.02: the platform's proxy is a switch of this machine's own, reported with its value
+    /// and its source like every other selection, off when the document does not say it, and a
+    /// plain-HTTP broker is refused beside it, because the proxy this machine names would carry the
+    /// account token in clear text; a proxy the document names itself keeps its own sentence.
+    #[test]
+    fn the_platform_proxy_is_a_switch_the_document_names_and_a_plain_broker_is_refused_beside_it() {
+        assert!(!configuration::NetworkSelection::default().platform_proxy());
+        let find = |document: Option<&ConfigurationDocument>| {
+            configuration::selection_rows(document, "/config.json")
+                .into_iter()
+                .find(|row| row.key == "network.platform_proxy")
+        };
+        let row = find(None);
+        assert!(row.is_some(), "the platform's proxy is reported");
+        let row = row.expect("reported");
+        assert_eq!(
+            (row.value(), row.source, row.effect),
+            (
+                "false",
+                ValueSource::Default,
+                configuration::ValueEffect::NextStart
+            )
+        );
+        let mut document = ConfigurationDocument::empty();
+        document.network.platform_proxy = Nullable::some(true);
+        let row = find(Some(&document)).expect("reported");
+        assert_eq!(
+            (row.value(), row.source),
+            ("true", ValueSource::HostConfiguration)
+        );
+
+        document.voice.broker_origin = Nullable::some("http://127.0.0.1:8080".to_owned());
+        let problems = configuration::validate(&document)
+            .expect_err("a plain-HTTP broker beside the platform's proxy");
+        assert!(
+            problems
+                .iter()
+                .any(|problem| problem.as_str().contains("voice.broker_origin")
+                    && problem.as_str().contains("network.platform_proxy")),
+            "{problems:?}"
+        );
+        document.network.platform_proxy = Nullable::some(false);
+        configuration::validate(&document).expect("a plain-HTTP broker with the key off");
+        document.network.platform_proxy = Nullable::some(true);
+        document.voice.broker_origin = Nullable::some("https://voice.example.com".to_owned());
+        configuration::validate(&document).expect("an https broker beside the platform's proxy");
+
+        document.voice.broker_origin = Nullable::some("http://127.0.0.1:8080".to_owned());
+        document.network.proxy_url = Nullable::some("http://proxy.example.com:3128".to_owned());
+        let problems =
+            configuration::validate(&document).expect_err("a plain-HTTP broker and a named proxy");
+        assert!(
+            problems
+                .iter()
+                .all(|problem| !problem.as_str().contains("network.platform_proxy")),
+            "a named proxy keeps its own sentence: {problems:?}"
+        );
     }
 
     /// KR-REQ-26.14: each selection is reported with its value, its source and "at the next

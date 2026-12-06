@@ -58,8 +58,10 @@ impl CausalContext {
     /// Derives the context of a descendant from the parent run the host has on record.
     ///
     /// The root, the depth and the generation all come from `parent`, which is the journal's own
-    /// record of the run whose node produced the trigger. A descendant of a pre-rearm run stays in
-    /// the pre-rearm generation, where the budget refuses it.
+    /// record of the run whose node produced the trigger. A descendant of a run that a rearm left
+    /// behind stays in that run's generation, where the budget refuses it. The caller that reads a
+    /// settled node's event sets the generation the event recorded instead, because a rearm may
+    /// have moved the parent's row on since.
     #[must_use]
     pub fn descendant_of(parent: &StoredRunRecord, node_id: &str) -> Self {
         Self {
@@ -75,8 +77,9 @@ impl CausalContext {
 
     /// The same position in the chain, in the budget generation an authorised rearm established.
     ///
-    /// Only the rearm that continues a chain from a descendant its exhausted budget refused asks
-    /// for this; every other descendant keeps its parent's generation.
+    /// The rearm that continues a chain from a descendant its exhausted budget refused asks for
+    /// this, and so does the trigger that reads a settled node's event: a descendant belongs to the
+    /// generation the event was written in.
     #[must_use]
     pub(crate) fn in_generation(self, generation: u64) -> Self {
         Self { generation, ..self }

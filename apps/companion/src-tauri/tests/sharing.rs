@@ -140,6 +140,7 @@ async fn the_typed_result_reaches_the_page_and_a_share_is_accepted_and_taken_bac
     assert_eq!(held["offers"].as_array().expect("offers").len(), 0);
     assert_eq!(held["shares"].as_array().expect("shares").len(), 1);
 
+    scene.let_the_worker_go().await;
     let revoked = scene
         .issuer
         .call(
@@ -420,6 +421,7 @@ async fn an_invitation_nobody_accepted_is_withdrawn_and_refused_when_accepted_af
         .expect("held");
     assert_eq!(offered["offers"].as_array().expect("offers").len(), 1);
 
+    scene.let_the_worker_go().await;
     let withdrawn = scene
         .issuer
         .call(
@@ -681,6 +683,7 @@ async fn an_application_restarted_after_the_host_committed_asks_the_host_and_is_
     // Its withdrawal.
     scene.issuer.state().shares().pace_at(FOR_A_WHILE);
     scene.issuer_faults.answer.store(true, Ordering::SeqCst);
+    scene.let_the_worker_go().await;
     let sent = scene
         .issuer
         .call(
@@ -1644,6 +1647,7 @@ async fn a_result_recovered_in_the_background_can_still_be_asked_for_after_a_res
         .expect("issued");
     let created: GrantCreateResult = typed(&made["value"]);
     scene.issuer_faults.answer.store(true, Ordering::SeqCst);
+    scene.let_the_worker_go().await;
     scene
         .issuer
         .call(

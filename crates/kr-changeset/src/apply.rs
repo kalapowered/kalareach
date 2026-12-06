@@ -1317,6 +1317,121 @@ fn read_reference(
         .map(std::borrow::ToOwned::to_owned))
 }
 
+/// Maps what reading the directory a file would be published into said to the refusal of the apply,
+/// or to `None` when the apply goes on.
+///
+/// A directory that is not there, and one whose entries all reach the copy, go on. The others are
+/// refused as an unsupported capability, by the path the apply would have written, and say in their
+/// own words what could not be done. The cause of a failure to open or read the directory is passed
+/// through `kr_project::git::redact` on its own, so that a cause holding a path or any character
+/// this host does not repeat shows as the stand-in for that text alone and the rest of the refusal
+/// stays, where the rule applied to the whole refusal would replace all of it.
+#[cfg(any(windows, test))]
+fn refusal_for_destination(
+    answer: &kr_transfer::DestinationDirectory,
+    path: &str,
+) -> Option<ChangeSetError> {
+    use kr_transfer::DestinationDirectory;
+
+    let reason = match answer {
+        DestinationDirectory::Absent | DestinationDirectory::Matches => return None,
+        DestinationDirectory::DoesNotPropagate => {
+            "the directory it would be published into holds an entry that reaches a file made \
+             directly in the directory and does not reach a file made inside a directory made \
+             there, which is the copy this host stages, so the copy would not carry that entry \
+             and neither would the published file"
+                .to_owned()
+        }
+        DestinationDirectory::Unopenable(error) => format!(
+            "this host could not open the directory it would be published into, or one above \
+             it ({}), so it cannot read the access-control list that directory holds and \
+             cannot say the copy it stages would carry what a file made there does; clear \
+             what holds the directory and apply again, because a retry may succeed",
+            kr_project::git::redact(error)
+        ),
+        DestinationDirectory::Unreadable(error) => format!(
+            "this host could not read the access-control list of the directory it would be \
+             published into, so it cannot say the copy it stages would carry what a file made \
+             there does: {}",
+            kr_project::git::redact(error)
+        ),
+    };
+    Some(ChangeSetError::Unsupported {
+        detail: format!(
+            "this host did not apply {}: {reason}; nothing was written",
+            kr_project::git::redact(path)
+        )
+        .into(),
+    })
+}
+
+/// Refuses, before anything is written, an apply that would publish a file into a directory that
+/// holds an entry the copy it stages would not carry, or into a directory this host cannot read.
+///
+/// The copy is staged inside a directory this host makes in the destination's directory. An entry
+/// that reaches a file made directly in a directory and does not reach a file made inside a
+/// directory made there is an effective entry of the destination and is not carried by the copy,
+/// so a rename would publish the file without it, which neither comparison of the carried
+/// protection could see. The directory is refused instead, by the class of the entry and not by its
+/// account. The directory's own entries and the ones it is marked to have inherited are classified
+/// together: the platform never hands such an entry on, but a descriptor already on disk may hold
+/// one that is marked as inherited all the same.
+///
+/// Only the directory a file would be published into is read, once, through its own handle and
+/// without creating anything: a directory that is not there carries no entry of its own, and the
+/// platform clears the inherit flags of an entry marked not to propagate in a directory that
+/// receives it, so one this apply creates carries no such entry either. An apply reads the
+/// directories of the paths its version holds; a revert reads the directories of every path it
+/// names, because which of them are installed is settled later, at the install, so a revert may be
+/// refused for a path it would have left alone.
+///
+/// A directory that cannot be read is refused, because it cannot be said that the copy would carry
+/// what a file made there does: one that cannot be opened for any reason but that it is not there
+/// (a link, a mount, another program holding it), the work tree itself when its handle cannot be
+/// cloned, one whose list cannot be read and one that holds an entry of a kind this host does not
+/// read. The refusal says in its own words what could not be done and gives the cause as far as
+/// this host repeats it: a cause that holds a path, a backslash or any other character the rule of
+/// `kr_project::git::redact` does not repeat shows as the length and the fingerprint that replace
+/// that text, and the rest of the refusal stays. A failure that is only a program holding the
+/// directory may clear by itself.
+///
+/// The reading is `kr_transfer::read_destination_directory`, and `refusal_for_destination` maps
+/// its answer to the refusal. The directory is read once, here, and no list of that directory is
+/// read again: a list that gains such an entry after this read, and a directory that is not there
+/// now and is made by another writer before the install opens it, are the two windows this single
+/// read leaves.
+#[cfg(windows)]
+fn refuse_a_destination_the_copy_would_not_match(
+    repository: &OpenedRepository,
+    order: &ApplyOrder<'_>,
+    carried: &[Requested],
+) -> Result<()> {
+    use kr_transfer::DestinationDirectory;
+
+    let root = clone_handle(repository.work_tree());
+    let mut read: BTreeMap<String, DestinationDirectory> = BTreeMap::new();
+    for requested in carried {
+        // An apply installs the paths the version holds; a revert may put back any path it names.
+        if !(order.revert || requested.holds.is_some()) {
+            continue;
+        }
+        let Ok(name) = RelativeName::parse(&requested.path) else {
+            continue;
+        };
+        let components = name.components();
+        let Some((_, parents)) = components.split_last() else {
+            continue;
+        };
+        let answer = read
+            .entry(parents.join("/"))
+            .or_insert_with(|| kr_transfer::read_destination_directory(root.as_ref(), parents));
+        if let Some(refusal) = refusal_for_destination(answer, &requested.path) {
+            return Err(refusal);
+        }
+    }
+    Ok(())
+}
+
 /// A direct apply to the user's own working tree.
 fn direct(
     service: &ChangeSetService,
@@ -1329,6 +1444,10 @@ fn direct(
     if !found.is_empty() {
         return Err(conflict_error(&found));
     }
+    // A conflict is answered first. A directory whose entries the copy would not carry is refused
+    // next, whether this is the apply or only its preflight, and before anything is claimed.
+    #[cfg(windows)]
+    refuse_a_destination_the_copy_would_not_match(&repository, order, carried)?;
     if order.preflight_only {
         return Ok(clean_preflight(order, limitations));
     }
@@ -3038,11 +3157,14 @@ fn carry_permissions(
 /// What the destination inherits does not travel, and neither comparison looks at it. The copy is
 /// made inside the staging directory this host creates in the destination's own directory, and
 /// receives through it every entry that directory hands down to the objects below it, so writing
-/// the destination's would put a second copy of them on the published file. The exception is an
-/// entry the destination's directory gives only to the objects directly inside it, one marked not
-/// to propagate: it reaches the destination and not the copy, a rename does not add it, and
-/// neither comparison sees that it is missing. That is the limit of the apply path on this
-/// platform, which no apply reaches while this host runs no repository tool here.
+/// the destination's would put a second copy of them on the published file. An entry the
+/// destination's directory gives only to the objects directly inside it, one marked not to
+/// propagate, would reach the destination and not the copy, and neither comparison would see that
+/// it is missing: the preflight refuses a directory that holds one, so this function meets one only
+/// in the two windows the preflight's single read leaves, a list that gains the entry after that
+/// read and a directory that was not there at that read and is made by another writer, with the
+/// entry, before the install opens it. No apply reaches this function while this host runs no
+/// repository tool here.
 ///
 /// Returns nothing where the destination is there and its protection cannot be read, cannot be put
 /// on the copy, or is not on the copy afterwards. The path is then left exactly as it was.
@@ -3076,9 +3198,8 @@ fn carry_permissions(
     };
     let Some((read_only, target_acl, owner)) = existing else {
         // Nothing to carry, so the copy keeps the list it received through the staging directory,
-        // which is what a file made in the destination's directory would carry but for the entry
-        // the documentation above names. Writing a list here would take that protection off a
-        // file this host has just made.
+        // which is what a file made in the destination's directory would carry. Writing a list
+        // here would take that protection off a file this host has just made.
         let Ok(acl) = staged.access_control() else {
             return Ok(None);
         };
@@ -3100,7 +3221,7 @@ fn carry_permissions(
     // had. Written first and through the copy's own handle, which is the only handle in this apply
     // opened with the right to write a list at all. Where neither carries anything of its own
     // there is nothing to write: both hold what the destination's directory hands down, the copy
-    // through the staging directory, but for the entry the documentation above names.
+    // through the staging directory.
     let write_list = target_acl.has_entries() || staged.carries_access_control();
     if write_list && staged.set_access_control(&target_acl).is_err() {
         return Ok(None);
@@ -3943,6 +4064,106 @@ pub fn read_apply(service: &ChangeSetService, action_id: ActionId) -> Result<Dif
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The sentence of the refusal for `answer` and `path`, or `None` when the apply goes on.
+    fn refusal_text(answer: &kr_transfer::DestinationDirectory, path: &str) -> Option<String> {
+        refusal_for_destination(answer, path).map(|error| match error {
+            ChangeSetError::Unsupported { detail } => detail.to_string(),
+            other => panic!("a refusal of the copy is an unsupported capability, not {other:?}"),
+        })
+    }
+
+    /// KR-REQ-14.29: a directory that holds an entry the copy would not carry is refused, by the
+    /// path the apply would have written and by the class of the entry.
+    #[test]
+    fn a_directory_that_does_not_propagate_is_refused_by_the_path_and_the_class() {
+        let answer = kr_transfer::DestinationDirectory::DoesNotPropagate;
+        let Some(text) = refusal_text(&answer, "src/lib.rs") else {
+            panic!("a directory that does not propagate is refused, and the apply went on");
+        };
+        assert!(text.contains("src/lib.rs"), "it names the path: {text}");
+        assert!(
+            text.contains("holds an entry that reaches a file made directly in the directory"),
+            "it says the entry's class: {text}"
+        );
+        assert!(
+            text.contains("nothing was written"),
+            "it says nothing was written: {text}"
+        );
+    }
+
+    /// KR-REQ-14.29: a directory that could not be opened, or whose list could not be read, is
+    /// refused with the cause, because the copy cannot be said to carry what a file made there does.
+    #[test]
+    fn a_directory_that_could_not_be_opened_or_read_is_refused_with_its_cause() {
+        let answer = kr_transfer::DestinationDirectory::Unopenable("src is a link".to_owned());
+        let Some(opened) = refusal_text(&answer, "src/lib.rs") else {
+            panic!("a directory that could not be opened is refused, and the apply went on");
+        };
+        assert!(opened.contains("src/lib.rs"), "it names the path: {opened}");
+        assert!(
+            opened.contains("src is a link"),
+            "it gives the cause: {opened}"
+        );
+        assert!(
+            opened.contains("a retry may succeed"),
+            "it says that a retry may succeed: {opened}"
+        );
+
+        let answer = kr_transfer::DestinationDirectory::Unreadable("access denied".to_owned());
+        let Some(read) = refusal_text(&answer, "src/lib.rs") else {
+            panic!("a directory whose list could not be read is refused, and the apply went on");
+        };
+        assert!(read.contains("src/lib.rs"), "it names the path: {read}");
+        assert!(read.contains("access denied"), "it gives the cause: {read}");
+    }
+
+    /// KR-REQ-14.29: a cause that holds a character this host does not repeat is replaced alone: the
+    /// refusal keeps the path and its own words, and shows the cause only as the stand-in that every
+    /// message here carries for such text.
+    #[test]
+    fn a_cause_this_host_does_not_repeat_is_replaced_and_the_rest_of_the_refusal_stays() {
+        let cause = r"C:\work\src: access denied";
+        for answer in [
+            kr_transfer::DestinationDirectory::Unopenable(cause.to_owned()),
+            kr_transfer::DestinationDirectory::Unreadable(cause.to_owned()),
+        ] {
+            let Some(text) = refusal_text(&answer, "src/lib.rs") else {
+                panic!("the directory is refused for {answer:?}, and the apply went on");
+            };
+            assert!(
+                text.contains("src/lib.rs"),
+                "it still names the path for {answer:?}: {text}"
+            );
+            assert!(
+                text.contains("nothing was written"),
+                "it still says nothing was written for {answer:?}: {text}"
+            );
+            assert!(
+                text.contains("characters-this-host-does-not-repeat"),
+                "the cause shows as the stand-in for {answer:?}: {text}"
+            );
+            assert!(
+                !text.contains(r"C:\work"),
+                "the cause's own text is not repeated for {answer:?}: {text}"
+            );
+        }
+    }
+
+    /// KR-REQ-14.29: a directory that is not there, and one whose entries all reach the copy, go on.
+    #[test]
+    fn a_directory_the_copy_would_match_goes_on() {
+        for answer in [
+            kr_transfer::DestinationDirectory::Absent,
+            kr_transfer::DestinationDirectory::Matches,
+        ] {
+            assert_eq!(
+                refusal_text(&answer, "src/lib.rs"),
+                None,
+                "{answer:?} is not refused"
+            );
+        }
+    }
 
     /// A destination given other protection after it was carried onto the copy no longer carries
     /// what was carried, which is what the check before every attempt at the rename asks and what

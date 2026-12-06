@@ -32,8 +32,10 @@
 //!
 //! # A component that starts again
 //!
-//! A component registered again after the plugin runtime was lost is a new instance with no state,
-//! and the worker gives it none: what it holds is what the broker holds. Between the loss and the
+//! A component registered again after the plugin runtime was lost is a new instance with no state.
+//! Where the link restored a state the lane held for it (see the next section) the pump replays to
+//! it what the window holds above that state; otherwise the worker gives it no state, and what it
+//! holds is what the broker holds. Between the loss and the
 //! registration the pump takes entries off the lane for such a binding and counts them as passed
 //! over, and what the lane drops for it is counted as dropped: neither is a loss that owes a snapshot,
 //! since the component holds nothing of them. When it is registered the binding is owed its baseline,
@@ -42,6 +44,29 @@
 //! the registration has been taken and counted, and before the first entry at or after it is
 //! offered; a request the baseline gave, or left out, is not offered again from the lane. What the
 //! component was given and what it was not is put in its report.
+//!
+//! # What is kept for a component that starts again
+//!
+//! On a session that can replay (a connection over the fourth plugin host protocol to a host whose
+//! writer is open) the pump records each entry it takes off the lane in the window of every binding
+//! that would be offered it, before it asks whether the binding is ready, and offers the entry under
+//! the handles the window gave it ([`crate::broker::window`]). What the lane lost for those
+//! bindings is a hole in their windows. A session that cannot replay records nothing.
+//!
+//! # The replay
+//!
+//! A binding restored from its held state is offered nothing live until its replay has ended:
+//! what the pump takes off the lane for it goes into the window and is counted apart. The replay
+//! sends the window's pieces above what the state covers in the order they were produced, a step of
+//! at most a mebibyte for each binding in each turn, each piece by [`PluginClient::deliver_paced`]
+//! and awaited, within the room the host's queue says it has. It ends when the host reports that the
+//! instance consumed the last piece it sent of each source, which is the only proof the worker takes;
+//! that report is waited for, for a bounded time, after the last piece and after any piece that
+//! fills the queue. A replay that the window can no longer vouch for, that the host refused or
+//! dropped, that a change of privacy mode ended, or that the host did not confirm in time ends
+//! without holding: the binding is unbound and registered again, and is given the baseline. A
+//! connection that is lost ends nothing: the state stays held, and the next registration restores
+//! it again.
 //!
 //! Between the two sources there is no order, and none is claimed. Within a source the order is the
 //! order produced, and a snapshot is asked for after a loss and before any later entry is handed to
@@ -65,7 +90,9 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use kr_plugin_service::client::{Handoff, MAX_OFFERED_EVENT_BYTES, PluginClient};
+use kr_plugin_service::client::{
+    Admitted, Handoff, MAX_OFFERED_EVENT_BYTES, PluginClient, RegistrationNo, Under,
+};
 use kr_plugin_service::error::ServiceError;
 use kr_plugin_service::vocabulary::{Admission, BindingId, ScopedSourceEvent, SourceProvenance};
 use kr_protocol::ids::{BrokerBindingId, SourceEventHandle};
@@ -76,9 +103,11 @@ use crate::broker::component::ComponentNote;
 #[cfg(feature = "testing")]
 use crate::broker::observation::Pause;
 use crate::broker::observation::{
-    Audience, Entry, LaneLoss, NativeFrame, ObservationLane, PIECE_BYTES, Source, Tally, View,
+    Audience, Entry, Finish, LaneLoss, NativeFrame, NotRestored, ObservationLane, Offer, Owed,
+    PIECE_BYTES, REPLAY_STEP_BYTES, Seen, Source, Stepped, Tally, Ticket, dropped_note,
 };
 use crate::broker::rebuild::{Recovery, Stop};
+use crate::broker::window::{Broken, Piece, Place, Stream};
 
 /// How long a snapshot is given to reach its component.
 pub const CALL_WAIT: Duration = Duration::from_secs(5);
@@ -87,8 +116,12 @@ pub const CALL_WAIT: Duration = Duration::from_secs(5);
 /// snapshot.
 const HAND_OFF_BARRIER: Duration = Duration::from_secs(1);
 
+/// How long the pump leaves a replay that could not take its next step (the runtime was away) before
+/// it looks at it again.
+const REPLAY_RETRY: Duration = Duration::from_millis(100);
+
 /// What an event costs beyond its bytes on the wire: its envelope, handle and identifier.
-const EVENT_ENVELOPE_BYTES: u64 = 1024;
+pub(crate) const EVENT_ENVELOPE_BYTES: u64 = 1024;
 
 /// Returns true when an event of `bytes` bytes, for the request `request_id` where it is one, is
 /// too large for the plugin runtime to take in one event.
@@ -101,6 +134,32 @@ pub(crate) fn exceeds_one_event(bytes: usize, request_id: Option<&str>) -> bool 
 /// The runtime's name for a binding.
 pub fn service_id(binding_id: BrokerBindingId) -> BindingId {
     BindingId::new(binding_id.get())
+}
+
+/// Reads the result of a client call as the registration `number` made it: an answer or a failure
+/// that was made under another number is [`ServiceError::RegistrationEnded`], since the caller's
+/// registration is not the one the client wrote it for.
+pub(crate) fn held_under<T>(
+    result: Result<Under<T>, Under<ServiceError>>,
+    number: RegistrationNo,
+) -> Result<T, ServiceError> {
+    match result {
+        Ok(answer) => answer
+            .checked(number)
+            .ok_or(ServiceError::RegistrationEnded),
+        Err(failure) => Err(failure
+            .checked(number)
+            .unwrap_or(ServiceError::RegistrationEnded)),
+    }
+}
+
+/// Returns the registration number the client made the result of a call under, read before
+/// [`held_under`] takes the result.
+fn under_of<T>(result: &Result<Under<T>, Under<ServiceError>>) -> RegistrationNo {
+    match result {
+        Ok(answer) => answer.registration(),
+        Err(failure) => failure.registration(),
+    }
 }
 
 /// Runs for as long as the broker lives.
@@ -125,8 +184,14 @@ pub async fn pump(broker: Weak<Broker>) {
         // A baseline is read after every entry older than the component's view has been taken and
         // counted, and before the first entry at or after it is offered.
         let at = taken.entry.as_ref().map(Entry::seq);
-        for (binding, connection) in lane.rebuilds_due(at, Instant::now()) {
-            rebuild(&strong, &lane, binding, connection).await;
+        for ticket in lane.rebuilds_due(at, Instant::now()) {
+            rebuild(&strong, &lane, ticket).await;
+        }
+        // One step of each replay in each turn, so that one binding's replay does not starve the
+        // others after the runtime was lost.
+        let mut stepped = false;
+        for ticket in lane.replaying() {
+            stepped |= replay(&strong, &lane, ticket).await;
         }
         snapshots(&strong, &lane).await;
         match taken.entry {
@@ -137,12 +202,22 @@ pub async fn pump(broker: Weak<Broker>) {
             None => {
                 // A binding that became due for a snapshot while another's was being taken is
                 // asked at once, not when something else wakes the pump.
-                if strong.component_calls().client().is_some()
-                    && !lane.owing(Instant::now()).is_empty()
+                if stepped
+                    || (strong.component_calls().client().is_some()
+                        && !lane.owing(Instant::now()).is_empty())
                 {
                     continue;
                 }
-                let wait = lane.next_due(Instant::now());
+                // A replay with something to send that could not be sent is looked at again soon;
+                // one that waits for the runtime's report is looked at when the report comes or the
+                // wait is over.
+                let replays = lane
+                    .next_replay(Instant::now())
+                    .map(|wait| if wait.is_zero() { REPLAY_RETRY } else { wait });
+                let wait = match (lane.next_due(Instant::now()), replays) {
+                    (Some(due), Some(replay)) => Some(due.min(replay)),
+                    (due, replay) => due.or(replay),
+                };
                 drop(strong);
                 lane.idle(wait).await;
             }
@@ -157,15 +232,12 @@ pub async fn pump(broker: Weak<Broker>) {
 /// package's binding. A binding whose component started again, and has not been given its baseline
 /// yet, is told what it was not given by the baseline's words and not as a loss.
 fn apply_loss(broker: &Broker, lane: &ObservationLane, loss: &LaneLoss) {
-    let mut owed: BTreeMap<BrokerBindingId, Tally> = BTreeMap::new();
-    let mut add = |binding: BrokerBindingId, tally: Tally| {
-        let total = owed.entry(binding).or_default();
-        total.events = total.events.saturating_add(tally.events);
-        total.bytes = total.bytes.saturating_add(tally.bytes);
-    };
+    let mut owed: BTreeMap<BrokerBindingId, Vec<(Stream, Tally)>> = BTreeMap::new();
     if loss.terminal.events > 0 {
         for binding in broker.retaining(Audience::Terminal) {
-            add(binding, loss.terminal);
+            owed.entry(binding)
+                .or_default()
+                .push((Stream::Terminal, loss.terminal));
         }
     }
     for native in &loss.native {
@@ -173,24 +245,24 @@ fn apply_loss(broker: &Broker, lane: &ObservationLane, loss: &LaneLoss) {
             instance: native.instance,
             package: Some(&native.package),
         }) {
-            add(binding, native.tally);
+            owed.entry(binding)
+                .or_default()
+                .push((Stream::Native, native.tally));
         }
     }
-    for (binding, tally) in owed {
-        // A component whose runtime is away, or that is owed its baseline, holds nothing of what the
-        // lane dropped: it is counted in its outage and owes no snapshot.
-        if lane.count_dropped(binding, tally) {
-            continue;
+    for (binding, parts) in owed {
+        // The lane records the window's holes and the binding's part in one section: a component
+        // whose runtime is away, or that is owed its baseline, holds nothing of what the lane
+        // dropped, and it is counted in its outage; the others are owed a snapshot, and told once.
+        if lane.dropped(binding, &parts) {
+            broker.note_component(
+                binding,
+                ComponentNote::Loss(format!(
+                    "{}; a fresh snapshot is owed",
+                    dropped_note(&parts)
+                )),
+            );
         }
-        lost(
-            broker,
-            lane,
-            binding,
-            format!(
-                "{} observations ({} bytes) were dropped for want of room in the worker's queue",
-                tally.events, tally.bytes
-            ),
-        );
     }
 }
 
@@ -203,11 +275,11 @@ fn current(broker: &Broker, client: &Arc<PluginClient>) -> bool {
         .is_some_and(|held| Arc::ptr_eq(&held, client))
 }
 
-/// Records that a binding's component has missed something.
-fn lost(broker: &Broker, lane: &ObservationLane, binding: BrokerBindingId, what: String) {
-    if lane.lose(binding, what.clone()).is_some() {
+/// Records that the component of the registration the ticket names has missed something.
+fn lost(broker: &Broker, lane: &ObservationLane, ticket: &Ticket, what: String) {
+    if lane.lose(ticket, what.clone()).is_some() {
         broker.note_component(
-            binding,
+            ticket.binding(),
             ComponentNote::Loss(format!("{what}; a fresh snapshot is owed")),
         );
     }
@@ -219,28 +291,47 @@ async fn snapshots(broker: &Broker, lane: &ObservationLane) {
     if owing.is_empty() {
         return;
     }
-    for (binding, through) in owing {
+    for Owed { ticket, through } in owing {
+        let binding = ticket.binding();
         let Some(client) = broker.component_calls().client() else {
             return;
         };
+        // The lane is asked again after each wait: what the list says was true when it was made.
+        if !lane.snapshot_due(&ticket, through) {
+            continue;
+        }
         // A snapshot is asked for after what the client already holds has been written, so that the
         // request reaches the runtime after the events handed over before it. A client that has not
         // written them all is asked again after a wait that grows, and the binding is passed over
         // until then.
         if !written(&client).await {
+            // No call was made, so the failure is under the ticket's own number.
             if current(broker, &client) {
-                lane.snapshot_failed(binding, Instant::now());
+                lane.snapshot_failed(&ticket, ticket.number(), Instant::now());
             }
             continue;
         }
-        let answer = client.snapshot(service_id(binding), CALL_WAIT).await;
+        if !lane.snapshot_due(&ticket, through) {
+            continue;
+        }
+        let result = client
+            .snapshot(service_id(binding), ticket.number(), CALL_WAIT)
+            .await;
+        let under = under_of(&result);
+        let answer = held_under(result, ticket.number());
         if !current(broker, &client) {
             continue;
         }
         match answer {
+            // The registration the snapshot was owed under has ended, and nothing was written for
+            // it: the binding is looked at again from the lane. The runtime's loss and the end of a
+            // replay make the lane's view of the binding not ready, and a reset replaces its
+            // registration; a later turn finds the newer registration once the link has made it
+            // ready. The lane's own loss of an entry ends no registration: the view stays ready.
+            Err(ServiceError::RegistrationEnded) => {}
             Ok(called) => {
-                lane.answered(binding);
-                if let Some(what) = lane.snapshot_answered(binding, through) {
+                lane.answered(&ticket);
+                if let Some(what) = lane.snapshot_answered(&ticket, under, through) {
                     let said = if called.answered() {
                         "a fresh snapshot was taken"
                     } else {
@@ -249,16 +340,19 @@ async fn snapshots(broker: &Broker, lane: &ObservationLane) {
                     broker.note_component(binding, ComponentNote::Loss(format!("{what}; {said}")));
                 }
             }
-            Err(ServiceError::Disabled { .. }) => lane.forget(binding),
-            Err(_) => lane.snapshot_failed(binding, Instant::now()),
+            Err(ServiceError::Disabled { .. }) => lane.forget_for(&ticket),
+            Err(_) => lane.snapshot_failed(&ticket, under, Instant::now()),
         }
+        #[cfg(feature = "testing")]
+        lane.paused_at(Pause::SnapshotGiven(binding)).await;
     }
 }
 
-/// Waits, for a bounded time, until the client has written every event handed over to it, and says
-/// whether it has. The client counts an event until its write is over, and nothing but this task
-/// hands it events, so a snapshot requested after this answers true is written after them all, or
-/// refused where the connection has ended.
+/// Waits, for a bounded time, until the client has finished with every event handed over to it, and
+/// says whether it has. The client counts an event until its write is over or the event is
+/// refused, and nothing but this task hands it events, so each event has finished its write or its
+/// refusal when this answers true. A snapshot requested after that is written after the events
+/// that were written, or refused where the connection or its registration has ended.
 async fn written(client: &PluginClient) -> bool {
     let until = Instant::now() + HAND_OFF_BARRIER;
     while client.offered_bytes() > 0 {
@@ -277,19 +371,22 @@ async fn written(client: &PluginClient) -> bool {
 /// withdrawn or the runtime was lost.
 ///
 /// A binding whose component is not offered the entry because the plugin runtime is away, or
-/// because it is owed its baseline, is counted as passed over at that decision, from what is read
-/// then: a wait for an earlier binding's hand-over may have lasted past a loss.
+/// because it is owed its baseline, is counted as passed over by the lane's own decision, in the
+/// section that makes it, from what is read then: a wait for an earlier binding's hand-over may have
+/// lasted past a loss.
 async fn offer(broker: &Broker, lane: &ObservationLane, entry: &Entry) {
     for binding in broker.retaining(entry.audience()) {
-        let Some((client, view)) = offerable(broker, lane, binding, entry) else {
-            lane.count_passed(binding, entry);
+        // Kept for the component that starts again before anything asks whether the binding is
+        // ready, and offered under the handles the window gave it.
+        let handles = lane.capture(binding, entry, fresh_handle);
+        let Some((client, ticket, seen)) = offerable(broker, lane, binding, entry) else {
             continue;
         };
         // A request recorded before the baseline was read was given with it or left out of it.
         if let Source::Native(frame) = &entry.source
             && frame
                 .recorded
-                .is_some_and(|recorded| recorded.place < view.recorded_from)
+                .is_some_and(|recorded| recorded.place < seen.recorded_from)
         {
             continue;
         }
@@ -301,11 +398,11 @@ async fn offer(broker: &Broker, lane: &ObservationLane, entry: &Entry) {
         {
             continue;
         }
-        if view.is_silent(Instant::now()) {
+        if seen.silent {
             lost(
                 broker,
                 lane,
-                binding,
+                &ticket,
                 "an observation was passed over while the plugin runtime was not answering"
                     .to_owned(),
             );
@@ -313,24 +410,41 @@ async fn offer(broker: &Broker, lane: &ObservationLane, entry: &Entry) {
         }
         // A component that is owed a snapshot is offered nothing until it has had it; what it was
         // going to be offered is one more thing it missed.
-        if view.owes().is_some() {
+        if seen.owes {
             lost(
                 broker,
                 lane,
-                binding,
+                &ticket,
                 "an observation was passed over while a fresh snapshot was owed".to_owned(),
             );
             continue;
         }
         // The connection's words are withheld before the hand-over, not after the answer: a
         // delivery that is written and then times out may still be observed.
-        lane.expose(entry.private);
+        lane.expose(binding, entry.private);
         match &entry.source {
             Source::Native(frame) => {
-                deliver_frame(broker, lane, &client, binding, frame, entry).await;
+                deliver_frame(
+                    broker,
+                    lane,
+                    &client,
+                    ticket,
+                    frame,
+                    entry,
+                    handles.as_deref(),
+                )
+                .await;
             }
             Source::Terminal(bytes) => {
-                offer_terminal(broker, lane, &client, binding, bytes, entry);
+                offer_terminal(
+                    broker,
+                    lane,
+                    &client,
+                    ticket,
+                    bytes,
+                    entry,
+                    handles.as_deref(),
+                );
             }
         }
         #[cfg(feature = "testing")]
@@ -338,50 +452,52 @@ async fn offer(broker: &Broker, lane: &ObservationLane, entry: &Entry) {
     }
 }
 
-/// Returns the connection to the runtime and the view a binding is offered `entry` through, read
-/// now, or nothing where it is not offered it: the runtime is away, the component is not registered
-/// and ready, the entry is older than its view, or it is owed its baseline (what it is given then is
-/// what the broker holds).
+/// Returns the connection to the runtime, the ticket and what the lane read of the view that a
+/// binding is offered `entry` through, or nothing where it is not offered it: the component is not
+/// registered and ready, the entry is older than its view, it is owed its baseline or a replay
+/// (what it is given then is what the broker holds), the binding does not observe the entry, or the
+/// runtime is away.
 ///
-/// The connection is taken before the view is read: a view read first may be one of a registration
-/// the connection has since replaced, and the entry would go to the component of the next one,
-/// which was made ready from a later entry.
+/// The lane is asked first, and counts the entry in its decision where the component is away: the
+/// pump runs this while the runtime may be gone, and a turn with no client still reaches the
+/// decision. The client is taken second. A view that was read before a registration was replaced is
+/// not a hazard to the entry, since every call carries the ticket's number and the client refuses
+/// it at the write once that registration has ended.
 fn offerable(
     broker: &Broker,
     lane: &ObservationLane,
     binding: BrokerBindingId,
     entry: &Entry,
-) -> Option<(Arc<PluginClient>, View)> {
+) -> Option<(Arc<PluginClient>, Ticket, Seen)> {
+    let Offer::Now(ticket, seen) = lane.offerable(binding, entry) else {
+        return None;
+    };
     let client = broker.component_calls().client()?;
-    let view = lane
-        .view(binding)
-        .filter(|view| view.ready && entry.seq() >= view.ready_from && !view.rebuild_owed)?;
     broker
         .observing(entry.audience())
         .contains(&binding)
-        .then_some((client, view))
+        .then_some((client, ticket, seen))
 }
 
 /// Gives a binding's component, which started again, the requests the broker holds for it, and puts
 /// in its report what it was given and what it was not.
 ///
-/// The baseline is given to one registration: the one made on `connection`, which the pump read when
-/// it found the baseline due. The client is taken here, once, before the first request is handed
-/// over, and every request goes through it. The two are read at different times: a runtime lost
-/// and replaced after `connection` was read, and before the client is taken here, is the new
-/// runtime's client with the old registration's connection. So each request is checked against
-/// both, the client for a runtime replaced since it was taken and the connection for a binding
-/// registered again since it was read. Everything else is read again before each request is handed
-/// over, and no wait is made while the broker's lock is held. A runtime that cannot be reached, or
-/// that was replaced while a request was handed over, leaves the baseline owed to the registration
-/// that follows; any other answer ends it, and what was not given is counted: the request the
-/// runtime refused or did not answer about under its own cause, and those after it as not offered.
-async fn rebuild(
-    broker: &Broker,
-    lane: &ObservationLane,
-    binding: BrokerBindingId,
-    connection: u64,
-) {
+/// The baseline is given to one registration: the one the ticket names, which the lane found owed
+/// it when the pump found the baseline due. The client is taken here, once, before the first
+/// request is handed over, and every request goes through it. The two are read at different times:
+/// a runtime lost and replaced after the ticket was issued, and before the client is taken here, is
+/// the new runtime's client with the old registration's ticket. So each request is checked against
+/// both, the client for a runtime replaced since it was taken and the lane for a binding
+/// registered again since the ticket was issued. Everything else is read again before each request
+/// is handed over, and no wait is made while the broker's lock is held. A runtime that cannot be
+/// reached, or that was replaced while a request was handed over, leaves the baseline owed to the
+/// registration that follows; any other answer ends it, and what was not given is counted: the
+/// request the runtime refused or did not answer about under its own cause, and those after it as
+/// not offered.
+async fn rebuild(broker: &Broker, lane: &ObservationLane, ticket: Ticket) {
+    let binding = ticket.binding();
+    // The registration number of the baseline's last call, which is the ticket's where it made none.
+    let mut under = ticket.number();
     let Some(client) = broker.component_calls().client() else {
         return;
     };
@@ -399,7 +515,7 @@ async fn rebuild(
         };
         let mut offers = read.offers.into_iter();
         while let Some(given) = offers.next() {
-            if !(current(broker, &client) && lane.rebuild_owed_on(binding, connection))
+            if !(current(broker, &client) && lane.rebuild_owed_on(&ticket))
                 || !broker.observing(audience).contains(&binding)
             {
                 return;
@@ -410,17 +526,25 @@ async fn rebuild(
             }
             // The connection's words are withheld before the hand-over, not after the answer, and
             // for the privacy state the request was recorded in.
-            lane.expose(given.private);
-            let answer = client.deliver(service_id(binding), &given.event).await;
+            lane.expose(binding, given.private);
+            let result = client
+                .deliver(service_id(binding), ticket.number(), &given.event)
+                .await;
+            under = under_of(&result);
+            let answer = held_under(result, ticket.number());
             if !current(broker, &client) {
                 return;
             }
             let left = offers.len() as u64;
             match answer {
+                // The registration the baseline is owed under has ended and nothing was written
+                // for it: the baseline stays owed, to the registration that follows.
+                Err(ServiceError::RegistrationEnded) => return,
                 Ok(Admission::Queued | Admission::QueuedWithGap { .. }) => {
                     recovery.given += 1;
                     recovery.approvals += u64::from(given.approval);
-                    lane.answered(binding);
+                    lane.offered(&ticket, Instant::now());
+                    lane.answered(&ticket);
                     #[cfg(feature = "testing")]
                     lane.paused_at(Pause::BaselineGiven(recovery.given)).await;
                 }
@@ -430,12 +554,12 @@ async fn rebuild(
                 }
                 Err(ServiceError::CallerDeadline { .. }) => {
                     recovery.stop(Stop::Unanswered, left);
-                    lane.go_silent(binding, Instant::now());
+                    lane.go_silent(&ticket, Instant::now());
                     break;
                 }
                 Err(ServiceError::Unavailable { .. }) => return,
                 Err(ServiceError::Disabled { .. }) => {
-                    lane.forget(binding);
+                    lane.forget_for(&ticket);
                     return;
                 }
                 Err(_) => {
@@ -445,7 +569,7 @@ async fn rebuild(
             }
         }
     }
-    let Some(outage) = lane.finish_rebuild(binding, boundary, connection) else {
+    let Some(outage) = lane.finish_rebuild(&ticket, under, boundary) else {
         return;
     };
     let told = Recovery {
@@ -454,24 +578,250 @@ async fn rebuild(
         dropped: outage.dropped,
         decode_queued: outage.decode_queued,
         decode_full: outage.decode_full,
+        not_restored: outage.not_restored,
         ..recovery
     };
     broker.note_component(binding, ComponentNote::Recovery(told.words()));
+}
+
+/// The event a replay sends for one piece of the window: the frame, or the piece of the span, under
+/// the handle it first went out under.
+fn event_for_replay(piece: &Piece) -> ScopedSourceEvent {
+    match &piece.entry.source {
+        Source::Native(frame) => ScopedSourceEvent::new(
+            piece.handle.clone(),
+            SourceProvenance::NativeProtocol,
+            piece.entry.at_ms,
+            frame.request_id.clone(),
+            Arc::clone(&frame.bytes),
+        ),
+        Source::Terminal(bytes) => {
+            let from = (piece.piece * PIECE_BYTES).min(bytes.len());
+            let to = (from + PIECE_BYTES).min(bytes.len());
+            ScopedSourceEvent::new(
+                piece.handle.clone(),
+                SourceProvenance::TerminalScrape,
+                piece.entry.at_ms,
+                None,
+                bytes[from..to].to_vec(),
+            )
+        }
+    }
+}
+
+/// Takes one step of a binding's replay: gives its restored component, in the order they were
+/// produced, the events the window holds above what the state covers, within the room the plugin
+/// runtime's queue says it has; and ends the replay when the runtime has reported that the instance
+/// consumed what was sent. Returns true when something was sent or the replay ended.
+///
+/// Every piece goes by [`PluginClient::deliver_paced`], awaited before the next, and never by
+/// [`PluginClient::offer`], so the room the queue reports is the room it has. Where it has no room
+/// for the next piece, the step ends and waits for the runtime to report what it consumed, as it
+/// does after the last piece, and goes on from there with the queue empty of what was sent.
+///
+/// A replay that cannot go on because the window lost something above the state, because the
+/// runtime refused or dropped an event, because privacy mode changed or because the runtime did not
+/// confirm what was sent in time, ends without holding: the link is asked to unbind the binding and
+/// register it again, and the binding is given what the broker holds for it. A connection that was
+/// lost ends nothing: the binding's state stays held, and the link restores it on the next one.
+async fn replay(broker: &Broker, lane: &ObservationLane, ticket: Ticket) -> bool {
+    let binding = ticket.binding();
+    let Some(state) = lane.replay_of(binding) else {
+        return false;
+    };
+    let Some(client) = broker.component_calls().client() else {
+        return false;
+    };
+    if lane.connection() != state.connection {
+        return false;
+    }
+    if state.done_at.is_some() {
+        return match lane.finish_replay(binding) {
+            Finish::Done(sent, outage) => {
+                // Told only on the runtime's report: what the component was given is what it
+                // confirmed it observed.
+                let told = Recovery {
+                    restored: Some(sent),
+                    decode_queued: outage.decode_queued,
+                    decode_full: outage.decode_full,
+                    ..Recovery::default()
+                };
+                broker.note_component(binding, ComponentNote::Recovery(told.words()));
+                true
+            }
+            Finish::More => {
+                // What was sent has been consumed, so the queue holds none of it.
+                lane.replay_refilled(&ticket);
+                true
+            }
+            Finish::Unproved if lane.replay_overdue(binding, Instant::now()) => {
+                lane.abandon_replay(binding, NotRestored::Unconfirmed);
+                true
+            }
+            Finish::Unproved => false,
+        };
+    }
+    if lane.is_private() || lane.privacy_epoch() != state.epoch {
+        lane.abandon_replay(binding, NotRestored::Interrupted);
+        return true;
+    }
+    let mut probe = state.progress;
+    let step = match lane.replay_step(binding, &mut probe, state.free.min(REPLAY_STEP_BYTES)) {
+        Ok(step) => step,
+        Err(Broken) => {
+            lane.abandon_replay(binding, NotRestored::CutShort);
+            return true;
+        }
+    };
+    // What this step holds is charged against the windows until it is dropped: the window may
+    // evict its own references to it while the pieces are awaited.
+    let _batch = lane.begin_batch(step.pieces.iter().map(Piece::payload_len).sum());
+    let mut progress = state.progress;
+    let mut last = state.last;
+    let mut sent = state.sent;
+    let mut free = state.free;
+    // The registration number of the step's last call, which is the ticket's where it made none.
+    let mut number = ticket.number();
+    let mut moved = false;
+    let mut stopped = false;
+    let mut room = true;
+    for piece in &step.pieces {
+        if !current(broker, &client) {
+            stopped = true;
+            break;
+        }
+        if lane.is_private()
+            || lane.privacy_epoch() != state.epoch
+            || !broker.observing(piece.entry.audience()).contains(&binding)
+        {
+            lane.abandon_replay(binding, NotRestored::Interrupted);
+            return true;
+        }
+        // The window may have lost or evicted an entry above the state while an earlier piece was
+        // awaited: what the component is owed is then more than the window can vouch for, and the
+        // replay ends here, not after the pieces this step still holds.
+        let mut probe = progress;
+        if lane.replay_step(binding, &mut probe, 0).is_err() {
+            lane.abandon_replay(binding, NotRestored::CutShort);
+            return true;
+        }
+        let place = Place {
+            seq: piece.entry.seq(),
+            piece: piece.piece,
+        };
+        // A request answered, or left behind by its source, since it was recorded is not given
+        // again; the component is no worse off for it.
+        if let Source::Native(frame) = &piece.entry.source
+            && let Some(recorded) = &frame.recorded
+            && !broker.still_pending(recorded.resource_id, recorded.generation)
+        {
+            progress.set(piece.stream, place);
+            moved = true;
+            continue;
+        }
+        if let Source::Native(frame) = &piece.entry.source
+            && exceeds_one_event(frame.bytes.len(), frame.request_id.as_deref())
+        {
+            lane.abandon_replay(binding, NotRestored::Interrupted);
+            return true;
+        }
+        let event = event_for_replay(piece);
+        let cost = event.queue_bytes();
+        if cost > free {
+            room = false;
+            break;
+        }
+        // The connection's words are withheld before the hand-over, not after the answer.
+        lane.expose(binding, piece.entry.private);
+        let result = client
+            .deliver_paced(service_id(binding), ticket.number(), &event)
+            .await;
+        number = under_of(&result);
+        let answer = held_under(result, ticket.number());
+        if !current(broker, &client) {
+            stopped = true;
+            break;
+        }
+        match answer {
+            // The registration the replay is for has ended and nothing was written for it: the
+            // lane is left as it is, and the registration that follows is made ready afresh.
+            Err(ServiceError::RegistrationEnded) => return false,
+            Ok(Admitted {
+                admission: Admission::Queued,
+                free_bytes,
+            }) => {
+                match piece.stream {
+                    Stream::Native => sent.frames += 1,
+                    Stream::Terminal => sent.pieces += 1,
+                }
+                sent.bytes = sent.bytes.saturating_add(piece.payload_len());
+                progress.set(piece.stream, place);
+                last.set(piece.stream, place);
+                free = free_bytes.unwrap_or_else(|| free.saturating_sub(cost));
+                lane.offered(&ticket, Instant::now());
+                lane.answered(&ticket);
+                moved = true;
+                #[cfg(feature = "testing")]
+                lane.paused_at(Pause::ReplayGiven(sent.frames + sent.pieces))
+                    .await;
+            }
+            // The runtime made room by dropping something, refused the piece or did not answer:
+            // what the component holds is not what the window says.
+            Ok(_) | Err(ServiceError::CallerDeadline { .. } | ServiceError::Protocol { .. }) => {
+                lane.abandon_replay(binding, NotRestored::Interrupted);
+                return true;
+            }
+            // The link loses the runtime and registers the binding again.
+            Err(ServiceError::Unavailable { .. }) => {
+                stopped = true;
+                break;
+            }
+            Err(ServiceError::Disabled { .. }) => {
+                lane.forget_for(&ticket);
+                return true;
+            }
+            Err(_) => {
+                lane.abandon_replay(binding, NotRestored::Interrupted);
+                return true;
+            }
+        }
+    }
+    // Nothing was sent and the first piece does not fit the whole queue: it can never be given.
+    if !room && sent.frames + sent.pieces == 0 {
+        lane.abandon_replay(binding, NotRestored::Interrupted);
+        return true;
+    }
+    let done = !stopped && (room && step.complete || !room);
+    lane.replay_stepped(
+        &ticket,
+        Stepped {
+            number,
+            progress,
+            last,
+            sent,
+            free,
+            complete: done,
+        },
+    );
+    moved || done
 }
 
 fn fresh_handle() -> Option<SourceEventHandle> {
     SourceEventHandle::new(format!("src-{}", kr_ipc::new_uuid())).ok()
 }
 
-/// Delivers one upstream frame, and learns what the component's queue did with it.
+/// Delivers one upstream frame, and learns what the component's queue did with it. `handles` are
+/// the handles the window gave the entry, where it recorded it.
 async fn deliver_frame(
     broker: &Broker,
     lane: &ObservationLane,
     client: &Arc<PluginClient>,
-    binding: BrokerBindingId,
+    ticket: Ticket,
     frame: &NativeFrame,
     entry: &Entry,
+    handles: Option<&[SourceEventHandle]>,
 ) {
+    let binding = ticket.binding();
     // Named by what it is and never by what it says: a request's identifier is the upstream's own
     // string, and this goes into a report a person reads.
     let named = if frame.request_id.is_some() {
@@ -479,14 +829,19 @@ async fn deliver_frame(
     } else {
         "a frame"
     };
-    let Some(handle) = frame.handle.clone().or_else(fresh_handle) else {
+    let Some(handle) = handles
+        .and_then(<[SourceEventHandle]>::first)
+        .cloned()
+        .or_else(|| frame.handle.clone())
+        .or_else(fresh_handle)
+    else {
         return;
     };
     if exceeds_one_event(frame.bytes.len(), frame.request_id.as_deref()) {
         lost(
             broker,
             lane,
-            binding,
+            &ticket,
             format!("{named} is larger than the plugin runtime takes in one event"),
         );
         return;
@@ -498,50 +853,67 @@ async fn deliver_frame(
         frame.request_id.clone(),
         Arc::clone(&frame.bytes),
     );
-    let answer = client.deliver(service_id(binding), &event).await;
+    let answer = held_under(
+        client
+            .deliver(service_id(binding), ticket.number(), &event)
+            .await,
+        ticket.number(),
+    );
     if !current(broker, client) {
         return;
     }
     match answer {
         Ok(Admission::Queued | Admission::QueuedWithGap { .. }) => {
-            lane.answered(binding);
+            lane.offered(&ticket, Instant::now());
+            lane.answered(&ticket);
         }
+        // The registration the entry was offered under has ended and nothing was written for it:
+        // the entry was not handed to a component that does not hold it, and the registration that
+        // follows starts from its own baseline or replay.
+        Err(ServiceError::RegistrationEnded) => {}
         Ok(Admission::Refused { .. }) => lost(
             broker,
             lane,
-            binding,
+            &ticket,
             format!("the plugin runtime's queue could not take {named}"),
         ),
         Err(ServiceError::CallerDeadline { .. } | ServiceError::Unavailable { .. }) => {
             lost(
                 broker,
                 lane,
-                binding,
+                &ticket,
                 format!("the plugin runtime did not answer when {named} was offered"),
             );
-            lane.go_silent(binding, Instant::now());
+            lane.go_silent(&ticket, Instant::now());
         }
-        Err(ServiceError::Disabled { .. }) => lane.forget(binding),
+        Err(ServiceError::Disabled { .. }) => lane.forget_for(&ticket),
         Err(_) => lost(
             broker,
             lane,
-            binding,
+            &ticket,
             format!("the plugin runtime refused {named}"),
         ),
     }
 }
 
-/// Offers one span of terminal output, in pieces, without waiting for anything.
+/// Offers one span of terminal output, in pieces, without waiting for anything. `handles` are the
+/// handles the window gave the pieces, where it recorded the entry.
 fn offer_terminal(
     broker: &Broker,
     lane: &ObservationLane,
     client: &Arc<PluginClient>,
-    binding: BrokerBindingId,
+    ticket: Ticket,
     bytes: &[u8],
     entry: &Entry,
+    handles: Option<&[SourceEventHandle]>,
 ) {
-    for piece in bytes.chunks(PIECE_BYTES) {
-        let Some(handle) = fresh_handle() else {
+    let binding = ticket.binding();
+    for (at, piece) in bytes.chunks(PIECE_BYTES).enumerate() {
+        let Some(handle) = handles
+            .and_then(|handles| handles.get(at))
+            .cloned()
+            .or_else(fresh_handle)
+        else {
             return;
         };
         let event = ScopedSourceEvent::new(
@@ -551,13 +923,13 @@ fn offer_terminal(
             None,
             piece.to_vec(),
         );
-        match client.offer(service_id(binding), &event) {
-            Handoff::Accepted => {}
+        match client.offer(service_id(binding), ticket.number(), &event) {
+            Handoff::Accepted => lane.offered(&ticket, Instant::now()),
             Handoff::Refused { .. } => {
                 lost(
                     broker,
                     lane,
-                    binding,
+                    &ticket,
                     "terminal output was refused by the full hand-off to the plugin runtime"
                         .to_owned(),
                 );
@@ -567,7 +939,7 @@ fn offer_terminal(
                 lost(
                     broker,
                     lane,
-                    binding,
+                    &ticket,
                     "terminal output could not be handed to the plugin runtime".to_owned(),
                 );
                 return;

@@ -19,6 +19,7 @@
 //! kr-protocol-gen --public-contract               report what a client of an earlier release cannot read of this commit's schema, and fail on it once public 1.0 is frozen
 //! kr-protocol-gen --census --base TAG --head COMMIT [--complete] [--content] [--strict-base] [--cli-base FILE --cli-head FILE]
 //!                                                 print one keyed line for every difference between the release TAG and COMMIT, and fail when an input cannot be read or two lines share an identity; --complete also fails on an input the census does not read yet, --content prints the lines alone, --strict-base also fails when TAG is not the release the head's record names
+//! kr-protocol-gen --lock-range BASE HEAD         print the lock's lines and one line for each store that differs between the two commits, which need be no release; fail when a commit or the lock cannot be read
 //! ```
 
 #[cfg(test)]
@@ -26,9 +27,15 @@ mod arrival_tests;
 mod census;
 #[cfg(test)]
 mod census_tests;
+mod command_line;
+#[cfg(all(test, unix))]
+mod command_line_tests;
 mod in_level;
 #[cfg(test)]
 mod level_tests;
+mod limits;
+#[cfg(test)]
+mod limits_tests;
 mod method_index;
 mod predecessor;
 mod public_contract;
@@ -36,6 +43,7 @@ mod public_majors;
 mod releases;
 mod retained;
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -56,7 +64,7 @@ fn default_docs_dir() -> PathBuf {
 
 /// What a worker serves, as `kr_protocol::worker_surface` has it.
 fn worker_surface_path() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("worker-surface.json")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../kr-protocol/worker-surface.json")
 }
 
 /// Every generated vector file, with the directory it belongs in under the fixtures root.
@@ -88,6 +96,7 @@ fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     match invocation(&arguments) {
         Invocation::Census(options) => return run_census(&options),
+        Invocation::LockRange { base, head } => return run_lock_range(&base, &head),
         Invocation::Refused(reason) => {
             eprintln!("{reason}");
             return ExitCode::from(2);
@@ -200,7 +209,8 @@ fn main() -> ExitCode {
                      [--docs-dir <path>] | --retain <level> --commit <commit> | \
                      --release-commit <level> <commit> | --predecessor | --in-level [--without-the-cut] | \
                      --level-releases | --public-contract | --census --base <tag> --head <commit> \
-                     [--complete] [--content] [--strict-base] [--cli-base <file> --cli-head <file>]"
+                     [--complete] [--content] [--strict-base] [--cli-base <file> --cli-head <file>] | \
+                     --lock-range <base> <head>"
                 );
                 return ExitCode::SUCCESS;
             }
@@ -254,6 +264,8 @@ fn main() -> ExitCode {
 enum Invocation {
     /// A census, with the options its flags give.
     Census(census::CensusOptions),
+    /// The lock alone over two commits.
+    LockRange { base: String, head: String },
     /// No census: the other modes read the arguments themselves.
     Other,
     /// Arguments that cannot be a census, and why.
@@ -274,6 +286,24 @@ const CENSUS_FLAGS: [&str; 7] = [
 /// Reads `arguments` as a census, refuses a census flag where there is no `--census` and any other
 /// argument beside one, and leaves every other invocation to the modes that read it.
 fn invocation(arguments: &[String]) -> Invocation {
+    if arguments.iter().any(|argument| argument == "--lock-range") {
+        // A mode of its own: the flag, a base commit and a head commit, and nothing else. A value
+        // never starts with `-`, so a flag after the flag is no commit.
+        return match arguments {
+            [flag, base, head]
+                if flag == "--lock-range" && !base.starts_with('-') && !head.starts_with('-') =>
+            {
+                Invocation::LockRange {
+                    base: base.clone(),
+                    head: head.clone(),
+                }
+            }
+            _ => Invocation::Refused(
+                "--lock-range takes a base commit and a head commit and no other argument"
+                    .to_owned(),
+            ),
+        };
+    }
     if !arguments.iter().any(|argument| argument == "--census") {
         return match arguments
             .iter()
@@ -289,11 +319,16 @@ fn invocation(arguments: &[String]) -> Invocation {
         complete: false,
         content: false,
         strict_base: false,
+        command_line: None,
     };
-    // The two command-line files are accepted and held: no input reads them yet.
-    let (mut cli_base, mut cli_head) = (false, false);
+    let (mut cli_base, mut cli_head): (Option<PathBuf>, Option<PathBuf>) = (None, None);
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
     let mut walk = arguments.iter();
     while let Some(argument) = walk.next() {
+        let is_census_flag = argument == "--census" || CENSUS_FLAGS.contains(&argument.as_str());
+        if is_census_flag && !seen.insert(argument.as_str()) {
+            return Invocation::Refused(format!("{argument} is given twice"));
+        }
         match argument.as_str() {
             "--census" => {}
             "--complete" => options.complete = true,
@@ -307,8 +342,8 @@ fn invocation(arguments: &[String]) -> Invocation {
                 match argument.as_str() {
                     "--base" => options.base.clone_from(value),
                     "--head" => options.head.clone_from(value),
-                    "--cli-base" => cli_base = true,
-                    _ => cli_head = true,
+                    "--cli-base" => cli_base = Some(PathBuf::from(value)),
+                    _ => cli_head = Some(PathBuf::from(value)),
                 }
             }
             // Another mode, or an argument no mode knows, never runs beside a census.
@@ -318,8 +353,12 @@ fn invocation(arguments: &[String]) -> Invocation {
     if options.base.is_empty() || options.head.is_empty() {
         return Invocation::Refused("--census needs --base and --head".to_owned());
     }
-    if cli_base != cli_head {
-        return Invocation::Refused("--cli-base and --cli-head go together".to_owned());
+    match (cli_base, cli_head) {
+        (Some(base), Some(head)) => {
+            options.command_line = Some(command_line::Crawls { base, head })
+        }
+        (None, None) => {}
+        _ => return Invocation::Refused("--cli-base and --cli-head go together".to_owned()),
     }
     Invocation::Census(options)
 }
@@ -327,12 +366,20 @@ fn invocation(arguments: &[String]) -> Invocation {
 /// Prints the census of `options` and exits 0 or 2: a census that cannot be read in full is never
 /// a partial one.
 fn run_census(options: &census::CensusOptions) -> ExitCode {
-    let report = census::census(&retained::repository(), options);
+    print_report(&census::census(&retained::repository(), options))
+}
+
+fn print_report(report: &census::CensusReport) -> ExitCode {
     print!("{}", report.text);
     for error in &report.errors {
         eprintln!("{error}");
     }
     ExitCode::from(report.exit)
+}
+
+/// Prints the lock over the range of two commits and exits 0 or 2.
+fn run_lock_range(base: &str, head: &str) -> ExitCode {
+    print_report(&census::lock_range(&retained::repository(), base, head))
 }
 
 fn run_check(files: &[(PathBuf, String)], docs_dir: &Path) -> ExitCode {
@@ -358,7 +405,7 @@ fn run_check(files: &[(PathBuf, String)], docs_dir: &Path) -> ExitCode {
         }
     }
     if differences > 0 {
-        eprintln!("run `cargo run -p kr-protocol --bin kr-protocol-gen` and commit the result");
+        eprintln!("run `cargo run -p kr-protocol-gen` and commit the result");
     }
     let undocumented = match method_index::unnamed_methods(docs_dir) {
         Ok(undocumented) => undocumented,

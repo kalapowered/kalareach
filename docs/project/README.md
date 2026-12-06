@@ -1394,11 +1394,16 @@ needs a privilege this service does not hold, so a destination owned by somebody
 rather than published under the wrong owner, and a read-only destination is left alone too, because
 the platform will not let a rename replace one. What a Windows destination inherits from the
 directory it sits in is not carried and is not compared: the copy receives, through the staging
-directory, what that directory hands down to the objects below it. The exception is an entry the
-directory gives only to the objects directly inside it, marked not to propagate. It reaches the
-destination and not the copy, the rename does not add it, and the read-back, which compares a file's
-own entries, does not see that it is missing. No apply reaches this on Windows, because this host
-runs no repository tool there. Content is written byte for byte, so a line ending is whatever the
+directory, what that directory hands down to the objects below it. An entry that reaches a file made
+directly in the directory but not a file made inside a directory made there, which is where the copy
+is staged, would reach the destination and never the copy. An apply into a directory that holds one
+is refused before any write, and the refusal names the path, not the account. A directory the apply
+cannot open or read is refused the same way, since it cannot say what the copy would lack; the
+refusal gives the cause where it holds nothing but plain words (a cause with a path in it shows as a
+length and a fingerprint), and a retry may succeed. The directory is read once, before anything is
+written, so an entry added after that read is not seen, and neither is one in a directory another
+writer makes before the install. No apply reaches this on Windows, because this host runs no
+repository tool there. Content is written byte for byte, so a line ending is whatever the
 version holds.
 
 An apply comes to one of five classes. **A preflight conflict is an error, not a result**:

@@ -33,6 +33,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use clap::Parser;
+use kr_crypto::start::Ask;
 use kr_ipc::endpoint::{Connection, Listener};
 use kr_ipc::framed::split;
 use kr_ipc::paths::{Endpoint, HostPaths};
@@ -136,7 +137,16 @@ fn serve() -> ExitCode {
         tell(format_args!("{error}"));
         return ExitCode::FAILURE;
     }
+    // Then the arguments, which answer `--help`, `--version` and a mistake themselves. The security
+    // library starts after them and before the worker reads, writes or connects for its session: a
+    // worker whose library cannot start says why, to the standard error its starter keeps, and does
+    // not run.
     let arguments = Arguments::parse();
+    if let Err(failure) = kr_crypto::start::start() {
+        tell(format_args!("{}", failure.sentence(Ask::Session)));
+        tell(format_args!("detail: {}", failure.detail()));
+        return ExitCode::from(failure.status());
+    }
     let processors = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
     let runtime = match session_runtime(processors) {
         Ok(runtime) => runtime,

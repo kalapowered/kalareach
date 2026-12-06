@@ -17,7 +17,7 @@
 //! | `applocker` | PowerShell's application-control cmdlets and the event log |
 //! | `privilege` | The backup and restore privileges, held by one thread for one privileged action |
 //! | `root` | An invocation's private root: its creation and its removal |
-//! | `journal` | The journal's file: each row written through before the step it protects, and read back after a crash |
+//! | `journal` | The journal's file: each row written through before the first step that it protects, a group of rows sharing one flush, and read back after a crash |
 //! | `channel` | An invocation's data pipes: the two named pipes that carry Git's output to the client |
 //! | `client` | The client of an invocation: its process and token, known from the pipe and never from a message |
 //! | `admission` | The admission of a held tree: the rights each object gives a sibling, the person and the broker |

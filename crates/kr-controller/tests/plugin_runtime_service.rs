@@ -44,7 +44,7 @@ use plugin_world::{PATIENCE, hosted, install, kill, until, well_behaved};
 /// Registers the component with the runtime the way a worker does, and asks it for a document.
 async fn register_and_snapshot(runtime: &PluginClient, component: &ComponentSource) {
     let binding = new_binding_id();
-    runtime
+    let number = runtime
         .register(
             binding,
             &PluginIdentity::new(
@@ -66,11 +66,15 @@ async fn register_and_snapshot(runtime: &PluginClient, component: &ComponentSour
             component,
         )
         .await
-        .expect("the component registers in the runtime on this platform");
+        .expect("the component registers in the runtime on this platform")
+        .number;
     let snapshot = runtime
-        .snapshot(binding, Duration::from_secs(5))
+        .snapshot(binding, number, Duration::from_secs(5))
         .await
-        .expect("the component answers");
+        .map_err(|failure| failure.checked(number))
+        .expect("the component answers")
+        .checked(number)
+        .expect("the answer is the registration's own");
     assert!(snapshot.answered());
 }
 

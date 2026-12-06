@@ -42,6 +42,18 @@ pub struct Options {
     #[cfg(feature = "testing")]
     #[arg(long = "hold-epoch", hide = true)]
     pub hold_epoch: bool,
+    /// Opens the host's writer: it then writes the fourth protocol's consumed positions, handles
+    /// and restore position whatever the shipped gate says. For the tests that start a host to see
+    /// what a worker does with a position it is given. It is not an argument any shipped build has.
+    #[cfg(feature = "testing")]
+    #[arg(long = "writer-open", hide = true)]
+    pub writer_open: bool,
+    /// Serves the third protocol only, as a host built before the fourth does. For the tests of
+    /// what a worker does with a host that cannot replay. It is not an argument any shipped build
+    /// has.
+    #[cfg(feature = "testing")]
+    #[arg(long = "three-only", hide = true)]
+    pub three_only: bool,
 }
 
 impl Options {

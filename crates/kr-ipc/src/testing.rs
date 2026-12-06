@@ -324,15 +324,30 @@ static LAST_LINE: std::sync::Mutex<LineRecord> = std::sync::Mutex::new(LineRecor
 
 /// Whether the refusal `error` of a removal is one that time can end: any refusal on Windows, and
 /// elsewhere "directory not empty", which means that another thread made a file in the tree while
-/// it was removed. Elsewhere a permission's refusal stays as it is.
+/// it was removed, and "not found", which means that a name in the tree went before the removal
+/// reached it. Elsewhere a permission's refusal stays as it is.
 fn time_can_end(error: &std::io::Error) -> bool {
-    cfg!(windows) || error.kind() == std::io::ErrorKind::DirectoryNotEmpty
+    cfg!(windows)
+        || matches!(
+            error.kind(),
+            std::io::ErrorKind::DirectoryNotEmpty | std::io::ErrorKind::NotFound
+        )
+}
+
+/// Whether `root` itself is not there. A removal that does not find a name says no more than that
+/// the name is gone: it can be a name inside the tree.
+fn root_is_gone(root: &Path) -> bool {
+    matches!(
+        std::fs::symlink_metadata(root),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound
+    )
 }
 
 /// Removes `root` and what is in it, with `remove` as the removal of the directory so that a case
 /// can see each time it is refused. A refusal that time can end is tried again for no longer than
 /// `patience`, which is no time at all when it is zero; the refusal that is left at the end is
-/// returned. A directory that is not there is removed.
+/// returned. A directory that is not there is removed: a removal that does not find a name counts
+/// as such only when `root` is gone, and is a refusal that time can end while `root` stays.
 fn remove_tree_by(
     root: &Path,
     patience: std::time::Duration,
@@ -342,7 +357,9 @@ fn remove_tree_by(
     loop {
         match remove(root) {
             Ok(()) => return Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && root_is_gone(root) => {
+                return Ok(());
+            }
             Err(error) if time_can_end(&error) && begun.elapsed() < patience => {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
@@ -375,6 +392,14 @@ fn remove_tree_or_say(
 impl Drop for PrivateTempDir {
     /// Removes the directory and what is in it.
     ///
+    /// The tree is removed as a store removes a sealed release, with
+    /// [`remove_sealed_tree`](crate::install::remove_sealed_tree): a tree that holds a release a
+    /// store installed holds files and directories that were sealed, and a plain recursive removal
+    /// stops at the first sealed name that it meets and leaves everything it had not reached. A
+    /// sealed file is read-only and its list denies its owner the right to change attributes. The
+    /// removal here gives each sealed directory and file back to its owner before it deletes it, and
+    /// goes on past what a running program holds.
+    ///
     /// The removal is refused when another thread makes a file in the tree while it is removed, as
     /// the drop of a listener does when a task that was aborted is cancelled on another thread
     /// beside the removal, and on Windows when a thread or a process still holds a file open
@@ -395,7 +420,7 @@ impl Drop for PrivateTempDir {
         remove_tree_or_say(
             &self.root,
             REMOVAL_PATIENCE,
-            |root| std::fs::remove_dir_all(root),
+            crate::install::remove_sealed_tree,
             say_on_the_standard_error,
         );
     }
@@ -1034,6 +1059,42 @@ mod tests {
         assert!(!root.exists(), "{} is left", root.display());
     }
 
+    /// A private directory that holds a release a store sealed is removed whole when it is dropped.
+    /// The seal makes a file read-only and denies its owner the right to change its attributes,
+    /// which a plain recursive removal needs to delete it, so such a removal stops at the first
+    /// sealed name that it meets and leaves everything it had not reached, however large. Another
+    /// directory sorts after the release here, with a file in it, to be the part that a removal that
+    /// stopped would leave.
+    #[cfg(windows)]
+    #[test]
+    fn a_directory_that_holds_a_sealed_release_is_removed_whole() {
+        let directory = PrivateTempDir::create();
+        let root = directory.path().to_path_buf();
+        let release = root.join("host").join("versions").join("0.1.0");
+        std::fs::create_dir_all(release.join("bin")).expect("a release's directories");
+        std::fs::write(release.join("release.json"), b"{}").expect("a manifest");
+        std::fs::write(release.join("bin").join("program.exe"), b"a program").expect("a program");
+        let after = root.join("unpacked");
+        std::fs::create_dir(&after).expect("a directory that sorts after the release");
+        std::fs::write(after.join("program.exe"), vec![0_u8; 1 << 20]).expect("a larger file");
+        // A store seals a release's files, and then its directories, the innermost first.
+        crate::install::seal_file(&release.join("release.json")).expect("a sealed manifest");
+        crate::install::seal_file(&release.join("bin").join("program.exe"))
+            .expect("a sealed program");
+        crate::install::seal_directory(&release.join("bin")).expect("a sealed bin directory");
+        crate::install::seal_directory(&release).expect("a sealed release");
+
+        drop(directory);
+
+        let left = root.exists();
+        if left {
+            // What is left is sealed: give it back, so that the runner's temporary directory does
+            // not keep the case's files.
+            let _ = crate::install::remove_sealed_tree(&root);
+        }
+        assert!(!left, "{} is left", root.display());
+    }
+
     /// Set in the environment of the process that a case below runs again, to the directory whose
     /// removal that process is refused.
     #[cfg(unix)]
@@ -1601,6 +1662,57 @@ mod tests {
             ErrorKind::PermissionDenied
         );
         assert_eq!(tries, 1, "the removal was tried again");
+    }
+
+    /// A removal that does not find a name while the root of the tree is still there has not
+    /// removed the tree, as the removal of a sealed tree says when a directory that it listed goes
+    /// before it is reached: it is tried again, and the tree goes.
+    #[test]
+    fn a_removal_that_misses_a_name_while_the_root_stays_is_tried_again_and_the_tree_goes() {
+        let directory = PrivateTempDir::create();
+        let root = directory.path().to_path_buf();
+        std::fs::write(root.join("kept"), b"the tree's own file").expect("a file");
+        let mut tries = 0;
+
+        let removed = super::remove_tree_by(&root, WATCHDOG, |root| {
+            tries += 1;
+            if tries == 1 {
+                Err(ErrorKind::NotFound.into())
+            } else {
+                std::fs::remove_dir_all(root)
+            }
+        });
+
+        removed.expect("the removal that was tried again succeeds");
+        assert_eq!(
+            tries, 2,
+            "a name that was not found while the root stayed was read as the root gone"
+        );
+        assert!(!root.exists(), "{} is left", root.display());
+    }
+
+    /// A root that is not there is removed already: the refusal that names it is final at once, and
+    /// no line is said.
+    #[test]
+    fn a_removal_of_a_root_that_is_not_there_is_not_tried_again_and_says_nothing() {
+        let directory = PrivateTempDir::create();
+        let root = directory.path().to_path_buf();
+        std::fs::remove_dir_all(&root).expect("a guard of the case removes the directory");
+        let mut tries = 0;
+        let mut said = Vec::new();
+
+        super::remove_tree_or_say(
+            &root,
+            WATCHDOG,
+            |_| {
+                tries += 1;
+                Err(ErrorKind::NotFound.into())
+            },
+            |line| said.push(line),
+        );
+
+        assert_eq!(tries, 1, "a root that is gone was tried again");
+        assert!(said.is_empty(), "a line was said for a tree that is gone");
     }
 
     /// A removal that stays refused ends at its bound and leaves the directory: the drop does not

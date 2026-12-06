@@ -29,6 +29,7 @@ members = [
     "crates/kr-plugin-service",
     "crates/kr-project",
     "crates/kr-protocol",
+    "crates/kr-protocol-gen",
     "crates/kr-release",
     "crates/kr-release-matrix-check",
     "crates/kr-shell-integration",
@@ -91,6 +92,10 @@ clap = { version = "=4.6.7", features = ["derive"] }
 # refuse replacing a document whose protection this host cannot carry across, and to refuse a
 # directory that an access entry lets another account into, rather than to grant anything.
 exacl = { version = "=0.13.0", default-features = false }
+# Reads the proxy this Mac's network settings name, which no other crate of the build reads: the
+# system configuration store holds the HTTPS proxy, the SOCKS and script settings, and the list of
+# addresses that bypass it.
+system-configuration = "=0.8.0"
 # The byte buffers the update client's transport streams carry, which the host's own transport of
 # the bundled generation fills as the network transport does.
 bytes = "=1.12.1"
@@ -316,7 +321,7 @@ uuid = { version = "=1.26.1", features = ["v4"] }
 vtparse = { git = "https://github.com/kalapowered/wezterm", rev = "f3227b5b167844e03ca588ad7093b3975602d287" }
 # The component engine, pinned to one exact release. A compiled-code cache entry is only valid for
 # the version that produced it, so the pin is part of the cache key rather than a convenience.
-wasmtime = { version = "=48.0.9", default-features = false, features = ["addr2line", "component-model", "cranelift", "demangle", "gc", "gc-drc", "gc-null", "runtime", "std"] }
+wasmtime = { version = "=48.0.11", default-features = false, features = ["addr2line", "component-model", "cranelift", "demangle", "gc", "gc-drc", "gc-null", "runtime", "std"] }
 # The pinned terminal library's cell crate, which holds the width function. The width model takes it
 # directly so a client that builds for Apple's mobile systems measures text with the same tables.
 wezterm-cell = { git = "https://github.com/kalapowered/wezterm", rev = "f3227b5b167844e03ca588ad7093b3975602d287" }
@@ -328,6 +333,13 @@ widestring = "=1.2.0"
 # interop, and the asynchronous operation it answers with. Both versions are already in the lock.
 windows = { version = "=0.62.2", default-features = false }
 windows-future = { version = "=0.3.2", default-features = false }
+# Reads the proxy this Windows user's Internet settings name from the registry: its values and its
+# connection settings, which no other crate of the build reads for a proxy. The version is
+# already in the lock.
+windows-registry = "=0.6.1"
+# The string types of that crate's raw query of a value, which takes the value's name as one of
+# them. The version is already in the lock.
+windows-strings = "=0.5.1"
 windows-sys = { version = "=0.61.2", features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Environment", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_Threading", "Win32_System_WindowsProgramming"] }
 wit-parser = "=0.259.0"
 zeroize = { version = "=1.9.0", features = ["derive"] }

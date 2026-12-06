@@ -73,6 +73,7 @@ pub mod lifetimes;
 pub mod methods;
 pub mod owner;
 pub mod pairing;
+pub mod platform_proxy;
 pub mod proxy;
 pub mod proxy_login;
 mod reconnects;
@@ -2116,13 +2117,18 @@ pub async fn register(controller: &Arc<Controller>, setup: NetworkSetup) -> Resu
     // across restarts without anything else having to be stored beside the keys.
     let device_id = DeviceId::new(environment_id.get());
     let endpoint_id = *keys.transport.public();
-    let identity = Arc::new(LocalIdentity::new(
+    let mut identity = LocalIdentity::new(
         device_id,
         DeviceKeyRevision::new(1),
         endpoint_id,
         keys.authorisation.clone(),
         controller.build_id.clone(),
-    ));
+    );
+    // A peer that declares a control frame below the least a network connection may negotiate is
+    // refused at the hello, before it is admitted.
+    identity.control_floor =
+        usize::try_from(crate::config::ceilings::CONTROL_FRAME_FLOOR_BYTES).unwrap_or(usize::MAX);
+    let identity = Arc::new(identity);
     // Every host on the network serves pairing. Whether it has an owner yet is the owner
     // record's to say, and a host without one serves exactly the first-owner ceremony.
     let pairing = PairingHost::new(
@@ -3221,6 +3227,29 @@ impl Controller {
             return None;
         }
         self.network.get()
+    }
+
+    /// The closure that keeps this host from its services, when the platform's proxy setting
+    /// closed its route and the document selects the service `selected` says it does. A service
+    /// the document does not select has nothing to be unreached, so it keeps its own sentence.
+    #[must_use]
+    pub(crate) fn route_closed_for(&self, selected: bool) -> Option<&platform_proxy::Closed> {
+        self.started.route_closed.as_ref().filter(|_| selected)
+    }
+
+    /// What a refusal says of a closed route (clause S), when the document selects a storage
+    /// service the closed route leaves unreached.
+    #[must_use]
+    pub(crate) fn storage_unreached_clause(&self) -> Option<String> {
+        self.route_closed_for(self.started.declared.storage.origin().is_some())
+            .map(platform_proxy::Closed::refusal)
+    }
+
+    /// What a refusal that needs the network says of the closed route, when it is closed (clauses
+    /// S and N).
+    #[must_use]
+    pub(crate) fn route_closed_network_clause(&self) -> Option<String> {
+        self.started.route_closed_network_clause()
     }
 
     /// The clause that says why the proxy's login stopped this host's requests, when it did.

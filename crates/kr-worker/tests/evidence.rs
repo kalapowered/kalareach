@@ -1,11 +1,12 @@
-//! The order stamp a question is made with: where it is read, when it is read, and what the ledger
-//! keeps of it.
+//! The order stamp a record is made with: where it is read, when it is read, and what the journal
+//! and the ledger keep of it.
 //!
-//! A question's record carries a reading of the host's order counter that the worker takes before
-//! it makes the record. These cases show that the reading is taken once, by one function, before
-//! the ledger holds anything of the question and before the worker reads any other clock for the
-//! request; that it is read from the order counter before the continuous clock; and that the
-//! ledger writes it into the same row as the question's creation, and into no other row.
+//! A question's record, a package's revocation and its clearance, a turn that ended and a command
+//! that failed carry a reading of the host's order counter that the worker takes before it makes
+//! the record. These cases show that the reading is taken once at each site, by one function,
+//! before the record's words exist and before anything holds the record; that a question's is read
+//! from the order counter before the continuous clock; and that the ledger and the journal write
+//! it into the same row as the record, and into no other row.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -15,12 +16,17 @@ use kr_ipc::client::LocalClient;
 use kr_ipc::clock::SharedClock;
 use kr_ipc::endpoint::Listener;
 use kr_ipc::verify::{ControllerIdentity, WorkerIdentity};
+use kr_protocol::admission::{
+    AdmissionRevocation, AdmittedPackage, FrameId, ReleaseState, RevocationPolicy,
+};
+use kr_protocol::attention::{AdapterTransition, SessionEventNotice};
+use kr_protocol::broker::IntegrationMode;
 use kr_protocol::envelope::ActionTarget;
 use kr_protocol::hello::PROTOCOL_VERSION;
 use kr_protocol::identity::{DesktopBinding, WorkerProfile};
 use kr_protocol::ids::{
-    ActionId, ActorId, BuildId, ConnectionId, ControllerGeneration, EnvironmentId, SessionEpoch,
-    SessionId,
+    ActionId, ActorId, AgentTurnId, ApplicationInstanceId, BrokerBindingId, BuildId, ConnectionId,
+    ControllerGeneration, EnvironmentId, SessionEpoch, SessionId,
 };
 use kr_protocol::local::LocalClientKind;
 use kr_protocol::method::Method;
@@ -28,14 +34,21 @@ use kr_protocol::question::{
     QuestionAnswer, QuestionAnswerParams, QuestionCancelParams, QuestionCreateParams,
     QuestionEventKind, QuestionKind,
 };
-use kr_protocol::scalars::{DurationMs, Nullable, TimestampMs, Uuid};
+use kr_protocol::scalars::{Digest256, DurationMs, Nullable, TimestampMs, U64, Uuid};
 use kr_protocol::session::{Dimensions, DisplayNumber, ShellMode};
+use kr_worker::broker::Broker;
+use kr_worker::broker::binder::{AdapterNotice, MatchedExecutable};
+use kr_worker::broker::catalogue::Admissions;
+use kr_worker::broker::catalogue::testing::{self as catalogue, Snapshot};
+use kr_worker::broker::connectors::{ConnectorSources, fixture};
 use kr_worker::journal::Journal;
+use kr_worker::notices::SessionNotices;
+use kr_worker::persistence::JournalHealth;
 use kr_worker::questions::{Now, Questions, VerifiedSource};
 use kr_worker::runtime::SessionRuntime;
 use kr_worker::service::{ServiceBinding, WorkerService};
 use kr_worker::session::{Session, SessionConfig};
-use kr_worker::testing::{ORDER_STAMP_BOOT_EPOCH, order_stamp};
+use kr_worker::testing::{ORDER_STAMP_BOOT_EPOCH, WatchedClock, order_clock, order_stamp};
 
 fn build() -> BuildId {
     BuildId::new("kr-test/0").expect("a build identifier")
@@ -86,16 +99,18 @@ fn held(journal: &Journal, sequence: u64) -> Option<(u64, u64)> {
         .map(|evidence| (evidence.boot_epoch(), evidence.boot_ms()))
 }
 
-/// Whether the two evidence cells of one question transition are SQL NULL, read from the file
-/// through a connection that writes nothing.
-fn null_cells(path: &Path, sequence: u64) -> (bool, bool) {
+/// Whether the two evidence cells of one row of `table` are SQL NULL, read from the file through
+/// a connection that writes nothing.
+fn null_cells(path: &Path, table: &str, sequence: u64) -> (bool, bool) {
     let connection =
         rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .expect("the journal's file opens");
     connection
         .query_row(
-            "SELECT produced_boot_epoch IS NULL, produced_boot_ms IS NULL
-             FROM question_events WHERE sequence = ?1",
+            &format!(
+                "SELECT produced_boot_epoch IS NULL, produced_boot_ms IS NULL
+                 FROM {table} WHERE sequence = ?1"
+            ),
             [i64::try_from(sequence).expect("a sequence that fits")],
             |row| Ok((row.get::<_, bool>(0)?, row.get::<_, bool>(1)?)),
         )
@@ -153,15 +168,58 @@ fn stamp_literals(text: &str) -> usize {
         .count()
 }
 
-/// How many times the shipped part of `text` takes a stamp.
-fn stamp_calls(text: &str) -> usize {
-    production_part(text).matches(".stamp()").count()
+/// The lines of `text` that are not comment.
+fn code_of(text: &str) -> String {
+    text.lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
-/// How many trait implementations for the stamp the shipped text holds: each header
-/// `impl .. for <path>OrderStamp`, wherever it wraps, counted by the last segment of the type's
-/// path. A type alias of the stamp and a derive that wraps over several lines are not seen.
-fn trait_implementations(production: &str) -> usize {
+/// Where in `text` the first reading of the stamp is: a call `.stamp()`, or a path to the function,
+/// `OrderClock::stamp`, as `map` takes it.
+fn first_stamp(text: &str) -> Option<usize> {
+    [text.find(".stamp()"), text.find("OrderClock::stamp")]
+        .into_iter()
+        .flatten()
+        .min()
+}
+
+/// How many times the shipped part of `text` takes a stamp, by a call or by a path to the function.
+fn stamp_calls(text: &str) -> usize {
+    let code = code_of(&production_part(text));
+    code.matches(".stamp()").count() + code.matches("OrderClock::stamp").count()
+}
+
+/// The text of the function `name` in shipped text: from its head to the closing brace that the
+/// formatter puts on a line of its own at the indentation of the `fn`.
+fn function_body(production: &str, name: &str) -> String {
+    let head = format!("fn {name}(");
+    let at = production
+        .find(&head)
+        .unwrap_or_else(|| panic!("the shipped text has `{head}`"));
+    let line = production[..at].rfind('\n').map_or(0, |end| end + 1);
+    let indent = production[line..at]
+        .chars()
+        .take_while(|c| *c == ' ')
+        .count();
+    let close = format!("\n{}}}\n", " ".repeat(indent));
+    let rest = &production[at..];
+    rest.split(&close).next().unwrap_or(rest).to_owned()
+}
+
+/// Whether the body reads the stamp before it reaches `later`, which it holds.
+fn stamp_precedes(body: &str, later: &str) -> bool {
+    let code = code_of(body);
+    match (first_stamp(&code), code.find(later)) {
+        (Some(stamp), Some(at)) => stamp < at,
+        _ => false,
+    }
+}
+
+/// The headers of the implementations in `production`, each with the place its `impl` stands at:
+/// the text from the keyword to the brace that opens the body.
+fn impl_headers(production: &str) -> Vec<(usize, &str)> {
     production
         .match_indices("impl")
         .filter(|&(at, _)| {
@@ -173,41 +231,73 @@ fn trait_implementations(production: &str) -> usize {
             let next = production[at + "impl".len()..].chars().next();
             !word_before && next.is_some_and(|c| c.is_whitespace() || c == '<')
         })
-        .filter(|&(at, _)| {
-            let header = production[at..].split('{').next().unwrap_or_default();
+        .map(|(at, _)| (at, production[at..].split('{').next().unwrap_or_default()))
+        .collect()
+}
+
+/// Whether `ty`, the last word of a header before its clause, names the stamp: its path ends in
+/// the stamp's name, whatever stands in front of it.
+fn names_the_stamp(ty: &str) -> bool {
+    let name = ty.split('<').next().unwrap_or_default();
+    name.rsplit("::").next() == Some("OrderStamp")
+}
+
+/// How many trait implementations for the stamp the shipped text holds: each header
+/// `impl .. for <path>OrderStamp`, wherever it wraps, counted by the last segment of the type's
+/// path.
+fn trait_implementations(production: &str) -> usize {
+    impl_headers(production)
+        .into_iter()
+        .filter(|(_, header)| {
             let words = header
                 .split_whitespace()
                 .skip_while(|word| *word != "for")
                 .skip(1)
                 .take_while(|word| *word != "where");
             // The type is the last word before the clause or the brace; its path ends in its name.
-            words.last().is_some_and(|ty| {
-                let name = ty.split('<').next().unwrap_or_default();
-                name.rsplit("::").next() == Some("OrderStamp")
-            })
+            words.last().is_some_and(names_the_stamp)
         })
         .count()
 }
 
-/// How many ways besides `OrderClock::stamp` the shipped part of `text` has to make a stamp from
-/// nothing: a struct literal through `Self` in an implementation of the stamp, a trait
-/// implementation for it, and a derive of `Default` on it.
-fn second_constructors(text: &str) -> usize {
-    let production = production_part(text);
-    let trait_implementations = trait_implementations(&production);
-    let literals: usize = production
-        .split("impl OrderStamp {")
-        .skip(1)
-        .map(|part| {
+/// How many struct literals through `Self` the shipped text holds in an inherent implementation of
+/// the stamp: each header `impl <path>OrderStamp`, with no `for`, counted by the last segment of the
+/// type's path, as the trait implementations are.
+fn inherent_literals(production: &str) -> usize {
+    impl_headers(production)
+        .into_iter()
+        .filter(|(_, header)| {
+            let mut words = header.split_whitespace().peekable();
+            let is_trait = header.split_whitespace().any(|word| word == "for");
+            let ty = words.by_ref().take_while(|word| *word != "where").last();
+            !is_trait && ty.is_some_and(names_the_stamp)
+        })
+        .map(|(at, header)| {
+            let part = &production[at + header.len()..];
             let body = part.split("\n}\n").next().unwrap_or(part);
             // A literal, and not the return type that a function's brace follows.
             body.match_indices("Self {")
                 .filter(|&(at, _)| !body[..at].trim_end().ends_with("->"))
                 .count()
         })
-        .sum();
+        .sum()
+}
+
+/// How many ways besides `OrderClock::stamp` the shipped part of `text` has to make a stamp from
+/// nothing: a struct literal through `Self` in an implementation of the stamp, however the type's
+/// path is spelled, a trait implementation for it, and a derive of `Default` or of `Deserialize`
+/// on it.
+///
+/// What it does not see: a type alias of the stamp, a derive that wraps over several lines or that
+/// stands behind `cfg_attr`, a derive of any other trait that builds a value from nothing, a macro
+/// that expands to a constructor, and an implementation in a module that `production` holds, whose
+/// text is not this file's.
+fn second_constructors(text: &str) -> usize {
+    let production = production_part(text);
+    let literals = inherent_literals(&production);
+    let trait_implementations = trait_implementations(&production);
     // The attributes that stand just above the type's definition.
-    let derives_default = production
+    let derives_from_nothing = production
         .split("pub struct OrderStamp")
         .next()
         .filter(|before| before.len() < production.len())
@@ -216,9 +306,9 @@ fn second_constructors(text: &str) -> usize {
                 .lines()
                 .rev()
                 .take_while(|line| line.trim_start().starts_with("#["))
-                .any(|line| line.contains("Default"))
+                .any(|line| line.contains("Default") || line.contains("Deserialize"))
         });
-    literals + trait_implementations + usize::from(derives_default)
+    literals + trait_implementations + usize::from(derives_from_nothing)
 }
 
 fn sources_under(directory: &Path, found: &mut Vec<(PathBuf, String)>) {
@@ -234,7 +324,7 @@ fn sources_under(directory: &Path, found: &mut Vec<(PathBuf, String)>) {
 }
 
 #[test]
-fn a_stamp_is_built_only_in_its_own_module_and_the_question_site_takes_one() {
+fn a_stamp_is_built_only_in_its_own_module_and_six_sites_take_one() {
     let mut sources = Vec::new();
     sources_under(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
@@ -284,6 +374,13 @@ fn a_stamp_is_built_only_in_its_own_module_and_the_question_site_takes_one() {
         "impl<T: Into<u64>> From<T>\n    for OrderStamp\nwhere\n    T: Copy,\n{\n    fn from(_: T) -> Self \
          {\n        make()\n    }\n}\n",
         "impl<'a> From<&'a u64> for &'a OrderStamp {\n    fn from(_: &'a u64) -> Self {\n        make()\n    }\n}\n",
+        // An inherent implementation that spells the type with a path makes one as well.
+        "impl crate::production::OrderStamp {\n    fn forged() -> Self {\n        Self { boot_ms: 0 }\n    }\n}\n",
+        "impl self::OrderStamp {\n    fn forged() -> Self {\n        Self { boot_ms: 0 }\n    }\n}\n",
+        "impl super::OrderStamp {\n    fn forged() -> Self {\n        Self { boot_ms: 0 }\n    }\n}\n",
+        "impl<'a> OrderStamp {\n    fn forged() -> Self {\n        Self { boot_ms: 0 }\n    }\n}\n",
+        // A derive that builds a value from nothing besides `Default`.
+        "#[derive(Clone, Deserialize)]\npub struct OrderStamp {\n    boot_ms: u64,\n}\n",
     ] {
         assert_eq!(
             second_constructors(planted),
@@ -298,6 +395,9 @@ fn a_stamp_is_built_only_in_its_own_module_and_the_question_site_takes_one() {
         "impl fmt::Debug for OrderStampReader {\n    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {\n        Ok(())\n    }\n}\n",
         "impl Clone for OrderClock {\n    fn clone(&self) -> Self {\n        make()\n    }\n}\n",
         "impl From<OrderStamp> for Wrapper<OrderStamp> {\n    fn from(_: OrderStamp) -> Self {\n        make()\n    }\n}\n",
+        // An inherent implementation of another type whose name only begins with the stamp's.
+        "impl crate::production::OrderStampReader {\n    fn made() -> Self {\n        Self { a }\n    }\n}\n",
+        "#[derive(Clone, Copy)]\npub struct OrderStampReader {\n    boot_ms: u64,\n}\n",
     ] {
         assert_eq!(
             second_constructors(planted),
@@ -313,6 +413,36 @@ fn a_stamp_is_built_only_in_its_own_module_and_the_question_site_takes_one() {
         ),
         0,
         "a literal through `Self` in the clock's implementation is not one"
+    );
+
+    // The source order that the two binder sites are held to: the stamp comes before the words.
+    assert!(
+        stamp_precedes(
+            "fn f() { let s = c.stamp(); let r = format!(\"x\"); }",
+            "format!("
+        ),
+        "the control: a stamp before the words is in order"
+    );
+    assert!(
+        stamp_precedes(
+            "fn f() { let s = c.map(OrderClock::stamp); X { r: format!(\"x\") } }",
+            "X {"
+        ),
+        "a path to the function counts as the stamp"
+    );
+    assert!(
+        !stamp_precedes(
+            "fn f() { let r = format!(\"x\"); let s = c.stamp(); }",
+            "format!("
+        ),
+        "a stamp after the words is out of order"
+    );
+    assert!(
+        !stamp_precedes(
+            "fn f() { let r = format!(\"x\");\n // c.stamp()\n }",
+            "format!("
+        ),
+        "a comment is no stamp"
     );
 
     let mut callers = Vec::new();
@@ -351,30 +481,90 @@ fn a_stamp_is_built_only_in_its_own_module_and_the_question_site_takes_one() {
             }
         }
     }
+    // The six sites, each in its own function and each once: a question's creation, a package's
+    // revocation and its clearance, a turn that ended on the bridge and on the stream, and a
+    // command that failed.
+    let sites = [
+        ("src/service.rs", "question_reading"),
+        ("src/broker/binder.rs", "apply_revocation"),
+        ("src/broker/binder.rs", "revoked_settled"),
+        ("src/broker/bridge.rs", "observe_bridge"),
+        ("src/broker/stream.rs", "read_upstream_frame"),
+        ("src/session.rs", "command_failed"),
+    ];
     assert_eq!(
         callers.len(),
-        1,
-        "the shipped code takes a stamp at one site; it takes it at {callers:?}"
+        sites.len(),
+        "the shipped code takes a stamp at six sites; it takes it at {callers:?}"
     );
-    assert!(
-        callers[0].ends_with("src/service.rs"),
-        "and that is the service"
-    );
-    let service = sources
+    for (file, function) in sites {
+        let text = sources
+            .iter()
+            .find(|(path, _)| path.ends_with(file))
+            .map(|(_, text)| production_part(text))
+            .unwrap_or_else(|| panic!("the source of {file}"));
+        assert_eq!(
+            stamp_calls(&function_body(&text, function)),
+            1,
+            "`{function}` in {file} takes the stamp once"
+        );
+        let in_file = callers.iter().filter(|path| path.ends_with(file)).count();
+        assert_eq!(
+            in_file,
+            sites.iter().filter(|(site, _)| *site == file).count(),
+            "{file} takes a stamp only in its own sites"
+        );
+    }
+    // A package's revocation and its clearance decide under the broker's lock, and their words
+    // have no observable to read the order from, so the order is read from the source: the stamp
+    // stands before the words and before the notice that holds them.
+    let binder = sources
         .iter()
-        .find(|(path, _)| path.ends_with("src/service.rs"))
+        .find(|(path, _)| path.ends_with("src/broker/binder.rs"))
         .map(|(_, text)| production_part(text))
-        .expect("the service's source");
-    let reading = service
-        .split("fn question_reading")
-        .nth(1)
-        .and_then(|rest| rest.split("\n    }\n").next())
-        .expect("the question's reading is in the service");
-    assert_eq!(
-        reading.matches(".stamp()").count(),
-        1,
-        "the site is the question's reading"
-    );
+        .expect("the binder's source");
+    for function in ["apply_revocation", "revoked_settled"] {
+        let body = function_body(&binder, function);
+        for later in ["format!(", "AdapterNotice {"] {
+            assert!(
+                code_of(&body).contains(later),
+                "`{function}` builds the words with `{later}`"
+            );
+            assert!(
+                stamp_precedes(&body, later),
+                "`{function}` reads the stamp before it reaches `{later}`"
+            );
+        }
+    }
+    // The three sites that queue a notice read the stamp before the step that chooses or builds
+    // the notice, and the cases of those sites see the queue and nothing else: a read that moved
+    // after that step but still stood before the push would pass them. So the order is read from
+    // the source here as well: the broker chooses the turn that ended on the bridge, the stream
+    // names the turn in its entry, and the session makes the command's notice.
+    for (file, function, later) in [
+        ("src/broker/bridge.rs", "observe_bridge", "completed_turn("),
+        (
+            "src/broker/stream.rs",
+            "read_upstream_frame",
+            "instance.note(\"turn.ended\"",
+        ),
+        ("src/session.rs", "command_failed", "CommandCompleted"),
+    ] {
+        let text = sources
+            .iter()
+            .find(|(path, _)| path.ends_with(file))
+            .map(|(_, text)| production_part(text))
+            .unwrap_or_else(|| panic!("the source of {file}"));
+        let body = function_body(&text, function);
+        assert!(
+            code_of(&body).contains(later),
+            "`{function}` reaches `{later}`"
+        );
+        assert!(
+            stamp_precedes(&body, later),
+            "`{function}` reads the stamp before it reaches `{later}`"
+        );
+    }
 }
 
 // What the ledger keeps of a stamp.
@@ -463,7 +653,7 @@ fn a_created_question_keeps_its_stamp_through_a_replay_and_a_closed_read() {
         (6, None),
     ] {
         assert_eq!(
-            null_cells(&path, sequence),
+            null_cells(&path, "question_events", sequence),
             (stamped.is_none(), stamped.is_none()),
             "the row at sequence {sequence} holds both cells or neither"
         );
@@ -505,14 +695,25 @@ fn a_notification() -> kr_term::sideeffect::SideEffect {
     }
 }
 
-/// A journal in `directory` that holds one host event and one question, each with sequence 1, the
-/// question stamped at `reading_ms`.
-fn session_holding_one_of_each(directory: &Path, reading_ms: u64) -> Journal {
+/// A journal in `directory` that holds one stamped host event and one question, each with
+/// sequence 1, the host event stamped at `host_ms` and the question at `reading_ms`, and a
+/// notification with sequence 2.
+fn session_holding_one_of_each(directory: &Path, host_ms: u64, reading_ms: u64) -> Journal {
     let path = directory.join("journal.sqlite");
     let mut journal = Journal::open(&path).expect("the journal opens");
     journal
-        .record_host_events([&a_notification()], TimestampMs::new(1_000))
+        .record_session_event(
+            &SessionEventNotice::TurnCompleted {
+                turn_id: AgentTurnId::new("turn-1").expect("an identifier"),
+            },
+            0,
+            TimestampMs::new(1_000),
+            Some(order_stamp(host_ms)),
+        )
         .expect("the host event is recorded");
+    journal
+        .record_host_events([&a_notification()], TimestampMs::new(1_000))
+        .expect("the notification is recorded");
     let questions =
         Questions::open(Some(path.as_path()), session(), SessionEpoch::V1).expect("the ledger");
     questions
@@ -530,17 +731,17 @@ fn session_holding_one_of_each(directory: &Path, reading_ms: u64) -> Journal {
 fn a_question_and_a_host_event_with_one_sequence_are_each_read_by_their_own_row() {
     let first = tempfile::tempdir().expect("a directory on the internal disk");
     let second = tempfile::tempdir().expect("a second directory");
-    let journal = session_holding_one_of_each(first.path(), 5_000);
-    let other = session_holding_one_of_each(second.path(), 6_000);
+    let journal = session_holding_one_of_each(first.path(), 4_000, 5_000);
+    let other = session_holding_one_of_each(second.path(), 4_500, 6_000);
 
     assert!(
         journal.host_event(1).expect("reads").is_some(),
         "the host event with sequence 1 is there"
     );
     assert_eq!(
-        journal.host_event_evidence(1).expect("reads"),
-        None,
-        "the host event is not stamped in this part, and the question's stamp is not its"
+        host_held(&journal, 1),
+        Some((ORDER_STAMP_BOOT_EPOCH, 4_000)),
+        "the host event is read by its own row, and not by the question's with the same sequence"
     );
     assert_eq!(
         held(&journal, 1),
@@ -548,9 +749,19 @@ fn a_question_and_a_host_event_with_one_sequence_are_each_read_by_their_own_row(
         "the question with the same sequence is read by its own row"
     );
     assert_eq!(
+        host_held(&journal, 2),
+        None,
+        "a notification beside them is stamped by no one, and reads none"
+    );
+    assert_eq!(
+        host_held(&other, 1),
+        Some((ORDER_STAMP_BOOT_EPOCH, 4_500)),
+        "the second session's host event with sequence 1 is read from its own journal"
+    );
+    assert_eq!(
         held(&other, 1),
         Some((ORDER_STAMP_BOOT_EPOCH, 6_000)),
-        "the second session's sequence 1 is read from its own journal"
+        "and so is its question"
     );
 }
 
@@ -1167,5 +1378,817 @@ async fn a_request_is_told_from_the_clock_reads_other_tasks_make_on_its_thread()
         Some(Counter::Boot),
         "a read of the continuous clock in the request's own task before the order counter's is a \
          read of the request"
+    );
+}
+
+// The notices that a package's revocation and the session's own work make, and what the journal
+// keeps of their stamps.
+//
+// A notice is stamped where it is decided, before its words exist and before it waits in a queue,
+// and it keeps that stamp until the journal takes it. These cases show where each site reads the
+// order counter, and what each of the two writers stores.
+
+/// What a journal says about the stamp of one host event: the boot's identity and the reading, or
+/// nothing.
+fn host_held(journal: &Journal, sequence: u64) -> Option<(u64, u64)> {
+    journal
+        .host_event_evidence(sequence)
+        .expect("the journal reads the row")
+        .map(|evidence| (evidence.boot_epoch(), evidence.boot_ms()))
+}
+
+/// What the host events at sequences 1, 2, and so on read as. The case compares one of these with
+/// the one it expects, so a failed comparison is the case's own assertion.
+#[derive(Debug, PartialEq)]
+struct HostStamps {
+    /// The reading of each event's stamp as the journal that wrote it reads it.
+    as_written: Vec<Option<(u64, u64)>>,
+    /// The same after the feed is replayed.
+    after_a_replay: Vec<Option<(u64, u64)>>,
+    /// How many events the replayed feed holds.
+    events_in_the_feed: usize,
+    /// For each event, whether the file's own cell of the epoch and of the reading is NULL (both
+    /// or neither: the reader's `None` also means cells that are malformed or half filled).
+    null_cells: Vec<(bool, bool)>,
+    /// The same readings from the journal opened anew once the writer is gone.
+    after_a_close: Vec<Option<(u64, u64)>>,
+}
+
+/// Reads the host events at sequences 1 to `count`: as the journal that wrote them reads them,
+/// after the feed is replayed, from the file's own cells, and from the journal opened anew once
+/// the writer is gone.
+fn observed_host_stamps(journal: Journal, path: &Path, count: u64) -> HostStamps {
+    let sequences = 1..=count;
+    let read = |journal: &Journal| -> Vec<Option<(u64, u64)>> {
+        sequences
+            .clone()
+            .map(|sequence| host_held(journal, sequence))
+            .collect()
+    };
+    let as_written = read(&journal);
+    let events_in_the_feed = journal.host_events().expect("the feed replays").len();
+    let after_a_replay = read(&journal);
+    let cells = sequences
+        .clone()
+        .map(|sequence| null_cells(path, "host_events", sequence))
+        .collect();
+    drop(journal);
+    let reopened = Journal::open_existing(path).expect("the closed journal opens again");
+    HostStamps {
+        as_written,
+        after_a_replay,
+        events_in_the_feed,
+        null_cells: cells,
+        after_a_close: read(&reopened),
+    }
+}
+
+/// What `observed_host_stamps` returns for events whose stamps hold the listed readings, or none.
+fn host_stamps_holding(readings: &[Option<u64>]) -> HostStamps {
+    let held: Vec<Option<(u64, u64)>> = readings
+        .iter()
+        .map(|reading| reading.map(|reading| (ORDER_STAMP_BOOT_EPOCH, reading)))
+        .collect();
+    HostStamps {
+        as_written: held.clone(),
+        after_a_replay: held.clone(),
+        events_in_the_feed: readings.len(),
+        null_cells: readings
+            .iter()
+            .map(|reading| (reading.is_none(), reading.is_none()))
+            .collect(),
+        after_a_close: held,
+    }
+}
+
+/// A broker with an in-memory ledger, and the admissions and package sources it is handed, as a
+/// worker's own is.
+struct Admitting {
+    broker: Arc<Broker>,
+    packages: tempfile::TempDir,
+    admissions: Admissions,
+    sources: ConnectorSources,
+}
+
+impl Admitting {
+    fn around(broker: Arc<Broker>) -> Self {
+        Self {
+            broker,
+            packages: tempfile::tempdir().expect("a directory on the internal disk"),
+            admissions: Admissions::new(),
+            sources: ConnectorSources::new(),
+        }
+    }
+
+    fn open() -> Self {
+        Self::around(Arc::new(
+            Broker::open(None, session(), JournalHealth::shared()).expect("the broker opens"),
+        ))
+    }
+
+    fn hand_over(&self, snapshot: Snapshot) -> FrameId {
+        catalogue::hand_over(&self.admissions, &self.sources, &self.broker, snapshot)
+    }
+
+    /// Admits a package and binds one instance to it, in round 1, which no revocation touches.
+    fn bound(&self) -> AdmittedPackage {
+        let source = fixture::package(
+            self.packages.path(),
+            Path::new(fixture::FORWARDER),
+            &fixture::Shape::claude_code(),
+        )
+        .expect("the package is written");
+        let package = catalogue::admitted(&source);
+        let frame = self.hand_over(Snapshot::admitting(1, vec![package.clone()]));
+        let instance = ApplicationInstanceId::new(Uuid::from_bytes([1; 16]));
+        self.broker
+            .register_instance(instance, IntegrationMode::NativeBridge, None, None)
+            .expect("the instance is registered");
+        self.broker
+            .bind(
+                BrokerBindingId::new(Uuid::from_bytes([101; 16])),
+                instance,
+                source.package_digest,
+                frame,
+                MatchedExecutable {
+                    path: "/usr/local/bin/claude".to_owned(),
+                    digest: Digest256::from_bytes(fixture::QUALIFIED_DIGEST),
+                },
+                kr_ipc::now_ms(),
+            )
+            .expect("the package is bound");
+        package
+    }
+
+    /// A round in which the package's release is revoked, under the policy that only warns.
+    fn revoke(&self, round: u64, package: &AdmittedPackage) {
+        self.hand_over(Snapshot {
+            policy: RevocationPolicy::WarnOnly,
+            releases: vec![ReleaseState {
+                revocation: Nullable::some(AdmissionRevocation {
+                    reason: "compromised".to_owned(),
+                    revoked_at: TimestampMs::new(5),
+                    statement: "Do not run this release.".to_owned(),
+                }),
+                ..catalogue::release_of(package)
+            }],
+            ..Snapshot::admitting(round, Vec::new())
+        });
+    }
+
+    /// A round in which the package's release no longer stands revoked.
+    fn clear(&self, round: u64, package: &AdmittedPackage) {
+        self.hand_over(Snapshot::admitting(round, vec![package.clone()]));
+    }
+}
+
+/// Writes each notice a broker queued to the journal as the worker's service does, with the stamp
+/// the notice holds.
+fn write_adapter_notices(journal: &mut Journal, notices: &[AdapterNotice]) {
+    for notice in notices {
+        journal
+            .record_adapter_event(
+                notice.plugin_id.as_str(),
+                notice.transition,
+                &notice.text,
+                0,
+                TimestampMs::new(1_000),
+                notice.stamp,
+            )
+            .expect("the revocation's event is recorded");
+    }
+}
+
+/// A revocation of the release a binding is on, and then its clearance, as the broker queues them
+/// with a clock that records its reads. Returns what the clock was read for after each round.
+fn revoked_and_cleared(clock: &WatchedClock, admitting: &Admitting) -> (Vec<AdapterNotice>, usize) {
+    let package = admitting.bound();
+    assert!(
+        clock.reads().is_empty(),
+        "a release that no revocation touches reads no stamp"
+    );
+    admitting.revoke(2, &package);
+    let revoked = admitting.broker.take_notices();
+    let reads_after_the_revocation = clock.reads().len();
+    admitting.clear(3, &package);
+    let mut notices = revoked;
+    notices.extend(admitting.broker.take_notices());
+    (notices, reads_after_the_revocation)
+}
+
+#[test]
+fn a_revocation_and_its_clearance_each_read_the_order_counter_once_and_keep_the_reading() {
+    let clock = WatchedClock::new(None);
+    let admitting = Admitting::open();
+    admitting.broker.set_order_clock(order_clock(clock.clone()));
+    let (notices, reads_after_the_revocation) = revoked_and_cleared(&clock, &admitting);
+
+    assert_eq!(
+        reads_after_the_revocation, 1,
+        "the revocation reads the order counter once"
+    );
+    assert_eq!(
+        clock.reads().len(),
+        2,
+        "the clearance reads it once, and the arm that calls it reads none of its own"
+    );
+    assert_eq!(notices.len(), 2, "one notice for each transition");
+    assert_eq!(
+        notices[0].transition,
+        AdapterTransition::Revoked,
+        "the revocation is first"
+    );
+    assert_eq!(
+        notices[0].stamp,
+        Some(order_stamp(WatchedClock::FIRST_READING)),
+        "the revocation holds the reading its own read returned"
+    );
+    assert_eq!(
+        notices[1].transition,
+        AdapterTransition::Cleared,
+        "the clearance follows"
+    );
+    assert_eq!(
+        notices[1].stamp,
+        Some(order_stamp(WatchedClock::FIRST_READING + 1)),
+        "the clearance holds the reading of the read that was made for it"
+    );
+}
+
+#[test]
+fn the_stamps_of_a_revocation_and_its_clearance_are_stored_and_read_back() {
+    let clock = WatchedClock::new(None);
+    let admitting = Admitting::open();
+    admitting.broker.set_order_clock(order_clock(clock.clone()));
+    let (notices, _) = revoked_and_cleared(&clock, &admitting);
+
+    let directory = tempfile::tempdir().expect("a directory on the internal disk");
+    let path = directory.path().join("journal.sqlite");
+    let mut journal = Journal::open(&path).expect("the journal opens");
+    write_adapter_notices(&mut journal, &notices);
+    assert_eq!(
+        observed_host_stamps(journal, &path, 2),
+        host_stamps_holding(&[
+            Some(WatchedClock::FIRST_READING),
+            Some(WatchedClock::FIRST_READING + 1),
+        ]),
+        "each notice's row holds the reading its decision made, as written, after a replay, in its \
+         own cells and after a read of the closed journal"
+    );
+}
+
+#[test]
+fn a_notification_and_the_notices_made_where_no_clock_was_set_read_no_stamp() {
+    let directory = tempfile::tempdir().expect("a directory on the internal disk");
+    let path = directory.path().join("journal.sqlite");
+    let mut journal = Journal::open(&path).expect("the journal opens");
+    // A notification is recorded by the side-effect writer, which stamps nothing.
+    journal
+        .record_host_events([&a_notification()], TimestampMs::new(1_000))
+        .expect("the notification is recorded");
+    // A revocation that a broker no service owns decided: it has no clock to read.
+    let admitting = Admitting::open();
+    let package = admitting.bound();
+    admitting.revoke(2, &package);
+    let unclocked = admitting.broker.take_notices();
+    assert_eq!(unclocked.len(), 1, "the broker queued its notice");
+    assert_eq!(unclocked[0].stamp, None, "which holds no stamp");
+    write_adapter_notices(&mut journal, &unclocked);
+    // A turn that was queued with none.
+    let queue = SessionNotices::default();
+    queue.push(
+        SessionEventNotice::TurnCompleted {
+            turn_id: AgentTurnId::new("turn-1").expect("an identifier"),
+        },
+        None,
+    );
+    let (turn, stamp) = queue.front().expect("the turn is queued");
+    assert_eq!(stamp, None, "and that notice holds none either");
+    journal
+        .record_session_event(&turn, 0, TimestampMs::new(1_000), stamp)
+        .expect("the turn is recorded");
+    // And one that holds a stamp, beside them, to show that the others are not read as it.
+    journal
+        .record_session_event(&turn, 0, TimestampMs::new(1_000), Some(order_stamp(55)))
+        .expect("the stamped turn is recorded");
+    assert_eq!(
+        observed_host_stamps(journal, &path, 4),
+        host_stamps_holding(&[None, None, None, Some(55)]),
+        "the notification and the two notices made with no stamp read none, and the stamped turn \
+         beside them reads its own"
+    );
+}
+
+// The stamps of the turn that ended and the command that failed, and the two writers.
+
+/// Runs `write` on a journal that is held once its statement is committed, and returns the journal
+/// with what a journal opened anew reads of the host event at `sequence` while the writer is held:
+/// what a worker that ended there leaves is the committed file.
+fn host_row_while_held(
+    mut journal: Journal,
+    path: &Path,
+    write: Box<dyn FnOnce(&mut Journal) + Send>,
+    sequence: u64,
+) -> (Journal, Option<(u64, u64)>) {
+    let (arrived, let_go) = journal.stall_after_event_write();
+    let writer = std::thread::spawn(move || {
+        write(&mut journal);
+        journal
+    });
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .expect("a runtime")
+        .block_on(async { tokio::time::timeout(Duration::from_secs(60), arrived).await })
+        .expect("the writer reached the point after its statement")
+        .expect("the writer reports its arrival");
+    let row = host_held(
+        &Journal::open_existing(path).expect("the journal opens anew"),
+        sequence,
+    );
+    drop(let_go);
+    (writer.join().expect("the writer ends"), row)
+}
+
+#[test]
+fn a_committed_turn_row_and_a_committed_revocation_row_hold_both_columns_when_the_writer_stops() {
+    let directory = tempfile::tempdir().expect("a directory on the internal disk");
+    let path = directory.path().join("journal.sqlite");
+    let journal = Journal::open(&path).expect("the journal opens");
+
+    let (journal, turn) = host_row_while_held(
+        journal,
+        &path,
+        Box::new(|journal| {
+            journal
+                .record_session_event(
+                    &SessionEventNotice::TurnCompleted {
+                        turn_id: AgentTurnId::new("turn-1").expect("an identifier"),
+                    },
+                    0,
+                    TimestampMs::new(1_000),
+                    Some(order_stamp(9_100)),
+                )
+                .expect("the turn is recorded");
+        }),
+        1,
+    );
+    assert_eq!(
+        turn,
+        Some((ORDER_STAMP_BOOT_EPOCH, 9_100)),
+        "the row the turn's statement committed holds both columns"
+    );
+    let (_journal, revocation) = host_row_while_held(
+        journal,
+        &path,
+        Box::new(|journal| {
+            journal
+                .record_adapter_event(
+                    "kalareach/claude-code",
+                    AdapterTransition::Revoked,
+                    "the words",
+                    0,
+                    TimestampMs::new(1_000),
+                    Some(order_stamp(9_200)),
+                )
+                .expect("the revocation is recorded");
+        }),
+        2,
+    );
+    assert_eq!(
+        revocation,
+        Some((ORDER_STAMP_BOOT_EPOCH, 9_200)),
+        "the row the revocation's statement committed holds both columns"
+    );
+}
+
+// The turn that ends on the stream of a gateway connection.
+
+/// A terminal's conversation over a gateway connection that the case drives by hand: what the
+/// terminal sends goes in through the owner's client end, what the server says through its
+/// upstream end. No process runs: the connection is made on the broker's own tables.
+#[cfg(unix)]
+mod streaming {
+    use std::sync::Arc;
+
+    use kr_protocol::broker::IntegrationMode;
+    use kr_protocol::gateway::NativeFraming;
+    use kr_protocol::identity::{ProcessStartIdentity, ProcessStartSource};
+    use kr_protocol::ids::{
+        ApplicationInstanceId, BrokerBindingId, EnvironmentId, UpstreamRequestId,
+    };
+    use kr_protocol::scalars::{Digest256, TimestampMs, Uuid};
+    use kr_worker::broker::binder::MatchedExecutable;
+    use kr_worker::broker::catalogue::{Admissions, testing};
+    use kr_worker::broker::connectors::{
+        ConnectorSources, InstalledConnector, QualifiedExecutable, fixture,
+    };
+    use kr_worker::broker::{
+        Broker, BrokerTransport, Carried, Credential, Duplex, Framing, ManagedProcess,
+        TransportHandle,
+    };
+
+    const NOW: TimestampMs = TimestampMs::new(10);
+    const START: &str = r#"{"id":1,"method":"thread/start","params":{}}"#;
+
+    fn instance() -> ApplicationInstanceId {
+        ApplicationInstanceId::new(Uuid::from_bytes([2; 16]))
+    }
+
+    fn process() -> ProcessStartIdentity {
+        ProcessStartIdentity::new(41, ProcessStartSource::MacosProcBsdInfo, 900)
+    }
+
+    fn executable() -> Digest256 {
+        Digest256::from_bytes([3; 32])
+    }
+
+    fn turn_event(method: &str, thread: &str, turn: &str) -> String {
+        format!(
+            r#"{{"method":"{method}","params":{{"threadId":"{thread}","turn":{{"id":"{turn}"}}}}}}"#
+        )
+    }
+
+    /// One instance bound to the answering Codex-shaped test package, with a connection open on its
+    /// tables and an owner over two pipes.
+    struct Conversation {
+        owner: Arc<Duplex>,
+        _upstream: tokio::io::DuplexStream,
+        _client: tokio::io::DuplexStream,
+        _writes: tokio::task::JoinHandle<()>,
+        _packages: tempfile::TempDir,
+    }
+
+    impl Conversation {
+        fn open(broker: &Arc<Broker>) -> Self {
+            let packages = tempfile::tempdir().expect("a directory on the internal disk");
+            let shape = fixture::Shape::codex_backend_answering();
+            let mut source = fixture::package(
+                packages.path(),
+                std::path::Path::new(fixture::FORWARDER),
+                &shape,
+            )
+            .expect("the package is written");
+            source.qualified = vec![QualifiedExecutable {
+                digest: executable(),
+                version: fixture::GATEWAY_QUALIFIED_VERSION.to_owned(),
+            }];
+            let connector = InstalledConnector::read(source.clone()).expect("the package is read");
+            let admissions = Admissions::new();
+            let sources = ConnectorSources::new();
+            let frame = testing::admit(
+                &admissions,
+                &sources,
+                broker,
+                vec![testing::admitted(&source)],
+                1,
+            );
+            broker
+                .register_instance(
+                    instance(),
+                    IntegrationMode::Gateway,
+                    None,
+                    Some(ManagedProcess::new(
+                        instance(),
+                        process(),
+                        TransportHandle {
+                            transport: BrokerTransport::PrivateSocket,
+                            application_instance_id: instance(),
+                            executable_digest: executable(),
+                            process: process(),
+                        },
+                        Credential::from_bytes([9; 32]),
+                        TimestampMs::new(1),
+                    )),
+                )
+                .expect("the instance is registered");
+            broker
+                .bind(
+                    BrokerBindingId::new(Uuid::from_bytes([7; 16])),
+                    instance(),
+                    source.package_digest,
+                    frame,
+                    MatchedExecutable {
+                        path: "/usr/local/bin/codex".to_owned(),
+                        digest: executable(),
+                    },
+                    NOW,
+                )
+                .expect("the package is bound");
+            broker
+                .withhold_thread(instance())
+                .expect("the instance withholds its thread");
+            let tables = broker
+                .pin_compiled(instance(), &connector, &executable())
+                .expect("the compiled tables are pinned");
+            let connection = broker
+                .open_native_connection(
+                    instance(),
+                    &[9; 32],
+                    &process(),
+                    &connector.plugin_id(),
+                    &tables.protocol_version,
+                )
+                .expect("a native connection opens");
+            let (upstream_here, upstream) = tokio::io::duplex(1 << 20);
+            let (client_here, client) = tokio::io::duplex(1 << 20);
+            let (owner, writes) = Duplex::new(
+                Arc::clone(broker),
+                connection,
+                Framing::new(NativeFraming::JsonLines),
+                upstream_here,
+                client_here,
+                EnvironmentId::new(Uuid::from_bytes([4; 16])),
+                "agent-user",
+            );
+            let dispatch = owner.dispatch().expect("the connection has a dispatch");
+            broker.bind_connection_dispatch(connection, dispatch.clone());
+            broker
+                .bind_dispatch(instance(), dispatch)
+                .expect("the instance has a transport");
+            Self {
+                owner,
+                _upstream: upstream,
+                _client: client,
+                _writes: tokio::spawn(writes),
+                _packages: packages,
+            }
+        }
+
+        /// The terminal sends a request the server has not answered.
+        async fn terminal_asks(&self, frame: &str) -> UpstreamRequestId {
+            match self
+                .owner
+                .from_client(frame.as_bytes(), NOW)
+                .await
+                .expect("the request is carried")
+            {
+                Carried::ClientRequest {
+                    upstream_request_id,
+                    ..
+                } => upstream_request_id,
+                other => panic!("not a request of the terminal's: {other:?}"),
+            }
+        }
+
+        /// The server says something, in its own words.
+        async fn server_says(&self, frame: &str) {
+            self.owner
+                .from_upstream(frame.as_bytes(), NOW)
+                .await
+                .expect("the frame is carried");
+        }
+    }
+
+    /// The terminal selects `thread-1`, the server starts the turn `turn-1` in it, and then says
+    /// that the turn completed, over a connection of `broker`.
+    pub async fn a_turn_that_runs_and_ends(broker: &Arc<Broker>) {
+        let conversation = Conversation::open(broker);
+        let selecting = conversation.terminal_asks(START).await;
+        let answer = format!(
+            r#"{{"id":{},"result":{{"thread":{{"id":"thread-1"}}}}}}"#,
+            selecting.as_str()
+        );
+        conversation.server_says(&answer).await;
+        conversation
+            .server_says(&turn_event("turn/started", "thread-1", "turn-1"))
+            .await;
+        conversation
+            .server_says(&turn_event("turn/completed", "thread-1", "turn-1"))
+            .await;
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_that_ended_on_the_stream_is_stamped_once_before_it_is_queued() {
+    let notices = Arc::new(SessionNotices::default());
+    let clock = WatchedClock::new(Some(Arc::clone(&notices)));
+    let broker =
+        Arc::new(Broker::open(None, session(), JournalHealth::shared()).expect("a broker"));
+    broker.set_session_notices(Arc::clone(&notices));
+    broker.set_order_clock(order_clock(clock.clone()));
+    streaming::a_turn_that_runs_and_ends(&broker).await;
+
+    assert_eq!(
+        clock.reads(),
+        [kr_worker::testing::OrderRead {
+            reading: WatchedClock::FIRST_READING,
+            queue_was_empty: Some(true),
+        }],
+        "the order counter is read once for the turn's end, and before the notice is queued"
+    );
+    assert_eq!(
+        notices.front(),
+        Some((
+            SessionEventNotice::TurnCompleted {
+                turn_id: AgentTurnId::new("turn-1").expect("an identifier"),
+            },
+            Some(order_stamp(WatchedClock::FIRST_READING))
+        )),
+        "the queued notice holds the reading that was taken for it"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_stamp_of_a_turn_that_ended_on_the_stream_is_stored_and_read_back() {
+    let notices = Arc::new(SessionNotices::default());
+    let clock = WatchedClock::new(Some(Arc::clone(&notices)));
+    let broker =
+        Arc::new(Broker::open(None, session(), JournalHealth::shared()).expect("a broker"));
+    broker.set_session_notices(Arc::clone(&notices));
+    broker.set_order_clock(order_clock(clock.clone()));
+    streaming::a_turn_that_runs_and_ends(&broker).await;
+
+    let directory = tempfile::tempdir().expect("a directory on the internal disk");
+    let path = directory.path().join("journal.sqlite");
+    let mut journal = Journal::open(&path).expect("the journal opens");
+    let (notice, stamp) = notices.front().expect("the turn is queued");
+    journal
+        .record_session_event(&notice, 0, TimestampMs::new(1_000), stamp)
+        .expect("the turn is recorded");
+    assert_eq!(
+        observed_host_stamps(journal, &path, 1),
+        host_stamps_holding(&[Some(WatchedClock::FIRST_READING)]),
+        "the turn's row holds the reading its decision made, as written, after a replay, in its \
+         own cells and after a read of the closed journal"
+    );
+}
+
+// The notices of a service that owns a session.
+
+/// A worker's service over a session whose shell waits, serving its endpoint as the worker does
+/// (so the task that writes the broker's notices to the journal runs), with the shared clock the
+/// caller gives the runtime, which the service reads its order counter from. The fields end in the
+/// order they stand in: the runtime is closed, the serving ends, then the service and the session.
+struct Served {
+    _closing: kr_worker::testing::ClosedOnDrop,
+    _serving: kr_ipc::testing::Serving,
+    service: Arc<WorkerService>,
+    runtime: Arc<SessionRuntime>,
+    journal: PathBuf,
+    _host: kr_ipc::testing::TempHost,
+}
+
+fn service_over_a_waiting_session(clock: Arc<dyn SharedClock>) -> Served {
+    let temp = kr_ipc::testing::TempHost::create();
+    let environment = temp.environment();
+    let environment_id = temp.environment_id();
+    let session_id = SessionId::new(kr_ipc::new_uuid());
+    let boot = kr_ipc::identity::boot_identity().expect("a boot identity");
+    let process = kr_ipc::identity::current_process_start_identity().expect("a process identity");
+    let identity = Arc::new(
+        WorkerIdentity::generate(
+            session_id,
+            SessionEpoch::V1,
+            boot.clone(),
+            process,
+            PROTOCOL_VERSION,
+        )
+        .expect("a session key"),
+    );
+    let store =
+        kr_crypto::store::open_store_in(&environment.secrets_dir()).expect("a secret store");
+    let controller = Arc::new(
+        ControllerIdentity::initialise(store.store.as_ref(), environment_id)
+            .expect("a controller identity"),
+    );
+    let journal_path = environment.journal_database(session_id);
+    if let Some(parent) = journal_path.parent() {
+        std::fs::create_dir_all(parent).expect("the journal directory");
+    }
+    let endpoint = environment
+        .worker_endpoint(DisplayNumber::new(1))
+        .expect("an endpoint");
+    let config = SessionConfig {
+        session_id,
+        session_epoch: SessionEpoch::V1,
+        environment_id,
+        display_number: DisplayNumber::new(1),
+        shell: kr_worker::testing::posix_script("while true; do sleep 1; done"),
+        shell_mode: ShellMode::NativeCompat,
+        worker_profile: WorkerProfile::HeadlessUser,
+        launch_profile: kr_protocol::session::LaunchProfile::default(),
+        worker_endpoint: None,
+        desktop: DesktopBinding::none(),
+        dimensions: Dimensions::new(80, 24),
+        journal_path: Some(journal_path.clone()),
+        spool_directory: Some(environment.session_spool(session_id)),
+        send_queue_bytes: 1024 * 1024,
+        resident_bytes: 64 * 1024,
+        time: kr_worker::action::time::TimeSources::system(),
+    };
+    let mut session = Session::open(config).expect("opens the session");
+    let listener = Listener::bind(&endpoint).expect("binds the endpoint");
+    session.launch().expect("launches the shell");
+    let runtime = Arc::new(SessionRuntime::start(session, clock).expect("starts the runtime"));
+    let service = Arc::new(
+        WorkerService::new(
+            Arc::clone(&runtime),
+            identity,
+            endpoint,
+            ServiceBinding {
+                environment_id,
+                boot_identity: boot,
+                controller_public_key: *controller.public_key(),
+                controller_generation: ControllerGeneration::new(1),
+                journal_path: Some(journal_path.clone()),
+                build_id: build(),
+            },
+        )
+        .expect("a worker service"),
+    );
+    let serving = kr_ipc::testing::Serving::spawn(Arc::clone(&service).serve(listener));
+    let closing = kr_worker::testing::ClosedOnDrop::of(&runtime);
+    Served {
+        _closing: closing,
+        _serving: serving,
+        service,
+        runtime,
+        journal: journal_path,
+        _host: temp,
+    }
+}
+
+/// What the journal at `path` says about the stamp of the first host event of `kind`, once the
+/// service has written it: the stamp of that row, read as the journal reads a row. The wait is
+/// for the ROW, so a row that holds no stamp is returned as it is, and a service that writes none
+/// returns `None` after the bound.
+fn written_host_event(path: &Path, kind: &str) -> Option<Option<(u64, u64)>> {
+    let journal = Journal::open_existing(path).expect("the journal opens");
+    let began = Instant::now();
+    loop {
+        if let Some((sequence, _)) = journal
+            .host_events_after(0, 100)
+            .expect("the feed reads")
+            .into_iter()
+            .find(|(_, event)| event.kind == kind)
+        {
+            return Some(host_held(&journal, sequence));
+        }
+        if began.elapsed() > Duration::from_secs(60) {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+/// A command that finished with a status other than nought, as the shell's hook reports it.
+fn a_failed_command(session_id: SessionId) -> kr_protocol::root::RootCommandBlockParams {
+    kr_protocol::root::RootCommandBlockParams {
+        session_id,
+        prompt_generation: kr_protocol::root::PromptGeneration::new(1),
+        command: "false".to_owned(),
+        started_at_ms: TimestampMs::new(1_700_000_000_000),
+        duration_ms: Nullable::null(),
+        exit_status: Nullable::some(U64::new(3)),
+        cwd: "/tmp".to_owned(),
+        cwd_revision: kr_protocol::root::CwdRevision::new(1),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_notices_a_service_makes_hold_both_columns() {
+    let clock = WatchedClock::new(None);
+    // The epoch the service stamps with is its own boot's, which it takes from the identity its
+    // binding names, as this does.
+    let boot_epoch =
+        kr_ipc::identity::boot_epoch(&kr_ipc::identity::boot_identity().expect("a boot identity"))
+            .expect("a boot epoch")
+            .get();
+    let served = service_over_a_waiting_session(Arc::clone(&clock) as Arc<dyn SharedClock>);
+
+    // A package's revocation, which the service's own broker decides and the service's own task
+    // writes to the journal: nothing here takes the notice out of the broker.
+    let admitting = Admitting::around(Arc::clone(served.service.broker()));
+    let package = admitting.bound();
+    admitting.revoke(2, &package);
+    let revocation = written_host_event(&served.journal, kr_worker::journal::ADAPTER_REVOKED);
+    assert!(
+        revocation.is_some_and(
+            |stored| stored.is_some_and(|(epoch, reading)| epoch == boot_epoch
+                && clock.reads().iter().any(|read| read.reading == reading))
+        ),
+        "a revocation the service's broker decided is written by the service with a reading of \
+         the service's clock: {revocation:?} of {:?}",
+        clock.reads()
+    );
+
+    // A command that failed, which the service's session decides: its journal takes it at once.
+    let session_id = served.runtime.session().id();
+    served
+        .runtime
+        .session()
+        .feed_command_block(a_failed_command(session_id));
+    let command = written_host_event(&served.journal, kr_worker::journal::COMMAND_COMPLETED);
+    assert!(
+        command.is_some_and(
+            |stored| stored.is_some_and(|(epoch, reading)| epoch == boot_epoch
+                && clock.reads().iter().any(|read| read.reading == reading))
+        ),
+        "a command that failed in the service's session holds a reading of the service's clock: \
+         {command:?} of {:?}",
+        clock.reads()
     );
 }

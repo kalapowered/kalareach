@@ -1884,6 +1884,105 @@ pub fn write_feed_document(host: &kr_ipc::testing::TempHost, origin: Option<&str
     write_document(host, &document);
 }
 
+/// The proxy settings of a machine, as a suite scripts them: every read answers the plain data
+/// last set, and the reads are counted.
+pub struct ScriptedSettings {
+    reading: std::sync::Mutex<kr_controller::service::net::platform_proxy::Reading>,
+    reads: std::sync::atomic::AtomicUsize,
+}
+
+impl ScriptedSettings {
+    /// Settings that answer `raw` to every read.
+    pub fn of(raw: kr_controller::service::net::platform_proxy::Raw) -> Arc<Self> {
+        Arc::new(Self {
+            reading: std::sync::Mutex::new(
+                kr_controller::service::net::platform_proxy::Reading::Read(raw),
+            ),
+            reads: std::sync::atomic::AtomicUsize::new(0),
+        })
+    }
+
+    /// Changes what every later read answers, as a person changes the machine's settings while a
+    /// daemon runs.
+    pub fn set(&self, raw: kr_controller::service::net::platform_proxy::Raw) {
+        *self.reading.lock().expect("the scripted settings") =
+            kr_controller::service::net::platform_proxy::Reading::Read(raw);
+    }
+
+    /// A Mac with a proxy auto-configuration script set, which this host does not run.
+    pub fn pac() -> Arc<Self> {
+        Self::of(Self::pac_raw())
+    }
+
+    /// A Mac whose network settings name an https proxy.
+    pub fn https_proxy(host: &str, port: i64) -> Arc<Self> {
+        Self::of(Self::https_proxy_raw(host, port))
+    }
+
+    /// The plain data of a Mac with a proxy auto-configuration script set.
+    pub fn pac_raw() -> kr_controller::service::net::platform_proxy::Raw {
+        kr_controller::service::net::platform_proxy::Raw::MacOs(
+            kr_controller::service::net::platform_proxy::MacOsSettings {
+                pac_enable: Some(1),
+                ..Default::default()
+            },
+        )
+    }
+
+    /// The plain data of a Mac whose network settings name an https proxy.
+    pub fn https_proxy_raw(
+        host: &str,
+        port: i64,
+    ) -> kr_controller::service::net::platform_proxy::Raw {
+        kr_controller::service::net::platform_proxy::Raw::MacOs(
+            kr_controller::service::net::platform_proxy::MacOsSettings {
+                https_enable: Some(1),
+                https_host: Some(host.to_owned()),
+                https_port: Some(port),
+                ..Default::default()
+            },
+        )
+    }
+
+    /// The plain data of a Mac whose network settings set no proxy at all.
+    pub fn direct_raw() -> kr_controller::service::net::platform_proxy::Raw {
+        kr_controller::service::net::platform_proxy::Raw::MacOs(
+            kr_controller::service::net::platform_proxy::MacOsSettings::default(),
+        )
+    }
+
+    /// How many times the daemon read them.
+    pub fn reads(&self) -> usize {
+        self.reads.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl kr_controller::service::net::platform_proxy::PlatformSettings for ScriptedSettings {
+    fn read(&self) -> kr_controller::service::net::platform_proxy::Reading {
+        self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.reading.lock().expect("the scripted settings").clone()
+    }
+}
+
+/// Writes the configuration document that follows the platform's proxy settings and selects the
+/// authority feed at `feed` and the relay lease service at `relay`, where each is given.
+pub fn write_following_document(
+    host: &kr_ipc::testing::TempHost,
+    feed: Option<&str>,
+    relay: Option<&str>,
+) {
+    let mut document = kr_protocol::hostinfo::configuration::ConfigurationDocument::empty();
+    document.revision = 1;
+    document.network.platform_proxy = kr_protocol::scalars::Nullable::some(true);
+    document.authority.origin = feed.map_or_else(kr_protocol::scalars::Nullable::null, |origin| {
+        kr_protocol::scalars::Nullable::some(origin.to_owned())
+    });
+    document.relay.origin = relay.map_or_else(kr_protocol::scalars::Nullable::null, |origin| {
+        kr_protocol::scalars::Nullable::some(origin.to_owned())
+    });
+    write_document(host, &document);
+}
+
 /// Writes the configuration document that selects the relay lease service at `origin`, or none,
 /// into a host tree.
 pub fn write_relay_document(host: &kr_ipc::testing::TempHost, origin: Option<&str>) {
@@ -2586,6 +2685,22 @@ impl RawDevice {
         record: &DeviceRecord,
     ) -> std::result::Result<Self, kr_client::ClientError> {
         Self::dialled(paired_dial(host, device, record))
+            .await
+            .map_err(|failed| failed.error)
+    }
+
+    /// As [`Self::admitted`], for a device that says it can receive `max_receive` and no more.
+    ///
+    /// # Errors
+    ///
+    /// Returns the client's error when the host refuses the connection or it cannot be made.
+    pub async fn admitted_receiving(
+        host: &Host,
+        device: &Device,
+        record: &DeviceRecord,
+        max_receive: kr_protocol::hello::ReceiveLimits,
+    ) -> std::result::Result<Self, kr_client::ClientError> {
+        Self::dialled(paired_dial_receiving(host, device, record, max_receive))
             .await
             .map_err(|failed| failed.error)
     }
@@ -3336,7 +3451,9 @@ pub async fn share_with(
     selection: RoleSelection,
     lifetime_ms: Option<u64>,
 ) -> Result<GrantCreateResult, ProtocolError> {
-    host.client()
+    let listed = reach_the_worker_of(host, session_id).await;
+    let answer = host
+        .client()
         .await
         .mutate(
             Method::GrantCreate,
@@ -3353,8 +3470,9 @@ pub async fn share_with(
             },
         )
         .await
-        .expect("the call reaches the daemon")
-        .map(|answer| answer.to_typed().expect("decodes"))
+        .expect("the call reaches the daemon");
+    let_the_worker_go(host, session_id, listed).await;
+    answer.map(|answer| answer.to_typed().expect("decodes"))
 }
 
 /// A client session on the host's own local socket, with the operating-system user the host
@@ -3393,6 +3511,23 @@ pub fn an_open_session(host: &Host) -> (SessionId, kr_protocol::session::Display
         admitted.reservation.session_id,
         admitted.reservation.display_number,
     )
+}
+
+/// Lists a worker for `session_id` in the host's directory, as the worker a daemon has reached is,
+/// unless the directory holds one for it already. A share is issued only for a session whose worker
+/// the daemon holds, which the registry's row for an open session does not show. Nothing runs behind
+/// the listed worker, so a revision waits for an acknowledgement it never gives while it is listed:
+/// a case that goes on to revise lets it go again ([`let_the_worker_go`]) when this call listed it.
+pub async fn reach_the_worker_of(host: &Host, session_id: SessionId) -> bool {
+    host.controller().list_worker_for_tests(session_id).await
+}
+
+/// Takes the worker that [`reach_the_worker_of`] listed out of the directory again, as a closure
+/// does, when `listed`.
+pub async fn let_the_worker_go(host: &Host, session_id: SessionId, listed: bool) {
+    if listed {
+        host.controller().forget_worker_for_tests(session_id).await;
+    }
 }
 
 /// Ends a session made by [`an_open_session`], as the registry records an ended one.
@@ -3447,6 +3582,7 @@ pub async fn shared_as(
     role: SessionRole,
 ) -> (GrantCreateResult, RawDevice) {
     let selection = RoleSelection::plain(role);
+    let listed = reach_the_worker_of(host, session_id).await;
     let created: GrantCreateResult = host
         .client()
         .await
@@ -3481,6 +3617,7 @@ pub async fn shared_as(
         )
         .await
         .expect("the share is redeemed");
+    let_the_worker_go(host, session_id, listed).await;
     (created, connection)
 }
 
@@ -3506,6 +3643,7 @@ pub async fn delegated(
     record: &DeviceRecord,
 ) -> (kr_protocol::grant::Grant, RawDevice) {
     let selection = RoleSelection::plain(SessionRole::Owner);
+    let listed = reach_the_worker_of(host, session_id).await;
     let created: GrantCreateResult = issuing
         .mutate(
             Method::GrantCreate,
@@ -3538,5 +3676,6 @@ pub async fn delegated(
         )
         .await
         .expect("the delegated share is redeemed");
+    let_the_worker_go(host, session_id, listed).await;
     (created.grant, connection)
 }

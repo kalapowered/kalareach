@@ -1790,7 +1790,9 @@ impl Controller {
 
     /// Shares a session: compiles the role, previews it, and writes the grant and its invitation.
     ///
-    /// The questions and approvals the share names are previewed as the session's worker holds them
+    /// A session whose worker the host does not hold at this moment is not shared, with a
+    /// span of earlier text or without ([`Self::require_reached_worker`]). The questions and
+    /// approvals the share names are previewed as the session's worker holds them
     /// now ([`Self::named_previews`]), before anything is written. The owner at this machine shares
     /// as this host. A paired device shares as itself and only by delegation: from a share it
     /// holds, to a grant that narrows it, and decided before the session's worker is asked for
@@ -1856,6 +1858,7 @@ impl Controller {
         let registry = self.registry.lock().await;
         require_open_session(&registry, params.session_id)?;
         drop(registry);
+        self.require_reached_worker(params.session_id).await?;
         let named = self
             .named_previews(params.session_id, &params.selection)
             .await?;
@@ -1916,6 +1919,34 @@ impl Controller {
         })
     }
 
+    /// Refuses a share of a session whose worker the host does not hold at this moment.
+    ///
+    /// The directory holds a worker only after it proved itself live to this run, so a worker in
+    /// it began in this boot, and so did every text it made, even when the host's boot identity
+    /// repeats an earlier one. A worker that a previous daemon started and this one has not adopted
+    /// yet is looked for once, as a repeat of a create looks for it. A storage failure of that look
+    /// is returned as it is; any other error of it only means the worker was not found. No lock is
+    /// held.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ControllerError::UnknownSession`] when the directory still holds no worker for the
+    /// session, and the storage error of the look.
+    async fn require_reached_worker(&self, session_id: SessionId) -> Result<()> {
+        if self.directory.lock().await.get(session_id).is_none() {
+            match self.recover_claim_for(session_id).await {
+                Err(error) if error.code() == ErrorCode::StorageUnavailable => return Err(error),
+                Ok(()) | Err(_) => {}
+            }
+        }
+        if self.directory.lock().await.get(session_id).is_none() {
+            return Err(ControllerError::UnknownSession {
+                session: session_id.to_string(),
+            });
+        }
+        Ok(())
+    }
+
     /// What the issuer of a share is shown of the current questions and approvals it names, as the
     /// session's worker holds them now.
     ///
@@ -1940,8 +1971,9 @@ impl Controller {
     /// Returns [`ControllerError::InvalidArgument`] for a share naming more than
     /// [`MAX_NAMED_RESOURCES`] questions and approvals together, before anything is asked, for one
     /// naming what the worker holds no current record of, and for an approval whose request no
-    /// preview can show; [`ControllerError::UnknownSession`] for a session this host knows no
-    /// worker for; `RESOURCE_UNAVAILABLE` when the worker cannot be reached, answers with something
+    /// preview can show; [`ControllerError::UnknownSession`] for a worker that left the directory
+    /// since the share was checked; `RESOURCE_UNAVAILABLE` when the worker cannot be reached,
+    /// answers with something
     /// else or does not answer in time; and any other refusal as the worker gave it.
     async fn named_previews(
         &self,
@@ -2014,12 +2046,16 @@ impl Controller {
         // Written down before the decision that stands on it, so an invitation that ran out is
         // refused as expired rather than as a reading this host has not recorded.
         let now_ms = self.settled_now_ms();
+        // The workers this daemon has reached, taken before the registry's lock: the store is
+        // handed the set and never asks for the directory itself.
+        let reached = self.directory.lock().await.reached();
         let registry = self.registry.lock().await;
         self.check_admission(&registry, &carried)?;
         let redeemed = self.sharing.redeem(
             params.invitation_id,
             device_id,
             now_ms,
+            &reached,
             // Asked after the invitation's own state, so a withdrawn, expired or used invitation
             // is refused in those words, and with the registry held, so a session cannot close
             // between the question and the write. A session that is not open is one `grant.held`
@@ -2181,11 +2217,16 @@ impl Controller {
             .get()
             .map(|guard| std::sync::Arc::clone(guard.pairing()))
             .ok_or_else(|| {
-                ControllerError::NotConfigured(
-                    "this transfer needs an owner device's confirmation, and this host is not on \
-                     the network, so it has none to ask; select a network and restart it"
+                ControllerError::NotConfigured(match self.route_closed_network_clause() {
+                    Some(clause) => format!(
+                        "this transfer needs an owner device's confirmation, and this host is not \
+                         on the network, so it has none to ask: {clause}"
+                    ),
+                    None => "this transfer needs an owner device's confirmation, and this host is \
+                             not on the network, so it has none to ask; select a network and \
+                             restart it"
                         .to_owned(),
-                )
+                })
             })?;
         let digest = plan
             .action_digest()

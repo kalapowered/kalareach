@@ -2456,6 +2456,163 @@ fn a_torn_tail_is_dropped_and_the_rows_before_it_stand() {
     assert_eq!(found.standing, Standing::Unfinished);
 }
 
+// The cases that follow read the file a group of rows leaves after a stop of the process that cuts
+// the group's write. A stop of the process is all they show: a loss of power may leave other bytes.
+
+/// The grants numbered from one to `last`, in order.
+fn grants(last: u64) -> Vec<Row> {
+    (1..=last).map(grant).collect()
+}
+
+/// How many grants a writer's tracker takes after the Begin row when its budget is `limit`.
+fn granted_with(limit: usize) -> usize {
+    let mut tracker = Tracker::bounded(limit);
+    tracker.apply(&begin()).unwrap();
+    (1..=50_u64)
+        .take_while(|n| tracker.apply(&grant(*n)).is_ok())
+        .count()
+}
+
+/// A budget that takes the Begin row and exactly `count` grants after it and refuses the next.
+fn room_for(count: usize) -> usize {
+    (0..4096)
+        .map(|step| step * 64)
+        .find(|limit| granted_with(*limit) == count)
+        .expect("a budget takes exactly that many grants")
+}
+
+/// The length of a row's record in the file.
+fn framed_len(row: &Row) -> usize {
+    framing::encode(&row.to_bytes()).unwrap().len()
+}
+
+/// Control: a row whose checksum fails with a non-zero byte after it makes the invocation
+/// unreadable and keeps the rows before it, whether the byte comes right after the row or far into
+/// the zeros: a hole is never read as a cut.
+#[test]
+fn a_failed_row_with_a_non_zero_byte_after_it_makes_the_invocation_unreadable_in_a_journal() {
+    let whole = file_of(&[begin(), grant(1)]);
+    let mut failed = framing::encode(&grant(2).to_bytes()).unwrap();
+    *failed.last_mut().unwrap() ^= 0x01;
+    let zeros = failed.len() + 64;
+    for offset in [0, 1, 40, zeros - 1] {
+        let mut bytes = whole.clone();
+        bytes.extend_from_slice(&failed);
+        let end = bytes.len();
+        bytes.resize(end + zeros, 0);
+        bytes[end + offset] = 0x01;
+        let found = invocation(&bytes, BOOT);
+        assert_eq!(
+            found.standing,
+            Standing::Unreadable,
+            "byte {offset} after the row"
+        );
+        assert!(found.damage.is_some(), "byte {offset} after the row");
+        assert_eq!(
+            found.rows,
+            [begin(), grant(1)],
+            "byte {offset} after the row"
+        );
+        assert_eq!(found.valid_len, whole.len(), "byte {offset} after the row");
+        assert_eq!(found.torn_bytes, 0);
+    }
+}
+
+/// A group cut inside a row at any offset, the file keeping the group's length with zeros after
+/// the cut, is a torn tail: the rows before the cut row are read, the invocation is not damaged,
+/// and the file is cut back to the cut row's start.
+#[test]
+fn a_group_cut_inside_a_row_and_zero_filled_after_it_is_a_torn_tail_in_a_journal() {
+    let rows = [begin(), grant(1), grant(2), grant(3)];
+    let whole = file_of(&rows);
+    let cut_row = file_of(&rows[..2]).len();
+    for cut in cut_row + 1..cut_row + framed_len(&rows[2]) {
+        let mut bytes = whole.clone();
+        bytes[cut..].fill(0);
+        let found = invocation(&bytes, BOOT);
+        assert_eq!(found.damage, None, "cut {cut}");
+        assert_eq!(found.rows, rows[..2], "cut {cut}");
+        assert_eq!(found.valid_len, cut_row, "cut {cut}");
+        assert_eq!(found.torn_bytes, bytes.len() - cut_row, "cut {cut}");
+        assert_eq!(found.standing, Standing::Unfinished, "cut {cut}");
+    }
+}
+
+/// Control: a hole in an earlier row with a later row intact makes the invocation unreadable
+/// through the limited reader too, and the rows before the hole are kept.
+#[test]
+fn a_hole_in_an_earlier_row_with_a_later_row_intact_is_unreadable_through_the_limited_reader() {
+    let rows = [begin(), grant(1), grant(2), grant(3)];
+    let hole = file_of(&rows[..2]).len() + 10;
+    let mut bytes = file_of(&rows);
+    bytes[hole..hole + 6].fill(0);
+    let Reading::Invocation(found) = replay::read_file_limited(ID, &bytes, BOOT, bytes.len())
+    else {
+        panic!("the file holds an invocation");
+    };
+    assert_eq!(found.standing, Standing::Unreadable);
+    assert!(found.damage.is_some());
+    assert_eq!(found.rows, rows[..2]);
+    assert_eq!(found.valid_len, file_of(&rows[..2]).len());
+}
+
+/// Control: a writer taken up from a file whose rows of a group had none of their lists written
+/// counts every row of the file: its budget and its bytes are the sums over the rows.
+#[test]
+fn a_resumed_writer_counts_the_rows_of_a_group_whose_lists_were_never_written() {
+    let rows: Vec<Row> = [begin()].into_iter().chain(grants(3)).collect();
+    let bytes = file_of(&rows);
+    let found = invocation(&bytes, BOOT);
+    assert_eq!(found.damage, None);
+    assert_eq!(found.rows, rows);
+    let resumed = found.tracker.clone().into_writer();
+    let mut sums = Tracker::new();
+    for row in &rows {
+        sums.apply(row).unwrap();
+    }
+    assert_eq!(resumed.budget(), sums.budget());
+    assert_eq!(resumed.bytes(), sums.bytes());
+    assert_eq!(resumed.bytes(), bytes.len());
+}
+
+/// Control: a writer's tracker that refuses a row of a group keeps the rows before it and takes
+/// nothing of the refused row, which it refuses again whenever it is offered.
+#[test]
+fn a_writers_tracker_refuses_row_k_of_a_group_and_keeps_the_rows_before_it() {
+    let mut tracker = Tracker::bounded(room_for(3));
+    tracker.apply(&begin()).unwrap();
+    let group = grants(5);
+    let mut taken = 0;
+    let mut refusal = None;
+    for row in &group {
+        match tracker.apply_framed(row, framed_len(row)) {
+            Ok(applied) => {
+                assert!(applied == Applied::Written);
+                taken += 1;
+            }
+            Err(error) => {
+                refusal = Some(error);
+                break;
+            }
+        }
+    }
+    assert_eq!(taken, 3);
+    assert!(
+        matches!(refusal, Some(OrderError::NoRoom(_))),
+        "{refusal:?}"
+    );
+    let held = (tracker.budget(), tracker.bytes());
+    assert!(
+        tracker
+            .apply_framed(&group[3], framed_len(&group[3]))
+            .is_err()
+    );
+    assert_eq!((tracker.budget(), tracker.bytes()), held);
+    let written: usize = [begin()].iter().chain(&group[..3]).map(framed_len).sum();
+    assert_eq!(held.1, written);
+    tracker.apply(&Row::GrantComplete { count: 3 }).unwrap();
+}
+
 #[test]
 fn a_damaged_record_that_is_not_the_last_makes_the_invocation_unreadable_and_keeps_the_rows_before_it()
  {
@@ -2706,7 +2863,9 @@ mod native {
     };
     use kr_boundary_windows::win::launch::InvocationId;
 
-    use super::{BOOT, ID, begin, framing, root_name, snapshot};
+    #[cfg(feature = "testing")]
+    use super::grants;
+    use super::{BOOT, ID, begin, file_of, framing, grant, root_name, snapshot};
 
     fn id() -> InvocationId {
         let mut bytes = [0_u8; 16];
@@ -2732,6 +2891,195 @@ mod native {
     impl Drop for Dir {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// What the cases below ask of the system itself: which calls to flush a file reach it, and how
+    /// a file's handle was opened. The journal's own seams count what the journal does; these see
+    /// what the system receives, so a flush that the journal stopped calling is not hidden by them.
+    #[cfg(feature = "testing")]
+    #[allow(
+        unsafe_code,
+        reason = "reads the test program's own import table and asks the system about a handle; the crate denies unsafe code elsewhere"
+    )]
+    mod system_calls {
+        use std::ffi::{c_char, c_void};
+        use std::os::windows::io::RawHandle;
+        use std::sync::Once;
+        use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+
+        use windows_sys::Wdk::Storage::FileSystem::{
+            FILE_MODE_INFORMATION, FileModeInformation, NtQueryInformationFile,
+        };
+        use windows_sys::Win32::Foundation::{ERROR_WRITE_FAULT, HANDLE, SetLastError};
+        use windows_sys::Win32::Storage::FileSystem::GetFileSizeEx;
+        use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+        use windows_sys::Win32::System::Memory::{PAGE_READWRITE, VirtualProtect};
+        use windows_sys::core::BOOL;
+
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetModuleHandleW(name: *const u16) -> *mut c_void;
+            fn GetProcAddress(module: *mut c_void, name: *const c_char) -> *mut c_void;
+        }
+
+        type FlushFileBuffers = unsafe extern "system" fn(HANDLE) -> BOOL;
+
+        static INSTALLED: Once = Once::new();
+        static SLOTS: AtomicUsize = AtomicUsize::new(0);
+        static SYSTEMS_FLUSH: AtomicUsize = AtomicUsize::new(0);
+        static WATCHED: AtomicUsize = AtomicUsize::new(0);
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        static LENGTH_AT_CALL: AtomicU64 = AtomicU64::new(0);
+        static FAIL_NEXT: AtomicBool = AtomicBool::new(false);
+
+        /// Stands in for the system's flush of a file's buffers in the test program's import table.
+        /// A call on the watched handle is counted, the file's length at that moment is read, and the
+        /// call fails when a case asked; every other call goes on to the system's own function.
+        unsafe extern "system" fn flush_file_buffers(handle: HANDLE) -> BOOL {
+            let watched = WATCHED.load(Ordering::SeqCst);
+            if watched != 0 && handle as usize == watched {
+                CALLS.fetch_add(1, Ordering::SeqCst);
+                let mut length = 0_i64;
+                // SAFETY: the handle is the open file that the case watches, and `length` is a
+                // valid place for the answer.
+                if unsafe { GetFileSizeEx(handle, &raw mut length) } != 0 {
+                    LENGTH_AT_CALL.store(length as u64, Ordering::SeqCst);
+                }
+                if FAIL_NEXT.swap(false, Ordering::SeqCst) {
+                    // SAFETY: sets this thread's last error, which the caller reads next.
+                    unsafe { SetLastError(ERROR_WRITE_FAULT) };
+                    return 0;
+                }
+            }
+            // SAFETY: the address was read from the system's own export before any slot held this
+            // function, and the call has the system function's signature.
+            let system: FlushFileBuffers =
+                unsafe { std::mem::transmute(SYSTEMS_FLUSH.load(Ordering::SeqCst)) };
+            // SAFETY: the caller's handle and the system's own function.
+            unsafe { system(handle) }
+        }
+
+        /// Puts the stand-in in every slot of the test program's import table that holds the
+        /// system's flush of a file's buffers, once, and returns how many slots it took.
+        pub fn install() -> usize {
+            INSTALLED.call_once(|| {
+                // SAFETY: reads the headers of the program's own image, which stay mapped, and
+                // writes only the slots that held the system's address.
+                SLOTS.store(unsafe { take_slots() }, Ordering::SeqCst);
+            });
+            SLOTS.load(Ordering::SeqCst)
+        }
+
+        /// # Safety
+        ///
+        /// Runs once, before any case asks for a count.
+        unsafe fn take_slots() -> usize {
+            // SAFETY: the system's own library and one of its exports.
+            let system = unsafe {
+                let library: Vec<u16> = "kernel32.dll\0".encode_utf16().collect();
+                GetProcAddress(
+                    GetModuleHandleW(library.as_ptr()),
+                    c"FlushFileBuffers".as_ptr(),
+                )
+            } as usize;
+            assert_ne!(system, 0, "the system's flush is found");
+            SYSTEMS_FLUSH.store(system, Ordering::SeqCst);
+            // SAFETY: the headers of the image that runs this program.
+            let (base, imports) = unsafe {
+                let base = GetModuleHandleW(std::ptr::null()).cast::<u8>().cast_const();
+                let headers = base.add(base.add(0x3c).cast::<u32>().read_unaligned() as usize);
+                // A 64-bit image: the magic of its optional header, then the import directory,
+                // the second of the optional header's data directories.
+                assert_eq!(headers.add(24).cast::<u16>().read_unaligned(), 0x20b);
+                let imports = headers.add(24 + 120).cast::<u32>().read_unaligned() as usize;
+                (base, imports)
+            };
+            if imports == 0 {
+                return 0;
+            }
+            let mut taken = 0;
+            // SAFETY: each import descriptor is twenty bytes and the list ends with an empty one;
+            // each of its slots is a pointer and the list of slots ends with a zero.
+            unsafe {
+                let mut descriptor = base.add(imports);
+                while descriptor.add(12).cast::<u32>().read_unaligned() != 0 {
+                    let slots = descriptor.add(16).cast::<u32>().read_unaligned() as usize;
+                    let mut slot = base.add(slots).cast::<usize>().cast_mut();
+                    while slot.read() != 0 {
+                        if slot.read() == system {
+                            let mut old = 0;
+                            let size = std::mem::size_of::<usize>();
+                            assert_ne!(
+                                VirtualProtect(slot.cast(), size, PAGE_READWRITE, &raw mut old),
+                                0,
+                                "the import table can be written"
+                            );
+                            AtomicUsize::from_ptr(slot)
+                                .store(flush_file_buffers as *const () as usize, Ordering::SeqCst);
+                            VirtualProtect(slot.cast(), size, old, &raw mut old);
+                            taken += 1;
+                        }
+                        slot = slot.add(1);
+                    }
+                    descriptor = descriptor.add(20);
+                }
+            }
+            taken
+        }
+
+        /// Counts the calls that reach the system's flush for this handle, from none, and forgets
+        /// a failure that an earlier case left asked for.
+        pub fn watch(handle: RawHandle) {
+            CALLS.store(0, Ordering::SeqCst);
+            LENGTH_AT_CALL.store(0, Ordering::SeqCst);
+            FAIL_NEXT.store(false, Ordering::SeqCst);
+            WATCHED.store(handle as usize, Ordering::SeqCst);
+        }
+
+        /// Stops counting and drops a failure that was asked for and did not come.
+        pub fn stop() {
+            WATCHED.store(0, Ordering::SeqCst);
+            FAIL_NEXT.store(false, Ordering::SeqCst);
+        }
+
+        /// Makes the next flush of the watched handle fail with a write fault, from the system's
+        /// side of the call: the real flush is not made.
+        pub fn fail_next() {
+            FAIL_NEXT.store(true, Ordering::SeqCst);
+        }
+
+        /// How many flushes of the watched handle reached the system since `watch`.
+        pub fn calls() -> usize {
+            CALLS.load(Ordering::SeqCst)
+        }
+
+        /// The watched file's length at its latest flush.
+        pub fn length_at_call() -> u64 {
+            LENGTH_AT_CALL.load(Ordering::SeqCst)
+        }
+
+        /// The mode bits that the system holds for a handle (`FILE_WRITE_THROUGH` among them), or
+        /// the failing status.
+        pub fn handle_mode(handle: RawHandle) -> Result<u32, i32> {
+            // SAFETY: a zeroed record is a valid start.
+            let mut status: IO_STATUS_BLOCK = unsafe { std::mem::zeroed() };
+            let mut mode = FILE_MODE_INFORMATION { Mode: 0 };
+            // SAFETY: the handle is open, and the buffer is the record that the class fills.
+            let answer = unsafe {
+                NtQueryInformationFile(
+                    handle,
+                    &raw mut status,
+                    (&raw mut mode).cast(),
+                    std::mem::size_of::<FILE_MODE_INFORMATION>() as u32,
+                    FileModeInformation,
+                )
+            };
+            if answer == 0 {
+                Ok(mode.Mode)
+            } else {
+                Err(answer)
+            }
         }
     }
 
@@ -3043,6 +3391,339 @@ mod native {
         assert_eq!(std::fs::read(&path).unwrap(), before);
         // A row refused before any byte was written does not close the journal.
         journal.append(&snapshot(1, SnapshotKind::Initial)).unwrap();
+    }
+
+    /// A group of rows is written in one write and flushed once, and every row is in the file when
+    /// the call returns. The counts are the process's, so the case runs alone, as the guest runs it.
+    #[cfg(feature = "testing")]
+    #[test]
+    fn a_group_of_rows_is_one_write_and_one_sync_and_reads_back_row_for_row() {
+        use kr_boundary_windows::win::journal::testing;
+        let dir = Dir::new();
+        let mut journal = Journal::create(&dir.0, id()).unwrap();
+        journal.append(&begin()).unwrap();
+        let group = grants(8);
+        let before = testing::file_calls();
+        let durable = journal.append_group(&group).unwrap();
+        let after = testing::file_calls();
+        assert_eq!(durable.rows, 1 + group.len());
+        assert_eq!(after.writes - before.writes, 1, "the group is written once");
+        assert_eq!(after.syncs - before.syncs, 1, "the group is flushed once");
+        // Read through a second handle while the journal stays open: every row is already there.
+        let bytes = std::fs::read(journal.path()).unwrap();
+        let reading = framing::read_all(&bytes);
+        assert_eq!(reading.damage, None);
+        let rows: Vec<Row> = reading
+            .records
+            .iter()
+            .map(|record| Row::from_bytes(record).unwrap())
+            .collect();
+        let expected: Vec<Row> = [begin()].into_iter().chain(group).collect();
+        assert_eq!(rows, expected);
+        assert_eq!(reading.torn_len(bytes.len()), 0);
+    }
+
+    /// A row of a group that may not come is refused with the number of rows before it, which are
+    /// written and flushed together, and the journal stays open with the refused row taken by no one.
+    #[cfg(feature = "testing")]
+    #[test]
+    fn a_refused_row_in_a_group_writes_the_rows_before_it_and_returns_how_many() {
+        use kr_boundary_windows::journal::replay::OrderError;
+        use kr_boundary_windows::win::journal::{GroupError, testing};
+        let dir = Dir::new();
+        let mut journal = testing::create_with_budget(&dir.0, id(), super::room_for(3)).unwrap();
+        journal.append(&begin()).unwrap();
+        let group = grants(5);
+        let before = testing::file_calls();
+        let refused = journal.append_group(&group);
+        let after = testing::file_calls();
+        assert!(
+            matches!(
+                refused,
+                Err(GroupError::Refused {
+                    taken: 3,
+                    error: JournalError::Order(OrderError::NoRoom(_))
+                })
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(
+            after.writes - before.writes,
+            1,
+            "the rows before the refused one are written once"
+        );
+        assert_eq!(
+            after.syncs - before.syncs,
+            1,
+            "the rows before the refused one are flushed once"
+        );
+        // The journal is open, and the refused row changed nothing: the grant is complete with the
+        // three grants that were taken.
+        assert!(journal.tracker().is_ok());
+        journal.append(&Row::GrantComplete { count: 3 }).unwrap();
+        drop(journal);
+        let (_journal, found) = Journal::resume(&dir.0, id(), BOOT).unwrap();
+        let expected: Vec<Row> = [begin()]
+            .into_iter()
+            .chain(group[..3].iter().cloned())
+            .chain([Row::GrantComplete { count: 3 }])
+            .collect();
+        assert_eq!(found.rows, expected);
+    }
+
+    /// A flush of a group that fails, after the write landed, closes the journal, and taking the
+    /// journal up again reads every row of the group, which is in the file.
+    #[cfg(feature = "testing")]
+    #[test]
+    fn a_failed_flush_of_a_group_closes_the_journal_and_resume_reads_every_row_written() {
+        use kr_boundary_windows::win::journal::{GroupError, testing};
+        let dir = Dir::new();
+        let mut journal = Journal::create(&dir.0, id()).unwrap();
+        journal.append(&begin()).unwrap();
+        let group = grants(4);
+        testing::fail_next_flush();
+        let failed = journal.append_group(&group).unwrap_err();
+        assert!(
+            matches!(failed, GroupError::Failed(JournalError::Io(_))),
+            "{failed:?}"
+        );
+        assert!(matches!(journal.tracker(), Err(JournalError::Closed)));
+        assert!(matches!(
+            journal.append(&grant(5)),
+            Err(JournalError::Closed)
+        ));
+        assert!(matches!(
+            journal.append_group(&[grant(5)]),
+            Err(GroupError::Failed(JournalError::Closed))
+        ));
+        // The old handle is dropped first: taking the file up again excludes another writer.
+        drop(journal);
+        let (_journal, found) = Journal::resume(&dir.0, id(), BOOT).unwrap();
+        let expected: Vec<Row> = [begin()].into_iter().chain(group).collect();
+        assert_eq!(found.rows, expected);
+    }
+
+    /// Control: a write of a group that fails closes the journal, and none of the group's rows is
+    /// in the file.
+    #[cfg(feature = "testing")]
+    #[test]
+    fn a_failed_write_of_a_group_closes_the_journal_and_leaves_none_of_its_rows() {
+        use kr_boundary_windows::win::journal::{GroupError, testing};
+        let dir = Dir::new();
+        let mut journal = Journal::create(&dir.0, id()).unwrap();
+        journal.append(&begin()).unwrap();
+        testing::fail_next_write();
+        let failed = journal.append_group(&grants(4)).unwrap_err();
+        assert!(
+            matches!(failed, GroupError::Failed(JournalError::Io(_))),
+            "{failed:?}"
+        );
+        assert!(matches!(journal.tracker(), Err(JournalError::Closed)));
+        assert!(matches!(
+            journal.append(&grant(5)),
+            Err(JournalError::Closed)
+        ));
+        drop(journal);
+        let (_journal, found) = Journal::resume(&dir.0, id(), BOOT).unwrap();
+        assert_eq!(found.rows, [begin()]);
+    }
+
+    /// The bound on the file counts the bytes of the rows already in the group's buffer: with room
+    /// for the first of two rows of one size and not for both, the second is refused.
+    #[cfg(feature = "testing")]
+    #[test]
+    fn the_file_bound_counts_the_bytes_already_in_the_groups_buffer() {
+        use kr_boundary_windows::journal::limits::MAX_FILE;
+        use kr_boundary_windows::journal::replay::OrderError;
+        use kr_boundary_windows::win::journal::{GroupError, testing};
+        let dir = Dir::new();
+        let mut journal = Journal::create(&dir.0, id()).unwrap();
+        journal.append(&begin()).unwrap();
+        let rows_end = std::fs::metadata(journal.path()).unwrap().len();
+        let (first, second) = (grant(1), grant(2));
+        let framed = framing::encode(&first.to_bytes()).unwrap().len();
+        assert_eq!(framed, framing::encode(&second.to_bytes()).unwrap().len());
+        // The file is as long as the first row allows: the second row would take it past the bound,
+        // and a check against the file's length alone would not see it.
+        let length = (MAX_FILE - framed - 1) as u64;
+        testing::set_file_length(&journal, length).unwrap();
+        let refused = journal.append_group(&[first.clone(), second.clone()]);
+        assert!(
+            matches!(
+                refused,
+                Err(GroupError::Refused {
+                    taken: 1,
+                    error: JournalError::Order(OrderError::NoRoom(_))
+                })
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(
+            std::fs::metadata(journal.path()).unwrap().len(),
+            length,
+            "the file was not made longer"
+        );
+        let bytes = std::fs::read(journal.path()).unwrap();
+        let reading = framing::read_all(&bytes);
+        assert_eq!(reading.damage, None);
+        assert_eq!(reading.records.len(), 2, "the Begin row and the first row");
+        // The journal is open, and the refused row changed nothing: once the file is as long as its
+        // rows, the row is taken.
+        testing::set_file_length(&journal, rows_end + framed as u64).unwrap();
+        journal.append(&second).unwrap();
+    }
+
+    /// The system receives one flush of the journal's file for a group, after every row of the group
+    /// is written, and a flush that fails on the system's side closes the journal. The flush is
+    /// watched where the program calls the system, not in the journal's own counter, so a journal
+    /// that no longer flushes is seen. It shows the calls the system receives and nothing of a loss
+    /// of power. It runs alone, as the guest runs it: the stand-in for the flush is the process's.
+    #[cfg(feature = "testing")]
+    #[test]
+    fn a_group_calls_the_systems_flush_once_after_its_rows_are_written_and_closes_on_its_error() {
+        use std::os::windows::io::AsRawHandle as _;
+
+        use kr_boundary_windows::win::journal::{GroupError, testing};
+
+        struct Unwatched;
+        impl Drop for Unwatched {
+            fn drop(&mut self) {
+                system_calls::stop();
+            }
+        }
+
+        let slots = system_calls::install();
+        let _unwatched = Unwatched;
+        let dir = Dir::new();
+        // The stand-in is proved first on a plain flush of a file of the case's own: a stand-in
+        // that no call of the program reaches would show nothing below, whatever the journal does.
+        let probe = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(dir.0.join("probe"))
+            .unwrap();
+        system_calls::watch(probe.as_raw_handle());
+        probe.sync_all().unwrap();
+        assert_eq!(
+            system_calls::calls(),
+            1,
+            "the stand-in sees a plain flush of a file ({slots} import slots were taken)"
+        );
+        drop(probe);
+
+        let mut journal = Journal::create(&dir.0, id()).unwrap();
+        journal.append(&begin()).unwrap();
+        let handle = testing::file_handle(&journal);
+        system_calls::watch(handle);
+        let group = grants(8);
+        journal.append_group(&group).unwrap();
+        assert_eq!(
+            system_calls::calls(),
+            1,
+            "the system receives one flush of the journal's file for the group"
+        );
+        let length = std::fs::metadata(journal.path()).unwrap().len();
+        assert_eq!(
+            system_calls::length_at_call(),
+            length,
+            "the flush comes after every row of the group is written"
+        );
+
+        // A flush that the system fails: the journal is closed, and the rows that were written stay.
+        system_calls::watch(handle);
+        system_calls::fail_next();
+        let later = [grant(9), grant(10)];
+        let failed = journal.append_group(&later).unwrap_err();
+        assert!(
+            matches!(&failed, GroupError::Failed(JournalError::Io(error)) if error.raw_os_error() == Some(29)),
+            "the system's failure comes back as the group's: {failed:?}"
+        );
+        assert_eq!(
+            system_calls::calls(),
+            1,
+            "the failed flush was asked for once"
+        );
+        assert!(matches!(journal.tracker(), Err(JournalError::Closed)));
+        assert!(matches!(
+            journal.append(&grant(11)),
+            Err(JournalError::Closed)
+        ));
+        // The old handle is dropped first: taking the file up again excludes another writer.
+        drop(journal);
+        let (_journal, found) = Journal::resume(&dir.0, id(), BOOT).unwrap();
+        let expected: Vec<Row> = [begin()].into_iter().chain(group).chain(later).collect();
+        assert_eq!(found.rows, expected);
+    }
+
+    /// The journal's file is opened to write through, when the file is made and when it is taken up
+    /// again: the system holds the mode of the handle itself, and the case asks the system. It
+    /// shows how the handle was opened and nothing of a loss of power.
+    #[cfg(feature = "testing")]
+    #[test]
+    fn the_journals_file_is_opened_to_write_through_when_made_and_when_taken_up_again() {
+        use kr_boundary_windows::win::journal::testing;
+        use windows_sys::Wdk::Storage::FileSystem::FILE_WRITE_THROUGH;
+
+        let dir = Dir::new();
+        let mut journal = Journal::create(&dir.0, id()).unwrap();
+        let made = system_calls::handle_mode(testing::file_handle(&journal));
+        assert!(made.is_ok(), "the system answers for the handle: {made:?}");
+        let made = made.unwrap();
+        assert_eq!(
+            made & FILE_WRITE_THROUGH,
+            FILE_WRITE_THROUGH,
+            "the file the journal makes writes through: mode {made:#x}"
+        );
+        journal.append(&begin()).unwrap();
+        drop(journal);
+        let (journal, _found) = Journal::resume(&dir.0, id(), BOOT).unwrap();
+        let taken = system_calls::handle_mode(testing::file_handle(&journal));
+        assert!(
+            taken.is_ok(),
+            "the system answers for the handle: {taken:?}"
+        );
+        let taken = taken.unwrap();
+        assert_eq!(
+            taken & FILE_WRITE_THROUGH,
+            FILE_WRITE_THROUGH,
+            "the file the journal takes up again writes through: mode {taken:#x}"
+        );
+    }
+
+    /// A stop of the process that cut a group inside a row and left the file at its full length with
+    /// zeros after the cut: the journal is taken up again with the rows before the cut row, the file
+    /// is cut at that row's start, and the rows go on from there.
+    #[test]
+    fn resume_cuts_a_group_that_was_cut_inside_a_row_and_zero_filled_after_it() {
+        let dir = Dir::new();
+        let path = dir.0.join(file_name(id()));
+        let rows = [begin(), grant(1), grant(2), grant(3)];
+        let cut_row = file_of(&rows[..2]).len();
+        let cut = cut_row + framing::encode(&rows[2].to_bytes()).unwrap().len() / 2;
+        let mut bytes = file_of(&rows);
+        let length = bytes.len();
+        bytes[cut..].fill(0);
+        std::fs::write(&path, &bytes).unwrap();
+        let resumed = Journal::resume(&dir.0, id(), BOOT);
+        assert!(
+            resumed.is_ok(),
+            "the journal is taken up again: {:?}",
+            resumed.as_ref().err()
+        );
+        let (mut journal, found) = resumed.unwrap();
+        assert_eq!(found.damage, None);
+        assert_eq!(found.rows, rows[..2]);
+        assert_eq!(found.valid_len, cut_row);
+        assert_eq!(found.torn_bytes, length - cut_row);
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), cut_row as u64);
+        journal.append(&rows[2]).unwrap();
+        journal.append(&rows[3]).unwrap();
+        let after = std::fs::read(&path).unwrap();
+        let reading = framing::read_all(&after);
+        assert_eq!(reading.damage, None);
+        assert_eq!(reading.records.len(), 4);
+        assert_eq!(reading.torn_len(after.len()), 0);
     }
 }
 

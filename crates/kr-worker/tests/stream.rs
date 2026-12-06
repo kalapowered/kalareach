@@ -3022,7 +3022,7 @@ async fn kr_req_12_06_a_request_that_meets_every_condition_selects_nothing_and_h
             assert_eq!(world.waiting(), None, "{at}");
         }
         assert_eq!(
-            notices.front(),
+            notices.front().map(|(notice, _)| notice),
             None,
             "the helper's turn completed nothing of the conversation's"
         );
@@ -3047,7 +3047,7 @@ async fn kr_req_12_06_a_request_that_meets_every_condition_selects_nothing_and_h
         .await;
     assert_eq!(world.turn(), None);
     assert_eq!(
-        notices.front(),
+        notices.front().map(|(notice, _)| notice),
         Some(kr_protocol::attention::SessionEventNotice::TurnCompleted {
             turn_id: World::turn_id("turn-1")
         })
@@ -3118,7 +3118,7 @@ async fn kr_req_12_06_a_hidden_thread_dropped_with_no_leave_changes_nothing() {
     assert_eq!(world.turn(), None);
     assert_eq!(world.waiting(), None);
     assert_eq!(
-        notices.front(),
+        notices.front().map(|(notice, _)| notice),
         Some(kr_protocol::attention::SessionEventNotice::TurnCompleted {
             turn_id: World::turn_id("turn-1")
         })
@@ -4034,7 +4034,7 @@ async fn a_gateway_selection_does_not_vouch_for_an_unsettled_hook_thread() {
     );
     world.hook_reports(20, "turn_ended", "t1");
     assert_eq!(
-        notices.front(),
+        notices.front().map(|(notice, _)| notice),
         Some(kr_protocol::attention::SessionEventNotice::TurnCompleted {
             turn_id: kr_protocol::ids::AgentTurnId::new("t1").expect("valid"),
         }),
@@ -4063,7 +4063,7 @@ async fn a_gateway_selection_does_not_vouch_for_an_unsettled_hook_thread() {
 
     world.hook_reports(30, "turn_ended", "t1");
     assert_eq!(
-        notices.front(),
+        notices.front().map(|(notice, _)| notice),
         None,
         "a turn's end in a thread the bridge cannot vouch for completes nothing"
     );

@@ -873,6 +873,8 @@ impl crate::broker::Broker {
         admitted: crate::broker::observation::PrivacyMark,
     ) -> Result<(ThreadChange, StreamCursor)> {
         let mut state = self.state();
+        // A clone shares the clock and reads no counter: the instance below borrows the state.
+        let clock = state.order_clock.clone();
         if instance_of(&mut state, application_instance_id)?
             .semantic
             .is_exhausted()
@@ -910,11 +912,17 @@ impl crate::broker::Broker {
             admitted,
         )?;
         // The turn's result is waiting to be reviewed, queued while the decision is still held.
-        if observation.event == ObservedEvent::TurnEnded
-            && let Some(turn_id) = completed_turn(instance, reporter, observation)
-            && let Some(notices) = self.session_notices.get()
-        {
-            notices.push(kr_protocol::attention::SessionEventNotice::TurnCompleted { turn_id });
+        if observation.event == ObservedEvent::TurnEnded {
+            // Read first, before the broker chooses the turn the notice names.
+            let stamp = clock.as_ref().map(crate::production::OrderClock::stamp);
+            if let Some(turn_id) = completed_turn(instance, reporter, observation)
+                && let Some(notices) = self.session_notices.get()
+            {
+                notices.push(
+                    kr_protocol::attention::SessionEventNotice::TurnCompleted { turn_id },
+                    stamp,
+                );
+            }
         }
         // Said to the description facts while the decision is still held, so an older report can
         // never overwrite what a newer one decided: the facts name the thread the broker vouches
@@ -1683,7 +1691,11 @@ mod tests {
         let id = instance(1);
         let (broker, notices) = broker_noticing(&[id]);
         apply(&broker, id, 10, &start("t1"));
-        assert_eq!(notices.front(), None, "a thread starting completes no turn");
+        assert_eq!(
+            notices.front().map(|(notice, _)| notice),
+            None,
+            "a thread starting completes no turn"
+        );
         apply(
             &broker,
             id,
@@ -1691,14 +1703,93 @@ mod tests {
             &observed(ObservedEvent::ToolFinished, "t1"),
         );
         assert_eq!(
-            notices.front(),
+            notices.front().map(|(notice, _)| notice),
             None,
             "a finished tool is no completed turn"
         );
         assert_eq!(apply(&broker, id, 20, &ended), ThreadChange::Unchanged);
-        assert_eq!(notices.front(), Some(completed("t1")));
+        assert_eq!(
+            notices.front().map(|(notice, _)| notice),
+            Some(completed("t1"))
+        );
         notices.taken();
         assert!(notices.is_empty(), "one end, one notice");
+    }
+
+    /// KR-REQ-23.45: the order counter is read once for a turn's end, before the notice is queued
+    /// and before the broker's decision about the turn is made, and the queued notice holds the
+    /// reading that read returned. A report that is no turn's end reads none.
+    #[test]
+    fn a_turn_end_reads_the_order_counter_once_before_its_notice_is_queued() {
+        use crate::testing::{OrderRead, WatchedClock, order_clock, order_stamp};
+
+        let id = instance(1);
+        let (broker, notices) = broker_noticing(&[id]);
+        let clock = WatchedClock::new(Some(std::sync::Arc::clone(&notices)));
+        broker.set_order_clock(order_clock(clock.clone()));
+        apply(&broker, id, 10, &start("t1"));
+        apply(
+            &broker,
+            id,
+            15,
+            &observed(ObservedEvent::ToolFinished, "t1"),
+        );
+        assert!(
+            clock.reads().is_empty(),
+            "a thread starting and a finished tool read no stamp"
+        );
+        apply(&broker, id, 20, &turn_end("t1"));
+        assert_eq!(
+            clock.reads(),
+            [OrderRead {
+                reading: WatchedClock::FIRST_READING,
+                queue_was_empty: Some(true),
+            }],
+            "the turn's end reads the counter once, and before its notice is queued"
+        );
+        assert_eq!(
+            notices.front(),
+            Some((
+                completed("t1"),
+                Some(order_stamp(WatchedClock::FIRST_READING))
+            )),
+            "the queued notice holds that reading"
+        );
+    }
+
+    /// KR-REQ-23.45: the stamp of a turn's end is stored with its row and read back from it, as
+    /// the journal that wrote it reads it, and after it is closed and opened again.
+    #[test]
+    fn the_stamp_of_a_turn_end_is_stored_and_read_back() {
+        use crate::testing::{ORDER_STAMP_BOOT_EPOCH, WatchedClock, order_clock};
+
+        let id = instance(1);
+        let (broker, notices) = broker_noticing(&[id]);
+        let clock = WatchedClock::new(Some(std::sync::Arc::clone(&notices)));
+        broker.set_order_clock(order_clock(clock.clone()));
+        apply(&broker, id, 10, &start("t1"));
+        apply(&broker, id, 20, &turn_end("t1"));
+        let (notice, stamp) = notices.front().expect("the turn's end is queued");
+
+        let directory = tempfile::tempdir().expect("a directory on the internal disk");
+        let path = directory.path().join("journal.sqlite");
+        let mut journal = crate::journal::Journal::open(&path).expect("the journal opens");
+        journal
+            .record_session_event(&notice, 0, TimestampMs::new(1), stamp)
+            .expect("the turn is recorded");
+        let read = |journal: &crate::journal::Journal| {
+            journal
+                .host_event_evidence(1)
+                .expect("the journal reads the row")
+                .map(|evidence| (evidence.boot_epoch(), evidence.boot_ms()))
+        };
+        let expected = Some((ORDER_STAMP_BOOT_EPOCH, WatchedClock::FIRST_READING));
+        assert_eq!(read(&journal), expected, "the row holds the stamp");
+        assert_eq!(journal.host_events().expect("replays").len(), 1);
+        assert_eq!(read(&journal), expected, "a replay leaves it as it was");
+        drop(journal);
+        let reopened = crate::journal::Journal::open_existing(&path).expect("opens again");
+        assert_eq!(read(&reopened), expected, "a closed journal keeps it");
     }
 
     /// KR-REQ-18.01: a turn's end from a hook the launched process did not start itself, a child
@@ -1722,11 +1813,11 @@ mod tests {
                 apply_as(&broker, id, &hook, &turn_end("t1")),
                 ThreadChange::Unchanged
             );
-            assert_eq!(notices.front(), None, "{hook:?}");
+            assert_eq!(notices.front().map(|(notice, _)| notice), None, "{hook:?}");
         }
         apply(&broker, id, 22, &turn_end("t1"));
         assert_eq!(
-            notices.front(),
+            notices.front().map(|(notice, _)| notice),
             Some(completed("t1")),
             "the application's own"
         );
@@ -1741,14 +1832,18 @@ mod tests {
         apply(&broker, id, 10, &start("t1"));
         apply(&broker, id, 20, &turn_end("t2"));
         assert_eq!(
-            notices.front(),
+            notices.front().map(|(notice, _)| notice),
             None,
             "another thread than the selected one"
         );
         apply(&broker, id, 30, &end("t1"));
         assert_eq!(selected(&broker, id), None);
         apply(&broker, id, 40, &turn_end("t1"));
-        assert_eq!(notices.front(), None, "the thread has ended");
+        assert_eq!(
+            notices.front().map(|(notice, _)| notice),
+            None,
+            "the thread has ended"
+        );
 
         let other = instance(3);
         let (broker, notices) = broker_noticing(&[other]);
@@ -1760,7 +1855,11 @@ mod tests {
         );
         apply(&broker, other, 30, &turn_end("t1"));
         apply(&broker, other, 31, &turn_end("t2"));
-        assert_eq!(notices.front(), None, "no thread is vouched for");
+        assert_eq!(
+            notices.front().map(|(notice, _)| notice),
+            None,
+            "no thread is vouched for"
+        );
     }
 
     /// KR-REQ-18.01: a turn's end from a hook that started before the report that began the
@@ -1774,12 +1873,15 @@ mod tests {
         apply(&broker, id, 30, &start("t1"));
         apply(&broker, id, 25, &turn_end("t1"));
         assert_eq!(
-            notices.front(),
+            notices.front().map(|(notice, _)| notice),
             None,
             "the hook started before the selection that is current"
         );
         apply(&broker, id, 31, &turn_end("t1"));
-        assert_eq!(notices.front(), Some(completed("t1")));
+        assert_eq!(
+            notices.front().map(|(notice, _)| notice),
+            Some(completed("t1"))
+        );
     }
 
     /// KR-REQ-18.01: a turn's end whose hook started in the tick of the report that began the
@@ -1791,16 +1893,28 @@ mod tests {
         let (broker, notices) = broker_noticing(&[id]);
         apply(&broker, id, 10, &start("t1"));
         apply(&broker, id, 10, &turn_end("t1"));
-        assert_eq!(notices.front(), None, "the same tick");
+        assert_eq!(
+            notices.front().map(|(notice, _)| notice),
+            None,
+            "the same tick"
+        );
         apply_as(&broker, id, &unrecorded(id, 900), &turn_end("t1"));
-        assert_eq!(notices.front(), None, "no record of the hook's start");
+        assert_eq!(
+            notices.front().map(|(notice, _)| notice),
+            None,
+            "no record of the hook's start"
+        );
 
         let unplaced = instance(4);
         let (broker, notices) = broker_noticing(&[unplaced]);
         apply_as(&broker, unplaced, &unrecorded(unplaced, 900), &start("t1"));
         assert_eq!(selected(&broker, unplaced).as_deref(), Some("t1"));
         apply(&broker, unplaced, 50, &turn_end("t1"));
-        assert_eq!(notices.front(), None, "no record of the binding's start");
+        assert_eq!(
+            notices.front().map(|(notice, _)| notice),
+            None,
+            "no record of the binding's start"
+        );
     }
 
     /// KR-REQ-18.01: a thread's identifier of the longest length a thread has names a turn, and two
@@ -1818,7 +1932,11 @@ mod tests {
         apply(&broker, id, 30, &ended);
         apply(&broker, id, 30, &ended);
         for round in 0..3 {
-            assert_eq!(notices.front(), Some(completed(&thread)), "{round}");
+            assert_eq!(
+                notices.front().map(|(notice, _)| notice),
+                Some(completed(&thread)),
+                "{round}"
+            );
             notices.taken();
         }
         assert!(notices.is_empty());

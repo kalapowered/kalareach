@@ -198,7 +198,8 @@ impl Pty {
     /// # Errors
     ///
     /// Returns what `admit` returns when it refuses, and [`WorkerError::Pty`] when the shell
-    /// cannot be started, or when a shell has already been started in this terminal. A shell that
+    /// cannot be started, when a shell has already been started in this terminal, or when no start
+    /// of a process could be made before the deadline. A shell that
     /// was started and whose identity cannot be read is ended and collected before the launch
     /// returns that refusal.
     pub fn launch(
@@ -234,13 +235,28 @@ impl Pty {
         let looked_at = directory::look_at(&command.cwd);
         #[cfg(windows)]
         let named_is_there = looked_at.is_ok();
+        // The start lock is taken before the last check a start makes, the admission, and held
+        // across the creation call and no longer. A wait for it that carries the start past the
+        // admission's own deadline makes the admission refuse, since it reads the clock last.
+        #[cfg(unix)]
+        let guard = crate::inheriting::inheriting_by(
+            std::time::Instant::now() + crate::inheriting::START_LOCK_WAIT,
+        )
+        .map_err(|_| {
+            WorkerError::pty(
+                "start the root shell",
+                "no start could be made before the deadline",
+            )
+        })?;
         admit(named_is_there)?;
         let slave = self.slave.take().ok_or_else(running)?;
         #[cfg(unix)]
         let mut child: Box<dyn portable_pty::Child + Send + Sync> = Box::new(
-            spawn::start(&slave, reads, command, self.session_procs.take())
+            spawn::start(&guard, &slave, reads, command, self.session_procs.take())
                 .map_err(|error| WorkerError::pty("start the root shell", error))?,
         );
+        #[cfg(unix)]
+        drop(guard);
         #[cfg(windows)]
         let mut child = {
             // The system reads the directory as it creates the process, and reads a name up to its

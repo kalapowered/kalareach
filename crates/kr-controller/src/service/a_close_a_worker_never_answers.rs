@@ -464,6 +464,17 @@ pub(super) async fn open_session(controller: &Controller) -> SessionId {
     admitted.reservation.session_id
 }
 
+/// Opens a second session in the world's daemon and lists a worker for it in the directory, as a
+/// session whose worker the host has reached has. The listed worker is a copy of the world's own,
+/// which no share of this session asks anything of.
+pub(super) async fn open_session_with_a_worker(world: &Silent) -> SessionId {
+    let session_id = open_session(&world.controller).await;
+    let mut worker = world.worker.clone();
+    worker.descriptor.session_id = session_id;
+    world.controller.directory.lock().await.insert(worker, None);
+    session_id
+}
+
 async fn fake_world_with(
     clocks: Option<crate::service::Clocks>,
     reached: bool,

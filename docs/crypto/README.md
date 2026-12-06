@@ -13,8 +13,8 @@ HMAC. Every package build holds that code to published known answers, and
 
 | What | Implementation |
 | --- | --- |
-| `crypto_box_easy`, Ed25519, X25519 agreement (`crypto_scalarmult`), `crypto_secretstream_xchacha20poly1305`, XChaCha20-Poly1305, `crypto_kdf`, the CSPRNG | libsodium, through the pinned `libsodium-sys-stable` binding |
-| HKDF-SHA256, HMAC-SHA256, SHA-256 | the maintained RustCrypto `hkdf`, `hmac` and `sha2` crates |
+| `crypto_box_easy`, Ed25519, X25519 agreement (`crypto_scalarmult`), `crypto_secretstream_xchacha20poly1305`, XChaCha20-Poly1305, `crypto_kdf`, the HMAC-SHA256 tags that `crates/kr-crypto` computes, the CSPRNG | libsodium, through the pinned `libsodium-sys-stable` binding |
+| HKDF-SHA256, the verification of an HMAC-SHA256 tag in `crates/kr-crypto`, SHA-256 | the maintained RustCrypto `hkdf`, `hmac` and `sha2` crates |
 | Canonical encoding and digests | `crates/kr-cbor`, over the RustCrypto `sha2` crate |
 | Wire shapes | `crates/kr-protocol` |
 | The short-code PAKE | the RustCrypto `spake2` crate, which `crates/kr-pairing` alone depends on |
@@ -42,19 +42,31 @@ cannot reach an encryption function that accepts a nonce, a `secretstream` witho
 final-record rule, or a private key as a bare array. Every public entry point is typed and carries
 its own rule.
 
-`start::start()` is the one call that starts the library. Only `kr` makes it so far; the other
-programs of a release do not make it yet, and each comes in a later change. `kr` first takes its
-release hold, reads its arguments and, for a package manager's copy, hands the commands that
-recover from a release the current one refuses to the store's current release. It then makes the
-call, before it admits itself to a store and before it reads, writes or connects for any other
-command; `--help`, `--version` and a usage mistake are answered before the call. The call runs
-`sodium_init` once and then compares every length the wrapper relies on with the linked library's
-own accessors: the key, nonce, MAC, header and record sizes, and the `secretstream` message and
-final tag values. A build that links a different libsodium fails there, before a buffer is sized
-from a constant the library does not agree with. A failed start is kept for the life of the
-process, and `kr` stops with exit status 69 and a sentence that says what happened and what a
-person can do. Every public function also starts the library when it is called first, so a call
-that comes before the check does not run on an unstarted library.
+`start::start()` is the one explicit start check of the library. `kr`, the session worker, the
+plugin host and the description process make it. The other programs of a release, the control
+daemon, `kr-hook` and `kr-attach-guard`, make no start check: each starts the library at the first
+call that needs it, if it makes one. `kr` first takes its release hold, reads its arguments, builds
+its runtime and, for a package manager's copy, hands the commands that recover from a release the
+current one refuses to the store's current release. It then makes the call, before it admits itself
+to a store and before it reads, writes or connects for any other command; `--help`, `--version` and
+a usage mistake are answered before the call. The worker makes
+the call after it has become a session leader, taken its release hold and read its arguments, and
+before it connects to anything. The plugin host makes it after it has read its arguments, built its
+runtime and connected to the launcher that started it, so that the launcher is told why the host
+stops, and before it makes a key, a folder or an endpoint. The description process makes it after
+it has read its arguments and before it verifies a profile.
+
+The call runs `sodium_init` once and then compares with the linked library's own accessors the
+lengths of the X25519 agreement output and scalar, the `crypto_box` public key, secret key, seed,
+nonce and MAC, the Ed25519 public key, secret key, seed and signature, the XChaCha20-Poly1305 key,
+nonce and tag, the `secretstream` key, header and record overhead, and the `crypto_kdf` key and
+context, and the `secretstream` message and final tag values. It does not compare the HMAC-SHA256
+tag length. A build whose libsodium reports a different value for any of them fails there. A failed
+start is kept for the life of the process, and each of the four programs that make the call stops
+with exit status 69 and a sentence that says what happened and what a person can do. Every public
+function of `src/sodium.rs` starts the library when it is called first, apart from `memzero`,
+`constant_time_eq`, `stream_push` and `stream_pull`; the last two run on a state that
+`stream_init_push` or `stream_init_pull` made.
 
 ## Purpose-separated keys
 

@@ -35,7 +35,8 @@ use kr_ipc::verify::WorkerIdentity;
 use kr_plugin_sdk::digest::PayloadDigest;
 use kr_plugin_sdk::identity::PluginIdentity;
 use kr_plugin_sdk::version::PackageVersion;
-use kr_plugin_service::client::{PluginClient, new_binding_id};
+use kr_plugin_service::client::{PluginClient, RegistrationNo, Under, new_binding_id};
+use kr_plugin_service::error::ServiceError;
 use kr_plugin_service::launcher::{
     self, HostJobRetirement, HostLaunchPlan, HostStartOutcome, HostSupervisor,
 };
@@ -63,6 +64,25 @@ use kr_worker::pty::ShellCommand;
 use kr_worker::runtime::SessionRuntime;
 use kr_worker::service::{ServiceBinding, WorkerService};
 use kr_worker::session::{Session, SessionConfig};
+
+/// The result of a call that acts under a registration, read as that registration's own: an answer
+/// or a failure that carries another number is the registration's end.
+trait Checked<T> {
+    fn under(self, number: RegistrationNo) -> Result<T, ServiceError>;
+}
+
+impl<T> Checked<T> for Result<Under<T>, Under<ServiceError>> {
+    fn under(self, number: RegistrationNo) -> Result<T, ServiceError> {
+        match self {
+            Ok(answer) => answer
+                .checked(number)
+                .ok_or(ServiceError::RegistrationEnded),
+            Err(failure) => Err(failure
+                .checked(number)
+                .unwrap_or(ServiceError::RegistrationEnded)),
+        }
+    }
+}
 
 /// The environment variable that makes an unbuilt component set a failure.
 const REQUIRE_FIXTURES: &str = "KR_REQUIRE_PLUGIN_FIXTURES";
@@ -815,7 +835,7 @@ async fn a_component_that_never_returns_costs_its_own_binding_and_not_the_termin
     let good_component = host.install("well-behaved", &well_behaved);
 
     let stuck_binding = new_binding_id();
-    plugin
+    let stuck_number = plugin
         .register(
             stuck_binding,
             &identity("infinite-loop", stuck_component.digest),
@@ -824,7 +844,8 @@ async fn a_component_that_never_returns_costs_its_own_binding_and_not_the_termin
             &stuck_component,
         )
         .await
-        .expect("the stuck binding registers");
+        .expect("the stuck binding registers")
+        .number;
 
     // The component is now spending every call running past its deadline, and the worker's terminal
     // keeps producing. What this shows is process isolation: the stuck component is in another
@@ -832,8 +853,13 @@ async fn a_component_that_never_returns_costs_its_own_binding_and_not_the_termin
     // the test below this one.
     for index in 0..8 {
         plugin
-            .deliver(stuck_binding, &scrape(&format!("se-{index}"), "output"))
+            .deliver(
+                stuck_binding,
+                stuck_number,
+                &scrape(&format!("se-{index}"), "output"),
+            )
             .await
+            .under(stuck_number)
             .expect("the event is offered");
     }
     let output = collect(&mut terminal, Duration::from_millis(1_500)).await;
@@ -846,7 +872,7 @@ async fn a_component_that_never_returns_costs_its_own_binding_and_not_the_termin
 
     // A second binding that behaves is unaffected by the first one's state.
     let good_binding = new_binding_id();
-    plugin
+    let good_number = plugin
         .register(
             good_binding,
             &identity("well-behaved", good_component.digest),
@@ -855,10 +881,12 @@ async fn a_component_that_never_returns_costs_its_own_binding_and_not_the_termin
             &good_component,
         )
         .await
-        .expect("the well-behaved binding registers");
+        .expect("the well-behaved binding registers")
+        .number;
     let snapshot = plugin
-        .snapshot(good_binding, Duration::from_millis(500))
+        .snapshot(good_binding, good_number, Duration::from_millis(500))
         .await
+        .under(good_number)
         .expect("the snapshot runs");
     assert!(snapshot.answered());
 
@@ -898,7 +926,7 @@ async fn kr_req_11_39_a_terminal_drains_and_is_answered_while_a_component_runs()
     let plugin = host.plugin_client().await;
     let installed = host.install("well-behaved", &well_behaved);
     let binding = new_binding_id();
-    plugin
+    let number = plugin
         .register(
             binding,
             &identity("well-behaved", installed.digest),
@@ -907,7 +935,8 @@ async fn kr_req_11_39_a_terminal_drains_and_is_answered_while_a_component_runs()
             &installed,
         )
         .await
-        .expect("the binding registers");
+        .expect("the binding registers")
+        .number;
     let plugin = Arc::new(plugin);
 
     // Where the session had got to before the component was given anything to do.
@@ -920,7 +949,7 @@ async fn kr_req_11_39_a_terminal_drains_and_is_answered_while_a_component_runs()
     // answer is read.
     let registered = finished_calls(&plugin).await;
     let (open, gate) = tokio::sync::oneshot::channel();
-    let supplying = tokio::spawn(supply(Arc::clone(&plugin), binding, gate));
+    let supplying = tokio::spawn(supply(Arc::clone(&plugin), binding, number, gate));
 
     // The component is at work once it has finished a call for one of those observations. Waiting
     // for that is what makes the window below a window with a component running in it.
@@ -991,7 +1020,7 @@ async fn kr_req_11_39_a_terminal_drains_and_is_answered_while_a_component_runs()
 
     // And what the terminal produced goes to the runtime by the same handoff, which is what a
     // worker's observation path does with its output.
-    let handed_back = plugin.offer(binding, &scrape("se-drained", &during));
+    let handed_back = plugin.offer(binding, number, &scrape("se-drained", &during));
     assert!(
         matches!(
             handed_back,
@@ -1008,7 +1037,11 @@ async fn kr_req_11_39_a_terminal_drains_and_is_answered_while_a_component_runs()
     // window included.
     let asking = std::time::Instant::now() + Duration::from_secs(10);
     loop {
-        match plugin.snapshot(binding, Duration::from_secs(2)).await {
+        match plugin
+            .snapshot(binding, number, Duration::from_secs(2))
+            .await
+            .under(number)
+        {
             Ok(_) | Err(kr_plugin_service::error::ServiceError::Protocol { .. }) => break,
             Err(kr_plugin_service::error::ServiceError::Disabled { reason }) => {
                 panic!("the binding was disabled: {reason}")
@@ -1035,7 +1068,8 @@ async fn kr_req_11_39_a_terminal_drains_and_is_answered_while_a_component_runs()
             let body = "x".repeat(4096);
             let (mut index, mut after_full, mut refused) = (0_u64, 0_u32, false);
             loop {
-                let handed = plugin.offer(binding, &scrape(&format!("stopped-{index}"), &body));
+                let handed =
+                    plugin.offer(binding, number, &scrape(&format!("stopped-{index}"), &body));
                 index += 1;
                 match handed {
                     Handoff::Accepted => {}
@@ -1097,6 +1131,7 @@ const OBSERVATION_PACE: Duration = Duration::from_millis(10);
 async fn supply(
     plugin: Arc<PluginClient>,
     binding: BindingId,
+    number: RegistrationNo,
     mut gate: tokio::sync::oneshot::Receiver<()>,
 ) {
     let mut pace = tokio::time::interval(OBSERVATION_PACE);
@@ -1107,7 +1142,7 @@ async fn supply(
             _ = &mut gate => break,
             _ = pace.tick() => {}
         }
-        let handed = plugin.offer(binding, &scrape(&format!("se-{index}"), "output"));
+        let handed = plugin.offer(binding, number, &scrape(&format!("se-{index}"), "output"));
         assert!(
             matches!(
                 handed,

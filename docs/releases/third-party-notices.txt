@@ -520,33 +520,33 @@ Licence: Apache-2.0 (Apache License 2.0)
 
 Used by:
 
-  - cranelift-assembler-x64 0.135.9 | programs |  | text https://raw.githubusercontent.com/bytecodealliance/wasmtime/6d94ceb1b955f52bafbe0892836b2a91a0bb6649/LICENSE
-  - cranelift-assembler-x64-meta 0.135.9 | programs |  | text https://raw.githubusercontent.com/bytecodealliance/wasmtime/6d94ceb1b955f52bafbe0892836b2a91a0bb6649/LICENSE
-  - cranelift-bforest 0.135.9 | programs | The Cranelift Project Developers
-  - cranelift-bitset 0.135.9 | programs | The Cranelift Project Developers | text https://raw.githubusercontent.com/bytecodealliance/wasmtime/6d94ceb1b955f52bafbe0892836b2a91a0bb6649/LICENSE
-  - cranelift-codegen 0.135.9 | programs | The Cranelift Project Developers
-  - cranelift-codegen-meta 0.135.9 | programs | The Cranelift Project Developers
-  - cranelift-codegen-shared 0.135.9 | programs | The Cranelift Project Developers
-  - cranelift-control 0.135.9 | programs | The Cranelift Project Developers
-  - cranelift-entity 0.135.9 | programs | The Cranelift Project Developers
-  - cranelift-frontend 0.135.9 | programs | The Cranelift Project Developers
-  - cranelift-isle 0.135.9 | programs | The Cranelift Project Developers | text https://raw.githubusercontent.com/bytecodealliance/wasmtime/6d94ceb1b955f52bafbe0892836b2a91a0bb6649/LICENSE
-  - cranelift-native 0.135.9 | programs | The Cranelift Project Developers
-  - cranelift-srcgen 0.135.9 | programs | The Wasmtime Project Developers | text https://raw.githubusercontent.com/bytecodealliance/wasmtime/6d94ceb1b955f52bafbe0892836b2a91a0bb6649/LICENSE
-  - pulley-interpreter 48.0.9 | programs | The Pulley Project Developers | text https://raw.githubusercontent.com/bytecodealliance/wasmtime/6d94ceb1b955f52bafbe0892836b2a91a0bb6649/LICENSE
-  - pulley-macros 48.0.9 | programs |  | text https://raw.githubusercontent.com/bytecodealliance/wasmtime/6d94ceb1b955f52bafbe0892836b2a91a0bb6649/LICENSE
+  - cranelift-assembler-x64 0.135.11 | programs |  | text https://raw.githubusercontent.com/bytecodealliance/wasmtime/4a166e807614dfd4fd21a7deff9b53983e1b7651/LICENSE
+  - cranelift-assembler-x64-meta 0.135.11 | programs |  | text https://raw.githubusercontent.com/bytecodealliance/wasmtime/4a166e807614dfd4fd21a7deff9b53983e1b7651/LICENSE
+  - cranelift-bforest 0.135.11 | programs | The Cranelift Project Developers
+  - cranelift-bitset 0.135.11 | programs | The Cranelift Project Developers | text https://raw.githubusercontent.com/bytecodealliance/wasmtime/4a166e807614dfd4fd21a7deff9b53983e1b7651/LICENSE
+  - cranelift-codegen 0.135.11 | programs | The Cranelift Project Developers
+  - cranelift-codegen-meta 0.135.11 | programs | The Cranelift Project Developers
+  - cranelift-codegen-shared 0.135.11 | programs | The Cranelift Project Developers
+  - cranelift-control 0.135.11 | programs | The Cranelift Project Developers
+  - cranelift-entity 0.135.11 | programs | The Cranelift Project Developers
+  - cranelift-frontend 0.135.11 | programs | The Cranelift Project Developers
+  - cranelift-isle 0.135.11 | programs | The Cranelift Project Developers | text https://raw.githubusercontent.com/bytecodealliance/wasmtime/4a166e807614dfd4fd21a7deff9b53983e1b7651/LICENSE
+  - cranelift-native 0.135.11 | programs | The Cranelift Project Developers
+  - cranelift-srcgen 0.135.11 | programs | The Wasmtime Project Developers | text https://raw.githubusercontent.com/bytecodealliance/wasmtime/4a166e807614dfd4fd21a7deff9b53983e1b7651/LICENSE
+  - pulley-interpreter 48.0.11 | programs | The Pulley Project Developers | text https://raw.githubusercontent.com/bytecodealliance/wasmtime/4a166e807614dfd4fd21a7deff9b53983e1b7651/LICENSE
+  - pulley-macros 48.0.11 | programs |  | text https://raw.githubusercontent.com/bytecodealliance/wasmtime/4a166e807614dfd4fd21a7deff9b53983e1b7651/LICENSE
   - regalloc2 0.15.2 | programs | Chris Fallin <chris@cfallin.org>, Mozilla SpiderMonkey Developers
   - target-lexicon 0.13.5 | programs | Dan Gohman <sunfish@mozilla.com>
-  - wasmtime 48.0.9 | programs | The Wasmtime Project Developers
-  - wasmtime-environ 48.0.9 | programs | The Wasmtime Project Developers
-  - wasmtime-internal-component-macro 48.0.9 | programs | The Wasmtime Project Developers | text https://raw.githubusercontent.com/bytecodealliance/wasmtime/6d94ceb1b955f52bafbe0892836b2a91a0bb6649/LICENSE
-  - wasmtime-internal-component-util 48.0.9 | programs | The Wasmtime Project Developers | text https://raw.githubusercontent.com/bytecodealliance/wasmtime/6d94ceb1b955f52bafbe0892836b2a91a0bb6649/LICENSE
-  - wasmtime-internal-core 48.0.9 | programs | The Wasmtime Project Developers | text https://raw.githubusercontent.com/bytecodealliance/wasmtime/6d94ceb1b955f52bafbe0892836b2a91a0bb6649/LICENSE
-  - wasmtime-internal-cranelift 48.0.9 | programs | The Wasmtime Project Developers
-  - wasmtime-internal-jit-icache-coherence 48.0.9 | programs | The Wasmtime Project Developers | text https://raw.githubusercontent.com/bytecodealliance/wasmtime/6d94ceb1b955f52bafbe0892836b2a91a0bb6649/LICENSE
-  - wasmtime-internal-unwinder 48.0.9 | programs | The Wasmtime Project Developers
-  - wasmtime-internal-versioned-export-macros 48.0.9 | programs | The Wasmtime Project Developers | text https://raw.githubusercontent.com/bytecodealliance/wasmtime/6d94ceb1b955f52bafbe0892836b2a91a0bb6649/LICENSE
-  - wasmtime-internal-wit-bindgen 48.0.9 | programs | The Wasmtime Project Developers | text https://raw.githubusercontent.com/bytecodealliance/wasmtime/6d94ceb1b955f52bafbe0892836b2a91a0bb6649/LICENSE
+  - wasmtime 48.0.11 | programs | The Wasmtime Project Developers
+  - wasmtime-environ 48.0.11 | programs | The Wasmtime Project Developers
+  - wasmtime-internal-component-macro 48.0.11 | programs | The Wasmtime Project Developers | text https://raw.githubusercontent.com/bytecodealliance/wasmtime/4a166e807614dfd4fd21a7deff9b53983e1b7651/LICENSE
+  - wasmtime-internal-component-util 48.0.11 | programs | The Wasmtime Project Developers | text https://raw.githubusercontent.com/bytecodealliance/wasmtime/4a166e807614dfd4fd21a7deff9b53983e1b7651/LICENSE
+  - wasmtime-internal-core 48.0.11 | programs | The Wasmtime Project Developers | text https://raw.githubusercontent.com/bytecodealliance/wasmtime/4a166e807614dfd4fd21a7deff9b53983e1b7651/LICENSE
+  - wasmtime-internal-cranelift 48.0.11 | programs | The Wasmtime Project Developers
+  - wasmtime-internal-jit-icache-coherence 48.0.11 | programs | The Wasmtime Project Developers | text https://raw.githubusercontent.com/bytecodealliance/wasmtime/4a166e807614dfd4fd21a7deff9b53983e1b7651/LICENSE
+  - wasmtime-internal-unwinder 48.0.11 | programs | The Wasmtime Project Developers
+  - wasmtime-internal-versioned-export-macros 48.0.11 | programs | The Wasmtime Project Developers | text https://raw.githubusercontent.com/bytecodealliance/wasmtime/4a166e807614dfd4fd21a7deff9b53983e1b7651/LICENSE
+  - wasmtime-internal-wit-bindgen 48.0.11 | programs | The Wasmtime Project Developers | text https://raw.githubusercontent.com/bytecodealliance/wasmtime/4a166e807614dfd4fd21a7deff9b53983e1b7651/LICENSE
   - winx 0.36.4 | programs | Jakub Konka <kubkon@jakubkonka.com>, Dan Gohman <dev@sunfishcode.online>
 
                                  Apache License
@@ -19610,8 +19610,8 @@ release until this notice is made again.
   - wasm-bindgen-macro-support 0.2.128 | only a platform that no release is built for uses it
   - wasm-bindgen-shared 0.2.128 | only a platform that no release is built for uses it
   - wasm-streams 0.5.0 | only a platform that no release is built for uses it
-  - wasmtime-internal-fiber 48.0.9 | only features that other packages of the workspace turn on bring it in
-  - wasmtime-internal-jit-debug 48.0.9 | only features that other packages of the workspace turn on bring it in
+  - wasmtime-internal-fiber 48.0.11 | only features that other packages of the workspace turn on bring it in
+  - wasmtime-internal-jit-debug 48.0.11 | only features that other packages of the workspace turn on bring it in
   - web-sys 0.3.105 | only a platform that no release is built for uses it
   - web-time 1.1.0 | only a platform that no release is built for uses it
   - webpki-root-certs 1.0.10 | only a platform that no release is built for uses it

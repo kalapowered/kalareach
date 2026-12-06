@@ -21,10 +21,11 @@ use windows_sys::Win32::Storage::FileSystem::{
     SetFileInformationByHandle,
 };
 
-use kr_boundary_windows::win::ffi::Handle;
+use kr_boundary_windows::win::ffi::{Handle, error};
 use kr_boundary_windows::win::privilege;
 use kr_boundary_windows::win::walk::{
     AnchorRefusal, Bounds, DirHandle, Entry, Kind, Lost, Verdict, VolumeRefusal, WalkError, walk,
+    walk_handing_over,
 };
 
 use common::{Scratch, look_at, run};
@@ -362,6 +363,199 @@ fn every_directory_from_the_start_to_the_current_one_is_held_against_a_rename() 
         );
     }
     std::fs::rename(tree.join("top"), tree.join("t2")).expect("after the walk a rename works");
+}
+
+/// One thing a walk that hands directories over did, in the order it did it.
+#[derive(Debug, PartialEq, Eq)]
+enum Step {
+    /// The visitor was shown a child: its level below the start and its name.
+    Saw(usize, String),
+    /// A directory was handed over: the last component of its final path.
+    Handed(String),
+}
+
+/// The last component of a held directory's final path, which tells two directories of one tree
+/// apart (the final path the platform reports is not the path the case made).
+fn last_component(folder: &DirHandle) -> String {
+    String::from_utf16_lossy(folder.path())
+        .rsplit('\\')
+        .next()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// The names of the directories that were handed over, in the order they were handed over.
+fn handed_names(steps: &[Step]) -> Vec<&str> {
+    steps
+        .iter()
+        .filter_map(|step| match step {
+            Step::Handed(name) => Some(name.as_str()),
+            Step::Saw(..) => None,
+        })
+        .collect()
+}
+
+/// The names the visitor was shown at one level, in the order it was shown them.
+fn seen_at(steps: &[Step], level: usize) -> Vec<&str> {
+    steps
+        .iter()
+        .filter_map(|step| match step {
+            Step::Saw(depth, name) if *depth == level => Some(name.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A walk that hands directories over gives each one to its caller when the walk of its subtree
+/// has ended and before its parent is given, and the caller that keeps a directory keeps it open,
+/// without delete sharing: here the visitor opens nothing below a directory, the three directories
+/// below the start are kept after the walk returns, none of them is the start, the first cannot be
+/// renamed while they are held and can be once they are dropped.
+#[test]
+#[ignore = "needs an elevated SYSTEM session in a disposable Windows guest (see the file's header)"]
+fn a_directory_the_walk_has_left_is_handed_over_and_holds_against_a_rename_until_it_is_dropped() {
+    let scratch = Scratch::new();
+    let tree = scratch.path("tree");
+    let top = tree.join("top");
+    std::fs::create_dir_all(top.join("middle")).unwrap();
+    std::fs::create_dir_all(top.join("other")).unwrap();
+    std::fs::write(top.join("middle").join("leaf.txt"), b"l").unwrap();
+    std::fs::write(top.join("other").join("x.txt"), b"x").unwrap();
+    let start = anchor(&tree);
+    let steps = RefCell::new(Vec::new());
+    let kept = RefCell::new(Vec::new());
+    // The visitor opens no child, so no handle below a directory stands when it is handed over.
+    let mut visitor = |entry: &Entry<'_>| {
+        steps
+            .borrow_mut()
+            .push(Step::Saw(entry.depth, entry.child.display()));
+        Ok(Verdict::Descend)
+    };
+    let mut left = |folder: DirHandle| {
+        steps
+            .borrow_mut()
+            .push(Step::Handed(last_component(&folder)));
+        kept.borrow_mut().push(folder);
+    };
+    let guard = privilege::enter().unwrap();
+    let report = walk_handing_over(&start, BIG, &mut visitor, &mut left).expect("the walk runs");
+    let rename_while_held = std::fs::rename(top.join("middle"), top.join("m2"));
+    drop(guard);
+    let steps = steps.into_inner();
+    let kept = kept.into_inner();
+
+    assert_eq!(report.visited, 5, "every child was shown to the visitor");
+    assert!(report.problems.is_empty(), "{:?}", report.problems);
+    let mut handed = handed_names(&steps);
+    handed.sort_unstable();
+    assert_eq!(
+        handed,
+        ["middle", "other", "top"],
+        "three folders expected, handed over by the walk"
+    );
+    assert!(
+        kept.iter().all(|folder| folder.key() != start.key()),
+        "the start is not handed over"
+    );
+    // The order of the two siblings is the order the visitor was shown them in, not an order that
+    // the case assumes.
+    let siblings = seen_at(&steps, 2);
+    let [first, second] = siblings.as_slice() else {
+        panic!("two names expected below top, the visitor was shown {siblings:?}");
+    };
+    let file_in = |folder: &str| {
+        if folder == "middle" {
+            "leaf.txt"
+        } else {
+            "x.txt"
+        }
+    };
+    let saw = |level: usize, name: &str| Step::Saw(level, name.to_owned());
+    let handed_over = |name: &str| Step::Handed(name.to_owned());
+    assert_eq!(
+        steps,
+        [
+            saw(1, "top"),
+            saw(2, first),
+            saw(3, file_in(first)),
+            handed_over(first),
+            saw(2, second),
+            saw(3, file_in(second)),
+            handed_over(second),
+            handed_over("top"),
+        ],
+        "each folder is handed over after the last child below it was shown and before its parent"
+    );
+
+    let refused = rename_while_held.expect_err("a directory that is handed over is held");
+    assert_eq!(refused.raw_os_error(), Some(32), "{refused}");
+    drop(kept);
+    std::fs::rename(top.join("middle"), top.join("m2"))
+        .expect("after the handles are dropped a rename works");
+}
+
+/// The error number that the visitor of the next case fails with.
+const FAILED_AT_THE_FILE: u32 = 4242;
+
+/// A walk that fails at a file hands over the directories it had left before it failed and no
+/// other: an empty directory and a finished subtree are handed over, the directory that holds the
+/// file and every directory on the way to it from the start are not, and the start is never handed
+/// over. The walk returns the visitor's own error.
+#[test]
+#[ignore = "needs an elevated SYSTEM session in a disposable Windows guest (see the file's header)"]
+fn the_start_is_never_handed_over_and_a_walk_that_fails_hands_only_the_folders_it_left() {
+    let scratch = Scratch::new();
+    let tree = scratch.path("tree");
+    std::fs::create_dir_all(tree.join("a_empty")).unwrap();
+    let complete = tree.join("b_complete").join("inner");
+    std::fs::create_dir_all(&complete).unwrap();
+    std::fs::write(complete.join("kept.txt"), b"k").unwrap();
+    let failing = tree.join("c_fails").join("deeper");
+    std::fs::create_dir_all(&failing).unwrap();
+    std::fs::write(failing.join("bad.txt"), b"b").unwrap();
+    let start = anchor(&tree);
+    let steps = RefCell::new(Vec::new());
+    let kept = RefCell::new(Vec::new());
+    let mut visitor = |entry: &Entry<'_>| {
+        let name = entry.child.display();
+        steps
+            .borrow_mut()
+            .push(Step::Saw(entry.depth, name.clone()));
+        if name == "bad.txt" {
+            return Err(error(FAILED_AT_THE_FILE, "the case's visitor fails"));
+        }
+        Ok(Verdict::Descend)
+    };
+    let mut left = |folder: DirHandle| {
+        steps
+            .borrow_mut()
+            .push(Step::Handed(last_component(&folder)));
+        kept.borrow_mut().push(folder);
+    };
+    let guard = privilege::enter().unwrap();
+    let outcome = walk_handing_over(&start, BIG, &mut visitor, &mut left);
+    drop(guard);
+    let steps = steps.into_inner();
+    let kept = kept.into_inner();
+
+    assert_eq!(
+        seen_at(&steps, 1),
+        ["a_empty", "b_complete", "c_fails"],
+        "the failing subtree is the last one listed, so the other two ended before it"
+    );
+    assert!(
+        matches!(&outcome, Err(WalkError::Os(failure)) if failure.code == FAILED_AT_THE_FILE),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        handed_names(&steps),
+        ["a_empty", "inner", "b_complete"],
+        "the empty folder and the finished subtree's folders are handed over, and no other"
+    );
+    assert!(
+        kept.iter().all(|folder| folder.key() != start.key()),
+        "the start is not handed over"
+    );
 }
 
 #[test]

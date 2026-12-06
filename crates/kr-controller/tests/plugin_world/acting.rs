@@ -68,8 +68,8 @@ use kr_worker::broker::{
 };
 
 use super::{
-    Epoch, Hosted, PATIENCE, Wire, build, client_goes, component, hosted_in, hosted_on, install,
-    until, wire,
+    Epoch, Hosted, PATIENCE, Runtime, Wire, build, client_goes, component, hosted_in, hosted_on,
+    install, until, wire,
 };
 
 pub fn instance() -> ApplicationInstanceId {
@@ -445,7 +445,7 @@ impl Acting {
         let wasm = component("preparing")?;
         let tree = kr_ipc::testing::TempHost::create();
         let published = super::installed::install_before_the_daemon(&tree, &wasm).await;
-        let hosted = hosted_in(tree, Epoch::Held, None, "exec cat").await;
+        let hosted = hosted_in(tree, Epoch::Held, Runtime::Shipped, None, "exec cat").await;
         let plugin = super::installed::plugin();
         let service = &hosted._service;
         let broker = service.broker();

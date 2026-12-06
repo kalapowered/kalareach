@@ -30,7 +30,7 @@ use crate::{in_level, predecessor, public_majors, releases};
 
 /// The directory the retained levels are kept in.
 pub fn retained_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("retained")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../kr-protocol/retained")
 }
 
 pub fn repository() -> PathBuf {
@@ -691,7 +691,7 @@ pub const PUBLIC_MAJORS: &[PublicMajor] = &[
     /// The table in this tree's own source reads as the one the build has.
     #[test]
     fn this_trees_table_is_read_as_it_is() {
-        let record = record_of(include_str!("../../hello.rs"))
+        let record = record_of(include_str!("../../kr-protocol/src/hello.rs"))
             .expect("the source is read")
             .expect("this tree has a table");
         assert!(
@@ -699,6 +699,33 @@ pub const PUBLIC_MAJORS: &[PublicMajor] = &[
                 "major=1 versions=1.0 replaced=- supported_until=- retired=false\ndigest="
             ),
             "{record}"
+        );
+    }
+
+    /// The tool finds the wire crate's own files, which sit beside its crate and not in it: the
+    /// worker surface and the retained levels, one of which holds a release record.
+    #[test]
+    fn the_tool_finds_the_wire_crates_files() {
+        assert!(
+            crate::worker_surface_path().is_file(),
+            "the worker surface is a file of the wire crate"
+        );
+        let levels = super::retained_dir();
+        assert!(
+            levels.is_dir(),
+            "the retained levels are a folder of the wire crate"
+        );
+        assert!(
+            levels.ends_with("kr-protocol/retained"),
+            "{}",
+            levels.display()
+        );
+        let listing = std::fs::read_dir(&levels).expect("the folder lists");
+        assert!(
+            listing
+                .filter_map(Result::ok)
+                .any(|level| level.path().join("RELEASE").is_file()),
+            "no level of the folder holds a release record"
         );
     }
 

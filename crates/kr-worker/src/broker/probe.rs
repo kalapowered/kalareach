@@ -48,6 +48,9 @@ use std::time::{Duration, Instant};
 
 use kr_plugin_sdk::launch_probe::LaunchProbe;
 
+#[cfg(unix)]
+use crate::inheriting::{START_LOCK_WAIT, inheriting_by};
+
 /// How long a probe is given to print its answer and end, in all.
 pub const DEADLINE: Duration = Duration::from_secs(5);
 
@@ -490,6 +493,7 @@ fn operate(work: Work, answers: &mpsc::Sender<Message>) {
         &work.arguments,
         &work.directory,
         &work.environment,
+        work.run.by,
     ) {
         Err(error) => (
             Answer::Unread(format!(
@@ -799,6 +803,7 @@ impl Process {
         arguments: &[String],
         directory: &Path,
         environment: &[(OsString, OsString)],
+        by: Instant,
     ) -> std::io::Result<Self> {
         use std::os::unix::process::CommandExt as _;
 
@@ -815,7 +820,17 @@ impl Process {
             .process_group(0);
         #[cfg(feature = "testing")]
         kr_ipc::testing::created::note_here("backend-probe", &command);
-        let mut child = command.spawn()?;
+        // The start lock is held for the call that creates the process and no longer. A start
+        // that cannot take it by the probe's deadline, or within the lock's own wait, is not made.
+        let mut child = {
+            let _guard = inheriting_by(by.min(Instant::now() + START_LOCK_WAIT)).map_err(|_| {
+                std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "no start could be made before the deadline",
+                )
+            })?;
+            command.spawn()?
+        };
         let output = child.stdout.take().expect("the output is piped");
         Ok(Self {
             child,
@@ -922,6 +937,7 @@ impl Process {
         arguments: &[String],
         directory: &Path,
         environment: &[(OsString, OsString)],
+        _by: Instant,
     ) -> std::io::Result<Self> {
         let environment = crate::windows::launch::Environment::from_pairs(environment)
             .map_err(std::io::Error::other)?;

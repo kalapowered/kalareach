@@ -191,12 +191,19 @@ impl CausalBudget {
         Ok(())
     }
 
+    /// Whether the budget has a session left to give. After a rearm this is false exactly when the
+    /// chain's host admits no session, which the chain keeps for good.
+    #[must_use]
+    pub fn admits_a_session(&self) -> bool {
+        self.created_sessions.saturating_add(1) <= self.max_sessions
+    }
+
     /// Checks whether another session can be created, and reserves it.
     pub fn reserve_session(&mut self, now_ms: u64) -> Result<()> {
         self.check_open()?;
         self.check_lifetime(now_ms)?;
 
-        if self.created_sessions.saturating_add(1) > self.max_sessions {
+        if !self.admits_a_session() {
             return Err(self.exceeded(format!(
                 "created sessions {} exceeds limit {}",
                 self.created_sessions + 1,
@@ -259,9 +266,13 @@ impl CausalBudget {
     ///
     /// The chain gets a fresh generation and fresh counters, so the same ceilings are usable
     /// again without anybody raising them, the ones it inherited among them. The depth ceiling
-    /// counts from the depth the previous generation reached. Runs from the previous
-    /// generation keep their old number, and [`Self::check_generation`] refuses them: a replayed
-    /// or late event cannot spend the new budget, and it cannot rearm one of its own.
+    /// counts from the depth the previous generation reached. The runs that wait or run when the
+    /// rearm comes move to the new generation, and the runs the chain's ceilings paused are
+    /// resumed in it. A run the rearm leaves behind keeps its old number: a paused run that a new
+    /// budget cannot carry, and a waiting or running run that still has a node to run that creates
+    /// a session in a chain that admits none. [`Self::check_generation`] refuses a run left
+    /// behind when it reserves again, and a late event or descendant of one, so neither can spend
+    /// the new budget; nothing refuses a paused run left behind, because nothing resumes it.
     pub fn rearm(&mut self, now_ms: u64) {
         self.generation = self.generation.saturating_add(1);
         self.base_depth = self.base_depth.saturating_add(self.depth);

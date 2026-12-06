@@ -133,7 +133,8 @@ jobs:
 
       # rust-toolchain.toml pins the exact toolchain; rustup installs it on first use.
       # libsodium-sys-stable builds libsodium from the source archive it ships, so the native
-      # library is compiled and its length constants are checked against this wrapper on every run.
+      # library is compiled, and the lengths and tag values that the wrapper's start check lists
+      # are compared on every run.
       - name: Install the pinned toolchain
         run: |
           rustup show active-toolchain || rustup toolchain install
@@ -312,7 +313,7 @@ jobs:
       # this checkout has is removed, so the comparison is with origin as it is now. All before
       # anything else builds in the tree: the cut's check wants a clean one.
       - name: Build the release checks
-        run: cargo build --locked -p kr-protocol --bin kr-protocol-gen
+        run: cargo build --locked -p kr-protocol-gen
 
       - name: A level is one surface
         run: |
@@ -392,7 +393,7 @@ jobs:
 
       # The workspace's tests run in three jobs, so that no one step runs into its limit: the one
       # step that ran them all took 181.7 minutes in a hosted run and was ended by its limit of
-      # 225 minutes, with no case failed, on the next run's slower runner. This job runs the 48
+      # 225 minutes, with no case failed, on the next run's slower runner. This job runs the 49
       # packages that no other list holds, the companion's backend and the conformance crate
       # among them, as `-p` words and with no other flag; the `rust-tests` job's two legs run the
       # controller (`tests-2`) and the command line with the worker (`tests-3`).
@@ -438,6 +439,11 @@ jobs:
           # runtime, or where the sandbox refuses it a user namespace, and pass. Here a runner whose
           # runtime cannot run them fails them.
           KR_REQUIRE_CONTAINER_RUNTIME: "1"
+          # The protocol generator's limits case compares the retained release's record with the wire
+          # crate's source at the release's commit, which a checkout of one commit does not have, and
+          # stands down with a printed reason there. This job checks out the whole history, so a
+          # missing release commit fails the case.
+          KR_REQUIRE_RELEASE_HISTORY: "1"
         run: >-
           cargo test --locked -p companion-platform -p companion-preview -p companion-tauri
           -p kr-attention -p kr-automation -p kr-backup-integration -p kr-boundary-windows
@@ -447,9 +453,9 @@ jobs:
           -p kr-manager-stand-in -p kr-pairing -p kr-perf -p kr-perf-descriptions
           -p kr-plugin-catalogue -p kr-plugin-host
           -p kr-plugin-runtime -p kr-plugin-sdk -p kr-plugin-service -p kr-privacy-integration
-          -p kr-project -p kr-protocol -p kr-release -p kr-release-matrix-check
-          -p kr-service-stand-in -p kr-shell-integration -p kr-sync-integration -p kr-term
-          -p kr-term-probe -p kr-test-artifacts -p kr-transfer -p kr-transport -p kr-voice
+          -p kr-project -p kr-protocol -p kr-protocol-gen -p kr-release
+          -p kr-release-matrix-check -p kr-service-stand-in -p kr-shell-integration
+          -p kr-sync-integration -p kr-term -p kr-term-probe -p kr-test-artifacts -p kr-transfer -p kr-transport -p kr-voice
           -p kr-width
 
       # The disk once the tests are over, beside the reading before them: the difference is what the
@@ -482,7 +488,7 @@ jobs:
             -p kr-crypto -p kr-delivery -p kr-describe -p kr-describe-model -p kr-e2e-agents \
             -p kr-e2e-m1b -p kr-faults -p kr-flush -p kr-hook -p kr-ipc -p kr-keys -p kr-loopback -p kr-pairing -p kr-perf \
             -p kr-plugin-catalogue -p kr-plugin-host -p kr-plugin-runtime -p kr-plugin-sdk \
-            -p kr-plugin-service -p kr-privacy-integration -p kr-project -p kr-protocol \
+            -p kr-plugin-service -p kr-privacy-integration -p kr-project -p kr-protocol -p kr-protocol-gen \
             -p kr-shell-integration -p kr-sync-integration -p kr-term -p kr-transfer \
             -p kr-transport -p kr-voice -p kr-worker
           cargo doc --locked --no-deps -p kr-client --no-default-features
@@ -610,7 +616,7 @@ jobs:
           TMPDIR="$cases_root" bash scripts/e2e-state-folder-cases.sh
 
       - name: Generated protocol schema is current
-        run: cargo run --locked -p kr-protocol --bin kr-protocol-gen -- --check
+        run: cargo run --locked -p kr-protocol-gen -- --check
 
       - name: Cryptography vectors are current
         run: cargo run --locked -p kr-crypto --bin kr-crypto-vectors -- --check
@@ -856,7 +862,7 @@ jobs:
 
   # The two legs of the Linux division that the `rust` job above does not run. `tests-2` runs the
   # controller's tests and `tests-3` the command line's and the worker's, each leg on a runner of
-  # its own that builds its own test programs; the `rust` job runs the other 48 packages and every
+  # its own that builds its own test programs; the `rust` job runs the other 49 packages and every
   # step after the tests that is not named for these two. A step that names no part is every leg's.
   # `cache` names the entry of the third-party build output a leg restores and, on main, saves,
   # `fallback` the entry it starts from until its own has been saved, `minutes` is the limit of the
@@ -1526,6 +1532,14 @@ jobs:
     name: contract tests for installed apps, live workers and plugins
     runs-on: ubuntu-24.04
     timeout-minutes: 350
+    # Test programs without symbol tables: the programs of this tree that this job builds, and that
+    # the upgrade suite copies, carry none, so each copy is smaller. A backtrace asked for in a run
+    # names no function; to get the names back, run again without these two lines or rebuild the
+    # program where it failed. The release before, which the suite builds from its own commit, is
+    # built with its own settings and keeps its symbol tables.
+    env:
+      CARGO_PROFILE_DEV_STRIP: symbols
+      CARGO_PROFILE_TEST_STRIP: symbols
     steps:
       - name: Free the disk the build needs
         run: |
@@ -1801,9 +1815,9 @@ jobs:
       #   - the worker's `binder`, `channels`, `connectors` and `attention_source` suites;
       #   - the control daemon's library filters `config::`, `bridge::store::`,
       #     `a_create_that_launches_nothing::`, `attention::`, `a_share_that_names_a_current_decision::`,
-      #     `service::a_read_that_meets_a_worker_on_its_way_out::` and `service::net::dispatch::tests::`,
-      #     and its `attention`, `barrier`, `configuration`, `network_host` and `apply_diff_windows`
-      #     suites;
+      #     `service::a_read_that_meets_a_worker_on_its_way_out::`, `service::net::dispatch::tests::`
+      #     and `net::platform_proxy::`, and its `attention`, `barrier`, `configuration`,
+      #     `network_host`, `apply_diff_windows` and `platform_proxy` suites;
       #   - the Windows boundary's cases that need no guest: all of `kr-boundary-windows` as it
       #     builds here, without its `testing` feature;
       #   - the forwarder: all of `kr-hook`.
@@ -1985,7 +1999,9 @@ jobs:
       # attention inbox's transport, the decision a device reads, a read that meets a worker on its
       # way out (`service::a_read_that_meets_a_worker_on_its_way_out`), and the device dispatch
       # (`service::net::dispatch::tests`), whose cases include the ones that replace a daemon while
-      # a scripted worker goes.
+      # a scripted worker goes, and the interpretation of the proxy settings the platform holds
+      # (`net::platform_proxy`), whose cases include the ones that read a scratch key of this
+      # machine's registry.
       # Quoted: a plain YAML scalar cannot end in a colon, and the filters do.
       - name: Test the configuration lock
         if: ${{ !cancelled() && matrix.part == 'first' }}
@@ -2015,13 +2031,20 @@ jobs:
         if: ${{ !cancelled() && matrix.part == 'first' }}
         run: "cargo test --locked -p kr-controller --lib service::net::dispatch::tests::"
 
-      # The daemon's attention inbox, its dispatch barrier, the configuration it applies and the
-      # diagnostics it answers to a device, each with a daemon and a worker of its own whose root
-      # shell is the POSIX shell Git for Windows installs, and the refusal by name of an apply node,
-      # which runs at a paired device's door and carries out nothing here.
+      - name: Test the proxy settings of the platform
+        if: ${{ !cancelled() && matrix.part == 'first' }}
+        timeout-minutes: 30
+        run: "cargo test --locked -p kr-controller --lib net::platform_proxy::"
+
+      # The daemon's attention inbox, its dispatch barrier, the configuration it applies, the
+      # diagnostics it answers to a device and the proxy its machine's registry names, each with a
+      # daemon of its own (all but the proxy with a worker whose root shell is the POSIX shell Git
+      # for Windows installs), and the refusal by name of an apply node, which runs at a paired
+      # device's door and carries out nothing here.
       - name: Test the daemon's attention, barrier, configuration, diagnostics and apply refusal
         if: ${{ !cancelled() && matrix.part == 'first' }}
-        run: cargo test --locked -p kr-controller --test attention --test barrier --test configuration --test network_host --test apply_diff_windows
+        timeout-minutes: 60
+        run: cargo test --locked -p kr-controller --test attention --test barrier --test configuration --test network_host --test apply_diff_windows --test platform_proxy
 
       # The Windows boundary's cases that need no guest, which the compile and lint above only
       # built: the policy, the records, the journal, the pipe's frames and the doctor's grading
@@ -2118,8 +2141,11 @@ jobs:
       # one that prints too much, never finishes or cannot start records no mode and is ended with
       # everything it started. The cases print how long each stand-in took to start what it starts, and
       # how many variables the probe was given, so that the log shows them for a case that passes.
+      # The limit of 20 minutes bounds the wait when a process creation stands. It alone does not
+      # make sure that a child ends, and the program does not depend on it: its own job does.
       - name: Test what a launch reads of its application's mode
         if: ${{ !cancelled() && matrix.part == 'second' }}
+        timeout-minutes: 20
         run: cargo test --locked -p kr-worker --test launch_probe -- --nocapture
 
       # The backends an integrated invocation is given before it runs, on this platform: a launch's
@@ -2590,12 +2616,15 @@ jobs:
           cargo test --locked -p kr-project --test boundary -- --nocapture
 
       # What a change set carries across a replacement, on the platform whose access-control lists
-      # have no counterpart on the others. No apply case runs here: the platform-independent cases
-      # are Unix-only, and the three that check what an apply carries across a Windows access-control
-      # list each need a repository tool, which the Windows repository boundary refuses to run, so
-      # they are ignored. `--all-targets` above compiles them; each runs with `--ignored` on a
-      # Windows host whose boundary runs a repository tool, which no host does yet. `--nocapture`
-      # prints that nothing ran rather than hiding it.
+      # have no counterpart on the others. No apply that needs a checkout runs here: the
+      # platform-independent cases are Unix-only, and the five that check what an apply carries
+      # across a Windows access-control list, or refuses before it writes, each need a repository
+      # tool, which the Windows repository boundary refuses to run, so they are ignored.
+      # `--all-targets` above compiles them; each runs with `--ignored` on a Windows host whose
+      # boundary runs a repository tool, which no host does yet. The one case that needs no
+      # checkout classifies flag bytes and does run. The test report lists each ignored case by
+      # name, so a case that did not run is visible rather than counted as a pass; `--nocapture`
+      # only adds what a case prints itself.
       - name: Test what an apply carries across
         if: ${{ !cancelled() && matrix.part == 'second' }}
         run: cargo test --locked -p kr-changeset --test apply -- --nocapture
@@ -2887,7 +2916,7 @@ jobs:
           -p kr-describe-model -p kr-e2e-agents
           -p kr-e2e-m1b -p kr-faults -p kr-flush -p kr-hook -p kr-ipc -p kr-keys -p kr-loopback -p kr-pairing -p kr-perf
           -p kr-plugin-catalogue -p kr-plugin-host -p kr-plugin-runtime -p kr-plugin-sdk
-          -p kr-plugin-service -p kr-privacy-integration -p kr-project -p kr-protocol
+          -p kr-plugin-service -p kr-privacy-integration -p kr-project -p kr-protocol -p kr-protocol-gen
           -p kr-shell-integration -p kr-sync-integration -p kr-term -p kr-transfer -p kr-transport
           -p kr-voice -p kr-worker
 
@@ -4393,7 +4422,7 @@ jobs:
       # kr-controller and the four packages that hold the cases that need another filesystem
       # (kr-changeset, kr-ipc, kr-project and kr-transfer). `tests-2` has kr-cli, kr-worker and, with
       # them, the stand-in programs' packages and the end-to-end, fault and performance suites, 12
-      # in all. `tests-3` has the other 33: companion-tauri, kr-conformance and the small ones, and
+      # in all. `tests-3` has the other 34: companion-tauri, kr-conformance and the small ones, and
       # it takes the lint and the documentation, which took 12.4 and 5.2 minutes in that run, as the
       # leg with the fewest minutes of tests. Move a package between the lists by its minutes, keep
       # those four packages in `tests-1` and `kr-cli` in `tests-2`, and name each program that the
@@ -4428,7 +4457,7 @@ jobs:
               -p kr-client -p kr-conformance -p kr-crypto -p kr-delivery -p kr-describe
               -p kr-describe-model -p kr-flush -p kr-hook -p kr-keys -p kr-loopback
               -p kr-pairing -p kr-plugin-catalogue -p kr-plugin-host -p kr-plugin-runtime
-              -p kr-plugin-sdk -p kr-plugin-service -p kr-privacy-integration -p kr-protocol
+              -p kr-plugin-sdk -p kr-plugin-service -p kr-privacy-integration -p kr-protocol -p kr-protocol-gen
               -p kr-release -p kr-release-matrix-check -p kr-shell-integration -p kr-term
               -p kr-transport -p kr-voice -p kr-width
           - name: macos-demonstrations
@@ -4592,7 +4621,7 @@ jobs:
           # Only a run on main saves a cache. Main has saved `macos-tests-1` and `macos-tests-2`
           # since the workspace's tests ran in two legs, and a run on another ref restores the
           # newest of them; `macos-tests-3` is new, so until main's first run after the split saves
-          # it, `tests-3`, 28 of whose 33 packages come from `tests-2`, starts from
+          # it, `tests-3`, 28 of whose 34 packages come from `tests-2`, starts from
           # `macos-tests-2`. The one job that the two legs replaced saved its debug build output as
           # `macos`, of the same settings, and `tests-1` and `tests-2` start from that one when
           # they find no entry of their own. A run on main restores an entry of the same week only,
@@ -4727,7 +4756,7 @@ jobs:
             -p kr-crypto -p kr-delivery -p kr-describe -p kr-describe-model -p kr-e2e-agents \
             -p kr-e2e-m1b -p kr-faults -p kr-flush -p kr-hook -p kr-ipc -p kr-keys -p kr-loopback -p kr-pairing -p kr-perf \
             -p kr-plugin-catalogue -p kr-plugin-host -p kr-plugin-runtime -p kr-plugin-sdk \
-            -p kr-plugin-service -p kr-privacy-integration -p kr-project -p kr-protocol \
+            -p kr-plugin-service -p kr-privacy-integration -p kr-project -p kr-protocol -p kr-protocol-gen \
             -p kr-shell-integration -p kr-sync-integration -p kr-term -p kr-transfer \
             -p kr-transport -p kr-voice -p kr-worker
 

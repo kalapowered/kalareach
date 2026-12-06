@@ -1215,7 +1215,7 @@ impl InstanceEvidenceSource {
     /// Returns true when this source can establish that a capability works on this host.
     #[must_use]
     pub const fn can_establish_qualified(self) -> bool {
-        matches!(self, Self::HostProbe | Self::LiveBinding)
+        crate::capability::of_broker_source(self).can_establish_qualified()
     }
 
     /// Returns true when this source can establish that a version was qualified.
@@ -1224,10 +1224,7 @@ impl InstanceEvidenceSource {
     /// under review, not evidence for it.
     #[must_use]
     pub const fn can_establish_version_qualified(self) -> bool {
-        matches!(
-            self,
-            Self::HostProbe | Self::LiveBinding | Self::SignedRecord
-        )
+        crate::capability::of_broker_source(self).can_establish_version_qualified()
     }
 }
 
@@ -1369,38 +1366,41 @@ pub struct InstanceCapabilityRecord {
 }
 
 impl InstanceCapabilityRecord {
-    /// Checks the two rules a record must satisfy before the host stores it.
+    /// Checks the rules a record must satisfy before the host stores it, and the bound on its
+    /// reason.
     ///
     /// # Errors
     ///
-    /// Returns [`CapabilityError::UnqualifiedSource`] when a source that cannot establish a
-    /// working capability claims one, and [`CapabilityError::MissingReason`] when an unusable
-    /// state carries no reason for a person to read.
+    /// Returns the first rule the record breaks, in this order: [`CapabilityError::UnqualifiedSource`]
+    /// when a source that cannot establish a working capability claims one,
+    /// [`CapabilityError::DeclaredQualification`] when a source that cannot establish a qualified
+    /// version claims one, [`CapabilityError::NoInvalidation`] when nothing would make the record
+    /// stale, [`CapabilityError::MissingProfileIdentity`] when a record that depends on a signed
+    /// profile names no digest for it, and [`CapabilityError::MissingReason`] when an unusable state
+    /// carries no reason for a person to read. A record that breaks none of them returns
+    /// [`CapabilityError::ReasonTooLong`] when its reason is over the bound.
     pub fn validate(&self) -> Result<(), CapabilityError> {
-        if self.state.is_usable() && !self.source.can_establish_qualified() {
-            return Err(CapabilityError::UnqualifiedSource {
-                evidence_source: self.source,
+        use crate::capability::{Record, Rule, Violation};
+        // The order this shape has always reported a broken rule in.
+        const ORDER: [Rule; 5] = [
+            Rule::UnqualifiedSource,
+            Rule::DeclaredQualification,
+            Rule::NoInvalidation,
+            Rule::MissingProfileIdentity,
+            Rule::MissingReason,
+        ];
+        if let Some(violation) = Record::from(self).first_violation(&ORDER) {
+            return Err(match violation {
+                Violation::UnqualifiedSource { .. } => CapabilityError::UnqualifiedSource {
+                    evidence_source: self.source,
+                },
+                Violation::DeclaredQualification => CapabilityError::DeclaredQualification,
+                Violation::NoInvalidation => CapabilityError::NoInvalidation,
+                Violation::MissingProfileIdentity => CapabilityError::MissingProfileIdentity,
+                Violation::MissingReason { .. } => {
+                    CapabilityError::MissingReason { state: self.state }
+                }
             });
-        }
-        if self.state == InstanceCapabilityState::VersionQualified
-            && !self.source.can_establish_version_qualified()
-        {
-            return Err(CapabilityError::DeclaredQualification);
-        }
-        // A record nothing can make stale is a record that never becomes stale, which is how
-        // evidence outlives the thing it was about.
-        if self.invalidated_by.is_empty() {
-            return Err(CapabilityError::NoInvalidation);
-        }
-        // A record a signed profile made has to name the profile it came from: without that name
-        // there is nothing to compare a new profile against.
-        if self.source == InstanceEvidenceSource::SignedRecord
-            && !self.identity.qualification_profile_digest.is_present()
-        {
-            return Err(CapabilityError::MissingProfileIdentity);
-        }
-        if !self.state.is_usable() && self.disabled_reason.as_ref().is_none() {
-            return Err(CapabilityError::MissingReason { state: self.state });
         }
         if let Some(reason) = self.disabled_reason.as_ref()
             && reason.len() > MAX_BROKER_REASON_LEN

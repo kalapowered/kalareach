@@ -301,6 +301,25 @@ impl AutomationError {
     }
 }
 
+/// The start of the text of [`AutomationError::CausalLimitExhausted`], before the root.
+///
+/// A node's receipt keeps this text when its chain's budget refuses it, and a re-arm reads the
+/// start back to find the runs the budget paused. A receipt written before an update is read
+/// after it, so the stored-formats lock keeps these words and changing them moves its digest.
+pub const CHAIN_REFUSAL_PREFIX: &str = "causal limit exhausted for root ";
+
+/// Whether `stored` is the text that a refusal of the budget of chain `root` leaves in a node's
+/// receipt.
+///
+/// This is the text of [`AutomationError::CausalLimitExhausted`] for that root, whatever the
+/// reason: the actions, the managed spend, the created sessions, the elapsed lifetime, or a chain
+/// that a sibling run already exhausted. A pause for any other cause, a stale generation and
+/// another chain's refusal do not match.
+#[must_use]
+pub fn is_chain_refusal(stored: &str, root: CausalRootId) -> bool {
+    stored.starts_with(&format!("{CHAIN_REFUSAL_PREFIX}{root}: "))
+}
+
 impl From<AutomationError> for ProtocolError {
     fn from(error: AutomationError) -> Self {
         Self::from(&error)

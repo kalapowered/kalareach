@@ -34,25 +34,20 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use kr_controller::service::{Controller, ControllerSetup};
 use kr_controller::supervision::{
     DetachedSupervisor, JobRetirement, LaunchOutcome, ServiceLaunch, WorkerSupervisor,
 };
-use kr_crypto::store::{StoreSelection, open_store_in};
-use kr_ipc::client::LocalClient;
-use kr_ipc::endpoint::Listener;
 use kr_ipc::paths::{Endpoint, EnvironmentPaths};
-use kr_ipc::testing::started_environment::StartedEnvironment;
-use kr_ipc::verify::ControllerIdentity;
 use kr_perf::{process, record};
 use kr_plugin_sdk::digest::PayloadDigest;
 use kr_plugin_sdk::identity::PluginIdentity;
 use kr_plugin_sdk::version::PackageVersion;
-use kr_plugin_service::client::{PluginClient, new_binding_id};
+use kr_plugin_service::client::{PluginClient, RegistrationNo, Under, new_binding_id};
+use kr_plugin_service::error::ServiceError;
 use kr_plugin_service::launcher::{
     self, HostFence, HostJobRetirement, HostLaunchPlan, HostStartOutcome, HostSupervisor,
 };
@@ -60,31 +55,19 @@ use kr_plugin_service::protocol::{ComponentSource, HostProtocol};
 use kr_plugin_service::vocabulary::{
     BindingActivity, BindingFacts, ScopedSourceEvent, SourceProvenance,
 };
-use kr_protocol::attachment::{
-    AttachMode, AttachmentCapability, SessionAttachParams, SessionAttachResult,
-};
-use kr_protocol::envelope::{ActionTarget, ControlFrame, Outcome, ParamsValue, Request};
+use kr_protocol::envelope::ControlFrame;
 use kr_protocol::identity::ProcessStartIdentity;
-use kr_protocol::ids::{
-    ActionId, AttachmentId, BuildId, EnvironmentId, InputLeaseEpoch, InputSequence, PluginId,
-    RepositoryGeneration, RequestId, SessionEpoch, SessionId, SourceEventHandle,
-};
-use kr_protocol::input::{
-    InputAcquireParams, InputAcquireResult, InputContent, InputWriteParams, InputWriteResult,
-};
-use kr_protocol::local::LocalClientKind;
-use kr_protocol::method::{Method, MethodVersion};
-use kr_protocol::recovery::{
-    EventStream, EventsSubscribeParams, OutputEvent, ResyncReason, ResyncRequired,
-};
-use kr_protocol::scalars::{Bytes, CanonicalSet, Nullable};
-use kr_protocol::session::{
-    Presentation, SessionCloseParams, SessionCreateParams, SessionCreateResult, SessionListParams,
-    SessionListResult, SessionState, ShellMode,
-};
+use kr_protocol::ids::{PluginId, RepositoryGeneration, SessionId, SourceEventHandle};
+use kr_protocol::recovery::{OutputEvent, ResyncReason, ResyncRequired};
+use kr_protocol::session::{SessionState, ShellMode};
 
-#[path = "../../../crates/kr-controller/tests/teardown/mod.rs"]
-mod teardown;
+#[path = "stress_harness/mod.rs"]
+mod stress_harness;
+
+use stress_harness::{
+    Host, KEYSTROKES, LIVENESS, Options, Processes, Reader, Run, View, attach_probe, listed,
+    median, percentile, root_and_worker, stage, teardown, within, write_keystrokes,
+};
 
 /// How many sessions section 27's stress run names.
 const SESSIONS: usize = 50;
@@ -102,20 +85,11 @@ const WINDOW: Duration = Duration::from_secs(120);
 /// How often memory and every view's progress are read through the window.
 const SAMPLE: Duration = Duration::from_secs(5);
 
-/// How many keystrokes the latency measurement sends, as KR-PERF-001's does.
-const KEYSTROKES: usize = 1_000;
-
 /// The bound section 27 puts on the ninety-fifth percentile of added input latency.
 const P95_BOUND: Duration = Duration::from_millis(5);
 
 /// The bound section 27 puts on the ninety-ninth percentile.
 const P99_BOUND: Duration = Duration::from_millis(15);
-
-/// How long every session is given to start writing, and any single wait for the host.
-const LIVENESS: Duration = Duration::from_secs(120);
-
-/// How long one keystroke's write, answer and echo may take together.
-const KEYSTROKE_LIVENESS: Duration = Duration::from_secs(10);
 
 /// The most the whole keystroke measurement may take: attaching, waiting for the root program to
 /// read and its opening output to stop, and the keystrokes themselves.
@@ -131,15 +105,26 @@ const LOOKS: u32 = 20;
 /// The record this measurement's figures are kept in.
 const RECORD: &str = "kr-perf-stress.md";
 
-/// The root program of the session the keystrokes go to: it echoes what it reads, with the terminal
-/// in raw mode, as KR-PERF-001's does.
-const ECHO_ROOT: &str = "#!/bin/sh\nstty raw -echo\nprintf 'kr-ready.'\nexec cat\n";
-
 /// The fixture package the plugin host serves.
 const COMPONENT: &str = "well-behaved";
 
-fn build() -> BuildId {
-    BuildId::new("kr-perf/0").expect("a build identifier")
+/// The result of a call that acts under a registration, read as that registration's own: an answer
+/// or a failure that carries another number is the registration's end.
+trait Checked<T> {
+    fn under(self, number: RegistrationNo) -> Result<T, ServiceError>;
+}
+
+impl<T> Checked<T> for Result<Under<T>, Under<ServiceError>> {
+    fn under(self, number: RegistrationNo) -> Result<T, ServiceError> {
+        match self {
+            Ok(answer) => answer
+                .checked(number)
+                .ok_or(ServiceError::RegistrationEnded),
+            Err(failure) => Err(failure
+                .checked(number)
+                .unwrap_or(ServiceError::RegistrationEnded)),
+        }
+    }
 }
 
 /// A size for a person to read: kibibytes below a mebibyte, mebibytes from there.
@@ -167,492 +152,6 @@ fn per_second(bytes: u64, over: Duration) -> String {
 
 fn milliseconds(duration: Duration) -> String {
     format!("{:.3} ms", duration.as_secs_f64() * 1000.0)
-}
-
-/// Waits for `future` for at most [`LIVENESS`], so a host that holds a connection open without
-/// answering ends this measurement with a named failure and its cleanup still runs.
-async fn within<T>(
-    what: &str,
-    future: impl std::future::Future<Output = Result<T, String>>,
-) -> Result<T, String> {
-    tokio::time::timeout(LIVENESS, future)
-        .await
-        .map_err(|_| format!("{what} did not answer within {LIVENESS:?}"))?
-}
-
-/// Finds one of the release build's programs beside this test.
-fn built(name: &str) -> PathBuf {
-    let mut directory = std::env::current_exe().expect("this test's own path");
-    directory.pop();
-    if directory.file_name().is_some_and(|last| last == "deps") {
-        directory.pop();
-    }
-    let program = directory.join(name);
-    assert!(
-        program.is_file(),
-        "{} is not built: build the workspace's release profile first (scripts/bench-all.sh does)",
-        program.display()
-    );
-    program
-}
-
-struct Host {
-    /// The host tree, which ends every process its daemon started before it goes.
-    temp: teardown::Tree,
-    environment_id: EnvironmentId,
-    controller: Arc<Controller>,
-    writer: PathBuf,
-    echo_root: PathBuf,
-    plugin_host: PathBuf,
-}
-
-async fn host() -> Host {
-    let temp = teardown::Tree::create();
-    let environment = temp.environment();
-    let environment_id = temp.environment_id();
-    // Every program on the internal disk, and each started once here, where nothing is measured,
-    // so the operating system's check of a new executable is in no figure below.
-    let worker = temp.root().join("kr-worker");
-    kr_ipc::testing::place_and_start_once(&built("kr-worker"), &worker, &["--version"]);
-    let writer = temp.root().join("kr-perf-writer");
-    kr_ipc::testing::place_and_start_once(
-        Path::new(env!("CARGO_BIN_EXE_kr-perf-writer")),
-        &writer,
-        &["--version"],
-    );
-    let plugin_host = temp.root().join("kr-plugin-host");
-    kr_ipc::testing::place_program(&built("kr-plugin-host"), &plugin_host);
-    let echo_root = temp.root().join("echo-root");
-    kr_ipc::testing::place_script(&echo_root, ECHO_ROOT);
-    let secrets = environment.secrets_dir();
-    let controller = Controller::start(ControllerSetup {
-        paths: environment.clone(),
-        environment_id,
-        identity: Box::new(move || {
-            let store = open_store_in(&secrets).expect("a secret store");
-            Ok(
-                ControllerIdentity::open(store.store.as_ref(), environment_id, false)
-                    .expect("an identity"),
-            )
-        }),
-        secret_store: StoreSelection::File,
-        boot_identity: kr_ipc::identity::boot_identity().expect("a boot identity"),
-        supervisor: temp.supervisor(Box::new(DetachedSupervisor::new())),
-        worker_program: worker,
-        build_id: build(),
-        release: "0".to_owned(),
-        shell_packages: None,
-        terminal: Box::new(kr_controller::supervision::NoTerminal),
-    })
-    .await
-    .expect("the daemon starts");
-    let rendezvous = Listener::bind(&environment.rendezvous_endpoint().expect("an endpoint"))
-        .expect("binds the rendezvous");
-    let clients = Listener::bind(&environment.controller_endpoint().expect("an endpoint"))
-        .expect("binds the client endpoint");
-    tokio::spawn(Arc::clone(&controller).serve_rendezvous(rendezvous));
-    tokio::spawn(Arc::clone(&controller).serve_clients(clients));
-    Host {
-        temp,
-        environment_id,
-        controller,
-        writer,
-        echo_root,
-        plugin_host,
-    }
-}
-
-impl Host {
-    fn daemon(&self) -> Result<Endpoint, String> {
-        self.temp
-            .environment()
-            .controller_endpoint()
-            .map_err(|error| format!("the daemon's endpoint: {error}"))
-    }
-
-    fn target(&self, session_id: SessionId) -> ActionTarget {
-        ActionTarget {
-            environment_id: self.environment_id,
-            session_id: Nullable::some(session_id),
-            session_epoch: Nullable::some(SessionEpoch::V1),
-            application_instance_id: Nullable::null(),
-            agent_binding_revision: Nullable::null(),
-        }
-    }
-}
-
-/// What this run started, which it ends whatever the measurement did.
-#[derive(Default)]
-struct Run {
-    sessions: Vec<SessionId>,
-    plugin: Option<PluginHost>,
-}
-
-impl Run {
-    /// Creates a session whose root program is `shell`, recording it before anything else is done
-    /// with it.
-    async fn create(&mut self, host: &Host, shell: &str) -> Result<SessionCreateResult, String> {
-        let endpoint = host.daemon()?;
-        // A create that never answers may still have made a session; the host tree ends it.
-        let created: SessionCreateResult = within("a session create", async {
-            let mut client = LocalClient::connect(&endpoint, LocalClientKind::Cli, build())
-                .await
-                .map_err(|error| format!("connect to the daemon: {error}"))?;
-            client
-                .mutate(
-                    Method::SessionCreate,
-                    ActionId::new(kr_ipc::new_uuid()),
-                    ActionTarget::environment(host.environment_id),
-                    &SessionCreateParams {
-                        environment_id: host.environment_id,
-                        presentation: Presentation::Attach,
-                        shell: Nullable::some(shell.to_owned()),
-                        shell_mode: ShellMode::NativeCompat,
-                        cwd: Nullable::some(host.temp.root().display().to_string()),
-                        dimensions: Nullable::null(),
-                        worker_profile: kr_protocol::identity::WorkerProfile::HeadlessUser,
-                        palette: Nullable::null(),
-                        environment_snapshot: vec![kr_protocol::session::EnvironmentVariable {
-                            name: "PATH".to_owned(),
-                            value: "/usr/bin:/bin".to_owned(),
-                        }]
-                        .into_iter()
-                        .chain(StartedEnvironment::within(host.temp.root()).snapshot_home())
-                        .collect(),
-                        launch_profile: kr_protocol::session::LaunchProfile::default(),
-                        terminal: Nullable::null(),
-                    },
-                )
-                .await
-                .map_err(|error| format!("the create call: {error}"))?
-                .map_err(|error| format!("the daemon refused a create: {error}"))?
-                .to_typed()
-                .map_err(|error| format!("the create result: {error}"))
-        })
-        .await?;
-        self.sessions.push(created.session.session_id);
-        Ok(created)
-    }
-
-    /// Ends the plugin host, closes every session and waits for the daemon to record each closure.
-    ///
-    /// Whatever this does not reach, the host tree ends when it is dropped.
-    async fn end(&mut self, host: &Host) -> Result<(), String> {
-        if let Some(plugin) = self.plugin.take() {
-            plugin.end(&host.temp.environment());
-        }
-        let endpoint = host.daemon()?;
-        let mut refused = Vec::new();
-        for &session_id in &self.sessions {
-            let closed = within("a session close", async {
-                let mut client = LocalClient::connect(&endpoint, LocalClientKind::Cli, build())
-                    .await
-                    .map_err(|error| format!("connect: {error}"))?;
-                client
-                    .mutate(
-                        Method::SessionClose,
-                        ActionId::new(kr_ipc::new_uuid()),
-                        host.target(session_id),
-                        &SessionCloseParams { session_id },
-                    )
-                    .await
-                    .map_err(|error| format!("the close call: {error}"))?
-                    .map_err(|error| format!("the daemon refused: {error}"))
-                    .map(|_| ())
-            })
-            .await;
-            if let Err(failure) = closed {
-                refused.push(format!("{session_id}: {failure}"));
-            }
-        }
-        let deadline = Instant::now() + LIVENESS;
-        loop {
-            let open: Vec<SessionId> = within("the daemon's session list", listed(&endpoint, true))
-                .await?
-                .into_iter()
-                .filter(|(session_id, state)| {
-                    self.sessions.contains(session_id) && *state != SessionState::Closed
-                })
-                .map(|(session_id, _)| session_id)
-                .collect();
-            if open.is_empty() {
-                break;
-            }
-            if Instant::now() >= deadline {
-                refused.push(format!(
-                    "still open {LIVENESS:?} after the closes: {open:?}"
-                ));
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(200)).await;
-        }
-        if refused.is_empty() {
-            Ok(())
-        } else {
-            Err(refused.join("; "))
-        }
-    }
-}
-
-/// Every session the daemon holds, with its state.
-async fn listed(
-    endpoint: &Endpoint,
-    include_closed: bool,
-) -> Result<Vec<(SessionId, SessionState)>, String> {
-    let mut client = LocalClient::connect(endpoint, LocalClientKind::Cli, build())
-        .await
-        .map_err(|error| format!("connect to the daemon: {error}"))?;
-    let listed: SessionListResult = client
-        .request(
-            Method::SessionList,
-            &SessionListParams {
-                environment_id: Nullable::null(),
-                include_closed,
-            },
-        )
-        .await
-        .map_err(|error| format!("the list call: {error}"))?
-        .map_err(|error| format!("the list failed: {error}"))?
-        .to_typed()
-        .map_err(|error| format!("the list result: {error}"))?;
-    Ok(listed
-        .sessions
-        .iter()
-        .map(|summary| (summary.session_id, summary.state))
-        .collect())
-}
-
-/// One attachment to one session, subscribed to its output.
-struct View {
-    client: LocalClient,
-    target: ActionTarget,
-    session_id: SessionId,
-    attachment_id: AttachmentId,
-    lease: Option<InputLeaseEpoch>,
-    sequence: u64,
-}
-
-impl View {
-    /// Attaches to the session `created` names, subscribes to its output, and with `input` takes
-    /// its input lease.
-    async fn attach(
-        host: &Host,
-        created: &SessionCreateResult,
-        input: bool,
-    ) -> Result<Self, String> {
-        let endpoint = Endpoint::from_path(
-            created
-                .endpoint
-                .as_ref()
-                .ok_or_else(|| "a live session has an endpoint".to_owned())?,
-        )
-        .map_err(|error| format!("a session's endpoint: {error}"))?;
-        Self::attach_at(
-            &endpoint,
-            host.target(created.session.session_id),
-            created.session.session_id,
-            input,
-        )
-        .await
-    }
-
-    async fn attach_at(
-        endpoint: &Endpoint,
-        target: ActionTarget,
-        session_id: SessionId,
-        input: bool,
-    ) -> Result<Self, String> {
-        within(
-            "an attachment",
-            Self::attach_unbounded(endpoint, target, session_id, input),
-        )
-        .await
-    }
-
-    async fn attach_unbounded(
-        endpoint: &Endpoint,
-        target: ActionTarget,
-        session_id: SessionId,
-        input: bool,
-    ) -> Result<Self, String> {
-        let mut client = LocalClient::connect(endpoint, LocalClientKind::Cli, build())
-            .await
-            .map_err(|error| format!("connect to a worker: {error}"))?;
-        let mut requested = CanonicalSet::new();
-        requested.insert(AttachmentCapability::ObserveTerminal);
-        if input {
-            requested.insert(AttachmentCapability::Input);
-        }
-        let attached: SessionAttachResult = client
-            .mutate(
-                Method::SessionAttach,
-                ActionId::new(kr_ipc::new_uuid()),
-                target.clone(),
-                &SessionAttachParams {
-                    session_id,
-                    mode: AttachMode::Terminal,
-                    claim_geometry: false,
-                    // The session's own size, with a terminal declared, so the view is sent the
-                    // stream itself rather than a rendering of the screen.
-                    dimensions: Nullable::some(kr_protocol::session::INVISIBLE_DEFAULT_DIMENSIONS),
-                    terminal_profile_id: Nullable::some("xterm-256color".to_owned()),
-                    requested,
-                },
-            )
-            .await
-            .map_err(|error| format!("the attach call: {error}"))?
-            .map_err(|error| format!("the attach failed: {error}"))?
-            .to_typed()
-            .map_err(|error| format!("the attach result: {error}"))?;
-        let mut view = Self {
-            client,
-            target,
-            session_id,
-            attachment_id: attached.attachment.attachment_id,
-            lease: None,
-            sequence: 0,
-        };
-        view.subscribe_unbounded().await?;
-        if input {
-            let acquired: InputAcquireResult = view
-                .client
-                .mutate(
-                    Method::InputAcquire,
-                    ActionId::new(kr_ipc::new_uuid()),
-                    view.target.clone(),
-                    &InputAcquireParams {
-                        session_id,
-                        attachment_id: view.attachment_id,
-                        expected_epoch: Nullable::null(),
-                    },
-                )
-                .await
-                .map_err(|error| format!("the input call: {error}"))?
-                .map_err(|error| format!("the input lease was refused: {error}"))?
-                .to_typed()
-                .map_err(|error| format!("the input lease: {error}"))?;
-            view.lease = Some(acquired.lease.epoch);
-        }
-        Ok(view)
-    }
-
-    /// Subscribes to output from wherever the session is now, which is also how a view answers a
-    /// resynchronisation.
-    async fn subscribe(&mut self) -> Result<(), String> {
-        within("a subscription", self.subscribe_unbounded()).await
-    }
-
-    async fn subscribe_unbounded(&mut self) -> Result<(), String> {
-        let mut streams = CanonicalSet::new();
-        streams.insert(EventStream::Output);
-        self.client
-            .request(
-                Method::EventsSubscribe,
-                &EventsSubscribeParams {
-                    session_id: self.session_id,
-                    attachment_id: self.attachment_id,
-                    streams,
-                    from_cursor: Nullable::null(),
-                },
-            )
-            .await
-            .map_err(|error| format!("the subscribe call: {error}"))?
-            .map_err(|error| format!("the subscription failed: {error}"))
-            .map(|_| ())
-    }
-
-    /// Writes `bytes` as input, as a person typing them would.
-    async fn type_in(&mut self, bytes: &[u8]) -> Result<(), String> {
-        let epoch = self
-            .lease
-            .ok_or_else(|| "this view holds no input lease".to_owned())?;
-        let params = InputWriteParams {
-            session_id: self.session_id,
-            attachment_id: self.attachment_id,
-            epoch,
-            sequence: InputSequence::new(self.sequence),
-            input: InputContent::Bytes {
-                bytes: Bytes::new(bytes.to_vec()),
-            },
-        };
-        self.sequence += 1;
-        within("an input write", async {
-            self.client
-                .request(Method::InputWrite, &params)
-                .await
-                .map_err(|error| format!("the write call: {error}"))?
-                .map_err(|error| format!("the write was refused: {error}"))
-                .map(|_| ())
-        })
-        .await
-    }
-}
-
-/// What a reading view has received.
-#[derive(Default)]
-struct Progress {
-    bytes: AtomicU64,
-    resyncs: AtomicU64,
-    ended: Mutex<Option<String>>,
-}
-
-/// A view that reads everything it is sent, as a terminal attached to a busy session does.
-struct Reader {
-    progress: Arc<Progress>,
-    task: tokio::task::JoinHandle<()>,
-}
-
-impl Reader {
-    fn spawn(mut view: View) -> Self {
-        let progress = Arc::new(Progress::default());
-        let counting = Arc::clone(&progress);
-        let task = tokio::spawn(async move {
-            let ended = loop {
-                match view.client.recv().await {
-                    Ok(ControlFrame::Notification(notification)) => {
-                        match notification.event_type.as_str() {
-                            "session.output" => {
-                                if let Ok(event) = notification.payload.to_typed::<OutputEvent>() {
-                                    counting.bytes.fetch_add(
-                                        event.bytes.as_slice().len() as u64,
-                                        Ordering::Relaxed,
-                                    );
-                                }
-                            }
-                            // A view that fell behind is told so, and answers by subscribing again
-                            // from where the session is now, as a terminal does.
-                            "session.resync" => {
-                                counting.resyncs.fetch_add(1, Ordering::Relaxed);
-                                if let Err(failure) = view.subscribe().await {
-                                    break format!(
-                                        "resubscribing after a resynchronisation: {failure}"
-                                    );
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
-                    Ok(_) => {}
-                    Err(error) => break format!("the connection ended: {error}"),
-                }
-            };
-            *counting
-                .ended
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner) = Some(ended);
-        });
-        Self { progress, task }
-    }
-
-    fn bytes(&self) -> u64 {
-        self.progress.bytes.load(Ordering::Relaxed)
-    }
-}
-
-impl Drop for Reader {
-    fn drop(&mut self) {
-        self.task.abort();
-    }
 }
 
 /// The plugin host, serving one binding of the fixture package.
@@ -862,11 +361,11 @@ impl PluginHost {
             updated_at_ms: 0,
             held_rights: Vec::new(),
         };
-        within("the fixture package's binding", async {
+        let number = within("the fixture package's binding", async {
             self._client
                 .register(binding, &identity, &facts, "/bin/sh", source)
                 .await
-                .map(|_| ())
+                .map(|registered| registered.number)
                 .map_err(|error| format!("the fixture package's binding: {error}"))
         })
         .await?;
@@ -882,8 +381,9 @@ impl PluginHost {
             );
             within("an event for the binding", async {
                 self._client
-                    .deliver(binding, &event)
+                    .deliver(binding, number, &event)
                     .await
+                    .under(number)
                     .map(|_| ())
                     .map_err(|error| format!("an event for the binding: {error}"))
             })
@@ -891,8 +391,9 @@ impl PluginHost {
         }
         let answered = within("the binding's snapshot", async {
             self._client
-                .snapshot(binding, Duration::from_secs(5))
+                .snapshot(binding, number, Duration::from_secs(5))
                 .await
+                .under(number)
                 .map_err(|error| format!("the binding's snapshot: {error}"))
         })
         .await?
@@ -946,210 +447,6 @@ fn end_plugin_host(environment: &EnvironmentPaths, identity: &ProcessStartIdenti
     let _ = launcher::retire_descriptor(environment, &HostProtocol::V3);
 }
 
-/// The processes of the host, by what they are.
-#[derive(Default)]
-struct Processes {
-    /// Each writing session's worker, the one the slow observer is attached to first.
-    workers: Vec<u32>,
-    /// The workers of the echoing session and the two probes.
-    other_workers: Vec<u32>,
-    /// Every session's root program and what it runs: the writing sessions' shells and programs,
-    /// the echoing program, and the probes' shells and their command.
-    applications: Vec<u32>,
-    /// The probe at its prompt, and the probe whose shell runs a command.
-    at_prompt: u32,
-    holding: u32,
-    /// The group of one writing session's foreground command.
-    foreground_group: Option<u32>,
-}
-
-impl Processes {
-    /// The product's own processes: this one, which is the daemon, and every worker.
-    fn product(&self) -> impl Iterator<Item = u32> + '_ {
-        std::iter::once(std::process::id())
-            .chain(self.workers.iter().copied())
-            .chain(self.other_workers.iter().copied())
-    }
-
-    fn all(&self, plugin_host: Option<u32>) -> Vec<u32> {
-        let mut all: Vec<u32> = self
-            .product()
-            .chain(self.applications.iter().copied())
-            .chain(plugin_host)
-            .collect();
-        all.sort_unstable();
-        all.dedup();
-        all
-    }
-}
-
-/// The root program and the worker of a session.
-fn root_and_worker(created: &SessionCreateResult) -> Result<(u32, u32), String> {
-    let root = created
-        .session
-        .root_process
-        .as_ref()
-        .ok_or_else(|| "every live session names its root process".to_owned())?;
-    let root = u32::try_from(root.pid.get()).map_err(|_| "a process identifier".to_owned())?;
-    let worker = process::parent_of(root)
-        .ok_or_else(|| format!("the process table names the worker of root program {root}"))?;
-    Ok((root, worker))
-}
-
-/// Sends keystrokes to the echoing session with KR-PERF-001's method and returns the sorted
-/// samples and the host's conditions while they were taken.
-async fn keystrokes(
-    endpoint: Endpoint,
-    target: ActionTarget,
-    session_id: SessionId,
-) -> Result<(Vec<Duration>, record::Conditions), String> {
-    let mut view = View::attach_at(&endpoint, target, session_id, true).await?;
-    // The root program says it is reading, and whatever the attachment was sent while it joined
-    // stops arriving, before anything is timed.
-    let mut seen = Vec::new();
-    let deadline = Instant::now() + LIVENESS;
-    while !seen.windows(9).any(|window| window == b"kr-ready.") {
-        let left = deadline.saturating_duration_since(Instant::now());
-        match tokio::time::timeout(left, view.client.recv()).await {
-            Ok(Ok(ControlFrame::Notification(notification)))
-                if notification.event_type.as_str() == "session.output" =>
-            {
-                if let Ok(event) = notification.payload.to_typed::<OutputEvent>() {
-                    seen.extend_from_slice(event.bytes.as_slice());
-                }
-            }
-            Ok(Ok(_)) => {}
-            Ok(Err(error)) => return Err(format!("the echoing session's connection: {error}")),
-            Err(_) => return Err("the echoing root program never said it was reading".to_owned()),
-        }
-    }
-    let quiet_by = Instant::now() + Duration::from_secs(30);
-    loop {
-        match tokio::time::timeout(Duration::from_millis(500), view.client.recv()).await {
-            Err(_) => break,
-            Ok(Err(error)) => return Err(format!("the echoing session's connection: {error}")),
-            Ok(Ok(_)) if Instant::now() >= quiet_by => {
-                return Err("the echoing session's opening output never stopped".to_owned());
-            }
-            Ok(Ok(_)) => {}
-        }
-    }
-
-    let epoch = view
-        .lease
-        .ok_or_else(|| "the keystrokes' view holds the input lease".to_owned())?;
-    // Opened inside the stress window, whose processor figure the work that reads a host's speed
-    // would be part of.
-    let window = record::Window::open_without_speed();
-    let mut samples = Vec::with_capacity(KEYSTROKES);
-    for sequence in 0..KEYSTROKES {
-        let params = InputWriteParams {
-            session_id,
-            attachment_id: view.attachment_id,
-            epoch,
-            sequence: InputSequence::new(sequence as u64),
-            input: InputContent::Bytes {
-                bytes: Bytes::new(b"x".to_vec()),
-            },
-        };
-        let request_id = RequestId::new((1 << 32) + sequence as u64);
-        let encoded = ParamsValue::from_typed(&params)
-            .map_err(|error| format!("the write did not encode: {error}"))?;
-        // Written rather than asked, because the answer and the echo arrive on the same connection
-        // in either order, and the figure is the time to the echo. One deadline covers the write
-        // and every frame after it, so a connection that keeps sending other frames cannot hold
-        // the measurement.
-        let deadline = tokio::time::Instant::now() + KEYSTROKE_LIVENESS;
-        let late = || {
-            format!(
-                "keystroke {sequence} was not written, answered and echoed within {KEYSTROKE_LIVENESS:?}"
-            )
-        };
-        let started = Instant::now();
-        tokio::time::timeout_at(
-            deadline,
-            view.client
-                .writer()
-                .write_message(&ControlFrame::Request(Request {
-                    request_id,
-                    method: Method::InputWrite.into(),
-                    method_version: MethodVersion::V1,
-                    params: encoded,
-                })),
-        )
-        .await
-        .map_err(|_| late())?
-        .map_err(|error| format!("the write did not reach the worker: {error}"))?;
-        let mut answered = false;
-        let mut echoed = None;
-        while !answered || echoed.is_none() {
-            let frame = tokio::time::timeout_at(deadline, view.client.recv())
-                .await
-                .map_err(|_| late())?
-                .map_err(|error| format!("the connection ended: {error}"))?;
-            match frame {
-                ControlFrame::Response(response) if response.request_id == request_id => {
-                    let Outcome::Ok(value) = response.outcome else {
-                        return Err(format!("keystroke {sequence} was refused"));
-                    };
-                    let accepted: InputWriteResult = value
-                        .to_typed()
-                        .map_err(|error| format!("the answer did not decode: {error}"))?;
-                    if accepted.forwarded_bytes.get() != 1 {
-                        return Err(format!(
-                            "a single ordinary byte was forwarded whole: {} forwarded",
-                            accepted.forwarded_bytes.get()
-                        ));
-                    }
-                    answered = true;
-                }
-                ControlFrame::Notification(notification)
-                    if notification.event_type.as_str() == "session.output" =>
-                {
-                    let event: OutputEvent = notification
-                        .payload
-                        .to_typed()
-                        .map_err(|error| format!("the output did not decode: {error}"))?;
-                    if echoed.is_none() && !event.bytes.as_slice().is_empty() {
-                        echoed = Some(started.elapsed());
-                    }
-                }
-                ControlFrame::Response(response) => {
-                    return Err(format!(
-                        "an answer to request {} arrived while keystroke {sequence} was in flight",
-                        response.request_id
-                    ));
-                }
-                _ => {}
-            }
-        }
-        samples.extend(echoed);
-    }
-    let conditions = window.close();
-    samples.sort_unstable();
-    Ok((samples, conditions))
-}
-
-/// The percentile of a sorted sample set, by nearest rank, as KR-PERF-001's is read.
-fn percentile(sorted: &[Duration], fraction: f64) -> Duration {
-    if sorted.is_empty() {
-        return Duration::ZERO;
-    }
-    #[expect(
-        clippy::cast_precision_loss,
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "a rank inside a sample set of a thousand is exact in both directions"
-    )]
-    let rank = (sorted.len() as f64 * fraction).ceil() as usize;
-    sorted[rank.max(1).min(sorted.len()) - 1]
-}
-
-fn median(values: &mut [u64]) -> u64 {
-    values.sort_unstable();
-    values.get(values.len() / 2).copied().unwrap_or_default()
-}
-
 /// What the assertions are made on, once everything this run started has been ended.
 struct Figures {
     samples: Vec<Duration>,
@@ -1174,10 +471,23 @@ struct Figures {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "runs for several minutes by design; scripts/bench-all.sh runs it"]
 async fn fifty_sessions_with_sustained_output() {
-    let host = host().await;
+    let host = stage(Options {
+        writer: Path::new(env!("CARGO_BIN_EXE_kr-perf-writer")),
+        shell_packages: None,
+    })
+    .await
+    .expect("the host is staged")
+    .start()
+    .await
+    .expect("the daemon starts");
     let mut run = Run::default();
-    let measured = stress(&host, &mut run).await;
-    let ended = run.end(&host).await;
+    let mut plugin_host = None;
+    let measured = stress(&host, &mut run, &mut plugin_host).await;
+    // The plugin host first, then the sessions, whether or not the measurement finished.
+    if let Some(plugin) = plugin_host.take() {
+        plugin.end(&host.temp.environment());
+    }
+    let ended = run.end(&host, None).await;
     let figures = measured.unwrap_or_else(|failure| panic!("the measurement: {failure}"));
     ended.unwrap_or_else(|failure| panic!("what this measurement started: {failure}"));
 
@@ -1230,17 +540,23 @@ async fn fifty_sessions_with_sustained_output() {
     clippy::too_many_lines,
     reason = "one measurement, read top to bottom in the order it is taken"
 )]
-async fn stress(host: &Host, run: &mut Run) -> Result<Figures, String> {
+async fn stress(
+    host: &Host,
+    run: &mut Run,
+    plugin_host: &mut Option<PluginHost>,
+) -> Result<Figures, String> {
     // The sessions: fifty that write, one the keystrokes go to, and the two probes.
     let shell = "/bin/sh";
     let mut writing = Vec::with_capacity(SESSIONS);
     for _ in 0..SESSIONS {
-        writing.push(run.create(host, shell).await?);
+        writing.push(run.create(host, ShellMode::NativeCompat, shell).await?);
     }
     let echo_root = host.echo_root.display().to_string();
-    let echoing = run.create(host, &echo_root).await?;
-    let at_prompt = run.create(host, shell).await?;
-    let holding = run.create(host, shell).await?;
+    let echoing = run
+        .create(host, ShellMode::NativeCompat, &echo_root)
+        .await?;
+    let at_prompt = run.create(host, ShellMode::NativeCompat, shell).await?;
+    let holding = run.create(host, ShellMode::NativeCompat, shell).await?;
 
     // Each writing session is given its program by a view that then reads everything it is sent.
     let mut readers = Vec::with_capacity(SESSIONS);
@@ -1301,7 +617,7 @@ async fn stress(host: &Host, run: &mut Run) -> Result<Figures, String> {
     let (plugin_pid, serving) = match plugin {
         Ok((started, serving)) => {
             let pid = started.pid;
-            run.plugin = Some(started);
+            *plugin_host = Some(started);
             (Some(pid), serving)
         }
         Err(reason) => (None, format!("not measured: {reason}")),
@@ -1368,10 +684,14 @@ async fn stress(host: &Host, run: &mut Run) -> Result<Figures, String> {
                     .build()
                     .map_err(|error| format!("a runtime for the keystrokes: {error}"))?
                     .block_on(async {
-                        tokio::time::timeout(
-                            KEYSTROKES_BOUND,
-                            keystrokes(endpoint, target, session_id),
-                        )
+                        tokio::time::timeout(KEYSTROKES_BOUND, async {
+                            let mut probe = attach_probe(endpoint, target, session_id).await?;
+                            // Opened inside the stress window, whose processor figure the work
+                            // that reads a host's speed would be part of.
+                            let window = record::Window::open_without_speed();
+                            let samples = write_keystrokes(&mut probe, None).await?;
+                            Ok::<_, String>((samples, window.close()))
+                        })
                         .await
                         .map_err(|_| {
                             format!("the keystrokes did not finish within {KEYSTROKES_BOUND:?}")
@@ -1553,7 +873,7 @@ async fn stress(host: &Host, run: &mut Run) -> Result<Figures, String> {
         .filter_map(|pid| last_resident.get(pid))
         .sum();
     let plugin_now = plugin_pid.and_then(|pid| last_resident.get(&pid).copied());
-    let plugin_cache = match &run.plugin {
+    let plugin_cache = match plugin_host.as_ref() {
         Some(plugin) => Some(plugin.account(&host.temp.environment()).await),
         None => None,
     };

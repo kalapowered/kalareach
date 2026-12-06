@@ -5,6 +5,7 @@
 //! lock before its first load. It ends when its input ends, which is the daemon going, and its
 //! watchdog ends it when it is stuck; `kr_describe::serve` is the whole of how it serves.
 
+use kr_crypto::start::Ask;
 use kr_describe::profile::catalogue::Catalogue;
 use kr_describe::serve::{
     DAEMON_IDENTITY_ARGUMENT, Options, arguments, run, say_panics_without_waiting,
@@ -30,6 +31,13 @@ fn main() {
             std::process::exit(64);
         }
     };
+    // The security library starts before the profiles are verified, which is a use of it: a library
+    // that cannot start would otherwise be reported as a profile that does not verify.
+    if let Err(failure) = kr_crypto::start::start() {
+        eprintln!("kr-describe-inference: {}", failure.sentence(Ask::Host));
+        eprintln!("kr-describe-inference: detail: {}", failure.detail());
+        std::process::exit(i32::from(failure.status()));
+    }
     let catalogue = match Catalogue::builtin() {
         Ok(catalogue) => catalogue,
         Err(error) => {

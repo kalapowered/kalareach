@@ -587,20 +587,28 @@ impl Controller {
 
     /// Gives every grant that has no start point the start of this daemon, and re-points the grants
     /// whose point is in a boot the host can no longer tell apart, once the daemon has started in a
-    /// boot it can tell apart.
+    /// boot it can tell apart. A grant that names sessions is given the start only when the host
+    /// holds the worker of every one of them at that moment.
     ///
     /// It runs at every start, whether or not the host joins the network, before the first device
     /// request is served. The settled reading of UTC is taken here, outside the grant store's
     /// transaction, because taking it takes the policy lock and may write through that store. A
     /// pass that fails writes one line and the start goes on: the grants that had no point still
     /// have none, and they are served no attention text until the host next starts.
-    pub(crate) fn give_starts_at_start(&self) {
+    pub(crate) async fn give_starts_at_start(&self) {
         let settled = self.settled_now_ms();
         let boot = crate::boots::BootClock::new(
             std::sync::Arc::clone(&self.shared_clock),
             self.boot_epoch,
         );
-        if let Err(error) = self.sharing.grants().start_points_at_start(&boot, settled) {
+        // Taken after the directory is rebuilt and recovery has adopted what it can, and before
+        // the store's transaction: the store is handed the set and never asks for the directory.
+        let reached = self.directory.lock().await.reached();
+        if let Err(error) = self
+            .sharing
+            .grants()
+            .start_points_at_start(&boot, settled, &reached)
+        {
             eprintln!(
                 "kr-controller: could not give the devices a new start point at this start: \
                  {error}. A device with no start point is served no attention text until the \

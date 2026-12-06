@@ -1,0 +1,51 @@
+# Every start of a process in the worker and in the local crates it links, one row each.
+# The scan in process_starts.rs reads their source and fails when a start has no row, a row has no
+# start, or a locked start does not take the start lock before its creation call.
+#
+# file | function | callee | count | class | note
+#
+# A row is the file, the function that holds the creation call, the creation call (`.spawn`,
+# `.output`, `.status`, `.exec`, `CreateProcessW`) and how many such calls the function holds.
+#
+# Classes, and what the case checks of each:
+#   locked                            note `takes`: the function calls the lock before the creation
+#                                     call and binds the guard to a name; note `takes, dropped
+#                                     directly after`: also `drop(<guard>)` follows the creation
+#                                     call directly; note `given: <file> <function> before <word>`:
+#                                     the function takes the guard as an argument and that caller
+#                                     takes the lock, holding the guard, before the word
+#   windows-only                      the same, with the lock that waits without a bound; note
+#                                     `unlocked: <reason>` for a start that takes no lock
+#   linked, not called by the worker  a start of a linked crate that the worker never reaches; note
+#                                     `names: <paths>` lists the paths of that module that the
+#                                     worker's sources may name, and any other path of it fails the
+#                                     case; note `reason: <why>` has no list
+#   not a start of this process       a call that replaces the calling process
+#
+# The receipt row names the file, the function that reads and the function that holds the buffer.
+
+crates/kr-worker/src/acp/ops.rs | create | .spawn | 1 | locked | takes, dropped directly after
+crates/kr-worker/src/pty/spawn.rs | start | .spawn | 1 | locked | given: crates/kr-worker/src/pty.rs launch_reading before admit(named_is_there)
+crates/kr-worker/src/broker/probe.rs | start | .spawn | 1 | locked | takes
+crates/kr-worker/src/desktop/probe.rs | bounded_with | .spawn | 1 | locked | takes
+crates/kr-worker/src/desktop/platform.rs | run | .spawn | 1 | locked | takes
+
+crates/kr-worker/src/windows/lineage.rs | probe | .spawn | 1 | windows-only | takes
+crates/kr-worker/src/action/adapter.rs | query | .spawn | 1 | windows-only | takes
+crates/kr-worker/src/windows/launch.rs | start_within | CreateProcessW | 1 | windows-only | takes
+crates/kr-worker/src/windows/launch.rs | start_outside | CreateProcessW | 1 | windows-only | takes
+crates/kr-worker/src/windows/conpty.rs | create_in_job | CreateProcessW | 1 | windows-only | unlocked: the Windows root shell is created in its pseudo-console and gains no lock
+
+crates/kr-shell-integration/src/host/startup.rs | ask_with | .spawn | 1 | linked, not called by the worker | names: kr_shell_integration::host::startup::EntryInPlace, kr_shell_integration::host::startup::EntryRecord
+crates/kr-shell-integration/src/host/terminal.rs | open | .spawn | 3 | linked, not called by the worker | names:
+crates/kr-shell-integration/src/host/terminal_profile/apple.rs | is_running | .status | 1 | linked, not called by the worker | names:
+crates/kr-shell-integration/src/host/terminal_profile/apple.rs | run | .spawn | 1 | linked, not called by the worker | names:
+crates/kr-shell-integration/src/host/terminal_profile/gsettings.rs | run | .spawn | 1 | linked, not called by the worker | names:
+crates/kr-shell-integration/src/host/terminal_profile/preferences.rs | read_string | .output | 1 | linked, not called by the worker | names:
+crates/kr-shell-integration/src/host/terminal_profile/preferences.rs | read_string | .spawn | 1 | linked, not called by the worker | names:
+crates/kr-ipc/src/install.rs | run | .spawn | 1 | linked, not called by the worker | reason: the program a hold is taken for runs under it, and only the hook and the command line start one
+crates/kr-ipc/src/starter.rs | start_child | CreateProcessW | 1 | linked, not called by the worker | reason: the starter program creates the worker, and the worker never calls the starter
+
+crates/kr-ipc/src/install.rs | exec | .exec | 2 | not a start of this process | replaces the calling process and creates none
+
+receipt | crates/kr-worker/src/acp/receipt.rs | receive | take

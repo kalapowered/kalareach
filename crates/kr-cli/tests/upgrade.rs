@@ -15,7 +15,7 @@
 //! release says so and ends them, and nothing else is skipped; a checkout with no release tags at all fails them. They print `inside the level:` and
 //! the release they chose, or that they have none, so run them with `--nocapture` to see it.
 //! The suite is behind the `upgrade-suite` feature, because building a second tree takes minutes
-//! and a network. A tree and its build take about 12 GB, and `KR_UPGRADE_CACHE` names another
+//! and a network. A tree and its build are large, and `KR_UPGRADE_CACHE` names another
 //! absolute folder to keep them in. The suite removes from it only folders that are named by a
 //! commit, so a person's own folders there stay.
 
@@ -27,11 +27,11 @@ mod support;
 #[path = "../../kr-controller/tests/teardown/mod.rs"]
 mod teardown;
 // The one reader of Rust source the release tooling has, which the tags' roots are read with.
-#[path = "../../kr-protocol/src/bin/kr-protocol-gen/public_majors.rs"]
+#[path = "../../kr-protocol-gen/src/public_majors.rs"]
 mod public_majors;
 // The release tags: the same selection that `kr-protocol-gen` makes, so the suite updates from the
 // release the check holds this commit to.
-#[path = "../../kr-protocol/src/bin/kr-protocol-gen/releases.rs"]
+#[path = "../../kr-protocol-gen/src/releases.rs"]
 mod releases;
 // A device pairs with the installed host's daemon over the network. The pairing calls are the ones
 // the control daemon's own network suites make.
@@ -170,9 +170,8 @@ fn recorded(record: &str, name: &str) -> String {
 /// The variable that names the folder trees of the release before are built and kept in, in place
 /// of the one under the person's home. Only the build (cargo and the tools it starts), the copy of
 /// each program and this test process read that folder: every program a case starts is copied out
-/// of it first (see [`Previous::built`]). A macOS debug build's debug map names the object files in
-/// its target folder, and only a backtrace's symbols read them, so a build made under this
-/// variable carries no debug information and a copy never refers back to the folder.
+/// of it first (see [`Previous::built`]). The variable only names the folder: the release before is
+/// built without debug information whether or not it is set (see [`previous_build_environment`]).
 const CACHE_ROOT: &str = "KR_UPGRADE_CACHE";
 
 /// The folder the variable names, where it is set. It has to be an absolute path, since a relative
@@ -448,6 +447,70 @@ fn cache_lock() -> std::fs::File {
     lock
 }
 
+/// The environment the build of the release before runs in: `inherited` without what a test run
+/// sets for this tree, so the older tree builds with its own settings and the toolchain it pins,
+/// and the folder `target` its programs are built into.
+///
+/// The build always runs without debug information, whether or not the cache folder is named.
+/// Debug information makes each program many times larger, and each install of the release before
+/// copies the set twice (the harness writes the release's tree, then that release's own
+/// `kr host install` copies it into the store), so a build that carried it would write hundreds of
+/// gigabytes in a run. The programs are also copied away from `target`, and a copy that carried a
+/// macOS debug map would still name the folder's object files.
+fn previous_build_environment(
+    inherited: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+    target: &Path,
+) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+    let carried = ["CARGO_HOME", "CARGO_NET", "CARGO_HTTP", "CARGO_REGISTR"];
+    let mut environment: Vec<_> = inherited
+        .into_iter()
+        .filter(|(name, _)| {
+            let name = name.to_string_lossy();
+            (!name.starts_with("CARGO") || carried.iter().any(|kept| name.starts_with(kept)))
+                && !["RUSTFLAGS", "RUSTUP_TOOLCHAIN", "RUSTC_WRAPPER"].contains(&&*name)
+        })
+        .collect();
+    environment.push(("CARGO_TARGET_DIR".into(), target.into()));
+    environment.push(("CARGO_PROFILE_DEV_DEBUG".into(), "0".into()));
+    environment
+}
+
+#[test]
+fn the_release_before_is_built_without_debug_information_whether_or_not_the_cache_is_named() {
+    use std::ffi::OsString;
+    let pair = |name: &str, value: &str| (OsString::from(name), OsString::from(value));
+    let cases = [
+        (
+            "the cache folder is not named",
+            vec![pair("PATH", "/usr/bin")],
+        ),
+        (
+            "the cache folder is named",
+            vec![pair("PATH", "/usr/bin"), pair(CACHE_ROOT, "/srv/upgrade")],
+        ),
+        (
+            "the run sets a debug setting of its own",
+            vec![
+                pair("PATH", "/usr/bin"),
+                pair("CARGO_PROFILE_DEV_DEBUG", "2"),
+            ],
+        ),
+    ];
+    for (when, inherited) in cases {
+        let environment = previous_build_environment(inherited, Path::new("/cache/target"));
+        let debug: Vec<_> = environment
+            .iter()
+            .filter(|(name, _)| name == "CARGO_PROFILE_DEV_DEBUG")
+            .collect();
+        assert_eq!(
+            debug,
+            [&pair("CARGO_PROFILE_DEV_DEBUG", "0")],
+            "the release before's build has to set the debug setting to 0 once, where {when}: \
+             {environment:?}"
+        );
+    }
+}
+
 /// Builds the programs of `commit` in a tree and a target directory of their own under the cache,
 /// and returns the directory they are in. The caller holds [`cache_lock`].
 ///
@@ -483,7 +546,7 @@ fn build_previous(commit: &str) -> PathBuf {
     let programs = place.join("target/debug");
     // The trees the cases of a run select are kept between runs (the retained level's release and
     // the newest of this build's own level; see [`trees_a_run_builds`]); every other goes before
-    // anything is extracted, since a tree and its build are about 12 GB. A tree is read only while
+    // anything is extracted, since a tree and its build are large. A tree is read only while
     // the cache lock is held.
     let kept = trees_a_run_builds();
     for entry in std::fs::read_dir(&cache).expect("the cache") {
@@ -532,25 +595,15 @@ fn build_previous(commit: &str) -> PathBuf {
         .expect("the stamp is touched");
     {
         // The packages build every binary they have: the release before is these programs of it.
-        // The environment is this process's without what a test run sets for this tree, so the
-        // older tree builds with its own settings and the toolchain it pins.
-        let mut build = Command::new("cargo");
-        build
+        // The environment is [`previous_build_environment`]'s: the older tree builds with its own
+        // settings and the toolchain it pins, and without debug information.
+        let output = Command::new("cargo")
             .current_dir(&tree)
             .env_clear()
-            .envs(std::env::vars_os().filter(|(name, _)| {
-                let name = name.to_string_lossy();
-                let carried = ["CARGO_HOME", "CARGO_NET", "CARGO_HTTP", "CARGO_REGISTR"];
-                (!name.starts_with("CARGO") || carried.iter().any(|kept| name.starts_with(kept)))
-                    && !["RUSTFLAGS", "RUSTUP_TOOLCHAIN", "RUSTC_WRAPPER"].contains(&&*name)
-            }))
-            .env("CARGO_TARGET_DIR", place.join("target"));
-        if std::env::var_os(CACHE_ROOT).is_some() {
-            // The programs are copied away from this folder, and a copy that carried a debug map
-            // would still name the folder's object files.
-            build.env("CARGO_PROFILE_DEV_DEBUG", "0");
-        }
-        let output = build
+            .envs(previous_build_environment(
+                std::env::vars_os(),
+                &place.join("target"),
+            ))
             .args(["build", "--locked", "-p", "kr-cli", "-p", "kr-controller"])
             .args(["-p", "kr-worker", "-p", "kr-hook", "-p", "kr-plugin-host"])
             .output()
@@ -1782,18 +1835,18 @@ fn put_the_changesets_back(path: &Path, listed: i64) {
     transaction.commit().expect("the version is kept");
 }
 
-/// Writes `listed` as the version of the workflow journal at `path`, over a journal that this
-/// build wrote at its own version, which the release before lists at an earlier one. The two
-/// versions differ in their number alone at this build, and the cases that use this are about the
-/// rollback and not about the journal. A journal that is not at this build's version, or that
-/// keeps an action record whose error code is the code this release added, which the release
-/// before cannot read, fails here and is not written back. A journal at the version the hold on
-/// stored apply nodes raises it to differs from the release before's by more than its number: it
-/// is left as it is, and the rollback is refused for it.
+/// Writes `listed` as the version of the workflow journal at `path`, over a journal that a daemon
+/// of this build left at its base version, which the release before lists at an earlier one. The
+/// two versions differ in their number alone at the base version, and the cases that use this are
+/// about the rollback and not about the journal. A journal at the version the hold on stored
+/// apply nodes raises it to, or above, differs from the release before's by more than its number:
+/// it is left as it is, and the rollback is refused for it. A journal below the base version, or
+/// one that keeps an action record whose error code is the code this release added, which the
+/// release before cannot read, fails here and is not written back.
 ///
 /// Remove it when the release before lists the store at the version this release writes.
 fn put_the_workflows_back(path: &Path, listed: i64) {
-    use kr_automation::store::{WORKFLOW_BASE_SCHEMA_VERSION, WORKFLOW_SCHEMA_VERSION};
+    use kr_automation::store::{WORKFLOW_BASE_SCHEMA_VERSION, WORKFLOW_HOLD_SCHEMA_VERSION};
     let mut connection = rusqlite::Connection::open(path).expect("the workflow journal opens");
     connection
         .busy_timeout(Duration::from_secs(30))
@@ -1804,7 +1857,7 @@ fn put_the_workflows_back(path: &Path, listed: i64) {
     let found: i64 = transaction
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .expect("the version");
-    if found == i64::from(WORKFLOW_SCHEMA_VERSION) {
+    if found >= i64::from(WORKFLOW_HOLD_SCHEMA_VERSION) {
         return;
     }
     assert_eq!(
@@ -2980,18 +3033,6 @@ fn evidence_columns(journal: &Path, table: &str) -> Vec<String> {
         .expect("the columns")
 }
 
-/// Gives every row of one of the event tables of a session's journal the two columns that a worker
-/// which stamps its rows fills, through a connection of the test's own.
-fn stamp_events(journal: &Path, table: &str) {
-    let connection = rusqlite::Connection::open(journal).expect("opens the session's journal");
-    connection
-        .execute(
-            &format!("UPDATE {table} SET produced_boot_epoch = ?1, produced_boot_ms = 1"),
-            [7_u64.to_be_bytes().to_vec()],
-        )
-        .expect("the rows take their columns");
-}
-
 /// Where the attention store has read one source of a session's journal to, through a connection
 /// that writes nothing: `None` when the store holds no position for the source.
 fn store_position_of(store: &Path, session_id: SessionId, source: &str) -> Option<u64> {
@@ -3025,20 +3066,33 @@ fn question_feed_head(journal: &Path) -> u64 {
     u64::try_from(head).expect("a head that is not negative")
 }
 
-/// The two evidence cells of one row of a session's question feed, the boot's identity and the
-/// reading, through a connection that writes nothing: `None` when either cell is NULL.
-fn question_stamp_at(journal: &Path, sequence: u64) -> Option<(Vec<u8>, i64)> {
+/// The two evidence cells of one row of one of a session's event tables, the boot's identity and
+/// the reading, through a connection that writes nothing: `None` when either cell is NULL.
+fn stamp_at(journal: &Path, table: &str, sequence: u64) -> Option<(Vec<u8>, i64)> {
     let connection =
         rusqlite::Connection::open_with_flags(journal, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .expect("opens the session's journal");
     let (epoch, reading): (Option<Vec<u8>>, Option<i64>) = connection
         .query_row(
-            "SELECT produced_boot_epoch, produced_boot_ms FROM question_events WHERE sequence = ?1",
+            &format!(
+                "SELECT produced_boot_epoch, produced_boot_ms FROM {table} WHERE sequence = ?1"
+            ),
             [i64::try_from(sequence).expect("a sequence that fits")],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
-        .expect("reads the row of the question feed");
+        .expect("reads the row");
     epoch.zip(reading)
+}
+
+/// The two cells that a stamp of the order counter at `reading_ms` is stored in, as the one
+/// helper that makes a stamp makes it.
+fn stored_stamp(reading_ms: u64) -> (Vec<u8>, i64) {
+    (
+        kr_worker::testing::ORDER_STAMP_BOOT_EPOCH
+            .to_be_bytes()
+            .to_vec(),
+        i64::try_from(reading_ms).expect("a reading that fits"),
+    )
 }
 
 /// Asks a question in a session's journal as a worker of this release does, through the question
@@ -3109,7 +3163,7 @@ async fn this_build_raises_the_work_of_a_session(
         },
     )
     .await;
-    insert_host_events(journal, &rows_this_release_records_of_a_session_s_work());
+    record_what_this_release_records_of_a_session_s_work(journal);
     let live = until("the daemon of this release to raise the work", || async {
         let inbox = read_inbox_here(endpoint, session_id).await?;
         (raised(&inbox, AttentionRule::ReviewReady)
@@ -3146,7 +3200,6 @@ async fn this_build_raises_the_work_of_a_session(
         columns,
         "and so does the question feed"
     );
-    stamp_events(journal, "host_events");
     (asked, live)
 }
 
@@ -3194,17 +3247,24 @@ async fn read_inbox_here(
         .ok()
 }
 
-/// The host events a worker of this release records for an agent turn that ended and a command that
-/// failed, as (kind, detail), written by this release's own journal.
-fn rows_this_release_records_of_a_session_s_work() -> Vec<(String, String)> {
-    let mut journal = kr_worker::journal::Journal::in_memory().expect("a journal");
+/// The readings of the order counter that the helper below stamps its two rows with.
+const TURN_READING: u64 = 3;
+const COMMAND_READING: u64 = 4;
+
+/// Records in a session's journal what a worker of this release records for an agent turn that
+/// ended and a command that failed, through the journal's own writer, which stores the stamp of
+/// each beside the row.
+fn record_what_this_release_records_of_a_session_s_work(journal: &Path) {
+    let mut journal =
+        kr_worker::journal::Journal::open_existing(journal).expect("opens the session's journal");
     journal
         .record_session_event(
             &kr_protocol::attention::SessionEventNotice::TurnCompleted {
                 turn_id: kr_protocol::ids::AgentTurnId::new("turn-1").expect("an identifier"),
             },
             0,
-            kr_protocol::scalars::TimestampMs::new(1),
+            kr_ipc::now_ms(),
+            Some(kr_worker::testing::order_stamp(TURN_READING)),
         )
         .expect("the turn is recorded");
     journal
@@ -3213,15 +3273,10 @@ fn rows_this_release_records_of_a_session_s_work() -> Vec<(String, String)> {
                 exit_status: U64::new(3),
             },
             0,
-            kr_protocol::scalars::TimestampMs::new(1),
+            kr_ipc::now_ms(),
+            Some(kr_worker::testing::order_stamp(COMMAND_READING)),
         )
         .expect("the command is recorded");
-    journal
-        .host_events()
-        .expect("the rows read")
-        .into_iter()
-        .map(|event| (event.kind, event.detail))
-        .collect()
 }
 
 /// KR-REQ-26.06, KR-REQ-23.34, KR-REQ-20.23, KR-ACC-035, KR-REQ-18.01: a device paired with the
@@ -3305,12 +3360,15 @@ async fn a_device_at_the_door_of_the_updated_host_meets_the_worker_of_the_releas
         0,
         "the control: the inbox holds no notification before the worker records one"
     );
-    let mut rows = rows_this_release_records_of_a_session_s_work();
-    rows.push((
-        "notification".to_owned(),
-        "Normal: the build finished".to_owned(),
-    ));
-    insert_host_events(&host.tree.environment().journal_database(session_id), &rows);
+    let journal = host.tree.environment().journal_database(session_id);
+    record_what_this_release_records_of_a_session_s_work(&journal);
+    insert_host_events(
+        &journal,
+        &[(
+            "notification".to_owned(),
+            "Normal: the build finished".to_owned(),
+        )],
+    );
     let attention = until(
         "the inbox to hold the notification the worker of the release before recorded",
         || async {
@@ -5825,18 +5883,20 @@ async fn the_release_before_reads_a_question_this_release_wrote_while_no_daemon_
         "the session's worker runs while no daemon does"
     );
     ask_in_the_journal(&journal, session_now);
-    insert_host_events(&journal, &rows_this_release_records_of_a_session_s_work());
-    stamp_events(&journal, "host_events");
+    record_what_this_release_records_of_a_session_s_work(&journal);
+    for (sequence, reading) in [(1, TURN_READING), (2, COMMAND_READING)] {
+        assert_eq!(
+            stamp_at(&journal, "host_events", sequence),
+            Some(stored_stamp(reading)),
+            "the host event at sequence {sequence} that the release before is given holds the \
+             stamp that this release's journal wrote with it"
+        );
+    }
     let head = question_feed_head(&journal);
     assert!(head > 0, "the question is in the feed");
     assert_eq!(
-        question_stamp_at(&journal, head),
-        Some((
-            kr_worker::testing::ORDER_STAMP_BOOT_EPOCH
-                .to_be_bytes()
-                .to_vec(),
-            0
-        )),
+        stamp_at(&journal, "question_events", head),
+        Some(stored_stamp(0)),
         "the question row that the release before is given holds the stamp that this release's \
          ledger wrote with it"
     );
@@ -6435,8 +6495,134 @@ async fn a_stored_apply_node_is_held_across_an_update_and_the_rollback_is_refuse
         message.contains("workflows")
             && message.contains(&format!(
                 "schema version {}",
-                kr_automation::store::WORKFLOW_SCHEMA_VERSION
+                kr_automation::store::WORKFLOW_HOLD_SCHEMA_VERSION
             ))
+            && message.contains("reads versions"),
+        "the refusal names the workflows store, its version and what the release before reads: {said}"
+    );
+    assert_eq!(
+        updated.host.daemon_build().await,
+        format!("kr-controller/{}", updated.two.name()),
+        "the daemon of this release still serves"
+    );
+    drop(owner);
+}
+
+/// KR-REQ-25.17: a journal that an authorised rearm raised is refused by the rollback, naming the
+/// workflows store.
+///
+/// A chain runs out and the owner rearms it. The rearm writes the record that ends the chain's
+/// item, which raises the journal to version 10, and the release before reads neither 8 nor 9 nor
+/// 10. The rollback is refused, the refusal names the workflows store and its version, and the
+/// daemon that serves afterwards is the one of this release.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rollback_is_refused_for_a_journal_a_rearm_raised() {
+    use kr_protocol::automation::{
+        WorkflowEnableParams, WorkflowInstallParams, WorkflowRearmParams, WorkflowRunParams,
+        WorkflowRunResult,
+    };
+    use kr_protocol::scalars::U64;
+
+    let updated = Updated::prepare(Setup {
+        network: true,
+        ..Setup::default()
+    })
+    .await
+    .update()
+    .await;
+    let environment = updated.host.tree.environment();
+    let endpoint = environment.controller_endpoint().expect("an endpoint");
+    let environment_id = updated.host.tree.environment_id();
+    let owner = door::Door::pair_the_first_owner(&endpoint, environment_id).await;
+    let mut document = a_definition_of_stored_apply_nodes(owner.grant_id);
+    document.name = "a chain the owner rearms".to_owned();
+    document.nodes = vec![kr_protocol::automation::WorkflowNode {
+        node_id: "notice".to_owned(),
+        action_kind: kr_protocol::automation::WorkflowActionKind::AttentionNotice,
+        action_params: r#"{"summary":"the chain ran"}"#.to_owned(),
+        declared_environment: Nullable::null(),
+    }];
+    let _: kr_protocol::automation::WorkflowInstallResult = a_workflow_mutation(
+        &endpoint,
+        environment_id,
+        Method::WorkflowInstall,
+        &WorkflowInstallParams {
+            workflow_id: document.workflow_id,
+            revision: document.revision,
+            definition: document.clone(),
+            grant_reference: document.grant_reference,
+        },
+    )
+    .await
+    .expect("the daemon installs the definition")
+    .to_typed()
+    .expect("an install result");
+    a_workflow_mutation(
+        &endpoint,
+        environment_id,
+        Method::WorkflowEnable,
+        &WorkflowEnableParams {
+            workflow_id: document.workflow_id,
+            revision: document.revision,
+        },
+    )
+    .await
+    .expect("the daemon enables it");
+    let run: WorkflowRunResult = a_workflow_mutation(
+        &endpoint,
+        environment_id,
+        Method::WorkflowRun,
+        &WorkflowRunParams {
+            workflow_id: document.workflow_id,
+            revision: document.revision,
+            event_id: "evt-root".to_owned(),
+            event_type: "manual".to_owned(),
+            event_payload: Nullable::null(),
+        },
+    )
+    .await
+    .expect("the run is admitted")
+    .to_typed()
+    .expect("a run result");
+
+    // The chain runs out, as a breached ceiling leaves it, and the owner rearms it.
+    let journal = rusqlite::Connection::open(workflows_database_of(&environment))
+        .expect("the workflow journal opens");
+    journal
+        .busy_timeout(Duration::from_secs(30))
+        .expect("waits for the daemon's writes");
+    journal
+        .execute(
+            "UPDATE causal_budgets SET exhausted = 1, paused = 1 WHERE causal_root_id = ?1",
+            [run.causal_root_id.to_string()],
+        )
+        .expect("the chain's budget is run out");
+    drop(journal);
+    a_workflow_mutation(
+        &endpoint,
+        environment_id,
+        Method::WorkflowRearm,
+        &WorkflowRearmParams {
+            causal_root_id: run.causal_root_id,
+            grant_reference: owner.grant_id,
+            generation: U64::new(0),
+        },
+    )
+    .await
+    .expect("the owner rearms the chain");
+
+    updated.puts_the_stores_back_for_the_release_before();
+    let (output, said) = updated.host.kr_json(&["host", "rollback", "--json"]);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "the rollback is refused: {said} {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let message = said["message"].as_str().unwrap_or_default().to_owned();
+    assert!(
+        message.contains("workflows")
+            && message.contains("schema version 10")
             && message.contains("reads versions"),
         "the refusal names the workflows store, its version and what the release before reads: {said}"
     );
@@ -7963,4 +8149,156 @@ async fn the_release_before_starts_over_the_backup_store_this_release_wrote_at_v
         deletions,
         "and the deletion rows are as they were"
     );
+}
+
+/// Writes the configuration document of `host`'s daemon by hand, at the oldest version every release
+/// reads, with `platform_proxy` set to the JSON text `member` in `network` when one is given.
+fn write_a_document_by_hand(host: &Host, member: Option<&str>) {
+    let network = member.map_or_else(String::new, |value| {
+        format!(r#", "network": {{"platform_proxy": {value}}}"#)
+    });
+    let path = kr_worker::config::document_path(&host.tree.environment());
+    std::fs::create_dir_all(path.parent().expect("the document has a directory"))
+        .expect("the state directory");
+    kr_ipc::paths::write_owner_only_file(
+        &path,
+        format!(r#"{{"version": 1, "revision": 1{network}}}"#).as_bytes(),
+    )
+    .expect("the configuration document");
+}
+
+/// Starts `program` as `host`'s daemon and waits for it to end, which a daemon that refuses to start
+/// does; returns the daemon's log. A daemon that is still serving at the watchdog's deadline fails
+/// the case, and its own handle ends it.
+fn a_daemon_that_ends_without_serving(host: &Host, program: &Path) -> String {
+    let arguments = host.daemon_arguments();
+    let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+    let log = host.tree.root().join("daemon-refused.log");
+    let file = std::fs::File::create(&log).expect("the daemon's log");
+    let mut command = host.command(program, &arguments);
+    command.current_dir(host.tree.root());
+    let mut child = command
+        .stdin(std::process::Stdio::null())
+        .stdout(file.try_clone().expect("duplicates the log"))
+        .stderr(file)
+        .spawn()
+        .expect("the daemon starts");
+    let begun = std::time::Instant::now();
+    loop {
+        if let Some(status) = child.try_wait().expect("asks after the daemon") {
+            assert!(!status.success(), "the daemon ended as a success");
+            return std::fs::read_to_string(&log).unwrap_or_default();
+        }
+        if begun.elapsed() > LIVENESS_DEADLINE {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("the daemon serves over a document it cannot read");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+/// KR-REQ-10.02, layer 1, a check of what the release before did: the release before reads a
+/// document that holds `network.platform_proxy`, set to `null`, `false` or `true`, as one with a
+/// member it does not know. Its daemon starts in the fail-closed state, which answers on the local
+/// socket and starts no session; the same document without the member is the control, and a session
+/// is made. It runs no code of this build's writer: the omission of an unset key is the case of the
+/// document's own reader.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_release_before_fails_closed_over_a_document_that_holds_the_platform_proxy_switch() {
+    for member in [None, Some("null"), Some("false"), Some("true")] {
+        let one = previous().assembled(1);
+        let mut host = Host::bare();
+        host.install(&one);
+        write_a_document_by_hand(&host, member);
+        let controller = host.store.stable(Program::Controller);
+        host.start_daemon(&controller).await;
+        let kr = host.program(one.name(), Program::Kr);
+        let said = format!("a document with the member {member:?}");
+        let machine = host.run(&kr, &["--json", "host", "machine"]);
+        assert!(
+            machine.status.success(),
+            "{said}: the local socket answers: {}",
+            String::from_utf8_lossy(&machine.stderr)
+        );
+        let cwd = host.tree.root().display().to_string();
+        let created = host.run(
+            &kr,
+            &[
+                "new",
+                "--shell-mode",
+                "native_compat",
+                "--invisible",
+                "--headless",
+                "--cwd",
+                &cwd,
+                "--shell",
+                &default_shell(),
+                "--startup",
+                "interactive",
+                "--json",
+            ],
+        );
+        assert_eq!(
+            created.status.success(),
+            member.is_none(),
+            "{said}: a session is made only by a host that can use its document: {}{}",
+            String::from_utf8_lossy(&created.stdout),
+            String::from_utf8_lossy(&created.stderr)
+        );
+    }
+}
+
+/// KR-REQ-10.02, layer 2, a check of what the release before did, with a copy of the accepted
+/// document that this case builds by hand at the document version every release reads: the release
+/// before does not start over a registry whose accepted copy holds `network.platform_proxy`, `false`
+/// or `true`, and serves nothing. The control is a hand-built copy with no member (what this build
+/// writes for an unset key), over which it starts. The registry stays at the schema version the
+/// release before wrote.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_release_before_does_not_start_over_an_accepted_copy_that_holds_the_platform_proxy_switch()
+ {
+    let one = previous().assembled(1);
+    let mut host = Host::bare();
+    host.install(&one);
+    write_a_document_by_hand(&host, None);
+    let controller = host.store.stable(Program::Controller);
+    host.start_daemon(&controller).await;
+    assert!(
+        host.stop_the_daemon().await,
+        "the daemon of the release before ends"
+    );
+    let registry = host.tree.environment().registry_database();
+    let schema = |path: &Path| -> i64 {
+        rusqlite::Connection::open(path)
+            .expect("the registry")
+            .query_row("SELECT version FROM schema_version", [], |row| row.get(0))
+            .expect("the version")
+    };
+    let written_by_the_release_before = schema(&registry);
+    for (member, starts) in [(Some("false"), false), (Some("true"), false), (None, true)] {
+        let network = member.map_or_else(String::new, |value| {
+            format!(r#", "network": {{"platform_proxy": {value}}}"#)
+        });
+        // A copy built by hand and not written by any release: the name of the case says so.
+        let copy = format!(r#"{{"version": 1, "revision": 3{network}}}"#);
+        rusqlite::Connection::open(&registry)
+            .expect("the registry")
+            .execute(
+                "UPDATE environment SET accepted_revision = 3, accepted_document = ?1",
+                [&copy],
+            )
+            .expect("the hand-built copy replaces the accepted one");
+        if starts {
+            host.start_daemon(&controller).await;
+            assert!(host.stop_the_daemon().await, "the daemon ends");
+        } else {
+            a_daemon_that_ends_without_serving(&host, &controller);
+        }
+        assert_eq!(
+            schema(&registry),
+            written_by_the_release_before,
+            "the member {member:?}: the registry is as the release before wrote it"
+        );
+    }
 }

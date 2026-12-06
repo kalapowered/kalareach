@@ -562,19 +562,98 @@ impl Stall {
 #[cfg(feature = "testing")]
 pub const ORDER_STAMP_BOOT_EPOCH: u64 = 0x0102_0304_0506_0708;
 
+/// The order clock a test hands a broker or a session, reading `clock` in the boot
+/// [`ORDER_STAMP_BOOT_EPOCH`] names. This is the one way a test makes the clock the worker's
+/// notices are stamped from.
+#[cfg(feature = "testing")]
+#[must_use]
+pub fn order_clock(
+    clock: std::sync::Arc<dyn kr_ipc::clock::SharedClock>,
+) -> crate::production::OrderClock {
+    crate::production::OrderClock::new(
+        clock,
+        kr_protocol::ids::BootEpoch::new(ORDER_STAMP_BOOT_EPOCH),
+    )
+}
+
 /// A stamp of the order counter at `reading_ms` milliseconds into the boot
 /// [`ORDER_STAMP_BOOT_EPOCH`] names, made as the worker makes one: by reading a clock that stands
-/// there. This is the one way a test makes the stamp a question is created with.
+/// there. This is the one way a test makes the stamp a record is stored with.
 #[cfg(feature = "testing")]
 #[must_use]
 pub fn order_stamp(reading_ms: u64) -> crate::production::OrderStamp {
     let clock = kr_ipc::clock::ManualSharedClock::new();
     clock.advance(std::time::Duration::from_millis(reading_ms));
-    crate::production::OrderClock::new(
-        std::sync::Arc::new(clock),
-        kr_protocol::ids::BootEpoch::new(ORDER_STAMP_BOOT_EPOCH),
-    )
-    .stamp()
+    order_clock(std::sync::Arc::new(clock)).stamp()
+}
+
+/// One read of a [`WatchedClock`]'s order counter: what it returned, and whether the queue the
+/// clock watches was empty at that moment, where it watches one.
+#[cfg(feature = "testing")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OrderRead {
+    /// What the read returned.
+    pub reading: u64,
+    /// Whether the watched queue held nothing when the read was made.
+    pub queue_was_empty: Option<bool>,
+}
+
+/// A clock that gives each read of its order counter a reading of its own, and records the read
+/// with whether a queue of notices was empty at that moment. A notice's stamp is read before the
+/// notice is in the queue, so a read that finds the queue empty is one that came first.
+#[cfg(feature = "testing")]
+#[derive(Debug, Default)]
+pub struct WatchedClock {
+    queue: Option<std::sync::Arc<crate::notices::SessionNotices>>,
+    reads: std::sync::Mutex<Vec<OrderRead>>,
+}
+
+#[cfg(feature = "testing")]
+impl WatchedClock {
+    /// The readings it gives start here and grow by one at each read.
+    pub const FIRST_READING: u64 = 40_000;
+
+    /// A clock that watches `queue`, where there is one.
+    #[must_use]
+    pub fn new(
+        queue: Option<std::sync::Arc<crate::notices::SessionNotices>>,
+    ) -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self {
+            queue,
+            reads: std::sync::Mutex::default(),
+        })
+    }
+
+    /// Every read of the order counter, in the order they were made.
+    #[must_use]
+    pub fn reads(&self) -> Vec<OrderRead> {
+        self.reads
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+}
+
+#[cfg(feature = "testing")]
+impl kr_ipc::clock::SharedClock for WatchedClock {
+    fn boot_elapsed_ms(&self) -> u64 {
+        0
+    }
+
+    fn order_elapsed_ms(&self) -> u64 {
+        // The queue is read before the log is taken: its lock is a leaf and holds no other.
+        let queue_was_empty = self.queue.as_ref().map(|queue| queue.is_empty());
+        let mut reads = self
+            .reads
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let reading = Self::FIRST_READING + reads.len() as u64;
+        reads.push(OrderRead {
+            reading,
+            queue_was_empty,
+        });
+        reading
+    }
 }
 
 /// Where this crate's own unit tests hold an opener of a store inside the guarded add of the two
@@ -898,5 +977,304 @@ pub fn settle_written_input(session: &Session, batches: &[InputBatch]) {
     let domain = shared.lock();
     for batch in batches {
         domain.settle_written(batch);
+    }
+}
+
+// What a harness that drives the descriptor receipt or the helper by hand names: the control
+// buffer's size, what the receipt answers and why it refuses, and the helper with the rooms, the
+// reservations and the readings of its calls. No program of the product reads them through this
+// module.
+#[cfg(all(unix, feature = "testing"))]
+pub use crate::acp::ops::seams::{CreationSeams, Installed as CreationSeamsInstalled};
+#[cfg(all(unix, feature = "testing"))]
+pub use crate::acp::receipt::seam::Armed as ReceiptPauseArmed;
+#[cfg(unix)]
+pub use crate::acp::receipt::{RIGHTS_ROOM, Received, Refusal};
+#[cfg(feature = "testing")]
+pub use crate::helper::ThreadFault;
+pub use crate::helper::{Ends, HELPER_ROOM, Helper, Reading, Refused, Reservation, Rooms, Within};
+#[cfg(feature = "testing")]
+pub use pauses::{PAUSE_MAX, Pause, Releasing, StartLockHold};
+
+/// Makes a helper that draws on rooms of its own, for a harness that drives the descriptor receipt
+/// by hand.
+#[must_use]
+pub fn helper() -> Helper {
+    Helper::new(&Rooms::new(HELPER_ROOM))
+}
+
+/// A runtime that a harness owns, which ends in a bounded time however a task of its own behaves.
+///
+/// Dropping a runtime waits for every blocking task it holds, and a task that waits for something
+/// that never comes holds the drop for good. This one gives its blocking tasks [`RUNTIME_END`] and
+/// then lets the process carry them.
+#[cfg(feature = "testing")]
+#[derive(Debug)]
+pub struct OwnedRuntime {
+    runtime: Option<tokio::runtime::Runtime>,
+}
+
+#[cfg(feature = "testing")]
+impl OwnedRuntime {
+    /// Makes a runtime with one worker thread.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the runtime cannot be built.
+    #[must_use]
+    pub fn new() -> Self {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        Self {
+            runtime: Some(runtime),
+        }
+    }
+
+    /// Runs `work` on the runtime's pool of blocking threads.
+    ///
+    /// # Panics
+    ///
+    /// Panics after the runtime has been dropped, which cannot be reached through `&self`.
+    pub fn spawn_blocking(&self, work: impl FnOnce() + Send + 'static) {
+        let runtime = self.runtime.as_ref().expect("the runtime is alive");
+        drop(runtime.spawn_blocking(work));
+    }
+}
+
+#[cfg(feature = "testing")]
+impl Drop for OwnedRuntime {
+    fn drop(&mut self) {
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown_timeout(RUNTIME_END);
+        }
+    }
+}
+
+#[cfg(feature = "testing")]
+impl Default for OwnedRuntime {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// How long an [`OwnedRuntime`] waits for its blocking tasks when it is dropped.
+#[cfg(feature = "testing")]
+pub const RUNTIME_END: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Receives one hand-over from `socket` as the receipt does, for a harness that drives the receipt
+/// by hand. `rights_room` is the size of the control buffer, in descriptors; [`RIGHTS_ROOM`] is the
+/// one the worker uses.
+///
+/// # Errors
+///
+/// Returns the reason the receipt took no descriptor.
+#[cfg(unix)]
+pub async fn receive_descriptors(
+    socket: &tokio::net::UnixStream,
+    helper: &Helper,
+    deadline: tokio::time::Instant,
+    rights_room: usize,
+) -> Result<Received, Refusal> {
+    crate::acp::receipt::receive(socket, helper, deadline, rights_room).await
+}
+
+/// What a launcher's first frame said, for a harness that reads a connection's opening by hand: the
+/// wire version, the release, and the hello as it was sent. Answers nothing for any other opening.
+#[cfg(unix)]
+#[must_use]
+pub fn presented_launcher(
+    opening: &crate::broker::attach::Opening,
+) -> Option<(u32, Option<String>, serde_json::Value)> {
+    match opening {
+        crate::broker::attach::Opening::Acp(presented) => {
+            let (wire, release) = presented.build();
+            Some((wire, release.map(str::to_owned), presented.hello().clone()))
+        }
+        _ => None,
+    }
+}
+
+/// Holds the receipt still while it reads, after the read and before the last descriptor is marked
+/// close-on-exec, until `pause` is released or the returned value is dropped, for a harness.
+#[cfg(all(unix, feature = "testing"))]
+#[must_use]
+pub fn arm_receipt_pause(pause: std::sync::Arc<Pause>) -> ReceiptPauseArmed {
+    crate::acp::receipt::seam::arm(pause)
+}
+
+/// Holds the creations of the program at `program` at `seams`, until the returned value is
+/// dropped, for a harness. A creation of any other program is not held.
+#[cfg(all(unix, feature = "testing"))]
+#[must_use]
+pub fn install_creation_seams(
+    program: &std::path::Path,
+    seams: CreationSeams,
+) -> CreationSeamsInstalled {
+    crate::acp::ops::seams::install(program, seams)
+}
+
+/// How many callers have found the start lock held, each counted once, for a harness. A case reads
+/// it before and after, and takes the difference.
+#[cfg(feature = "testing")]
+#[must_use]
+pub fn start_lock_busy() -> usize {
+    crate::inheriting::busy()
+}
+
+/// The start lock held by a harness that stands in for a launch's window. It is never `Send`, and
+/// the lock is let go of when it is dropped.
+#[cfg(windows)]
+#[derive(Debug)]
+pub struct StartWindow {
+    _guard: crate::inheriting::StartGuard,
+}
+
+/// Takes the start lock, waiting for it without a bound, for a harness that holds a launch's window
+/// open while it watches a start that must wait for it. Windows only.
+#[cfg(windows)]
+#[must_use]
+pub fn inheriting() -> StartWindow {
+    StartWindow {
+        _guard: crate::inheriting::inheriting(),
+    }
+}
+
+#[cfg(feature = "testing")]
+mod pauses {
+    use std::sync::{Arc, Condvar, Mutex, PoisonError};
+    use std::time::Duration;
+
+    /// The longest a [`Pause`] holds the product still, so that a case that fails first leaves no
+    /// thread held for good.
+    pub const PAUSE_MAX: Duration = Duration::from_secs(10);
+
+    #[derive(Debug, Default)]
+    struct State {
+        arrived: bool,
+        released: bool,
+    }
+
+    /// A place where a harness holds the product still, on a `std` condition variable that waits
+    /// by `wait_timeout`, never without a bound.
+    #[derive(Debug, Default)]
+    pub struct Pause {
+        state: Mutex<State>,
+        changed: Condvar,
+    }
+
+    impl Pause {
+        /// Makes a pause that holds nothing until the product arrives at it.
+        #[must_use]
+        pub fn new() -> Arc<Self> {
+            Arc::new(Self::default())
+        }
+
+        /// Called by the product at the place: says that it arrived, and waits until the pause is
+        /// released, at most [`PAUSE_MAX`]. Only the first arrival is held, and a pause that was
+        /// released holds nothing.
+        pub(crate) fn hold(&self) {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if state.arrived {
+                return;
+            }
+            state.arrived = true;
+            self.changed.notify_all();
+            let _ = self
+                .changed
+                .wait_timeout_while(state, PAUSE_MAX, |state| !state.released)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+
+        /// Whether the product has arrived at the place.
+        #[must_use]
+        pub fn arrived(&self) -> bool {
+            self.state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .arrived
+        }
+
+        /// Lets the product go on, now and for every later arrival.
+        pub fn release(&self) {
+            self.state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .released = true;
+            self.changed.notify_all();
+        }
+
+        /// A value that releases the pause when it is dropped, however the case ends.
+        #[must_use]
+        pub fn releasing(self: &Arc<Self>) -> Releasing {
+            Releasing(Arc::clone(self))
+        }
+    }
+
+    /// Releases its pause when it is dropped.
+    #[derive(Debug)]
+    pub struct Releasing(Arc<Pause>);
+
+    impl Drop for Releasing {
+        fn drop(&mut self) {
+            self.0.release();
+        }
+    }
+
+    /// A thread of a harness that takes the start lock and holds it, for a case that makes a start
+    /// wait for the lock.
+    #[derive(Debug)]
+    pub struct StartLockHold {
+        pause: Arc<Pause>,
+        thread: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl StartLockHold {
+        /// Starts the thread, which takes the lock and holds it until the hold is released or
+        /// [`PAUSE_MAX`] has passed. The lock is taken by then or not at all.
+        ///
+        /// # Panics
+        ///
+        /// Panics when the thread cannot be started.
+        #[must_use]
+        pub fn take() -> Self {
+            let pause = Pause::new();
+            let held = Arc::clone(&pause);
+            let thread = std::thread::Builder::new()
+                .name("start-lock-hold".to_owned())
+                .spawn(move || {
+                    let by = std::time::Instant::now() + PAUSE_MAX;
+                    if let Ok(_taken) = crate::inheriting::inheriting_by(by) {
+                        held.hold();
+                    }
+                })
+                .expect("a thread for the hold");
+            Self {
+                pause,
+                thread: Some(thread),
+            }
+        }
+
+        /// Whether the lock is held now.
+        #[must_use]
+        pub fn taken(&self) -> bool {
+            self.pause.arrived()
+        }
+
+        /// Lets the lock go.
+        pub fn release(&self) {
+            self.pause.release();
+        }
+    }
+
+    impl Drop for StartLockHold {
+        fn drop(&mut self) {
+            self.pause.release();
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+        }
     }
 }

@@ -294,6 +294,11 @@ impl SharingService {
     /// cannot get the grant written. Then the delegation rule, then owner confirmation, then the
     /// two writes.
     ///
+    /// The session's worker is not looked at here: the gate on a share for a session whose worker
+    /// the host does not hold is in the controller's `grant.create`, not in this type or the store.
+    /// A caller must run that check first (`grant.create` does, before it asks the worker for
+    /// anything), or the grant is written for a session the host cannot answer for.
+    ///
     /// # Errors
     ///
     /// Returns [`ControllerError::PermissionDenied`] when the issuer accepted a different set of
@@ -566,6 +571,7 @@ impl SharingService {
         invitation_id: InvitationId,
         device_id: DeviceId,
         now_ms: u64,
+        reached: &std::collections::BTreeSet<kr_protocol::ids::SessionId>,
         still_admitted: impl FnOnce() -> Result<()>,
         claim: Option<&crate::grants::ClaimHold>,
     ) -> Result<Grant> {
@@ -574,6 +580,7 @@ impl SharingService {
             device_id,
             now_ms,
             &self.boot,
+            reached,
             still_admitted,
             claim,
         )
@@ -644,6 +651,7 @@ impl SharingService {
             &replacement,
             write.now_ms,
             &self.boot,
+            write.reached,
             |source| {
                 still_admitted()?;
                 // Again, inside the transaction. The check above happened before the store's lock

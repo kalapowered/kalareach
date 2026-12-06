@@ -16,8 +16,12 @@
 //! establish a live binding. The validator enforces that distinction rather than leaving it to
 //! prose.
 
+use kr_protocol::capability::{
+    Digest, Identity, Reason, Record, Rule, Source, State, Subject, Trigger, Version, View,
+    ViewError, Violation,
+};
 use kr_protocol::ids::{CapabilityId, CapabilityRevision, EnvironmentId};
-use kr_protocol::scalars::{CanonicalSet, Nullable, TimestampMs};
+use kr_protocol::scalars::{CanonicalSet, Digest256, Nullable, TimestampMs};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -311,7 +315,7 @@ impl EvidenceSource {
     /// Returns true when this source can establish that a capability works on this host.
     #[must_use]
     pub const fn can_establish_qualified(self) -> bool {
-        matches!(self, Self::HostProbe | Self::LiveBinding)
+        record_source(self).can_establish_qualified()
     }
 
     /// Returns true when this source can establish that a version was qualified.
@@ -320,10 +324,7 @@ impl EvidenceSource {
     /// under review, not evidence for it.
     #[must_use]
     pub const fn can_establish_version_qualified(self) -> bool {
-        matches!(
-            self,
-            Self::HostProbe | Self::LiveBinding | Self::SignedRecord
-        )
+        record_source(self).can_establish_version_qualified()
     }
 }
 
@@ -472,40 +473,274 @@ impl CapabilityEvidence {
     /// establish, when an unusable state carries no user-facing reason, or when nothing would ever
     /// invalidate the record.
     pub fn validate(&self) -> Result<(), EvidenceError> {
-        if self.state == CapabilityState::VersionQualified
-            && !self.source.can_establish_version_qualified()
-        {
-            return Err(EvidenceError::DeclaredQualification);
-        }
-        // A signed record came from a profile, whatever it says. Without the profile's digest,
-        // the `profile_changed` trigger has nothing to compare against, so the record never goes
-        // stale.
-        if (self.source == EvidenceSource::SignedRecord
-            || self
-                .invalidated_by
-                .contains(&InvalidationTrigger::ProfileChanged))
-            && self.identity.profile_digest.0.is_none()
-        {
-            return Err(EvidenceError::MissingProfileIdentity);
-        }
-        if self.state.is_usable() && !self.source.can_establish_qualified() {
-            return Err(EvidenceError::UnqualifiedSource {
+        match Record::from(self).first_violation(&VALIDATE_ORDER) {
+            None => Ok(()),
+            Some(Violation::DeclaredQualification) => Err(EvidenceError::DeclaredQualification),
+            Some(Violation::MissingProfileIdentity) => Err(EvidenceError::MissingProfileIdentity),
+            Some(Violation::UnqualifiedSource { .. }) => Err(EvidenceError::UnqualifiedSource {
                 source_name: match self.source {
+                    EvidenceSource::HostProbe => "host probe",
+                    EvidenceSource::LiveBinding => "live binding",
                     EvidenceSource::SignedRecord => "signed catalogue",
                     EvidenceSource::PackageDeclaration => "package declaration",
-                    EvidenceSource::HostProbe | EvidenceSource::LiveBinding => unreachable!(
-                        "a host probe and a live binding can establish a qualified state"
-                    ),
                 },
-            });
+            }),
+            Some(Violation::MissingReason { .. }) => {
+                Err(EvidenceError::MissingDisabledReason { state: self.state })
+            }
+            Some(Violation::NoInvalidation) => Err(EvidenceError::NoInvalidationTrigger),
         }
-        if !self.state.is_usable() && self.disabled_reason.0.is_none() {
-            return Err(EvidenceError::MissingDisabledReason { state: self.state });
+    }
+}
+
+/// The order in which this shape reports the rule a record breaks first.
+const VALIDATE_ORDER: [Rule; 5] = [
+    Rule::DeclaredQualification,
+    Rule::MissingProfileIdentity,
+    Rule::UnqualifiedSource,
+    Rule::MissingReason,
+    Rule::NoInvalidation,
+];
+
+const fn record_state(state: CapabilityState) -> State {
+    match state {
+        CapabilityState::QualifiedAvailable => State::QualifiedAvailable,
+        CapabilityState::VersionQualified => State::VersionQualified,
+        CapabilityState::MissingInstallation => State::MissingInstallation,
+        CapabilityState::PermissionRequired => State::PermissionRequired,
+        CapabilityState::Incompatible => State::Incompatible,
+        CapabilityState::TemporarilyUnavailable => State::TemporarilyUnavailable,
+        CapabilityState::NotTested => State::NotTested,
+    }
+}
+
+const fn state_of(state: State) -> CapabilityState {
+    match state {
+        State::QualifiedAvailable => CapabilityState::QualifiedAvailable,
+        State::VersionQualified => CapabilityState::VersionQualified,
+        State::MissingInstallation => CapabilityState::MissingInstallation,
+        State::PermissionRequired => CapabilityState::PermissionRequired,
+        State::Incompatible => CapabilityState::Incompatible,
+        State::TemporarilyUnavailable => CapabilityState::TemporarilyUnavailable,
+        State::NotTested => CapabilityState::NotTested,
+    }
+}
+
+const fn record_source(source: EvidenceSource) -> Source {
+    match source {
+        EvidenceSource::HostProbe => Source::HostProbe,
+        EvidenceSource::LiveBinding => Source::LiveBinding,
+        EvidenceSource::SignedRecord => Source::SignedRecord,
+        EvidenceSource::PackageDeclaration => Source::PackageDeclaration,
+    }
+}
+
+const fn record_trigger(trigger: InvalidationTrigger) -> Trigger {
+    match trigger {
+        InvalidationTrigger::BinaryChanged => Trigger::BinaryChanged,
+        InvalidationTrigger::BindingChanged => Trigger::BindingChanged,
+        InvalidationTrigger::SchemaChanged => Trigger::SchemaChanged,
+        InvalidationTrigger::OsPermissionChanged => Trigger::OsPermissionChanged,
+        InvalidationTrigger::DesktopGenerationChanged => Trigger::DesktopGenerationChanged,
+        InvalidationTrigger::ProfileChanged => Trigger::ProfileChanged,
+    }
+}
+
+/// Reads a digest as the record holds it.
+fn record_digest(digest: &Nullable<PayloadDigest>) -> Option<Digest256> {
+    digest
+        .0
+        .map(|digest| Digest256::from_bytes(*digest.as_bytes()))
+}
+
+impl From<&CapabilityEvidence> for Record {
+    fn from(evidence: &CapabilityEvidence) -> Self {
+        let text =
+            |label: &Nullable<Label>| label.0.as_ref().map(|label| label.as_str().to_owned());
+        let identity = &evidence.identity;
+        Self {
+            capability_id: evidence.capability_id.clone(),
+            capability_version: Version::Text(evidence.capability_version.to_string()),
+            subject: Subject {
+                environment_id: Some(evidence.subject.environment_id),
+                application: text(&evidence.subject.application),
+                terminal: text(&evidence.subject.terminal),
+                desktop_generation: text(&evidence.subject.desktop_generation),
+                ..Subject::default()
+            },
+            revision: evidence.revision,
+            state: record_state(evidence.state),
+            source: record_source(evidence.source),
+            identity: Identity {
+                binary_digest: record_digest(&identity.binary_digest),
+                schema_version: identity.schema_version.0.as_ref().map(ToString::to_string),
+                plugin_id: identity
+                    .plugin_id
+                    .0
+                    .as_ref()
+                    .map(|id| id.as_str().to_owned()),
+                package_digest: record_digest(&identity.package_digest).map(Digest::Bytes),
+                publisher_id: identity
+                    .publisher_id
+                    .0
+                    .as_ref()
+                    .map(|id| id.as_str().to_owned()),
+                profile_digest: record_digest(&identity.profile_digest).map(Digest::Bytes),
+                binding_revision: identity.binding_revision.0.map(CapabilityRevision::get),
+                ..Identity::default()
+            },
+            invalidated_by: evidence
+                .invalidated_by
+                .iter()
+                .copied()
+                .map(record_trigger)
+                .collect(),
+            disabled_reason: evidence
+                .disabled_reason
+                .0
+                .as_ref()
+                .map(|reason| Reason::Plain(reason.as_str().to_owned())),
+            observed_at: evidence.observed_at,
         }
-        if self.invalidated_by.is_empty() {
-            return Err(EvidenceError::NoInvalidationTrigger);
-        }
-        Ok(())
+    }
+}
+
+const fn source_of(source: Source) -> Option<EvidenceSource> {
+    match source {
+        Source::HostProbe => Some(EvidenceSource::HostProbe),
+        Source::LiveBinding => Some(EvidenceSource::LiveBinding),
+        Source::SignedRecord => Some(EvidenceSource::SignedRecord),
+        Source::PackageDeclaration => Some(EvidenceSource::PackageDeclaration),
+        Source::PlatformQuery | Source::NotProbed => None,
+    }
+}
+
+const fn trigger_of(trigger: Trigger) -> Option<InvalidationTrigger> {
+    match trigger {
+        Trigger::BinaryChanged => Some(InvalidationTrigger::BinaryChanged),
+        Trigger::BindingChanged => Some(InvalidationTrigger::BindingChanged),
+        Trigger::SchemaChanged => Some(InvalidationTrigger::SchemaChanged),
+        Trigger::OsPermissionChanged => Some(InvalidationTrigger::OsPermissionChanged),
+        Trigger::DesktopGenerationChanged => Some(InvalidationTrigger::DesktopGenerationChanged),
+        Trigger::ProfileChanged => Some(InvalidationTrigger::ProfileChanged),
+        Trigger::WorkerProfile => None,
+    }
+}
+
+fn invalid(member: &'static str, text: &str) -> ViewError {
+    ViewError::Invalid {
+        view: View::Sdk,
+        member,
+        text: text.to_owned(),
+    }
+}
+
+fn label_of(member: &'static str, text: &Option<String>) -> Result<Nullable<Label>, ViewError> {
+    Ok(Nullable(
+        text.as_deref()
+            .map(|text| Label::new(text).map_err(|_| invalid(member, text)))
+            .transpose()?,
+    ))
+}
+
+fn payload_digest(digest: &Option<Digest256>) -> Nullable<PayloadDigest> {
+    Nullable(digest.map(|digest| PayloadDigest::from_bytes(*digest.as_bytes())))
+}
+
+/// A package or profile digest of the record, for the SDK's shape, which carries only 32 bytes.
+fn named_digest(
+    member: &'static str,
+    digest: &Option<Digest>,
+) -> Result<Nullable<PayloadDigest>, ViewError> {
+    let bytes = digest
+        .as_ref()
+        .map(|digest| {
+            digest
+                .bytes()
+                .ok_or_else(|| invalid(member, &digest.to_text()))
+        })
+        .transpose()?;
+    Ok(payload_digest(&bytes))
+}
+
+impl TryFrom<&Record> for CapabilityEvidence {
+    type Error = ViewError;
+
+    fn try_from(record: &Record) -> Result<Self, ViewError> {
+        let view = View::Sdk;
+        let environment_id = record
+            .subject
+            .environment_id
+            .ok_or(ViewError::NoEnvironment { view })?;
+        let version = match &record.capability_version {
+            Version::Text(text) => PackageVersion::parse(text)
+                .map_err(|_| ViewError::NotSemver { text: text.clone() })?,
+            Version::Number(_) => return Err(ViewError::NumberVersion { view }),
+        };
+        let disabled_reason = match &record.disabled_reason {
+            None => Nullable::null(),
+            Some(Reason::Plain(text)) => Nullable::some(
+                DisabledReason::new(text).map_err(|_| invalid("disabled_reason", text))?,
+            ),
+            Some(Reason::Composed(_)) => return Err(ViewError::ComposedReason { view }),
+        };
+        let identity = &record.identity;
+        let schema_version = identity
+            .schema_version
+            .as_deref()
+            .map(|text| PackageVersion::parse(text).map_err(|_| invalid("schema_version", text)))
+            .transpose()?;
+        let plugin_id = identity
+            .plugin_id
+            .as_deref()
+            .map(|text| PluginId::new(text).map_err(|_| invalid("plugin_id", text)))
+            .transpose()?;
+        let publisher_id = identity
+            .publisher_id
+            .as_deref()
+            .map(|text| PublisherId::new(text).map_err(|_| invalid("publisher_id", text)))
+            .transpose()?;
+        let invalidated_by = record
+            .invalidated_by
+            .iter()
+            .map(|trigger| {
+                trigger_of(*trigger).ok_or(ViewError::Trigger {
+                    view,
+                    trigger: *trigger,
+                })
+            })
+            .collect::<Result<CanonicalSet<_>, _>>()?;
+        Ok(Self {
+            capability_id: record.capability_id.clone(),
+            capability_version: version,
+            subject: EvidenceSubject {
+                environment_id,
+                application: label_of("application", &record.subject.application)?,
+                terminal: label_of("terminal", &record.subject.terminal)?,
+                desktop_generation: label_of(
+                    "desktop_generation",
+                    &record.subject.desktop_generation,
+                )?,
+            },
+            identity: SubjectIdentity {
+                binary_digest: payload_digest(&identity.binary_digest),
+                schema_version: Nullable(schema_version),
+                plugin_id: Nullable(plugin_id),
+                package_digest: named_digest("package_digest", &identity.package_digest)?,
+                publisher_id: Nullable(publisher_id),
+                profile_digest: named_digest("profile_digest", &identity.profile_digest)?,
+                binding_revision: Nullable(identity.binding_revision.map(CapabilityRevision::new)),
+            },
+            revision: record.revision,
+            state: state_of(record.state),
+            source: source_of(record.source).ok_or(ViewError::Source {
+                view,
+                evidence_source: record.source,
+            })?,
+            invalidated_by,
+            disabled_reason,
+            observed_at: record.observed_at,
+        })
     }
 }
 

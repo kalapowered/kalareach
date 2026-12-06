@@ -1,18 +1,28 @@
-//! The start of the security library, made once by a program that uses it.
+//! The start check of the security library, made once by a program that calls it.
 //!
-//! A library that cannot start must stop the program that links it before the program does any
-//! work of its own, and say so in plain words. [`start`] is the one place that starts the library
-//! for a program. A program calls it before its commands read, write or connect, with ahead of it
-//! no more than the steps named below for `kr`, and stops with the failure's
+//! A program that makes the check stops before it does any work of its own when the library cannot
+//! start, and says so in plain words. [`start`] is the one place that makes the check for a
+//! program. A program calls it after the steps named below for that program and before its
+//! commands read, write or connect, and stops with the failure's
 //! [`status`](StartFailure::status) and [`sentence`](StartFailure::sentence) when it returns an
 //! error. A failed start is cached for the life of the process, so asking again cannot succeed: the
 //! person's way on is to run the program again.
 //!
-//! Only `kr` calls it so far. It does so after it has taken its release hold, read its arguments
-//! and, for a package manager's copy, handed the commands that recover from a release the current
-//! one refuses to the store's current release, and before it admits itself to a store or runs any
-//! other command. The other programs of a release do not call it yet; each comes in a later
-//! change.
+//! `kr`, the session worker, the plugin host and the description process call it. The other
+//! programs of a release, the control daemon, `kr-hook` and `kr-attach-guard`, do not: each starts
+//! the library at the first call that needs it, if it makes one. Each of the four that call it does
+//! so after the steps named here, none of which needs the library, and before its own work:
+//!
+//! - `kr` after it has taken its release hold, read its arguments, built its runtime and, for a
+//!   package manager's copy, handed the commands that recover from a release the current one
+//!   refuses to the store's current release, and before it admits itself to a store or runs any
+//!   other command;
+//! - the worker after it has become a session leader, taken its release hold and read its
+//!   arguments, and before it connects to anything;
+//! - the plugin host after it has read its arguments, built its runtime and connected to the
+//!   launcher that started it, which is waiting on that connection and is told why the host stops,
+//!   and before it makes a key, a folder or an endpoint;
+//! - the description process after it has read its arguments, and before it verifies a profile.
 //!
 //! The sentences live here and nowhere else, so that each program that calls it says the same thing
 //! in the same words.
@@ -140,11 +150,11 @@ impl std::error::Error for StartFailure {}
 
 /// Starts the security library, or says why it cannot start.
 ///
-/// A program calls this once, before its commands read, write or connect, and stops when it fails.
-/// Only `kr` does so far, after its release hold, its arguments and, for a package manager's copy,
-/// the handover of the recovery commands; the other programs of a release come in later changes.
-/// A second call in one process only asks an already started library, and in a test build it is
-/// reported as a library call that came before the check.
+/// A program calls this once, after the steps that the module's notes name for it and before its
+/// own work reads, writes or connects, and stops when it fails. `kr`, the session worker, the
+/// plugin host and the description process call it. A second call in one process only asks an
+/// already started library, and in a test build it is reported as a library call that came before
+/// the check.
 ///
 /// # Errors
 ///
@@ -192,7 +202,9 @@ pub(crate) mod seam {
 
     static CALLS: AtomicUsize = AtomicUsize::new(0);
 
-    /// Counts one entry into the library's own start. Every operation of the library enters it.
+    /// Counts one entry into the library's own start. Every public function of the `sodium`
+    /// module enters it, apart from `memzero`, `constant_time_eq`, `stream_push` and `stream_pull`;
+    /// the last two run on a state that `stream_init_push` or `stream_init_pull` made.
     pub fn count() {
         CALLS.fetch_add(1, Ordering::Relaxed);
     }

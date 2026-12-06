@@ -1346,6 +1346,15 @@ pub(super) async fn scripted_on(
         serve_scripted(listener, identity, endpoint_text, script)
     })
     .await;
+    record_worker(&world).await;
+    fake::acknowledged(&world.controller, world.session_id);
+    world
+}
+
+/// Records the world's worker in the daemon's registry, as a worker that has proved itself is, so
+/// that a daemon that starts again on the environment finds the worker by its descriptor and the
+/// registry's row, and reaches it.
+pub(super) async fn record_worker(world: &Silent) {
     let descriptor = &world.worker.descriptor;
     world
         .controller
@@ -1367,8 +1376,6 @@ pub(super) async fn scripted_on(
             Some(&kr_protocol::identity::DesktopBinding::none()),
         )
         .expect("the registry records the worker");
-    fake::acknowledged(&world.controller, world.session_id);
-    world
 }
 
 /// The same world after its daemon was replaced: the one before it has let go of the

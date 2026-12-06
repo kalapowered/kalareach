@@ -48,15 +48,19 @@ jobs:
     # for 2 minutes (it started 238.1 minutes in), and the workspace's tests alone took 10,630
     # seconds (177 minutes) of them. The plan has no build that opens it on Linux, and its rule puts
     # the workspace's tests by themselves in part 1, after the report's own build and fetch (2.2
-    # minutes): 179 minutes of the step's 240, which leaves 61 minutes, 34 percent, of room. Part 2
+    # minutes): from that night's figures, 179 minutes of the step's 240, which left 61 minutes, 34
+    # percent, of room. The night of 5 December measured part 1 itself: its one step, the workspace's
+    # tests, took 13,827 seconds (230 minutes), and the report step used 232 of its 240 minutes
+    # (11:10 to 15:02 UTC), which leaves 8 minutes, 3 percent, of room. Part 2
     # is every other step, the worker's build (127 seconds) first: that build and steps 3 to 31
-    # took 3,526 seconds (59 minutes) on that night, step 32 had run for 125 seconds when the limit
+    # took 3,526 seconds (59 minutes) on 21 November, step 32 had run for 125 seconds when the limit
     # ended it, and steps 33 and 34 did not run, so part 2's time is not fully measured; it also
-    # compiles what part 1's workspace run compiled for it before, which no step of that night
+    # compiles what part 1's workspace run compiled for it before, which no step of 21 November
     # shows, and the first run of the two parts says it. The report's 240 minutes are the limit of
-    # the single job that it was, and the job's own 350 are 10 over the 340 it had before the
-    # summary's four steps took 8 minutes of their own: the steps' limits add up to 344 of the 350.
-    timeout-minutes: 350
+    # the single job that it was, and the job's own 358 are 18 over the 340 it had before the
+    # summary's four steps took 8 minutes of their own and the disk steps 9 more, with 1 minute
+    # over: the steps' limits add up to 353 of the 358.
+    timeout-minutes: 358
     strategy:
       fail-fast: false
       matrix:
@@ -67,6 +71,16 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_INCREMENTAL: "0"
+      # Programs without symbol tables: they are a large part of what each program holds, and the
+      # report builds every suite's programs into one directory. These two lines set the dev and
+      # test profiles, so every program linked in either has no symbol table: the test programs, the
+      # product programs that the cases start, the debug programs that the update suite copies into
+      # the releases it stages, and the report's own program. The release builds of the measurements
+      # and of the plugin components are not among them. A backtrace asked for in a run names no
+      # function; to get the names back, run again without these two lines or rebuild the program
+      # where it failed.
+      CARGO_PROFILE_DEV_STRIP: symbols
+      CARGO_PROFILE_TEST_STRIP: symbols
       # The plugin runtime's tests run real components, which the step below builds; a component
       # that is not there is a failure here rather than a skip.
       KR_REQUIRE_PLUGIN_FIXTURES: "1"
@@ -82,20 +96,83 @@ jobs:
       # both, so here a runner without them fails those cases.
       KR_REQUIRE_SECOND_GROUP: "1"
       KR_REQUIRE_CONTAINER_RUNTIME: "1"
+      # The checks that mount a user-space filesystem stand down with a printed reason where this
+      # account cannot place one. Here a mount that cannot be placed fails them.
+      KR_REQUIRE_FUSE: "1"
       # The evidence directory: inside the platform's temporary directory, new for the run.
       KR_TEST_ARTIFACTS_DIR: /tmp/kr-conformance-evidence
     steps:
+      # The runner arrives with toolchains, SDKs, cloud command lines and browsers this job never
+      # uses, and removing them and the container images widens the margin the report works in: its
+      # tests build one target directory for the whole workspace, the update suite stages releases
+      # beside it, and that suite's cases failed for want of free disk in a run that had 110 GB
+      # free once the image was cleared. Each path prints its size just before it goes, so that the
+      # run records what each freed; the disk steps after the checkout and after the report record
+      # the free space through the run.
+      #
+      # Why none of them can be needed here: Android, .NET, Haskell and CodeQL are what the step
+      # always removed. Swift, Julia, Miniconda, Homebrew, the pipx applications and the Go,
+      # Python, PyPy and Ruby of the tool cache are languages and tools that no step or case of
+      # this job starts: the applications the report builds from source are built with configure
+      # and make, the two written in Go come as programs, the job's Python is the system's
+      # /usr/bin/python3 (the package step adds python3-gi to it), and Node comes from its own step.
+      # The Azure, Google Cloud, AWS and AWS SAM command lines and the browsers and their drivers
+      # are not started either: the end-to-end tests drive the Chromium and WebKit that Playwright
+      # installs for itself, and the desktop packages that the workspace links come from apt.
+      # `pwsh` itself stays, as do the C toolchain, Docker's program, Node and the rustup and cargo
+      # homes. Only the PowerShell modules the image adds (Az, Graph, Pester, PSScriptAnalyzer) go.
+      # The cases load the product's own module by path, and PSReadLine, which that module requires
+      # and a case imports by name, is carried by `pwsh` in its own folder, which stays.
       - name: Free the disk the build needs
-        timeout-minutes: 6
+        timeout-minutes: 10
         run: |
           df -h /
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          for path in \
+            /usr/local/lib/android \
+            /usr/share/dotnet \
+            /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/share/swift \
+            /usr/local/julia* \
+            /usr/share/miniconda \
+            /home/linuxbrew \
+            /opt/pipx \
+            /opt/hostedtoolcache/go \
+            /opt/hostedtoolcache/Python \
+            /opt/hostedtoolcache/PyPy \
+            /opt/hostedtoolcache/Ruby \
+            /opt/az \
+            /usr/lib/google-cloud-sdk \
+            /usr/local/aws-cli \
+            /usr/local/aws-sam-cli \
+            /opt/google/chrome \
+            /opt/microsoft/msedge \
+            /usr/local/share/chromium \
+            /usr/local/share/chromedriver-linux64 \
+            /usr/local/share/edge_driver \
+            /usr/local/share/gecko_driver \
+            /usr/lib/firefox \
+            /usr/local/share/powershell/Modules
+          do
+            if [ -e "$path" ]; then
+              sudo du -sh "$path" || true
+              sudo rm -rf -- "$path"
+            fi
+          done
           sudo docker image prune --all --force
           df -h /
 
       - name: Check out
         timeout-minutes: 3
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      # The disk once the image is cleared and what takes the room on it, and from here to the last
+      # report the lowest free space, sampled every two seconds. The report below is one step of
+      # hours, so the free space through it is listed at ten-minute spacing against the log's times.
+      - name: What the disk holds
+        continue-on-error: true
+        timeout-minutes: 2
+        run: bash scripts/disk-report.sh begin "the image once it is cleared"
 
       - name: Install the pinned toolchain
         timeout-minutes: 5
@@ -110,12 +187,17 @@ jobs:
       # retained_surface suite checks: the build scripts of `ring`, `aws-lc-sys`, `libsqlite3-sys`
       # and the companion application need `x86_64-w64-mingw32-gcc` and
       # `x86_64-w64-mingw32-windres`. The last two packages are what the login item's cases read the
-      # autostart entry with. The packages come to 160 MB. A mirror has answered at 50 kB/s, which
-      # is 53 minutes of download, and apt has no rate below which it gives up, so the script
-      # retries the update and the download, each under a bound, for 30 minutes at most and
-      # installs from what it fetched; a mirror that slow ends the step at its deadline unless the
-      # cache holds most of the archives. The step's 35 minutes are those 30, the install itself,
-      # and a margin.
+      # autostart entry with. `fuse3` is for the checks that mount a user-space filesystem on a
+      # directory and look at it from the code under test: the mount is made through the setuid
+      # helper it installs, which opens the control device as root, and each check stands down with
+      # a printed reason where this account cannot place a mount. The runner image carries the
+      # helper; the package is a no-op there, and the step fails if the helper is still not setuid
+      # or the device is not there, so that the report's environment can require them. The packages
+      # come to 160 MB. A mirror has answered at 50 kB/s, which is 53 minutes of download, and apt
+      # has no rate below which it gives up, so the script retries the update and the download,
+      # each under a bound, for 30 minutes at most and installs from what it fetched; a mirror that
+      # slow ends the step at its deadline unless the cache holds most of the archives. The step's
+      # 35 minutes are those 30, the install itself, and a margin.
       # The archives of these packages are kept in the Actions cache as the landing workflow keeps
       # its own: the script checks each against the package index, and a run on the default branch
       # saves the set. The two cache steps' 2 minutes each stand outside the install step's 35.
@@ -136,7 +218,10 @@ jobs:
           bash scripts/apt-install.sh --deadline 1800 --archive ~/.cache/kalareach/apt/conformance-linux \
             libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev \
             libsoup-3.0-dev libjavascriptcoregtk-4.1-dev libncurses-dev gcc-mingw-w64-x86-64 \
-            desktop-file-utils python3-gi
+            desktop-file-utils python3-gi fuse3
+          ls -l "$(command -v fusermount3)" /dev/fuse
+          test -u "$(command -v fusermount3)"
+          test -c /dev/fuse
 
       # Part 1 alone saves them, so that the two parts do not save under one key.
       - name: Save the build packages' archives
@@ -205,14 +290,17 @@ jobs:
       # The groups of this platform's part of the plan, the applications fetched and built from the
       # pins in tests/conformance/applications.lock. The step fails when the run did. The whole plan
       # in one step took 152 to 207 minutes on the eleven nights of 30 October to 9 November (207 on
-      # 8 November), and over 240 on 21 November; part 1 of the two now takes about 179 (see the
-      # job's note above), and the job's whole run 155 to 210 on those nights. The limits of the job's
-      # steps add up to 344 of its 350 minutes (the summary's four steps carry 2 each), the other
-      # steps' each at least twice the longest its
-      # step took in those nights (the disk step, at 2.7 minutes, has 6), the package install's 35
-      # minutes the retries of its script, and the two cache steps around it 2 minutes each. The
-      # report's 240 minutes are 61 over part 1 as measured, and the fetch's worst case (22 and a
-      # half minutes, in scripts/run-conformance.sh) is inside that.
+      # 8 November), and over 240 on 21 November; part 1 of the two was put at about 179 from that
+      # night (see the job's note above) and took 232 of the step's 240 on 5 December, and the job's
+      # whole run took 155 to 210 on the eleven nights. The limits of the job's steps add up to 353
+      # of its 358 minutes (the summary's four steps carry 2 each), the other steps' each at least
+      # twice the longest its step took in those nights (the disk step, at 2.7 minutes with four
+      # paths to clear, has 10 for the 25 it clears now), the two disk reports, not yet timed on
+      # this runner, 2 and 3 minutes, the package install's 35 minutes the retries of its script,
+      # and the two cache steps around it 2 minutes each. The report's 240 minutes were 61 over the
+      # 179 that part 1 was put at and are 8 over the 232 it took on 5 December; the fetch's worst
+      # case (22 and a half minutes, in scripts/run-conformance.sh) was inside the 61 and is longer
+      # than the 8.
       - name: The conformance report
         timeout-minutes: 240
         env:
@@ -321,6 +409,12 @@ jobs:
         with:
           path: ~/.cache/kalareach/conformance-applications/archives
           key: conformance-applications-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tests/conformance/applications.lock', 'scripts/run-conformance.sh') }}
+
+      - name: What the disk has left
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 3
+        run: bash scripts/disk-report.sh end "what the disk has left"
 
       - name: Keep the result and the evidence
         id: keep-the-result-and-the-evidence

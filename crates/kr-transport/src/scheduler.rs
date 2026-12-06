@@ -98,6 +98,35 @@ pub const MIN_INPUT_FRAME_LEN: usize = 1024;
 /// Returns [`ErrorCode::InvalidArgument`] naming the field and the value that is too small. The
 /// remedy is a configuration change on whichever side declared it.
 pub fn check_negotiated(limits: ReceiveLimits) -> core::result::Result<(), ProtocolError> {
+    check_negotiated_at(limits, MIN_CONTROL_FRAME_LEN)
+}
+
+/// Checks negotiated limits as [`check_negotiated`] does, for a connection whose control frame
+/// bound must also be at least `control_floor`.
+///
+/// A `control_floor` above [`MIN_CONTROL_FRAME_LEN`] is the floor of a host that holds the peers of
+/// its network connections to a larger control frame than the transport itself needs. A control
+/// bound below it is refused first, in words that name the field, the value and that floor, and
+/// every other check runs as [`check_negotiated`] runs it. A `control_floor` at or below
+/// [`MIN_CONTROL_FRAME_LEN`] adds nothing: the transport's own floor and words apply.
+///
+/// # Errors
+///
+/// Returns [`ErrorCode::InvalidArgument`] naming the field and the value that is too small.
+pub fn check_negotiated_at(
+    limits: ReceiveLimits,
+    control_floor: usize,
+) -> core::result::Result<(), ProtocolError> {
+    let declared_control = limits.max_control_frame_len.get();
+    if control_floor > MIN_CONTROL_FRAME_LEN && declared_control < control_floor as u64 {
+        return Err(ProtocolError::new(
+            ErrorCode::InvalidArgument,
+            format!(
+                "max_control_frame_len is {declared_control}; this host needs at least \
+                 {control_floor} for a network connection; raise it on the side that declared it"
+            ),
+        ));
+    }
     let floors: [(&str, u64, u64); 5] = [
         (
             "max_control_frame_len",
@@ -840,6 +869,209 @@ mod tests {
         assert!(
             limits.max_bulk_queued_bytes + CONTROL_RESERVE_BYTES <= limits.max_queued_bytes,
             "the application never hands a transfer the whole send budget"
+        );
+    }
+
+    /// A control size below the floor given is refused with the words that name the field, the
+    /// value and the floor, and a size at the floor or above is accepted. The floor's question
+    /// comes before every other: a size far below the floor gets the same words.
+    #[test]
+    fn a_control_size_below_the_floor_given_is_refused_in_the_words_that_name_it() {
+        use kr_protocol::scalars::U64;
+        let with_control = |bytes: u64| ReceiveLimits {
+            max_control_frame_len: U64::new(bytes),
+            ..ReceiveLimits::default()
+        };
+        assert_eq!(
+            with_control(1_048_576),
+            ReceiveLimits::default(),
+            "the largest size is the protocol default"
+        );
+        let floor = 262_144;
+        assert!(
+            MIN_CONTROL_FRAME_LEN < floor,
+            "the floor given is above the transport's own"
+        );
+
+        let error = check_negotiated_at(with_control(262_143), floor)
+            .expect_err("a size one byte below the floor is refused");
+        assert_eq!(error.code, ErrorCode::InvalidArgument);
+        assert_eq!(
+            error.message,
+            "max_control_frame_len is 262143; this host needs at least 262144 for a network \
+             connection; raise it on the side that declared it"
+        );
+        let error = check_negotiated_at(with_control(8_000), floor)
+            .expect_err("a size far below the floor is refused");
+        assert_eq!(error.code, ErrorCode::InvalidArgument);
+        assert_eq!(
+            error.message,
+            "max_control_frame_len is 8000; this host needs at least 262144 for a network \
+             connection; raise it on the side that declared it"
+        );
+        let at_floor = check_negotiated_at(with_control(262_144), floor);
+        assert!(
+            at_floor.is_ok(),
+            "the floor itself is accepted: {at_floor:?}"
+        );
+        let largest = check_negotiated_at(with_control(1_048_576), floor);
+        assert!(largest.is_ok(), "the largest size is accepted: {largest:?}");
+        let input_at_its_floor = check_negotiated_at(
+            ReceiveLimits {
+                max_input_frame_len: U64::new(MIN_INPUT_FRAME_LEN as u64),
+                ..ReceiveLimits::default()
+            },
+            floor,
+        );
+        assert!(
+            input_at_its_floor.is_ok(),
+            "the control floor is not the input member's floor: {input_at_its_floor:?}"
+        );
+
+        let error = check_negotiated_at(with_control(16_383), MIN_CONTROL_FRAME_LEN)
+            .expect_err("a size below the transport's own floor is refused");
+        assert_eq!(error.code, ErrorCode::InvalidArgument);
+        assert_eq!(
+            error.message,
+            "a negotiated max_control_frame_len of 16383 is below the 16384 this connection \
+             needs to carry its own traffic"
+        );
+        let at_transport_floor = check_negotiated_at(with_control(16_384), MIN_CONTROL_FRAME_LEN);
+        assert!(
+            at_transport_floor.is_ok(),
+            "the transport's own floor is accepted: {at_transport_floor:?}"
+        );
+    }
+
+    /// Each of the other four members is refused below its own floor, with the words it always
+    /// had, whatever control floor is given, and is accepted at that floor.
+    ///
+    /// So the control floor given changes the question about the control member and no other.
+    #[test]
+    fn the_other_members_keep_their_floors_and_words_whatever_control_floor_is_given() {
+        use kr_protocol::scalars::U64;
+        let words = |field: &str, declared: usize, floor: usize| {
+            format!(
+                "a negotiated {field} of {declared} is below the {floor} this connection needs \
+                 to carry its own traffic"
+            )
+        };
+        let members = [
+            (
+                "max_input_frame_len",
+                MIN_INPUT_FRAME_LEN,
+                ReceiveLimits {
+                    max_input_frame_len: U64::new(MIN_INPUT_FRAME_LEN as u64 - 1),
+                    ..ReceiveLimits::default()
+                },
+                ReceiveLimits {
+                    max_input_frame_len: U64::new(MIN_INPUT_FRAME_LEN as u64),
+                    ..ReceiveLimits::default()
+                },
+            ),
+            (
+                "max_attachment_frame_len",
+                MAX_ATTACHMENT_FRAME_LEN,
+                ReceiveLimits {
+                    max_attachment_frame_len: U64::new(MAX_ATTACHMENT_FRAME_LEN as u64 - 1),
+                    ..ReceiveLimits::default()
+                },
+                ReceiveLimits {
+                    max_attachment_frame_len: U64::new(MAX_ATTACHMENT_FRAME_LEN as u64),
+                    ..ReceiveLimits::default()
+                },
+            ),
+            (
+                "max_outstanding_mutations",
+                1,
+                ReceiveLimits {
+                    max_outstanding_mutations: U64::new(0),
+                    ..ReceiveLimits::default()
+                },
+                ReceiveLimits {
+                    max_outstanding_mutations: U64::new(1),
+                    ..ReceiveLimits::default()
+                },
+            ),
+            (
+                "max_send_queue_bytes",
+                MIN_SEND_QUEUE_BYTES,
+                ReceiveLimits {
+                    max_send_queue_bytes: U64::new(MIN_SEND_QUEUE_BYTES as u64 - 1),
+                    ..ReceiveLimits::default()
+                },
+                ReceiveLimits {
+                    max_send_queue_bytes: U64::new(MIN_SEND_QUEUE_BYTES as u64),
+                    ..ReceiveLimits::default()
+                },
+            ),
+        ];
+        assert_eq!(members.len(), 4, "four members besides the control size");
+        for control_floor in [MIN_CONTROL_FRAME_LEN, 262_144] {
+            for (field, floor, below, at) in members {
+                let error = check_negotiated_at(below, control_floor)
+                    .expect_err("a member below its own floor is refused");
+                assert_eq!(error.code, ErrorCode::InvalidArgument, "{field}");
+                assert_eq!(
+                    error.message,
+                    words(field, floor.saturating_sub(1), floor),
+                    "{field} at control floor {control_floor}"
+                );
+                check_negotiated_at(at, control_floor)
+                    .expect("a member at its own floor is accepted");
+            }
+        }
+    }
+
+    /// `check_negotiated` is the check at the transport's own control floor: for every limits value
+    /// it returns what `check_negotiated_at` returns at that floor, the error's code and words
+    /// included.
+    ///
+    /// The comparison runs over four limits values: both sides of the transport's own floor, a
+    /// size far below it and the default. A wrapper that passed a higher floor would refuse the
+    /// size at the transport's floor, which the check at that floor accepts.
+    #[test]
+    fn the_transports_check_is_the_check_at_the_transports_control_floor() {
+        use kr_protocol::scalars::U64;
+        let shape = |outcome: core::result::Result<(), ProtocolError>| {
+            outcome.map_err(|error| (error.code, error.message))
+        };
+        let table = [
+            ReceiveLimits {
+                max_control_frame_len: U64::new(MIN_CONTROL_FRAME_LEN as u64 - 1),
+                ..ReceiveLimits::default()
+            },
+            ReceiveLimits {
+                max_control_frame_len: U64::new(MIN_CONTROL_FRAME_LEN as u64),
+                ..ReceiveLimits::default()
+            },
+            ReceiveLimits {
+                max_control_frame_len: U64::new(8_000),
+                ..ReceiveLimits::default()
+            },
+            ReceiveLimits::default(),
+        ];
+        assert_eq!(table.len(), 4);
+        assert!(
+            shape(check_negotiated(table[0])).is_err(),
+            "the table holds a refused value"
+        );
+        assert!(
+            shape(check_negotiated(table[1])).is_ok(),
+            "the table holds an accepted value"
+        );
+        for limits in table {
+            assert_eq!(
+                shape(check_negotiated(limits)),
+                shape(check_negotiated_at(limits, MIN_CONTROL_FRAME_LEN)),
+                "{limits:?}"
+            );
+        }
+        let refused = shape(check_negotiated(table[0])).expect_err("refused");
+        assert_eq!(
+            refused.1,
+            "a negotiated max_control_frame_len of 16383 is below the 16384 this connection \
+             needs to carry its own traffic"
         );
     }
 }

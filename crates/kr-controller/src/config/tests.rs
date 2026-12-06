@@ -10,6 +10,7 @@ use kr_protocol::hostinfo::export::Sentence;
 use kr_protocol::scalars::Nullable;
 
 use super::*;
+use crate::service::net::platform_proxy::Reading;
 
 /// One edit, applied the way the host applies it, with the lock released before the assertion.
 fn edit_once(
@@ -41,6 +42,7 @@ fn reported(environment: &kr_ipc::paths::EnvironmentPaths) -> EffectiveConfigura
         HardLimits::default(),
         WorkerProfile::HeadlessUser,
         ceilings::LimitWorkers::default(),
+        &crate::service::net::platform_proxy::Followed::NotFollowed,
     )
 }
 
@@ -366,6 +368,7 @@ fn the_description_budgets_are_reported_with_their_source_and_what_narrowed_them
             limits,
             WorkerProfile::HeadlessUser,
             ceilings::LimitWorkers::default(),
+            &crate::service::net::platform_proxy::Followed::NotFollowed,
         )
     };
 
@@ -497,6 +500,7 @@ fn every_ceiling_key_of_the_report_prints_as_itself() {
         machine,
         WorkerProfile::HeadlessUser,
         ceilings::LimitWorkers::default(),
+        &crate::service::net::platform_proxy::Followed::NotFollowed,
     );
     for key in [
         "description_budgets.process_memory_bytes",
@@ -1067,7 +1071,7 @@ fn only_a_loaded_document_puts_enrolment_budgets_in_force() {
         "an invalid document decides nothing"
     );
 
-    std::fs::write(&path, br#"{"version": 7, "preferences": {}}"#).expect("written");
+    std::fs::write(&path, br#"{"version": 8, "preferences": {}}"#).expect("written");
     assert_eq!(
         catalogue::budgets_in_force(&open(&environment)),
         None,
@@ -1081,7 +1085,7 @@ fn an_edit_refuses_a_document_at_a_version_this_build_does_not_know() {
     let temp = kr_ipc::testing::TempHost::create();
     let environment = temp.environment();
     let path = kr_worker::config::document_path(&environment);
-    let written = br#"{"version": 7, "preferences": {}}"#;
+    let written = br#"{"version": 8, "preferences": {}}"#;
     kr_ipc::paths::write_owner_only_file(&path, written).expect("writes the document");
 
     let refused = edit_once(
@@ -1089,7 +1093,7 @@ fn an_edit_refuses_a_document_at_a_version_this_build_does_not_know() {
         &Change::SleepInhibition(SleepInhibitionSetting::MainsOnly),
     )
     .expect_err("a document this build must not rewrite");
-    assert!(format!("{refused}").contains("version 7"), "{refused}");
+    assert!(format!("{refused}").contains("version 8"), "{refused}");
     assert_eq!(
         std::fs::read(&path).expect("still there"),
         written,
@@ -1532,6 +1536,7 @@ fn the_report_names_what_the_rights_ceiling_removes() {
         HardLimits::default(),
         WorkerProfile::HeadlessUser,
         ceilings::LimitWorkers::default(),
+        &crate::service::net::platform_proxy::Followed::NotFollowed,
     );
     let rights = report
         .ceilings
@@ -1578,6 +1583,7 @@ fn a_document_whose_effects_failed_is_reported_as_not_in_force() {
         HardLimits::default(),
         WorkerProfile::HeadlessUser,
         ceilings::LimitWorkers::default(),
+        &crate::service::net::platform_proxy::Followed::NotFollowed,
     );
     let ceiling = report
         .ceilings
@@ -1626,6 +1632,7 @@ fn a_document_whose_effects_failed_is_reported_as_not_in_force() {
             HardLimits::default(),
             WorkerProfile::HeadlessUser,
             ceilings::LimitWorkers::default(),
+            &crate::service::net::platform_proxy::Followed::NotFollowed,
         );
         let produced = checks(&report);
         let remedy = produced
@@ -1649,7 +1656,7 @@ fn a_document_that_spells_out_a_default_it_left_unsaid_selects_nothing_new() {
         configuration::load(Some(configuration::contents(document).as_bytes()))
     };
     let document = ConfigurationDocument::empty();
-    let started = Started::of(&read(&document));
+    let started = Started::of(&read(&document), &Reading::NotRead);
     let running = Running {
         network: None,
         names_a_broker: false,
@@ -1662,6 +1669,7 @@ fn a_document_that_spells_out_a_default_it_left_unsaid_selects_nothing_new() {
     spelled.network.relay_only = Nullable::some(false);
     spelled.network.local_discovery = Nullable::some(false);
     spelled.network.mainline_dht = Nullable::some(false);
+    spelled.network.platform_proxy = Nullable::some(false);
     spelled.network.relay_urls = Nullable::some(Vec::new());
     spelled.network.relay_trust_anchors = Nullable::some(Vec::new());
     let check = network_check(&started, &read(&spelled), running);
@@ -1672,6 +1680,12 @@ fn a_document_that_spells_out_a_default_it_left_unsaid_selects_nothing_new() {
     let mut proxied = spelled.clone();
     proxied.network.proxy_url = Nullable::some("http://127.0.0.1:3128".to_owned());
     let check = network_check(&started, &read(&proxied), running);
+    assert_eq!(check.status, DoctorStatus::Warning, "{check:?}");
+
+    // So is following the platform's proxy: turning the key on changes what the next start does.
+    let mut following = spelled.clone();
+    following.network.platform_proxy = Nullable::some(true);
+    let check = network_check(&started, &read(&following), running);
     assert_eq!(check.status, DoctorStatus::Warning, "{check:?}");
 }
 
@@ -1776,7 +1790,7 @@ fn the_network_check_says_what_is_in_force_and_what_waits_for_the_next_start() {
     let read = |document: &ConfigurationDocument| {
         configuration::load(Some(configuration::contents(document).as_bytes()))
     };
-    let started = Started::of(&read(&document));
+    let started = Started::of(&read(&document), &Reading::NotRead);
     let endpoint =
         crate::service::net::config::NetworkSettings::from_selection(&document.network, None)
             .expect("a usable selection")
@@ -1829,7 +1843,7 @@ fn the_network_check_says_what_is_in_force_and_what_waits_for_the_next_start() {
             .is_some_and(|remedy| remedy.contains("Put the configuration document right")),
         "{check:?}"
     );
-    let closed = Started::of(&unusable(r#"{"version": 99}"#));
+    let closed = Started::of(&unusable(r#"{"version": 99}"#), &Reading::NotRead);
     let check = network_check(&closed, &unusable(r#"{"version": 98}"#), Running::default());
     assert_eq!(
         check.status,
@@ -2084,7 +2098,7 @@ fn proxy_row(
     let mut document = ConfigurationDocument::empty();
     document.network = network;
     let loaded = configuration::load(Some(configuration::contents(&document).as_bytes()));
-    let mut started = Started::of(&loaded);
+    let mut started = Started::of(&loaded, &Reading::NotRead);
     started.proxy_login = holds_a_login.then(|| {
         kr_transport::proxy::ProxyCredential::new(
             kr_crypto::secret::SecretVec::new(b"user".to_vec()),
