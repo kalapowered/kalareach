@@ -3350,8 +3350,8 @@ pub(crate) mod tests {
         }
     }
 
-    /// The whole text that `not_ended` writes for a stop where no process may be named: it holds
-    /// no number but the bound's.
+    /// The whole text that `not_ended` writes for a stop where no process may be named: it names
+    /// no process.
     #[cfg(unix)]
     fn said_with_no_process_named(id: EnvironmentId, what: &Shown) -> String {
         format!(
