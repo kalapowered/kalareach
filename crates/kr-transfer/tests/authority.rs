@@ -1012,9 +1012,11 @@ fn a_file_says_through_its_own_handle_whether_it_carries_an_access_control_list(
 /// 356 bytes, past the 256 the first read offers, so a length that came back as nothing would show
 /// as a list that is empty or cut short.
 ///
-/// The case needs a host that takes forty named users on a list: the kernel refuses a user id its
-/// namespace does not map, and a version 4 XFS volume refuses a list of more than 25 entries, so
-/// it runs where the ids above the file's owner are mapped and the volume takes a list this long.
+/// The case needs a host that maps the forty users the list names: the kernel refuses a user id
+/// its namespace does not map, so where the ids above the file's owner are unmapped the case stands
+/// down with a printed reason, and fails where `KR_REQUIRE_MAPPED_USERS` is set. A volume that
+/// refuses a list this long, as a version 4 XFS volume refuses one of more than 25 entries, fails
+/// the case.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_posix_list_longer_than_the_first_read_comes_back_whole() {
@@ -1034,18 +1036,24 @@ fn a_posix_list_longer_than_the_first_read_comes_back_whole() {
         raw.extend_from_slice(&rights.to_le_bytes());
         raw.extend_from_slice(&who.to_le_bytes());
     };
+    let users: Vec<u32> = (1..=40).map(|offset| owner.user + offset).collect();
     row(0x0001, 0x0006, u32::MAX);
-    for offset in 1..=40 {
-        row(0x0002, 0x0004, owner.user + offset);
+    for user in &users {
+        row(0x0002, 0x0004, *user);
     }
     row(0x0004, 0x0004, u32::MAX);
     row(0x0010, 0x0004, u32::MAX);
     row(0x0020, 0x0004, u32::MAX);
     assert_eq!(raw.len(), 356, "the list is past the first read's buffer");
     let wanted = kr_transfer::AccessControl::Posix(raw);
-    file.set_access_control(&wanted).unwrap_or_else(|error| {
-        panic!("this host would not put a list of 356 bytes on a file: {error}")
-    });
+    let tried = kr_ipc::testing::namespace_limits::try_list(
+        &users,
+        kr_ipc::testing::namespace_limits::this_user_map().as_deref(),
+        file.set_access_control(&wanted),
+    );
+    if !kr_ipc::testing::namespace_limits::settle_list(tried) {
+        return;
+    }
     drop(file);
 
     let read = authority

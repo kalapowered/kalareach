@@ -156,6 +156,25 @@ impl Machine {
     }
 }
 
+/// Whether this process runs in the initial process namespace, the one whose process table is the
+/// whole machine's and the only one [`Machine::open`] reads.
+///
+/// # Errors
+///
+/// Where this process's process namespace cannot be read.
+#[cfg(target_os = "linux")]
+pub fn in_initial_process_namespace() -> Result<bool, String> {
+    let link = std::fs::read_link("/proc/self/ns/pid")
+        .map_err(|error| format!("read this process's process namespace: {error}"))?;
+    Ok(names_the_initial_process_namespace(&link))
+}
+
+/// Whether `link`, where `/proc/self/ns/pid` points, names the initial process namespace.
+#[cfg(target_os = "linux")]
+fn names_the_initial_process_namespace(link: &std::path::Path) -> bool {
+    link.as_os_str() == platform::WHOLE_MACHINE
+}
+
 #[cfg(target_os = "linux")]
 mod platform {
     use std::collections::HashSet;
@@ -164,7 +183,7 @@ mod platform {
     use crate::procfs::Tree;
 
     /// The initial process namespace's identifier, which the kernel fixes.
-    const WHOLE_MACHINE: &str = "pid:[4026531836]";
+    pub(super) const WHOLE_MACHINE: &str = "pid:[4026531836]";
 
     pub struct Counts {
         /// The rate `/proc` prints times in.
@@ -178,14 +197,20 @@ mod platform {
 
     impl Counts {
         pub fn open() -> Result<Self, String> {
-            let namespace = std::fs::read_link("/proc/self/ns/pid")
-                .map_err(|error| format!("read this process's process namespace: {error}"))?;
-            if namespace.as_os_str() != WHOLE_MACHINE {
-                return Err(format!(
-                    "this runs in process namespace {}, so its process table is not the whole \
-                     machine's",
-                    namespace.display()
-                ));
+            Self::open_given(super::in_initial_process_namespace())
+        }
+
+        /// Opens the machine's counts, where `answer` is whether this process runs in the initial
+        /// process namespace, or why that could not be read. A process in a namespace of its own is
+        /// refused before any of the kernel's files is read, and an answer that could not be read
+        /// comes back unchanged.
+        pub(super) fn open_given(answer: Result<bool, String>) -> Result<Self, String> {
+            if !answer? {
+                return Err(
+                    "this runs in a process namespace of its own, so its process table is \
+                            not the whole machine's"
+                        .to_owned(),
+                );
             }
             let configuration = kernel_configuration()?;
             let setting = |name: &str| {
@@ -648,5 +673,50 @@ mod platform {
         ) -> Result<Vec<Row>, String> {
             Err(NOT_READ.to_owned())
         }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use std::path::Path;
+
+    use super::names_the_initial_process_namespace;
+    use super::platform::Counts;
+
+    /// The kernel fixes the initial process namespace's identifier; any other link, including one
+    /// that names another kind of namespace or no namespace, is not that namespace.
+    #[test]
+    fn a_link_names_the_initial_process_namespace_only_when_it_is_the_one_the_kernel_fixes() {
+        assert!(names_the_initial_process_namespace(Path::new(
+            "pid:[4026531836]"
+        )));
+        assert!(!names_the_initial_process_namespace(Path::new(
+            "pid:[4026532518]"
+        )));
+        assert!(!names_the_initial_process_namespace(Path::new(
+            "user:[4026531836]"
+        )));
+        assert!(!names_the_initial_process_namespace(Path::new("")));
+    }
+
+    /// A process in a process namespace of its own is refused before any of the kernel's files is
+    /// read, and an answer that could not be read comes back as it was.
+    #[test]
+    fn a_process_namespace_of_its_own_is_refused_and_an_unreadable_answer_is_passed_up() {
+        assert_eq!(
+            Counts::open_given(Ok(false)).err().as_deref(),
+            Some(
+                "this runs in a process namespace of its own, so its process table is not the \
+                 whole machine's"
+            )
+        );
+        assert_eq!(
+            Counts::open_given(Err(
+                "read this process's process namespace: no access".to_owned()
+            ))
+            .err()
+            .as_deref(),
+            Some("read this process's process namespace: no access")
+        );
     }
 }

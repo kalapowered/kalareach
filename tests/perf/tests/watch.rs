@@ -98,8 +98,28 @@ fn this_machines_times() -> &'static str {
         .word()
 }
 
+/// Whether this process can read the whole machine. A process in a process namespace of its own
+/// sees only the processes started inside it, which `Machine::open` refuses to read, so the case
+/// stands down there, and fails where the run sets `KR_REQUIRE_INITIAL_PID_NAMESPACE` to require
+/// the machine's own namespace.
+fn can_read_the_machine() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        kr_ipc::testing::namespace_limits::settle_namespace(
+            kr_perf::machine::in_initial_process_namespace(),
+        )
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        true
+    }
+}
+
 #[test]
 fn the_machine_counts_this_processs_work_as_busy_in_seconds() {
+    if !can_read_the_machine() {
+        return;
+    }
     let pid = std::process::id();
     let this_process = || HashSet::from([pid]);
     let mut machine = Machine::open().expect("open this machine for reading");
@@ -188,6 +208,9 @@ fn the_machine_counts_this_processs_work_as_busy_in_seconds() {
 
 #[test]
 fn work_outside_the_run_is_read_as_other_work() {
+    if !can_read_the_machine() {
+        return;
+    }
     let mut run = stand_in("30");
     let stop = Arc::new(AtomicBool::new(false));
     let burner = {
@@ -222,6 +245,9 @@ fn work_outside_the_run_is_read_as_other_work() {
 
 #[test]
 fn a_run_whose_process_has_gone_is_unread() {
+    if !can_read_the_machine() {
+        return;
+    }
     let mut run = stand_in("1");
     let output = Command::new(WATCH)
         .args([
@@ -244,6 +270,9 @@ fn a_run_whose_process_has_gone_is_unread() {
 
 #[test]
 fn the_watcher_is_ready_after_its_first_reading_and_stops_when_asked() {
+    if !can_read_the_machine() {
+        return;
+    }
     let directory = tempfile::tempdir().expect("make a directory for the watcher's files");
     let ready = directory.path().join("ready");
     let until = directory.path().join("until");

@@ -21,6 +21,8 @@ pub mod created;
 pub mod hung_mount;
 #[cfg(unix)]
 pub mod manager_stand_in;
+#[cfg(target_os = "linux")]
+pub mod namespace_limits;
 #[cfg(unix)]
 pub mod second_group;
 pub mod started_environment;
