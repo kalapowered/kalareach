@@ -1189,7 +1189,7 @@ impl StartFailed {
             error,
             made: launched.made(),
             may_still_start: launched.may_still_start(),
-            ask: launched.ask(),
+            ask: launched.ask_apart(),
         }
     }
 

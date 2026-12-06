@@ -652,14 +652,14 @@ impl Launching {
     }
 
     /// What a person can do after the start's failure, where the failure's sentence gives it apart.
-    pub(crate) fn ask(&self) -> Option<&'static str> {
+    pub(crate) fn ask_apart(&self) -> Option<&'static str> {
         *self.ask.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// `error` as a command that prints it without a frame says it: where the start's failure gave
     /// its ask apart, the ask follows the failure's sentence as a sentence of its own.
     pub(crate) fn with_ask(&self, error: CliError) -> CliError {
-        match (error, self.ask()) {
+        match (error, self.ask_apart()) {
             (CliError::Unfinished { code, message }, Some(ask)) => CliError::Unfinished {
                 code,
                 message: shown!("{}. {}", message, ask),
@@ -3748,7 +3748,7 @@ mod tests {
                     "the start that was asked for is the manager's, with no process: {kept:?}"
                 );
                 assert!(launched.may_still_start(), "{kept:?}");
-                assert_eq!(launched.ask(), None, "{kept:?}");
+                assert_eq!(launched.ask_apart(), None, "{kept:?}");
             }
         }
     }
@@ -3856,7 +3856,7 @@ mod tests {
         assert_eq!(message.as_str(), "the start failed");
         let asking = Launching::default();
         asking.ask_follows("You can run the command again.");
-        assert_eq!(asking.ask(), Some("You can run the command again."));
+        assert_eq!(asking.ask_apart(), Some("You can run the command again."));
         let CliError::Unfinished { message, .. } = asking.with_ask(failure()) else {
             panic!("the failure keeps its kind");
         };
