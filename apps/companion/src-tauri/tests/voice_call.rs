@@ -9469,15 +9469,17 @@ async fn a_lost_host_path_ends_the_call_by_the_hosts_absent_rule_and_the_device_
     // unknown, which is neither ending that this case accepts.
     for stop_answered in [true, false] {
         let timings = Timings {
-            // The beat is 500 ms, from 250 ms, the miss bound 8 s, from 150 ms, and the absent bound
-            // 10 s, from 3 s: they hold against a stand-in host whose answers come 5 s late. A host
-            // whose answers come later than the absent bound still ends the call before the case
-            // loses an answer; this makes that rare and does not remove it. The silence that ends
-            // the call is made below by losing the answers. The link tells the phone the connection
-            // ended after it writes each heartbeat, and the connection stays open, so every
-            // heartbeat of the silent ten seconds queues at the host, which closes a connection
-            // that has more than 64 frames unread. A beat of 500 ms writes about twenty, however
-            // slowly the host serves them.
+            // The phone's loop reads an answer only inside the miss bound of its beat, so the
+            // control turns connected only when the host answers a beat within 8 s; a host that
+            // answers no beat inside the miss bound before the absent bound of 10 s passes ends the
+            // call before it is connected. These values hold for a host whose first answer comes up
+            // to 5 s late; a host that answers later still ends the call before the case loses an
+            // answer, and the values make that rare and do not remove it. The silence that ends the
+            // call is made below by losing the answers. The link tells the phone the connection
+            // ended after it writes each heartbeat, and the connection stays open, so the
+            // heartbeats of the silent ten seconds queue at the host, which closes a connection that
+            // has more than 64 frames unread. A beat of 500 ms nominally writes about twenty in that
+            // time, fewer when a write is slow.
             host_beat: Some(Duration::from_millis(500)),
             host_miss: Duration::from_secs(8),
             host_silent: Duration::from_secs(10),
@@ -9531,10 +9533,10 @@ async fn a_lost_host_path_ends_the_call_by_the_hosts_absent_rule_and_the_device_
 
         // The host stays silent: the phone ends the call at the host's absent bound and asks the
         // host to stop the call. The host's answer to that stop is read before the ending is judged.
-        // The wait is bounded by the case itself, at 50 s, five times the absent bound and 10 s under
-        // the shared watchdog, so that a call the absent rule does not end fails here and not in a
-        // wait of the shared helpers.
-        let waited = tokio::time::timeout(Duration::from_secs(50), async {
+        // The wait is bounded by the case itself, at five times the absent bound, so that a call the
+        // absent rule does not end fails here and not in a wait of the shared helpers; five times
+        // the absent bound is under the shared watchdog while the absent bound is under 12 s.
+        let waited = tokio::time::timeout(timings.host_silent * 5, async {
             if stop_answered {
                 scene
                     .link
