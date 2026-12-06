@@ -638,6 +638,61 @@ fn kr_req_12_27_a_title_cut_to_nothing_leaves_no_separator_and_keeps_its_count()
     );
 }
 
+/// KR-REQ-12.27: an update that carries a longer kind alone gives no item and ends no message,
+/// though the kind leaves less room and cuts the kept title again; the record keeps the cut and
+/// the count, and the next item shows the count.
+#[test]
+fn kr_req_12_27_a_longer_kind_alone_cuts_the_kept_title_and_gives_no_item() {
+    let kind = "k".repeat(MAX_ENTRY_TEXT_BYTES - 14);
+    let longer = "k".repeat(MAX_ENTRY_TEXT_BYTES - 13);
+    let id = json!("call_1");
+    let delivered = delivered!([
+        call("call_1", "pending", &kind, "t"),
+        chunk("m"),
+        tool_update(&id, &json!({"kind": longer})),
+        tool_update(&id, &json!({"status": "failed"})),
+    ]);
+    let mut decoder = Decoder::new();
+    assert_eq!(
+        decoder.decode(&delivered[0], false),
+        [item("tool.call", &format!("pending | {kind} | t"))],
+        "the call is shown whole"
+    );
+    assert_eq!(decoder.open_tool_calls(), 1);
+    assert_eq!(
+        decoder.open_tool_record_bytes(),
+        MAX_ENTRY_TEXT_BYTES,
+        "the record holds the title, which fills the last byte"
+    );
+    assert!(decoder.decode(&delivered[1], false).is_empty());
+    let given = decoder.decode(&delivered[2], false);
+    assert!(given.is_empty(), "a kind alone gives no item: {given:?}");
+    assert_eq!(
+        decoder.open_message_bytes(),
+        1,
+        "and the message stays open"
+    );
+    assert_eq!(decoder.open_tool_calls(), 1, "the call stays open");
+    assert_eq!(
+        decoder.open_tool_record_bytes(),
+        MAX_ENTRY_TEXT_BYTES,
+        "the longer kind took the title's last byte, and the record is within the bound"
+    );
+    assert_eq!(
+        decoder.decode(&delivered[3], false),
+        [
+            item("message", "m"),
+            item_cut("tool.failed", &format!("failed | {longer}"), 1)
+        ],
+        "the next item follows the message's, shows the new kind and counts the byte cut"
+    );
+    assert_eq!(
+        decoder.open_tool_calls(),
+        0,
+        "and the failed call is closed"
+    );
+}
+
 /// KR-REQ-12.27: an update for a call that is not open, whether its id is unknown, not a string or
 /// missing, is shown from the parts it carries, and opens nothing; an update of the kind alone for
 /// such a call gives nothing and ends no message.

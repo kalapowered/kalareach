@@ -207,11 +207,14 @@ impl Decoder {
     }
 
     /// An update of a tool call. Each of the status, the kind and the title that it carries is set
-    /// on the open record, and an item is made from the record when its status or its title, as
-    /// kept, changed. Without an open record the item is made from the parts the update carries,
-    /// when it carries a status or a title, and nothing is opened. When the id, the status and the
-    /// kind alone are over the bound, the item is given and the record is removed, with the notice
-    /// that the call was too large to keep unless the status ends the call.
+    /// on the open record, and an item is made from the record when its status changed, or when the
+    /// update carries a title and the title as kept, or the count of its bytes left out, changed. A
+    /// change of the kind alone gives no item and is kept: a longer kind can cut the kept title
+    /// again, and the next item shows the cut and its count. The one exception is a kind that puts
+    /// the id, the status and the kind over the bound: the item is given and the record is removed,
+    /// with the notice that the call was too large to keep unless the status ends the call. Without
+    /// an open record the item is made from the parts the update carries, when it carries a status
+    /// or a title, and nothing is opened.
     fn tool_call_update(&mut self, update: &Value) -> Vec<Decoded> {
         let status = usable(update.get("status"));
         let kind = usable(update.get("kind"));
@@ -233,6 +236,7 @@ impl Decoder {
         };
         let status = status.unwrap_or(&was.status);
         let kind = kind.unwrap_or(&was.kind);
+        let carries_title = title.is_some();
         let (title, omitted) =
             title.map_or((was.title.as_str(), was.title_omitted), |title| (title, 0));
         let Some(now) = Call::fit(id.len(), status, kind, title, omitted) else {
@@ -240,8 +244,8 @@ impl Decoder {
             return self.give(tool_item(status, kind, title, omitted), notice);
         };
         let changed = now.status != was.status
-            || now.title != was.title
-            || now.title_omitted != was.title_omitted;
+            || (carries_title
+                && (now.title != was.title || now.title_omitted != was.title_omitted));
         let item = changed
             .then(|| tool_item(&now.status, &now.kind, &now.title, now.title_omitted))
             .flatten();
