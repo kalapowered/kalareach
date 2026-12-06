@@ -3,8 +3,9 @@
 //! After the worker sends `session/cancel`, an agent can still send approval requests of the turn the
 //! person ended. Gemini runs the rest of a model reply's tool calls with no abort check, and Qoder
 //! can send the request of a turn it has not finished aborting. The worker cannot tell such a request
-//! from one of a later turn, so while the window is open every request that arrives, and every one
-//! that is pending, is answered `cancelled` and not shown.
+//! from one of a later turn, so the caller applies this rule: while the window is open, it answers
+//! every request that arrives, and every one that is pending at the cancel, `cancelled` and shows
+//! none of them.
 //!
 //! | Dialect | The window opens | It closes at the first of |
 //! | --- | --- | --- |
@@ -72,8 +73,8 @@ impl CancelWindow {
     /// returns `Ok`, never later when the frame is written. A prompt dispatched before a cancel
     /// leaves no trace in the window that cancel opens.
     ///
-    /// This closes a Qoder window and leaves a Gemini window as it is: Gemini sends no prompt while
-    /// a turn runs.
+    /// This closes a Qoder window and leaves a Gemini window as it is: the core refuses a prompt
+    /// while one is in flight, so no dispatch comes while a Gemini window is open.
     pub fn prompt_dispatched(&mut self) {
         if self.dialect == AcpDialect::Qoder {
             self.cancelled_at = None;
