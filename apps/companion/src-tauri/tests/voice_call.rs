@@ -11651,7 +11651,8 @@ async fn until_the_heartbeats_stop(scene: &Scene) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_close_the_host_tells_while_the_phones_stop_waits_is_read_when_the_stop_is_refused() {
     for confirmed in [true, false] {
-        let mut scene = own_scene(own_timings()).await;
+        let timings = own_timings();
+        let mut scene = own_scene(timings).await;
         let openai = scene.openai.clone().expect("an own-key scene");
         start_own_call(&scene).await;
 
@@ -11667,19 +11668,17 @@ async fn the_close_the_host_tells_while_the_phones_stop_waits_is_read_when_the_s
             lose_the_provider(&openai);
             sweep_the_hosts_call(&scene).await;
         }
-        // The stop is released only after the phone has read an answer that tells the host's call
-        // is over, however late the host answers; the wait for the heartbeats to stop then covers
-        // what the heartbeat does with that answer before it ends.
-        scene
-            .link
-            .until_the_call_is_told_over()
-            .await
-            .unwrap_or_else(|_| {
-                panic!(
-                    "the phone read no answer that tells the host's call is over: {}",
-                    scene.state()
-                )
-            });
+        // The stop is released after the phone has read an answer to its newest heartbeat that
+        // tells the host's call is over, or when the case's own bound ends the wait: twice the
+        // miss bound, since an answer that comes later than the miss bound is not read by the
+        // phone's loop. The case then fails at its assertions on the ended words if the phone was
+        // not told. The wait for the heartbeats to stop that follows covers the hand-over of the
+        // answer inside the process by time and not by a signal.
+        let _ = tokio::time::timeout(
+            timings.host_miss * 2,
+            scene.link.until_the_call_is_told_over(),
+        )
+        .await;
         until_the_heartbeats_stop(&scene).await;
         scene.link.refuse_request(Some((
             HostMethod::VoiceStop,

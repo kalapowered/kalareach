@@ -2137,11 +2137,15 @@ impl LinkControl {
         .unwrap_or_else(|_| panic!("the host answered {count} requests of {}", method.as_str()));
     }
 
-    /// Waits until an answer that tells a call is over has been read from a host, on any
-    /// connection: a heartbeat whose state is closed or that carries the news of the call's end, or
-    /// the host's refusal of a `voice.control` request. A phone that has read it is told the end
-    /// whatever the host's speed, which a count of requests sent cannot say. It gives up at the
-    /// watchdog, and the caller says what the call's state was.
+    /// Waits until the newest heartbeat that the phone sent has been answered with an answer that
+    /// tells the call is over: a state that is closed, or news that carries the call's end. The
+    /// phone's loop reads an answer only inside its miss bound and while it waits for it, so an
+    /// answer to an earlier heartbeat does not count, and a heartbeat that goes out after it
+    /// makes the wait begin again. It does not say when the loop has done with the answer: a case
+    /// that needs that waits for the heartbeats to stop, which covers the hand-over by time and
+    /// not by a signal. An answer to the newest heartbeat that lands after the loop's miss bound
+    /// and before its next write is still counted, and the loop never reads it. It gives up at the
+    /// watchdog; a case that cannot wait that long bounds it by its own timings.
     pub async fn until_the_call_is_told_over(&self) -> Result<(), tokio::time::error::Elapsed> {
         tokio::time::timeout(WATCHDOG, async {
             loop {
@@ -2164,6 +2168,15 @@ impl LinkControl {
             }
         })
         .await
+    }
+
+    /// Forgets that the newest heartbeat was answered with the call's end: another goes out.
+    fn a_heartbeat_goes_out(&self) {
+        self.state
+            .lock()
+            .expect("the record")
+            .answered
+            .remove(CALL_OVER_ANSWER);
     }
 
     /// Counts an answer to a request of `method` that was read from a host.
@@ -2670,6 +2683,7 @@ impl ControlledLink {
             receipted: Mutex::new(Vec::new()),
             admitted: Mutex::new(Vec::new()),
             asked: Mutex::new(std::collections::HashMap::new()),
+            newest_beat: Mutex::new(None),
             refusing_connection,
             refused: std::sync::atomic::AtomicBool::new(false),
             write_side_lost: std::sync::atomic::AtomicBool::new(false),
@@ -2806,6 +2820,8 @@ struct Tapped {
     admitted: Mutex<Vec<kr_protocol::ids::RequestId>>,
     /// The method of each request sent on this connection that has not been answered.
     asked: Mutex<std::collections::HashMap<kr_protocol::ids::RequestId, String>>,
+    /// The newest heartbeat request sent on this connection.
+    newest_beat: Mutex<Option<kr_protocol::ids::RequestId>>,
     /// What the host refuses this connection with, as an error with request identifier zero, when
     /// it was made while the test had the host refuse the connections it admits.
     refusing_connection: Option<kr_protocol::error::ErrorCode>,
@@ -2825,33 +2841,54 @@ impl std::fmt::Debug for LinkControl {
 /// The name under which an answer that tells a call is over is counted among the answers read.
 const CALL_OVER_ANSWER: &str = "voice.control: the call is over";
 
-/// Whether `response` is an answer to a `voice.control` request that tells the call is over: a
-/// heartbeat whose state is closed or that carries the news of the call's end, or a refusal.
+/// Whether `response` is a heartbeat's answer that tells the call is over: a state that is closed,
+/// or news that carries the call's end. A refusal does not: the host refuses a request for
+/// reasons that leave the call standing.
 fn tells_the_call_is_over(response: &kr_protocol::envelope::Response) -> bool {
     use kr_protocol::voice_host::{VoiceControlAnswer, VoiceHostCallState, VoiceNewsItem};
     let kr_protocol::envelope::Outcome::Ok(value) = &response.outcome else {
         return false;
     };
-    match value.to_typed::<VoiceControlAnswer>() {
-        Ok(VoiceControlAnswer::Heartbeat { state, news, .. }) => {
-            matches!(state, VoiceHostCallState::Closed { .. })
-                || news
-                    .iter()
-                    .any(|each| matches!(each.item, VoiceNewsItem::Ended { .. }))
-        }
-        Ok(VoiceControlAnswer::Refused { .. }) => true,
-        _ => false,
-    }
+    let Ok(VoiceControlAnswer::Heartbeat { state, news, .. }) =
+        value.to_typed::<VoiceControlAnswer>()
+    else {
+        return false;
+    };
+    matches!(state, VoiceHostCallState::Closed { .. })
+        || news
+            .iter()
+            .any(|each| matches!(each.item, VoiceNewsItem::Ended { .. }))
+}
+
+/// Whether `params` are those of a heartbeat of the phone's control, which is the request whose
+/// answer the phone's loop waits for; a note, a mute and a heard are not.
+fn is_a_heartbeat(params: &kr_protocol::envelope::ParamsValue) -> bool {
+    use kr_protocol::voice_host::{VoiceControlArm, VoiceControlParams};
+    matches!(
+        params.to_typed::<VoiceControlParams>(),
+        Ok(VoiceControlParams {
+            arm: VoiceControlArm::Heartbeat { .. },
+            ..
+        })
+    )
 }
 
 impl Tapped {
     /// Remembers the method of the request `frame` is, to name the answer when it is read.
     fn note_asked(&self, frame: &ControlFrame) {
-        let (request_id, method) = match frame {
-            ControlFrame::Request(request) => (request.request_id, request.method.as_str()),
-            ControlFrame::Mutation(request) => (request.request_id, request.method.as_str()),
+        let (request_id, method, params) = match frame {
+            ControlFrame::Request(request) => {
+                (request.request_id, request.method.as_str(), &request.params)
+            }
+            ControlFrame::Mutation(request) => {
+                (request.request_id, request.method.as_str(), &request.params)
+            }
             _ => return,
         };
+        if method == kr_protocol::method::Method::VoiceControl.as_str() && is_a_heartbeat(params) {
+            *self.newest_beat.lock().expect("the record") = Some(request_id);
+            self.control.a_heartbeat_goes_out();
+        }
         self.asked
             .lock()
             .expect("the record")
@@ -2901,6 +2938,7 @@ impl Tapped {
         if let Some(method) = method {
             if method == kr_protocol::method::Method::VoiceControl.as_str()
                 && tells_the_call_is_over(response)
+                && *self.newest_beat.lock().expect("the record") == Some(response.request_id)
             {
                 self.control.answer_read(CALL_OVER_ANSWER);
             }
