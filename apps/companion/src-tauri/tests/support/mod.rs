@@ -2137,6 +2137,35 @@ impl LinkControl {
         .unwrap_or_else(|_| panic!("the host answered {count} requests of {}", method.as_str()));
     }
 
+    /// Waits until an answer that tells a call is over has been read from a host, on any
+    /// connection: a heartbeat whose state is closed or that carries the news of the call's end, or
+    /// the host's refusal of a `voice.control` request. A phone that has read it is told the end
+    /// whatever the host's speed, which a count of requests sent cannot say. It gives up at the
+    /// watchdog, and the caller says what the call's state was.
+    pub async fn until_the_call_is_told_over(&self) -> Result<(), tokio::time::error::Elapsed> {
+        tokio::time::timeout(WATCHDOG, async {
+            loop {
+                let answered = self.answers.notified();
+                tokio::pin!(answered);
+                answered.as_mut().enable();
+                if self
+                    .state
+                    .lock()
+                    .expect("the record")
+                    .answered
+                    .get(CALL_OVER_ANSWER)
+                    .copied()
+                    .unwrap_or(0)
+                    >= 1
+                {
+                    return;
+                }
+                answered.await;
+            }
+        })
+        .await
+    }
+
     /// Counts an answer to a request of `method` that was read from a host.
     fn answer_read(&self, method: &str) {
         *self
@@ -2793,6 +2822,28 @@ impl std::fmt::Debug for LinkControl {
     }
 }
 
+/// The name under which an answer that tells a call is over is counted among the answers read.
+const CALL_OVER_ANSWER: &str = "voice.control: the call is over";
+
+/// Whether `response` is an answer to a `voice.control` request that tells the call is over: a
+/// heartbeat whose state is closed or that carries the news of the call's end, or a refusal.
+fn tells_the_call_is_over(response: &kr_protocol::envelope::Response) -> bool {
+    use kr_protocol::voice_host::{VoiceControlAnswer, VoiceHostCallState, VoiceNewsItem};
+    let kr_protocol::envelope::Outcome::Ok(value) = &response.outcome else {
+        return false;
+    };
+    match value.to_typed::<VoiceControlAnswer>() {
+        Ok(VoiceControlAnswer::Heartbeat { state, news, .. }) => {
+            matches!(state, VoiceHostCallState::Closed { .. })
+                || news
+                    .iter()
+                    .any(|each| matches!(each.item, VoiceNewsItem::Ended { .. }))
+        }
+        Ok(VoiceControlAnswer::Refused { .. }) => true,
+        _ => false,
+    }
+}
+
 impl Tapped {
     /// Remembers the method of the request `frame` is, to name the answer when it is read.
     fn note_asked(&self, frame: &ControlFrame) {
@@ -2848,6 +2899,11 @@ impl Tapped {
             .expect("the record")
             .remove(&response.request_id);
         if let Some(method) = method {
+            if method == kr_protocol::method::Method::VoiceControl.as_str()
+                && tells_the_call_is_over(response)
+            {
+                self.control.answer_read(CALL_OVER_ANSWER);
+            }
             self.control.answer_read(&method);
         }
     }
