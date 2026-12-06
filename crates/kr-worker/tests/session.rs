@@ -2534,9 +2534,11 @@ async fn a_shell_does_not_start_in_a_directory_that_does_not_open() {
             "{what}"
         );
         let created = kr_ipc::testing::created::read(host.root()).expect("the record is read");
+        // A session can ask the platform a question (on Windows, the time service for its state),
+        // and the record holds that question; what this case claims is that no shell was created.
         assert!(
-            created.is_empty(),
-            "{what}: no process was to be created, at the home directory least of all: {created:?}"
+            created.iter().all(|one| one.what != "shell"),
+            "{what}: no shell was to be created, at the home directory least of all: {created:?}"
         );
         assert!(!marker.exists(), "{what}: and so left no mark");
     }
