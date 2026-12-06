@@ -80,14 +80,22 @@ number from what `launchctl kickstart -p` prints at the start, not from a later 
 runs this wait. The command then says that the daemon did not start, why, where its log is and what
 a person can do.
 
-On Linux the manager can also answer the start command with a failure, as systemd up to version 255
-can for a daemon that ran and ended at once. The command then reads the manager once more and makes
-the same choice of process, except that a process that still runs counts only where the unit's start
-time grew past the earlier value, as it does for a retained one. If it has a number and the log
-holds this line with that number, it says what it says above, after one look at the log and with no
-wait. If the log holds no such line, it reports the failed command and names the process the manager
-started. If it has no number, it reports the failed command and says that the manager did not start
-the daemon.
+On Linux the start command can also end with a failure, or a signal can end it. The command then
+reads the manager once more, with no second read, no retry and no wait, and reports the failed
+command with one clause of what the manager's record shows. If both reads were whole, the unit's
+last start time after the command is greater than the one before it, and the record names a
+process, the clause says that the manager recorded a new process for the daemon's unit, with its
+number. If the log then holds this line with that number, the clause goes on with what that
+process wrote and where the log is, after one look at the log, and what a person can do follows as
+a sentence of its own. If both reads were whole and the two times are equal, zero and zero
+included, the clause says that the manager's record shows no new process for the unit; equal times
+do not show that nothing ran. For everything else (a read that failed, a time that is missing or
+malformed, a lower time, a greater time with no process number, or a live process with no
+earlier time) the clause says that what the manager holds does not show whether it started the daemon. The
+command never says that the daemon did not start after a start command that ran, and `kr host
+restart` records the request as made through the manager, with no process number and still
+pending. On macOS kr reads nothing after a failed `launchctl kickstart`, so its report carries no
+clause.
 
 Where the command knows no number, as in the start through a Windows scheduled task or through a
 manager that names no process for this start, it waits out its bound, as it did before. After the
