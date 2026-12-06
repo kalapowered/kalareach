@@ -200,7 +200,9 @@ fn a_cancel_with_no_prompt_in_flight_opens_a_qoder_window_and_no_gemini_window()
 
 /// A later cancel opens a new window after one closed, by a dispatch, by time or by a reply, and
 /// measures it from its own reading. Each part begins with its first window open, and keeps the
-/// worker's order: a prompt that was dispatched is answered before the next cancel.
+/// worker's order: a prompt that was dispatched is answered before the next cancel when the next
+/// cancel has no prompt in flight. The last part is a Qoder agent that ran two turns of its own, so
+/// no prompt of ours and no other event comes between its two cancels.
 #[test]
 fn a_later_cancel_opens_a_new_window_after_one_closed() {
     // A Qoder window that a dispatch closed.
@@ -281,6 +283,33 @@ fn a_later_cancel_opens_a_new_window_after_one_closed() {
         !window.is_open(at(&clock, start, 100)),
         "the reply closes the new Gemini window"
     );
+
+    // A Qoder window that time closed, with no event between the two cancels.
+    let clock = ManualClock::new();
+    let start = clock.now();
+    let mut window = CancelWindow::new(AcpDialect::Qoder);
+    window.open(start, false);
+    assert!(
+        window.is_open(at(&clock, start, 1)),
+        "the first window is open before time closes it"
+    );
+    assert!(
+        !window.is_open(at(&clock, start, 31)),
+        "the first window closed by time"
+    );
+    window.open(at(&clock, start, 40), false);
+    assert!(
+        window.is_open(at(&clock, start, 40)),
+        "open at the second cancel with no event between the cancels"
+    );
+    assert!(
+        window.is_open(at(&clock, start, 69)),
+        "open at 69 with no event between the cancels"
+    );
+    assert!(
+        !window.is_open(at(&clock, start, 70)),
+        "closed at 70 with no event between the cancels"
+    );
 }
 
 /// A second cancel inside an open Qoder window restarts its thirty seconds, and one reply closes a
@@ -326,13 +355,14 @@ fn a_second_cancel_restarts_a_qoder_window_and_one_reply_closes_a_gemini_window_
 }
 
 /// A reading before the cancel's counts as no time passed, so the window is open at it, for both
-/// dialects.
+/// dialects. The reading is 40 seconds before the cancel, further back than a Qoder window is long,
+/// so a window that took the distance between the two readings would be closed at it.
 #[test]
 fn a_reading_before_the_cancel_counts_as_no_time_passed() {
     for dialect in [AcpDialect::Gemini, AcpDialect::Qoder] {
         let clock = ManualClock::new();
         let early = clock.now();
-        clock.advance(Duration::from_secs(5));
+        clock.advance(Duration::from_secs(40));
         let cancelled = clock.now();
         let mut window = CancelWindow::new(dialect);
         window.open(cancelled, true);
