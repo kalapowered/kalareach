@@ -100,7 +100,8 @@ fn this_machines_times() -> &'static str {
 
 /// Whether this process can read the whole machine. A process in a process namespace of its own
 /// sees only the processes started inside it, which `Machine::open` refuses to read, so the case
-/// stands down there, and fails where the run requires the machine's own namespace.
+/// stands down there, and fails where the run sets `KR_REQUIRE_INITIAL_PID_NAMESPACE` to require
+/// the machine's own namespace.
 fn can_read_the_machine() -> bool {
     #[cfg(target_os = "linux")]
     {
