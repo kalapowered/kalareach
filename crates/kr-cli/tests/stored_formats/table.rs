@@ -1729,6 +1729,11 @@ pub fn named() -> Vec<Named> {
         ),
         leaf(
             StoreScope::Environment,
+            "controller-service-link.json",
+            "the one link that the enable of the boot choice made, beside the service definition's record: a file with a version, the unit file and the link's path, which `kr host startup --clear` removes only while the unit file is the one the definition's record names and the path is still a link to it; a reader that finds it absent, unreadable or not of this form takes it as not there, and one that does not fit removes nothing",
+        ),
+        leaf(
+            StoreScope::Environment,
             "controller-service.lock",
             "the lock on the service definition; empty",
         ),
