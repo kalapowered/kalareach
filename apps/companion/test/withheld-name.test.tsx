@@ -14,7 +14,7 @@ import userEvent from '@testing-library/user-event'
 import type { EnvironmentListResult } from '@kalareach/protocol'
 
 import { AppProvider } from '../src/app/state'
-import { fakeHost } from '../src/host/fake'
+import { fakeHost, type FakeHostControls } from '../src/host/fake'
 import type { HostPort } from '../src/host/port'
 import { MobileHosts } from '../src/mobile/views/Places'
 import { accountName } from '../src/views/account-name'
@@ -37,18 +37,43 @@ function exported(list: EnvironmentListResult): EnvironmentListResult {
   }
 }
 
-/** The scripted host, read the way a paired device reads a host. */
-function asPairedDevice(): HostPort {
-  const { port } = fakeHost()
+/**
+ * The scripted host with one paired computer in use, which is where a phone says its system: the
+ * pairing list names it and the connection is to it.
+ */
+function withAComputerInUse(controls: FakeHostControls): void {
+  controls.setPairing({
+    hosts: [
+      {
+        reference: 'studio-reference',
+        in_use: true,
+        name: 'studio',
+        mark: '3fa9-1c07-b2e4-77ab',
+        owner: false,
+        authority: 'view sessions',
+        grant_expires_at_ms: null,
+        in_contact: null
+      }
+    ]
+  })
+  controls.setHostInUse({ kind: 'paired', reference: 'studio-reference', name: 'studio' })
+}
+
+/** The scripted host, read the way a paired device reads a host; on a phone, with a computer in use. */
+function asPairedDevice(onAPhone = false): HostPort {
+  const { port, controls } = fakeHost()
+  if (onAPhone) withAComputerInUse(controls)
   return {
     ...port,
     environmentList: () => port.environmentList().then(exported)
   }
 }
 
-/** The scripted host, read the way its owner reads it at their own machine. */
-function asOwner(): HostPort {
-  return fakeHost().port
+/** The scripted host, read the way its owner reads it at their own machine; on a phone, in use. */
+function asOwner(onAPhone = false): HostPort {
+  const { port, controls } = fakeHost()
+  if (onAPhone) withAComputerInUse(controls)
+  return port
 }
 
 /** The scripted host, read by its owner, with an account whose login calls it `name`. */
@@ -63,35 +88,13 @@ function asOwnerNamed(name: string): HostPort {
   }
 }
 
-/** The line that says what an environment runs on and as whom. */
-/** The same host with one paired computer in use, which is where a phone says its system. */
-function withAComputerInUse(port: HostPort): HostPort {
-  return {
-    ...port,
-    pairingView: async () => ({
-      ...(await port.pairingView()),
-      hosts: [
-        {
-          reference: 'studio-reference',
-          in_use: true,
-          name: 'studio',
-          mark: '3fa9-1c07-b2e4-77ab',
-          owner: false,
-          authority: 'view sessions',
-          grant_expires_at_ms: null,
-          in_contact: null
-        }
-      ]
-    })
-  }
-}
-
 /** The line of a computer's details that names its system and account, on a phone. */
 async function phoneEnvironmentLine(): Promise<string> {
   await userEvent.click(await screen.findByTestId('computer-details-toggle'))
   return environmentLine()
 }
 
+/** The line that says what an environment runs on and as whom. */
 async function environmentLine(): Promise<string> {
   const line = await screen.findByText(/^macos · aarch64 · /)
   return line.textContent ?? ''
@@ -111,7 +114,7 @@ describe('an account name the host withholds (KR-REQ-23.25)', () => {
 
   it('is said to be withheld on a phone, and the host record is not shown', async () => {
     render(
-      <AppProvider port={withAComputerInUse(asPairedDevice())}>
+      <AppProvider port={asPairedDevice(true)}>
         <MobileHosts surface="ios" />
       </AppProvider>
     )
@@ -175,7 +178,7 @@ describe("the owner's own reading (KR-REQ-23.25)", () => {
 
   it('shows the account name in full on a phone', async () => {
     render(
-      <AppProvider port={withAComputerInUse(asOwner())}>
+      <AppProvider port={asOwner(true)}>
         <MobileHosts surface="android" />
       </AppProvider>
     )
