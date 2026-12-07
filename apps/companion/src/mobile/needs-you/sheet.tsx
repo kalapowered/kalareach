@@ -8,6 +8,12 @@
  * only a press of "Next request" shows another. The buttons lock while an answer is on its way, and
  * an answered request stays locked until a read no longer lists it; the locks are the window's own,
  * so closing the sheet, or leaving the place, frees nothing.
+ *
+ * The sheet has three parts. The head stays where it is. The body scrolls: the request, whole. The
+ * foot is always in view above the bottom edge's safe area: the answers, and the way to the session
+ * as its last row. The request draws its answers into the foot, so that they keep their state and
+ * their locks where the request keeps them. While a request is open the foot's own height does not
+ * change: every line that comes and goes stands in the body.
  */
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
@@ -93,29 +99,37 @@ export function AnswerSheet({
   }, [])
   const asker = named !== null && named.key === key ? named.name : null
 
+  // The place in the foot that the request fills with its answers.
+  const [answers, setAnswers] = useState<HTMLElement | null>(null)
+
   return (
     <Sheet
       open={facts !== null}
       title={shown?.session ?? ''}
       description={shown === null ? undefined : asker === null ? shown.computer : `${asker} · ${shown.computer}`}
       closeLabel="Close item"
-      // The decisions are at the foot of the body, above a footer that only opens the session: a
-      // message in a row under the body would take its foot from view, so it is drawn above it.
+      // The answers are in the foot: a message in a row under the body would take them from view,
+      // so it is drawn above the body.
       messageAt="head"
       focusWhenGone={focusWhenGone}
       onClose={onClose}
       footer={
         sessionId === null ? null : (
-          <Button
-            tone="quiet"
-            disabled={facts === null}
-            onClick={() => {
-              onClose()
-              onOpenSession(sessionId)
-            }}
-          >
-            Open the session
-          </Button>
+          // The foot that is leaving cannot be reached, as the body that is leaving cannot.
+          <div className="nu-foot" data-testid="needs-you-foot" inert={facts === null}>
+            <div className="nu-foot-answers" ref={setAnswers} />
+            <button
+              type="button"
+              className="text-link nu-open"
+              disabled={facts === null}
+              onClick={() => {
+                onClose()
+                onOpenSession(sessionId)
+              }}
+            >
+              Open the session
+            </button>
+          </div>
         )
       }
     >
@@ -130,6 +144,7 @@ export function AnswerSheet({
             itemKey={key}
             computer={shown.computerKey}
             book={book}
+            answers={answers}
             askedBy={askedBy}
             onClose={onClose}
             onAnswered={onAnswered}
@@ -148,6 +163,7 @@ function Request({
   itemKey,
   computer,
   book,
+  answers,
   askedBy,
   onClose,
   onAnswered,
@@ -159,6 +175,8 @@ function Request({
   /** The computer the request is from, as its locks name it. */
   readonly computer: string
   readonly book: LockBook
+  /** Where the request's answers are drawn, in the sheet's foot; null until the sheet has made it. */
+  readonly answers: HTMLElement | null
   readonly askedBy: (itemKey: string, name: string | null) => void
   readonly onClose: () => void
   readonly onAnswered: () => void
@@ -253,7 +271,8 @@ function Request({
     followed: (id: string, action: string, attempt: number | undefined) => {
       book.follow(kind, computer, id, action, attempt)
     },
-    onAsker
+    onAsker,
+    foot: answers
   }
   // The line that says why the decisions stand still, true of the state the answer is in.
   const answerState = held === null ? null : book.stateOf(kind, computer, held)
@@ -276,13 +295,13 @@ function Request({
       <div className="visually-hidden" role="status" data-testid="needs-you-live">
         {ended ? 'This request is no longer waiting.' : (lockWords ?? '')}
       </div>
-      {held !== null ? (
-        // The line has its height from the first draw, whether it says anything or not: a second
-        // request that arrives never moves what stands under it.
-        <p className="nu-step small muted" data-testid="needs-you-step" aria-hidden={steps === null}>
-          {steps ?? ' '}
+      {/* Room only while it says something. The foot's height does not change while a request is
+          open, so a second request that arrives moves no answer. */}
+      {steps === null ? null : (
+        <p className="nu-step small muted" data-testid="needs-you-step">
+          {steps}
         </p>
-      ) : null}
+      )}
       {ended ? (
         <div className="nu-ended" data-testid="needs-you-ended">
           <p>This request is no longer waiting.</p>
@@ -319,7 +338,8 @@ function Request({
       ) : (
         <QuestionRequests sessionId={sessionId} pin={pin} onAnswered={onAnswered} />
       )}
-      {/* Under the decisions, so a line that appears when a person presses moves nothing above them. */}
+      {/* In the body, never in the foot: a line that appears when a person presses must not change
+          the foot's height and move an answer. */}
       {lockWords === null || ended ? null : (
         <p className="nu-locked small muted" data-testid="needs-you-locked">
           {lockWords}
