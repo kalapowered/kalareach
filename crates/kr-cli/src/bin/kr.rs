@@ -1500,6 +1500,7 @@ async fn run(cli: Cli) -> Result<Completion> {
             HostCommand::TerminalProfile(arguments) => {
                 kr_cli::terminal_profile::run(&paths, &arguments, cli.json)
             }
+            HostCommand::Linger(arguments) => kr_cli::linger::run(&paths, &arguments, cli.json),
             HostCommand::LoginItem(arguments) => match &arguments.command {
                 #[cfg(windows)]
                 kr_cli::cli::LoginItemCommand::Start(start) => {

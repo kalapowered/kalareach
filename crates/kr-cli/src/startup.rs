@@ -214,6 +214,11 @@ const SETUP_ACTION: &str = "start the control daemon, kr-controller, for it, or,
 /// failed otherwise.
 pub fn run(paths: &HostPaths, arguments: &StartupArguments, json: bool) -> Result<()> {
     let environment = resolve::select(paths, None)?;
+    if arguments.boot && arguments.set.as_deref() != Some(ControllerStartup::Service.as_str()) {
+        return Err(CliError::Usage(Shown::said(
+            "--boot goes with --set service: it is the service start that starts at boot",
+        )));
+    }
     let change = if arguments.clear {
         Some(None)
     } else {
@@ -237,7 +242,7 @@ pub fn run(paths: &HostPaths, arguments: &StartupArguments, json: bool) -> Resul
             .transpose()?
     };
     let changed = match change {
-        Some(startup) => changed(&environment.paths, startup)?,
+        Some(startup) => changed(&environment.paths, startup, arguments.boot)?,
         None => Changed::default(),
     };
     let Changed {
@@ -366,7 +371,11 @@ struct Changed {
 
 /// Makes `startup` this environment's choice, as one validated edit of its configuration
 /// document, with what each start keeps outside the document brought in line first.
-fn changed(environment: &EnvironmentPaths, startup: Option<ControllerStartup>) -> Result<Changed> {
+fn changed(
+    environment: &EnvironmentPaths,
+    startup: Option<ControllerStartup>,
+    boot: bool,
+) -> Result<Changed> {
     #[cfg(windows)]
     if startup == Some(ControllerStartup::Service) {
         return Err(CliError::Usage(Shown::said(
@@ -401,9 +410,14 @@ fn changed(environment: &EnvironmentPaths, startup: Option<ControllerStartup>) -
         &change,
         &held,
         (&configuration, service.as_ref()),
+        boot,
     )?;
     #[cfg(windows)]
-    let changed = changed_under(environment, startup, &change, &held, &configuration)?;
+    let changed = {
+        // The service start, and so its boot choice, is refused on Windows above.
+        let _ = boot;
+        changed_under(environment, startup, &change, &held, &configuration)?
+    };
     drop(held);
     Ok(changed)
 }
@@ -419,11 +433,12 @@ fn changed_under(
     change: &Change,
     held: &service_manager::Lock,
     permits: (&Permit<'_>, Option<&Permit<'_>>),
+    boot: bool,
 ) -> Result<Changed> {
     let (configuration, service) = permits;
     let mut changed = Changed::default();
     if let Some(service) = service {
-        changed.notes = service_manager::install(environment, held, service)?.notes;
+        changed.notes = service_manager::install(environment, held, service, boot)?.notes;
     } else {
         changed.removal = service_manager::remove(environment, held)?;
         changed.notes.append(&mut changed.removal.notes);
@@ -5215,6 +5230,7 @@ mod tests {
             &StartupArguments {
                 set: Some(MARKER.to_owned()),
                 clear: false,
+                boot: false,
             },
             false,
         )
