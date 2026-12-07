@@ -72,7 +72,8 @@ import {
   type CardFacts,
   type WorkingSession
 } from '../needs-you/cards'
-import { useLockBook } from '../needs-you/locks'
+import { FollowedAnswers } from '../needs-you/follow'
+import { computerKey, THIS_COMPUTER, useLockBook } from '../needs-you/locks'
 import { AnswerSheet } from '../needs-you/sheet'
 import { minimumTarget, type Surface } from '../platform'
 import { Offers } from './Offers'
@@ -169,14 +170,18 @@ export function Inbox({
   const [keptOpen, setKeptOpen] = useState(false)
   // The answers on their way, held by the window: leaving this place or closing a sheet frees none.
   const book = useLockBook()
+  // A kept answer names its session and no computer, so its send is locked under that session.
   const sends = useMemo<SendLocks>(
     () => ({
-      has: (id) => book.has('kept', id),
-      lock: (id) => {
-        book.lock('kept', null, id)
+      has: (sessionId, id) => book.has('kept', sessionId, id),
+      lock: (sessionId, id) => {
+        book.lock('kept', sessionId, sessionId, id)
       },
-      unlock: (id) => {
-        book.unlock('kept', id)
+      unlock: (sessionId, id) => {
+        book.unlock('kept', sessionId, id)
+      },
+      taken: (sessionId, id) => {
+        book.keptSent(sessionId, id)
       }
     }),
     [book]
@@ -327,6 +332,34 @@ export function Inbox({
     () => ({ reference: null, name: inUseName ?? 'This host' }),
     [inUseName]
   )
+  // The computer in use as the locks of answers name it, and every computer the inbox knows of: a
+  // computer that is no longer among them, nor in the list of paired computers, has been removed
+  // from this phone and takes its locks with it.
+  const inUseComputer = computerKey(latest?.host?.kind === 'paired' ? latest.host.reference : null)
+  const otherReferences = useMemo(
+    () => [
+      ...(others.hosts ?? []).map((visit) => visit.reference),
+      ...others.contacts.map((other) => other.reference)
+    ],
+    [others.hosts, others.contacts]
+  )
+  const [paired, setPaired] = useState<readonly string[] | null>(null)
+  useEffect(() => {
+    let current = true
+    ask(() => port.pairingView()).then(
+      (view) => {
+        if (current) setPaired(view.hosts.map((each) => each.reference))
+      },
+      () => undefined
+    )
+    return () => {
+      current = false
+    }
+  }, [port, inUseComputer])
+  useEffect(() => {
+    // Nothing is taken away before the list of paired computers has been read.
+    if (paired !== null) book.keepOnly(new Set([THIS_COMPUTER, inUseComputer, ...otherReferences, ...paired]))
+  }, [book, paired, inUseComputer, otherReferences])
 
   // Every host's rows, with the numbers its sessions go by and the host they are from.
   const hosted = useMemo<readonly HostedRow[]>(() => {
@@ -456,6 +489,7 @@ export function Inbox({
       session: number === undefined ? 'A session' : `Session ${number}`,
       where: whereOf(entry),
       computer: entry.host.name,
+      computerKey: entry.host.reference ?? inUseComputer,
       waitingMs: Math.max(0, nowMs - Number(entry.row.item.first_seen_ms))
     }
   }
@@ -696,6 +730,8 @@ export function Inbox({
           ))}
         </ul>
       ) : null}
+
+      <FollowedAnswers computer={inUseComputer} connected={latest?.connected ?? null} />
 
       <AnswerSheet
         facts={open === null ? null : factsOf(open)}
