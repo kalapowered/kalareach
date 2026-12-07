@@ -427,12 +427,12 @@ describe('a page that is loaded while the device holds a call', () => {
         <MobileApp surface="ios" />
       </AppProvider>
     )
-    expect(await screen.findByRole('heading', { name: 'Attention' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Needs you' })).toBeInTheDocument()
     await act(async () => {
       await port.voiceCallState()
     })
     expect(screen.queryByRole('button', { name: 'Mute microphone' })).toBeNull()
-    expect(screen.getByRole('heading', { name: 'Attention' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Needs you' })).toBeInTheDocument()
   })
 
   // The person pressed a tab before the call's state came back, and the page stays where they went.

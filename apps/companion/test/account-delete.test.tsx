@@ -43,6 +43,25 @@ const SIGNED_IN: AccountView = {
 
 const CODE = '12345678'
 
+/** Opens the account page the way a person does: the settings, then the one row for the account. */
+async function openAccountPage(person: ReturnType<typeof userEvent.setup>): Promise<void> {
+  await person.click(await screen.findByRole('button', { name: 'Settings' }))
+  await person.click(await screen.findByTestId('settings-account'))
+}
+
+/** The same, under fake timers: each press is followed by time for the sheet to arrive and leave. */
+async function openAccountPageUnderTimers(): Promise<void> {
+  for (const control of [
+    () => screen.getByRole('button', { name: 'Settings' }),
+    () => screen.getByTestId('settings-account')
+  ]) {
+    await act(async () => {
+      control().click()
+      await vi.advanceTimersByTimeAsync(400)
+    })
+  }
+}
+
 /** The phone's Account screen, signed in. */
 async function phone() {
   const { port, controls } = fakeHost()
@@ -53,7 +72,7 @@ async function phone() {
     </AppProvider>
   )
   const person = userEvent.setup()
-  await person.click(await screen.findByRole('button', { name: /^Account/ }))
+  await openAccountPage(person)
   const panel = await screen.findByTestId('mobile-account')
   return { person, controls, panel }
 }
@@ -570,11 +589,7 @@ describe('how the removal goes', () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(10)
     })
-    const tab = screen.getByRole('button', { name: /^Account/ })
-    await act(async () => {
-      tab.click()
-      await vi.advanceTimersByTimeAsync(10)
-    })
+    await openAccountPageUnderTimers()
     const panel = screen.getByTestId('mobile-account')
     const click = async (id: string) => {
       await act(async () => {
@@ -730,11 +745,7 @@ describe('a confirmation that is still out when the panel opens', () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(10)
     })
-    const tab = screen.getByRole('button', { name: /^Account/ })
-    await act(async () => {
-      tab.click()
-      await vi.advanceTimersByTimeAsync(10)
-    })
+    await openAccountPageUnderTimers()
     return { controls, panel: screen.getByTestId('mobile-account') }
   }
 
@@ -845,7 +856,7 @@ describe('a look made when the panel opened', () => {
       </AppProvider>
     )
     const person = userEvent.setup()
-    await person.click(await screen.findByRole('button', { name: /^Account/ }))
+    await openAccountPage(person)
     const panel = await screen.findByTestId('mobile-account')
     // The person opens the step and leaves it again while the look is still out.
     await person.click(await within(panel).findByTestId('delete-account-open'))
@@ -871,7 +882,7 @@ describe('a look made when the panel opened', () => {
       </AppProvider>
     )
     const person = userEvent.setup()
-    await person.click(await screen.findByRole('button', { name: /^Account/ }))
+    await openAccountPage(person)
     const panel = await screen.findByTestId('mobile-account')
     const step = await within(panel).findByTestId('delete-account')
     await waitFor(() => {
@@ -899,7 +910,7 @@ describe('a look made when the panel opened', () => {
         </AppProvider>
       )
       const person = userEvent.setup()
-      await person.click(await screen.findByRole('button', { name: /^Account/ }))
+      await openAccountPage(person)
       const panel = await screen.findByTestId('mobile-account')
       // The backend ends the sign-in, and publishes it, before it answers.
       act(() => {
