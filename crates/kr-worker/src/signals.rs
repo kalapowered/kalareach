@@ -673,13 +673,13 @@ mod tests {
         );
         assert_eq!(signals.evidence(), Some(Evidence::Blocked));
         assert_eq!(
-            apply(&signals, AT + 4, 1, AgentSignalState::Clear, Some(7)),
+            apply(&signals, AT + 4, 1, AgentSignalState::Clear, Some(8)),
             [],
-            "the key 8 still stands"
+            "the key 7 still holds its second count"
         );
         assert_eq!(signals.evidence(), Some(Evidence::Blocked));
         assert_eq!(
-            apply(&signals, AT + 5, 1, AgentSignalState::Clear, Some(8)),
+            apply(&signals, AT + 5, 1, AgentSignalState::Clear, Some(7)),
             [AgentSignalChange::Working],
             "the last clear ends the wait"
         );
@@ -689,6 +689,27 @@ mod tests {
             [],
             "a clear of a key that is not held changes nothing"
         );
+        // A key whose count reaches nothing leaves the other key standing.
+        assert_eq!(
+            apply(&signals, AT + 7, 1, AgentSignalState::Blocked, Some(7)),
+            [AgentSignalChange::Waiting]
+        );
+        assert_eq!(
+            apply(&signals, AT + 8, 1, AgentSignalState::Blocked, Some(8)),
+            []
+        );
+        assert_eq!(
+            apply(&signals, AT + 9, 1, AgentSignalState::Clear, Some(7)),
+            [],
+            "the key 8 still stands"
+        );
+        assert_eq!(signals.evidence(), Some(Evidence::Blocked));
+        assert_eq!(
+            apply(&signals, AT + 10, 1, AgentSignalState::Clear, Some(8)),
+            [AgentSignalChange::Working],
+            "the last key's clear ends the wait"
+        );
+        assert_eq!(signals.evidence(), Some(Evidence::Working));
     }
 
     #[test]
