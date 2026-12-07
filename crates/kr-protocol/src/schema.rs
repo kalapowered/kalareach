@@ -258,6 +258,10 @@ use crate::sharing::{
     OfflineValidityPolicy, RevocationResult, RoleSelection, SessionScreenPreviewParams,
     SessionScreenPreviewResult, ShareKey, ShareOffer,
 };
+use crate::signal::{
+    AgentSignalChange, AgentSignalNotice, AgentSignalOutcome, AgentSignalSetParams,
+    AgentSignalSetResult, AgentSignalState, SignalAgent,
+};
 use crate::skill::{
     AgentToolsInstallResult, AgentToolsParams, AgentToolsRemoveResult, AgentToolsStatusResult,
     ChangeManifest, ChangeOperation, InstalledFile,
@@ -823,6 +827,15 @@ pub fn protocol_schema() -> Value {
         "change_manifest" => ChangeManifest,
         "change_operation" => ChangeOperation,
         "installed_file" => InstalledFile,
+        // An agent's hook tells the host that the agent works, waits or is done, and what the host
+        // journals when one agent's record changes. Appended for the same reason.
+        "agent_signal_change" => AgentSignalChange,
+        "agent_signal_notice" => AgentSignalNotice,
+        "agent_signal_outcome" => AgentSignalOutcome,
+        "agent_signal_set_params" => AgentSignalSetParams,
+        "agent_signal_set_result" => AgentSignalSetResult,
+        "agent_signal_state" => AgentSignalState,
+        "signal_agent" => SignalAgent,
         // Voice: the six method shapes, the voice grant's statement and the confirmation a
         // paired device signs on an unlocked screen. Appended for the same reason.
         "voice_action_plan" => VoiceActionPlan,

@@ -7176,7 +7176,7 @@ only when its grant selects that session.
 
 ### The rule set
 
-Thirteen rules, each with a stable identifier that outlives any change to the wording it produces.
+Fourteen rules, each with a stable identifier that outlives any change to the wording it produces.
 The engine raises nine of them: nothing in the daemon sends the event that raises
 `attention.host_contact_lost`, and nothing in this release raises `attention.receipt_uncertain`,
 `attention.receipts_gap` or `attention.automation_notice`. This release reads and lists items of
@@ -7200,6 +7200,7 @@ summary.
 | `attention.receipt_uncertain` | An action's upstream result is unknown, so the host cannot say whether it took effect; nothing raises it in this release | notable | announced once |
 | `attention.receipts_gap` | The host cannot read some of a session's action results, so it cannot say whether any of them is unknown; nothing raises it in this release | notable | announced once |
 | `attention.automation_notice` | A notice node of a workflow settled and asks to tell the person; nothing raises it in this release | notable | announced once; the inbox may let go of it when it is full |
+| `attention.agent_waiting` | The host's record of an agent's hook signal says the agent in a session waits for the person; a hint, never an approval | urgent | announced again every five minutes; stands until the record ends |
 
 The idle reminder counts from the moment the request became pending, not from the last output: a
 session printing continuously while a question waits still owes the reminder, and a silent session
