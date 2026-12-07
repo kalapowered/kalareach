@@ -1614,6 +1614,34 @@ export class ScriptedRecords {
     }
   }
 
+  /**
+   * Raises the item of an agent that stops and waits for the person in a session, under `key`, with
+   * the host's own line `summary` or, when it is null, with the line withheld.
+   */
+  raiseAgentWaiting(sessionId: string, key: string, summary: string | null): void {
+    const { nowMs } = this.#ids
+    this.#revision += 1
+    this.#attention.push({
+      key: `attention.agent_waiting|~${key}`,
+      rule: 'attention.agent_waiting',
+      source: 'host_events',
+      level: 'notable',
+      session_id: sessionId,
+      summary,
+      trusted: true,
+      routing: 'lease_holder',
+      occurrences: '1',
+      first_seen_ms: String(nowMs - 120_000),
+      last_seen_ms: String(nowMs - 120_000),
+      notification: 'delivered',
+      awaiting_delivery: false,
+      acknowledged: false,
+      uncertain: false,
+      revision: String(this.#revision),
+      automation: null
+    })
+  }
+
   /** The first item `rule` raised, as the host holds it now. */
   attentionItem(rule: AttentionItem['rule']): AttentionItem {
     const item = this.#attention.find((each) => each.rule === rule)
