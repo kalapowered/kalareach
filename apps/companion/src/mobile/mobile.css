@@ -212,6 +212,8 @@
   color: var(--faint);
   font: inherit;
   font-size: calc(var(--chrome-unit) * 0.75);
+  /* A label is 12 px and not smaller; its line is as tall as the 11 px label's was, so the bar keeps its height. */
+  line-height: 1.375;
   letter-spacing: 0.01em;
   cursor: pointer;
   /* Navigation is used dozens of times a day, so it does not animate. Only the colour settles. */
