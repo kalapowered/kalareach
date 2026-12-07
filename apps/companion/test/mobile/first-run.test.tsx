@@ -891,7 +891,7 @@ describe('a refusal', () => {
     // Only an update helps after these two, so neither offers another try.
     for (const kind of ['release_skew', 'newer_invitation'] as const) {
       const shown = shownFailure({ kind, tries_left: null }, 'reach.kala.to', 'code', 'camera')
-      expect(actionLabel(shown.action, 'camera'), `${kind} offers no new try`).toBe('Done')
+      expect(actionLabel(shown.action, 'camera'), `${kind} offers no new try`).toBe('Close')
     }
     // A failure after which the invitation can no longer be used says so.
     for (const kind of ['host_unreachable', 'relay_capacity', 'relay_fault', 'release_skew'] as const) {

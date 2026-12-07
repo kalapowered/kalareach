@@ -148,7 +148,7 @@ describe('a pairing that failed after the host locked its invitation', () => {
     expect((await screen.findByTestId('failure-sentence')).textContent).toBe(
       'The host may have approved this device while KalaReach could not ask, but KalaReach cannot confirm that. Ask the owner to check the host.'
     )
-    expect(screen.getByTestId('failure-action').textContent).toBe('Done')
+    expect(screen.getByTestId('failure-action').textContent).toBe('Close')
   })
 
   // The typed code is the one secret the page holds: it leaves the field with the sentence, so the

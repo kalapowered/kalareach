@@ -381,7 +381,7 @@ export function actionLabel(action: NextAction, reading: Reading = 'pasteboard')
     case 'open_settings':
       return 'Open Settings'
     case 'done':
-      return 'Done'
+      return 'Close'
   }
 }
 
