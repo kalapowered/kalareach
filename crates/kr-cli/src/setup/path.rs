@@ -564,7 +564,8 @@ pub fn held(profile: &Profile, home: &Path, directory: &Path) -> Result<Held, Sh
 /// # Errors
 ///
 /// Says why the block was not written. A write that failed half way is cut back to what the file
-/// was.
+/// was, unless another program wrote to the file meanwhile: then the file is left and the words
+/// say that it may hold a partial block.
 pub fn add(profile: &Profile, home: &Path, directory: &Path) -> Result<Added, Shown> {
     let Some(block) = block(profile.syntax, directory) else {
         return Err(Shown::said(
@@ -582,25 +583,72 @@ pub fn add(profile: &Profile, home: &Path, directory: &Path) -> Result<Added, Sh
         Held::No => {}
     }
     let before = bytes.len() as u64;
-    let written = file
-        .write_all(addition(&block).as_bytes())
-        .and_then(|()| file.flush());
-    match written {
-        Ok(()) => Ok(Added::Written),
-        Err(error) => {
-            let cut = file.set_len(before).is_ok();
-            Err(shown!(
-                "{} could not be changed: {}{}",
-                Shown::root(&profile.file),
-                Shown::io(&error),
-                if cut {
-                    "; the file is as it was"
-                } else {
-                    "; check the end of the file by hand"
-                }
-            ))
-        }
+    append_whole(&mut file, profile, before, addition(&block).as_bytes())?;
+    Ok(Added::Written)
+}
+
+/// What the append needs of the open file. A case stands in for the file to fail a write, or to
+/// let a second writer in.
+trait Appended {
+    /// Writes at the end of the file, and says how many bytes went in.
+    fn append(&mut self, bytes: &[u8]) -> std::io::Result<usize>;
+    /// The file's length now.
+    fn length(&self) -> std::io::Result<u64>;
+    /// Cuts the file to `length` bytes.
+    fn cut_to(&mut self, length: u64) -> std::io::Result<()>;
+}
+
+impl Appended for File {
+    fn append(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.write(bytes)
     }
+
+    fn length(&self) -> std::io::Result<u64> {
+        self.metadata().map(|metadata| metadata.len())
+    }
+
+    fn cut_to(&mut self, length: u64) -> std::io::Result<()> {
+        self.set_len(length)
+    }
+}
+
+/// Appends `bytes` to a file that held `before` bytes. A write that failed part of the way is cut
+/// back to `before` only where the file is now `before` plus what setup itself wrote: the lock is
+/// advisory, so another program can have appended meanwhile, and its bytes are not setup's to cut.
+/// Otherwise the file is left, and the words say that it may hold a partial block.
+fn append_whole(
+    file: &mut impl Appended,
+    profile: &Profile,
+    before: u64,
+    bytes: &[u8],
+) -> Result<(), Shown> {
+    let mut written = 0_usize;
+    let error = loop {
+        if written == bytes.len() {
+            return Ok(());
+        }
+        match file.append(&bytes[written..]) {
+            Ok(0) => break std::io::Error::from(std::io::ErrorKind::WriteZero),
+            Ok(count) => written += count,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => break error,
+        }
+    };
+    let ours = before + written as u64;
+    let alone = matches!(file.length(), Ok(length) if length == ours);
+    let note = if alone && file.cut_to(before).is_ok() {
+        "; the file is as it was"
+    } else if alone {
+        "; the file may hold a partial block now: check the end of the file by hand"
+    } else {
+        "; the file may hold a partial block, and another program wrote to it meanwhile, so setup left it as it is: check the end of the file by hand"
+    };
+    Err(shown!(
+        "{} could not be changed: {}{}",
+        Shown::root(&profile.file),
+        Shown::io(&error),
+        note
+    ))
 }
 
 /// Holds the advisory lock of the open file, trying for a bounded time.
@@ -620,9 +668,95 @@ fn lock(profile: &Profile, file: &File) -> Result<(), Shown> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
-    use super::{Syntax, directory_of, line, line_words};
+    use super::{Appended, Profile, Syntax, append_whole, directory_of, line, line_words};
+
+    /// A file in memory that takes `room` more bytes and then fails. Where `other` is set, a second
+    /// writer appends it just before the failure.
+    struct Memory {
+        content: Vec<u8>,
+        room: usize,
+        other: Option<&'static [u8]>,
+    }
+
+    impl Appended for Memory {
+        fn append(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            if self.room == 0 {
+                if let Some(other) = self.other {
+                    self.content.extend_from_slice(other);
+                }
+                return Err(std::io::Error::other("no room"));
+            }
+            let count = bytes.len().min(self.room);
+            self.content.extend_from_slice(&bytes[..count]);
+            self.room -= count;
+            Ok(count)
+        }
+
+        fn length(&self) -> std::io::Result<u64> {
+            Ok(self.content.len() as u64)
+        }
+
+        fn cut_to(&mut self, length: u64) -> std::io::Result<()> {
+            self.content
+                .truncate(usize::try_from(length).expect("a length"));
+            Ok(())
+        }
+    }
+
+    fn profile() -> Profile {
+        Profile {
+            file: PathBuf::from("/home/someone/.zshrc"),
+            syntax: Syntax::Posix,
+        }
+    }
+
+    #[test]
+    fn a_failed_append_is_cut_back_to_what_the_file_was() {
+        let before = b"export A=1\n".to_vec();
+        let mut file = Memory {
+            content: before.clone(),
+            room: 7,
+            other: None,
+        };
+        let failure = append_whole(&mut file, &profile(), before.len() as u64, b"0123456789abc")
+            .expect_err("the write fails");
+        assert_eq!(file.content, before);
+        assert!(
+            failure.to_string().contains("the file is as it was"),
+            "{failure}"
+        );
+    }
+
+    #[test]
+    fn a_failed_append_leaves_what_a_second_writer_appended() {
+        let before = b"export A=1\n".to_vec();
+        let mut file = Memory {
+            content: before.clone(),
+            room: 7,
+            other: Some(b"export B=2\n"),
+        };
+        let failure = append_whole(&mut file, &profile(), before.len() as u64, b"0123456789abc")
+            .expect_err("the write fails");
+        let kept = String::from_utf8(file.content.clone()).expect("text");
+        assert_eq!(kept, "export A=1\n0123456export B=2\n");
+        let words = failure.to_string();
+        assert!(words.contains("partial block"), "{words}");
+        assert!(words.contains("/home/someone/.zshrc"), "{words}");
+        assert!(!words.contains("as it was"), "{words}");
+    }
+
+    #[test]
+    fn a_whole_append_is_the_file_and_the_block() {
+        let mut file = Memory {
+            content: b"x\n".to_vec(),
+            room: 100,
+            other: None,
+        };
+        append_whole(&mut file, &profile(), 2, b"block\n").expect("written");
+        assert_eq!(file.content, b"x\nblock\n");
+    }
 
     #[test]
     fn the_words_of_a_line_are_the_line() {
