@@ -69,10 +69,14 @@ fn protocol_asked_for() -> bool {
 /// Runs the command the caller named and returns how it ended.
 fn command() -> ExitCode {
     // The call an agent makes inside every tool call answers by a deadline of its own and never
-    // fails, so it takes the process over before anything that can wait, read, refuse or print.
+    // fails, so it takes the process over before anything that can wait, read, refuse or print. A
+    // line that asks for help is a person's question, not an agent's call: the parser answers it.
     let mut asked = std::env::args_os().skip(1);
     if asked.next().is_some_and(|word| word == "agent")
         && asked.next().is_some_and(|word| word == "hook")
+        && !asked
+            .take_while(|word| word != "--")
+            .any(|word| word == "--help" || word == "-h")
     {
         kr_cli::agent_hook::enter();
     }
