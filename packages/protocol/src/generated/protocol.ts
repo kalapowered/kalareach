@@ -9558,6 +9558,17 @@ export interface WorkerLaunchSpec {
    */
   shell_package: string | null
   /**
+   * The identities of the directory the session is to start in and of every directory above
+   * it, nearest first, as the daemon read them before it launched this worker.
+   *
+   * Absent from the wire when absent. A worker that is given a chain opens the directory,
+   * reads the same chain from what it opened, and starts no root shell when the two differ,
+   * when it cannot read its own or when the directory does not open; a worker that is given
+   * none starts in the directory the create named and reads nothing above it. The whole list
+   * travels and never a digest of it, so the worker compares each identity in its place.
+   */
+  start_chain?: FilesystemIdentity[] | null
+  /**
    * The last moment, on the machine's continuous clock since boot, at which the daemon accepted
    * that this session's root process may be created, when a workflow started the session.
    *
@@ -9791,6 +9802,23 @@ export interface RootCommand {
   interpreter: string
 }
 /**
+ * A repository's stable environment-local identity, as a client may show it.
+ *
+ * The two numbers are the device and the object number of the Git directory: the inode on Unix
+ * and the file index on Windows. They are metadata a client can display and compare; they are
+ * never an authority, because authority is the opened handle the host holds.
+ */
+export interface FilesystemIdentity {
+  /**
+   * An unsigned 64-bit counter. On the wire it is a CBOR unsigned integer; in JSON it is a decimal string.
+   */
+  device: string
+  /**
+   * An unsigned 64-bit counter. On the wire it is a CBOR unsigned integer; in JSON it is a decimal string.
+   */
+  file_id: string
+}
+/**
  * The workflow a session was started for.
  */
 export interface WorkflowSession {
@@ -9831,6 +9859,15 @@ export interface WorkerReady {
    * The executable actually launched.
    */
   shell_path: string
+  /**
+   * The identities of the directory the root shell started in and of every directory above it,
+   * nearest first, as the worker read them from the directory it opened before the root shell's
+   * process existed.
+   *
+   * Absent from the wire when absent: a worker that was given no chain to compare reads none,
+   * and a report without it is a start that was not held to a chain.
+   */
+  start_chain?: FilesystemIdentity[] | null
 }
 /**
  * A terminal geometry in columns and rows.
@@ -12610,7 +12647,7 @@ export interface ChangeSetVersionRecord {
    */
   project_repository_id: string
   provenance: Provenance
-  repository_identity: FilesystemIdentity
+  repository_identity: FilesystemIdentity1
   summary: TreeSummary
   /**
    * Which version it is, counting from one.
@@ -12629,7 +12666,7 @@ export interface ChangeSetVersionRecord {
    * The workspace it was captured from.
    */
   workspace_id: string
-  worktree_identity: FilesystemIdentity1
+  worktree_identity: FilesystemIdentity2
 }
 /**
  * One path of a captured tree.
@@ -12842,9 +12879,13 @@ export interface VersionRef {
   version: string
 }
 /**
- * The stable filesystem identity of the repository's Git directory.
+ * A repository's stable environment-local identity, as a client may show it.
+ *
+ * The two numbers are the device and the object number of the Git directory: the inode on Unix
+ * and the file index on Windows. They are metadata a client can display and compare; they are
+ * never an authority, because authority is the opened handle the host holds.
  */
-export interface FilesystemIdentity {
+export interface FilesystemIdentity1 {
   /**
    * An unsigned 64-bit counter. On the wire it is a CBOR unsigned integer; in JSON it is a decimal string.
    */
@@ -12880,9 +12921,13 @@ export interface TreeSummary {
   total_paths: string
 }
 /**
- * The stable filesystem identity of the working tree it was captured from.
+ * A repository's stable environment-local identity, as a client may show it.
+ *
+ * The two numbers are the device and the object number of the Git directory: the inode on Unix
+ * and the file index on Windows. They are metadata a client can display and compare; they are
+ * never an authority, because authority is the opened handle the host holds.
  */
-export interface FilesystemIdentity1 {
+export interface FilesystemIdentity2 {
   /**
    * An unsigned 64-bit counter. On the wire it is a CBOR unsigned integer; in JSON it is a decimal string.
    */
@@ -13159,7 +13204,7 @@ export interface ChangeSetVersionRecord1 {
    */
   project_repository_id: string
   provenance: Provenance
-  repository_identity: FilesystemIdentity
+  repository_identity: FilesystemIdentity1
   summary: TreeSummary
   /**
    * Which version it is, counting from one.
@@ -13178,7 +13223,7 @@ export interface ChangeSetVersionRecord1 {
    * The workspace it was captured from.
    */
   workspace_id: string
-  worktree_identity: FilesystemIdentity1
+  worktree_identity: FilesystemIdentity2
 }
 /**
  * Parameters of `changeset.materialize`.
@@ -13240,7 +13285,7 @@ export interface MaterialisationRecord {
    * The environment that owns it.
    */
   environment_id: string
-  filesystem_identity: FilesystemIdentity2
+  filesystem_identity: FilesystemIdentity3
   /**
    * The label the caller gave it.
    */
@@ -13273,9 +13318,13 @@ export interface MaterialisationRecord {
   version: VersionRef1
 }
 /**
- * The stable filesystem identity of that directory.
+ * A repository's stable environment-local identity, as a client may show it.
+ *
+ * The two numbers are the device and the object number of the Git directory: the inode on Unix
+ * and the file index on Windows. They are metadata a client can display and compare; they are
+ * never an authority, because authority is the opened handle the host holds.
  */
-export interface FilesystemIdentity2 {
+export interface FilesystemIdentity3 {
   /**
    * An unsigned 64-bit counter. On the wire it is a CBOR unsigned integer; in JSON it is a decimal string.
    */
@@ -13450,7 +13499,7 @@ export interface MaterialisationRecord1 {
    * The environment that owns it.
    */
   environment_id: string
-  filesystem_identity: FilesystemIdentity2
+  filesystem_identity: FilesystemIdentity3
   /**
    * The label the caller gave it.
    */
@@ -13713,7 +13762,7 @@ export interface ChangeSetVersionRecord2 {
    */
   project_repository_id: string
   provenance: Provenance
-  repository_identity: FilesystemIdentity
+  repository_identity: FilesystemIdentity1
   summary: TreeSummary
   /**
    * Which version it is, counting from one.
@@ -13732,7 +13781,7 @@ export interface ChangeSetVersionRecord2 {
    * The workspace it was captured from.
    */
   workspace_id: string
-  worktree_identity: FilesystemIdentity1
+  worktree_identity: FilesystemIdentity2
 }
 /**
  * The client's complete `hello` offer.
@@ -16093,7 +16142,7 @@ export interface DiffReadResult {
    * A UTC timestamp in milliseconds, as a decimal string in JSON.
    */
   read_at_ms: string
-  repository_identity: FilesystemIdentity3
+  repository_identity: FilesystemIdentity4
   /**
    * The version this read is of, when it reads a captured version rather than a live tree.
    *
@@ -16119,12 +16168,16 @@ export interface DiffReadResult {
    * One selected working copy and its policy.
    */
   workspace_id: string
-  worktree_identity: FilesystemIdentity4
+  worktree_identity: FilesystemIdentity5
 }
 /**
- * The stable filesystem identity of the repository's Git directory.
+ * A repository's stable environment-local identity, as a client may show it.
+ *
+ * The two numbers are the device and the object number of the Git directory: the inode on Unix
+ * and the file index on Windows. They are metadata a client can display and compare; they are
+ * never an authority, because authority is the opened handle the host holds.
  */
-export interface FilesystemIdentity3 {
+export interface FilesystemIdentity4 {
   /**
    * An unsigned 64-bit counter. On the wire it is a CBOR unsigned integer; in JSON it is a decimal string.
    */
@@ -16135,9 +16188,13 @@ export interface FilesystemIdentity3 {
   file_id: string
 }
 /**
- * The stable filesystem identity of the working tree.
+ * A repository's stable environment-local identity, as a client may show it.
+ *
+ * The two numbers are the device and the object number of the Git directory: the inode on Unix
+ * and the file index on Windows. They are metadata a client can display and compare; they are
+ * never an authority, because authority is the opened handle the host holds.
  */
-export interface FilesystemIdentity4 {
+export interface FilesystemIdentity5 {
   /**
    * An unsigned 64-bit counter. On the wire it is a CBOR unsigned integer; in JSON it is a decimal string.
    */
@@ -25182,7 +25239,7 @@ export interface ProjectSummary {
    * One installed OS, distribution or container environment and OS user.
    */
   environment_id: string
-  filesystem_identity: FilesystemIdentity5
+  filesystem_identity: FilesystemIdentity6
   /**
    * The label the user gave it.
    */
@@ -25209,9 +25266,13 @@ export interface ProjectSummary {
   workspace_count: string
 }
 /**
- * The stable filesystem identity of its Git directory.
+ * A repository's stable environment-local identity, as a client may show it.
+ *
+ * The two numbers are the device and the object number of the Git directory: the inode on Unix
+ * and the file index on Windows. They are metadata a client can display and compare; they are
+ * never an authority, because authority is the opened handle the host holds.
  */
-export interface FilesystemIdentity5 {
+export interface FilesystemIdentity6 {
   /**
    * An unsigned 64-bit counter. On the wire it is a CBOR unsigned integer; in JSON it is a decimal string.
    */
@@ -25401,7 +25462,7 @@ export interface ProjectSummary1 {
    * One installed OS, distribution or container environment and OS user.
    */
   environment_id: string
-  filesystem_identity: FilesystemIdentity5
+  filesystem_identity: FilesystemIdentity6
   /**
    * The label the user gave it.
    */
@@ -25554,7 +25615,7 @@ export interface ProjectSummary2 {
    * One installed OS, distribution or container environment and OS user.
    */
   environment_id: string
-  filesystem_identity: FilesystemIdentity5
+  filesystem_identity: FilesystemIdentity6
   /**
    * The label the user gave it.
    */
@@ -25617,7 +25678,7 @@ export interface ProjectSummary3 {
    * One installed OS, distribution or container environment and OS user.
    */
   environment_id: string
-  filesystem_identity: FilesystemIdentity5
+  filesystem_identity: FilesystemIdentity6
   /**
    * The label the user gave it.
    */
@@ -25754,7 +25815,7 @@ export interface ProjectSummary4 {
    * One installed OS, distribution or container environment and OS user.
    */
   environment_id: string
-  filesystem_identity: FilesystemIdentity5
+  filesystem_identity: FilesystemIdentity6
   /**
    * The label the user gave it.
    */
@@ -26198,7 +26259,7 @@ export interface ProjectSummary5 {
    * One installed OS, distribution or container environment and OS user.
    */
   environment_id: string
-  filesystem_identity: FilesystemIdentity5
+  filesystem_identity: FilesystemIdentity6
   /**
    * The label the user gave it.
    */
@@ -26274,7 +26335,7 @@ export interface WorkspaceSummary {
    * materialisation did not get as far as creating the tree. An absent identity is what refuses
    * a removal: this host does not delete a directory it cannot prove it created.
    */
-  filesystem_identity: FilesystemIdentity6 | null
+  filesystem_identity: FilesystemIdentity | null
   /**
    * How an isolated workspace is separated, when it is one.
    */
@@ -26304,23 +26365,6 @@ export interface WorkspaceSummary {
    * One selected working copy and its policy.
    */
   workspace_id: string
-}
-/**
- * A repository's stable environment-local identity, as a client may show it.
- *
- * The two numbers are the device and the object number of the Git directory: the inode on Unix
- * and the file index on Windows. They are metadata a client can display and compare; they are
- * never an authority, because authority is the opened handle the host holds.
- */
-export interface FilesystemIdentity6 {
-  /**
-   * An unsigned 64-bit counter. On the wire it is a CBOR unsigned integer; in JSON it is a decimal string.
-   */
-  device: string
-  /**
-   * An unsigned 64-bit counter. On the wire it is a CBOR unsigned integer; in JSON it is a decimal string.
-   */
-  file_id: string
 }
 /**
  * The inclusion policy it was created under.
@@ -36803,7 +36847,7 @@ export interface WorkspaceSummary1 {
    * materialisation did not get as far as creating the tree. An absent identity is what refuses
    * a removal: this host does not delete a directory it cannot prove it created.
    */
-  filesystem_identity: FilesystemIdentity6 | null
+  filesystem_identity: FilesystemIdentity | null
   /**
    * How an isolated workspace is separated, when it is one.
    */
@@ -36930,7 +36974,7 @@ export interface WorkspaceSummary2 {
    * materialisation did not get as far as creating the tree. An absent identity is what refuses
    * a removal: this host does not delete a directory it cannot prove it created.
    */
-  filesystem_identity: FilesystemIdentity6 | null
+  filesystem_identity: FilesystemIdentity | null
   /**
    * How an isolated workspace is separated, when it is one.
    */
