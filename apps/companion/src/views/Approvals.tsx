@@ -119,7 +119,9 @@ export interface PinnedRequest {
   readonly onAsker: (asker: string | null) => void
   /**
    * The foot of the sheet, where the answers stand so that they are always in view while the body
-   * above them scrolls. Null until the sheet has made it: nothing of the answers is drawn before.
+   * above them scrolls. Null where there is none (not yet made, or a parent that gives none): the
+   * answers are then drawn in place, at the end of the request, so that no request is ever drawn
+   * without them.
    */
   readonly foot: HTMLElement | null
 }
@@ -537,7 +539,8 @@ export function ApprovalRequests({
         )
         // What the person is told of the authority, and the decisions. On the phone they stand in
         // the sheet's foot, always in view; the lines that come and go stay in the body.
-        const answers = (
+        const headingId = `approval-title-${resource.resource_id}`
+        const answerParts = (
           <>
             <p className="small faint" data-testid="approval-authority">
               What you allow, the agent does with its own permissions on this computer.
@@ -559,6 +562,16 @@ export function ApprovalRequests({
             </div>
           </>
         )
+        // Away from the request's article the answers are a group of their own, named by the
+        // request's heading, so that a screen reader says which request they answer.
+        const answers =
+          pin === undefined ? (
+            answerParts
+          ) : (
+            <div className="approval-answers" role="group" aria-labelledby={headingId}>
+              {answerParts}
+            </div>
+          )
         return (
           <article
             className={pin === undefined ? 'approval' : 'approval approval-sheet'}
@@ -567,7 +580,7 @@ export function ApprovalRequests({
             data-testid="approval"
           >
             {pin === undefined ? <p className="eyebrow">Waiting for you</p> : null}
-            <h3>{decoding.projection.summary}</h3>
+            <h3 id={pin === undefined ? undefined : headingId}>{decoding.projection.summary}</h3>
             {/* On the phone nothing above the decisions changes its length as time passes: how long the
                 request has waited is read under Details. */}
             <p className="small muted" data-testid={pin === undefined ? undefined : 'approval-read-by'}>
@@ -582,7 +595,7 @@ export function ApprovalRequests({
             ) : (
               pinnedSource
             )}
-            {pin === undefined ? answers : pin.foot === null ? null : createPortal(answers, pin.foot)}
+            {pin === undefined || pin.foot === null ? answers : createPortal(answers, pin.foot)}
             {notice !== null && openTerminal !== undefined ? (
               <ApprovalOffer notice={notice} onOpenTerminal={openTerminal} />
             ) : offer.reason !== null ? (

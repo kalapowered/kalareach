@@ -175,7 +175,7 @@ function Request({
   /** The computer the request is from, as its locks name it. */
   readonly computer: string
   readonly book: LockBook
-  /** Where the request's answers are drawn, in the sheet's foot; null until the sheet has made it. */
+  /** Where the request's answers are drawn, in the sheet's foot; until the sheet has made it, in place. */
   readonly answers: HTMLElement | null
   readonly askedBy: (itemKey: string, name: string | null) => void
   readonly onClose: () => void

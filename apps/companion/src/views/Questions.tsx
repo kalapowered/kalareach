@@ -457,8 +457,15 @@ export function QuestionRequests({
         const idBase = `question-${question.question_id}`
         // On the phone the answer is sent from the sheet's foot, always in view, as the one strong
         // control; the lines that come and go stay in the body.
+        // Away from the question's article the control is a group of its own, named by the question's
+        // own heading, so that a screen reader says which question it answers.
+        const headingId = pin === undefined ? undefined : `question-title-${question.question_id}`
         const sendAnswer = (
-          <div className="row wrap question-send">
+          <div
+            className="row wrap question-send"
+            role={pin === undefined ? undefined : 'group'}
+            aria-labelledby={headingId}
+          >
             <CommitButton
               data-testid="question-send"
               tone={pin === undefined ? 'default' : 'primary'}
@@ -480,7 +487,11 @@ export function QuestionRequests({
             data-testid="question"
           >
             {pin === undefined ? <p className="eyebrow">Waiting for your answer</p> : null}
-            {pin === undefined ? null : <h3 data-testid="question-text">{question.question}</h3>}
+            {pin === undefined ? null : (
+              <h3 id={headingId} data-testid="question-text">
+                {question.question}
+              </h3>
+            )}
             <Asker asker={asker} id="question" compact={pin !== undefined} />
             {pin === undefined ? <h3 data-testid="question-text">{question.question}</h3> : null}
             {question.context.length > 0 ? (
@@ -573,7 +584,7 @@ export function QuestionRequests({
                 {blocked}
               </p>
             ) : null}
-            {pin === undefined ? sendAnswer : pin.foot === null ? null : createPortal(sendAnswer, pin.foot)}
+            {pin === undefined || pin.foot === null ? sendAnswer : createPortal(sendAnswer, pin.foot)}
             {pin === undefined ? null : (
               <details className="question-details">
                 <summary>Details</summary>
