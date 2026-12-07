@@ -406,7 +406,15 @@ fn a_plain_service_start_has_no_install_section_and_enables_nothing() {
 fn the_boot_choice_is_refused_before_any_write_where_the_first_start_left_no_record() {
     let world = World::new();
     assert_eq!(recorded(&world), None, "a fresh host has chosen nothing");
+    let state = world.host.paths().state_root().to_path_buf();
+    let state_before = tree_of(&state);
     let done = world.kr(&["host", "startup", "--set", "service", "--boot"], &[]);
+    assert_eq!(
+        tree_of(&state),
+        state_before,
+        "the refusal comes before any file, folder or lock is made: {}",
+        done.said
+    );
     assert!(!done.success, "no record, no boot start: {}", done.said);
     assert!(world.unit().is_none(), "no unit was written");
     assert!(
@@ -867,6 +875,84 @@ fn lingering_is_for_the_own_user_and_never_for_root() {
         fs::read_to_string(&world.linger).expect("a setting").trim(),
         "no"
     );
+}
+
+/// Every name under `root`, with its path below `root`, in order: what a command left there.
+fn tree_of(root: &std::path::Path) -> Vec<String> {
+    fn walk(dir: &std::path::Path, below: &str, found: &mut Vec<String>) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let name = format!("{below}/{}", entry.file_name().to_string_lossy());
+            found.push(name.clone());
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                walk(&entry.path(), &name, found);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    walk(root, "", &mut found);
+    found.sort();
+    found
+}
+
+#[test]
+fn a_boot_choice_for_root_is_refused_before_an_environment_a_lock_or_a_file_is_made() {
+    let world = World::new();
+    let state = world.host.paths().state_root().to_path_buf();
+    let (state_before, home_before) = (tree_of(&state), tree_of(&world.home));
+    let done = world.kr(
+        &["host", "startup", "--set", "service", "--boot"],
+        &[("KR_TESTING_ACCOUNT_NUMBER", "0")],
+    );
+    assert_eq!(
+        tree_of(&state),
+        state_before,
+        "no file, folder or lock was made in the state root: {}",
+        done.said
+    );
+    assert_eq!(
+        tree_of(&world.home),
+        home_before,
+        "nothing was written in the home"
+    );
+    assert!(
+        !done.success && done.said.contains("never as root"),
+        "the boot choice is refused for root: {}",
+        done.said
+    );
+    assert!(world.calls().is_empty(), "no outside tool was started");
+}
+
+#[test]
+fn the_login_item_and_the_power_setting_are_refused_for_root_before_any_write() {
+    let world = World::new();
+    let state = world.host.paths().state_root().to_path_buf();
+    let (state_before, home_before) = (tree_of(&state), tree_of(&world.home));
+    for arguments in [
+        &["host", "login-item", "install"][..],
+        &["host", "power", "--set", "mains_only"][..],
+    ] {
+        let done = world.kr(arguments, &[("KR_TESTING_ACCOUNT_NUMBER", "0")]);
+        assert_eq!(
+            tree_of(&state),
+            state_before,
+            "{arguments:?} wrote nothing in the state root: {}",
+            done.said
+        );
+        assert_eq!(
+            tree_of(&world.home),
+            home_before,
+            "{arguments:?} wrote nothing in the home"
+        );
+        assert!(
+            !done.success && done.said.contains("never as root"),
+            "{arguments:?} is refused for root: {}",
+            done.said
+        );
+    }
+    assert!(world.calls().is_empty(), "no outside tool was started");
 }
 
 /// What the case's stand-in login manager holds of the user's lingering.
