@@ -292,6 +292,10 @@ describe('the lists of a phone', () => {
   // reached, and the lists are read again from the host that is.
   it('shows nothing of a host once it is lost, and reads the lists again when one is reached', async () => {
     const { controls } = start()
+    // A computer is in use, so its loss is a loss of that computer.
+    act(() => {
+      controls.setHostInUse({ kind: 'paired', reference: STUDIO.reference, name: STUDIO.name })
+    })
     await openTab('Sessions')
     expect(await screen.findByText('Session 1')).toBeInTheDocument()
 
@@ -373,6 +377,10 @@ describe('the lists of a phone, when the host changes', () => {
 
   it('shows no host of the first connection before the second answers, and then the second', async () => {
     const { controls } = await startWith([{ ...STUDIO, in_use: true }])
+    // The connection is to the computer the card names, so the card draws the connection's facts.
+    act(() => {
+      controls.setHostInUse({ kind: 'paired', reference: STUDIO.reference, name: STUDIO.name })
+    })
     await openDetails()
     expect(await screen.findByText('studio · macOS')).toBeInTheDocument()
 
@@ -394,6 +402,10 @@ describe('the hosts list of a phone, when the second host refuses', () => {
   // KR-REQ-13.08: a host that refuses to list its own environments leaves nothing of the first.
   it('shows no host of the first connection when the second refuses to list its own', async () => {
     const { controls } = await startWith([{ ...STUDIO, in_use: true }])
+    // The connection is to the computer the card names, so the card draws the connection's facts.
+    act(() => {
+      controls.setHostInUse({ kind: 'paired', reference: STUDIO.reference, name: STUDIO.name })
+    })
     await openDetails()
     expect(await screen.findByText('studio · macOS')).toBeInTheDocument()
     act(() => {
