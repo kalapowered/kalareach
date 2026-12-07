@@ -462,7 +462,7 @@ describe('an invitation at the head of the inbox (KR-REQ-18.13)', () => {
     act(() => {
       controls.sharing.passTheBound()
     })
-    await openTab('Attention')
+    await openTab('Needs you')
     await readAgain(port)
     expect(await screen.findByText(/^Accepted\. Session 3 is shared with you until /)).toBeInTheDocument()
     await waitFor(() => {

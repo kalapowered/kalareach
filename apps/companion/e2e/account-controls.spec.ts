@@ -282,10 +282,13 @@ async function atTheAccount(
     expect(wider, 'a wide face is installed').toBe(true)
   }
   await prepare(page)
-  const account = phone
-    ? page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: /^Account/ })
-    : page.getByRole('button', { name: /^Account/ })
-  await account.click()
+  if (phone) {
+    // The phone reaches the account page from the settings, which every screen opens.
+    await page.getByRole('button', { name: 'Settings' }).click()
+    await page.getByTestId('settings-account').click()
+  } else {
+    await page.getByRole('button', { name: /^Account/ }).click()
+  }
   await expect(page.getByTestId('account-panel')).toBeVisible()
   if (form.shrunkTo !== undefined) {
     // The sheet stays open and follows the window: it is the window less 32 points, up to 820.
@@ -317,7 +320,11 @@ async function photograph(page: Page, path: string): Promise<void> {
 }
 
 /** The roots a case holds: the panel, and each card of it, whose own box is the one a control leaves. */
-const ROOTS = ['[data-testid="account-panel"]', '[data-testid="account-panel"] .card'] as const
+const ROOTS = [
+  '[data-testid="account-panel"]',
+  '[data-testid="account-panel"] .card',
+  '[data-testid="account-panel"] .ms-card'
+] as const
 
 interface Held {
   /** The controls the state shows, by test id or label: a state that shows fewer has not been reached. */
@@ -432,7 +439,7 @@ function strainsIn(held: Held, form: Form): boolean {
 const ACCOUNT_STATES: readonly State[] = [
   {
     name: 'signed in, with the usage it could not read and the account it can delete',
-    held: { shows: ['Sign out', 'Try again', 'delete-account-open'], strains: 'phone' },
+    held: { shows: ['Sign out', 'Try again', 'delete-account-open'], strains: false },
     prepare: (page) =>
       page.evaluate((view) => {
         window.krTestHost?.account.setUsage({ state: 'could_not_read' })
@@ -483,8 +490,12 @@ const ACCOUNT_STATES: readonly State[] = [
   }
 ]
 
+// The phone's account page holds the first three states; the cards of the sync service and of the
+// settings' choice are the desktop's.
+const PHONE_STATES = ACCOUNT_STATES.slice(0, 3)
+
 for (const form of [...PHONES, ...DESKTOPS]) {
-  for (const state of ACCOUNT_STATES) {
+  for (const state of form.surface === 'desktop' ? ACCOUNT_STATES : PHONE_STATES) {
     test(`keeps the controls of the account ${state.name} whole at the largest size in a wide face, ${form.name}`, async ({
       page
     }) => {
@@ -654,7 +665,7 @@ for (const form of DESKTOPS) {
 
 // ---- The notices, shut and open ---------------------------------------------------------------------
 
-for (const form of [...PHONES, ...DESKTOPS]) {
+for (const form of DESKTOPS) {
   test(`keeps the notices region whole once it is open at the largest size in a wide face, ${form.name}`, async ({
     page
   }) => {
@@ -672,9 +683,28 @@ for (const form of [...PHONES, ...DESKTOPS]) {
     expect(found.keys, 'the region shows the control that shuts it').toContain('Hide notices')
     expect(found.problems, 'what the measures find wrong with the controls and their lines').toEqual(WHOLE)
     await photograph(page, shot(`notices-open-${form.tag}-${form.size.toFixed(1)}`))
-    if (form.surface !== 'desktop') {
-      expect(await foundWithoutWrapping(page), 'the measures see a label that cannot wrap run out').not.toEqual([])
-    }
+  })
+}
+
+for (const form of PHONES) {
+  test(`keeps the licences page of the advanced settings whole at the largest size in a wide face, ${form.name}`, async ({
+    page
+  }) => {
+    await withShortNotices(page)
+    await page.setViewportSize({ width: form.width, height: form.height })
+    await withTextScale(page, form.size)
+    await page.goto(`/harness.html?surface=${form.surface}`)
+    await page.addStyleTag({ content: WIDE_FACE })
+    await page.waitForSelector('.m-shell')
+    await page.getByRole('button', { name: 'Settings' }).click()
+    await page.getByTestId('settings-advanced').click()
+    await page.getByTestId('settings-advanced-licences').click()
+    const text = page.locator('.account-notices')
+    await expect(text).toBeVisible()
+    // The text of the notices scrolls inside a box of its own; what lies beyond that box is meant to.
+    await expect(text).toHaveCSS('overflow-x', 'auto')
+    expect(await overrunning(page, '[data-testid="licences"]'), 'what runs past the page').toEqual([])
+    await page.screenshot({ path: shot(`licences-${form.tag}-${form.size.toFixed(1)}`) })
   })
 }
 

@@ -26,7 +26,6 @@ import { MobileApp, type MobileBuild } from '../../src/mobile/MobileApp'
 import { AttachmentPicker } from '../../src/mobile/components/picker'
 import { Inbox } from '../../src/mobile/views/Inbox'
 import { PURCHASE_WORDS } from '../purchase-words'
-import { sentenceText } from '../technical-word-text'
 import { TOUCH_TARGET, type MobilePlatform } from '../../src/mobile/platform'
 
 const MAIN_SESSION = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
@@ -101,7 +100,7 @@ describe('the inbox is the primary mobile surface (KR-REQ-13.01, 13.02)', () => 
 
   it('counts only what a person can act on in the tab badge', async () => {
     start('ios')
-    const tab = await screen.findByRole('button', { name: /^Attention/ })
+    const tab = await screen.findByRole('button', { name: /^Needs you/ })
     // Two decisions and one failure; the lost host, the review and the notice are not counted.
     await waitFor(() => {
       expect(within(tab).getByText('3')).toBeInTheDocument()
@@ -252,7 +251,7 @@ describe('touch targets and accessible names (KR-REQ-13.06, 13.19, KR-ACC-020)',
     it(`meets the ${surface} minimum in both dimensions`, async () => {
       start(surface)
       const minimum = TOUCH_TARGET[surface]
-      const tabs = await screen.findAllByRole('button', { name: /Attention|Sessions|Hosts|Account/ })
+      const tabs = await screen.findAllByRole('button', { name: /Needs you|Sessions|Computers/ })
       for (const tab of tabs) {
         const declared = declaredTarget(tab)
         expect(declared.inline).toBeGreaterThanOrEqual(minimum)
@@ -454,10 +453,10 @@ describe("the owner's confirmations on a phone", () => {
     checkable: true
   })
 
-  it('head Attention with a button named for the phone\u2019s own ceremony, and count in the tab badge', async () => {
+  it('head Needs you with a button named for the phone\u2019s own ceremony, and count in the tab badge', async () => {
     const person = userEvent.setup()
     const { controls } = start('ios')
-    const tab = await screen.findByRole('button', { name: /^Attention/ })
+    const tab = await screen.findByRole('button', { name: /^Needs you/ })
     await waitFor(() => {
       expect(within(tab).getByText('3')).toBeInTheDocument()
     })
@@ -734,9 +733,10 @@ describe('the commercial surface (KR-REQ-17.32)', () => {
       generation: 'aaaa', mark: 'ab'.repeat(32),
       outcome: null
     })
-    await person.click(await screen.findByRole('button', { name: /^Account/ }))
+    await person.click(await screen.findByRole('button', { name: 'Settings' }))
+    await person.click(await screen.findByTestId('settings-account'))
     const account = await screen.findByTestId('mobile-account')
-    expect(await within(account).findByText(sentenceText('Signed in as sam@example.com.'))).toBeInTheDocument()
+    expect(await within(account).findByText('sam@example.com')).toBeInTheDocument()
     expect(await within(account).findByText('1.4 of 5 GB')).toBeInTheDocument()
 
     const text = (account.textContent ?? '').toLowerCase()
@@ -748,13 +748,23 @@ describe('the commercial surface (KR-REQ-17.32)', () => {
     expect(account.querySelector('input[type="password"]')).toBeNull()
   })
 
-  it('says local work needs no account at all', async () => {
+  it('reaches the account from the settings on every place, and the bar has no account tab', async () => {
     const person = userEvent.setup()
     start('android')
-    await person.click(await screen.findByRole('button', { name: /^Account/ }))
-    const account = await screen.findByTestId('mobile-account')
-    expect(account.textContent).toContain('No account on this device')
-    expect(within(account).getByRole('button', { name: 'Sign in' })).toBeInTheDocument()
+    for (const place of [/^Needs you/, /^Sessions/, /^Computers/]) {
+      await person.click(await screen.findByRole('button', { name: place }))
+      await person.click(await screen.findByRole('button', { name: 'Settings' }))
+      const row = await screen.findByTestId('settings-account')
+      expect(row).toHaveTextContent('Sign in')
+      expect(row).toHaveTextContent('reach.kala.to')
+      await person.click(row)
+      const account = await screen.findByTestId('mobile-account')
+      expect(within(account).getByRole('button', { name: 'Sign in' })).toBeInTheDocument()
+      expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Account')
+      const bar = screen.getByRole('navigation', { name: 'Sections' })
+      expect(within(bar).queryByRole('button', { name: /Account/ })).toBeNull()
+      expect(bar.querySelector('[aria-current="page"]')).toBeNull()
+    }
   })
 })
 
