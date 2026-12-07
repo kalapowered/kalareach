@@ -4,12 +4,21 @@
  * Pairing is the only thing a phone with no host shows: how to start, the value to compare, the
  * confirmation, and then one question about notifications. The state, its checks and every call
  * to native code stay in `PairingFlow`; these screens are handed what to show and the handlers to
- * call (`PairingModel`), and set nothing of their own beyond which of two entry views is open.
+ * call (`PairingModel`), and set nothing of their own beyond which of two entry views is open and
+ * which page of the confirmation is held.
  */
 
-import { Fragment, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import {
+  Fragment,
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type MouseEvent,
+  type ReactNode
+} from 'react'
 
-import { sayingAddresses } from '../../components/ServiceAddress'
+import { sayingAddresses, ServiceAddress } from '../../components/ServiceAddress'
 import { Button } from '../../components/ui'
 import { useApp } from '../../app/state'
 import { failureMessage, type HostRow } from '../../host/port'
@@ -18,8 +27,7 @@ import { VerificationValue } from '../../pairing/VerificationValue'
 import {
   actionLabel,
   failureAlternatives,
-  failureSentence,
-  failureWords,
+  STOP_LATE_WORDS,
   timeLeft,
   UNTIL_THEN
 } from '../../pairing/words'
@@ -30,9 +38,24 @@ import {
   NOTIFY_BLOCKED,
   NOTIFY_FAILED,
   NOTIFY_TITLE,
-  shortFailure
+  shownFailure
 } from './words'
 import './first-run.css'
+
+/** The line that says what a stop is doing, which the controls that wait on a stop point at. */
+function StopLine({ model }: { readonly model: PairingModel }): ReactNode {
+  return (
+    <p
+      id={model.stopLineId}
+      role="status"
+      data-testid="stop-line"
+      data-late={model.stopWords === STOP_LATE_WORDS}
+      className="first-run-stop-line"
+    >
+      {model.stopWords}
+    </p>
+  )
+}
 
 /** The page of a first-launch screen: a heading, what it says, and the controls at the thumb. */
 function Page({
@@ -41,8 +64,10 @@ function Page({
   children,
   actions,
   mark,
+  stop,
   center = false,
-  focusHeading = true
+  focusHeading = true,
+  onKeyDown
 }: {
   readonly title: string
   readonly titleId: string
@@ -50,22 +75,29 @@ function Page({
   readonly actions?: ReactNode
   /** A picture above the heading. It says nothing the heading does not. */
   readonly mark?: ReactNode
+  /** Given by a page whose controls wait on a stop: it draws the line that says what the stop does. */
+  readonly stop?: PairingModel
   readonly center?: boolean
   /** Whether the heading takes focus when the screen appears, so a screen reader reads the state. */
   readonly focusHeading?: boolean
+  readonly onKeyDown?: (event: KeyboardEvent) => void
 }): ReactNode {
   const heading = useRef<HTMLHeadingElement>(null)
   useEffect(() => {
+    // A new screen starts at its top: the screen before it may have been scrolled.
+    const root = document.scrollingElement ?? document.documentElement
+    root.scrollTop = 0
     if (focusHeading) heading.current?.focus({ preventScroll: true })
   }, [focusHeading])
   return (
-    <main className="first-run-page" data-center={center} aria-labelledby={titleId}>
+    <main className="first-run-page" data-center={center} aria-labelledby={titleId} onKeyDown={onKeyDown}>
       <div className="first-run-body">
         {mark}
         <h1 id={titleId} ref={heading} tabIndex={-1} className="first-run-title">
           {title}
         </h1>
         {children}
+        {stop === undefined ? null : <StopLine model={stop} />}
       </div>
       {actions === undefined ? null : <div className="first-run-actions">{actions}</div>}
     </main>
@@ -80,12 +112,36 @@ export function PairScreens({
   readonly onPaired: () => void
 }): ReactNode {
   const model = usePairingModel()
-  // Whether the typed-code view is open: the only thing these screens hold of their own. It stays
-  // open across an attempt, so a failure that asks for the code again returns to the field.
+  // Whether the typed-code view is open. It stays open across an attempt, so a failure that asks for
+  // the code again returns to the field.
   const [entering, setEntering] = useState(false)
+  // The page of the confirmation, kept from the moment the host confirms until `onPaired` has run:
+  // native code may publish the first screen again before the stop that Continue asks for answers.
+  const [confirmed, setConfirmed] = useState<{ readonly title: string; readonly line: string } | null>(
+    null
+  )
+  // Whether an attempt has begun on this screen, so that a view that comes back after one takes
+  // focus, and the first view of the first launch does not.
+  const [attempted, setAttempted] = useState(false)
   const { view } = model
   const state = view.state
-  const showsPaired = model.screen === 'paired'
+  if (confirmed === null && model.screen === 'paired' && state.state === 'paired') {
+    setConfirmed({
+      title: `Paired with ${state.host.name ?? 'your computer'}`,
+      line: model.pairedLine ?? ''
+    })
+  }
+  if (!attempted && (state.state !== 'idle' || model.screen !== 'entry')) setAttempted(true)
+
+  // A phone that already holds a paired host and stands at the entry again has nothing left to pair:
+  // it goes on to the question. The confirmation's own page goes on by its Continue.
+  const holdsHost = view.hosts.length > 0
+  const atEntry = model.screen === 'entry'
+  const holding = confirmed !== null
+  useEffect(() => {
+    if (holdsHost && atEntry && !holding) onPaired()
+  }, [holdsHost, atEntry, holding, onPaired])
+
   const status = (
     <p className="visually-hidden" role="status" aria-live="polite">
       {model.announcement}
@@ -93,13 +149,13 @@ export function PairScreens({
   )
 
   let screen: ReactNode
-  if (showsPaired) {
-    const host = state.state === 'paired' ? state.host : null
+  if (confirmed !== null) {
     screen = (
       <Page
-        title={`Paired with ${host?.name ?? 'your computer'}`}
+        title={confirmed.title}
         titleId="first-run-paired"
         center
+        stop={model}
         mark={
           <span className="first-run-check" aria-hidden="true">
             <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
@@ -121,7 +177,7 @@ export function PairScreens({
         }
       >
         <p className="first-run-note" data-testid="paired-line">
-          {model.pairedLine}
+          {confirmed.line}
         </p>
       </Page>
     )
@@ -130,20 +186,21 @@ export function PairScreens({
       <Page
         title="Check the value"
         titleId="first-run-awaiting"
+        stop={model}
         actions={
           <Button tone="quiet" data-testid="stop-waiting" {...model.stopControl} onClick={model.stopWaiting}>
             Stop waiting
           </Button>
         }
       >
-        <p className="first-run-lead">{COMPARE_VALUE}</p>
         <div className="first-run-value">
           <VerificationValue value={state.value} />
         </div>
+        <p className="first-run-lead">{COMPARE_VALUE}</p>
         <p className="first-run-note" data-testid="grant-line">
           {model.grantLine}
         </p>
-        <p className="first-run-waiting tabular" role="status" data-testid="waiting-line">
+        <p className="first-run-waiting tabular" data-testid="waiting-line">
           Waiting for your computer
           {state.expires_at_ms !== null ? `, ${timeLeft(state.expires_at_ms, model.now)}` : ''}
         </p>
@@ -154,6 +211,7 @@ export function PairScreens({
       <Page
         title={state.value !== null ? 'Check the value' : 'Reaching your computer'}
         titleId="first-run-reconnecting"
+        stop={model}
         actions={
           <Button tone="quiet" data-testid="stop-waiting" {...model.stopControl} onClick={model.stopWaiting}>
             Stop waiting
@@ -162,10 +220,10 @@ export function PairScreens({
       >
         {state.value !== null ? (
           <>
-            <p className="first-run-lead">{COMPARE_VALUE}</p>
             <div className="first-run-value">
               <VerificationValue value={state.value} />
             </div>
+            <p className="first-run-lead">{COMPARE_VALUE}</p>
           </>
         ) : null}
         <p className="first-run-waiting" role="status" data-testid="pairing-status">
@@ -184,13 +242,14 @@ export function PairScreens({
   } else if (state.state === 'ended') {
     screen = <Ended model={model} failure={state.failure} mode={state.mode} service={state.service} />
   } else if (model.screen === 'pasted') {
-    screen = (
-      <PastedScreen model={model} />
-    )
+    screen = <PastedScreen model={model} />
+  } else if (model.serviceForm !== null) {
+    screen = <ServiceScreen model={model} />
   } else if (entering) {
     screen = (
       <EnterCode
         model={model}
+        returned={attempted}
         back={() => {
           setEntering(false)
         }}
@@ -200,16 +259,20 @@ export function PairScreens({
     screen = (
       <Start
         model={model}
+        returned={attempted}
         enter={() => {
           setEntering(true)
         }}
       />
     )
   }
+  // A screen is drawn anew when the state it shows changes; the held page of the confirmation stays
+  // one screen whatever native code publishes beneath it.
+  const shown = confirmed !== null ? 'confirmed' : `${state.state}:${model.screen}:${model.serviceForm === null}`
   return (
     <>
       {status}
-      <Fragment key={`${state.state}:${model.screen}`}>{screen}</Fragment>
+      <Fragment key={shown}>{screen}</Fragment>
     </>
   )
 }
@@ -217,9 +280,12 @@ export function PairScreens({
 /** The first screen: how to start, and the two ways in. */
 function Start({
   model,
+  returned,
   enter
 }: {
   readonly model: PairingModel
+  /** The view is back after an attempt, and says so to a screen reader by taking focus. */
+  readonly returned: boolean
   readonly enter: () => void
 }): ReactNode {
   const hasCamera = model.view.sources.camera
@@ -227,7 +293,7 @@ function Start({
     <Page
       title="Pair your computer"
       titleId="first-run-pair"
-      focusHeading={false}
+      focusHeading={returned}
       actions={
         <>
           {hasCamera ? (
@@ -256,24 +322,28 @@ function Start({
 /** The typed-code view: the field, and the other two ways to bring an invitation in. */
 function EnterCode({
   model,
+  returned,
   back
 }: {
   readonly model: PairingModel
+  /** The view is back after an attempt: its heading takes focus, and the field waits for a touch. */
+  readonly returned: boolean
   readonly back: () => void
 }): ReactNode {
   const { codeField } = model
   const field = useRef<HTMLInputElement>(null)
-  // The field takes focus as the view opens, and a code kept after a refusal is selected, so that
-  // the next typing replaces it.
+  // The field takes focus as the view opens, so that the person can type at once; a view that comes
+  // back after an attempt says where it is first.
   useEffect(() => {
+    if (returned) return
     field.current?.focus()
     field.current?.select()
-  }, [])
+  }, [returned])
   return (
     <Page
       title="Enter code"
       titleId="first-run-enter"
-      focusHeading={false}
+      focusHeading={returned}
       actions={
         <>
           <Button
@@ -343,20 +413,45 @@ function EnterCode({
   )
 }
 
+/** The page that changes the service codes go through, drawn for the one failure that asks for it. */
+function ServiceScreen({ model }: { readonly model: PairingModel }): ReactNode {
+  return (
+    <Page
+      title="Pairing service"
+      titleId="first-run-service"
+      actions={
+        <Button tone="quiet" data-testid="service-back" onClick={model.closeServiceForm}>
+          Back
+        </Button>
+      }
+    >
+      <p className="first-run-lead">
+        Codes go through <ServiceAddress host={model.service} testId="service-current" />
+      </p>
+      <div className="first-run-service">{model.serviceForm}</div>
+    </Page>
+  )
+}
+
 /** One short sentence for an invitation that could not be brought in, and what to do about it. */
 function IntakeFailure({ model }: { readonly model: PairingModel }): ReactNode {
   const { intakeFailure, service } = model
   if (intakeFailure === null) return null
-  const words = failureWords({ kind: intakeFailure.kind }, service, 'code', intakeFailure.from)
+  const shown = shownFailure(
+    { kind: intakeFailure.kind, tries_left: null },
+    service,
+    'code',
+    intakeFailure.from
+  )
   return (
     <div className="first-run-problem" role="alert" data-testid="paste-failure">
-      <p>{shortFailure(intakeFailure.kind, words.action)}</p>
+      <p>{shown.sentence}</p>
       {intakeFailure.kind === 'camera_denied' ? (
         <Button tone="quiet" data-testid="open-settings" onClick={model.openSettings}>
           Open Settings
         </Button>
       ) : null}
-      <Details>{sayingAddresses(words.sentence, [service])}</Details>
+      {shown.long === null ? null : <Details>{sayingAddresses(shown.long, [service])}</Details>}
     </div>
   )
 }
@@ -370,6 +465,10 @@ function PastedScreen({ model }: { readonly model: PairingModel }): ReactNode {
     <Page
       title="Pair with this invitation?"
       titleId="first-run-pasted"
+      stop={model}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape') cancel()
+      }}
       actions={
         <>
           <Button tone="primary" data-testid="pair-invitation" onClick={model.pairInvitation}>
@@ -381,20 +480,14 @@ function PastedScreen({ model }: { readonly model: PairingModel }): ReactNode {
         </>
       }
     >
-      <div
-        onKeyDown={(event: KeyboardEvent) => {
-          if (event.key === 'Escape') cancel()
-        }}
-      >
-        <p className="first-run-lead" data-testid="invitation-summary">
-          {model.invitationLine}
-        </p>
-      </div>
+      <p className="first-run-lead" data-testid="invitation-summary">
+        {model.invitationLine}
+      </p>
     </Page>
   )
 }
 
-/** An attempt that ended: one short sentence, the way to try again, and the long words behind Details. */
+/** An attempt that ended: one short sentence, the way to go on, and the long words behind Details. */
 function Ended({
   model,
   failure,
@@ -407,45 +500,48 @@ function Ended({
   readonly service: string | null
 }): ReactNode {
   const named = service ?? model.service
-  const { action } = failureWords(failure, named, mode, model.reading)
+  const shown = shownFailure(failure, named, mode, model.reading)
   const alternatives = failureAlternatives(failure)
   return (
     <Page
       title="Pairing did not finish"
       titleId="first-run-ended"
+      stop={model}
       actions={
         <Button
           tone="primary"
           data-testid="failure-action"
           {...model.stopControl}
           onClick={() => {
-            model.next(action)
+            model.next(shown.action)
           }}
         >
-          {actionLabel(action, model.reading)}
+          {actionLabel(shown.action, model.reading)}
         </Button>
       }
     >
       <p className="first-run-lead" role="alert" data-testid="failure-short">
-        {shortFailure(failure.kind, action)}
+        {sayingAddresses(shown.sentence, [named])}
       </p>
-      <Details>
-        <span data-testid="failure-sentence">
-          {sayingAddresses(failureSentence(failure, named, mode, model.reading), [named])}
-        </span>
-        {alternatives.length > 0 ? (
-          <span className="first-run-alternatives" data-testid="failure-alternatives">
-            <span id="first-run-until-then" aria-hidden="true">
-              {UNTIL_THEN}
+      {shown.long === null && alternatives.length === 0 ? null : (
+        <Details>
+          {shown.long === null ? null : (
+            <span data-testid="failure-sentence">{sayingAddresses(shown.long, [named])}</span>
+          )}
+          {alternatives.length > 0 ? (
+            <span className="first-run-alternatives" data-testid="failure-alternatives">
+              <span id="first-run-until-then" aria-hidden="true">
+                {UNTIL_THEN}
+              </span>
+              <ul aria-labelledby="first-run-until-then">
+                {alternatives.map((path, at) => (
+                  <li key={at}>{path}</li>
+                ))}
+              </ul>
             </span>
-            <ul aria-labelledby="first-run-until-then">
-              {alternatives.map((path, at) => (
-                <li key={at}>{path}</li>
-              ))}
-            </ul>
-          </span>
-        ) : null}
-      </Details>
+          ) : null}
+        </Details>
+      )}
     </Page>
   )
 }
@@ -461,9 +557,37 @@ function Details({ children }: { readonly children: ReactNode }): ReactNode {
 }
 
 /**
+ * What a pointer press must have done for its click to count on a control. A tap that began on the
+ * screen before may end on this one, because the control under the finger changed between the press
+ * and the release: that click counts for nothing. A key or an assistive technology clicks with no
+ * press at all (`detail` is 0), and counts.
+ */
+function usePressBegunHere(): {
+  readonly onPointerDown: () => void
+  readonly onPointerCancel: () => void
+  readonly counts: (event: MouseEvent) => boolean
+} {
+  const began = useRef(false)
+  return {
+    onPointerDown: () => {
+      began.current = true
+    },
+    onPointerCancel: () => {
+      began.current = false
+    },
+    counts: (event) => {
+      const here = began.current
+      began.current = false
+      return event.detail === 0 || here
+    }
+  }
+}
+
+/**
  * The one screen that asks for notifications, once a host is paired. Turning them on raises the
  * system's own question; "Not now" raises nothing. A refusal shows one line with the way to the
- * system's settings.
+ * system's settings, and the screen reads where notifications stand again when the person comes
+ * back from them.
  */
 export function NotifyScreen({
   host,
@@ -473,9 +597,11 @@ export function NotifyScreen({
   /** Called when the person has chosen, or when the question has no place on this device. */
   readonly onDone: () => void
 }): ReactNode {
-  const { say } = useApp()
+  const { port, say } = useApp()
   const { view, enable, openSettings } = useNotifications()
   const [failure, setFailure] = useState<string | null>(null)
+  const turnOnPress = usePressBegunHere()
+  const notNowPress = usePressBegunHere()
   const row = view?.hosts.find((each) => each.reference === host.reference)
   const state = row?.state ?? 'off'
   const unavailable = view !== null && !view.available
@@ -485,15 +611,35 @@ export function NotifyScreen({
     if (unavailable || already) onDone()
   }, [unavailable, already, onDone])
 
-  const turnOn = () => {
+  // The person who left for the system's settings comes back to this screen: what they changed there
+  // is read again, so that the refusal clears and the question can go on.
+  useEffect(() => {
+    const back = () => {
+      if (document.visibilityState === 'visible') port.pushRefresh().catch(() => undefined)
+    }
+    document.addEventListener('visibilitychange', back)
+    return () => {
+      document.removeEventListener('visibilitychange', back)
+    }
+  }, [port])
+
+  const turnOn = (event: MouseEvent) => {
+    if (!turnOnPress.counts(event)) return
     setFailure(null)
     enable(host.reference, row?.unknown?.action_id).catch((error: unknown) => {
       setFailure(failureMessage(error))
     })
   }
-  const notNow = onDone
+  const notNow = (event: MouseEvent) => {
+    if (notNowPress.counts(event)) onDone()
+  }
   const blocked = state === 'needs_attention'
-  const line = failure ?? (blocked ? (row?.settings === true ? NOTIFY_BLOCKED : NOTIFY_FAILED) : null)
+  const unknown = row?.unknown !== undefined
+  const settings = blocked && row?.settings === true
+  // The system's refusal has its own short sentence. Any other stop speaks in native code's words,
+  // and a registration that nobody knows the outcome of keeps them: they say what is not known.
+  const words = row !== undefined && row.words !== '' ? row.words : NOTIFY_FAILED
+  const line = failure ?? (blocked ? (settings && !unknown ? NOTIFY_BLOCKED : words) : null)
   return (
     <Page
       title={NOTIFY_TITLE}
@@ -504,11 +650,19 @@ export function NotifyScreen({
             tone="primary"
             data-testid="notifications-enable"
             disabled={view === null || state === 'working'}
+            onPointerDown={turnOnPress.onPointerDown}
+            onPointerCancel={turnOnPress.onPointerCancel}
             onClick={turnOn}
           >
-            {blocked ? 'Try again' : 'Turn on notifications'}
+            {blocked ? (unknown ? 'Register again' : 'Try again') : 'Turn on notifications'}
           </Button>
-          <Button tone="quiet" data-testid="notifications-later" onClick={notNow}>
+          <Button
+            tone="quiet"
+            data-testid="notifications-later"
+            onPointerDown={notNowPress.onPointerDown}
+            onPointerCancel={notNowPress.onPointerCancel}
+            onClick={notNow}
+          >
             Not now
           </Button>
         </>
@@ -517,7 +671,7 @@ export function NotifyScreen({
       {line === null ? null : (
         <div className="first-run-problem first-run-hint" role="alert" data-testid="notifications-failure">
           <p>{line}</p>
-          {blocked && row?.settings === true ? (
+          {settings ? (
             <Button
               tone="quiet"
               data-testid="notifications-settings"

@@ -7,19 +7,35 @@
  * these cases hold the root to is when the application shows, not what is in it.
  */
 
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { AppProvider } from '../../src/app/state'
 import { fakeHost, type FakeHostControls } from '../../src/host/fake'
-import type { AttemptState, HostRow, PairingView, PushView } from '../../src/host/port'
+import type {
+  AttemptState,
+  FailureKind,
+  HostRow,
+  PairingFailure,
+  PairingView,
+  PushView
+} from '../../src/host/port'
 import { Shell } from '../../src/mobile/entry'
 import { FirstRun } from '../../src/mobile/first-run/FirstRun'
-import { actionLabel, failureSentence, failureWords } from '../../src/pairing/words'
+import { shownFailure } from '../../src/mobile/first-run/words'
+import {
+  actionLabel,
+  failureSentence,
+  failureWords,
+  STOP_LATE_MS,
+  STOP_LATE_WORDS,
+  STOPPING_WORDS
+} from '../../src/pairing/words'
 
 afterEach(() => {
   cleanup()
+  window.history.pushState({}, '', '/')
 })
 
 const STUDIO: HostRow = {
@@ -59,7 +75,7 @@ function start(change: Partial<PairingView> = {}): { controls: FakeHostControls 
   controls.setPairing({ sources: { camera: true, photo: true }, ...change })
   render(
     <AppProvider port={port}>
-      <FirstRun>
+      <FirstRun surface="ios">
         <div data-testid="the-application">The application</div>
       </FirstRun>
     </AppProvider>
@@ -139,6 +155,33 @@ describe('the product entry', () => {
     expect(container.querySelector('.m-shell')).toBeNull()
     expect(screen.queryByRole('button', { name: /^Sessions/ })).toBeNull()
   })
+
+  it('puts the voice routes behind the first launch on a phone with no host paired', async () => {
+    for (const search of ['?tab=voice', '?view=voice']) {
+      window.history.pushState({}, '', `/${search}`)
+      const { port } = fakeHost()
+      render(
+        <AppProvider port={port}>
+          <Shell surface="ios" />
+        </AppProvider>
+      )
+      await waitFor(() => {
+        expect(screen.queryByRole('heading', { name: 'Pair your computer' })).not.toBeNull()
+      })
+      cleanup()
+    }
+  })
+
+  it('gives the first launch the phone surface, so a control is as tall as the platform asks', async () => {
+    const { port } = fakeHost()
+    render(
+      <AppProvider port={port}>
+        <Shell surface="android" />
+      </AppProvider>
+    )
+    await screen.findByRole('heading', { name: 'Pair your computer' })
+    expect(document.documentElement.dataset.surface).toBe('android')
+  })
 })
 
 describe('the value to compare', () => {
@@ -181,6 +224,78 @@ describe('the value to compare', () => {
     expect(await screen.findByRole('heading', { name: 'Pair your computer' })).toBeInTheDocument()
     expect(controls.stops.count).toBe(1)
   })
+
+  it('shows no value before the host is asked', async () => {
+    const { controls } = start()
+    await screen.findByRole('heading', { name: 'Pair your computer' })
+    expect(screen.queryByTestId('verification-value')).toBeNull()
+    for (const stage of ['reaching_service', 'checking_code', 'reaching_host'] as const) {
+      attempt(controls, { state: { state: 'working', stage } })
+      expect(await screen.findByRole('heading', { name: 'Pairing' })).toBeInTheDocument()
+      expect(screen.queryByTestId('verification-value')).toBeNull()
+    }
+    attempt(controls, { state: { state: 'reconnecting', value: null, expires_at_ms: IN_FIVE_MINUTES } })
+    expect(await screen.findByRole('heading', { name: 'Reaching your computer' })).toBeInTheDocument()
+    expect(screen.queryByTestId('verification-value')).toBeNull()
+  })
+
+  it('puts the value directly after the title, and makes the waiting line no live region', async () => {
+    const { controls } = start()
+    await screen.findByRole('heading', { name: 'Pair your computer' })
+    attempt(controls, { state: AWAITING })
+    const title = await screen.findByRole('heading', { name: 'Check the value' })
+    expect(title.nextElementSibling).toBe(screen.getByTestId('verification-value').parentElement)
+    expect(screen.getByTestId('waiting-line')).not.toHaveAttribute('role')
+  })
+
+  it('says that the host keeps the request when the wait is stopped', async () => {
+    const { controls } = start()
+    await screen.findByRole('heading', { name: 'Pair your computer' })
+    attempt(controls, { state: AWAITING })
+    await userEvent.click(await screen.findByTestId('stop-waiting'))
+    const words = await screen.findAllByText(/The host keeps the request until it expires/)
+    expect(words.some((each) => each.closest('.toast') !== null)).toBe(true)
+  })
+
+  it('says why a stop failed', async () => {
+    const { controls } = start()
+    await screen.findByRole('heading', { name: 'Pair your computer' })
+    attempt(controls, { state: AWAITING })
+    const held = controls.holdStop()
+    await userEvent.click(await screen.findByTestId('stop-waiting'))
+    act(() => {
+      held.refuse('The stop could not be sent.')
+    })
+    const words = await screen.findAllByText('The stop could not be sent.')
+    expect(words.some((each) => each.closest('.toast') !== null)).toBe(true)
+    expect(screen.getByRole('heading', { name: 'Check the value' })).toBeInTheDocument()
+  })
+
+  it('says on the stop line what a stop is doing, and after ten seconds that it is not confirmed', async () => {
+    const { controls } = start()
+    await screen.findByRole('heading', { name: 'Pair your computer' })
+    attempt(controls, { state: AWAITING })
+    const stop = await screen.findByTestId('stop-waiting')
+    const held = controls.holdStop()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      fireEvent.click(stop)
+      const line = screen.getByTestId('stop-line')
+      expect(stop).toHaveAttribute('aria-describedby', line.id)
+      expect(line).toHaveTextContent(STOPPING_WORDS)
+      act(() => {
+        vi.advanceTimersByTime(STOP_LATE_MS)
+      })
+      expect(line).toHaveTextContent(STOP_LATE_WORDS)
+    } finally {
+      vi.useRealTimers()
+    }
+    await act(async () => {
+      held.answer()
+      await Promise.resolve()
+    })
+    expect(await screen.findByRole('heading', { name: 'Pair your computer' })).toBeInTheDocument()
+  })
 })
 
 describe('the host confirms', () => {
@@ -209,6 +324,76 @@ describe('the host confirms', () => {
     ).toBeInTheDocument()
     expect(controls.stops.count).toBe(1)
     expect(screen.queryByTestId('the-application')).toBeNull()
+  })
+
+  it('holds the application back between Paired and the answer', async () => {
+    const { controls } = start()
+    await screen.findByRole('heading', { name: 'Pair your computer' })
+    attempt(controls, { state: PAIRED, hosts: [STUDIO] })
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(screen.queryByTestId('the-application')).toBeNull()
+    expect(await screen.findByRole('heading', { name: 'Paired with studio' })).toBeInTheDocument()
+    const held = controls.holdStop()
+    await userEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    // Native code publishes the first screen again before the stop has answered.
+    attempt(controls, { state: { state: 'idle' } })
+    expect(screen.queryByRole('heading', { name: 'Pair your computer' })).toBeNull()
+    expect(screen.queryByTestId('the-application')).toBeNull()
+    expect(screen.getByRole('heading', { name: 'Paired with studio' })).toBeInTheDocument()
+    await act(async () => {
+      held.answer()
+      await Promise.resolve()
+    })
+    expect(
+      await screen.findByRole('heading', { name: 'Tell me when an agent needs me' })
+    ).toBeInTheDocument()
+    expect(screen.queryByTestId('the-application')).toBeNull()
+  })
+
+  it('asks for one stop however often Continue is pressed', async () => {
+    const { controls } = start()
+    await screen.findByRole('heading', { name: 'Pair your computer' })
+    attempt(controls, { state: PAIRED, hosts: [STUDIO] })
+    const held = controls.holdStop()
+    const done = await screen.findByRole('button', { name: 'Continue' })
+    await userEvent.click(done)
+    await userEvent.click(done)
+    await userEvent.click(done)
+    expect(controls.stops.count).toBe(1)
+    expect(screen.queryByRole('heading', { name: 'Tell me when an agent needs me' })).toBeNull()
+    await act(async () => {
+      held.answer()
+      await Promise.resolve()
+    })
+    expect(
+      await screen.findByRole('heading', { name: 'Tell me when an agent needs me' })
+    ).toBeInTheDocument()
+    expect(controls.stops.count).toBe(1)
+  })
+
+  it('goes on to the question when a host is held and the screen is back at its entry', async () => {
+    const { controls } = start()
+    await screen.findByRole('heading', { name: 'Pair your computer' })
+    attempt(controls, { hosts: [STUDIO] })
+    expect(
+      await screen.findByRole('heading', { name: 'Tell me when an agent needs me' })
+    ).toBeInTheDocument()
+    expect(screen.queryByTestId('the-application')).toBeNull()
+  })
+
+  it('starts the walk over when the host is forgotten while the question is open', async () => {
+    const { controls } = start()
+    await screen.findByRole('heading', { name: 'Pair your computer' })
+    attempt(controls, { state: PAIRED, hosts: [STUDIO] })
+    await userEvent.click(await screen.findByRole('button', { name: 'Continue' }))
+    await screen.findByRole('heading', { name: 'Tell me when an agent needs me' })
+    attempt(controls, { state: { state: 'idle' }, hosts: [] })
+    await screen.findByRole('heading', { name: 'Pair your computer' })
+    attempt(controls, { state: PAIRED, hosts: [STUDIO] })
+    expect(await screen.findByRole('heading', { name: 'Paired with studio' })).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Tell me when an agent needs me' })).toBeNull()
   })
 
   it('does not say Paired for an attempt that ended without the host', async () => {
@@ -281,6 +466,57 @@ describe('the question about notifications', () => {
     expect(screen.queryByTestId('the-application')).toBeNull()
   })
 
+  it('does not count a press that began before the notifications screen showed', async () => {
+    const controls = await pairedAndAsked()
+    const later = await screen.findByRole('button', { name: 'Not now' })
+    // The tap began on Continue, before this screen showed, and ends on the control now under it.
+    const at = { clientX: 195, clientY: 780 }
+    fireEvent.pointerUp(later, at)
+    fireEvent.click(later, { ...at, detail: 1 })
+    expect(screen.queryByTestId('the-application')).toBeNull()
+    expect(screen.getByRole('heading', { name: 'Tell me when an agent needs me' })).toBeInTheDocument()
+    expect(controls.pushEnabled).toEqual([])
+    // A key or an assistive technology clicks with no press at all, and counts.
+    fireEvent.click(later, { detail: 0 })
+    expect(await screen.findByTestId('the-application')).toBeInTheDocument()
+  })
+
+  it('looks again at where notifications stand when the person comes back from the settings', async () => {
+    const controls = await pairedAndAsked()
+    const before = controls.pushLooks.count
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await waitFor(() => {
+      expect(controls.pushLooks.count).toBeGreaterThan(before)
+    })
+  })
+
+  it("keeps native code's words for a registration nobody knows the outcome of, and offers Register again", async () => {
+    const controls = await pairedAndAsked()
+    const words =
+      'The host may or may not have taken this phone as a destination: the connection ended after the request was sent.'
+    act(() => {
+      controls.setPush({
+        available: true,
+        hosts: [
+          {
+            reference: 'studio-reference',
+            state: 'needs_attention',
+            words,
+            settings: false,
+            previews: true,
+            unknown: { action_id: '6f1c2a40-8a1e-4b6d-9d57-0c4f3a6e1b11' }
+          }
+        ]
+      })
+    })
+    expect(await screen.findByText(words)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'Register again' }))
+    expect(controls.pushEnabledAfter).toEqual(['6f1c2a40-8a1e-4b6d-9d57-0c4f3a6e1b11'])
+  })
+
   it('has no question to ask when notifications are already on for the host', async () => {
     const { controls } = start()
     await screen.findByRole('heading', { name: 'Pair your computer' })
@@ -299,7 +535,7 @@ describe('a refusal', () => {
     await screen.findByRole('heading', { name: 'Pair your computer' })
     const failure = { kind: 'expired', tries_left: null } as const
     attempt(controls, { state: { state: 'ended', failure, mode: 'code', service: null } })
-    expect(await screen.findByTestId('failure-short')).toHaveTextContent('That code has expired.')
+    expect(await screen.findByTestId('failure-short')).toHaveTextContent('The invitation has expired.')
     const long = failureSentence(failure, 'reach.kala.to', 'code', 'camera')
     const sentence = screen.getByTestId('failure-sentence')
     expect(sentence).toHaveTextContent(long)
@@ -341,6 +577,9 @@ describe('a refusal', () => {
     expect(await screen.findByTestId('failure-short')).toHaveTextContent(
       'Could not reach your computer.'
     )
+    await userEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(await screen.findByRole('heading', { name: 'Pair your computer' })).toBeInTheDocument()
+    expect(controls.stops.count).toBe(1)
   })
 
   it('gives a relay refusal one short sentence', async () => {
@@ -355,7 +594,145 @@ describe('a refusal', () => {
       }
     })
     expect(await screen.findByTestId('failure-short')).toHaveTextContent(
-      'The pairing service is busy.'
+      'The pairing service is busy. Try again in about 30 seconds.'
     )
+  })
+
+  it('says, for every kind of failure, the fact that its long sentence carries', () => {
+    // Each kind has its own words: what must be said, and what must not be. A short sentence that
+    // loses the fact, or says the opposite, fails here by the kind's own entry.
+    const FACTS: Record<FailureKind, { readonly says: RegExp; readonly not?: RegExp }> = {
+      malformed: { says: /ten characters/ },
+      device_tries_used: { says: /tried five times/ },
+      service_unreachable: { says: /pairing service could not be reached/, not: /your computer/ },
+      service_not_pairing: { says: /does not offer pairing/ },
+      no_host_answered: { says: /No computer answered for this code/ },
+      not_authenticated: { says: /code did not work/ },
+      host_tries_used: { says: /too many wrong codes/ },
+      expired: { says: /has expired/ },
+      timed_out: { says: /did not finish in time/, not: /expired/ },
+      did_not_finish: { says: /Pairing did not finish/ },
+      declined: { says: /owner declined this phone/, not: /computer declined/ },
+      withdrawn: { says: /invitation was withdrawn/ },
+      host_restarted: { says: /host restarted/ },
+      another_device_waiting: { says: /Another device is already waiting for approval/ },
+      host_unreachable: { says: /Could not reach your computer/ },
+      relay_capacity: { says: /pairing service is busy\. Try again in about 2 minutes/ },
+      relay_fault: { says: /not at fault/, not: /busy/ },
+      release_skew: { says: /not supported by the pairing service\. Update it/, not: /Try again/ },
+      host_mismatch: { says: /did not match its invitation, so KalaReach stopped before pairing/ },
+      already_paired: { says: /already paired with this host/ },
+      not_an_invitation: { says: /not a KalaReach invitation/ },
+      newer_invitation: { says: /needs a newer version of KalaReach/, not: /Try again/ },
+      nothing_to_paste: { says: /clipboard holds no invitation/ },
+      camera_denied: { says: /camera is off for KalaReach/ },
+      no_code_found: { says: /No KalaReach invitation was found in that picture/ },
+      reader_failed: { says: /camera could not be started/ },
+      store_failed: { says: /could not keep this device's pairing records safely.*Nothing was sent/ },
+      approval_unknown: {
+        says: /may have approved this device.*cannot confirm that\. Ask the owner to check the host/
+      },
+      pairing_removed: { says: /removed from this computer before it finished.*not paired with the host/ },
+      newer_pairing_started: { says: /newer pairing was started.*was not saved/ },
+      paired_again: { says: /paired with the host again.*newer pairing is in use/ }
+    }
+    const kinds = Object.keys(FACTS) as FailureKind[]
+    expect(kinds).toHaveLength(31)
+    for (const kind of kinds) {
+      const failure: PairingFailure =
+        kind === 'relay_capacity' || kind === 'relay_fault'
+          ? { kind, tries_left: null, retry_after_seconds: 90 }
+          : { kind, tries_left: null }
+      const shown = shownFailure(failure, 'reach.kala.to', 'code', 'camera')
+      const fact = FACTS[kind]
+      expect(shown.sentence, `${kind} says its fact`).toMatch(fact.says)
+      if (fact.not !== undefined) expect(shown.sentence, `${kind} does not say the opposite`).not.toMatch(fact.not)
+      // Where the short sentence says less than the long one, the long one stands behind Details.
+      if (shown.long !== null) expect(shown.long, `${kind} keeps its long sentence`).toBe(failureSentence(failure, 'reach.kala.to', 'code', 'camera'))
+    }
+    // Only an update helps after these two, so neither offers another try.
+    for (const kind of ['release_skew', 'newer_invitation'] as const) {
+      const shown = shownFailure({ kind, tries_left: null }, 'reach.kala.to', 'code', 'camera')
+      expect(actionLabel(shown.action, 'camera'), `${kind} offers no new try`).toBe('Done')
+    }
+    // A failure after which the invitation can no longer be used says so.
+    for (const kind of ['host_unreachable', 'relay_capacity', 'relay_fault', 'release_skew'] as const) {
+      const spent: PairingFailure =
+        kind === 'host_unreachable' || kind === 'release_skew'
+          ? { kind, tries_left: null, invitation_spent: true }
+          : { kind, tries_left: null, retry_after_seconds: 90, invitation_spent: true }
+      expect(shownFailure(spent, 'reach.kala.to', 'code', 'camera').sentence, `${kind} says it is spent`).toMatch(
+        /can no longer be used/
+      )
+    }
+  })
+
+  it('opens the service form on an unpaired phone when the service does not offer pairing', async () => {
+    const { controls } = start()
+    await screen.findByRole('heading', { name: 'Pair your computer' })
+    attempt(controls, {
+      state: {
+        state: 'ended',
+        failure: { kind: 'service_not_pairing', tries_left: null },
+        mode: 'code',
+        service: 'reach.kala.to'
+      }
+    })
+    await userEvent.click(await screen.findByRole('button', { name: 'Change service' }))
+    const field = await screen.findByLabelText('Pairing service')
+    await userEvent.clear(field)
+    await userEvent.type(field, 'https://pair.example.org')
+    await userEvent.click(screen.getByRole('button', { name: 'Use this service' }))
+    const words = await screen.findAllByText('Codes now go through pair.example.org.')
+    expect(words.some((each) => each.closest('.toast') !== null)).toBe(true)
+    expect(await screen.findByRole('heading', { name: 'Pair your computer' })).toBeInTheDocument()
+    expect(screen.queryByLabelText('Pairing service')).toBeNull()
+  })
+})
+
+describe('the screens', () => {
+  it('moves focus to the heading of the first screen when it comes back after an attempt', async () => {
+    const { controls } = start()
+    await screen.findByRole('heading', { name: 'Pair your computer' })
+    expect(document.activeElement).toBe(document.body)
+    attempt(controls, { state: AWAITING })
+    await userEvent.click(await screen.findByTestId('stop-waiting'))
+    const heading = await screen.findByRole('heading', { name: 'Pair your computer' })
+    await waitFor(() => {
+      expect(document.activeElement).toBe(heading)
+    })
+  })
+
+  it('resets the scroll position at each new screen', async () => {
+    const { controls } = start()
+    await screen.findByRole('heading', { name: 'Pair your computer' })
+    const root = document.scrollingElement ?? document.documentElement
+    root.scrollTop = 240
+    attempt(controls, { state: AWAITING })
+    await screen.findByRole('heading', { name: 'Check the value' })
+    expect(root.scrollTop).toBe(0)
+  })
+
+  it('cancels a pasted invitation with Escape anywhere on its page', async () => {
+    const { controls } = start()
+    await screen.findByRole('heading', { name: 'Pair your computer' })
+    attempt(controls, {
+      invitation: {
+        mode: 'code',
+        origin_host: 'reach.kala.to',
+        names_another_origin: false,
+        rights: null,
+        authority: null,
+        grant_expires_at_ms: null,
+        expires_at_ms: null
+      }
+    })
+    const heading = await screen.findByRole('heading', { name: 'Pair with this invitation?' })
+    await waitFor(() => {
+      expect(document.activeElement).toBe(heading)
+    })
+    await userEvent.keyboard('{Escape}')
+    expect(await screen.findByRole('heading', { name: 'Pair your computer' })).toBeInTheDocument()
+    expect(controls.stops.count).toBe(1)
   })
 })
