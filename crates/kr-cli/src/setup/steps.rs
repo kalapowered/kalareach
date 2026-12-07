@@ -1,0 +1,624 @@
+//! The steps of `kr setup` and the seam they work through.
+//!
+//! A step reads what is already done, says in one line what it is about to do, asks where it
+//! changes something, and does it through the [`Surface`]: the one place that talks to the person
+//! and runs this program's own commands. A later part adds a step by adding a [`Step`], a [`Call`]
+//! for each command it runs and an arm of [`run_step`]; nothing here changes shape.
+
+use std::path::{Path, PathBuf};
+
+use kr_client::shown;
+use kr_client::shown::Shown;
+use serde::Deserialize;
+
+use super::path;
+use super::plan::{Outcome, Plan, Record, Step};
+
+/// An agent that setup offers to connect.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Agent {
+    /// Claude Code, the program `claude`.
+    ClaudeCode,
+    /// Codex, the program `codex`.
+    Codex,
+}
+
+impl Agent {
+    /// Every agent setup offers to connect.
+    pub const ALL: [Self; 2] = [Self::ClaudeCode, Self::Codex];
+
+    /// The name `kr skill` takes for the agent.
+    #[must_use]
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::ClaudeCode => "claude-code",
+            Self::Codex => "codex",
+        }
+    }
+
+    /// The program that shows the agent is installed.
+    #[must_use]
+    pub const fn program(self) -> &'static str {
+        match self {
+            Self::ClaudeCode => "claude",
+            Self::Codex => "codex",
+        }
+    }
+
+    /// What the agent is called to the person.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::ClaudeCode => "Claude Code",
+            Self::Codex => "Codex",
+        }
+    }
+}
+
+/// The identifier of a terminal program, as `kr host terminal-profile status` names it, after a
+/// check of its characters.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TerminalId(String);
+
+impl TerminalId {
+    /// The identifier, where it is one to 32 lower case letters, digits, dashes and underscores
+    /// that start with a letter or a digit.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        let mut characters = text.chars();
+        let first = characters.next()?;
+        let fits = (first.is_ascii_lowercase() || first.is_ascii_digit())
+            && text.len() <= 32
+            && characters.all(|character| {
+                character.is_ascii_lowercase()
+                    || character.is_ascii_digit()
+                    || matches!(character, '-' | '_')
+            });
+        fits.then(|| Self(text.to_owned()))
+    }
+
+    /// The identifier.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// One command of this program that a step runs. Each step runs the fixed argument list of its
+/// own call, and no argument comes from anywhere that was not checked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Call {
+    /// `kr shell status --json`.
+    ShellStatus,
+    /// `kr shell install`.
+    ShellInstall,
+    /// `kr host startup --json`.
+    StartupShow,
+    /// `kr host startup --set standalone`.
+    StartupStandalone,
+    /// `kr host network --join`.
+    NetworkJoin,
+    /// `kr skill status` for an agent, at user scope.
+    SkillStatus(Agent),
+    /// `kr skill install` for an agent, at user scope.
+    SkillInstall(Agent),
+    /// `kr host terminal-profile status --json`.
+    ProfileStatus,
+    /// `kr host terminal-profile install` for one terminal program.
+    ProfileInstall(TerminalId),
+}
+
+impl Call {
+    /// The arguments of the command, after the program's own name.
+    #[must_use]
+    pub fn arguments(&self) -> Vec<&str> {
+        match self {
+            Self::ShellStatus => vec!["shell", "status", "--json"],
+            Self::ShellInstall => vec!["shell", "install"],
+            Self::StartupShow => vec!["host", "startup", "--json"],
+            Self::StartupStandalone => vec!["host", "startup", "--set", "standalone"],
+            Self::NetworkJoin => vec!["host", "network", "--join"],
+            Self::SkillStatus(agent) => {
+                vec![
+                    "skill",
+                    "status",
+                    "--agent",
+                    agent.id(),
+                    "--scope",
+                    "user",
+                    "--json",
+                ]
+            }
+            Self::SkillInstall(agent) => {
+                vec!["skill", "install", "--agent", agent.id(), "--scope", "user"]
+            }
+            Self::ProfileStatus => vec!["host", "terminal-profile", "status", "--json"],
+            Self::ProfileInstall(terminal) => {
+                vec!["host", "terminal-profile", "install", terminal.as_str()]
+            }
+        }
+    }
+
+    /// The command the person runs to do again what this call did, as the run prints it.
+    #[must_use]
+    pub const fn retry(&self) -> &'static str {
+        match self {
+            Self::ShellStatus | Self::ShellInstall => "kr shell install",
+            Self::StartupShow | Self::StartupStandalone => "kr host startup --set standalone",
+            Self::NetworkJoin => "kr host network --join",
+            Self::SkillStatus(Agent::ClaudeCode) | Self::SkillInstall(Agent::ClaudeCode) => {
+                "kr skill install --agent claude-code --scope user"
+            }
+            Self::SkillStatus(Agent::Codex) | Self::SkillInstall(Agent::Codex) => {
+                "kr skill install --agent codex --scope user"
+            }
+            Self::ProfileStatus => "kr host terminal-profile status",
+            Self::ProfileInstall(_) => "kr host terminal-profile install <terminal>",
+        }
+    }
+}
+
+/// What a command of this program came to.
+#[derive(Clone, Debug, Default)]
+pub struct Ran {
+    /// Whether the command ended with success within its bound.
+    pub ok: bool,
+    /// What it wrote on its standard output.
+    pub output: Vec<u8>,
+}
+
+/// The one place a step talks to the person and runs a command.
+pub trait Surface {
+    /// Says one line.
+    fn say(&self, line: &Shown);
+    /// Asks a yes or no question, and gives the answer. `default_yes` is the answer a bare return
+    /// gives.
+    fn ask(&self, question: &Shown, default_yes: bool) -> bool;
+    /// Runs one command of this program and waits for it, within a bound.
+    fn run(&self, call: &Call) -> Ran;
+}
+
+/// What setup reads of this machine and this person's account.
+#[derive(Clone, Debug)]
+pub struct Host {
+    /// The person's home folder.
+    pub home: PathBuf,
+    /// The file name of the person's shell, where `$SHELL` names one.
+    pub shell: Option<String>,
+    /// The directories of the search path, in order.
+    pub search_path: Vec<PathBuf>,
+    /// The directory that holds the `kr` that setup puts on the search path.
+    pub kr_directory: PathBuf,
+    /// The host's state directory, where `setup.json` is kept.
+    pub state_root: PathBuf,
+    /// Whether this process runs as root.
+    pub root: bool,
+    /// Whether this is macOS.
+    pub macos: bool,
+    /// Whether this is macOS or Linux, the two systems of a host.
+    pub supported: bool,
+}
+
+impl Host {
+    /// The first file on the search path that is named `program` and can be run.
+    #[must_use]
+    pub fn on_path(&self, program: &str) -> Option<PathBuf> {
+        self.search_path
+            .iter()
+            .map(|directory| directory.join(program))
+            .find(|candidate| is_program(candidate))
+    }
+
+    /// Why setup refuses to run at all, where it does.
+    #[must_use]
+    pub fn refusal(&self) -> Option<Shown> {
+        if self.root {
+            Some(Shown::said(
+                "kr setup changes your own account's files, so it does not run as root. \
+                 Run it again as your own user.",
+            ))
+        } else if !self.supported {
+            Some(Shown::said(
+                "There is no host for this system in this build: the host runs on macOS and \
+                 on Linux.",
+            ))
+        } else {
+            None
+        }
+    }
+}
+
+/// Whether `path` is a regular file that its owner, group or others can run.
+#[cfg(unix)]
+fn is_program(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::metadata(path)
+        .map(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+        .unwrap_or(false)
+}
+
+/// Whether `path` is a regular file.
+#[cfg(not(unix))]
+fn is_program(path: &Path) -> bool {
+    path.is_file()
+}
+
+/// The `shell status` answer: whether every shell has its entry in place.
+#[derive(Deserialize)]
+struct ShellDocument {
+    #[serde(default)]
+    shells: Vec<ShellOne>,
+}
+
+#[derive(Deserialize)]
+struct ShellOne {
+    #[serde(default)]
+    flags: Vec<EntryOne>,
+}
+
+#[derive(Deserialize)]
+struct EntryOne {
+    #[serde(default)]
+    installed: bool,
+}
+
+/// The `host startup` answer: which start is chosen.
+#[derive(Deserialize)]
+struct StartupDocument {
+    startup: Option<StartupOne>,
+}
+
+#[derive(Deserialize)]
+struct StartupOne {
+    controller: Option<String>,
+}
+
+/// The `skill status` answer.
+#[derive(Deserialize)]
+struct SkillDocument {
+    #[serde(default)]
+    ok: bool,
+    status: Option<SkillOne>,
+}
+
+#[derive(Deserialize)]
+struct SkillOne {
+    #[serde(default)]
+    installed: bool,
+}
+
+/// The `terminal-profile status` answer.
+#[derive(Deserialize)]
+struct ProfileDocument {
+    #[serde(default)]
+    terminals: Vec<ProfileOne>,
+}
+
+#[derive(Deserialize)]
+struct ProfileOne {
+    terminal: String,
+    #[serde(default)]
+    installed: bool,
+    profile: Option<String>,
+}
+
+fn shell_entries_in_place(ran: &Ran) -> bool {
+    ran.ok
+        && serde_json::from_slice::<ShellDocument>(&ran.output).is_ok_and(|document| {
+            !document.shells.is_empty()
+                && document.shells.iter().all(|shell| {
+                    !shell.flags.is_empty() && shell.flags.iter().all(|entry| entry.installed)
+                })
+        })
+}
+
+/// The start the host's configuration chooses, where it chooses one.
+fn chosen_start(ran: &Ran) -> Option<String> {
+    if !ran.ok {
+        return None;
+    }
+    serde_json::from_slice::<StartupDocument>(&ran.output)
+        .ok()
+        .and_then(|document| document.startup)
+        .and_then(|startup| startup.controller)
+}
+
+fn skill_in_place(ran: &Ran) -> bool {
+    ran.ok
+        && serde_json::from_slice::<SkillDocument>(&ran.output).is_ok_and(|document| {
+            document.ok && document.status.is_some_and(|status| status.installed)
+        })
+}
+
+/// The terminal programs that are installed and have no profile yet.
+fn terminals_without_profile(ran: &Ran) -> Vec<TerminalId> {
+    if !ran.ok {
+        return Vec::new();
+    }
+    serde_json::from_slice::<ProfileDocument>(&ran.output)
+        .map(|document| {
+            document
+                .terminals
+                .iter()
+                .filter(|one| one.installed && one.profile.as_deref() == Some("none"))
+                .filter_map(|one| TerminalId::parse(&one.terminal))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The words that close a step: its outcome, and what it adds.
+fn closing(outcome: &Outcome) -> Shown {
+    match outcome.detail() {
+        Some(detail) => shown!("{}: {}", outcome.word(), detail.clone()),
+        None => Shown::said(outcome.word()),
+    }
+}
+
+/// Whether the step goes ahead: its question has the answer yes. Under `--yes` the answer is the
+/// default of the step's question and nobody is asked.
+fn goes_ahead(step: Step, plan: &Plan, surface: &dyn Surface, question: &Shown) -> bool {
+    if plan.yes() {
+        step.default_yes()
+    } else {
+        surface.ask(question, step.default_yes())
+    }
+}
+
+/// Runs one command and turns a failure into the outcome that says what to run by hand.
+fn act(surface: &dyn Surface, call: &Call) -> Outcome {
+    if surface.run(call).ok {
+        Outcome::Done
+    } else {
+        Outcome::Failed(shown!(
+            "`{}` did not finish: run it yourself to see why",
+            call.retry()
+        ))
+    }
+}
+
+/// Runs every step the person did not skip, in order, and says each one before it acts. Setup
+/// refuses to start, and changes nothing, as root and on a system that has no host.
+pub fn execute(
+    host: &Host,
+    plan: &Plan,
+    surface: &dyn Surface,
+    record: &mut Record,
+) -> Vec<(Step, Outcome)> {
+    if let Some(reason) = host.refusal() {
+        surface.say(&reason);
+        surface.say(&Shown::said("Nothing was changed."));
+        return Step::ALL
+            .into_iter()
+            .map(|step| (step, Outcome::Refused(reason.clone())))
+            .collect();
+    }
+    let mut results = Vec::new();
+    for (index, step) in Step::ALL.into_iter().enumerate() {
+        surface.say(&shown!("{}. {}", index + 1, step.title()));
+        surface.say(&shown!("   {}", step.does()));
+        let outcome = if plan.skips(step) {
+            Outcome::Skipped
+        } else {
+            run_step(step, host, plan, surface, record)
+        };
+        surface.say(&shown!("   {}", closing(&outcome)));
+        record.note(step, &outcome);
+        if step == Step::Path {
+            let profile = path::profile(&host.home, host.shell.as_deref(), host.macos);
+            if path::is_in(&profile) {
+                record.path_file = Some(profile.file);
+            }
+        }
+        results.push((step, outcome));
+    }
+    results
+}
+
+/// Runs one step.
+fn run_step(
+    step: Step,
+    host: &Host,
+    plan: &Plan,
+    surface: &dyn Surface,
+    record: &Record,
+) -> Outcome {
+    match step {
+        Step::Check => check(host, surface),
+        Step::Path => put_on_path(host, plan, surface),
+        Step::Shell => shell_entry(plan, surface),
+        Step::Startup => choose_start(plan, surface),
+        Step::Network => join_network(plan, surface, record),
+        Step::Agents => connect_agents(host, plan, surface),
+        Step::Terminal => add_profile(plan, surface),
+        Step::Login | Step::Start | Step::Pair => Outcome::Later,
+    }
+}
+
+fn check(host: &Host, surface: &dyn Surface) -> Outcome {
+    let system = if host.macos { "macOS" } else { "Linux" };
+    surface.say(&shown!("   system: {}", system));
+    surface.say(&shown!(
+        "   kr: {}",
+        Shown::root(&host.kr_directory.join("kr"))
+    ));
+    let git = if host.on_path("git").is_some() {
+        "Git: found"
+    } else if host.macos {
+        "Git: not found. Projects need it: run `xcode-select --install`"
+    } else {
+        "Git: not found. Projects need it: install your system's git package"
+    };
+    surface.say(&shown!("   {}", git));
+    surface.say(&Shown::said(
+        "   setup changes nothing as root, and runs as your own user",
+    ));
+    Outcome::Done
+}
+
+fn put_on_path(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
+    if let Some(found) = host.on_path("kr")
+        && let Some(directory) = found.parent()
+    {
+        surface.say(&shown!(
+            "   kr is already on your search path, in {}",
+            Shown::root(directory)
+        ));
+        return Outcome::AlreadyDone;
+    }
+    let profile = path::profile(&host.home, host.shell.as_deref(), host.macos);
+    if path::is_in(&profile) {
+        surface.say(&shown!(
+            "   {} already holds the block",
+            Shown::root(&profile.file)
+        ));
+        return Outcome::AlreadyDone;
+    }
+    let question = shown!(
+        "   Add kr to your search path in {}?",
+        Shown::root(&profile.file)
+    );
+    if !goes_ahead(Step::Path, plan, surface, &question) {
+        return Outcome::Declined;
+    }
+    match path::add(&profile, &host.home, &host.kr_directory) {
+        Ok(path::Added::Written) => {
+            surface.say(&shown!(
+                "   added the block to {}; open a new terminal to use it",
+                Shown::root(&profile.file)
+            ));
+            Outcome::Done
+        }
+        Ok(path::Added::Already) => Outcome::AlreadyDone,
+        Err(reason) => {
+            surface.say(&shown!(
+                "   to do it yourself, put {} on your search path",
+                Shown::root(&host.kr_directory)
+            ));
+            Outcome::Failed(reason)
+        }
+    }
+}
+
+fn shell_entry(plan: &Plan, surface: &dyn Surface) -> Outcome {
+    if shell_entries_in_place(&surface.run(&Call::ShellStatus)) {
+        surface.say(&Shown::said("   the shell entry is already in place"));
+        return Outcome::AlreadyDone;
+    }
+    let question = Shown::said("   Add the shell entry?");
+    if !goes_ahead(Step::Shell, plan, surface, &question) {
+        return Outcome::Declined;
+    }
+    act(surface, &Call::ShellInstall)
+}
+
+fn choose_start(plan: &Plan, surface: &dyn Surface) -> Outcome {
+    match chosen_start(&surface.run(&Call::StartupShow)).as_deref() {
+        Some("standalone") => {
+            surface.say(&Shown::said("   the host already starts as standalone"));
+            return Outcome::AlreadyDone;
+        }
+        Some("service") => {
+            surface.say(&Shown::said(
+                "   you already chose a service start; setup leaves it",
+            ));
+            return Outcome::AlreadyDone;
+        }
+        _ => {}
+    }
+    let question = Shown::said("   Have `kr new` start the host's daemon itself?");
+    if !goes_ahead(Step::Startup, plan, surface, &question) {
+        return Outcome::Declined;
+    }
+    act(surface, &Call::StartupStandalone)
+}
+
+fn join_network(plan: &Plan, surface: &dyn Surface, record: &Record) -> Outcome {
+    if record.holds(Step::Network) {
+        surface.say(&Shown::said(
+            "   an earlier setup already joined the network",
+        ));
+        return Outcome::AlreadyDone;
+    }
+    let question = Shown::said("   Join the network now?");
+    if !goes_ahead(Step::Network, plan, surface, &question) {
+        return Outcome::Declined;
+    }
+    if surface.run(&Call::NetworkJoin).ok {
+        Outcome::Done
+    } else {
+        Outcome::Pending(shown!(
+            "not joined (offline, or a proxy refused); run `{}` when you can",
+            Call::NetworkJoin.retry()
+        ))
+    }
+}
+
+fn connect_agents(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
+    let (mut found, mut connected, mut already, mut declined) = (0_u32, 0_u32, 0_u32, 0_u32);
+    let mut failed = None;
+    for agent in Agent::ALL {
+        if host.on_path(agent.program()).is_none() {
+            surface.say(&shown!(
+                "   {}: `{}` is not on your search path",
+                agent.label(),
+                agent.program()
+            ));
+            continue;
+        }
+        found += 1;
+        if skill_in_place(&surface.run(&Call::SkillStatus(agent))) {
+            surface.say(&shown!("   {}: already connected", agent.label()));
+            already += 1;
+            continue;
+        }
+        let question = shown!("   Connect {} to KalaReach?", agent.label());
+        if !goes_ahead(Step::Agents, plan, surface, &question) {
+            declined += 1;
+            continue;
+        }
+        match act(surface, &Call::SkillInstall(agent)) {
+            Outcome::Failed(reason) => failed = Some(reason),
+            _ => {
+                surface.say(&shown!("   {}: connected", agent.label()));
+                connected += 1;
+            }
+        }
+    }
+    if let Some(reason) = failed {
+        Outcome::Failed(reason)
+    } else if connected > 0 {
+        Outcome::Done
+    } else if declined > 0 {
+        Outcome::Declined
+    } else if already > 0 {
+        Outcome::AlreadyDone
+    } else if found == 0 {
+        Outcome::NotNeeded
+    } else {
+        Outcome::AlreadyDone
+    }
+}
+
+fn add_profile(plan: &Plan, surface: &dyn Surface) -> Outcome {
+    let terminals = terminals_without_profile(&surface.run(&Call::ProfileStatus));
+    if terminals.is_empty() {
+        surface.say(&Shown::said(
+            "   no supported terminal program needs the profile",
+        ));
+        return Outcome::NotNeeded;
+    }
+    let question = shown!(
+        "   Make each new window or tab of {} terminal program(s) a session of its own?",
+        terminals.len()
+    );
+    if !goes_ahead(Step::Terminal, plan, surface, &question) {
+        return Outcome::Declined;
+    }
+    for terminal in terminals {
+        if let Outcome::Failed(reason) = act(surface, &Call::ProfileInstall(terminal)) {
+            return Outcome::Failed(reason);
+        }
+    }
+    Outcome::Done
+}
