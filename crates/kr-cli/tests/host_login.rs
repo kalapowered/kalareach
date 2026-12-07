@@ -10,7 +10,7 @@
 #![cfg(target_os = "linux")]
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -21,6 +21,11 @@ use kr_ipc::testing::TempHost;
 
 /// How long one command of a case may run before the case fails and ends it.
 const BOUND: Duration = Duration::from_secs(90);
+
+/// The two tools the stand-ins use, linked into the folder that is a `kr`'s whole search path, each
+/// by its full path. Beside the three stand-ins they are everything a case can reach by name: no
+/// program of the machine's own service manager or login manager is.
+const LINKED: [(&str, &str); 2] = [("awk", "/usr/bin/awk"), ("tr", "/usr/bin/tr")];
 
 /// The stand-in for `systemctl --user`: it records the call and answers what a user manager that
 /// loads the unit kr wrote would.
@@ -48,7 +53,7 @@ case "$verb" in
     echo "NeedDaemonReload=no"
     echo "DropInPaths="
     echo "Type=exec"
-    echo "ExecStartEx={ path=$prog ; argv[]=$cmd ; flags=no-env-expand ; ignore_errors=no }"
+    echo "ExecStartEx={ path=$prog ; argv[]=$cmd ; flags=no-env-expand ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }"
     exit 0 ;;
   disable)
     if [ -f "@UNITS@/$1" ]; then echo "disable saw the unit file" >> "@CALLS@"
@@ -70,7 +75,7 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 case "$1" in
-  show-user) cat "@LINGER@"; exit 0 ;;
+  show-user) read -r value < "@LINGER@"; echo "$value"; exit 0 ;;
   enable-linger)
     if [ -f "@REFUSE@" ]; then echo "Interactive authentication required." >&2; exit 1; fi
     echo yes > "@LINGER@"; exit 0 ;;
@@ -132,17 +137,47 @@ impl World {
             fs::write(&file, text).expect("a stand-in");
             fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).expect("a mode");
         }
+        for (name, target) in LINKED {
+            symlink(target, world.tools.join(name)).expect("a link to a tool");
+        }
         world
+    }
+
+    /// Whether the folder that is a `kr`'s whole search path holds the three stand-ins and the
+    /// links to the two tools they use, each link to the tool's full path, and nothing else.
+    fn tools_are_exactly_the_stand_ins_and_the_links(&self) -> bool {
+        let mut found: Vec<(String, Option<PathBuf>)> = fs::read_dir(&self.tools)
+            .expect("the tools")
+            .flatten()
+            .map(|entry| {
+                (
+                    entry.file_name().to_string_lossy().into_owned(),
+                    fs::read_link(entry.path()).ok(),
+                )
+            })
+            .collect();
+        found.sort();
+        let mut expected: Vec<(String, Option<PathBuf>)> = ["loginctl", "sudo", "systemctl"]
+            .into_iter()
+            .map(|name| (name.to_owned(), None))
+            .chain(
+                LINKED
+                    .into_iter()
+                    .map(|(name, target)| (name.to_owned(), Some(PathBuf::from(target)))),
+            )
+            .collect();
+        expected.sort();
+        found == expected
     }
 
     /// Runs this installation's `kr` in the host, with the tools folder as its whole search path
     /// and `extra` beside the variables a case gives every command.
     fn kr(&self, arguments: &[&str], extra: &[(&str, &str)]) -> Done {
-        // The one entry of the search path is the folder of stand-ins, and nothing else.
-        assert_eq!(
-            std::fs::read_dir(&self.tools).expect("the tools").count(),
-            3,
-            "the search path holds the three stand-ins and nothing else"
+        // The one entry of the search path is the folder of stand-ins and the links, and nothing
+        // else: no program of the machine's own service manager is in reach.
+        assert!(
+            self.tools_are_exactly_the_stand_ins_and_the_links(),
+            "the search path holds the three stand-ins and the two links and nothing else"
         );
         let mut command = Command::new(env!("CARGO_BIN_EXE_kr"));
         command
@@ -295,6 +330,21 @@ fn chose_the_directory(world: &World) -> bool {
     }
     kr_ipc::testing::stand_down("this machine's first start keeps the keys in a keyring");
     false
+}
+
+#[test]
+fn the_search_path_holds_only_the_stand_ins_and_the_links_to_their_tools() {
+    let world = World::new();
+    assert!(world.tools_are_exactly_the_stand_ins_and_the_links());
+    for (name, target) in LINKED {
+        assert!(
+            std::path::Path::new(target).is_file(),
+            "{name} links to {target}, which is there"
+        );
+    }
+    // A further program in the folder is noticed.
+    fs::write(world.tools.join("cat"), "").expect("a further program");
+    assert!(!world.tools_are_exactly_the_stand_ins_and_the_links());
 }
 
 #[test]
