@@ -43,8 +43,9 @@ export function Shell({
     typeof window !== 'undefined' &&
     (new URLSearchParams(window.location.search).get('tab') === 'voice' ||
       new URLSearchParams(window.location.search).get('view') === 'voice')
-  if (isVoice) return <VoiceRoute surface={surface} />
-  if (!isMobileSurface(surface)) return <App />
-  const app = <MobileApp surface={surface} build={build} />
-  return firstRun ? <FirstRun>{app}</FirstRun> : app
+  if (!isMobileSurface(surface)) return isVoice ? <VoiceRoute surface={surface} /> : <App />
+  // The phone's voice routes stand behind the first launch like the application: with no host paired
+  // there is nothing to talk to.
+  const app = isVoice ? <VoiceRoute surface={surface} /> : <MobileApp surface={surface} build={build} />
+  return firstRun ? <FirstRun surface={surface}>{app}</FirstRun> : app
 }

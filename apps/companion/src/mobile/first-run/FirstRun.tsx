@@ -13,8 +13,10 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 
 import { useApp } from '../../app/state'
+import { Toast } from '../../components/ui'
 import type { HostRow } from '../../host/port'
 import { PairingFlow } from '../../pairing/PairingFlow'
+import type { MobilePlatform } from '../platform'
 import { NotifyScreen, PairScreens } from './screens'
 import './first-run.css'
 
@@ -58,14 +60,25 @@ function usePairedHosts(): readonly HostRow[] | null {
 /** Which part of the first launch is under way, once it has begun. */
 type Walk = 'idle' | 'pair' | 'notify'
 
-/** The first launch, or `children` (the application) once a host is paired and the walk is over. */
-export function FirstRun({ children }: { readonly children: ReactNode }): ReactNode {
+/**
+ * The first launch, or `children` (the application) once a host is paired and the walk is over.
+ * `surface` is the phone's platform, which sets the sizes of the controls from the first screen on.
+ */
+export function FirstRun({
+  surface,
+  children
+}: {
+  readonly surface: MobilePlatform
+  readonly children: ReactNode
+}): ReactNode {
+  const { toast, dismissToast } = useApp()
   const hosts = usePairedHosts()
   const [walk, setWalk] = useState<Walk>('idle')
   const unpaired = hosts !== null && hosts.length === 0
   // The walk starts the moment no host is paired, and goes on after the host confirms: the host
-  // that has just been paired must not bring the application in before the question is answered.
-  if (unpaired && walk === 'idle') setWalk('pair')
+  // that has just been paired must not bring the application in before the question is answered. A
+  // phone that forgets its host while the question is open starts the walk over.
+  if (unpaired && walk !== 'pair') setWalk('pair')
   const paired = useCallback(() => {
     setWalk('notify')
   }, [])
@@ -73,15 +86,31 @@ export function FirstRun({ children }: { readonly children: ReactNode }): ReactN
     setWalk('idle')
   }, [])
 
+  const host = hosts?.find((each) => each.in_use) ?? hosts?.[0]
+  const asking = walk === 'notify' && host !== undefined
+  const pairing = !asking && (walk === 'pair' || unpaired)
+  const showsApplication = hosts !== null && !asking && !pairing
+  // The application sets the surface for its own sake and takes it away as it goes; the first launch
+  // sets it again whenever the application is not the one on screen.
+  useEffect(() => {
+    document.documentElement.dataset.surface = surface
+    return () => {
+      delete document.documentElement.dataset.surface
+    }
+  }, [surface, showsApplication])
+
   if (hosts === null) return <div className="first-run-page" aria-busy="true" />
-  const host = hosts.find((each) => each.in_use) ?? hosts[0]
-  if (walk === 'notify' && host !== undefined) {
-    return <NotifyScreen host={host} onDone={answered} />
-  }
-  if (walk === 'pair' || unpaired) {
-    return (
-      <PairingFlow device="phone" drawn={<PairScreens onPaired={paired} />} />
-    )
-  }
-  return children
+  if (showsApplication) return children
+  // The first launch draws the notices that the application draws elsewhere: a stop's words, a
+  // failure of a read or a scan.
+  return (
+    <>
+      {asking ? (
+        <NotifyScreen host={host} onDone={answered} />
+      ) : (
+        <PairingFlow device="phone" drawn={<PairScreens onPaired={paired} />} />
+      )}
+      <Toast message={toast} onDismiss={dismissToast} />
+    </>
+  )
 }
