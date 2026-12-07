@@ -1,0 +1,193 @@
+//! How many pushes one session may cost a phone for an agent's signals.
+//!
+//! A hook that signals is a program of the session, and one that loops would page a phone as often
+//! as it runs. The limits are the host's own and stand for the session, not for the item: a wait
+//! that ends and begins again is the same session using the same allowance, so a cycle of clears
+//! and sets never starts a count over. Repeats of an item count like any other push.
+//!
+//! * at most [`SHORT_LIMIT`] pushes in any [`SHORT_WINDOW_MS`] and [`HOUR_LIMIT`] in an hour, for
+//!   every push a signal causes;
+//! * a finished turn has a cap of its own, [`DONE_HOUR_LIMIT`] an hour, inside those.
+//!
+//! The counts are kept in memory. A restart of the host forgets them, which costs at most one more
+//! allowance of pushes for each session after a restart: the phone's own burst and hourly
+//! allowance, from which signals may take only half ([`crate::budget::Budget::admit_signal`]),
+//! still bounds what a phone is sent, and an approval or a question keeps the other half.
+
+use std::collections::{BTreeMap, VecDeque};
+
+use kr_protocol::ids::SessionId;
+
+/// The short window, in milliseconds.
+pub const SHORT_WINDOW_MS: u64 = 5 * 60 * 1000;
+
+/// How many pushes fit in the short window.
+pub const SHORT_LIMIT: usize = 3;
+
+/// The long window, in milliseconds.
+pub const HOUR_MS: u64 = 60 * 60 * 1000;
+
+/// How many pushes fit in an hour.
+pub const HOUR_LIMIT: usize = 20;
+
+/// How many finished-turn pushes fit in an hour.
+pub const DONE_HOUR_LIMIT: usize = 6;
+
+/// How many sessions are counted at once. A host with more sessions than this that all signal
+/// sends no push for a session it has no room to count.
+pub const MAX_SESSIONS: usize = 256;
+
+/// What a signal's push is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Class {
+    /// A waiting agent, its first push or a repeat.
+    Waiting,
+    /// A finished turn.
+    Done,
+}
+
+/// The pushes one session has cost, newest last. Neither list holds more than its own limit.
+#[derive(Debug, Default)]
+struct Counted {
+    pushes: VecDeque<u64>,
+    done: VecDeque<u64>,
+}
+
+impl Counted {
+    fn forget_before(&mut self, now_ms: u64) {
+        for list in [&mut self.pushes, &mut self.done] {
+            while list
+                .front()
+                .is_some_and(|at| now_ms.saturating_sub(*at) >= HOUR_MS)
+            {
+                list.pop_front();
+            }
+        }
+    }
+}
+
+/// The per-session counts of the pushes that agents' signals have caused.
+#[derive(Debug, Default)]
+pub struct SignalLimits {
+    sessions: BTreeMap<SessionId, Counted>,
+}
+
+impl SignalLimits {
+    /// Decides one push for `session` at `now_ms`, and counts it when it is allowed.
+    pub fn admit(&mut self, session: SessionId, class: Class, now_ms: u64) -> bool {
+        if !self.sessions.contains_key(&session) && self.sessions.len() >= MAX_SESSIONS {
+            self.sessions.retain(|_, counted| {
+                counted.forget_before(now_ms);
+                !counted.pushes.is_empty()
+            });
+            if self.sessions.len() >= MAX_SESSIONS {
+                return false;
+            }
+        }
+        let counted = self.sessions.entry(session).or_default();
+        counted.forget_before(now_ms);
+        let recent = counted
+            .pushes
+            .iter()
+            .filter(|at| now_ms.saturating_sub(**at) < SHORT_WINDOW_MS)
+            .count();
+        if recent >= SHORT_LIMIT
+            || counted.pushes.len() >= HOUR_LIMIT
+            || (class == Class::Done && counted.done.len() >= DONE_HOUR_LIMIT)
+        {
+            return false;
+        }
+        counted.pushes.push_back(now_ms);
+        if class == Class::Done {
+            counted.done.push_back(now_ms);
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn session(byte: u8) -> SessionId {
+        SessionId::new(kr_protocol::scalars::Uuid::from_bytes([byte; 16]))
+    }
+
+    const START: u64 = 10_000_000;
+
+    #[test]
+    fn a_session_is_pushed_three_times_in_five_minutes_and_no_more() {
+        let mut limits = SignalLimits::default();
+        for index in 0..SHORT_LIMIT {
+            assert!(
+                limits.admit(session(1), Class::Waiting, START + index as u64),
+                "push {index}"
+            );
+        }
+        assert!(!limits.admit(session(1), Class::Waiting, START + 10));
+        assert!(
+            limits.admit(session(2), Class::Waiting, START + 10),
+            "another session has its own count"
+        );
+        assert!(
+            limits.admit(session(1), Class::Waiting, START + SHORT_WINDOW_MS + 3),
+            "the window moves on"
+        );
+    }
+
+    #[test]
+    fn a_session_is_pushed_twenty_times_an_hour_however_the_pushes_are_spread() {
+        let mut limits = SignalLimits::default();
+        let mut sent = 0;
+        // One push every two and a half minutes keeps inside the short window and reaches the
+        // hourly limit.
+        for index in 0..24_u64 {
+            if limits.admit(session(1), Class::Waiting, START + index * 150_000) {
+                sent += 1;
+            }
+        }
+        assert_eq!(sent, HOUR_LIMIT, "twenty in the first hour, not one more");
+        assert!(!limits.admit(session(1), Class::Waiting, START + HOUR_MS - 1));
+        assert!(limits.admit(
+            session(1),
+            Class::Waiting,
+            START + HOUR_MS + SHORT_WINDOW_MS
+        ));
+    }
+
+    #[test]
+    fn a_finished_turn_has_a_cap_of_its_own_that_waiting_pushes_do_not_use() {
+        let mut limits = SignalLimits::default();
+        let mut done = 0;
+        for index in 0..20_u64 {
+            if limits.admit(session(1), Class::Done, START + index * 180_000) {
+                done += 1;
+            }
+        }
+        assert_eq!(done, DONE_HOUR_LIMIT);
+        // The same hour still has room for a waiting agent, up to the limits every push shares.
+        assert!(limits.admit(session(1), Class::Waiting, START + 5 * 60_000 + HOUR_MS / 2));
+    }
+
+    #[test]
+    fn a_host_counts_a_bounded_number_of_sessions() {
+        let mut limits = SignalLimits::default();
+        for index in 0..MAX_SESSIONS {
+            let byte = u8::try_from(index % 250).expect("a byte");
+            let id = SessionId::new(kr_protocol::scalars::Uuid::from_bytes({
+                let mut bytes = [byte; 16];
+                bytes[0] = u8::try_from(index / 250).expect("a byte");
+                bytes
+            }));
+            assert!(limits.admit(id, Class::Waiting, START));
+        }
+        assert!(
+            !limits.admit(session(255), Class::Waiting, START + 1),
+            "no room to count one more, so no push"
+        );
+        assert!(
+            limits.admit(session(255), Class::Waiting, START + HOUR_MS),
+            "room again once the earlier counts have aged out"
+        );
+    }
+}
