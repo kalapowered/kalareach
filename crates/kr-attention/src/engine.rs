@@ -399,6 +399,25 @@ pub struct Announcement {
     pub text: Text,
 }
 
+/// The one line of an item that the host raised from an agent's finished turn, as its hook said.
+pub const AGENT_DONE_WORDS: &str = "An agent finished a turn.";
+
+impl Announcement {
+    /// Whether this announcement is about an agent's signal: a waiting agent, or a finished turn
+    /// that the host raised from a signal. A consumer that limits what signals send reads this, so
+    /// that the rule is stated once.
+    #[must_use]
+    pub fn is_agent_signal(&self) -> bool {
+        match self.rule {
+            AttentionRule::AgentWaiting => true,
+            AttentionRule::ReviewReady => {
+                matches!(&self.text, Text::Host(words) if words == AGENT_DONE_WORDS)
+            }
+            _ => false,
+        }
+    }
+}
+
 /// One actor's acknowledgement of one item.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ItemAck {
@@ -480,6 +499,14 @@ struct Raise {
 
 /// Where a condition's text comes from: the record, for a session's, and the host's own words for
 /// the environment's.
+/// Whether the rule lets this item be announced again at its repeat interval: a rule with a limit
+/// announces an item once and then that many more times.
+fn repeats_remain(item: &Item, policy: &kr_protocol::attention_rule::Rule) -> bool {
+    policy
+        .repeat_limit()
+        .is_none_or(|limit| item.announcements <= limit)
+}
+
 fn text_of(event: &SourceEvent, host_words: impl FnOnce() -> String) -> Text {
     match event.cursor.origin {
         Origin::Session(_) => Text::Record(event.cursor),
@@ -1136,7 +1163,9 @@ impl Engine {
                 // a second time within a minute of the first.
                 consider(since.due_at(policy.dedup_window_ms));
             }
-            if let Some(repeat) = policy.repeat_ms {
+            if let Some(repeat) = policy.repeat_ms
+                && repeats_remain(item, policy)
+            {
                 consider(since.due_at(repeat));
             }
         }
@@ -1442,6 +1471,47 @@ impl Engine {
             } => self.resolve(
                 AttentionRule::AgentWaiting,
                 &Subject::agent(*session_id, *pid, *start_value, source),
+            ),
+            // The person is at the terminal: the item stays, and what ends is its pushes. The
+            // announcement waiting to be taken and every repeat read the item's routing when they
+            // are taken, so they go to the terminal's holder and not to a phone.
+            EventKind::AgentAttended {
+                session_id,
+                pid,
+                start_value,
+                source,
+            } => {
+                let key = self.keys.attention_key(
+                    AttentionRule::AgentWaiting,
+                    Subject::agent(*session_id, *pid, *start_value, source).as_str(),
+                );
+                if let Some(item) = self.items.get_mut(&key) {
+                    item.routing = AttentionRouting::LeaseHolder;
+                }
+                Vec::new()
+            }
+            // The review rule's turn, raised from a signal: its words are the host's own, which is
+            // how a push that carries them is known for a signal's, and a person who is typing at
+            // an attached terminal is told there and not on a phone.
+            EventKind::AgentDone {
+                session_id,
+                turn_id,
+                at_terminal,
+                ..
+            } => self.raise(
+                raise(
+                    AttentionRule::ReviewReady,
+                    Subject::turn(*session_id, turn_id),
+                    Some(*session_id),
+                    Text::Host(AGENT_DONE_WORDS.to_owned()),
+                    if *at_terminal {
+                        AttentionRouting::LeaseHolder
+                    } else {
+                        AttentionRouting::OwnerPolicy
+                    },
+                ),
+                reading,
+                mode,
             ),
             EventKind::HostContactLost { detail } => self.raise(
                 raise(
@@ -1918,9 +1988,9 @@ impl Engine {
                     return Some((item.key.clone(), false));
                 };
                 let owed = item.announced_level != Some(item.level)
-                    || policy
-                        .repeat_ms
-                        .is_some_and(|repeat| since.ms(certified) >= repeat);
+                    || policy.repeat_ms.is_some_and(|repeat| {
+                        since.ms(certified) >= repeat && repeats_remain(item, policy)
+                    });
                 (owed && since.ms(certified) >= policy.dedup_window_ms)
                     .then(|| (item.key.clone(), false))
             })
