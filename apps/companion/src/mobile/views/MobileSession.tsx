@@ -731,19 +731,25 @@ export function MobileSession({
       }
       const typing = document.activeElement
       const scroller = element.closest<HTMLElement>('.m-main')
+      // Under the terminal the lowest part of the composer (the program's field, or the dock) rests on
+      // the edge whether or not it holds the focus: a keyboard covers the page, or a window made
+      // shorter by one leaves the terminal and the dock more than the page holds, and the page scrolls.
+      const lowest =
+        element.dataset.pane === 'terminal' ? (element.querySelector('.m-composer-body')?.lastElementChild ?? null) : null
+      const resting =
+        typing instanceof HTMLElement && typing.closest('.m-composer') !== null ? typing : lowest
       if (
-        covered > 0 &&
+        (covered > 0 || lowest !== null) &&
         shell !== null &&
         scroller !== null &&
-        typing instanceof HTMLElement &&
-        typing.closest('.m-composer') !== null
+        resting instanceof HTMLElement
       ) {
         let more = parseFloat(element.style.getPropertyValue('--lift-more')) || 0
         for (let pass = 0; pass < 4; pass += 1) {
           // The keyboard's top edge, or the foot of the scrolling area when the keyboard is shorter
           // than what lies under it (a suggestion bar over the tab bar): the field is not taken
           // below what the area shows.
-          const off = restOn(typing, Math.min(edge - covered, scroller.getBoundingClientRect().bottom), scroller, moved)
+          const off = restOn(resting, Math.min(edge - covered, scroller.getBoundingClientRect().bottom), scroller, moved)
           // A field within a pixel of the edge is where it is meant to rest: WebKit keeps a scroll
           // position in whole pixels, so some widths leave 0.94 px that no lift closes, and a lift
           // added for it is added again at every run.
