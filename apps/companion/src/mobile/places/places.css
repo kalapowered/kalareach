@@ -277,6 +277,7 @@
 }
 
 .pl-card {
+  container-type: inline-size;
   overflow: hidden;
   border: 1px solid var(--line);
   border-radius: var(--radius-card, 16px);
@@ -334,6 +335,24 @@
 
 .pl-more:active {
   background: var(--subtle);
+}
+
+/* A card too narrow for its words and its toggle side by side, which is a large text size on a small
+   screen, gives the toggle a row of its own, so the words keep the room and the toggle stays a
+   finger wide and tall. */
+@container (max-width: 14rem) {
+  .pl-card-top {
+    flex-wrap: wrap;
+  }
+
+  .pl-card-main {
+    flex-basis: 100%;
+  }
+
+  .pl-more {
+    flex: 1 1 100%;
+    border-top: 1px solid var(--line);
+  }
 }
 
 .pl-card-main:focus-visible,
