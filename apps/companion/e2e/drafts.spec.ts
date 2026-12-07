@@ -143,6 +143,7 @@ for (const surface of ['ios', 'android'] as const) {
       await withSystemTextScale(page, LARGEST)
       await page.setViewportSize({ width: 320, height: 720 })
       await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
+      await page.getByRole('button', { name: 'Attach a photo or file' }).click()
       const opened = page.waitForEvent('filechooser')
       await page.getByRole('button', { name: 'Files', exact: true }).click()
       const chooser = await opened
