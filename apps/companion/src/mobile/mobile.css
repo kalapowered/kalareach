@@ -235,7 +235,7 @@
   background: none;
   color: var(--faint);
   font: inherit;
-  font-size: calc(var(--chrome-unit) * 0.6875);
+  font-size: calc(var(--chrome-unit) * 0.75);
   letter-spacing: 0.01em;
   cursor: pointer;
   /* Navigation is used dozens of times a day, so it does not animate. Only the colour settles. */
@@ -368,7 +368,7 @@
   border-radius: 999px;
   background: var(--danger);
   color: var(--primary-text);
-  font-size: calc(var(--chrome-unit) * 0.625);
+  font-size: calc(var(--chrome-unit) * 0.75);
   font-weight: 700;
   line-height: 1.7;
   text-align: center;
@@ -479,10 +479,9 @@
 }
 
 .m-row-kind {
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
   font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  letter-spacing: normal;
 }
 
 .m-row[data-tone='warning'] .m-row-kind {
@@ -746,10 +745,9 @@
 }
 
 .m-node-role {
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
   font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  letter-spacing: normal;
   color: var(--faint);
 }
 
@@ -1551,7 +1549,7 @@
 
 .m-images-name {
   color: var(--muted);
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
   overflow-wrap: anywhere;
   display: -webkit-box;
   -webkit-line-clamp: 2;
