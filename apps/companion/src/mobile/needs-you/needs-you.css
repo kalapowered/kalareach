@@ -15,9 +15,8 @@
 /* ---- A card ---------------------------------------------------------------------------------- */
 
 .nu-card {
-  /* The Review control is stretched over the card, so a tap anywhere on the card is a tap on it. */
-  position: relative;
   display: grid;
+  cursor: pointer;
   gap: var(--gap-2);
   padding: var(--gap-4);
   border: 1px solid var(--status-needs-line, var(--warning-line));
@@ -83,13 +82,6 @@
   margin-block-start: var(--gap-1);
 }
 
-.nu-review::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-}
-
 .nu-review:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
@@ -127,6 +119,12 @@
 .nu-line-title {
   font-weight: 600;
   white-space: nowrap;
+}
+
+.nu-line-where {
+  color: var(--muted);
+  font-size: var(--text-caption, 0.8125rem);
+  font-weight: 400;
 }
 
 .nu-line-ask {
