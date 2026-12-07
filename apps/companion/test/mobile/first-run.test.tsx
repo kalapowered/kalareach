@@ -385,6 +385,9 @@ describe('the host confirms', () => {
       fireEvent.click(done)
       // Native code publishes the first screen again before the stop has answered.
       attempt(controls, { state: { state: 'idle' } })
+      // The first check is a plain comparison of the line's text: a page that has lost the
+      // explanation fails here, before any find or any matcher of the DOM library.
+      expect(screen.queryByTestId('stop-line')?.textContent).toBe(STOPPING_WORDS)
       const line = screen.getByTestId('stop-line')
       expect(line).toHaveTextContent(STOPPING_WORDS)
       expect(screen.getByRole('button', { name: 'Continue' })).toHaveAttribute('aria-describedby', line.id)
