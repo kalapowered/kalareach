@@ -23,6 +23,7 @@ import type {
 } from '../../src/host/port'
 import { Shell } from '../../src/mobile/entry'
 import { FirstRun } from '../../src/mobile/first-run/FirstRun'
+import { QUESTION_SETTLES_MS } from '../../src/mobile/first-run/screens'
 import { shownFailure } from '../../src/mobile/first-run/words'
 import {
   actionLabel,
@@ -35,6 +36,7 @@ import {
 
 afterEach(() => {
   cleanup()
+  vi.useRealTimers()
   window.history.pushState({}, '', '/')
 })
 
@@ -373,6 +375,48 @@ describe('the host confirms', () => {
     expect(controls.stops.count).toBe(1)
   })
 
+  it('keeps the explanation of Continue until the stop answers', async () => {
+    const { controls } = start()
+    await screen.findByRole('heading', { name: 'Pair your computer' })
+    attempt(controls, { state: PAIRED, hosts: [STUDIO] })
+    const done = await screen.findByRole('button', { name: 'Continue' })
+    const held = controls.holdStop()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const user = userEvent.setup({ delay: null })
+    try {
+      await user.click(done)
+      // Native code publishes the first screen again before the stop has answered.
+      attempt(controls, { state: { state: 'idle' } })
+      const line = screen.getByTestId('stop-line')
+      expect(line).toHaveTextContent(STOPPING_WORDS)
+      expect(screen.getByRole('button', { name: 'Continue' })).toHaveAttribute('aria-describedby', line.id)
+      act(() => {
+        vi.advanceTimersByTime(STOP_LATE_MS)
+      })
+      expect(line).toHaveTextContent(STOP_LATE_WORDS)
+    } finally {
+      vi.useRealTimers()
+    }
+    await act(async () => {
+      held.answer()
+      await Promise.resolve()
+    })
+    expect(
+      await screen.findByRole('heading', { name: 'Tell me when an agent needs me' })
+    ).toBeInTheDocument()
+  })
+
+  it('drops the held Paired page when its host has left the list', async () => {
+    const { controls } = start()
+    await screen.findByRole('heading', { name: 'Pair your computer' })
+    attempt(controls, { state: PAIRED, hosts: [STUDIO] })
+    expect(await screen.findByRole('heading', { name: 'Paired with studio' })).toBeInTheDocument()
+    attempt(controls, { state: { state: 'idle' }, hosts: [] })
+    expect(screen.queryByRole('heading', { name: 'Paired with studio' })).toBeNull()
+    expect(await screen.findByRole('heading', { name: 'Pair your computer' })).toBeInTheDocument()
+    expect(screen.queryByTestId('the-application')).toBeNull()
+  })
+
   it('goes on to the question when a host is held and the screen is back at its entry', async () => {
     const { controls } = start()
     await screen.findByRole('heading', { name: 'Pair your computer' })
@@ -420,7 +464,48 @@ describe('the question about notifications', () => {
     attempt(controls, { state: PAIRED, hosts: [STUDIO] })
     await userEvent.click(await screen.findByRole('button', { name: 'Continue' }))
     await screen.findByRole('heading', { name: 'Tell me when an agent needs me' })
+    // The question takes a press once it has stood still; a case that answers it waits for that.
+    await waitFor(() => {
+      expect(screen.getByRole('main')).toHaveAttribute('data-settled', 'true')
+    })
     return controls
+  }
+
+  /** The place of Continue and of the question's controls on a phone, which the stand-in page lacks. */
+  const AT = { clientX: 195, clientY: 782 }
+  function place(...controls: HTMLElement[]): void {
+    for (const control of controls) {
+      vi.spyOn(control, 'getBoundingClientRect').mockReturnValue({
+        left: 24,
+        top: 760,
+        right: 366,
+        bottom: 804,
+        width: 342,
+        height: 44,
+        x: 24,
+        y: 760,
+        toJSON: () => ({})
+      })
+    }
+  }
+
+  /** Pairs against a held stop and taps Continue completely, so that the answer is still to come. */
+  async function tappedContinue(): Promise<{
+    controls: FakeHostControls
+    held: ReturnType<FakeHostControls['holdStop']>
+    user: ReturnType<typeof userEvent.setup>
+  }> {
+    const { controls } = start()
+    await screen.findByRole('heading', { name: 'Pair your computer' })
+    attempt(controls, { state: PAIRED, hosts: [STUDIO] })
+    const done = await screen.findByRole('button', { name: 'Continue' })
+    const held = controls.holdStop()
+    place(done)
+    // The question's own timer is the one this step holds: the answer shows it, and it stays unsettled.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const user = userEvent.setup({ delay: null })
+    await user.pointer({ target: done, keys: '[MouseLeft]', coords: AT })
+    return { controls, held, user }
   }
 
   it('raises the system question on Turn on notifications, and goes on to the application once they are on', async () => {
@@ -467,18 +552,55 @@ describe('the question about notifications', () => {
   })
 
   it('does not count a press that began before the notifications screen showed', async () => {
-    const controls = await pairedAndAsked()
-    const later = await screen.findByRole('button', { name: 'Not now' })
-    // The tap began on Continue, before this screen showed, and ends on the control now under it.
-    const at = { clientX: 195, clientY: 780 }
-    fireEvent.pointerUp(later, at)
-    fireEvent.click(later, { ...at, detail: 1 })
-    expect(screen.queryByTestId('the-application')).toBeNull()
-    expect(screen.getByRole('heading', { name: 'Tell me when an agent needs me' })).toBeInTheDocument()
-    expect(controls.pushEnabled).toEqual([])
-    // A key or an assistive technology clicks with no press at all, and counts.
-    fireEvent.click(later, { detail: 0 })
-    expect(await screen.findByTestId('the-application')).toBeInTheDocument()
+    const { controls, held, user } = await tappedContinue()
+    try {
+      // The answer comes between two complete taps at the place of Continue.
+      await act(async () => {
+        held.answer()
+        await Promise.resolve()
+      })
+      const later = screen.getByRole('button', { name: 'Not now' })
+      const turnOn = screen.getByRole('button', { name: 'Turn on notifications' })
+      place(later, turnOn)
+      await user.pointer({ target: later, keys: '[MouseLeft]', coords: AT })
+      expect(screen.queryByTestId('the-application')).toBeNull()
+      await user.pointer({ target: turnOn, keys: '[MouseLeft]', coords: AT })
+      expect(controls.pushEnabled).toEqual([])
+      expect(screen.getByRole('heading', { name: 'Tell me when an agent needs me' })).toBeInTheDocument()
+      // Once the question has stood still, a tap answers it.
+      act(() => {
+        vi.advanceTimersByTime(QUESTION_SETTLES_MS)
+      })
+      await user.pointer({ target: later, keys: '[MouseLeft]', coords: AT })
+      expect(screen.queryByTestId('the-application')).not.toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not take a press that began before the question settled', async () => {
+    const { controls, held, user } = await tappedContinue()
+    try {
+      await act(async () => {
+        held.answer()
+        await Promise.resolve()
+      })
+      const later = screen.getByRole('button', { name: 'Not now' })
+      place(later)
+      // The press begins at once and is let go after the question has settled.
+      await user.pointer({ target: later, keys: '[MouseLeft>]', coords: AT })
+      act(() => {
+        vi.advanceTimersByTime(QUESTION_SETTLES_MS)
+      })
+      await user.pointer({ keys: '[/MouseLeft]', coords: AT })
+      expect(screen.queryByTestId('the-application')).toBeNull()
+      expect(controls.pushEnabled).toEqual([])
+      // A press that begins after it has settled counts.
+      await user.pointer({ target: later, keys: '[MouseLeft]', coords: AT })
+      expect(screen.queryByTestId('the-application')).not.toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('looks again at where notifications stand when the person comes back from the settings', async () => {
@@ -606,7 +728,7 @@ describe('a refusal', () => {
       device_tries_used: { says: /tried five times/ },
       service_unreachable: { says: /pairing service could not be reached/, not: /your computer/ },
       service_not_pairing: { says: /does not offer pairing/ },
-      no_host_answered: { says: /No computer answered for this code/ },
+      no_host_answered: { says: /No computer answered for this code.*A code lasts five minutes/ },
       not_authenticated: { says: /code did not work/ },
       host_tries_used: { says: /too many wrong codes/ },
       expired: { says: /has expired/ },
@@ -618,7 +740,7 @@ describe('a refusal', () => {
       another_device_waiting: { says: /Another device is already waiting for approval/ },
       host_unreachable: { says: /Could not reach your computer/ },
       relay_capacity: { says: /pairing service is busy\. Try again in about 2 minutes/ },
-      relay_fault: { says: /not at fault/, not: /busy/ },
+      relay_fault: { says: /not at fault\. Try again in about 2 minutes/, not: /busy/ },
       release_skew: { says: /not supported by the pairing service\. Update it/, not: /Try again/ },
       host_mismatch: { says: /did not match its invitation, so KalaReach stopped before pairing/ },
       already_paired: { says: /already paired with this host/ },
@@ -632,9 +754,18 @@ describe('a refusal', () => {
       approval_unknown: {
         says: /may have approved this device.*cannot confirm that\. Ask the owner to check the host/
       },
-      pairing_removed: { says: /removed from this computer before it finished.*not paired with the host/ },
-      newer_pairing_started: { says: /newer pairing was started.*was not saved/ },
-      paired_again: { says: /paired with the host again.*newer pairing is in use/ }
+      pairing_removed: {
+        says: /removed from this phone before it finished, so this phone is not paired/,
+        not: /this computer/
+      },
+      newer_pairing_started: {
+        says: /newer pairing was started on this phone.*was not saved/,
+        not: /this computer/
+      },
+      paired_again: {
+        says: /This phone was paired with your computer again.*newer pairing is in use/,
+        not: /this computer/
+      }
     }
     const kinds = Object.keys(FACTS) as FailureKind[]
     expect(kinds).toHaveLength(31)
@@ -661,9 +792,12 @@ describe('a refusal', () => {
         kind === 'host_unreachable' || kind === 'release_skew'
           ? { kind, tries_left: null, invitation_spent: true }
           : { kind, tries_left: null, retry_after_seconds: 90, invitation_spent: true }
-      expect(shownFailure(spent, 'reach.kala.to', 'code', 'camera').sentence, `${kind} says it is spent`).toMatch(
-        /can no longer be used/
-      )
+      const sentence = shownFailure(spent, 'reach.kala.to', 'code', 'camera').sentence
+      expect(sentence, `${kind} says it is spent`).toMatch(/can no longer be used/)
+      // A new try before the service's wait is over fails the same way, so both forms say the wait.
+      if (kind === 'relay_capacity' || kind === 'relay_fault') {
+        expect(sentence, `${kind} says its wait when it is spent`).toMatch(/in about 2 minutes/)
+      }
     }
   })
 
@@ -700,6 +834,22 @@ describe('the screens', () => {
     const heading = await screen.findByRole('heading', { name: 'Pair your computer' })
     await waitFor(() => {
       expect(document.activeElement).toBe(heading)
+    })
+  })
+
+  it('puts focus on the code field, not the heading, for an entry that is not the first view after an attempt', async () => {
+    const { controls } = start()
+    await screen.findByRole('heading', { name: 'Pair your computer' })
+    attempt(controls, { state: AWAITING })
+    await userEvent.click(await screen.findByTestId('stop-waiting'))
+    const heading = await screen.findByRole('heading', { name: 'Pair your computer' })
+    await waitFor(() => {
+      expect(document.activeElement).toBe(heading)
+    })
+    await userEvent.click(screen.getByRole('button', { name: 'Enter code' }))
+    const field = await screen.findByLabelText('Pairing code')
+    await waitFor(() => {
+      expect(document.activeElement).toBe(field)
     })
   })
 

@@ -152,6 +152,8 @@ for (const surface of ['ios', 'android'] as const) {
         await picture(page, `notify-${label}`)
         expect(await overrunning(page, '.first-run-page')).toEqual([])
 
+        // The question takes a press once it has stood still.
+        await expect(page.getByRole('main')).toHaveAttribute('data-settled', 'true')
         await page.getByRole('button', { name: 'Not now', exact: true }).click()
         await expect(page.locator('.m-shell')).toBeVisible()
       })
