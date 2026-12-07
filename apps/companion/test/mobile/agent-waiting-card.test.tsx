@@ -1,0 +1,292 @@
+/**
+ * An agent that waits for the person is drawn in the place "Needs you" as one card with one control,
+ * the way to its terminal: the host's own words, the session, a pill that says "Needs you", and no
+ * way to answer. The tab's number counts it, and it goes when the host's item goes.
+ */
+
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import type { AttentionItem } from '@kalareach/protocol'
+
+import { AppProvider } from '../../src/app/state'
+import { fakeHost } from '../../src/host/fake'
+import type { HostPort } from '../../src/host/port'
+import { Inbox } from '../../src/mobile/views/Inbox'
+
+afterEach(() => {
+  cleanup()
+})
+
+/** The port with its inbox read changed by `change`, as a host that held other items would answer. */
+function withItems(
+  port: HostPort,
+  change: (items: AttentionItem[]) => AttentionItem[]
+): HostPort {
+  const read = port.attentionRead.bind(port)
+  return {
+    ...port,
+    attentionRead: async (params) => {
+      const answered = await read(params)
+      return { key: answered.key, value: { ...answered.value, items: change([...answered.value.items]) } }
+    }
+  }
+}
+
+/** An item that says an agent waits, built on an item the scripted host raised for an approval. */
+function agentItem(
+  items: readonly AttentionItem[],
+  key: string,
+  sessionId: string | null,
+  summary: string | null
+): AttentionItem {
+  const first = items.find((each) => each.rule === 'attention.pending_approval')
+  if (first === undefined) throw new Error('the scripted host holds no approval item')
+  return {
+    ...first,
+    key,
+    rule: 'attention.agent_waiting',
+    source: 'host_events',
+    session_id: sessionId,
+    summary
+  }
+}
+
+/** An item that raises the approval again under `key`. */
+function approvalAgain(items: readonly AttentionItem[], key: string): AttentionItem {
+  const first = items.find((each) => each.rule === 'attention.pending_approval')
+  if (first === undefined) throw new Error('the scripted host holds no approval item')
+  return { ...first, key }
+}
+
+/** The two sessions that the scripted host holds items for. */
+function twoSessions(controls: ReturnType<typeof fakeHost>['controls']): readonly [string, string] {
+  const first = controls.records.attentionItem('attention.pending_approval').session_id
+  const second = controls.records.attentionItem('attention.pending_input').session_id
+  if (first === null || second === null || first === second) {
+    throw new Error('the scripted host holds no two sessions with items')
+  }
+  return [first, second]
+}
+
+const WORDS = 'Claude Code is waiting for you'
+
+describe('an agent that waits for the person is one card with one control', () => {
+  it('draws_the_hosts_words_the_session_a_wait_pill_and_one_open_terminal_button', async () => {
+    const { port, controls } = fakeHost()
+    const [sessionId] = twoSessions(controls)
+    const number = (await port.sessionNumbers()).value.sessions.find(
+      (each) => each.session_id === sessionId
+    )?.display_number
+    const shown = withItems(port, (items) => [...items, agentItem(items, 'agent|~one', sessionId, WORDS)])
+    render(
+      <AppProvider port={shown}>
+        <Inbox surface="ios" onOpenSession={() => undefined} onOpenTerminal={() => undefined} />
+      </AppProvider>
+    )
+    const card = await screen.findByTestId('needs-you-agent-card')
+    expect(card.getAttribute('data-rule')).toBe('attention.agent_waiting')
+    expect(card.getAttribute('data-kind')).toBe('agent_waiting')
+    expect(card.querySelector('.nu-title')?.textContent, 'the host’s own words are the title').toBe(WORDS)
+    expect(card.querySelector('.nu-pill')?.textContent).toBe('Needs you')
+    const computer = card.getAttribute('data-host') ?? ''
+    expect(computer.length).toBeGreaterThan(0)
+    expect(card.querySelector('.nu-who')?.textContent, 'the session and its computer').toBe(
+      `Session ${number} · ${computer}`
+    )
+    const buttons = within(card).getAllByRole('button')
+    expect(buttons).toHaveLength(1)
+    expect(buttons[0]?.textContent).toBe('Open terminal')
+  })
+
+  it('says_in_the_rules_words_what_waits_when_the_host_withheld_its_own_line', async () => {
+    const { port, controls } = fakeHost()
+    const [sessionId] = twoSessions(controls)
+    const shown = withItems(port, (items) => [...items, agentItem(items, 'agent|~one', sessionId, null)])
+    render(
+      <AppProvider port={shown}>
+        <Inbox surface="ios" onOpenSession={() => undefined} onOpenTerminal={() => undefined} />
+      </AppProvider>
+    )
+    const card = await screen.findByTestId('needs-you-agent-card')
+    expect(card.querySelector('.nu-title')?.textContent).toBe('An agent is waiting for you')
+  })
+
+  it('opens_the_terminal_of_the_items_own_session_from_each_of_two_cards', async () => {
+    const { port, controls } = fakeHost()
+    const [first, second] = twoSessions(controls)
+    const shown = withItems(port, (items) => [
+      ...items,
+      agentItem(items, 'agent|~first', first, 'First agent is waiting'),
+      agentItem(items, 'agent|~second', second, 'Second agent is waiting')
+    ])
+    const opened: string[] = []
+    render(
+      <AppProvider port={shown}>
+        <Inbox
+          surface="ios"
+          onOpenSession={() => undefined}
+          onOpenTerminal={(sessionId) => {
+            opened.push(sessionId)
+          }}
+        />
+      </AppProvider>
+    )
+    await waitFor(() => {
+      expect(screen.getAllByTestId('needs-you-agent-card')).toHaveLength(2)
+    })
+    const cards = screen.getAllByTestId('needs-you-agent-card')
+    const of = (words: string): HTMLElement => {
+      const found = cards.find((each) => each.querySelector('.nu-title')?.textContent === words)
+      if (found === undefined) throw new Error(`no card says ${words}`)
+      return found
+    }
+    await userEvent.click(within(of('Second agent is waiting')).getByRole('button', { name: /^Open terminal/ }))
+    await waitFor(() => {
+      expect(opened).toEqual([second])
+    })
+    await userEvent.click(within(of('First agent is waiting')).getByRole('button', { name: /^Open terminal/ }))
+    await waitFor(() => {
+      expect(opened).toEqual([second, first])
+    })
+  })
+
+  it('has_no_answer_control_and_no_sheet_and_a_tap_on_the_card_does_nothing', async () => {
+    const { port, controls } = fakeHost()
+    const [sessionId] = twoSessions(controls)
+    const shown = withItems(port, (items) => [...items, agentItem(items, 'agent|~one', sessionId, WORDS)])
+    const opened = vi.fn()
+    render(
+      <AppProvider port={shown}>
+        <Inbox surface="ios" onOpenSession={() => undefined} onOpenTerminal={opened} />
+      </AppProvider>
+    )
+    const card = await screen.findByTestId('needs-you-agent-card')
+    // Nothing on the card answers, decides or asks: one button, and no field, radio or checkbox.
+    expect(within(card).getAllByRole('button')).toHaveLength(1)
+    expect(card.querySelectorAll('button:not([data-open-terminal])')).toHaveLength(0)
+    expect(card.querySelectorAll('input, textarea, select, [role="radio"], [role="checkbox"]')).toHaveLength(0)
+    expect(within(card).queryByRole('button', { name: /^(Allow|Deny|Send|Review)/ })).toBeNull()
+    await userEvent.click(card.querySelector('.nu-title') as HTMLElement)
+    expect(screen.queryByTestId('sheet')).toBeNull()
+    expect(opened).not.toHaveBeenCalled()
+  })
+
+  it('draws_no_button_where_the_item_names_no_session_or_no_terminal_can_be_opened', async () => {
+    const { port, controls } = fakeHost()
+    const [sessionId] = twoSessions(controls)
+    const shown = withItems(port, (items) => [
+      ...items,
+      agentItem(items, 'agent|~none', null, 'Nobody’s session'),
+      agentItem(items, 'agent|~named', sessionId, 'A named session')
+    ])
+    // The terminal can be opened, but the first item names no session.
+    const { rerender } = render(
+      <AppProvider port={shown}>
+        <Inbox surface="ios" onOpenSession={() => undefined} onOpenTerminal={() => undefined} />
+      </AppProvider>
+    )
+    await waitFor(() => {
+      expect(screen.getAllByTestId('needs-you-agent-card')).toHaveLength(2)
+    })
+    const buttons = (): number[] =>
+      screen
+        .getAllByTestId('needs-you-agent-card')
+        .map((each) => each.querySelectorAll('button').length)
+        .sort()
+    expect(buttons()).toEqual([0, 1])
+    // No way to a terminal is given at all.
+    rerender(
+      <AppProvider port={shown}>
+        <Inbox surface="ios" onOpenSession={() => undefined} />
+      </AppProvider>
+    )
+    await waitFor(() => {
+      expect(buttons()).toEqual([0, 0])
+    })
+  })
+
+  it('counts_in_the_places_number_and_in_the_needs_you_view', async () => {
+    const { port, controls } = fakeHost()
+    const [first, second] = twoSessions(controls)
+    const lastCount = (counted: ReturnType<typeof vi.fn>): number => {
+      const last = counted.mock.calls.at(-1)?.[0] as number | undefined
+      return last ?? 0
+    }
+    const plain = vi.fn()
+    const base = render(
+      <AppProvider port={port}>
+        <Inbox surface="ios" onOpenSession={() => undefined} onCounts={plain} />
+      </AppProvider>
+    )
+    await screen.findByTestId('needs-you-list')
+    await waitFor(() => {
+      expect(lastCount(plain)).toBeGreaterThan(0)
+    })
+    const before = lastCount(plain)
+    const viewBefore = screen.getByRole('button', { name: /^Needs you/ }).textContent
+    base.unmount()
+
+    const counted = vi.fn()
+    const shown = withItems(port, (items) => [
+      ...items,
+      agentItem(items, 'agent|~first', first, 'First agent is waiting'),
+      agentItem(items, 'agent|~second', second, 'Second agent is waiting')
+    ])
+    render(
+      <AppProvider port={shown}>
+        <Inbox surface="ios" onOpenSession={() => undefined} onCounts={counted} />
+      </AppProvider>
+    )
+    await waitFor(() => {
+      expect(lastCount(counted)).toBe(before + 2)
+    })
+    const viewAfter = screen.getByRole('button', { name: /^Needs you/ }).textContent
+    expect(viewBefore).not.toBe(viewAfter)
+    const digits = (words: string | null): number => Number(/\((\d+)\)/.exec(words ?? '')?.[1] ?? 0)
+    expect(digits(viewAfter)).toBe(digits(viewBefore) + 2)
+  })
+
+  it('goes_when_the_hosts_item_goes', async () => {
+    const { port, controls } = fakeHost()
+    const [sessionId] = twoSessions(controls)
+    let raised = true
+    const shown = withItems(port, (items) =>
+      raised ? [...items, agentItem(items, 'agent|~one', sessionId, WORDS)] : items
+    )
+    render(
+      <AppProvider port={shown}>
+        <Inbox surface="ios" onOpenSession={() => undefined} onOpenTerminal={() => undefined} />
+      </AppProvider>
+    )
+    await screen.findByTestId('needs-you-agent-card')
+    raised = false
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await waitFor(() => {
+      expect(screen.queryByTestId('needs-you-agent-card')).toBeNull()
+    })
+  })
+
+  it('stays_a_card_beside_approvals_and_questions_drawn_as_one_line_each', async () => {
+    const { port, controls } = fakeHost()
+    const [sessionId] = twoSessions(controls)
+    const crowded = withItems(port, (items) => [
+      ...items,
+      approvalAgain(items, 'attention.pending_approval|~third'),
+      approvalAgain(items, 'attention.pending_approval|~fourth'),
+      agentItem(items, 'agent|~one', sessionId, WORDS)
+    ])
+    render(
+      <AppProvider port={crowded}>
+        <Inbox surface="ios" onOpenSession={() => undefined} onOpenTerminal={() => undefined} />
+      </AppProvider>
+    )
+    await waitFor(() => {
+      expect(screen.getAllByTestId('needs-you-line').length).toBeGreaterThanOrEqual(3)
+    })
+    expect(screen.getAllByTestId('needs-you-agent-card')).toHaveLength(1)
+  })
+})
