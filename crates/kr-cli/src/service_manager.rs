@@ -306,6 +306,36 @@ impl Keys {
     }
 }
 
+impl Keys {
+    /// The word `kr host startup --json` says it with.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Directory => "directory",
+            Self::Keyring => "keyring",
+            Self::NotChosen => "not_chosen",
+            Self::Unreadable => "unreadable",
+        }
+    }
+}
+
+/// What `kr host startup --json` reports of the boot choice: where the host's keys are and whether
+/// the choice is offered. None off Linux, which has no boot choice.
+#[must_use]
+pub fn boot_report(environment: &EnvironmentPaths) -> Option<crate::output::Document> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let keys = Keys::of(environment);
+    let refusal = boot_refusal(kr_ipc::paths::current_uid(), true, keys);
+    Some(
+        crate::output::Document::new()
+            .with("keys", keys.word())
+            .with("offered", refusal.is_none())
+            .with("reason", refusal),
+    )
+}
+
 /// Why the boot choice is refused for the user `uid` where the host's keys are as `keys` says, on
 /// the system named by `linux`, or none when it is allowed. Nothing is read or written here.
 #[must_use]

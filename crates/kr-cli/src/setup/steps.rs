@@ -13,8 +13,9 @@ use kr_shell_integration::host::startup::HomeLayout;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
-use super::path;
 use super::plan::{Outcome, Plan, Record, Step};
+use super::start::Machine;
+use super::{login, path, start};
 
 /// An agent that setup offers to connect.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,6 +113,24 @@ pub enum Call {
     ProfileInstall(TerminalId),
     /// `kr pair` with no word: the guided pairing, which the person answers at the keyboard.
     Pair,
+    /// `kr host restart`.
+    Restart,
+    /// `kr host power --json`.
+    PowerShow,
+    /// `kr host power --set mains_only`.
+    PowerMains,
+    /// `kr host power --set battery_too`.
+    PowerBattery,
+    /// `kr host login-item status --json`.
+    LoginItemStatus,
+    /// `kr host login-item install`.
+    LoginItemInstall,
+    /// `kr host startup --set service --boot`.
+    StartupBoot,
+    /// `kr host linger --json`.
+    LingerStatus,
+    /// `kr host linger --enable`.
+    LingerEnable,
 }
 
 kr_client::debug_as_name!(Call);
@@ -145,6 +164,15 @@ impl Call {
                 vec!["host", "terminal-profile", "install", terminal.as_str()]
             }
             Self::Pair => vec!["pair"],
+            Self::Restart => vec!["host", "restart"],
+            Self::PowerShow => vec!["host", "power", "--json"],
+            Self::PowerMains => vec!["host", "power", "--set", "mains_only"],
+            Self::PowerBattery => vec!["host", "power", "--set", "battery_too"],
+            Self::LoginItemStatus => vec!["host", "login-item", "status", "--json"],
+            Self::LoginItemInstall => vec!["host", "login-item", "install"],
+            Self::StartupBoot => vec!["host", "startup", "--set", "service", "--boot"],
+            Self::LingerStatus => vec!["host", "linger", "--json"],
+            Self::LingerEnable => vec!["host", "linger", "--enable"],
         }
     }
 
@@ -164,6 +192,13 @@ impl Call {
             Self::ProfileStatus => "kr host terminal-profile status",
             Self::ProfileInstall(_) => "kr host terminal-profile install <terminal>",
             Self::Pair => "kr pair",
+            Self::Restart => "kr host restart",
+            Self::PowerShow => "kr host power",
+            Self::PowerMains => "kr host power --set mains_only",
+            Self::PowerBattery => "kr host power --set battery_too",
+            Self::LoginItemStatus | Self::LoginItemInstall => "kr host login-item install",
+            Self::StartupBoot => "kr host startup --set service --boot",
+            Self::LingerStatus | Self::LingerEnable => "kr host linger --enable",
         }
     }
 }
@@ -243,6 +278,8 @@ pub struct Host {
     pub supported: bool,
     /// Whether this process runs inside a KalaReach session.
     pub in_session: bool,
+    /// What setup reads of the computer to choose which questions to ask.
+    pub machine: Machine,
 }
 
 kr_client::debug_as_name!(Host);
@@ -399,7 +436,7 @@ fn closing(outcome: &Outcome) -> Shown {
 
 /// Whether the step goes ahead: its question has the answer yes. Under `--yes` the answer is the
 /// default of the step's question and nobody is asked.
-fn goes_ahead(step: Step, plan: &Plan, surface: &dyn Surface, question: &Shown) -> bool {
+pub(super) fn goes_ahead(step: Step, plan: &Plan, surface: &dyn Surface, question: &Shown) -> bool {
     if plan.yes() {
         step.default_yes()
     } else {
@@ -408,7 +445,7 @@ fn goes_ahead(step: Step, plan: &Plan, surface: &dyn Surface, question: &Shown) 
 }
 
 /// Runs one command and turns a failure into the outcome that says what to run by hand.
-fn act(surface: &dyn Surface, call: &Call) -> Outcome {
+pub(super) fn act(surface: &dyn Surface, call: &Call) -> Outcome {
     if surface.act(call) {
         Outcome::Done
     } else {
@@ -478,7 +515,11 @@ fn run_step(
         Step::Agents => connect_agents(host, plan, surface),
         Step::Terminal => add_profile(plan, surface),
         Step::Pair => pair(host, plan, surface),
-        Step::Login | Step::Start => Outcome::Later,
+        Step::Start => start::start_daemon(host, plan, surface),
+        Step::Login => login::login_item(host, plan, surface),
+        Step::Boot => login::boot_start(host, plan, surface),
+        Step::Linger => login::lingering(host, plan, surface),
+        Step::Power => login::keep_awake(host, plan, surface),
     }
 }
 
