@@ -257,6 +257,11 @@ async fn the_commands_install_report_and_remove_the_skill_at_both_scopes() {
         r#"{"mcpServers":{"theirs":{"command":"their-server"}},"theme":"dark"}"#,
     )
     .expect("writes the user's configuration");
+    // And a hook of their own in the agent's settings, written the way a person writes one.
+    let own_settings = "{\n  \"model\": \"theirs\",\n  \"hooks\": {\n    \"Stop\": [\n      {\"hooks\": [{\"type\": \"command\", \"command\": \"their-hook\"}]}\n    ]\n  }\n}\n";
+    std::fs::create_dir_all(setup.home.join(".claude")).expect("a directory");
+    std::fs::write(setup.home.join(".claude/settings.json"), own_settings)
+        .expect("writes the user's settings");
     std::fs::write(
         setup.project.join(".codex/config.toml"),
         "# a comment somebody wrote\nmodel = \"theirs\"\n\n[mcp_servers.theirs]\ncommand = \"their-server\"\n",
@@ -324,6 +329,31 @@ async fn the_commands_install_report_and_remove_the_skill_at_both_scopes() {
     let codex = std::fs::read_to_string(setup.project.join(".codex/config.toml")).expect("reads");
     assert!(codex.contains("[mcp_servers.kalareach]"), "{codex}");
     assert!(codex.contains("# a comment somebody wrote"), "{codex}");
+    // The agent's settings hold their hook first and one element of ours for each hooked event,
+    // each running the absolute `kr` beside the daemon through the fixed shell line.
+    let settings = json_document(&setup.home.join(".claude/settings.json"));
+    assert_eq!(settings["model"], "theirs");
+    assert_eq!(
+        settings["hooks"]["Stop"][0]["hooks"][0]["command"],
+        "their-hook"
+    );
+    let program = std::fs::canonicalize(&setup.kr)
+        .expect("the copied kr is there")
+        .display()
+        .to_string();
+    let line = format!("/bin/sh -c \"'{program}' agent hook claude-code 2>/dev/null || exit 0\"");
+    for event in ["PermissionRequest", "Stop", "SessionEnd"] {
+        let elements = settings["hooks"][event].as_array().expect("an array");
+        let ours: Vec<&Value> = elements
+            .iter()
+            .filter(|element| element["hooks"][0]["command"] == line.as_str())
+            .collect();
+        assert_eq!(ours.len(), 1, "{event}: {settings}");
+        assert_eq!(
+            ours[0]["hooks"][0]["timeout"],
+            if event == "SessionEnd" { 1 } else { 5 }
+        );
+    }
 
     // The status prints the removal record, which is exactly what each installation did.
     let status_user = setup.skill(&[&["status"][..], &user[..]].concat());
@@ -400,6 +430,11 @@ async fn the_commands_install_report_and_remove_the_skill_at_both_scopes() {
     assert!(!codex.contains("kalareach"), "{codex}");
     assert!(codex.contains("# a comment somebody wrote"), "{codex}");
     assert!(codex.contains("[mcp_servers.theirs]"), "{codex}");
+    assert_eq!(
+        std::fs::read_to_string(setup.home.join(".claude/settings.json")).expect("reads"),
+        own_settings,
+        "the agent's settings are as they were, every byte"
+    );
 
     // Nothing is recorded any more, so a status says so and fails as a check.
     for arguments in [&user[..], &in_project[..]] {
@@ -408,4 +443,34 @@ async fn the_commands_install_report_and_remove_the_skill_at_both_scopes() {
         assert_eq!(document["status"]["installed"], false, "{document}");
         assert_eq!(document["ok"], false, "{document}");
     }
+}
+
+/// A hook in the agent's settings that runs `kr agent hook` and that this host did not write stops the
+/// installation, with words, and leaves the file and the tree as they were.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_installation_refuses_a_hook_this_host_did_not_write_and_changes_nothing() {
+    let setup = Setup::start().await;
+    let foreign = "{\"hooks\":{\"Stop\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"/usr/local/bin/kr agent hook claude-code\"}]}]}}";
+    std::fs::create_dir_all(setup.home.join(".claude")).expect("a directory");
+    std::fs::write(setup.home.join(".claude/settings.json"), foreign).expect("writes");
+    let output = setup.kr(&[
+        "skill",
+        "install",
+        "--agent",
+        "claude-code",
+        "--scope",
+        "user",
+    ]);
+    assert!(!output.status.success());
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(said.contains("kr agent hook"), "{said}");
+    assert_eq!(
+        std::fs::read_to_string(setup.home.join(".claude/settings.json")).expect("reads"),
+        foreign
+    );
+    assert!(!setup.home.join(".claude/skills").exists());
 }
