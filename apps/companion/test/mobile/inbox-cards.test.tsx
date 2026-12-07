@@ -76,6 +76,20 @@ describe('what waits for the person is drawn as cards that answer nothing', () =
     expect(list.querySelector('textarea, input')).toBeNull()
   })
 
+  it('opens_the_sheet_from_a_tap_anywhere_on_the_card', async () => {
+    const { port } = fakeHost()
+    render(
+      <AppProvider port={port}>
+        <MobileApp surface="ios" storage={null} />
+      </AppProvider>
+    )
+    const card = await screen.findByTestId('needs-you-card')
+    const title = card.querySelector('.nu-title')
+    expect(title).not.toBeNull()
+    await userEvent.click(title as HTMLElement)
+    expect(await screen.findByTestId('sheet')).toBeInTheDocument()
+  })
+
   it('draws_three_or_more_waiting_items_as_one_line_each', async () => {
     const { port } = fakeHost()
     const crowded = withItems(port, (items) => [
@@ -190,6 +204,8 @@ describe('what the list says of a running session', () => {
     )
     const working = await screen.findByTestId('needs-you-working')
     expect(within(working).getAllByRole('button')).toHaveLength(1)
-    expect(within(working).getByText('Working')).toBeInTheDocument()
+    // One session carries the word, beside the heading that names the part.
+    expect(working.querySelectorAll('.nu-pill')).toHaveLength(1)
+    expect(working.querySelector('.nu-pill')).toHaveTextContent('Working')
   })
 })
