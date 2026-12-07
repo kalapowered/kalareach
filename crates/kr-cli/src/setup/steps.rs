@@ -549,35 +549,52 @@ fn check(host: &Host, surface: &dyn Surface) -> Outcome {
     Outcome::Done
 }
 
-fn put_on_path(host: &Host, plan: &Plan, surface: &dyn Surface, record: &mut Record) -> Outcome {
-    if let Some(found) = host.on_path("kr")
-        && let Some(directory) = found.parent()
-    {
-        if same_directory(directory, &host.kr_directory) {
-            surface.say(&shown!(
-                "   kr is already on your search path, in {}",
-                Shown::root(directory)
-            ));
-            return Outcome::AlreadyDone;
-        }
-        surface.say(&shown!(
-            "   the kr that your search path finds is in {}, not in {}",
-            Shown::root(directory),
-            Shown::root(&host.kr_directory)
-        ));
+/// What to do by hand where the shell reads no startup file that setup writes: the one line to add.
+fn by_hand(directory: &Path) -> Shown {
+    if path::line(path::Syntax::Posix, directory).is_some() {
+        shown!(
+            "your shell reads no startup file that setup writes; add this line to the startup file that your shell reads: export PATH=\"{}:$PATH\"",
+            Shown::root(directory)
+        )
+    } else {
+        shown!(
+            "your shell reads no startup file that setup writes; put {} first on your search path yourself",
+            Shown::root(directory)
+        )
     }
+}
+
+/// One clause on whether the terminal that setup runs in finds this `kr`. It is no evidence for a
+/// new terminal: this terminal's search path can be set for this one shell.
+fn this_terminal(host: &Host) -> Shown {
+    match host
+        .on_path("kr")
+        .and_then(|found| found.parent().map(Path::to_path_buf))
+    {
+        Some(directory) if same_directory(&directory, &host.kr_directory) => {
+            Shown::said("this terminal already finds this kr, and a new terminal needs the block")
+        }
+        Some(directory) => shown!(
+            "this terminal finds a kr in {}, not this one",
+            Shown::root(&directory)
+        ),
+        None => Shown::said("this terminal does not find this kr yet"),
+    }
+}
+
+fn put_on_path(host: &Host, plan: &Plan, surface: &dyn Surface, record: &mut Record) -> Outcome {
     let path::Choice::Files(files) = path::choose(&host.layout, host.shell.as_deref(), host.macos)
     else {
-        return Outcome::Pending(shown!(
-            "your shell reads no startup file that setup writes; put {} first on your search path yourself",
-            Shown::root(&host.kr_directory)
-        ));
+        return Outcome::Pending(by_hand(&host.kr_directory));
     };
+    // The files decide, and never the search path of this terminal: it can be set for this one
+    // shell, and a new terminal reads the files.
     let mut missing = Vec::new();
     for profile in &files {
-        match path::is_in(profile, &host.home) {
-            Ok(true) => {}
-            Ok(false) => missing.push(profile),
+        match path::held(profile, &host.home, &host.kr_directory) {
+            Ok(path::Held::Yes) => {}
+            Ok(path::Held::No) => missing.push(profile),
+            Ok(path::Held::Another(words)) => return Outcome::Pending(words),
             Err(reason) => return Outcome::Failed(reason),
         }
     }
@@ -596,7 +613,11 @@ fn put_on_path(host: &Host, plan: &Plan, surface: &dyn Surface, record: &mut Rec
         record.path_files = here;
         return Outcome::AlreadyDone;
     }
-    let question = shown!("   Add kr to your search path in {}?", named(&missing));
+    let question = shown!(
+        "   Add kr to your search path in {}? ({})",
+        named(&missing),
+        this_terminal(host)
+    );
     if !goes_ahead(Step::Path, plan, surface, &question) {
         return Outcome::Declined;
     }

@@ -71,11 +71,12 @@ pub enum Added {
     Already,
 }
 
-/// The files of the person's shell, named by the file name of `$SHELL`. They are the files that
-/// `kr shell install` writes, so a new terminal reads them: the interactive file of zsh, inside
-/// `ZDOTDIR` where that is set; for bash on a Mac the login file that bash reads now (Terminal
-/// starts login shells), and elsewhere that file and `.bashrc`; fish's `config.fish`, under
-/// `XDG_CONFIG_HOME` where that is set. A shell that reads none of these gets nothing written.
+/// The files of the person's shell, named by the file name of `$SHELL`. A new terminal reads them:
+/// for zsh and bash they are the files that `kr shell install` writes (the interactive file of
+/// zsh, inside `ZDOTDIR` where that is set; for bash on a Mac the login file that bash reads now,
+/// since Terminal starts login shells, and elsewhere that file and `.bashrc`); for fish it is
+/// `config.fish`, under `XDG_CONFIG_HOME` where that is set, and not the file that `kr shell
+/// install` writes. A shell that reads none of these gets nothing written.
 #[must_use]
 pub fn choose(layout: &HomeLayout, shell: Option<&str>, macos: bool) -> Choice {
     let posix = |kind: ShellKind| -> Vec<Profile> {
@@ -121,6 +122,14 @@ pub fn choose(layout: &HomeLayout, shell: Option<&str>, macos: bool) -> Choice {
 /// where the path already names it, so that a shell that reads two of the files has it once.
 #[must_use]
 pub fn block(syntax: Syntax, directory: &Path) -> Option<String> {
+    let line = line(syntax, directory)?;
+    Some(format!("{BEGIN}\n{line}\n{END}\n"))
+}
+
+/// The one line of the block, or nothing where the directory's name has a character that a quoted
+/// profile line cannot hold safely.
+#[must_use]
+pub fn line(syntax: Syntax, directory: &Path) -> Option<String> {
     let text = directory.to_str()?;
     let unsafe_character = |character: char| {
         matches!(
@@ -131,14 +140,30 @@ pub fn block(syntax: Syntax, directory: &Path) -> Option<String> {
     if text.is_empty() || !directory.is_absolute() || text.chars().any(unsafe_character) {
         return None;
     }
-    let line = match syntax {
+    Some(match syntax {
         Syntax::Posix => format!(
             "case \":$PATH:\" in *\":{text}:\"*) ;; *) export PATH=\"{text}:$PATH\" ;; esac"
         ),
         // `set -gx` holds for the session only, and `contains` and `set` are in every fish.
         Syntax::Fish => format!("contains -- \"{text}\" $PATH; or set -gx PATH \"{text}\" $PATH"),
+    })
+}
+
+/// The directory that a block's line names, where the line is the one that [`line`] writes.
+fn directory_of(syntax: Syntax, line: &str) -> Option<&str> {
+    let (first, rest) = match syntax {
+        Syntax::Posix => line
+            .strip_prefix("case \":$PATH:\" in *\":")?
+            .split_once(":\"*) ;; *) export PATH=\"")?,
+        Syntax::Fish => line
+            .strip_prefix("contains -- \"")?
+            .split_once("\" $PATH; or set -gx PATH \"")?,
     };
-    Some(format!("{BEGIN}\n{line}\n{END}\n"))
+    let second = match syntax {
+        Syntax::Posix => rest.strip_suffix(":$PATH\" ;; esac")?,
+        Syntax::Fish => rest.strip_suffix("\" $PATH")?,
+    };
+    (first == second).then_some(first)
 }
 
 /// Where the lines of `bytes` that are one of the two marks stand.
@@ -163,38 +188,138 @@ fn marks(bytes: &[u8]) -> Marks {
     found
 }
 
-/// Whether `bytes` hold a whole block: one opening line and, after it, one closing line.
+/// What a startup file says of the block that puts one directory on the search path.
+#[derive(Clone, Debug)]
+pub enum Held {
+    /// No mark of setup's block is in the file.
+    No,
+    /// The file holds exactly the block that setup writes for this directory.
+    Yes,
+    /// The file holds a whole block between setup's marks that is not the block for this
+    /// directory. Setup writes nothing over it; the words name both directories, where the block
+    /// names one, and the one line to change.
+    Another(Shown),
+}
+
+/// The block that setup writes for `directory` in `profile`.
+fn expected(profile: &Profile, directory: &Path) -> Result<String, Shown> {
+    block(profile.syntax, directory).ok_or_else(|| {
+        shown!(
+            "{} has a character that a profile line cannot hold safely, so setup does not write it",
+            Shown::root(directory)
+        )
+    })
+}
+
+/// Where `block` stands in `bytes`: from a line start, whole, and followed by a line feed or the
+/// end of the bytes. The range ends after that line feed. A file that ends in the block's last
+/// line without a line feed holds the block as well.
+fn find_block(bytes: &[u8], block: &str) -> Vec<(usize, usize)> {
+    let core = block.strip_suffix('\n').unwrap_or(block).as_bytes();
+    let mut found = Vec::new();
+    if core.is_empty() || bytes.len() < core.len() {
+        return found;
+    }
+    for start in 0..=bytes.len() - core.len() {
+        let at_a_line_start = start == 0 || bytes[start - 1] == b'\n';
+        if !at_a_line_start || !bytes[start..].starts_with(core) {
+            continue;
+        }
+        let after = start + core.len();
+        match bytes.get(after) {
+            None => found.push((start, after)),
+            Some(b'\n') => found.push((start, after + 1)),
+            Some(_) => {}
+        }
+    }
+    found
+}
+
+/// What `bytes`, the content of `profile`, say of the block for `directory`: no block, the block of
+/// this directory, or a whole block that is another one.
 ///
 /// # Errors
 ///
 /// Says why a file whose marks do not make one block is left alone: a mark that stands alone, a
 /// doubled mark or marks in the wrong order.
-pub fn holds(bytes: &[u8], file: &Path) -> Result<bool, Shown> {
+pub fn holds(bytes: &[u8], profile: &Profile, directory: &Path) -> Result<Held, Shown> {
     let found = marks(bytes);
-    match (found.begin.as_slice(), found.end.as_slice()) {
-        ([], []) => Ok(false),
-        ([begin], [end]) if begin < end => Ok(true),
-        _ => Err(shown!(
-            "{} has a mark of setup's block that stands alone, twice or out of order, so setup \
-             writes nothing there: take the marked lines out by hand, then run setup again",
-            Shown::root(file)
-        )),
+    let (begin, end) = match (found.begin.as_slice(), found.end.as_slice()) {
+        ([], []) => return Ok(Held::No),
+        ([begin], [end]) if begin < end => (*begin, *end),
+        _ => {
+            return Err(shown!(
+                "{} has a mark of setup's block that stands alone, twice or out of order, so setup \
+                 writes nothing there: take the marked lines out by hand, then run setup again",
+                Shown::root(&profile.file)
+            ));
+        }
+    };
+    let block = expected(profile, directory)?;
+    if find_block(bytes, &block).len() == 1 {
+        return Ok(Held::Yes);
+    }
+    // The marks stand in order, but what they hold is not this directory's block.
+    let inside: Vec<&[u8]> = bytes
+        .split(|byte| *byte == b'\n')
+        .skip(begin + 1)
+        .take(end - begin - 1)
+        .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
+        .collect();
+    let other = match inside.as_slice() {
+        [line] => std::str::from_utf8(line)
+            .ok()
+            .and_then(|line| directory_of(profile.syntax, line)),
+        _ => None,
+    };
+    let to_write = line_words(profile.syntax, directory);
+    Ok(Held::Another(match other {
+        Some(other) => shown!(
+            "{} holds setup's block for {}, not for {}: change the line between its marks to `{}`, \
+             or take the block out, then run setup again",
+            Shown::root(&profile.file),
+            Shown::root(Path::new(other)),
+            Shown::root(directory),
+            to_write
+        ),
+        None => shown!(
+            "{} holds lines between setup's marks that are not setup's block for {}: change the \
+             line between the marks to `{}`, or take the block out, then run setup again",
+            Shown::root(&profile.file),
+            Shown::root(directory),
+            to_write
+        ),
+    }))
+}
+
+/// The words of [`line`], with the directory said whole as every path is.
+fn line_words(syntax: Syntax, directory: &Path) -> Shown {
+    match syntax {
+        Syntax::Posix => shown!(
+            "case \":$PATH:\" in *\":{}:\"*) ;; *) export PATH=\"{}:$PATH\" ;; esac",
+            Shown::root(directory),
+            Shown::root(directory)
+        ),
+        Syntax::Fish => shown!(
+            "contains -- \"{}\" $PATH; or set -gx PATH \"{}\" $PATH",
+            Shown::root(directory),
+            Shown::root(directory)
+        ),
     }
 }
 
-/// What is appended to `bytes` to give them `block`: one line feed to set the block apart, unless
-/// the file is empty, and the block. A removal takes out that line feed with the block.
+/// What is appended to `bytes` to give them `block`: one line feed that ends the file's last line
+/// and sets the block apart, also where the file is empty, and the block. So the block is these
+/// bytes: a line feed, the opening mark's line, the line of the search path, the closing mark's
+/// line, each ended by a line feed. A removal takes out that line feed with the block.
 #[must_use]
-pub fn addition(bytes: &[u8], block: &str) -> String {
-    if bytes.is_empty() {
-        block.to_owned()
-    } else {
-        format!("\n{block}")
-    }
+pub fn addition(block: &str) -> String {
+    format!("\n{block}")
 }
 
-/// `bytes` with the block that [`addition`] wrote taken out, with the line feed that set it apart:
-/// what the file was before. Bytes that hold no mark come back as they were.
+/// `bytes` with the block that [`addition`] wrote taken out, with the one line feed that set it
+/// apart: what the file was before, also where the person has added lines above the block since.
+/// Bytes that hold no mark come back as they were.
 ///
 /// # Errors
 ///
@@ -205,16 +330,8 @@ pub fn without_block(bytes: &[u8], block: &str) -> Result<Vec<u8>, Shown> {
     if found.begin.is_empty() && found.end.is_empty() {
         return Ok(bytes.to_vec());
     }
-    let needle = block.as_bytes();
-    let at_a_line_start = |start: &usize| *start == 0 || bytes[*start - 1] == b'\n';
-    let whole: Vec<usize> = if bytes.len() < needle.len() {
-        Vec::new()
-    } else {
-        (0..=bytes.len() - needle.len())
-            .filter(|start| bytes[*start..].starts_with(needle) && at_a_line_start(start))
-            .collect()
-    };
-    let [start] = whole.as_slice() else {
+    let blocks = find_block(bytes, block);
+    let [(start, after)] = blocks.as_slice() else {
         return Err(Shown::said(
             "the marked lines are not the block that setup writes, so setup does not take them \
              out: remove them by hand",
@@ -226,8 +343,10 @@ pub fn without_block(bytes: &[u8], block: &str) -> Result<Vec<u8>, Shown> {
              remove them by hand",
         ));
     }
+    // The line feed before the block is the one that `addition` wrote: the byte before a line
+    // start is always a line feed.
     let first = start.saturating_sub(1);
-    Ok([&bytes[..first], &bytes[start + needle.len()..]].concat())
+    Ok([&bytes[..first], &bytes[*after..]].concat())
 }
 
 fn failed(profile: &Profile, error: &std::io::Error) -> Shown {
@@ -422,17 +541,17 @@ fn read_bounded(profile: &Profile, file: &File) -> Result<Vec<u8>, Shown> {
     Ok(bytes)
 }
 
-/// Whether the profile file already holds the block. A file that is not there holds none.
+/// What the profile file says of the block for `directory`. A file that is not there holds none.
 ///
 /// # Errors
 ///
 /// Says why the file cannot be read as a startup file: a link whose target is missing or that
 /// leaves the home folder, a file that is not a regular one or is too large, or marks that do not
 /// make one block.
-pub fn is_in(profile: &Profile, home: &Path) -> Result<bool, Shown> {
+pub fn held(profile: &Profile, home: &Path, directory: &Path) -> Result<Held, Shown> {
     match open(profile, home, Open::Read)? {
-        None => Ok(false),
-        Some(file) => holds(&read_bounded(profile, &file)?, &profile.file),
+        None => Ok(Held::No),
+        Some(file) => holds(&read_bounded(profile, &file)?, profile, directory),
     }
 }
 
@@ -457,12 +576,14 @@ pub fn add(profile: &Profile, home: &Path, directory: &Path) -> Result<Added, Sh
     };
     lock(profile, &file)?;
     let bytes = read_bounded(profile, &file)?;
-    if holds(&bytes, &profile.file)? {
-        return Ok(Added::Already);
+    match holds(&bytes, profile, directory)? {
+        Held::Yes => return Ok(Added::Already),
+        Held::Another(words) => return Err(words),
+        Held::No => {}
     }
     let before = bytes.len() as u64;
     let written = file
-        .write_all(addition(&bytes, &block).as_bytes())
+        .write_all(addition(&block).as_bytes())
         .and_then(|()| file.flush());
     match written {
         Ok(()) => Ok(Added::Written),
@@ -495,4 +616,30 @@ fn lock(profile: &Profile, file: &File) -> Result<(), Shown> {
         "{} is in use by another run of setup: wait for it, then run setup again",
         Shown::root(&profile.file)
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::{Syntax, directory_of, line, line_words};
+
+    #[test]
+    fn the_words_of_a_line_are_the_line() {
+        let directory = Path::new("/opt/kr/bin");
+        for syntax in [Syntax::Posix, Syntax::Fish] {
+            let text = line(syntax, directory).expect("a line");
+            assert_eq!(line_words(syntax, directory).to_string(), text);
+            assert_eq!(directory_of(syntax, &text), Some("/opt/kr/bin"));
+        }
+        // A line that names two directories, or a changed one, names none.
+        let mixed = line(Syntax::Posix, directory)
+            .expect("a line")
+            .replace("export PATH=\"/opt/kr/bin", "export PATH=\"/opt/other");
+        assert_eq!(directory_of(Syntax::Posix, &mixed), None);
+        assert_eq!(
+            directory_of(Syntax::Posix, "export PATH=\"/opt/kr/bin:$PATH\""),
+            None
+        );
+    }
 }
