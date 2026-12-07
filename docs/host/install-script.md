@@ -29,9 +29,14 @@ that the release's `SHA256SUMS` (on GitHub) lists. Only a host that is already i
   the whole unpacked tree before anything of it is read or run, and its failure refuses.
 - On macOS, before any program of the archive runs, `codesign --verify --strict -R` holds every
   Mach-O file of the tree to the requirement of `scripts/check-macos-signatures.sh`: Apple's
-  Developer ID chain and the release team. `find` hands each file to the checking shell as an
-  argument, so no name is split. A failed `find`, a failed `file` and a file that does not satisfy
-  the requirement each refuse.
+  Developer ID chain and the release team. The script finds those files by their bytes, not by what
+  a program says about them: for every regular file it reads the first four bytes with
+  `od -An -tx1 -N4` and compares them with the thin and the fat Mach-O magic numbers, in both byte
+  orders (a fat header counts whatever the number of its slices). A file of fewer than four bytes
+  matches nothing and is not refused. `find` hands each file to the checking shell as an argument,
+  so no name is split. A missing `od`, an `od` that fails on any file (a file that cannot be read is
+  refused, never skipped), a failed `find`, a `bin/kr` that is not a Mach-O file and a file that does
+  not satisfy the requirement each refuse.
 - On Linux the next step runs the archive's own `bin/kr host install`, which checks the signed
   manifest and every file itself.
 
@@ -39,16 +44,20 @@ that the release's `SHA256SUMS` (on GitHub) lists. Only a host that is already i
 
 1. It refuses, in words and before any download: a processor, a system or a C library that is not
    supported; a missing program (`curl`, `tar`, `gzip`, `awk`, `grep`, `head`, `mktemp`, `mkdir`,
-   `wc`, `find`, `rm`, `chmod`, `id`, `sh`, a SHA-256 program, and on macOS `file` and `codesign`);
-   an `id -u` that gives no number; root; an unwritable home; a relative `XDG_DATA_HOME`; and, on an
-   Intel-looking Mac, a `sysctl` that answers nothing (an Intel Mac has no `hw.optional.arm64` and
-   still answers `sysctl`; the script never takes the Intel archive by default).
+   `wc`, `find`, `rm`, `chmod`, `id`, `sh`, a SHA-256 program, and on macOS `od` and `codesign`);
+   an `id -u` that gives no number; root; an unwritable home; a relative `XDG_DATA_HOME`; and, on a
+   Mac that `uname -m` calls x86_64, a processor key that cannot be read (see below).
    - Root: it says first to run the command again without `sudo`. On macOS that is all. On Linux it
      then gives the commands that make a user, and a login that gives that user a session of its
      own (`ssh <user>@<host>` or `machinectl shell <user>@`), because `su -` gives no runtime
      folder and the user's service could not start.
    - A relative `XDG_DATA_HOME` is refused because `kr` takes the value whenever it is not empty,
      and the script and `kr` would use two different places.
+   - Which Mac: `uname -m` that says arm64 is arm64. Where it says x86_64, the script asks
+     `sysctl -n hw.optional.arm64`: 1 is an arm64 Mac with a translated shell (Rosetta), 0 is Intel,
+     any other value is refused. An Intel Mac has no such key, so where the query fails the script
+     takes the Intel archive only when the failure's own words say `unknown oid` and a control query
+     (`hw.ncpu`) answers; every other failure is refused with a line that names it.
 2. It reads `latest.json` and takes the entry for this target. Under Rosetta that is the arm64 Mac
    archive.
 3. It builds the address of the archive and of `SHA256SUMS` from a GitHub base that is fixed in the
@@ -62,8 +71,8 @@ that the release's `SHA256SUMS` (on GitHub) lists. Only a host that is already i
    and for the checksum file, and the length that `latest.json` gives for the archive.
 5. It compares the hashes, then, where a store already exists, hands the archive to that store's
    `kr host update --archive`. Otherwise it unpacks the archive, refuses a link and a name with a
-   line feed, compares the root file, checks signatures on macOS, and runs `bin/kr host install`. It adds no listing of the
-   archive before `tar`: the digest binds the archive, and a party that can change the digest can
+   line feed, compares the root file, checks signatures on macOS, and runs `bin/kr host install`. It adds
+   no listing of the archive before `tar`: the digest binds the archive, and a party that can change the digest can
    change the script too.
 6. At a failure it says what it knows. After a failed update it points to the message of `kr` and
    to the recovery words in it; it does not say that the host is unchanged, because an update can
@@ -83,7 +92,9 @@ download that stops at any byte runs nothing, not even a program that has the na
 leaves (a cut inside `kr_install` leaves `kr_inst`, a cut after `kr` leaves `kr`). The self-test cuts
 the script at every byte of its first 1,500 and its last 120 bytes, at the middle and the end of
 every line and at every 13th byte, with a stand-in program on `PATH` for every part of a word at
-those places.
+those places. The one cut that is not a partial run is a cut that drops only the final line feed
+after the closing brace: it leaves the whole script, which runs whole, so the cuts start one byte
+shorter, at the closing brace.
 
 ## `latest.json`
 
@@ -93,14 +104,20 @@ is not the digest that `install.sh` holds. For each archive it:
 
 1. copies the archive once into a private folder, and takes the SHA-256, the length and the
    unpacked tree from that one copy;
-2. lists the entries before it unpacks anything, and refuses an entry outside the one top folder
-   (also a second top folder), an entry twice, a link or a special file, an absolute path and a
-   parent component, and more entries or expanded bytes than its bounds: at most 4 GiB expanded and
-   20,000 entries per archive;
-3. unpacks the copy with the system's `tar`, as `install.sh` does, and refuses a tree on disk that
+2. reads the entries before it unpacks anything, and refuses more entries or expanded bytes than its
+   bounds: at most 4 GiB expanded and 20,000 entries per archive. These bounds, and the listing that
+   step 4 compares, are the only checks of entries that the tool keeps for itself;
+3. runs the repository's own archive check (`scripts/check-release-archive.py`, its function
+   `check`) on that copy, so that a link or a special file, a sparse entry, a name with a backslash
+   or a NUL, an absolute path, a parent or current-folder component, an entry outside the one top
+   folder, an entry twice, two names that differ only in case and a manifest that does not match the
+   files are refused as every installed host refuses them;
+4. unpacks the copy with the system's `tar`, as `install.sh` does, and refuses a tree on disk that
    is not exactly what the entries list;
-4. compares the tree's `share/update-root.json` with the root, and accepts the tree only if
-   `kr-release verify --tree <tree> --root release/tester-channel/root.json` accepts it.
+5. compares the tree's `share/update-root.json` with the root, and accepts the tree only if
+   `kr-release verify --tree <tree> --root <copy of the root>` accepts it. The root file is read once,
+   held to the digest in `install.sh`, and copied once into the private folder; every
+   verification reads that copy, never the repository's file again.
 
 The release, the sequence and the target come from the manifest that `verify` accepted, and the
 archive must be the one that `SHA256SUMS` lists. The file carries no digest of the root. The bounds
@@ -131,7 +148,7 @@ bounds, and the self-test shows each refusal in both:
 
 | Field | Bound |
 | --- | --- |
-| the file | at most 65,536 bytes; no carriage return |
+| the file | at most 65,536 bytes; no carriage return anywhere in it |
 | `schema` | the whole number 1 (not `1.0`, not `"1"`) |
 | `release` | `<version>+<twelve lower-case hexadecimal digits>` as a whole string, at most 64 characters |
 | `sequence` | a whole number from 0 to below 10^18 |
@@ -143,7 +160,9 @@ bounds, and the self-test shows each refusal in both:
 The file is written with two spaces of indentation and one field to a line, in the order above,
 because the install script reads it with `awk`.
 
-The two readers differ in what they read. The shell reader takes only the fields that it uses (the
+The shell reader refuses a carriage return anywhere in the file, in one check of the whole file
+before it reads any line, also on a line that it does not otherwise read. The two readers differ in
+what they read. The shell reader takes only the fields that it uses (the
 three at the top and, for its own target, `url`, `length` and `sha256`) and accepts a file that
 holds more members, or that lacks the entries of the other three targets; the self-test shows both.
 The tool's reader refuses both. It also refuses what the shell reader does not look at: bytes that
