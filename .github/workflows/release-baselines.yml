@@ -52,6 +52,14 @@ jobs:
   # (core-ci) is in progress, for at most 340 minutes, and the legs wait for this job. A run
   # started by hand does not wait. The legs run whatever this job came to, so a fault in the wait
   # never costs a night's check.
+  #
+  # All six legs wait, the four on Linux and Windows too, though only the two macOS legs use the
+  # runners that the landing run needs. The legs are one matrix job, and a job has one `needs` for
+  # all its legs; a job of their own for the two macOS legs would copy the matrix and the 650 lines
+  # of steps below, or move them into a reusable workflow, and that is the larger change. What the
+  # four legs lose is time and no check: a night's run that starts late ends late, hours before
+  # anyone reads it. A manual run does not wait, and with `cancel-in-progress` it replaces a
+  # night's run that is still waiting.
   wait-for-core-ci:
     name: wait for the landing run
     runs-on: ubuntu-24.04
