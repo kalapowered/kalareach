@@ -5,10 +5,7 @@
 //! safety check rests on one of them: the commands that make a start refuse root and a keyring
 //! host themselves.
 
-use std::io::Read as _;
 use std::path::Path;
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
 
 use kr_client::shown::Shown;
 
@@ -93,6 +90,10 @@ fn battery_present() -> bool {
 /// outside program, with a fixed argument list.
 #[cfg(target_os = "macos")]
 fn pmset_batt() -> Option<String> {
+    use std::io::Read as _;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
     let mut child = Command::new("/usr/bin/pmset")
         .args(["-g", "batt"])
         .stdin(Stdio::null())
