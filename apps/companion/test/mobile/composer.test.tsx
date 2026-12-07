@@ -223,12 +223,14 @@ describe("the phone's Queue (KR-REQ-13.12)", () => {
     await open(undefined, (host) => {
       host.controls.records.withoutCapability(SESSION_MAIN, 'agent.prompt.queue')
     })
+    writeSomething()
     expect((await reachOrNull('Queue'))).toBeNull()
     expect(screen.getByRole('button', { name: 'Send' })).toBeInTheDocument()
   })
 
   it('is not offered to a device that holds no right to prompt', async () => {
     const host = await open()
+    writeSomething()
     await reach('Queue')
     act(() => {
       host.controls.setRights(EVERY_RIGHT.filter((right) => right !== 'agent.prompt'))
@@ -320,6 +322,7 @@ describe("the phone's Steer (KR-REQ-13.12)", () => {
     await open(undefined, (host) => {
       host.controls.records.endTurn(SESSION_MAIN)
     })
+    writeSomething()
     expect((await reachOrNull('Steer'))).toBeNull()
     expect((await reach('Queue'))).toBeInTheDocument()
     cleanup()
@@ -327,6 +330,7 @@ describe("the phone's Steer (KR-REQ-13.12)", () => {
     await open(undefined, (host) => {
       host.controls.records.withoutCapability(SESSION_MAIN, 'agent.steer')
     })
+    writeSomething()
     expect((await reachOrNull('Steer'))).toBeNull()
     expect((await reach('Queue'))).toBeInTheDocument()
   })
@@ -590,7 +594,7 @@ describe('the phone refuses text longer than one prompt carries before it sends 
       fireEvent.change(field, { target: { value: LONG } })
       await reach('Steer')
 
-      await person.click(await screen.findByRole('button', { name: action }))
+      await person.click(await reach(action))
       // The person is told, in the desktop's words, that it was too long and that it is kept.
       await waitFor(() => {
         expect(screen.getByTestId('said')).toHaveTextContent('That is longer than one prompt carries. It is kept here.')
@@ -602,7 +606,7 @@ describe('the phone refuses text longer than one prompt carries before it sends 
       expect(screen.queryByText('Queued on this device')).toBeNull()
       // Text that fits goes, so the refusal was about the length.
       fireEvent.change(field, { target: { value: 'é'.repeat(30_000) } })
-      await person.click(screen.getByRole('button', { name: action }))
+      await person.click(await reach(action))
       await waitFor(() => {
         expect(calls).toHaveLength(1)
       })
@@ -761,6 +765,11 @@ describe("the phone's actions made in one tick of the clock (KR-REQ-13.12)", () 
     }
   })
 })
+
+/** Writes one letter, so that Send is the control of its slot and the other actions stand behind it. */
+function writeSomething(): void {
+  fireEvent.change(screen.getByLabelText('Message this session'), { target: { value: 'x' } })
+}
 
 /** An action that stands behind Send's panel or in its place: the control, with the panel opened if need be. */
 async function reach(name: string): Promise<HTMLElement> {
