@@ -298,6 +298,7 @@ mod running {
     use kr_cli::agent_hook::INPUT_LIMIT;
     use kr_ipc::endpoint::Listener;
     use kr_ipc::testing::TempHost;
+    use kr_ipc::testing::started_environment::StartedEnvironment;
     use kr_ipc::verify::WorkerIdentity;
     use kr_protocol::hello::PROTOCOL_VERSION;
     use kr_protocol::identity::{DesktopBinding, WorkerProfile};
@@ -360,13 +361,11 @@ mod running {
         input: Input,
     ) -> Ran {
         let mut command = Command::new(binary());
+        StartedEnvironment::within(temp.root()).apply(&mut command);
         command
             .args(["agent", "hook", "claude-code"])
-            .env_clear()
-            .env("PATH", "/usr/bin:/bin")
             .env("KR_RUNTIME_DIR", temp.paths().runtime_root())
             .env("KR_STATE_DIR", temp.paths().state_root())
-            .current_dir("/")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
