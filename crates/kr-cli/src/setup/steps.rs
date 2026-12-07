@@ -57,8 +57,10 @@ impl Agent {
 
 /// The identifier of a terminal program, as `kr host terminal-profile status` names it, after a
 /// check of its characters.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct TerminalId(String);
+
+kr_client::debug_as_name!(TerminalId);
 
 impl TerminalId {
     /// The identifier, where it is one to 32 lower case letters, digits, dashes and underscores
@@ -86,7 +88,7 @@ impl TerminalId {
 
 /// One command of this program that a step runs. Each step runs the fixed argument list of its
 /// own call, and no argument comes from anywhere that was not checked.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Call {
     /// `kr shell status --json`.
     ShellStatus,
@@ -106,7 +108,11 @@ pub enum Call {
     ProfileStatus,
     /// `kr host terminal-profile install` for one terminal program.
     ProfileInstall(TerminalId),
+    /// `kr pair` with no word: the guided pairing, which the person answers at the keyboard.
+    Pair,
 }
+
+kr_client::debug_as_name!(Call);
 
 impl Call {
     /// The arguments of the command, after the program's own name.
@@ -136,6 +142,7 @@ impl Call {
             Self::ProfileInstall(terminal) => {
                 vec!["host", "terminal-profile", "install", terminal.as_str()]
             }
+            Self::Pair => vec!["pair"],
         }
     }
 
@@ -154,18 +161,21 @@ impl Call {
             }
             Self::ProfileStatus => "kr host terminal-profile status",
             Self::ProfileInstall(_) => "kr host terminal-profile install <terminal>",
+            Self::Pair => "kr pair",
         }
     }
 }
 
 /// What a command of this program came to.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct Ran {
     /// Whether the command ended with success within its bound.
     pub ok: bool,
     /// What it wrote on its standard output.
     pub output: Vec<u8>,
 }
+
+kr_client::debug_as_name!(Ran);
 
 /// The one place a step talks to the person and runs a command.
 pub trait Surface {
@@ -174,12 +184,19 @@ pub trait Surface {
     /// Asks a yes or no question, and gives the answer. `default_yes` is the answer a bare return
     /// gives.
     fn ask(&self, question: &Shown, default_yes: bool) -> bool;
-    /// Runs one command of this program and waits for it, within a bound.
+    /// Runs one command of this program and waits for it, within a bound. The command's input is
+    /// closed, its output is captured and its errors are dropped.
     fn run(&self, call: &Call) -> Ran;
+    /// Says a prompt and waits until the person presses Enter.
+    fn pause(&self, prompt: &Shown);
+    /// Runs one command of this program as ONE child that holds the terminal's own input, output
+    /// and errors, and says whether it ended with success. Nothing is piped, and nothing it shows
+    /// or reads is captured: a command that the person answers at the keyboard runs this way.
+    fn attach(&self, call: &Call) -> bool;
 }
 
 /// What setup reads of this machine and this person's account.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Host {
     /// The person's home folder.
     pub home: PathBuf,
@@ -197,7 +214,11 @@ pub struct Host {
     pub macos: bool,
     /// Whether this is macOS or Linux, the two systems of a host.
     pub supported: bool,
+    /// Whether this process runs inside a KalaReach session.
+    pub in_session: bool,
 }
+
+kr_client::debug_as_name!(Host);
 
 impl Host {
     /// The first file on the search path that is named `program` and can be run.
@@ -393,6 +414,16 @@ pub fn execute(
             .map(|step| (step, Outcome::Refused(reason.clone())))
             .collect();
     }
+    // A person learns of the daily read before the first one: what it tells the site, and both ways
+    // to stop it.
+    surface.say(&Shown::said(
+        "Once a day, an interactive `kr` command reads the update pointer the project publishes. The site sees the address the read comes from and the time of the request, and nothing else is sent.",
+    ));
+    surface.say(&shown!(
+        "To stop it, set `{}` to `off` in the host's configuration, or set `{}=1` for one command.",
+        UPDATE_CHECK_SETTING,
+        UPDATE_CHECK_VARIABLE
+    ));
     let mut results = Vec::new();
     for (index, step) in Step::ALL.into_iter().enumerate() {
         surface.say(&shown!("{}. {}", index + 1, step.title()));
@@ -431,7 +462,8 @@ fn run_step(
         Step::Network => join_network(plan, surface, record),
         Step::Agents => connect_agents(host, plan, surface),
         Step::Terminal => add_profile(plan, surface),
-        Step::Login | Step::Start | Step::Pair => Outcome::Later,
+        Step::Pair => pair(host, plan, surface),
+        Step::Login | Step::Start => Outcome::Later,
     }
 }
 
@@ -621,4 +653,51 @@ fn add_profile(plan: &Plan, surface: &dyn Surface) -> Outcome {
         }
     }
     Outcome::Done
+}
+
+/// The page that says how to get the phone app.
+const PHONE_PAGE: &str = "https://reach.kala.to/tester";
+
+/// The configuration value that stops the daily read of the update pointer, set to `off`.
+const UPDATE_CHECK_SETTING: &str = "updates.check";
+
+/// The variable that stops the read for one command, set to `1`.
+const UPDATE_CHECK_VARIABLE: &str = "KR_NO_UPDATE_CHECK";
+
+fn pair(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
+    let later = || {
+        Outcome::Pending(shown!(
+            "run `{}` when you are ready to pair your phone",
+            Call::Pair.retry()
+        ))
+    };
+    if host.in_session {
+        surface.say(&Shown::said(
+            "   setup runs inside a KalaReach session, and pairing needs a terminal outside every session",
+        ));
+        return later();
+    }
+    if plan.yes() {
+        surface.say(&Shown::said(
+            "   --yes and --json stop before pairing: it needs you at the keyboard",
+        ));
+        return later();
+    }
+    surface.say(&shown!(
+        "   Install the KalaReach app on your phone: open {} on the phone.",
+        PHONE_PAGE
+    ));
+    surface.pause(&Shown::said(
+        "   Press Enter when the app is on your phone, and `kr pair` starts.",
+    ));
+    // The one step that runs its command attached to the terminal: the person types the word and
+    // the phone's value in the child, and setup reads only how it ended.
+    if surface.attach(&Call::Pair) {
+        Outcome::Done
+    } else {
+        Outcome::Failed(shown!(
+            "`{}` did not finish: run it yourself to pair",
+            Call::Pair.retry()
+        ))
+    }
 }

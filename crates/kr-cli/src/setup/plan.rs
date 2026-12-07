@@ -20,10 +20,10 @@ pub enum Step {
     Startup,
     /// Join the network.
     Network,
-    /// Start the host when the person signs in.
-    Login,
     /// Start the host's daemon.
     Start,
+    /// Start the host when the person signs in.
+    Login,
     /// Connect the agents found on the search path.
     Agents,
     /// Add the terminal profile.
@@ -40,8 +40,8 @@ impl Step {
         Self::Shell,
         Self::Startup,
         Self::Network,
-        Self::Login,
         Self::Start,
+        Self::Login,
         Self::Agents,
         Self::Terminal,
         Self::Pair,
@@ -114,7 +114,9 @@ impl Step {
             Self::Terminal => {
                 "Runs `kr host terminal-profile install` for each supported terminal program you have: each new window becomes a session."
             }
-            Self::Pair => "Shows the pairing code and waits for your phone.",
+            Self::Pair => {
+                "Shows how to get the phone app, waits for Enter, then runs `kr pair`: the pairing code and the value to compare."
+            }
         }
     }
 
@@ -142,7 +144,7 @@ impl Step {
     /// Whether this build leaves the step to a later part.
     #[must_use]
     pub const fn comes_later(self) -> bool {
-        matches!(self, Self::Login | Self::Start | Self::Pair)
+        matches!(self, Self::Login | Self::Start)
     }
 }
 
@@ -250,9 +252,10 @@ impl Plan {
     }
 }
 
-/// What setup recorded in the state directory: the steps whose work stands, and where the search
-/// path block went, so that a removal works from the record.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// What setup recorded in the state directory: the steps whose work stands, and the profile file
+/// that holds the search path block. It is a summary for the person and for "already done"; no
+/// removal works from it, because each integration keeps a record of its own.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Record {
     /// The record's format.
     #[serde(default)]
@@ -308,3 +311,5 @@ impl Record {
         }
     }
 }
+
+kr_client::debug_as_name!(Record);

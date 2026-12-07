@@ -31,6 +31,10 @@ use self::steps::{Call, Host, Ran, Surface};
 /// How long one command of this program may run before setup ends it.
 const COMMAND_BOUND: Duration = Duration::from_secs(120);
 
+/// How long the person may take over a command that setup runs attached to the terminal, such as
+/// the pairing: the person answers it, so the bound is long, and it ends a child that outlasts it.
+const ATTACHED_BOUND: Duration = Duration::from_secs(30 * 60);
+
 /// Runs `kr setup`.
 ///
 /// # Errors
@@ -118,6 +122,8 @@ fn discover(state_root: &Path) -> Result<Host> {
         root: running_as_root(),
         macos: system == "macos",
         supported: system == "macos" || system == "linux",
+        in_session: std::env::var_os("KR_SESSION").is_some()
+            || std::env::var_os("KR_ATTACHMENT").is_some(),
     })
 }
 
@@ -168,14 +174,15 @@ fn closing_lines(results: &[(Step, Outcome)], recorded: &std::result::Result<(),
         ));
     } else if pending > 0 {
         output::say(&shown!(
-            "{} step(s) are not done yet. Run `kr setup` again when you can.",
+            "{} step(s) are not done yet. Each one says what to run when you can.",
             pending
         ));
     } else {
-        output::say(&Shown::said(
-            "Setup is done. Open a new terminal so that the search path and the shell entry apply.",
-        ));
+        output::say(&Shown::said("Setup is done."));
     }
+    output::say(&Shown::said(
+        "Open a new terminal so that the search path and the shell entry apply.",
+    ));
     if let Err(reason) = recorded {
         output::say(reason);
     }
@@ -237,6 +244,16 @@ impl Surface for Console {
     fn run(&self, call: &Call) -> Ran {
         run_own_program(&self.program, call)
     }
+
+    fn pause(&self, prompt: &Shown) {
+        output::say(prompt);
+        let mut line = String::new();
+        let _ = std::io::stdin().read_line(&mut line);
+    }
+
+    fn attach(&self, call: &Call) -> bool {
+        attach_own_program(&self.program, call)
+    }
 }
 
 /// Runs this very program with the fixed arguments of `call`, and ends it when it does not finish
@@ -283,5 +300,35 @@ fn run_own_program(program: &Path, call: &Call) -> Ran {
     Ran {
         ok: status.is_some_and(|status| status.success()),
         output,
+    }
+}
+
+/// Runs this very program with the fixed arguments of `call` as ONE child that holds this
+/// terminal's input, output and errors, and ends it when it does not finish within
+/// [`ATTACHED_BOUND`]. Nothing is piped and nothing is read back but how it ended.
+fn attach_own_program(program: &Path, call: &Call) -> bool {
+    let Ok(mut child) = std::process::Command::new(program)
+        .args(call.arguments())
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .spawn()
+    else {
+        return false;
+    };
+    let deadline = Instant::now() + ATTACHED_BOUND;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Ok(None) | Err(_) => {
+                // This process's own child, not collected yet, so the number is still its.
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+        }
     }
 }
