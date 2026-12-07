@@ -28,37 +28,8 @@ use super::release::{
 };
 use crate::error::Result;
 
-/// What an archive may hold: more than a release is made of, and not so much that reading it
-/// exhausts the host.
-#[derive(Clone, Copy, Debug)]
-pub struct Limits {
-    /// The most entries, directories among them.
-    pub entries: usize,
-    /// The most bytes all the files hold together, as the entries say.
-    pub total_bytes: u64,
-    /// The most bytes one file holds, as its entry says.
-    pub entry_bytes: u64,
-    /// The most bytes the archive's directory of entries takes, which is read whole before any
-    /// entry is looked at.
-    pub directory_bytes: u64,
-    /// The longest an entry's name may be, in bytes.
-    pub name_bytes: usize,
-    /// The most parts an entry's name may have.
-    pub depth: usize,
-}
-
-impl Limits {
-    /// A release holds a few hundred files and a few hundred megabytes: these are several times
-    /// that.
-    pub const DEFAULT: Self = Self {
-        entries: 50_000,
-        total_bytes: 8 * 1024 * 1024 * 1024,
-        entry_bytes: 2 * 1024 * 1024 * 1024,
-        directory_bytes: 64 * 1024 * 1024,
-        name_bytes: 1024,
-        depth: 32,
-    };
-}
+/// The bounds of an archive are one definition for both forms, in the `release` module.
+pub use super::release::Limits;
 
 /// One entry to be written, as the first look found it.
 struct Planned {
