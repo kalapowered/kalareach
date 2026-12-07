@@ -1487,10 +1487,7 @@ impl WorkerService {
         // its clearance, a turn that ends, and a command that fails.
         broker.set_order_clock(order_clock.clone());
         runtime.session().set_order_clock(order_clock.clone());
-        let agents = Arc::new(crate::signals::Agents::new(
-            runtime.session().notices(),
-            order_clock.clone(),
-        ));
+        let agents = Arc::new(crate::signals::Agents::new(runtime.session().notices()));
         let time = Arc::clone(runtime.session().time());
         let gate = Arc::new(crate::local_gate::LocalGate::open(
             Arc::clone(&shared_clock),

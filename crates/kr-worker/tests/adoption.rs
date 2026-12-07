@@ -49,10 +49,9 @@ const LIVENESS: Duration = Duration::from_secs(60);
 
 /// The agents of a session that signals nothing, for a look that follows the terminal.
 fn agents() -> Arc<kr_worker::signals::Agents> {
-    Arc::new(kr_worker::signals::Agents::new(
-        Arc::new(kr_worker::notices::SessionNotices::default()),
-        kr_worker::testing::order_clock(Arc::new(kr_ipc::clock::SystemSharedClock)),
-    ))
+    Arc::new(kr_worker::signals::Agents::new(Arc::new(
+        kr_worker::notices::SessionNotices::default(),
+    )))
 }
 
 /// The stand-in program's body. Run by the test harness with nothing set, it does nothing.
