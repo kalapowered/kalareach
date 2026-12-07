@@ -114,6 +114,48 @@ export function NeedsYouLine({
   )
 }
 
+/**
+ * One agent that waits for the person: the host's own words, the session, and the way to its
+ * terminal, where the person answers the agent's own prompt. Nothing on the card answers or decides,
+ * and nothing on the phone ends it: it goes when the host's item goes. Without a way to the terminal
+ * the card has no control.
+ */
+export function AgentWaitingCard({
+  facts,
+  minTarget,
+  onOpenTerminal
+}: {
+  readonly facts: CardFacts
+  readonly minTarget: number
+  readonly onOpenTerminal: (() => void) | undefined
+}): ReactNode {
+  return (
+    <article className="nu-card nu-agent" data-testid="needs-you-agent-card" {...marks(facts)}>
+      <div className="nu-head">
+        <h3 className="nu-title">{facts.entry.row.title}</h3>
+        <span className="nu-pill" data-state="needs">
+          Needs you
+        </span>
+      </div>
+      <p className="nu-who">
+        {facts.session} · {facts.computer}
+      </p>
+      {onOpenTerminal === undefined ? null : (
+        <button
+          type="button"
+          className="btn nu-review"
+          data-open-terminal=""
+          style={{ minBlockSize: minTarget, minInlineSize: minTarget }}
+          aria-label={`Open terminal. ${facts.entry.row.announcement} ${facts.where}.`}
+          onClick={onOpenTerminal}
+        >
+          Open terminal
+        </button>
+      )}
+    </article>
+  )
+}
+
 /** A session of the host in use whose summary says that an agent is busy. */
 export interface WorkingSession {
   readonly id: string
