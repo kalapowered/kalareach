@@ -4093,6 +4093,110 @@ mod tests {
         }
     }
 
+    /// Neither the name of the program that holds the terminal nor the name of the tool that waits
+    /// stands in the journal's row, the item or the push words. The worker reads both names; the
+    /// program's name passes through the host's own table of products and the tool's name reaches
+    /// the host as a digest, so a name the table does not know reads as "An agent" and a name it
+    /// knows reads as the product. The control is the known name, which does reach the words.
+    #[test]
+    fn neither_a_programs_name_nor_a_tools_name_reaches_the_row_the_item_or_the_push() {
+        let tool = "Bash rm -rf the-secrets-folder";
+        let planted = [
+            tool,
+            "rm -rf",
+            "the-secrets-folder",
+            "rotate-the-deploy-key",
+        ];
+        let identity = kr_protocol::identity::ProcessStartIdentity::new(
+            41,
+            kr_protocol::identity::ProcessStartSource::LinuxProcStat,
+            9,
+        );
+        let key: [u8; 32] = <sha2::Sha256 as sha2::Digest>::digest(tool.as_bytes()).into();
+        for (program, product_words, who) in [
+            ("rotate-the-deploy-key", "", "An agent"),
+            ("claude", "Claude Code", "Claude Code"),
+        ] {
+            // The worker's record, for a wait on the tool, under the program of that name.
+            let rows = kr_worker::signals::Signals::default().apply(
+                1_000_000,
+                kr_worker::signals::Signal {
+                    process: &identity,
+                    product: kr_worker::signals::product_of(program),
+                    source: kr_protocol::scalars::Digest256::from_bytes([1; 32]),
+                    state: kr_protocol::signal::AgentSignalState::Blocked,
+                    key: Some(kr_protocol::scalars::Digest256::from_bytes(key)),
+                    facts: kr_worker::signals::Facts::default(),
+                },
+            );
+            assert_eq!(rows.len(), 1, "{program}: one row for the wait");
+            let row = serde_json::to_string(
+                &kr_protocol::attention::SessionEventNotice::AgentSignal(rows[0].clone()),
+            )
+            .expect("a row");
+            for name in planted {
+                assert!(!row.contains(name), "{program}: {name:?} in the row {row}");
+            }
+
+            // The item the engine raises from that row's product.
+            let product = rows[0]
+                .product
+                .0
+                .map_or_else(String::new, |product| product.product_name().to_owned());
+            assert_eq!(product, product_words, "{program}");
+            let mut attention = store();
+            attention
+                .apply(
+                    &SourceEvent::new(
+                        EventCursor::in_session(session(1), AttentionSource::HostEvents, 1),
+                        TimestampMs::new(NOON),
+                        EventKind::AgentWaiting {
+                            session_id: session(1),
+                            pid: 41,
+                            start_value: 9,
+                            source: "aa".to_owned(),
+                            product,
+                        },
+                    ),
+                    reading(0, NOON),
+                )
+                .expect("the store records the wait");
+            let announcements = attention
+                .take_announcements(&|_| true)
+                .expect("the announcements");
+            assert_eq!(
+                announcements.len(),
+                1,
+                "{program}: one wait, one announcement"
+            );
+            let item = format!("{:?}", announcements[0]);
+            for name in planted {
+                assert!(
+                    !item.contains(name),
+                    "{program}: {name:?} in the item {item}"
+                );
+            }
+            assert!(
+                matches!(&announcements[0].text, Text::Host(words) if words == product_words),
+                "{program}: the item's words are the product's name or nothing: {item}"
+            );
+
+            // The push words built from that announcement.
+            let notice = Notice::from_announcement(&announcements[0], audience(0), NOON);
+            let lines = host_lines(AttentionRule::AgentWaiting, &notice);
+            let said: Vec<&str> = lines.iter().map(|line| line.text.as_str()).collect();
+            assert_eq!(
+                said,
+                [format!("{who} needs you in session {}.", session(1))],
+                "{program}"
+            );
+            let notice = format!("{notice:?}");
+            for name in planted {
+                assert!(!notice.contains(name), "{program}: {name:?} in {notice}");
+            }
+        }
+    }
+
     /// A session's pushes for a waiting agent are limited for the session and not for the item: a
     /// wait that ends and begins again is the same session using the same allowance, so a cycle
     /// of sets and clears never starts the count over.
