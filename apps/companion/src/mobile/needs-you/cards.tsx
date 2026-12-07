@@ -74,7 +74,15 @@ export function NeedsYouCard({
 }): ReactNode {
   const request = requestOf(facts)
   return (
-    <article className="nu-card" data-testid="needs-you-card" {...marks(facts)}>
+    // A tap anywhere on the card is Review. The keyboard and a screen reader use the control.
+    <article
+      className="nu-card"
+      data-testid="needs-you-card"
+      onClick={(event) => {
+        if (!(event.target instanceof Element) || event.target.closest('button') === null) onReview()
+      }}
+      {...marks(facts)}
+    >
       <div className="nu-head">
         <h3 className="nu-title">{facts.session}</h3>
         <span className="nu-wait">{describeElapsed(facts.waitingMs)}</span>
@@ -90,7 +98,6 @@ export function NeedsYouCard({
       ) : (
         <p className="nu-ask">{request.words}</p>
       )}
-      {/* The control's own box is stretched over the card, so a tap anywhere on the card is Review. */}
       <button
         type="button"
         className="btn nu-review"
@@ -127,7 +134,10 @@ export function NeedsYouLine({
       onClick={onReview}
       {...marks(facts)}
     >
-      <span className="nu-line-title">{facts.session}</span>
+      <span className="nu-line-title">
+        {facts.session}
+        <span className="nu-line-where"> · {facts.computer}</span>
+      </span>
       <span className="nu-line-ask">{request.command ?? request.words}</span>
       <span className="nu-wait">{describeElapsed(facts.waitingMs)}</span>
     </button>
