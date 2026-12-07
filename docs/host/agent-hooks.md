@@ -1,7 +1,7 @@
 # Hook elements in an agent's settings
 
-`kr skill install` adds one element to Claude Code's user settings file for each event in the table
-below. Each element runs `kr agent hook` when the agent reaches that event, so that the host learns
+`kr skill install` adds one element to the user hook file of Claude Code, and one to that of Codex,
+for each event in the agent's table below. Each element runs `kr agent hook` when the agent reaches that event, so that the host learns
 whether an agent waits, works or has finished. `kr skill remove` takes the elements out again, and
 `kr skill status` reports each one. This page says what is written, what a removal gives back and
 what it leaves, when this host writes nothing, and what the elements let the person's own account
@@ -9,9 +9,11 @@ do.
 
 ## What is written
 
-The file is `~/.claude/settings.json`, at user scope only. A project's settings file is shared with
-other people, so this host never writes a path of this machine into one. No other agent gets an
-element in this release (Codex is not hooked yet), and a system that is not a Unix one gets none.
+The file is `~/.claude/settings.json` for Claude Code and `~/.codex/hooks.json` for Codex, at user
+scope only. A project's settings file is shared with other people, so this host never writes a path
+of this machine into one. No other agent gets an element, and a system that is not a Unix one gets
+none. Both files go through the one writer that this page describes: the table and the agent's word
+in the line are all that differ.
 
 The elements sit under `hooks.<Event>`, each as one element of that event's array:
 
@@ -30,6 +32,21 @@ The elements sit under `hooks.<Event>`, each as one element of that event's arra
 The table holds exactly the events that the hook command maps to a state. A notice is not one, so no
 hook runs for it. The five events marked "not driven yet" are ones the agent lists and that no run
 has made fire; they stay in the table so that a person's agent that does fire them reaches the host.
+
+Codex gets a table of its own, and a live run made each of its events fire:
+
+| Event | Time limit | Seen to fire in a live run |
+| --- | --- | --- |
+| `PermissionRequest`, `PostToolUse`, `UserPromptSubmit`, `Stop`, `Interrupt` | 5 seconds | yes |
+
+The Codex elements have the same form as the one above, and their line names the agent as `codex`.
+Codex runs a new or changed hook only after the person trusts it. At its next start it shows "Hooks
+need review", and the person chooses "Trust all and continue" or reviews the hooks first; until then
+no Codex hook runs, and the phone hears nothing of Codex's waits. So after an installation that
+wrote or changed a Codex element, `unresolved` carries one line that says exactly this to do, and
+that a later change of the line asks for the trust again. The line is not a gap: the status reads the
+Codex elements as written when they stand in the file, because the trust is Codex's own record and
+this host does not read it. A second run that changes nothing says nothing more.
 
 ### The line
 
