@@ -463,6 +463,9 @@ pub struct Session {
     /// The order clock a command that failed is stamped from, once the worker's service has handed
     /// it over. A session that no service owns has none, and what it queues holds no stamp.
     order_clock: Option<crate::production::OrderClock>,
+    /// The agents whose records end with the session, once the worker's service has handed them
+    /// over. A session that no service owns holds none.
+    agents: Option<Arc<crate::signals::Agents>>,
     /// The bypass each executable was answered with in the latest prompt generation that asked.
     ///
     /// A program the integrated route did not launch is adopted with the reason the shell ran it
@@ -817,6 +820,7 @@ impl Session {
             command_blocks: std::collections::VecDeque::new(),
             notices: Arc::new(crate::notices::SessionNotices::default()),
             order_clock: None,
+            agents: None,
             answered: Answered::default(),
             activity: crate::lifecycle::Activity::new(),
             idle_sweep: crate::lifecycle::IDLE_SWEEP_INTERVAL,
@@ -1461,6 +1465,12 @@ impl Session {
     /// call changes nothing.
     pub fn set_order_clock(&mut self, clock: crate::production::OrderClock) {
         self.order_clock.get_or_insert(clock);
+    }
+
+    /// Hands the session the agents whose records end with it, once: a second call changes
+    /// nothing.
+    pub fn set_agents(&mut self, agents: Arc<crate::signals::Agents>) {
+        self.agents.get_or_insert(agents);
     }
 
     /// Takes a command block as the shell's hook reports it, for this host's own tests. Compiled
@@ -5818,6 +5828,12 @@ impl Session {
         // may exit as soon as the closure is delivered. A write that fails leaves the output
         // without times, which a reader is told, and is not a failure of the closure.
         let _ = self.history.flush_times();
+        // Every record of an agent ends with the session, in order, before the session's last row:
+        // a wait that stood is ended, and its item with it. A worker that is killed writes nothing
+        // here, and the control daemon ends such an item itself.
+        if let Some(agents) = &self.agents {
+            agents.end_all();
+        }
         // What the session's own work queued is written before the closure is, so a reader that
         // finds the closure finds every agent turn that ended and every command that failed. A
         // record the journal refuses stays queued and is lost with the worker, which the closure
@@ -6310,9 +6326,11 @@ pub struct OutputPassReport {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use kr_protocol::root::{CommandBypassReason, PromptGeneration};
 
-    use super::{Answered, StartTerms, record_is_on_disk};
+    use super::{Answered, ShellExit, StartTerms, record_is_on_disk};
 
     /// The request that makes room for a program waits for the record that says so only up to its
     /// deadline: an answer that is read after the deadline is not taken, whatever kept the reader
@@ -6369,6 +6387,97 @@ mod tests {
             time: crate::action::time::TimeSources::system(),
         })
         .expect("opens the session")
+    }
+
+    /// A session that closes in order while an agent's wait stands journals an `ended` row for the
+    /// record, after the row of the wait, and counts no signal after the closure.
+    #[test]
+    fn a_session_that_closes_while_a_wait_stands_leaves_an_ended_row_for_its_record() {
+        use crate::signals::{Agents, Arrival, Evidence, Look, Processes};
+        use kr_protocol::identity::{ProcessStartIdentity, ProcessStartSource};
+        use kr_protocol::signal::{
+            AgentSignalChange, AgentSignalNotice, AgentSignalSetParams, AgentSignalState,
+            SignalAgent,
+        };
+
+        /// Every hook's parent is the program.
+        struct Under(ProcessStartIdentity);
+
+        impl Processes for Under {
+            fn parent(&self, _: &ProcessStartIdentity) -> Option<ProcessStartIdentity> {
+                Some(self.0.clone())
+            }
+
+            fn is_shell(&self, _: &ProcessStartIdentity) -> bool {
+                false
+            }
+        }
+
+        let directory = tempfile::tempdir().expect("a directory on the internal disk");
+        let journal = directory.path().join("journal.sqlite");
+        let mut session = session_over(&journal, &directory.path().join("spool"));
+        let agents = Arc::new(Agents::new(
+            session.notices(),
+            Arc::new(kr_ipc::clock::ManualSharedClock::new()),
+        ));
+        session.set_agents(Arc::clone(&agents));
+        let program = ProcessStartIdentity::new(100, ProcessStartSource::LinuxProcStat, 1000);
+        let hook = ProcessStartIdentity::new(101, ProcessStartSource::LinuxProcStat, 1010);
+        let params = AgentSignalSetParams {
+            session_id: session.id(),
+            agent: SignalAgent::ClaudeCode,
+            state: AgentSignalState::Blocked,
+            source: kr_protocol::scalars::Digest256::from_bytes([1; 32]),
+            key: kr_protocol::scalars::Nullable::some(kr_protocol::scalars::Digest256::from_bytes(
+                [2; 32],
+            )),
+        };
+        let arrival = Arrival {
+            caller: &hook,
+            look: Look::Program(&program),
+            product: Some(SignalAgent::ClaudeCode),
+            terminal: false,
+        };
+        assert!(agents.signal(&Under(program.clone()), arrival, &params));
+        assert_eq!(
+            agents.evidence(),
+            Some(Evidence::Blocked),
+            "the wait stands"
+        );
+
+        let _ = session.note_shell_exit(ShellExit {
+            code: 0,
+            signal: None,
+        });
+
+        assert!(!agents.holds_records(), "the closure ended the record");
+        assert!(
+            !agents.signal(&Under(program.clone()), arrival, &params),
+            "a signal after the closure counts nothing"
+        );
+        let store = rusqlite::Connection::open(&journal).expect("the session's journal");
+        let mut statement = store
+            .prepare("SELECT detail FROM host_events WHERE kind = ?1 ORDER BY rowid")
+            .expect("the host events are read");
+        let changes: Vec<AgentSignalChange> = statement
+            .query_map([crate::journal::AGENT_SIGNAL], |row| {
+                row.get::<_, String>(0)
+            })
+            .expect("the rows are read")
+            .map(|detail| {
+                let detail = detail.expect("a row's detail");
+                let line = detail.lines().next().expect("the row's first line");
+                serde_json::from_str::<AgentSignalNotice>(line)
+                    .expect("a signal row")
+                    .change
+            })
+            .take(8)
+            .collect();
+        assert_eq!(
+            changes,
+            [AgentSignalChange::Waiting, AgentSignalChange::Ended],
+            "the wait's row and then the end of its record, both before the closure"
+        );
     }
 
     /// KR-REQ-23.45: a command that failed reads the order counter once, before its notice is
