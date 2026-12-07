@@ -1354,3 +1354,28 @@ fn a_clean_chain_in_the_cases_tree_passes_and_a_link_to_an_open_folder_does_not(
         assert!(format!("{other}").contains("belongs to another account"));
     }
 }
+
+#[test]
+fn a_units_program_is_checked_up_to_the_real_root_when_no_test_input_is_set() {
+    // This process sets no `KR_TESTING_WRITERS_TOP`, so the unit's check runs with the stop the
+    // product gives it. Its answer for the program is the answer of the plain check up to the
+    // root; the folder of the unit is clean and stops at the case's own tree.
+    assert!(std::env::var_os("KR_TESTING_WRITERS_TOP").is_none());
+    let host = TempHost::create();
+    let top = host.root();
+    let program = top.join("daemon");
+    fs::write(&program, "").expect("a program");
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("a mode");
+    let units = top.join("units");
+    fs::create_dir(&units).expect("a folder");
+    fs::set_permissions(&units, fs::Permissions::from_mode(0o755)).expect("a mode");
+    let to_the_root =
+        kr_cli::writers::check(&program, std::path::Path::new(kr_cli::writers::ROOT), uid());
+    let by_the_unit =
+        kr_cli::writers::refuse_unit(&program, &units.join("kr.service"), Some(top), uid());
+    assert_eq!(
+        by_the_unit.is_ok(),
+        to_the_root.is_ok(),
+        "the unit's check of its program does not run to the root: {by_the_unit:?} against {to_the_root:?}"
+    );
+}
