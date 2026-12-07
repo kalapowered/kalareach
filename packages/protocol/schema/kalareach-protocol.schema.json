@@ -42198,6 +42198,21 @@
         }
       ]
     },
+    "UpdateCheck": {
+      "description": "Whether this host's `kr` reads the update pointer once a day to say that a newer release is\nout.",
+      "oneOf": [
+        {
+          "const": "daily",
+          "description": "One read a day, after a command that a person ran at a terminal.",
+          "type": "string"
+        },
+        {
+          "const": "off",
+          "description": "No read.",
+          "type": "string"
+        }
+      ]
+    },
     "UpdatePolicy": {
       "description": "Whether this host may install an update without a person naming the release.",
       "oneOf": [
@@ -42217,6 +42232,18 @@
       "additionalProperties": false,
       "description": "How this host changes release, and where an update channel is read from.\n\nAn absent policy is `manual`: this host changes release only when a person runs\n`kr host update`. `automatic` lets `kr host update --automatic` install, without a person\nnaming an archive, the newest release that the update channel's signed metadata names for\nthis system, and only inside what the host's update channel root signs: a new channel root,\nor a release that drops a protocol major this host accepts, is never installed that way.\nThe source is where that metadata and its releases are read from; a policy of `automatic`\nneeds one.\n\nThe section arrived with level 10. A release that reads level 9 does not know it: it applies\nthe rest of the document, counts the section among the members it ignores, and does not\nedit the document. Such a release has no policy, so a host rolled back to one changes\nrelease only when a person runs the update command with a release archive, until it is\nbrought forward again.",
       "properties": {
+        "check": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UpdateCheck"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Whether this host's `kr` reads the update pointer once a day, to say that a newer\nrelease is out. Null or absent is `daily`; `off` stops every read."
+        },
         "policy": {
           "anyOf": [
             {
