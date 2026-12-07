@@ -44,11 +44,11 @@ export function readingFrom(sources: PairingSources | undefined): Reading {
 function bringItInAgain(reading: Reading): string {
   switch (reading) {
     case 'camera':
-      return 'Scan the invitation again'
+      return 'Scan the code again'
     case 'photo':
       return 'Choose the picture again'
     case 'pasteboard':
-      return 'Copy the invitation from the host again'
+      return 'Copy the code from your computer again'
   }
 }
 /**
@@ -71,12 +71,12 @@ export function failureWords(
   switch (failure.kind) {
     case 'not_authenticated':
       return {
-        sentence: 'The invitation did not work. Ask the host for a new one.',
+        sentence: 'The code did not work. Ask your computer for a new one.',
         action: 'new_invitation'
       }
     case 'did_not_finish':
       return {
-        sentence: `Pairing did not finish. ${bringItInAgain(reading)}, or ask the host for a new one.`,
+        sentence: `Pairing did not finish. ${bringItInAgain(reading)}, or ask your computer for a new one.`,
         action: 'new_invitation'
       }
     default:
@@ -100,72 +100,71 @@ function codeWords(
     case 'device_tries_used':
       return {
         sentence:
-          'This code has been tried five times on this device. Ask the host for a new code.',
+          'This code has been tried five times on this phone. Ask your computer for a new one.',
         action: 'new_code'
       }
     case 'service_unreachable':
       return {
-        sentence: `${service} could not be reached. Check this device's connection and try again.`,
+        sentence: `${service} could not be reached. Check this phone's internet connection and try again.`,
         action: 'try_again'
       }
     case 'service_not_pairing':
       return {
-        sentence: `${service} does not offer pairing. Check the service in pairing settings.`,
+        sentence: `${service} cannot pair a computer. Use Change service to enter another one.`,
         action: 'change_service'
       }
     case 'no_host_answered':
       return {
         sentence:
-          'No host answered for this code. Check the code and that the host is online. A code lasts five minutes.',
+          'No computer answered for this code. Check the code, and that your computer is online. A code lasts five minutes.',
         action: 'try_again'
       }
     case 'not_authenticated':
       return {
-        sentence: 'The code did not work. Check it on the host and try again.',
+        sentence: 'That code did not work. Check it on your computer. Try again.',
         action: 'fix_code'
       }
     case 'host_tries_used':
       return {
         sentence:
-          'The host reports that too many wrong codes were tried, so it ended this invitation. Ask for a new code.',
+          'Too many wrong codes were tried, so your computer ended this code. Ask it for a new one.',
         action: 'new_code'
       }
     case 'expired':
       return {
-        sentence: 'The host reports that the invitation expired. Ask it for a new one.',
+        sentence: 'The code has expired. Ask your computer for a new one.',
         action: 'start_again'
       }
     case 'timed_out':
       // The exchange may have reached the host or not, so the words allow for both.
       return {
-        sentence:
-          'The host did not finish the exchange in time. Try again, or ask the host for a new invitation.',
+        sentence: 'Your computer did not finish in time. Try again, or ask it for a new code.',
         action: 'try_again'
       }
     case 'declined':
-      return { sentence: 'The owner declined this device on the host.', action: 'done' }
+      return { sentence: 'The owner declined this phone on the computer.', action: 'done' }
     case 'withdrawn':
-      return { sentence: 'The invitation was withdrawn on the host.', action: 'done' }
+      return { sentence: 'The code was withdrawn on your computer.', action: 'done' }
     case 'host_restarted':
       return {
-        sentence: 'The host restarted before pairing finished. Ask for a new invitation.',
+        sentence: 'Your computer restarted before pairing finished. Ask it for a new code.',
         action: 'start_again'
       }
     case 'another_device_waiting':
       return {
-        sentence: 'Another device is already waiting for approval on this invitation.',
+        sentence: 'Another device is already waiting for approval on this code.',
         action: 'done'
       }
     case 'host_unreachable':
       return spent
         ? {
             sentence:
-              "The host could not be reached, and this invitation can no longer be used. Check that this device is on the host's network, or that the host is online, then ask the host for a new invitation.",
+              'Could not reach your computer, and this code can no longer be used. Check that this phone is on its network, or that the computer is online, then ask it for a new code.',
             action: 'start_again'
           }
         : {
             sentence:
-              "The host could not be reached. Check that this device is on the host's network, or that the host is online.",
+              'Could not reach your computer. Check that this phone is on its network, or that the computer is online.',
             action: 'try_again'
           }
     case 'relay_capacity':
@@ -173,21 +172,21 @@ function codeWords(
       // to be neither. The way round it that fits both ways of pairing is the host's own network.
       return spent
         ? {
-            sentence: `The managed relay could not take this pairing now, and this invitation can no longer be used. Ask the host for a new invitation in about ${waitInWords(failure.retry_after_seconds)}, or bring this device onto the host's network and ask for one now.`,
+            sentence: `Pairing is busy right now. This code can no longer be used. Ask your computer for a new one in about ${waitInWords(failure.retry_after_seconds)}, or put this phone on your computer's network and ask for one now.`,
             action: 'start_again'
           }
         : {
-            sentence: `The managed relay could not take this pairing now. Try again in about ${waitInWords(failure.retry_after_seconds)}, or bring this device onto the host's network.`,
+            sentence: `Pairing is busy right now. Try again in about ${waitInWords(failure.retry_after_seconds)}, or put this phone on your computer's network.`,
             action: 'try_again'
           }
     case 'relay_fault':
       return spent
         ? {
-            sentence: `The managed relay service could not admit this pairing now, and this invitation can no longer be used. This is not a fault of the host. Ask the host for a new invitation in about ${waitInWords(failure.retry_after_seconds)}, or bring this device onto the host's network and ask for one now.`,
+            sentence: `Pairing is not working right now. This code can no longer be used. Ask your computer for a new one in about ${waitInWords(failure.retry_after_seconds)}, or put this phone on your computer's network and ask for one now.`,
             action: 'start_again'
           }
         : {
-            sentence: `The managed relay service could not admit this pairing now. This is not a fault of the host. Try again in about ${waitInWords(failure.retry_after_seconds)}, or bring this device onto the host's network.`,
+            sentence: `Pairing is not working right now. Try again in about ${waitInWords(failure.retry_after_seconds)}, or put this phone on your computer's network.`,
             action: 'try_again'
           }
     case 'release_skew':
@@ -196,39 +195,41 @@ function codeWords(
       return spent
         ? {
             sentence:
-              'The managed relay does not support this version of KalaReach. This invitation can no longer be used. Update KalaReach on this device, then ask the host for a new invitation.',
+              'This version of KalaReach cannot pair right now. This code can no longer be used. Update KalaReach on this phone, then ask your computer for a new code.',
             action: 'start_again'
           }
         : {
             sentence:
-              'The managed relay does not support this version of KalaReach. Update KalaReach on this device, then try again.',
+              'This version of KalaReach cannot pair right now. Update KalaReach on this phone, or try again later.',
             action: 'try_again'
           }
     case 'host_mismatch':
       return {
-        sentence: 'The host did not match its invitation, so KalaReach stopped before pairing.',
+        sentence: 'This code did not match your computer, so pairing stopped. Ask it for a new code.',
         action: 'done'
       }
     case 'already_paired':
-      return { sentence: 'This device is already paired with this host.', action: 'done' }
+      return { sentence: 'This phone is already paired with this computer.', action: 'done' }
     case 'not_an_invitation':
-      return { sentence: 'That is not a KalaReach invitation.', action: 'new_invitation' }
+      return { sentence: 'That is not a KalaReach code.', action: 'new_invitation' }
     case 'newer_invitation':
-      return { sentence: 'This invitation needs a newer version of KalaReach.', action: 'done' }
+      return {
+        sentence: 'This code needs a newer version of KalaReach. Update it on this phone.',
+        action: 'done'
+      }
     case 'nothing_to_paste':
       return {
-        sentence:
-          'The clipboard holds no invitation. Copy the invitation text from the host, then paste again.',
+        sentence: 'The clipboard has no code. Copy the code from your computer, then paste again.',
         action: 'new_invitation'
       }
     case 'camera_denied':
       return {
-        sentence: 'KalaReach cannot use the camera. Allow it in Settings if this phone lets you, or type the code.',
+        sentence: 'KalaReach cannot use the camera. Turn it on in Settings, or type the code.',
         action: 'open_settings'
       }
     case 'no_code_found':
       return {
-        sentence: `No KalaReach invitation was found in that picture. ${
+        sentence: `No KalaReach code was found in that picture. ${
           reading === 'photo' ? 'Choose another picture' : 'Choose another picture, or scan the code'
         }.`,
         action: 'new_invitation'
@@ -244,36 +245,36 @@ function codeWords(
     case 'store_failed':
       return {
         sentence:
-          "KalaReach could not keep this device's pairing records safely, so it stopped. Nothing was sent.",
+          'KalaReach could not save the pairing on this phone, so it stopped. Nothing was sent. Try again.',
         action: 'done'
       }
     case 'approval_unknown':
       return {
         sentence:
-          'The host may have approved this device while KalaReach could not ask, but KalaReach cannot confirm that. Ask the owner to check the host.',
+          'Your computer may have approved this phone, but KalaReach cannot tell. Ask the owner to check on the computer.',
         action: 'done'
       }
     case 'pairing_removed':
       return {
         sentence:
-          'The pairing was removed from this computer before it finished, so this computer is not paired with the host. Pair again to use it.',
+          'The pairing was removed from this phone before it finished, so this phone is not paired. Pair again to use it.',
         action: 'done'
       }
     case 'newer_pairing_started':
       return {
         sentence:
-          'A newer pairing was started on this computer before this one finished, so this one was not saved. Finish the newer pairing, or pair again.',
+          'Another pairing started on this phone first, so this one was not saved. Finish that one, or pair again.',
         action: 'done'
       }
     case 'paired_again':
       return {
         sentence:
-          'This computer was paired with the host again before this pairing finished, so this one was not saved. The newer pairing is in use.',
+          'This phone was paired again before this one finished, so this one was not saved. The newer pairing is in use.',
         action: 'done'
       }
     case 'did_not_finish':
       return {
-        sentence: 'Pairing did not finish. Try again, or ask the host for a new invitation.',
+        sentence: 'Pairing did not finish. Try again, or ask your computer for a new code.',
         action: 'try_again'
       }
   }
@@ -348,7 +349,7 @@ export function failureSentence(
     return sentence
   }
   const tries = failure.tries_left === 1 ? '1 try' : `${failure.tries_left} tries`
-  return `${sentence} ${tries} left on this device.`
+  return `${sentence} ${tries} left.`
 }
 
 /**

@@ -390,7 +390,7 @@ final class PairingTests: DeviceTestCase {
         chooseTheNewestPicture()
         waitToShow("Code from a computer on your network")
         press("Pair")
-        waitToShow("The invitation did not work")
+        waitToShow("The code did not work")
         touch("control-done")
         waitFor("done-control")
         XCTAssertEqual(read("control-result.txt"), "candidate_locked=0", "the host locked a candidate on a changed secret")
