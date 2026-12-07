@@ -74,6 +74,14 @@ pub fn run(paths: &HostPaths, command: &LoginItemCommand, json: bool) -> Result<
     refuse_without_a_writer()?;
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
+        // The login item starts the host as this user: root is refused before an environment is
+        // selected, a lock is taken or a file is written.
+        if matches!(command, LoginItemCommand::Install)
+            && let Some(why) =
+                crate::linger::own_user_only("the login item", crate::linger::account_number())
+        {
+            return Err(CliError::Usage(why));
+        }
         let ended = match command {
             LoginItemCommand::Status => writer::status(paths, json),
             LoginItemCommand::Install => writer::install(paths, json),

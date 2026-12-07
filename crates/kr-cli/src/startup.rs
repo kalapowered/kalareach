@@ -213,12 +213,10 @@ const SETUP_ACTION: &str = "start the control daemon, kr-controller, for it, or,
 /// document refuses and for a definition kr may not replace, each with nothing changed, and what
 /// failed otherwise.
 pub fn run(paths: &HostPaths, arguments: &StartupArguments, json: bool) -> Result<()> {
-    let environment = resolve::select(paths, None)?;
-    if arguments.boot && arguments.set.as_deref() != Some(ControllerStartup::Service.as_str()) {
-        return Err(CliError::Usage(Shown::said(
-            "--boot goes with --set service: it is the service start that starts at boot",
-        )));
+    if arguments.boot {
+        refuse_boot_first(paths, arguments)?;
     }
+    let environment = resolve::select(paths, None)?;
     let change = if arguments.clear {
         Some(None)
     } else {
@@ -359,6 +357,31 @@ pub fn run(paths: &HostPaths, arguments: &StartupArguments, json: bool) -> Resul
         crate::output::lines(&notes);
     }
     Ok(())
+}
+
+/// The refusals of `--boot`, which come before anything is selected, made or locked: it goes with
+/// the service start alone, and it is for Linux, for the user's own account (never root) and for a
+/// host whose first start recorded the owner-only directory. Nothing is written, and the
+/// environment is only read where it already has an identity.
+fn refuse_boot_first(paths: &HostPaths, arguments: &StartupArguments) -> Result<()> {
+    if arguments.set.as_deref() != Some(ControllerStartup::Service.as_str()) {
+        return Err(CliError::Usage(Shown::said(
+            "--boot goes with --set service: it is the service start that starts at boot",
+        )));
+    }
+    let keys = match paths.recorded_environment_id() {
+        Ok(Some(id)) => service_manager::Keys::of(&paths.environment(id)),
+        Ok(None) => service_manager::Keys::NotChosen,
+        Err(_) => service_manager::Keys::Unreadable,
+    };
+    match service_manager::boot_refusal(
+        crate::linger::account_number(),
+        cfg!(target_os = "linux"),
+        keys,
+    ) {
+        Some(why) => Err(CliError::Usage(why)),
+        None => Ok(()),
+    }
 }
 
 /// What `kr host startup` changed.
