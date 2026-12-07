@@ -14,10 +14,19 @@ import { Buffer } from 'node:buffer'
 
 import { expect, test, type Page } from '@playwright/test'
 
+import { PHONE_SHOWS } from '../src/mobile/hidden-features'
 import { PRESENTATION_DEADLINE } from './bounds'
 import { screenshotPath } from './evidence'
 import { keyboard } from './keyboard'
 import { overrunning, stopWrapping } from './layout'
+
+/**
+ * A case that presses a control of a feature this build of the phone leaves out is skipped by the
+ * constant that leaves the feature out, and runs again where that constant is true.
+ */
+function needs(feature: keyof typeof PHONE_SHOWS): void {
+  test.skip(!PHONE_SHOWS[feature], `this build of the phone leaves ${feature} out`)
+}
 
 /** The longest a passing message stays once nothing holds it, in milliseconds (the application's `TOAST_CEILING_MS`). */
 const TOAST_CEILING_MS = 20_000
@@ -180,7 +189,13 @@ test.describe('at the largest text size on a screen 320 points wide', () => {
     ).toEqual([])
   }
 
-  const SCREENS: readonly (readonly [string, string, ((page: Page) => Promise<void>) | null])[] = [
+  /** A screen, where it is, how it is opened, and the feature it belongs to where this build may leave it out. */
+  const SCREENS: readonly (readonly [
+    string,
+    string,
+    ((page: Page) => Promise<void>) | null,
+    (keyof typeof PHONE_SHOWS)?
+  ])[] = [
     ['the attention inbox', '&tab=attention', null],
     ['the attention inbox with a request a ceremony confirms', '&tab=attention', toConfirm('biometric')],
     ['the attention inbox with a request this phone cannot confirm', '&tab=attention', toConfirm('none')],
@@ -189,7 +204,7 @@ test.describe('at the largest text size on a screen 320 points wide', () => {
     ['the hosts when the pairing records could not be opened', '&tab=hosts&pairing_records=unavailable', null],
     [
       'the hosts with one paired',
-      '&tab=hosts',
+      '&tab=hosts&paired=studio',
       async (page) => {
         await page.evaluate(() => {
           window.krTestHost?.setPairing({
@@ -212,7 +227,7 @@ test.describe('at the largest text size on a screen 320 points wide', () => {
     ],
     [
       'the hosts with the question about forgetting one open',
-      '&tab=hosts',
+      '&tab=hosts&paired=studio',
       async (page) => {
         await page.evaluate(() => {
           window.krTestHost?.setPairing({
@@ -230,6 +245,8 @@ test.describe('at the largest text size on a screen 320 points wide', () => {
             ]
           })
         })
+        // Forget stands behind the card's details.
+        await page.getByTestId('computer-details-toggle').click()
         await page.getByTestId('forget-host').click()
         await expect(page.getByTestId('forget-host-ask')).toBeVisible()
       }
@@ -240,7 +257,8 @@ test.describe('at the largest text size on a screen 320 points wide', () => {
       async (page) => {
         await page.getByTestId('voice-entry').click()
         await expect(page.getByRole('button', { name: 'Start voice session' })).toBeVisible()
-      }
+      },
+      'voice'
     ],
     [
       'the voice screen with what the last call left',
@@ -268,7 +286,8 @@ test.describe('at the largest text size on a screen 320 points wide', () => {
         await page.getByTestId('voice-entry').click()
         await expect(page.getByRole('status', { name: 'The last call' })).toBeVisible()
         await expect(page.getByRole('button', { name: 'Start voice session' })).toBeVisible()
-      }
+      },
+      'voice'
     ],
     [
       'a voice call that is running, with a request it did not act on',
@@ -282,7 +301,8 @@ test.describe('at the largest text size on a screen 320 points wide', () => {
         await page.getByTestId('voice-entry').click()
         await expect(page.getByRole('button', { name: 'End session' })).toBeVisible()
         await expect(page.getByText('Not done. The voice was told so.')).toBeVisible()
-      }
+      },
+      'voice'
     ],
     [
       'the voice screen while the device is setting a call up',
@@ -294,7 +314,8 @@ test.describe('at the largest text size on a screen 320 points wide', () => {
         await page.getByTestId('voice-entry').click()
         await expect(page.getByRole('button', { name: 'End the call' })).toBeVisible()
         await expect(page.getByRole('button', { name: 'Start voice session' })).toHaveCount(0)
-      }
+      },
+      'voice'
     ],
     [
       'the question that allows voice',
@@ -306,7 +327,8 @@ test.describe('at the largest text size on a screen 320 points wide', () => {
         await page.getByTestId('voice-entry').click()
         await expect(page.getByRole('heading', { name: 'Allow voice on this phone' })).toBeVisible()
         await expect(page.getByTestId('voice-scope')).toBeVisible()
-      }
+      },
+      'voice'
     ],
     ['the account', '&tab=account', null],
     ['a session’s conversation', `&session=${SESSION}`, null],
@@ -346,8 +368,9 @@ test.describe('at the largest text size on a screen 320 points wide', () => {
   ]
 
   for (const surface of ['ios', 'android'] as const) {
-    for (const [name, address, open] of SCREENS) {
+    for (const [name, address, open, feature] of SCREENS) {
       test(`keeps ${name} whole and every control on it reachable on ${surface}`, async ({ page }) => {
+        if (feature !== undefined) needs(feature)
         await withSystemTextScale(page, LARGEST)
         await page.setViewportSize({ width: 320, height: 720 })
         await page.goto(`/harness.html?surface=${surface}${address}`)
@@ -430,6 +453,7 @@ test.describe('at the largest text size on a screen 320 points wide', () => {
       test(`keeps the voice screen with what the last call left, and a running voice call, whole at the ${size} size on ${surface}`, async ({
         page
       }) => {
+        needs('voice')
         await withSystemTextScale(page, ratio)
         await page.setViewportSize({ width: size === 'default' ? 390 : 320, height: 720 })
         await page.goto(`/harness.html?surface=${surface}&tab=sessions`)
@@ -489,6 +513,7 @@ test.describe('at the largest text size on a screen 320 points wide', () => {
       test(`keeps the voice screen whole while a call is being set up at the ${size} size on ${surface}`, async ({
         page
       }) => {
+        needs('voice')
         await withSystemTextScale(page, ratio)
         await page.setViewportSize({ width: size === 'default' ? 390 : 320, height: 720 })
         await page.goto(`/harness.html?surface=${surface}&tab=sessions`)
@@ -531,6 +556,7 @@ test.describe('at the largest text size on a screen 320 points wide', () => {
       test(`offers the end of its own start while the host has not answered at the ${size} size on ${surface}`, async ({
         page
       }) => {
+        needs('voice')
         await withSystemTextScale(page, ratio)
         await page.setViewportSize({ width: size === 'default' ? 390 : 320, height: 720 })
         await page.goto(`/harness.html?surface=${surface}&tab=sessions`)
@@ -584,6 +610,7 @@ test.describe('at the largest text size on a screen 320 points wide', () => {
     test(`puts focus on the call screen's heading after its own start on ${surface}`, async ({
       page
     }) => {
+      needs('voice')
       await page.setViewportSize({ width: 390, height: 720 })
       await page.goto(`/harness.html?surface=${surface}&tab=sessions`)
       await page.getByTestId('voice-entry').click()
@@ -601,6 +628,7 @@ test.describe('at the largest text size on a screen 320 points wide', () => {
     test(`keeps the control that gives a start up on the screen when the words beside it need more than the screen, in a wide face, on ${surface}`, async ({
       page
     }) => {
+      needs('voice')
       await withSystemTextScale(page, LARGEST)
       await withWideFace(page)
       await page.setViewportSize({ width: 320, height: 720 })
