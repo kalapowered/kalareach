@@ -142,7 +142,7 @@ describe('a draft whose host stops answering while the phone stays in front (KR-
   })
 })
 
-describe('the field under the terminal on a phone', () => {
+describe('the field of the session screen on a phone', () => {
   it('says what Send does: it messages the session, and sends the agent a prompt', async () => {
     const device = new FakeDraftStore()
     const sent: string[] = []
@@ -156,7 +156,6 @@ describe('the field under the terminal on a phone', () => {
     }))
     await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
     await person.click(await screen.findByRole('button', { name: /Session 1/ }))
-    await person.click(await screen.findByRole('tab', { name: 'Terminal' }))
     const field = await screen.findByLabelText('Message this session')
     expect(field).toHaveAttribute('placeholder', 'Message this session')
     await person.type(field, 'run the tests')
@@ -239,7 +238,7 @@ describe('a file picked on a phone (KR-REQ-13.14, 13.17)', () => {
   it('is given a path on the host, shown as text to select', async () => {
     const person = userEvent.setup({ applyAccept: false })
     const { controls } = await onTheSession(person)
-    const group = await screen.findByRole('group', { name: 'Add an attachment' })
+    const group = await screen.findByRole('group', { name: 'Add an attachment', hidden: true })
     const files = group.parentElement?.querySelector<HTMLInputElement>('input[accept="*/*"]')
     if (!files) throw new Error('no file picker')
 
@@ -263,8 +262,10 @@ describe('a file picked on a phone (KR-REQ-13.14, 13.17)', () => {
 
     const reason = await screen.findByTestId('attach-reason')
     expect(reason).toHaveTextContent("This device may not send files to this host: ask the host's owner to allow it.")
-    for (const button of within(screen.getByRole('group', { name: 'Add an attachment' })).getAllByRole(
-      'button'
+    expect(screen.getByRole('button', { name: 'Attach a photo or file' })).toBeDisabled()
+    for (const button of within(screen.getByRole('group', { name: 'Add an attachment', hidden: true })).getAllByRole(
+      'button',
+      { hidden: true }
     )) {
       expect(button).toBeDisabled()
     }
