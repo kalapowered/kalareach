@@ -20,12 +20,17 @@ own would not change.
   says so.
 - It never writes a file outside the person's home folder, and it follows no link that leaves it. A
   link whose target is missing is refused, not followed.
-- It writes nothing before a yes. A run in which every question is declined or skipped, on a host
-  with no record, creates no file and no directory. A status command that would create the host's
-  identity (`kr host startup` and `kr skill status` do) is not run where no identity is recorded
-  yet.
-- It runs only as a program named `kr`. Outside a program store, a `kr` puts its own directory on the
-  search path, and no update keeps that directory.
+- It writes nothing before a yes. A run in which every question is declined, skipped or already
+  done, on a host with no record, creates no file, no directory and no record: the record is kept
+  only when at least one step ran by a yes, or by `--yes`, in this run. A status command that would
+  create the host's identity (`kr host startup`, `kr skill status` and `kr host terminal-profile
+  status` do) is not run where no identity is recorded yet: with none recorded, the terminal
+  question is asked without a count and the status is read only after a yes, and under `--yes` the
+  terminal step is declined. The other status command, `kr shell status`, reads the release's
+  manifest and the startup files and creates nothing.
+- Outside a program store, it runs only as a program named `kr`, with `kr-controller` and
+  `kr-worker` beside it. Such a `kr` puts its own directory on the search path, and no update keeps
+  that directory.
 - On Linux, `kr` writes the unit that starts the host (at login or at boot) only where no other account can change what it
   starts: the program, every folder above it, and every folder the unit goes into up to your home
   folder must belong to you or to the superuser and must not be writable by a group or by others, and
@@ -37,7 +42,7 @@ own would not change.
 | Step | Name for `--skip` | What it does | Question | Default |
 | --- | --- | --- | --- | --- |
 | 1 | `check` | Reads the system, the program store and whether Git is installed. On a Mac without Git it names `xcode-select --install`. It never blocks. | none | |
-| 2 | `path` | Appends one marked block to the startup files of the shell in `$SHELL` so that a new terminal finds `kr`. Skipped when the `kr` that the search path finds is this installation's own. | yes | yes |
+| 2 | `path` | Appends one marked block to the startup files of the shell in `$SHELL` so that a new terminal finds `kr`. Already done only when the chosen startup files hold exactly this installation's block: this terminal's search path is no evidence for a new terminal, so the question says in one clause whether this terminal already finds this `kr`, and `--yes` writes the block. | yes | yes |
 | 3 | `shell` | Runs `kr shell install`. Skipped when `kr shell status` shows every entry in place. | yes | yes |
 | 4 | `startup` | Runs `kr host startup --set standalone`. A start you chose before, `standalone` or `service`, stays as it is. | yes | yes |
 | 5 | `network` | Runs `kr host network --join`. When the command does not finish, it prints the command to run later and goes on. | yes | yes |
@@ -65,16 +70,21 @@ lines of each command that changes something are shown as the command writes the
 
 The step prints one line, "Install the KalaReach app on your phone: open
 `https://reach.kala.to/tester` on the phone.", and waits for Enter. Only an Enter starts the
-pairing: the end of the input (Ctrl-D), a read error and an interrupt leave the step "not done yet"
-and start nothing. Then it runs `kr pair` as one child that holds this terminal's own input, output
+pairing, and an Enter is a whole line, one that ends with a line feed. Text that the end of the
+input follows with no line feed (a lone `y`, or a space), the end of the input itself (Ctrl-D), a
+read error and an interrupt leave the step "not done yet" and start nothing. A question counts an
+answer the same way: text with no line feed is no yes and not the default answer, and gives no. Then it runs `kr pair` as one child that holds this terminal's own input, output
 and errors, and reads only how the child ended. The word you type and the value the phone shows are
 typed in `kr pair`, never in setup: nothing is piped, no pseudo-terminal stands between, and no
 output is captured. With `--yes` or `--json`, and inside a KalaReach session (`KR_SESSION` or
 `KR_ATTACHMENT` is set), setup stops before the step and prints `kr pair` as the command to run.
 
 A command that outlasts its limit gets a request to end, by its own process number, then five
-seconds, then an end by force. Setup keeps the first megabyte of what a command writes and waits for
-its output no longer than for the command.
+seconds, then an end by force. Where waiting for a command fails, the command may be collected
+already and its number may belong to another process, so setup treats it as ended, says so, and
+sends it no signal. Of the output that setup captures to read a status, it keeps the first
+megabyte and waits for it no longer than for the command; the summary lines of an action and the
+pairing stream are the command's own and are not limited by setup.
 
 ## After a restart: login, boot and sleep
 
@@ -130,7 +140,8 @@ case ":$PATH:" in *":<directory of kr>:"*) ;; *) export PATH="<directory of kr>:
 ```
 
 The directory is the store's `current/bin`, which an update keeps pointing at the newest release.
-The files are the ones `kr shell install` writes, so the choice is the same:
+For zsh and bash the files are the ones `kr shell install` writes, so the choice is the same; for
+fish it is `config.fish`, which is not the file that `kr shell install` writes:
 
 - zsh: `.zshrc`, inside `ZDOTDIR` where that is set.
 - bash on macOS: the login file that bash reads now, the first of `.bash_profile`, `.bash_login`
@@ -141,26 +152,38 @@ The files are the ones `kr shell install` writes, so the choice is the same:
 - fish: `fish/config.fish`, inside `XDG_CONFIG_HOME` where that is set, with
   `contains -- <directory> $PATH; or set -gx PATH <directory> $PATH`. It holds for the session
   only, works on fish 3.0, and leaves nothing behind when the block is removed.
-- any other shell (tcsh, csh, nu, xonsh, sh): setup writes nothing and says to put the directory on
-  the search path yourself.
+- any other shell (tcsh, csh, nu, xonsh, sh): setup writes nothing and prints the one line to add
+  by hand, `export PATH="<directory of kr>:$PATH"`.
 
 Setup says to open a new terminal only where it wrote a file that a new terminal reads.
 
 A startup file is read by one bounded reader (up to 1 MiB, regular files only: a FIFO, a folder or
-a larger file is refused with words). A new file is made exclusively. An existing file is opened
-without following a link at its last name; the open file must be a regular file, the same one the
-name leads to, and inside the home folder by its real path. It is locked from the read to the
-append, so that two runs write one block. The write only appends: no earlier byte changes, the file
-keeps its mode, its owner and its identity, and a write that fails half way is cut back. A second
-run finds the block and writes nothing. A file with one mark alone, two marks, or marks in the wrong
-order gets no write, and setup says why. A profile that is a link into the home folder is followed.
-A profile, or a folder above it, that is a link out of the home folder, or a link whose target is
-missing, is refused, and nothing is created below it. A directory name that a quoted line cannot
-hold safely (`"`, `$`, a backtick, a backslash, `!`, `:` or a line break) is refused too.
+a larger file is refused with words). A file whose size plus the block would pass that limit is
+refused too, so that the next run can still read it. A path that is not absolute, or that has a `.`
+or `..` part (`ZDOTDIR` and `XDG_CONFIG_HOME` can bring one), is refused before any folder is made.
+A new file is made exclusively; where a second run made it first, the file is opened as one that
+was there. An existing file is opened without following a link at its last name; the open file must
+be a regular file, the same one the name leads to, and inside the home folder by its real path. It
+is locked from the read to the append, so that two runs write one block. The write only appends: no
+earlier byte changes, and the file keeps its mode, its owner and its identity. A write that fails
+half way is cut back to the earlier length only where the file is now exactly that length plus what
+setup wrote; if another program appended meanwhile, the file is left, and setup says that it may
+hold a partial block, with its path. A second run finds the block and writes nothing. The block
+counts as this installation's only when it equals the block that setup would write for this
+directory. A block for another directory, or other lines between the marks, gets no write: setup
+names both directories and the one line to put there. A file with one mark alone, two marks, or
+marks in the wrong order gets no write either, and setup says why. A profile that is a link into
+the home folder is followed. A profile, or a folder above it, that is a link out of the home
+folder, or a link whose target is missing, is refused, and nothing is created below it. A directory
+name that a quoted line cannot hold safely (`"`, `$`, a backtick, a backslash, `!`, `:` or a line
+break) is refused too.
 
-A removal takes out only the exact block, with the one line feed that set it apart, so the file is
-what it was. It refuses, with words, a mark alone and lines between the marks that are not the
-block's.
+The block is these bytes: one line feed, the opening mark's line, the line of the search path and
+the closing mark's line, each ended by a line feed. The line feed is written also into an empty
+file. A removal takes out exactly the block with that one line feed, so the file is what it was, also
+where lines were added above the block since, or where the file has CRLF line ends. It refuses, with
+words, a mark alone, a mark twice, marks in the wrong order and lines between the marks that are not
+the block's. `kr host uninstall` removes the block in another part and has to agree on these bytes.
 
 ## Options
 
@@ -168,8 +191,8 @@ block's.
 - `--yes` asks nothing and gives every question its default answer. A step whose default is no (the
   login item, the boot start, lingering, the stay-awake choice and the terminal profile) does not
   run under `--yes`.
-- `--json` is a form of output, not a dry run. It needs `--yes` (`--json` alone is refused: a script
-  cannot answer questions) and then does the default-yes steps and prints one document,
+- `--json` is a form of output, not a dry run. It needs `--yes` (`--json` alone is refused, before a `kr` that a package manager
+  installed is admitted to its store: a script cannot answer questions) and then does the default-yes steps and prints one document,
   `{"ok": ..., "steps": [{"step", "outcome", "detail"}], "record": {...}}`. Without `--yes`, setup
   needs a terminal to ask in.
 
@@ -180,11 +203,30 @@ word of its outcome, and the files that hold the block. It is a summary for the 
 "already done". Nothing removes by it: each integration keeps a record of its own, and a removal
 finds the search path block by its two marker lines.
 
-A step that was declined, skipped or failed leaves no entry, and the check leaves none. A run with
-nothing new to keep writes no record. The record is written through a temporary file with a name of
-its own, made exclusively and owner only, synced and then renamed, and the directory is synced. A
-state directory that is a link or belongs to another user is refused; one that others can use is
-tightened to owner only, and setup says so. A record of a newer format is never rewritten: setup
-says that a newer `kr` wrote it. A record that cannot be used (damaged, too large, a link) is said
-with its path and treated as absent. Only a success word of a step counts as done. A record that
-could not be written is said, with its path and the cause, before the run says anything is done.
+A step that was declined, skipped or failed leaves no entry, and the check leaves none. The record
+is written only when at least one step ran by a yes, or by `--yes`, in this run, and holds
+something that the record read did not: a run in which every question was declined or every step
+was already done writes no record and makes no directory. The record is written through a
+temporary file with a name of its own, made exclusively and owner only, synced and then renamed,
+and the directory is synced. A state directory that is a link, also where its path ends in a
+separator, or that belongs to another user is refused; one that others can use is tightened to
+owner only, and setup says so. A record of a newer format, and a record larger than 64 KiB whose
+format cannot be read, are never rewritten: setup says so and keeps them as they are. A record that
+cannot be used otherwise (damaged, a link) is said with its path and treated as absent. Only a
+success word of a step counts as done. A record that could not be written is said, with its path
+and the cause, before the run says anything is done.
+
+A status answer that lacks a field which its step needs, or that is an empty object, is not
+"nothing chosen": the step is "not done yet" and changes nothing, also under `--yes`. The start
+step also reads the state of the host's configuration document, and a state that cannot be read
+leaves the step "not done yet".
+
+## Limits of this build
+
+These limits stay in the first tester build. A folder that a process of the same account swaps
+between the check and the creation can direct where the first, empty file is made; the opened file
+is refused before any block is written, and no other account can do it in a home with the usual
+access modes. The same holds for the directory of the record: handles for every step are a rework.
+A host identity that disappears during a run is not noticed. A reader thread that holds a command's
+output stays until its pipe closes, and setup ends soon after. No check starts a real new login
+shell. The terminal and the process runner of setup have no case beyond the reader of answers.
