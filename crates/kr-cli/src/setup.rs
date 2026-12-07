@@ -133,7 +133,7 @@ pub async fn first_run(
     let recorded = if refused || newer {
         Recorded::Unchanged
     } else {
-        match record.keep(&baseline, &host.state_root) {
+        match record.keep(&baseline, &host.state_root, plan::acted(&results)) {
             Ok(Wrote::Unchanged) => Recorded::Unchanged,
             Ok(Wrote::Written(note)) => Recorded::Written(note),
             Err(reason) => Recorded::Failed(reason),

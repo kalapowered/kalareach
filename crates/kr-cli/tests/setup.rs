@@ -14,7 +14,7 @@ use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 
 use kr_cli::setup::path::{self, Added, Choice, Profile, Syntax};
-use kr_cli::setup::plan::{Loaded, Outcome, Plan, Record, Step, Wrote};
+use kr_cli::setup::plan::{Loaded, Outcome, Plan, Record, Step, Wrote, acted};
 use kr_cli::setup::start::{Machine, battery_in, desktop_named};
 use kr_cli::setup::steps::{Agent, Call, Environment, Host, Ran, Surface, TerminalId, execute};
 use kr_client::shown::Shown;
@@ -98,6 +98,14 @@ impl Stand {
     /// setting is chosen) or `keys-<word>` (the host's record of where it keeps its keys).
     fn holding(self, fact: &str) -> Self {
         self.world.borrow_mut().insert(fact.to_owned());
+        self
+    }
+
+    /// A stand-in whose world already holds what these commands make.
+    fn already(self, keys: &[&str]) -> Self {
+        for key in keys {
+            self.world.borrow_mut().insert((*key).to_owned());
+        }
         self
     }
 
@@ -1988,7 +1996,7 @@ fn a_run_with_every_step_declined_writes_nothing() {
     assert!(matches!(outcome(&results, Step::Agents), Outcome::Declined));
     assert!(stand.actions().is_empty(), "{:?}", stand.actions());
     let kept = record
-        .keep(&Record::default(), &world.state())
+        .keep(&Record::default(), &world.state(), acted(&results))
         .expect("kept");
     assert!(matches!(kept, Wrote::Unchanged));
     assert!(!world.state().exists(), "no state folder is made");
@@ -1996,34 +2004,132 @@ fn a_run_with_every_step_declined_writes_nothing() {
 }
 
 #[test]
+fn a_run_with_no_yes_keeps_no_record_even_where_the_search_path_has_kr() {
+    let world = World::new();
+    fs::remove_dir(world.state()).expect("the case's own empty folder");
+    let mut host = world.with_everything();
+    // This terminal's search path already finds a `kr` in the folder setup would write.
+    fs::create_dir_all(&host.kr_directory).expect("the folder of kr");
+    let program = host.kr_directory.join("kr");
+    fs::write(&program, "#!/bin/sh\n").expect("a program");
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("a mode");
+    host.search_path.push(host.kr_directory.clone());
+    let stand = Stand::new(Answers::Always(false));
+    let mut record = Record::default();
+    let results = execute(&host, &skipping(&["pair"]), &stand, &mut record);
+    assert!(
+        !acted(&results),
+        "nothing ran: {:?}",
+        results
+            .iter()
+            .map(|(step, one)| (step.id(), one.word()))
+            .collect::<Vec<_>>()
+    );
+    let kept = record
+        .keep(&Record::default(), &world.state(), acted(&results))
+        .expect("kept");
+    assert!(matches!(kept, Wrote::Unchanged));
+    assert!(!world.state().exists(), "no state folder is made");
+}
+
+#[test]
+fn a_run_where_every_step_is_already_done_keeps_no_record() {
+    let world = World::new();
+    fs::remove_dir(world.state()).expect("the case's own empty folder");
+    let host = world.with_everything();
+    let profile = zshrc_profile(&world);
+    let added = path::add(&profile, &world.home(), &host.kr_directory).expect("the block");
+    assert_eq!(added, Added::Written);
+    let stand =
+        Stand::new(Answers::Always(false)).already(&["shell", "startup", "claude-code", "codex"]);
+    let mut record = Record::default();
+    record.steps.insert("network".to_owned(), "done".to_owned());
+    let baseline = Record::default();
+    let results = execute(&host, &skipping(&["pair"]), &stand, &mut record);
+    assert!(matches!(
+        outcome(&results, Step::Path),
+        Outcome::AlreadyDone
+    ));
+    assert!(matches!(
+        outcome(&results, Step::Shell),
+        Outcome::AlreadyDone
+    ));
+    assert!(stand.actions().is_empty(), "{:?}", stand.actions());
+    assert_ne!(
+        record, baseline,
+        "the record differs from the one that was read"
+    );
+    assert!(!acted(&results));
+    let kept = record
+        .keep(&baseline, &world.state(), acted(&results))
+        .expect("kept");
+    assert!(matches!(kept, Wrote::Unchanged));
+    assert!(!world.state().exists(), "no state folder is made");
+}
+
+#[test]
 fn no_status_command_that_makes_the_identity_runs_before_a_yes() {
     let world = World::new();
     let mut host = world.with_everything();
     host.environment = Environment::Absent;
-    let stand = Stand::new(Answers::Always(false));
+    // Every status command of the steps, the terminal's among them.
+    let stand = Stand::new(Answers::Always(false)).with_terminal("terminal");
     execute(&host, &skipping(&["pair"]), &stand, &mut Record::default());
-    let asked_for_state = stand
-        .calls()
-        .iter()
-        .any(|call| matches!(call, Call::StartupShow | Call::SkillStatus(_)));
+    let asked_for_state = stand.calls().iter().any(|call| {
+        matches!(
+            call,
+            Call::StartupShow | Call::SkillStatus(_) | Call::ProfileStatus
+        )
+    });
     assert!(!asked_for_state, "{:?}", stand.calls());
-    // Where the identity cannot be read, the steps that need it do nothing and say what to run.
-    host.environment = Environment::Unreadable(Shown::said("the identity file is not readable"));
-    let stand = Stand::new(Answers::Always(true));
+    // Under `--yes` the terminal step is declined, with words, and reads nothing.
+    let stand = Stand::new(Answers::Always(true)).with_terminal("terminal");
     let results = run_yes(&host, &stand);
     assert!(matches!(
-        outcome(&results, Step::Startup),
-        Outcome::Pending(_)
-    ));
-    assert!(matches!(
-        outcome(&results, Step::Agents),
-        Outcome::Pending(_)
+        outcome(&results, Step::Terminal),
+        Outcome::Declined
     ));
     assert!(
-        !stand
-            .actions()
-            .iter()
-            .any(|call| matches!(call, Call::StartupStandalone | Call::SkillInstall(_))),
+        !stand.calls().contains(&Call::ProfileStatus),
+        "{:?}",
+        stand.calls()
+    );
+    // A run that asks reads the terminal programs only after the yes.
+    let stand = Stand::new(Answers::Always(true)).with_terminal("terminal");
+    let results = execute(&host, &skipping(&["pair"]), &stand, &mut Record::default());
+    assert!(matches!(outcome(&results, Step::Terminal), Outcome::Done));
+    let events = stand.events.borrow();
+    let asked = events
+        .iter()
+        .position(|event| matches!(event, Event::Asked(question, _) if question.contains("terminal programs")))
+        .expect("the terminal question");
+    let read = events
+        .iter()
+        .position(|event| *event == Event::Ran(Call::ProfileStatus))
+        .expect("the terminal status read");
+    assert!(asked < read, "the question comes before the read");
+    drop(events);
+    // Where the identity cannot be read, the steps that need it do nothing and say what to run.
+    host.environment = Environment::Unreadable(Shown::said("the identity file is not readable"));
+    let stand = Stand::new(Answers::Always(true)).with_terminal("terminal");
+    let results = run_yes(&host, &stand);
+    for step in [Step::Startup, Step::Agents, Step::Terminal] {
+        assert!(
+            matches!(outcome(&results, step), Outcome::Pending(_)),
+            "{}",
+            step.id()
+        );
+    }
+    assert!(
+        !stand.calls().contains(&Call::ProfileStatus),
+        "{:?}",
+        stand.calls()
+    );
+    assert!(
+        !stand.actions().iter().any(|call| matches!(
+            call,
+            Call::StartupStandalone | Call::SkillInstall(_) | Call::ProfileInstall(_)
+        )),
         "{:?}",
         stand.actions()
     );
