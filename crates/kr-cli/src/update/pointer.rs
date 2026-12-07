@@ -424,7 +424,7 @@ fn archive_client(
 }
 
 /// What the pointer's entry says an archive is, and what its manifest must say too.
-struct Expected {
+pub(super) struct Expected {
     release: ReleaseName,
     sequence: u64,
     target: &'static str,
@@ -438,7 +438,7 @@ impl Expected {
     }
 
     /// Holds the manifest of the archive that was read to the entry that named it.
-    fn agrees_with(&self, manifest: &ReleaseManifest) -> Result<()> {
+    pub(super) fn agrees_with(&self, manifest: &ReleaseManifest) -> Result<()> {
         if self.agrees(&manifest.release, manifest.sequence.get(), &manifest.target) {
             return Ok(());
         }
@@ -632,11 +632,7 @@ pub(super) async fn stage(
         current,
         &archive,
         staging,
-        (
-            held.0,
-            held.1,
-            Some(&|manifest| expected.agrees_with(manifest)),
-        ),
+        (held.0, held.1, super::NamedBy::Pointer(&expected)),
     )
     .map(|target| Staged::Release(Box::new(target)))
 }
