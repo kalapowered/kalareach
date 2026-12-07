@@ -2,44 +2,44 @@
  * The computers place: one card for each computer this phone is paired with.
  *
  * A card says the computer's name, its system, its sessions and how it stands, in plain words. A tap
- * makes it the computer in use. What else is known of it, and the way to forget it, stands one tap
- * away behind the card's details, and forgetting is asked once before anything is removed. The way
- * to pair another computer opens the pairing flow as it is.
+ * makes it the computer in use, and says that it is reaching it until that is done. What else is
+ * known of it, and the way to forget it, stands one tap away behind the card's details, and
+ * forgetting is asked once before anything is removed. The way to pair another computer opens the
+ * pairing flow as it is.
+ *
+ * A card draws what the connection holds only where the connection is to that very computer: the
+ * pairing list can name a computer in use a moment before the connection does, and for that moment
+ * the card says its name and that it is reaching it, and nothing of the computer before it.
  */
 
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 
 import type { EnvironmentListResult } from '@kalareach/protocol'
 
 import { useApp } from '../../app/state'
-import { failureMessage, watch, type HostRow, type Watch } from '../../host/port'
+import { failureMessage, type HostRow } from '../../host/port'
 import { Banner, Button } from '../../components/ui'
 import { HostMark } from '../../components/HostMark'
 import { PairingFlow } from '../../pairing/PairingFlow'
 import { accountName } from '../../views/account-name'
-import { ask } from '../model/call'
 import { useOtherHosts } from '../model/hosts-inbox'
 import { useNotifications } from '../model/push'
 import { minimumTarget, type Surface } from '../platform'
 import { useNow, usePairedComputers } from './data'
-import { accessWords, computerState, sessionCount, systemName } from './model'
+import {
+  accessWords,
+  computerState,
+  markNote,
+  refusalLine,
+  sessionCount,
+  stillReaching,
+  systemName
+} from './model'
 import { ComputerGlyph, StatusPill } from './parts'
+import { connectionKey, useFresh, useRead } from './reach'
 
-type Environment = EnvironmentListResult['environments'][number]
-
-/**
- * The connection a list was read under, as one value: whether a host is reached, and which one.
- * Two hosts are two values, so what one listed is never taken for the other's.
- */
-function connectionKey(connected: boolean | null | undefined, environmentId: string | null | undefined): string {
-  return connected === true ? `host:${environmentId ?? ''}` : String(connected)
-}
-
-/** What the computer in use listed of its environments, and the connection it was read under. */
-interface Held {
-  readonly at: string
-  readonly environments: readonly Environment[]
-}
+/** What one computer's forget stands at: working, or why it failed. */
+type Forget = { readonly state: 'working' } | { readonly state: 'failed'; readonly message: string }
 
 /** The computers this phone is paired with, and the way to pair another. */
 export function MobileHosts({
@@ -61,46 +61,48 @@ export function MobileHosts({
   const target = minimumTarget(surface)
   const place = useRef<HTMLDivElement | null>(null)
 
-  // What was read is kept with the connection it was read under, and shown only while that is the
-  // connection there is: a list one host gave is never shown as another's.
-  const [held, setHeld] = useState<Held | null>(null)
-  const key = connectionKey(connected, environmentId)
-  const environments = held !== null && held.at === key ? held.environments : null
-  const [problem, setProblem] = useState<{ readonly at: string; readonly message: string } | null>(null)
-  const error = problem !== null && problem.at === key ? problem.message : null
+  // The computer the connection is to, by its reference: a card draws the connection's facts only
+  // when this is its own reference.
+  const latest = others.latest
+  const connectedTo = latest?.host?.kind === 'paired' ? latest.host.reference : null
+
+  // What the computer in use listed of its environments, read again while the place shows and kept
+  // with the connection it was read under.
+  const key = connectionKey(connected, environmentId, connectedTo)
+  const readEnvironments = useCallback((): Promise<EnvironmentListResult> => port.environmentList(), [port])
+  const listed = useRead(key, connected !== false, readEnvironments)
+  const environments = listed.value?.environments ?? null
+  const error = listed.failure?.message ?? null
+  // The count of sessions is a claim about now, so it stands only while the read is young.
+  const fresh = useFresh(listed.readAt)
 
   const [pairing, setPairing] = useState(false)
   const [open, setOpen] = useState<string | null>(null)
   const [using, setUsing] = useState<string | null>(null)
   const [useFailure, setUseFailure] = useState<string | null>(null)
-  // The computer being asked about, and the one being forgotten. Forgetting is asked twice: this
-  // phone cannot pair with the computer again from here, so the first press only asks.
+  // The computer being asked about, and what each forget stands at, by the computer's reference.
+  // Forgetting is asked twice: this phone cannot pair with the computer again from here, so the
+  // first press only asks. After the second yes the request cannot be taken back.
   const [asking, setAsking] = useState<string | null>(null)
-  const [forgetting, setForgetting] = useState<string | null>(null)
-  const [forgetFailure, setForgetFailure] = useState<string | null>(null)
+  const [forgets, setForgets] = useState<ReadonlyMap<string, Forget>>(new Map())
   const keep = useRef<HTMLButtonElement>(null)
   const forgetButtons = useRef(new Map<string, HTMLButtonElement>())
+  const forgetLines = useRef(new Map<string, HTMLParagraphElement>())
   const restore = useRef<string | null>(null)
+  const focusLine = useRef<string | null>(null)
+  // The pairing flow's own wrapper, and whether the heading of its next screen is to take the focus
+  // because the last computer was forgotten.
+  const [flow, setFlow] = useState<HTMLDivElement | null>(null)
+  const focusFlow = useRef(false)
 
-  // Read as the session list is: only the newest read shows, and nothing once the list has gone.
-  useEffect(() => {
-    if (connected === false) return undefined
-    const reads: Watch = watch([], () => {
-      const current = reads.read()
-      if (current === null) return
-      ask(() => port.environmentList())
-        .then((answer: EnvironmentListResult) => {
-          if (!current()) return
-          setHeld({ at: key, environments: answer.environments })
-          setProblem(null)
-        })
-        .catch((failure: unknown) => {
-          if (!current()) return
-          setProblem({ at: key, message: failureMessage(failure) })
-        })
+  const markForget = (reference: string, next: Forget | null): void => {
+    setForgets((held) => {
+      const copy = new Map(held)
+      if (next === null) copy.delete(reference)
+      else copy.set(reference, next)
+      return copy
     })
-    return reads.stop
-  }, [port, connected, key])
+  }
 
   // With no computer paired, or the records unreadable, the pairing flow is the place. It stays the
   // place until the person leaves it: a computer that pairs while it shows must not take away the
@@ -121,6 +123,42 @@ export function MobileHosts({
     }
   }, [asking])
 
+  // After the second yes the card says that it forgets, and the focus goes to that line; after a
+  // failure it goes back to the computer's own Forget control.
+  useEffect(() => {
+    if (focusLine.current !== null) {
+      forgetLines.current.get(focusLine.current)?.focus()
+      focusLine.current = null
+      return
+    }
+    if (restore.current !== null) {
+      forgetButtons.current.get(restore.current)?.focus()
+      restore.current = null
+    }
+  }, [forgets])
+
+  // After the last computer is forgotten the pairing flow takes the place, and the focus goes to the
+  // heading of its screen, which stands a moment after the flow does.
+  useEffect(() => {
+    if (flow === null || !focusFlow.current) return undefined
+    const focusHeading = (): boolean => {
+      const heading = flow.querySelector<HTMLElement>('h1')
+      if (heading === null) return false
+      if (!heading.hasAttribute('tabindex')) heading.tabIndex = -1
+      heading.focus()
+      focusFlow.current = false
+      return true
+    }
+    if (focusHeading()) return undefined
+    const watching = new MutationObserver(() => {
+      if (focusHeading()) watching.disconnect()
+    })
+    watching.observe(flow, { childList: true, subtree: true })
+    return () => {
+      watching.disconnect()
+    }
+  }, [flow])
+
   const chooseHost = async (reference: string): Promise<void> => {
     await port.hostsUse(reference)
   }
@@ -134,7 +172,7 @@ export function MobileHosts({
   // stands in the way. The way back is there once there is a computer to go back to.
   if (computers === 'unavailable' || computers.length === 0 || pairing) {
     return (
-      <div className="pl-place">
+      <div className="pl-place" ref={setFlow}>
         {computers !== 'unavailable' && computers.length > 0 ? (
           <button
             type="button"
@@ -159,6 +197,8 @@ export function MobileHosts({
     )
   }
 
+  const paired: readonly HostRow[] = computers
+  const usingName = paired.find((each) => each.reference === using)?.name ?? null
   const own =
     environments === null
       ? undefined
@@ -166,20 +206,22 @@ export function MobileHosts({
         (environments.length === 1 ? environments[0] : undefined))
 
   const card = (host: HostRow): ReactNode => {
-    const contact = host.in_use
-      ? others.latest?.contact
+    // The connection is to this computer: only then are its facts this computer's.
+    const live = connectedTo === host.reference
+    const contact = live
+      ? latest?.contact
       : others.contacts.find((each) => each.reference === host.reference)?.contact
-    const status = computerState({
-      inUse: host.in_use,
-      connected,
-      inContact: host.in_contact,
-      contact,
-      nowMs: now
-    })
-    const environment = host.in_use ? own : undefined
-    const sessions = host.in_use
-      ? environment?.live_sessions
-      : others.hosts?.find((each) => each.reference === host.reference)?.sessions.length
+    // A computer the pairing list names in use before the connection is to it, a computer the person
+    // has just tapped, and a connection that is still being made all say that this phone is reaching
+    // it, and nothing else.
+    const reaching =
+      using === host.reference || (host.in_use && !live) || stillReaching(live, connected, contact)
+    const status = reaching ? null : computerState({ live, connected, contact, row: host, nowMs: now })
+    const refusal = status?.kind === 'refused' ? refusalLine(contact, host) : null
+    const environment = live ? own : undefined
+    // A count is drawn only for the computer in use: another computer that refuses its list would
+    // read as none.
+    const sessions = live && fresh ? environment?.live_sessions : undefined
     const line = [
       environment === undefined ? null : systemName(environment.os),
       sessions === undefined ? null : sessionCount(sessions),
@@ -187,8 +229,10 @@ export function MobileHosts({
     ]
       .filter((part) => part !== null)
       .join(' · ')
+    const same = markNote(host, paired)
     const opened = open === host.reference
     const details = `computer-details-${host.reference}`
+    const forget = forgets.get(host.reference)
     const body = (
       <>
         <span className="pl-tile" aria-hidden="true">
@@ -197,9 +241,24 @@ export function MobileHosts({
         <span className="pl-body">
           <span className="pl-line">
             <span className="pl-title">{host.name}</span>
+            {same === null ? null : (
+              <span className="pl-mark" data-testid="host-mark-note">
+                {same}
+              </span>
+            )}
             {status === null ? null : <StatusPill status={status} />}
           </span>
           {line === '' ? null : <span className="pl-second">{line}</span>}
+          {reaching ? (
+            <span className="pl-reaching" data-testid="reaching-host">
+              Reaching {host.name}…
+            </span>
+          ) : null}
+          {refusal === null ? null : (
+            <span className="pl-second" data-testid="host-refusal-words">
+              {refusal}
+            </span>
+          )}
         </span>
       </>
     )
@@ -223,6 +282,7 @@ export function MobileHosts({
               style={{ minBlockSize: target }}
               aria-disabled={using !== null}
               onClick={() => {
+                // A second tap waits for the first to end.
                 if (using !== null) return
                 setUsing(host.reference)
                 setUseFailure(null)
@@ -236,9 +296,7 @@ export function MobileHosts({
               }}
             >
               {body}
-              <span className="visually-hidden">
-                {using === host.reference ? 'Reaching the host' : 'Use this computer'}
-              </span>
+              {reaching ? null : <span className="visually-hidden">Use this computer</span>}
             </button>
           )}
           <button
@@ -266,6 +324,25 @@ export function MobileHosts({
             </svg>
           </button>
         </div>
+        {forget?.state === 'working' ? (
+          <p
+            className="pl-fact"
+            role="status"
+            tabIndex={-1}
+            data-testid="forgetting-host"
+            ref={(line) => {
+              if (line === null) forgetLines.current.delete(host.reference)
+              else forgetLines.current.set(host.reference, line)
+            }}
+          >
+            Forgetting {host.name}. This cannot be taken back.
+          </p>
+        ) : null}
+        {forget?.state === 'failed' ? (
+          <p role="alert" className="pl-fact danger-text" data-testid="forget-host-failure">
+            {host.name} was not forgotten. {forget.message}
+          </p>
+        ) : null}
         {opened ? (
           <div className="pl-details" id={details} data-testid="computer-details">
             {environment === undefined ? null : (
@@ -287,7 +364,7 @@ export function MobileHosts({
                 {host.refusal}
               </p>
             )}
-            {asking === host.reference ? (
+            {forget?.state === 'working' ? null : asking === host.reference ? (
               <div
                 className="pl-ask"
                 role="group"
@@ -315,57 +392,59 @@ export function MobileHosts({
                     tone="danger"
                     data-testid="forget-host-confirm"
                     style={{ minBlockSize: target }}
-                    aria-disabled={forgetting !== null}
                     onClick={() => {
-                      // Not disabled while it works: a button that is disabled loses the focus
-                      // the person's keyboard or screen reader is on, and keeps it nowhere after a
-                      // refusal.
-                      if (forgetting !== null) return
-                      setForgetting(host.reference)
-                      setForgetFailure(null)
+                      // From here nothing takes the request back, so the question goes with its
+                      // buttons and the card says that it forgets. Each forget and each failure
+                      // stands by its own computer, so another card's question is not held up.
+                      const last = paired.length === 1
+                      setAsking(null)
+                      markForget(host.reference, { state: 'working' })
+                      focusLine.current = host.reference
+                      if (last) focusFlow.current = true
                       forgetHost(host.reference)
                         .then(() => {
-                          setAsking(null)
-                          setOpen(null)
+                          markForget(host.reference, null)
+                          setOpen((current) => (current === host.reference ? null : current))
                           say(`${host.name} is forgotten. This phone no longer lists it.`)
                           // The card the person was on is gone: the place is where they are.
-                          place.current?.focus()
+                          if (!last && document.activeElement === document.body) place.current?.focus()
                         })
                         .catch((failure: unknown) => {
-                          setForgetFailure(failureMessage(failure))
-                        })
-                        .finally(() => {
-                          setForgetting(null)
+                          focusFlow.current = false
+                          restore.current = host.reference
+                          markForget(host.reference, { state: 'failed', message: failureMessage(failure) })
                         })
                     }}
                   >
-                    {forgetting === host.reference ? 'Forgetting' : 'Forget'}
+                    Forget
                   </Button>
                 </div>
               </div>
             ) : (
-              <Button
-                ref={(button) => {
-                  if (button === null) forgetButtons.current.delete(host.reference)
-                  else forgetButtons.current.set(host.reference, button)
-                }}
-                tone="quiet"
-                data-testid="forget-host"
-                aria-label={`Forget ${host.name}`}
-                style={{ minBlockSize: target }}
-                disabled={using !== null}
-                onClick={() => {
-                  setForgetFailure(null)
-                  setAsking(host.reference)
-                }}
-              >
-                Forget
-              </Button>
-            )}
-            {forgetFailure === null || asking !== host.reference ? null : (
-              <p role="alert" className="pl-fact danger-text" data-testid="forget-host-failure">
-                {forgetFailure}
-              </p>
+              <>
+                <Button
+                  ref={(button) => {
+                    if (button === null) forgetButtons.current.delete(host.reference)
+                    else forgetButtons.current.set(host.reference, button)
+                  }}
+                  tone="quiet"
+                  data-testid="forget-host"
+                  aria-label={`Forget ${host.name}`}
+                  style={{ minBlockSize: target }}
+                  disabled={using !== null}
+                  onClick={() => {
+                    markForget(host.reference, null)
+                    setAsking(host.reference)
+                  }}
+                >
+                  Forget
+                </Button>
+                {using === null ? null : (
+                  <p className="pl-fact" data-testid="forget-unavailable">
+                    Forget is not available while {usingName ?? 'a computer'} is being reached.
+                  </p>
+                )}
+              </>
             )}
           </div>
         ) : null}
@@ -377,7 +456,7 @@ export function MobileHosts({
     <div className="pl-place" ref={place} tabIndex={-1}>
       {error ? <Banner tone="warning" title="The computers could not be read" detail={error} /> : null}
       <ul className="pl-cards" data-testid="computer-cards">
-        {computers.map(card)}
+        {paired.map(card)}
       </ul>
       {useFailure === null ? null : (
         <p role="alert" className="pl-fact" data-testid="use-host-failure">

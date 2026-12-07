@@ -12,16 +12,16 @@ import type { HostRow } from '../../host/port'
 const CLOCK_MS = 30_000
 
 /** The time now, by this device's clock, moved on while the place is shown. */
-export function useNow(): number {
+export function useNow(periodMs: number = CLOCK_MS): number {
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
     const timer = setInterval(() => {
       setNow(Date.now())
-    }, CLOCK_MS)
+    }, periodMs)
     return () => {
       clearInterval(timer)
     }
-  }, [])
+  }, [periodMs])
   return now
 }
 

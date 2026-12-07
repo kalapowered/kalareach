@@ -395,7 +395,7 @@ describe("the phone's session list shows each session's description", () => {
     })
     render(
       <AppProvider port={port}>
-        <MobileSessions surface="ios" onOpen={() => undefined} />
+        <MobileSessions surface="ios" onOpen={() => undefined} onOpenComputers={() => undefined} />
       </AppProvider>
     )
     await waitFor(() => {
@@ -416,7 +416,7 @@ describe("the phone's session list shows each session's description", () => {
     controls.hold('sessionDescribe')
     render(
       <AppProvider port={inTheRootDirectory(port)}>
-        <MobileSessions surface="ios" onOpen={() => undefined} />
+        <MobileSessions surface="ios" onOpen={() => undefined} onOpenComputers={() => undefined} />
       </AppProvider>
     )
     await waitFor(() => {
@@ -435,7 +435,7 @@ describe("the phone's session list shows each session's description", () => {
     const { port } = fakeHost()
     render(
       <AppProvider port={port}>
-        <MobileSessions surface="ios" onOpen={() => undefined} />
+        <MobileSessions surface="ios" onOpen={() => undefined} onOpenComputers={() => undefined} />
       </AppProvider>
     )
     await waitFor(() => {
@@ -465,7 +465,7 @@ describe("the phone's session list shows each session's description", () => {
     ]
     render(
       <AppProvider port={{ ...port, sessionList: () => Promise.resolve({ sessions }) }}>
-        <MobileSessions surface="ios" onOpen={() => undefined} />
+        <MobileSessions surface="ios" onOpen={() => undefined} onOpenComputers={() => undefined} />
       </AppProvider>
     )
     await waitFor(() => {
