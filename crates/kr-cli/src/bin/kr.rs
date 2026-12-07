@@ -1479,6 +1479,9 @@ async fn run(cli: Cli) -> Result<Completion> {
                 }
                 command => kr_cli::login_item::run(&paths, command, cli.json),
             },
+            HostCommand::Uninstall(arguments) => {
+                kr_cli::uninstall::run(&paths, &arguments, cli.json).await
+            }
             HostCommand::ImportJournals => kr_cli::import::run(&paths, cli.json),
             HostCommand::RepairGrants(arguments) => {
                 kr_cli::repair::run(&paths, &arguments, cli.json)
@@ -1596,6 +1599,7 @@ async fn run(cli: Cli) -> Result<Completion> {
                 Ok(Completion::Done)
             }
         },
+        Command::Setup(arguments) => kr_cli::setup::run(&paths, &arguments, cli.json).await,
         Command::Shell(arguments) => {
             // Nothing here reaches the host: setup configures this user's own shell, and the
             // diagnostics read the installed packages and the files those shells actually read.

@@ -68,6 +68,11 @@ pub enum Command {
     Doctor(DoctorArguments),
     /// Inspect or change this host's own settings.
     Host(HostArguments),
+    /// Set this host up after its first install: one guided run that checks the system, puts `kr`
+    /// on the search path, sets up the shell, chooses how the host starts, joins the network and
+    /// offers to connect the agents it finds. Each step can be skipped, and a second run says what
+    /// is already done.
+    Setup(SetupArguments),
     /// Set up the managed shell integration, or report what it is.
     Shell(ShellArguments),
     /// Manage this host's managed-service account credentials.
@@ -1627,6 +1632,39 @@ pub enum HostCommand {
     /// Confirm, as the person at this machine, the policy this host holds after it found that
     /// policy restored from an earlier state.
     Policy(PolicyArguments),
+    /// Remove what this host added: the login item, the service definition, the shell entry, the
+    /// search path entry, the contact skill entries, the terminal profile and the release store.
+    /// Without `--yes` it shows the plan and changes nothing. It leaves the state directory unless
+    /// `--purge` is given.
+    Uninstall(UninstallArguments),
+}
+
+/// `kr setup`.
+#[derive(Args)]
+pub struct SetupArguments {
+    /// Skip one step: `check`, `path`, `shell`, `startup`, `network`, `login`, `start`, `agents`,
+    /// `terminal` or `pair`. May be given more than once.
+    #[arg(long = "skip", value_name = "STEP")]
+    pub skip: Vec<String>,
+    /// Ask nothing: take the default answer to every question, and stop before the step that needs
+    /// a person at the keyboard.
+    #[arg(long)]
+    pub yes: bool,
+}
+
+/// `kr host uninstall`.
+#[derive(Args)]
+pub struct UninstallArguments {
+    /// Carry out the plan. Without it the plan is shown and nothing changes.
+    #[arg(long)]
+    pub yes: bool,
+    /// End the live sessions first. Without it, live sessions stop the removal.
+    #[arg(long)]
+    pub end_sessions: bool,
+    /// Also delete the state and runtime directories and the host's platform-store items. The
+    /// host's pairings and keys go with them.
+    #[arg(long)]
+    pub purge: bool,
 }
 
 /// `kr host policy`.
