@@ -274,6 +274,12 @@ describe('forgetting a host on a phone', () => {
       expect(screen.getByTestId('forget-host')).toHaveFocus()
     })
     expect(within(screen.getByTestId('computer-cards')).getByText('studio')).toBeInTheDocument()
+
+    // Pressed again, Forget asks the question afresh, and the failure that was shown is gone.
+    await userEvent.click(screen.getByTestId('forget-host'))
+    const again = await screen.findByTestId('forget-host-ask')
+    expect(again.textContent ?? '').toContain('Forget studio?')
+    expect(screen.queryByTestId('forget-host-failure')).toBeNull()
   })
 
   // KR-REQ-13.08: a host this phone owns says what else stops: its confirmations.
