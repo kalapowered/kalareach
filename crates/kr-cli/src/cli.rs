@@ -81,8 +81,10 @@ pub enum Command {
     /// Serve this environment to a local process bridge, or manage the environments this host has
     /// enrolled.
     Bridge(BridgeArguments),
-    /// Pair a device with this host: issue an invitation, approve the device that answers it,
-    /// withdraw one, or show where one has reached.
+    /// Pair a device with this host. With no word after it, one guided pairing: it issues an
+    /// owner invitation, shows what the device has to compare, takes your answers and confirms,
+    /// and offers a new invitation when one runs out. The words below do each step alone: issue an
+    /// invitation, approve the device that answers it, withdraw one, or show where one has reached.
     #[command(visible_alias = "p")]
     Pair(PairArguments),
     /// Bring back the sessions a restart ended, as new sessions in the folders where they started.
@@ -1290,7 +1292,12 @@ pub struct PluginRepoPinArguments {
 
 /// `kr pair`: one guided pairing, or one operation of it.
 #[derive(Args)]
+#[command(args_conflicts_with_subcommands = true)]
 pub struct PairArguments {
+    /// For the guided pairing: offer a QR code the new device scans on this network, instead of a
+    /// code.
+    #[arg(long)]
+    pub direct: bool,
     /// The operation to run alone. Without one, the whole pairing is guided.
     #[command(subcommand)]
     pub command: Option<PairCommand>,
