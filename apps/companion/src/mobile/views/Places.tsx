@@ -340,6 +340,7 @@ export function MobileHosts({
       <PairingFlow
         device="phone"
         focusTheField={false}
+        showBuiltInService={false}
         chooseHost={async (reference) => {
           await port.hostsUse(reference)
         }}
