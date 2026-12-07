@@ -2,10 +2,10 @@
 
 `kr skill install` adds one element to Claude Code's user settings file for each event in the table
 below. Each element runs `kr agent hook` when the agent reaches that event, so that the host learns
-that an agent waits, works or has finished. `kr skill remove` takes them out again, and
-`kr skill status` reports each one. This page says exactly what is written, what a removal gives
-back and what it leaves, when this host writes nothing, and what the elements let the person's own
-account do.
+whether an agent waits, works or has finished. `kr skill remove` takes the elements out again, and
+`kr skill status` reports each one. This page says what is written, what a removal gives back and
+what it leaves, when this host writes nothing, and what the elements let the person's own account
+do.
 
 ## What is written
 
@@ -44,10 +44,10 @@ The line prints a fixed text because an agent reads what a hook prints. At a pro
 takes plain output as context for the model; at a permission request, an elicitation and the end of
 a turn it takes a JSON object as an answer, which can allow, deny, answer or hold what the agent was
 doing. The line never lets the program speak, so the agent reads `{}` and status 0 and nothing else.
-If the shell itself is ended by a signal, the status is the agent's own matter.
+If a signal ends the shell itself, the agent decides what that status means.
 
-The line lives in the person's own file, so it is a stable interface: a later release that changes
-it replaces its own older elements as described below, and nothing else.
+The line lives in the person's own file, so a later release that changes it replaces its own older
+elements as described below, and nothing else.
 
 ### The path
 
