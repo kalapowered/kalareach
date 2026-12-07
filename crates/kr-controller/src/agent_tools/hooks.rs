@@ -1,8 +1,8 @@
 //! The hook elements an agent's settings carry, so that the host learns that an agent waits.
 //!
 //! An agent runs a command at its own events. This host adds ONE element for each event of
-//! [`CLAUDE_CODE_EVENTS`] to the person's settings file, and each element runs `kr agent hook`
-//! through one fixed shell line ([`COMMAND_FORM`]). The line names the absolute stable path of `kr`
+//! `CLAUDE_CODE_EVENTS` to the person's settings file, and each element runs `kr agent hook`
+//! through one fixed shell line (`COMMAND_FORM`). The line names the absolute stable path of `kr`
 //! and maps every failure of the program, and a program that is not there or is an older release
 //! that does not know the subcommand, to exit 0, so that no agent reads a failure of this host as a
 //! request to block what it was doing. The line is a stable interface: it lives in the person's
