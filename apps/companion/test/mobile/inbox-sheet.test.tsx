@@ -387,7 +387,7 @@ describe('the sheet holds one request', () => {
     // It still shows the request it opened with, and only that one.
     const shown = screen.getAllByTestId('approval')
     expect(shown).toHaveLength(1)
-    expect(shown[0]).toHaveAttribute('data-resource', opened)
+    expect(shown[0]?.getAttribute('data-resource')).toBe(opened)
     expect(screen.queryByText(SECOND_WORDS)).toBeNull()
 
     await userEvent.click(within(shown[0]).getByRole('button', { name: 'Allow once' }))
@@ -404,7 +404,7 @@ describe('the sheet holds one request', () => {
     await waitFor(() => {
       expect(screen.getByTestId('needs-you-step')).toHaveTextContent(/^Request 1 of 2$/)
     })
-    expect(question).toHaveAttribute('data-question', QUESTION_SELECT)
+    expect(question.getAttribute('data-question')).toBe(QUESTION_SELECT)
     expect(screen.getAllByTestId('question')).toHaveLength(1)
 
     await userEvent.click(within(question).getByRole('radio', { name: 'main' }))
