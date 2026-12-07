@@ -13,6 +13,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 
 import type { Question } from '@kalareach/protocol'
 
@@ -454,6 +455,22 @@ export function QuestionRequests({
         const problem = 'problem' in made ? made.problem : null
         const note = refusals[question.question_id] ?? null
         const idBase = `question-${question.question_id}`
+        // On the phone the answer is sent from the sheet's foot, always in view, as the one strong
+        // control; the lines that come and go stay in the body.
+        const sendAnswer = (
+          <div className="row wrap question-send">
+            <CommitButton
+              data-testid="question-send"
+              tone={pin === undefined ? 'default' : 'primary'}
+              disabled={!('answer' in made) || busy || blocked !== null}
+              onCommit={() => {
+                send(question)
+              }}
+            >
+              Send answer
+            </CommitButton>
+          </div>
+        )
         return (
           <article
             className={pin === undefined ? 'question' : 'question question-sheet'}
@@ -556,17 +573,7 @@ export function QuestionRequests({
                 {blocked}
               </p>
             ) : null}
-            <div className="row wrap question-send">
-              <CommitButton
-                data-testid="question-send"
-                disabled={!('answer' in made) || busy || blocked !== null}
-                onCommit={() => {
-                  send(question)
-                }}
-              >
-                Send answer
-              </CommitButton>
-            </div>
+            {pin === undefined ? sendAnswer : pin.foot === null ? null : createPortal(sendAnswer, pin.foot)}
             {pin === undefined ? null : (
               <details className="question-details">
                 <summary>Details</summary>
