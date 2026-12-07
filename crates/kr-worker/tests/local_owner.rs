@@ -4011,3 +4011,188 @@ async fn a_caller_the_worker_finds_inside_the_session_is_refused_a_program_outsi
     );
     wired.close();
 }
+
+// ---------------------------------------------------------------------------------------------
+// An agent's signal: who may send one
+// ---------------------------------------------------------------------------------------------
+
+/// The signal that a hook in the session would send: the agent waits on one call.
+fn a_wait(wired: &Wired) -> kr_protocol::signal::AgentSignalSetParams {
+    kr_protocol::signal::AgentSignalSetParams {
+        session_id: wired.session_id,
+        agent: kr_protocol::signal::SignalAgent::ClaudeCode,
+        state: kr_protocol::signal::AgentSignalState::Blocked,
+        source: Digest256::from_bytes([1; 32]),
+        key: Nullable::some(Digest256::from_bytes([2; 32])),
+    }
+}
+
+/// Sends `params` as the signal method on a window's connection, and returns the worker's answer.
+async fn send_a_signal(
+    wired: &Wired,
+    params: &kr_protocol::signal::AgentSignalSetParams,
+) -> Result<kr_protocol::signal::AgentSignalSetResult, ProtocolError> {
+    let target = wired.target();
+    let mut window = wired.window().await;
+    within(
+        "the signal",
+        window.mutate(
+            Method::AgentSignalSet,
+            ActionId::new(kr_ipc::new_uuid()),
+            target,
+            params,
+        ),
+    )
+    .await
+    .expect("the call reaches the worker")
+    .map(|answer| answer.to_typed().expect("a signal result"))
+}
+
+/// The kinds of the host events the session's journal holds once a failed command's row stands in
+/// it. The worker queues its notices in order, so a notice queued before the command is in the
+/// journal when the command's row is, and a kind that is absent was never queued.
+fn host_event_kinds_after_a_failed_command(wired: &Wired) -> Vec<String> {
+    wired
+        .runtime
+        .session()
+        .feed_command_block(kr_protocol::root::RootCommandBlockParams {
+            session_id: wired.session_id,
+            prompt_generation: kr_protocol::root::PromptGeneration::new(1),
+            command: "false".to_owned(),
+            started_at_ms: TimestampMs::new(1_700_000_000_000),
+            duration_ms: Nullable::null(),
+            exit_status: Nullable::some(U64::new(3)),
+            cwd: "/tmp".to_owned(),
+            cwd_revision: kr_protocol::root::CwdRevision::new(1),
+        });
+    let journal = kr_worker::journal::Journal::open(
+        wired._temp.environment().journal_database(wired.session_id),
+    )
+    .expect("opens the journal");
+    let began = std::time::Instant::now();
+    loop {
+        let kinds: Vec<String> = journal
+            .host_events_after(0, 100)
+            .expect("the feed reads")
+            .into_iter()
+            .map(|(_, event)| event.kind)
+            .collect();
+        if kinds
+            .iter()
+            .any(|kind| kind == kr_worker::journal::COMMAND_COMPLETED)
+        {
+            return kinds;
+        }
+        assert!(
+            began.elapsed() < std::time::Duration::from_secs(60),
+            "the failed command's row was never written"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+}
+
+/// A caller the worker finds outside the session is refused the signal by name, and nothing is
+/// recorded or journaled for it. The control: the same call from a process the broker places
+/// inside the session is taken (and ignored, since that process is not the foreground program or
+/// its child), so the refusal is the binding's and not the request's.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_signal_from_a_caller_outside_the_session_is_refused_and_changes_nothing() {
+    let wired = wired("sleep 120").await;
+    let params = a_wait(&wired);
+
+    let refused = send_a_signal(&wired, &params)
+        .await
+        .expect_err("a caller outside the session is refused");
+    assert_eq!(refused.code, ErrorCode::NotInKrSession, "{refused:?}");
+
+    let profile = kr_protocol::broker::LaunchProfile {
+        profile_id: kr_protocol::ids::LaunchProfileId::new("lp-signal-caller").expect("valid"),
+        environment_id: wired.environment_id,
+        binary: kr_protocol::broker::BinaryIdentity {
+            resolved_path: "/usr/local/bin/agent".to_owned(),
+            digest: Digest256::from_bytes([3; 32]),
+            version: "1".to_owned(),
+            distribution: "build".to_owned(),
+        },
+        arguments: Vec::new(),
+        authentication: kr_protocol::broker::AuthenticationState::Authenticated,
+        mode: kr_protocol::broker::IntegrationMode::NativeTerminal,
+        ownership: kr_protocol::broker::AgentOwnership::Full,
+        vendor_mode: Nullable::null(),
+        resolved_at: TimestampMs::new(1),
+    };
+    wired
+        .service
+        .broker()
+        .adopt_instance(
+            profile,
+            kr_protocol::ids::ApplicationInstanceId::new(Uuid::from_bytes([7; 16])),
+            kr_ipc::identity::current_process_start_identity().expect("a process identity"),
+            None,
+        )
+        .expect("the broker takes this process for an application it found running");
+    let taken = send_a_signal(&wired, &params)
+        .await
+        .expect("a caller inside the session is taken");
+    assert_eq!(
+        taken.outcome,
+        kr_protocol::signal::AgentSignalOutcome::Ignored,
+        "this process is neither the foreground program nor its child"
+    );
+
+    let kinds = host_event_kinds_after_a_failed_command(&wired);
+    assert!(
+        !kinds
+            .iter()
+            .any(|kind| kind == kr_worker::journal::AGENT_SIGNAL),
+        "no signal row was journaled: {kinds:?}"
+    );
+    wired.close();
+}
+
+/// A caller whose place the worker cannot establish is not taken for one inside the session: the
+/// binding of a process that ended before it was read refuses it as undetermined, which is the
+/// answer the signal's dispatch refuses by. The caller is the case's own child, ended through its
+/// own handle.
+#[cfg(unix)]
+#[test]
+fn a_caller_that_ended_before_it_was_read_is_undetermined_and_refused() {
+    let mut child = std::process::Command::new("sleep")
+        .arg("30")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("the case's own child starts");
+    let pid = child.id();
+    let admitted = kr_ipc::identity::process_start_identity(pid).expect("the child is running");
+    child.kill().expect("the case ends its own child");
+    child.wait().expect("the case collects its own child");
+
+    let boundary = kr_worker::questions::SessionBoundary {
+        boundary: kr_worker::ownership::OwnershipBoundary::TerminalGroup {
+            group: pid,
+            terminal: None,
+        },
+        root: kr_ipc::identity::current_process_start_identity().expect("a process identity"),
+    };
+    let bound = kr_worker::questions::binding::Binding::of(kr_worker::questions::binding::verify(
+        Some(pid),
+        Some(&admitted),
+        ConnectionId::new(Uuid::from_bytes([5; 16])),
+        Some(&boundary),
+        None,
+    ));
+    assert!(
+        matches!(
+            bound,
+            kr_worker::questions::binding::Binding::Undetermined(_)
+        ),
+        "a caller that is gone is undetermined, not outside and not inside: {bound:?}"
+    );
+    let refused = bound
+        .source()
+        .expect_err("an undetermined caller is refused");
+    assert_eq!(refused.code(), ErrorCode::ResourceUnavailable);
+}
