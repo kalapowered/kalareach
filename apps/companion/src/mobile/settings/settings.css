@@ -105,6 +105,16 @@ button.ms-row:active {
   overflow-wrap: anywhere;
 }
 
+.ms-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ms-list > li + li {
+  border-block-start: 1px solid var(--line);
+}
+
 .ms-command {
   display: flex;
   flex-direction: column;

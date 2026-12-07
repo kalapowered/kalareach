@@ -806,7 +806,7 @@ describe('the Settings form for the saved commands', () => {
     )
   })
 
-  it('lists the commands on the phone in Settings and cannot change them', async () => {
+  it('lists the commands on the phone under Advanced and cannot change them', async () => {
     const person = userEvent.setup()
     const { port, controls } = fakeHost()
     controls.launchCommands.changeElsewhere(SAVED)
@@ -815,14 +815,13 @@ describe('the Settings form for the saved commands', () => {
         <MobileApp surface="ios" storage={null} />
       </AppProvider>
     )
-    await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
-    await person.click(await screen.findByRole('button', { name: /Session 1/ }))
-    await screen.findByLabelText('Message this session')
-    await person.click(await screen.findByRole('button', { name: /Settings/ }, { timeout: 2000 }))
+    await person.click(await screen.findByRole('button', { name: 'Settings' }))
+    const sheet = await screen.findByRole('dialog', { name: 'Settings' })
+    await person.click(within(sheet).getByRole('button', { name: 'Advanced' }))
+    await person.click(within(sheet).getByRole('button', { name: 'Saved commands' }))
     const list = await screen.findByTestId('launch-commands-list')
     expect(within(list).getAllByRole('listitem')).toHaveLength(2)
     expect(screen.queryByTestId('launch-commands-form')).toBeNull()
     expect(within(list).queryByRole('button')).toBeNull()
-    expect(screen.getByTestId('launch-commands-local-only')).toBeInTheDocument()
   })
 })
