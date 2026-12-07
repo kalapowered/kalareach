@@ -843,6 +843,23 @@ mod tests {
         assert!(!expected.agrees(&release, 7, "aarch64-unknown-linux-gnu"));
     }
 
+    /// The check that a tester cut runs against the value it builds in: `KR_TESTER_POINTER_ADDRESS`
+    /// set to a value that is not an `https` address makes a build that reads nothing and says
+    /// nothing, so the cut runs this case with the variable set to the value, in the build
+    /// environment that makes the cut (`cargo test -p kr-cli --lib the_address_this_build_holds`),
+    /// and it fails for a value that makes no place to read from. A build with no value has nothing
+    /// to check.
+    #[test]
+    fn the_address_this_build_holds_makes_a_place_to_read_from() {
+        if let Some(address) = BUILT_IN_ADDRESS {
+            assert!(
+                Locations::new(address, ARCHIVE_BASE, false).is_some(),
+                "the address this build holds is not an https address that has a host and no user \
+                 information, query or fragment"
+            );
+        }
+    }
+
     /// KR-REQ-26.09: a build that holds no address of the pointer has no place to read it from.
     #[test]
     fn a_build_with_no_address_has_no_place_to_read_from() {

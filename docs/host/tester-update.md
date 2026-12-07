@@ -59,9 +59,17 @@ A newer KalaReach host is out (0.2.0+0123456789ab). Run: kr host update
 ```
 
 The read happens only when both standard output and standard error are terminals, and never with
-`--json`, for a protocol command, or after `kr host update`. A failed read is not tried again until
-the next day. The notice's record is a file in the `update-notice` folder of the host's state
-directory, and no update decision reads it.
+`--json`, for a protocol command, or after `kr host update` or the call that an agent's hook
+makes. It also makes no read and says nothing where `kr host update` would not take the release
+from the pointer: a host whose configuration document names an update channel, a system that the
+pointer has no archive for, and a release at or below the one this host rolled back from. A script
+that inherits both terminals counts as a person. A failed read is not tried again until the next
+day, and the day is recorded before the request is made, so a record that cannot be written means
+no request, and of several commands at once one asks. A clock that goes back makes one read, and
+the record then holds the present time. The line comes after every such command for as long as the
+record names a newer release. The notice's record is a file in the `update-notice` folder of the
+host's state directory, with the marker that setup writes and a lock, and no update decision reads
+any of them.
 
 The read tells the site two things: the network address the request comes from, and the time of the
 request. It sends a fixed `User-Agent`, `kalareach-update`, with no version and no other
@@ -69,12 +77,20 @@ identifier. Nothing is read before the person was told, and only `kr setup` tell
 these words and then records that it did. A host that was installed without setup has no such
 record, so `kr` reads nothing there and prints no notice.
 
-Two things stop every read:
+Two things stop the daily read, and neither stops `kr host update`, which reads the pointer
+whenever a person runs it and the host names no update channel:
 
 - `updates.check` set to `off` in the configuration document, which reads `daily` when it is
-  absent. `kr host update --policy` leaves it as it is.
+  absent. `kr host update --policy` leaves it as it is, and `--policy manual` keeps a set `check`.
 - `KR_NO_UPDATE_CHECK` set in the environment to anything but nothing or `0`.
 
 `kr doctor` has one line, `update-check`, with the state of the read: no pointer in the build, the
-read turned off by the value or the variable, the person not yet told, or the last read and
-whether it named a newer release. The line asks no one.
+read turned off by the value or the variable, the person not yet told, no read yet, a read that
+was asked for and has given no answer yet, or the last ask, by its second since 1970, and whether
+the pointer named a release that `kr host update` would take. The line asks no one, and it cannot
+tell why a read gave no answer.
+
+A host of another release reads the `updates` section of the configuration document as follows. A
+release that reads configuration level 9 or lower ignores the whole section. A level-10 release
+from before this part finds `updates.check` an unknown member and refuses the document, which
+fails closed, so the first tester cut carries this part.
