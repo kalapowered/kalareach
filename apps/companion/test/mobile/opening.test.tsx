@@ -258,13 +258,13 @@ describe('what a screen may do is what the host decided for its opening', () => 
     await person.click(screen.getByRole('tab', { name: 'Terminal' }))
     await screen.findByTestId('mobile-terminal')
     expect(await screen.findByTestId('no-terminal-input')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Take control' })).toBeDisabled()
+    expect(screen.getByRole('switch', { name: 'Take control', checked: false })).toBeDisabled()
 
     act(() => {
       controls.standings.say(SESSION_MAIN, share(['session.view', 'terminal.input']))
     })
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: 'Take control' })).toBeEnabled()
+      expect(screen.getByRole('switch', { name: 'Take control', checked: false })).toBeEnabled()
     })
     expect(screen.queryByTestId('no-terminal-input')).toBeNull()
   })
@@ -916,7 +916,7 @@ describe('the terminal under an opening', () => {
     await waitFor(() => {
       expect(screen.getAllByTestId('mobile-terminal-line').length).toBeGreaterThan(0)
     })
-    await person.click(screen.getByRole('button', { name: 'Take control' }))
+    await person.click(screen.getByRole('switch', { name: 'Take control', checked: false }))
     act(() => {
       controls.terminalViews[0]?.grantControl()
     })
@@ -986,7 +986,7 @@ describe('the terminal under an opening', () => {
     await waitFor(() => {
       expect(screen.getAllByTestId('mobile-terminal-line').length).toBeGreaterThan(0)
     })
-    await person.click(screen.getByRole('button', { name: 'Take control' }))
+    await person.click(screen.getByRole('switch', { name: 'Take control', checked: false }))
     act(() => {
       controls.terminalViews[0]?.grantControl()
     })

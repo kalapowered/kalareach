@@ -11,7 +11,7 @@
  */
 
 import { describe, expect, it } from 'vitest'
-import { act, isInaccessible, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, isInaccessible, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 import type { AttentionItem } from '@kalareach/protocol'
@@ -327,7 +327,7 @@ describe('the terminal keys and the two views (KR-REQ-13.17, 13.03)', () => {
     // The keys are the program's, so they wait for control of it.
     const control = within(keys).getByRole('button', { name: 'Control, off' })
     expect(control).toBeDisabled()
-    await person.click(await screen.findByRole('button', { name: 'Take control' }))
+    await person.click(await screen.findByRole('switch', { name: 'Take control', checked: false }))
     await waitFor(() => {
       expect(control).toBeEnabled()
     })
@@ -341,7 +341,7 @@ describe('the terminal keys and the two views (KR-REQ-13.17, 13.03)', () => {
     await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
     await person.click(await screen.findByRole('button', { name: /Session 1/ }))
 
-    const group = screen.getByRole('group', { name: 'Add an attachment' })
+    const group = await openAttach()
     const inputs = group.parentElement?.querySelectorAll('input[type="file"]') ?? []
     const camera = [...inputs].find((input) => input.getAttribute('capture') === 'environment')
     expect(camera).toBeDefined()
@@ -357,7 +357,7 @@ describe('the attachment controls are one named button each (KR-REQ-13.19)', () 
     await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
     await person.click(await screen.findByRole('button', { name: /Session 1/ }))
 
-    const group = screen.getByRole('group', { name: 'Add an attachment' })
+    const group = await openAttach()
     const inputs = [...(group.parentElement?.querySelectorAll<HTMLInputElement>('input[type="file"]') ?? [])]
     expect(inputs).toHaveLength(3)
     // No input is a control to a screen reader: none is in the accessibility tree.
@@ -387,7 +387,7 @@ describe('the camera of the attachment picker, when the system refuses it (KR-RE
     controls.setCameraAccess(access)
     await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
     await person.click(await screen.findByRole('button', { name: /Session 1/ }))
-    await screen.findByRole('group', { name: 'Add an attachment' })
+    await openAttach()
     return { person, controls }
   }
 
@@ -397,7 +397,7 @@ describe('the camera of the attachment picker, when the system refuses it (KR-RE
     await waitFor(() => {
       expect(within(notice).getByTestId('camera-open-settings')).toBeInTheDocument()
     })
-    const group = screen.getByRole('group', { name: 'Add an attachment' })
+    const group = await openAttach()
     expect(within(group).queryByRole('button', { name: 'Take a photo' })).toBeNull()
     expect(within(group).getByRole('button', { name: 'Photo library' })).toBeInTheDocument()
     await person.click(within(notice).getByTestId('camera-open-settings'))
@@ -430,7 +430,7 @@ describe('the camera of the attachment picker, when the system refuses it (KR-RE
     controls.reachAsPhone({ rights: ['session.view'] })
     await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
     await person.click(await screen.findByRole('button', { name: /Session 1/ }))
-    const group = await screen.findByRole('group', { name: 'Add an attachment' })
+    const group = await openAttach()
     await waitFor(() => {
       expect(controls.cameraAsked.count).toBeGreaterThan(0)
     })
@@ -561,7 +561,7 @@ describe('a picked file is uploaded, not held in the screen (KR-REQ-13.17)', () 
     await screen.findByText('Find why the reconnect test is flaky.')
     await person.type(screen.getByLabelText('Message this session'), 'Look at this')
 
-    const group = screen.getByRole('group', { name: 'Add an attachment' })
+    const group = await openAttach()
     const files = group.parentElement?.querySelector<HTMLInputElement>('input[accept="*/*"]')
     if (!files) throw new Error('no file picker')
     await person.upload(files, new File(['a picked file'], 'notes.txt', { type: 'text/plain' }))
@@ -1319,3 +1319,9 @@ describe('the phone claims no contact before its first answer (KR-REQ-13.02)', (
   })
 })
 
+/** Opens the composer's attach control and returns the choices it holds. */
+async function openAttach(): Promise<HTMLElement> {
+  const toggle = await screen.findByRole('button', { name: 'Attach a photo or file' })
+  if (toggle.getAttribute('aria-expanded') !== 'true') fireEvent.click(toggle)
+  return screen.findByRole('group', { name: 'Add an attachment' })
+}
