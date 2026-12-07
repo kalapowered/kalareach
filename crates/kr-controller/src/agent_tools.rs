@@ -2444,6 +2444,13 @@ mod tests {
         }
     }
 
+    /// How many hook elements an installation for Claude Code writes on this system: one for each
+    /// hooked event on a Unix system, and none elsewhere.
+    fn hook_elements_written() -> usize {
+        hooks::document_for(Path::new("/h"), AgentTarget::ClaudeCode, InstallScope::User)
+            .map_or(0, |document| document.events.len())
+    }
+
     /// Every file under `root`, with the digest of its contents.
     fn files_under(root: &Path) -> BTreeMap<PathBuf, Digest256> {
         let mut found = BTreeMap::new();
@@ -2551,7 +2558,7 @@ mod tests {
         let (hooked, entries): (Vec<_>, Vec<_>) = entries
             .into_iter()
             .partition(|(_, entry, _, _)| entry.starts_with("hooks."));
-        assert_eq!(hooked.len(), hooked_events().len());
+        assert_eq!(hooked.len(), hook_elements_written());
         for (path, _, _, created_document) in &hooked {
             assert_eq!(path, &settings(&tree));
             assert!(created_document);
@@ -2569,9 +2576,11 @@ mod tests {
         written
             .remove(&tree.home().join(".claude.json"))
             .expect("the configuration document");
-        written
-            .remove(&settings(&tree))
-            .expect("the settings document");
+        if hook_elements_written() > 0 {
+            written
+                .remove(&settings(&tree))
+                .expect("the settings document");
+        }
         assert_eq!(
             written, recorded,
             "the home tree holds exactly the files the manifest names, with their digests"
@@ -2774,12 +2783,15 @@ mod tests {
         assert_eq!(mode, 0o600, "the configuration kept its permissions");
     }
 
+    #[cfg(unix)]
     const THEIR_STOP: &str = "{\"matcher\":\"x\",\"hooks\":[{\"type\":\"command\",\"command\":\"echo mine\",\"timeout\": 9}]}";
 
     /// A settings file somebody keeps by hand: a hook of their own, an empty array, odd spacing,
     /// mixed line ends and a number spelled their way.
+    #[cfg(unix)]
     const HAND_WRITTEN: &str = "{\n\t\"model\": \"opus\",\r\n   \"hooks\":{ \"Stop\" : [ {\"matcher\":\"x\",\"hooks\":[{\"type\":\"command\",\"command\":\"echo mine\",\"timeout\": 9}]} ],\n  \"PreToolUse\":[]},\n\t\"z\": 1e3 }\n";
 
+    #[cfg(unix)]
     fn claude_params() -> AgentToolsParams {
         params(AgentTarget::ClaudeCode, InstallScope::User)
     }
@@ -2788,12 +2800,14 @@ mod tests {
         tree.home().join(".claude").join("settings.json")
     }
 
+    #[cfg(unix)]
     fn put_settings(tree: &Tree, text: &str) {
         std::fs::create_dir_all(tree.home().join(".claude")).expect("a directory");
         std::fs::write(settings(tree), text).expect("writes");
     }
 
     /// The elements of a settings file that run `kr agent hook`, with their events.
+    #[cfg(unix)]
     fn owned(text: &str) -> Vec<(String, Value)> {
         let document: Value = serde_json::from_str(text).expect("json");
         let mut found = Vec::new();
@@ -2807,10 +2821,12 @@ mod tests {
         found
     }
 
+    #[cfg(unix)]
     fn command_for(program: &str) -> String {
         format!("/bin/sh -c \"'{program}' agent hook claude-code 2>/dev/null || exit 0\"")
     }
 
+    #[cfg(unix)]
     fn hooked_events() -> Vec<(&'static str, u32)> {
         hooks::document_for(Path::new("/h"), AgentTarget::ClaudeCode, InstallScope::User)
             .expect("Claude Code is hooked at user scope")
@@ -2818,6 +2834,7 @@ mod tests {
             .to_vec()
     }
 
+    #[cfg(unix)]
     #[test]
     fn an_installation_adds_one_element_for_each_event_and_no_other_byte_changes() {
         let tree = Tree::create();
@@ -2875,6 +2892,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn an_element_that_runs_the_hook_command_and_this_host_did_not_write_is_refused() {
         let ours = {
@@ -2907,6 +2925,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_removal_takes_only_recorded_unchanged_elements_and_names_each_that_stays() {
         let tree = Tree::create();
@@ -2939,6 +2958,7 @@ mod tests {
         assert!(after.contains(THEIR_STOP), "the person's own hook stays");
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_written_command_names_the_absolute_stable_path_and_never_the_bare_name() {
         let tree = Tree::create();
@@ -3107,6 +3127,7 @@ mod tests {
             .expect("sets it back");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_later_release_replaces_its_own_older_elements_in_place() {
         let tree = Tree::create();
@@ -3154,6 +3175,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_complete_installation_from_before_the_hooks_gets_them_on_the_next_one() {
         let tree = Tree::create();
@@ -3174,6 +3196,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_settings_file_this_host_creates_is_private_and_goes_with_its_last_element() {
         use std::os::unix::fs::PermissionsExt as _;
@@ -3213,6 +3236,18 @@ mod tests {
             .expect("installs");
         assert!(!settings(&tree).exists());
         assert!(!project.join(".claude").join("settings.json").exists());
+    }
+
+    /// A system that is not a Unix one gets no hook element: its settings file is not made.
+    #[cfg(windows)]
+    #[test]
+    fn no_hook_element_is_written_on_windows() {
+        let tree = Tree::create();
+        let installer = tree.installer();
+        installer
+            .install(&params(AgentTarget::ClaudeCode, InstallScope::User))
+            .expect("installs");
+        assert!(!settings(&tree).exists(), "no settings file, so no hook");
     }
 
     #[test]
