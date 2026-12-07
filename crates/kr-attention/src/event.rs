@@ -325,6 +325,31 @@ pub enum EventKind {
         /// The adapter.
         plugin_id: PluginId,
     },
+    /// An agent in a session began to wait for the person, as the worker's record of its hook's
+    /// signal says. The event names the agent and carries no text of any caller.
+    AgentWaiting {
+        /// The session the agent runs in.
+        session_id: SessionId,
+        /// The foreground program's process identifier.
+        pid: u64,
+        /// The kernel's start value for that process.
+        start_value: u64,
+        /// The conversation's digest, as hexadecimal text.
+        source: String,
+        /// The product the host's own table names for the program, or empty for an unknown one.
+        product: String,
+    },
+    /// An agent that waited no longer does: the wait ended, the turn ended, or the record did.
+    AgentSettled {
+        /// The session the agent runs in.
+        session_id: SessionId,
+        /// The foreground program's process identifier.
+        pid: u64,
+        /// The kernel's start value for that process.
+        start_value: u64,
+        /// The conversation's digest, as hexadecimal text.
+        source: String,
+    },
     /// Contact with the host was lost.
     HostContactLost {
         /// What was lost, as the transport named it.

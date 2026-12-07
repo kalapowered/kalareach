@@ -113,6 +113,7 @@ impl Signals {
         let was_waiting = !record.waits.is_empty();
         let was_phase = record.phase;
         let mut change = None;
+        let mut leading = None;
         match state {
             AgentSignalState::Working => {
                 record.waits.clear();
@@ -151,6 +152,11 @@ impl Signals {
             AgentSignalState::Done => {
                 record.waits.clear();
                 record.phase = Phase::Done;
+                // The waits that stood end first, so the item that told the person of them ends
+                // before the turn is reported as finished.
+                if was_waiting {
+                    leading = Some(AgentSignalChange::Working);
+                }
                 if was_waiting || was_phase != Phase::Done || record.journaled_ms == 0 {
                     change = Some(AgentSignalChange::Done);
                 }
@@ -167,12 +173,16 @@ impl Signals {
             return Vec::new();
         };
         record.journaled_ms = now_ms.max(1);
-        vec![AgentSignalNotice {
-            process: process.clone(),
-            source,
-            change,
-            product: Nullable(record.product),
-        }]
+        leading
+            .into_iter()
+            .chain(Some(change))
+            .map(|change| AgentSignalNotice {
+                process: process.clone(),
+                source,
+                change,
+                product: Nullable(record.product),
+            })
+            .collect()
     }
 
     /// Ends every record whose program is not the session's foreground program now, and every
@@ -478,7 +488,8 @@ mod tests {
         );
         assert_eq!(
             apply(&signals, AT + 2, 2, AgentSignalState::Done, None),
-            [AgentSignalChange::Done]
+            [AgentSignalChange::Working, AgentSignalChange::Done],
+            "the waits end before the turn is reported finished"
         );
         assert_eq!(signals.evidence(), Some(Evidence::Working));
     }
