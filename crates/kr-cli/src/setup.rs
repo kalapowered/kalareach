@@ -9,8 +9,10 @@
 //! did is kept in `setup.json` in the state directory, and only where there is something new to
 //! keep.
 
+mod login;
 pub mod path;
 pub mod plan;
+pub mod start;
 pub mod steps;
 
 use std::io::{IsTerminal as _, Read as _};
@@ -233,6 +235,7 @@ fn discover(paths: &HostPaths, running: &Running) -> Result<Host> {
         supported: system == "macos" || system == "linux",
         in_session: std::env::var_os("KR_SESSION").is_some()
             || std::env::var_os("KR_ATTACHMENT").is_some(),
+        machine: start::Machine::read(),
     })
 }
 

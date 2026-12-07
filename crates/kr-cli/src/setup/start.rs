@@ -1,0 +1,148 @@
+//! The step that starts the host's daemon, and what setup reads of the machine to choose which
+//! questions to ask about starting by itself and about sleep.
+//!
+//! The facts of [`Machine`] choose which questions show and which words say. No refusal and no
+//! safety check rests on one of them: the commands that make a start refuse root and a keyring
+//! host themselves.
+
+use std::io::Read as _;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use kr_client::shown::Shown;
+
+use super::plan::{Outcome, Plan, Step};
+use super::steps::{Call, Host, Surface, act, goes_ahead};
+
+/// What setup reads of the machine and the way the person is connected to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Machine {
+    /// Whether the computer has a battery.
+    pub battery: bool,
+    /// Whether the person is in a desktop session: always on macOS, and on Linux where a display
+    /// or a graphical session type is named.
+    pub desktop: bool,
+    /// Whether this shell was reached over SSH.
+    pub remote: bool,
+    /// The user's number, which an administrator can give to `loginctl` as it is.
+    pub uid: u32,
+}
+
+impl Machine {
+    /// Reads this machine.
+    #[must_use]
+    pub fn read() -> Self {
+        let set = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+        let session_type = std::env::var("XDG_SESSION_TYPE").ok();
+        Self {
+            battery: battery_present(),
+            desktop: cfg!(target_os = "macos")
+                || desktop_named(
+                    set("DISPLAY"),
+                    set("WAYLAND_DISPLAY"),
+                    session_type.as_deref(),
+                ),
+            remote: set("SSH_CONNECTION") || set("SSH_TTY"),
+            uid: kr_ipc::paths::current_uid(),
+        }
+    }
+}
+
+/// Whether the names a Linux session carries say that it is a desktop one.
+#[must_use]
+pub fn desktop_named(display: bool, wayland: bool, session_type: Option<&str>) -> bool {
+    display || wayland || matches!(session_type, Some("x11" | "wayland" | "mir"))
+}
+
+/// Whether the power-supply folder `root` lists a battery that belongs to the computer: a supply of
+/// the type `Battery` whose scope is not `Device` (a phone or a mouse on a cable).
+#[must_use]
+pub fn battery_in(root: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let said = |file: &str| {
+            std::fs::read_to_string(entry.path().join(file))
+                .ok()
+                .map(|text| text.trim().to_owned())
+        };
+        said("type").as_deref() == Some("Battery") && said("scope").as_deref() != Some("Device")
+    })
+}
+
+/// Whether the computer has a battery. The one place setup asks the system: the supply folder on
+/// Linux, and on macOS `pmset -g batt`.
+fn battery_present() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        battery_in(Path::new("/sys/class/power_supply"))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        pmset_batt().is_some_and(|text| text.contains("InternalBattery"))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        false
+    }
+}
+
+/// What `pmset -g batt` prints, read within five seconds. It is the one place setup starts an
+/// outside program, with a fixed argument list.
+#[cfg(target_os = "macos")]
+fn pmset_batt() -> Option<String> {
+    let mut child = Command::new("/usr/bin/pmset")
+        .args(["-g", "batt"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let reader = child.stdout.take().map(|pipe| {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let _ = pipe.take(8192).read_to_end(&mut bytes);
+            bytes
+        })
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Ok(None) | Err(_) => {
+                // This process's own child, not collected yet.
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    reader
+        .and_then(|reader| reader.join().ok())
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// Starts the host's daemon with no session, where none answers yet.
+pub(super) fn start_daemon(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
+    if surface.invoke(&Call::PowerShow).ok {
+        surface.say(&Shown::said("   the host's daemon already answers"));
+        return Outcome::AlreadyDone;
+    }
+    if host.macos && host.machine.remote {
+        surface.say(&Shown::said(
+            "   You are connected over SSH. On a Mac the host's keys are in the login keychain, \
+             which a remote shell cannot use, so the daemon's start may fail at its first key. If \
+             it does, run `kr setup` again in Terminal on the Mac itself.",
+        ));
+    }
+    let question = Shown::said("   Start the host's daemon now?");
+    if !goes_ahead(Step::Start, plan, surface, &question) {
+        return Outcome::Declined;
+    }
+    act(surface, &Call::Restart)
+}
