@@ -124,6 +124,8 @@ pub mod wait;
 pub mod windows;
 pub mod workflow;
 pub mod workspace;
+#[cfg(unix)]
+pub mod writers;
 
 pub use crate::error::{CliError, Result};
 
