@@ -7045,3 +7045,71 @@ fn a_listed_file_holds_exactly_its_listed_lines() {
         "{elsewhere:?}"
     );
 }
+
+/// The scheduled workflows leave the hosted macOS runners to a landing run: each has a first job
+/// that runs the wait script's self-test and then the wait, with a read-only token and the event
+/// that started the run, and every macOS job `needs` it. Those jobs run whatever the wait came
+/// to, so a fault in the wait never costs a night's run, and the wait step's limit is over the
+/// script's own bound, so the script ends first and says why.
+#[test]
+fn the_scheduled_workflows_wait_for_a_landing_run_before_their_macos_jobs() {
+    let script = fs::read_to_string(repository().join("scripts/wait-for-core-ci.sh"))
+        .expect("the wait script");
+    let bound: u32 = script
+        .lines()
+        .find_map(|line| line.split("KR_WAIT_MAX_SECONDS:-").nth(1))
+        .and_then(|rest| rest.split('}').next())
+        .and_then(|digits| digits.parse().ok())
+        .expect("the script's default bound");
+    for (file, macos_job) in [
+        ("conformance.yml", "macos"),
+        ("release-baselines.yml", "floors"),
+    ] {
+        let workflow = fs::read_to_string(repository().join(".github/workflows").join(file))
+            .expect("a workflow");
+        let wait = job(&workflow, "wait-for-core-ci");
+        let lines: Vec<&str> = wait.lines().map(str::trim).collect();
+        for needed in [
+            "actions: read",
+            "contents: read",
+            "GH_TOKEN: ${{ github.token }}",
+            "KR_WAIT_EVENT: ${{ github.event_name }}",
+            "run: bash scripts/wait-for-core-ci.sh --self-test",
+            "run: bash scripts/wait-for-core-ci.sh",
+        ] {
+            assert!(
+                lines.contains(&needed),
+                "the wait job of {file} has no line `{needed}`"
+            );
+        }
+        assert!(
+            !wait.contains("write"),
+            "the wait job of {file} takes a permission to write"
+        );
+        let steps = steps_of(&wait);
+        let waiting = steps
+            .iter()
+            .find(|step| {
+                step.lines()
+                    .any(|line| line.trim() == "run: bash scripts/wait-for-core-ci.sh")
+            })
+            .unwrap_or_else(|| panic!("the wait job of {file} has no step that waits"));
+        let limit: u32 = value_at(waiting, 8, "timeout-minutes")
+            .and_then(|value| value.parse().ok())
+            .unwrap_or_else(|| panic!("the waiting step of {file} has no limit"));
+        assert!(
+            limit * 60 > bound,
+            "the waiting step of {file} ends at {limit} minutes, before the script's bound of {bound} seconds"
+        );
+        let head = header(&job(&workflow, macos_job));
+        assert_eq!(
+            value_at(&head, 4, "needs").as_deref(),
+            Some("wait-for-core-ci"),
+            "the {macos_job} job of {file} does not wait for the wait job"
+        );
+        assert!(
+            value_at(&head, 4, "if").is_some_and(|condition| condition.contains("!cancelled()")),
+            "the {macos_job} job of {file} does not run when the wait job fails"
+        );
+    }
+}
