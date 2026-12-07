@@ -769,27 +769,29 @@ fn answer(status: PairStatus, candidate: Option<PairCandidateView>) -> PairStatu
 #[test]
 fn the_device_that_waits_is_named_and_its_value_is_not_shown() {
     let invitation_id = InvitationId::new(kr_ipc::new_uuid());
-    let value = "f3c146fd";
-    let lines = device_lines(invitation_id, &waiting_status(value, "Kitchen Pixel"));
-    let shown = lines
-        .iter()
-        .map(|line| line.text().to_owned())
-        .collect::<Vec<_>>()
-        .join("\n");
-    // Compared as `same_value` compares: ignoring case, spaces and hyphens.
-    let normal: String = shown
-        .chars()
-        .filter(|character| !character.is_whitespace() && *character != '-')
-        .flat_map(char::to_lowercase)
-        .collect();
-    assert!(
-        !normal.contains(value),
-        "the verification value stands in what the person is shown: {shown}"
-    );
-    assert!(
-        shown.contains("Kitchen Pixel"),
-        "the device is named: {shown}"
-    );
+    // More than one value, so that a value of the case's own cannot stand in for the host's.
+    for value in ["f3c146fd", "0a9b77de"] {
+        let lines = device_lines(invitation_id, &waiting_status(value, "Kitchen Pixel"));
+        let shown = lines
+            .iter()
+            .map(|line| line.text().to_owned())
+            .collect::<Vec<_>>()
+            .join("\n");
+        // Compared as `same_value` compares: ignoring case, spaces and hyphens.
+        let normal: String = shown
+            .chars()
+            .filter(|character| !character.is_whitespace() && *character != '-')
+            .flat_map(char::to_lowercase)
+            .collect();
+        assert!(
+            !normal.contains(value),
+            "the verification value stands in what the person is shown: {shown}"
+        );
+        assert!(
+            shown.contains("Kitchen Pixel"),
+            "the device is named: {shown}"
+        );
+    }
 }
 
 /// Only the host's code for an unknown invitation says that nothing is open. Any other refusal, and
