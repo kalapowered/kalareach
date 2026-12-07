@@ -904,6 +904,8 @@ test.describe('reading once it is listening', () => {
     await expect(connection).toHaveText('In contact with this host')
     await expect(page.getByRole('button', { name: 'Sign in' })).toBeVisible()
     await page.getByRole('button', { name: /^Needs you/ }).click()
+    // A failed action is a note of the place, drawn under its All filter beside the decisions.
+    await page.getByRole('button', { name: 'All', exact: true }).click()
     await expect(page.locator('[data-kind="failed_action"]')).toBeVisible()
     await page.screenshot({ path: shotFor('phone-13.02-after-answer'), fullPage: true })
   })
