@@ -87,6 +87,19 @@ pub const CLOCK_WORD: &str = "clock";
 /// What a person types to end the host's exclusive organisation management at the terminal.
 pub const END_WORD: &str = "end";
 
+/// What the command says when the value typed for the new device is not the one this host sees.
+const WRONG_VALUE: &str = "that is not the verification value this host sees, so the device was \
+                           not approved";
+
+/// Whether `error` is the refusal of a typed verification value that did not match.
+pub(crate) fn typed_value_was_wrong(error: &CliError) -> bool {
+    matches!(
+        error,
+        CliError::ServiceRefused { error, .. }
+            if error.code == ErrorCode::OwnerConfirmationRequired && error.message == WRONG_VALUE
+    )
+}
+
 /// The most of one typed line the command reads.
 const MAX_TYPED_LINE: u64 = 256;
 
@@ -496,10 +509,7 @@ impl Ceremony<'_> {
                     "Type the verification value the new device shows: "
                 ))?;
                 if !same_value(&typed, &candidate.verification_value) {
-                    return Err(not_confirmed(
-                        "that is not the verification value this host sees, so the device was not \
-                         approved",
-                    ));
+                    return Err(not_confirmed(WRONG_VALUE));
                 }
             }
             Self::EstablishClock { reading_ms } => {
@@ -1033,6 +1043,37 @@ pub fn describe_invitation(
     draw: bool,
     environment: Option<EnvironmentId>,
 ) -> Result<Vec<Line>> {
+    invitation_lines(invited, now_ms, draw, Next::Commands(environment))
+}
+
+/// What an invitation's description says after the invitation itself.
+#[derive(Clone, Copy)]
+enum Next {
+    /// The commands that reserve a code elsewhere and approve the device, naming the environment the
+    /// person named when they issued it.
+    Commands(Option<EnvironmentId>),
+    /// Nothing: the guided pairing approves the device itself.
+    Nothing,
+}
+
+/// Shows an invitation as the guided pairing shows it: as `kr pair invite` shows it, without the
+/// commands that approve the device by hand.
+fn show_guided_invitation(invited: &PairInviteResult) -> Result<()> {
+    output::lines(&invitation_lines(
+        invited,
+        kr_ipc::now_ms().get(),
+        true,
+        Next::Nothing,
+    )?);
+    Ok(())
+}
+
+fn invitation_lines(
+    invited: &PairInviteResult,
+    now_ms: u64,
+    draw: bool,
+    next: Next,
+) -> Result<Vec<Line>> {
     let mut lines = vec![stdout_line!(
         "Invitation {}, open {}.",
         invited.invitation_id,
@@ -1049,21 +1090,24 @@ pub fn describe_invitation(
                 Asked::text(Request::Invitation, code.as_str()),
                 Shown::address(rendezvous_origin.as_str())
             ));
-            lines.push(match environment {
-                Some(environment) => stdout_line!(
-                    "To reserve a code at another rendezvous origin, cancel this invitation with \
-                     kr pair cancel {} --environment {}, then run kr pair invite again with \
-                     --origin <address> --environment {}.",
-                    invited.invitation_id,
-                    environment,
-                    environment
-                ),
-                None => stdout_line!(
-                    "To reserve a code at another rendezvous origin, cancel this invitation with \
-                     kr pair cancel {}, then run kr pair invite again with --origin <address>.",
-                    invited.invitation_id
-                ),
-            });
+            if let Next::Commands(environment) = next {
+                lines.push(match environment {
+                    Some(environment) => stdout_line!(
+                        "To reserve a code at another rendezvous origin, cancel this invitation \
+                         with kr pair cancel {} --environment {}, then run kr pair invite again \
+                         with --origin <address> --environment {}.",
+                        invited.invitation_id,
+                        environment,
+                        environment
+                    ),
+                    None => stdout_line!(
+                        "To reserve a code at another rendezvous origin, cancel this invitation \
+                         with kr pair cancel {}, then run kr pair invite again with --origin \
+                         <address>.",
+                        invited.invitation_id
+                    ),
+                });
+            }
             lines.push(stdout_line!(
                 "Enter the code on the new device, or scan this QR code with it:"
             ));
@@ -1081,17 +1125,19 @@ pub fn describe_invitation(
             lines.push(stdout_line!("{}", Asked::text(Request::Invitation, &line)));
         }
     }
-    lines.push(stdout_line!(
-        "When the new device shows its verification value, approve it with:"
-    ));
-    lines.push(match environment {
-        Some(environment) => stdout_line!(
-            "  kr pair confirm {} --environment {}",
-            invited.invitation_id,
-            environment
-        ),
-        None => stdout_line!("  kr pair confirm {}", invited.invitation_id),
-    });
+    if let Next::Commands(environment) = next {
+        lines.push(stdout_line!(
+            "When the new device shows its verification value, approve it with:"
+        ));
+        lines.push(match environment {
+            Some(environment) => stdout_line!(
+                "  kr pair confirm {} --environment {}",
+                invited.invitation_id,
+                environment
+            ),
+            None => stdout_line!("  kr pair confirm {}", invited.invitation_id),
+        });
+    }
     Ok(lines)
 }
 
