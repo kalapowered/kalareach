@@ -184,7 +184,10 @@ pub const fn result_content(method: Method) -> ResultContent {
         Method::ActionCancel => Receipt,
         Method::SessionCreate | Method::SessionRename => SessionMetadata,
         Method::SessionClose => SessionDescription,
-        Method::QuestionCreate | Method::QuestionCancelOwn | Method::AlertCreate => Source,
+        Method::QuestionCreate
+        | Method::QuestionCancelOwn
+        | Method::AlertCreate
+        | Method::AgentSignalSet => Source,
         Method::GrantCreate
         | Method::VoiceDelegate
         | Method::ShellLaunchCommandsSave

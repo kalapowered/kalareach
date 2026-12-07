@@ -106,6 +106,9 @@ pub struct Evidence {
     pub question_open: bool,
     /// An instance is running a turn.
     pub turn_running: bool,
+    /// What the agents' hook signals say, where an agent has told the worker anything: a wait
+    /// over work.
+    pub signal: Option<crate::signals::Evidence>,
 }
 
 /// What holds the session's terminal.
@@ -140,7 +143,9 @@ pub fn describe(evidence: Evidence, holder: &Holder) -> Application {
         Some(ApplicationState::AwaitingApproval)
     } else if evidence.question_open {
         Some(ApplicationState::AwaitingInput)
-    } else if evidence.turn_running {
+    } else if evidence.signal == Some(crate::signals::Evidence::Blocked) {
+        Some(ApplicationState::AwaitingApproval)
+    } else if evidence.turn_running || evidence.signal == Some(crate::signals::Evidence::Working) {
         Some(ApplicationState::AgentBusy)
     } else if matches!(holder, Holder::Program(_)) {
         None
@@ -349,6 +354,15 @@ impl Producer {
                 || held.evidence.turn_running != turn_running;
             held.evidence.approval_pending = approval_pending;
             held.evidence.turn_running = turn_running;
+            changed
+        });
+    }
+
+    /// Takes what the agents' hook signals say now: a wait over work, or nothing.
+    pub fn observe_signals(&self, signal: Option<crate::signals::Evidence>) {
+        self.join(|held| {
+            let changed = held.evidence.signal != signal;
+            held.evidence.signal = signal;
             changed
         });
     }
@@ -957,7 +971,7 @@ const fn working_directory_of(_pid: u32) -> Option<std::path::PathBuf> {
 /// Returns the process the foreground group is named after, or the first of the root shell's
 /// children left in it.
 #[cfg(unix)]
-fn leader_of(foreground: &crate::broker::adoption::Foreground) -> Option<u32> {
+pub(crate) fn leader_of(foreground: &crate::broker::adoption::Foreground) -> Option<u32> {
     let group = u32::try_from(foreground.group).ok()?;
     // The leader is the process the group is named after, and asking for it is a few reads; listing
     // the group is the way to find a stand-in once the leader has gone.
