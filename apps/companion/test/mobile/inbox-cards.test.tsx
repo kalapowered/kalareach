@@ -175,8 +175,8 @@ describe('a host that cannot be reached', () => {
     })
     // It is told in the view the person opens on, where what waits is.
     const contact = await screen.findByTestId('inbox-contact')
-    expect(contact).toHaveAttribute('data-kind', 'disconnected')
-    expect(contact).toHaveAttribute('data-tone', 'muted')
+    expect(contact.getAttribute('data-kind')).toBe('disconnected')
+    expect(contact.getAttribute('data-tone')).toBe('muted')
     expect(contact).toHaveTextContent('studio is out of contact')
     expect(contact).toHaveTextContent('may still be running')
     expect(contact.textContent?.toLowerCase()).not.toMatch(/failed|stuck|crashed|hung/)
