@@ -1,23 +1,123 @@
-//! `kr host uninstall`: removing what the host added.
+//! `kr host uninstall`: removes what this host added, in one command, and keeps a person's data
+//! unless they ask for it to go.
+//!
+//! Uninstall replays records. Each remover works from the record of the integration it undoes (the
+//! login item's, the service definition's, setup's, the shell entries', the terminal profile's),
+//! takes out what that record says kr wrote and keeps what a person changed since, and names every
+//! file it leaves. A path outside the recorded installation is refused, and so is a link that
+//! would redirect a removal. Without `--yes` the command shows its plan and changes nothing.
+//!
+//! The removers run in the order of [`Remover::ORDER`]: the sessions end first (only where the
+//! person asked), the login item and the service definition go by their records while the daemon
+//! still runs, the daemon stops, and then the shell entry, the search path block, the terminal
+//! profile and the release store go.
+
+#[cfg(unix)]
+mod path_block;
+#[cfg(unix)]
+mod removal;
+#[cfg(unix)]
+mod sessions;
+#[cfg(unix)]
+mod store;
 
 use kr_client::shown::Shown;
 use kr_ipc::paths::HostPaths;
 
 use crate::cli::UninstallArguments;
-use crate::error::{CliError, Result};
+#[cfg(not(unix))]
+use crate::error::CliError;
+use crate::error::Result;
 use crate::report::Completion;
+
+/// One thing uninstall takes away.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Remover {
+    /// The live sessions, which end only where the person asked.
+    Sessions,
+    /// The login item.
+    LoginItem,
+    /// The service definition and the boot start it carries.
+    ServiceDefinition,
+    /// Lingering, which is offered and never taken without a yes.
+    Lingering,
+    /// The control daemon, and the check that no session of the store still runs.
+    Daemon,
+    /// The shell entry.
+    ShellEntry,
+    /// The search path block.
+    PathBlock,
+    /// The terminal profile.
+    TerminalProfile,
+    /// The release store.
+    Store,
+}
+
+impl Remover {
+    /// Every remover, in the order they run. The agents' hook entries join here, between the
+    /// sessions and the login item, while the daemon still runs: one line in this list and one
+    /// arm where the removers are carried out.
+    pub const ORDER: [Self; 9] = [
+        Self::Sessions,
+        Self::LoginItem,
+        Self::ServiceDefinition,
+        Self::Lingering,
+        Self::Daemon,
+        Self::ShellEntry,
+        Self::PathBlock,
+        Self::TerminalProfile,
+        Self::Store,
+    ];
+
+    /// What a person is told it is called.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Sessions => "sessions",
+            Self::LoginItem => "login item",
+            Self::ServiceDefinition => "service definition",
+            Self::Lingering => "lingering",
+            Self::Daemon => "control daemon",
+            Self::ShellEntry => "shell entry",
+            Self::PathBlock => "search path block",
+            Self::TerminalProfile => "terminal profile",
+            Self::Store => "release store",
+        }
+    }
+}
+
+/// Why uninstall does not run, where it does not: it changes one user's own files, so root, which
+/// has none of its own to remove, is refused before anything is read.
+#[must_use]
+pub fn refusal(root: bool) -> Option<Shown> {
+    root.then(|| {
+        Shown::said(
+            "kr host uninstall removes what your own account's host added, so it does not run as \
+             root. Run it again as the user the host belongs to.",
+        )
+    })
+}
 
 /// Runs `kr host uninstall`.
 ///
 /// # Errors
 ///
-/// Fails with a refusal that says the command is not built yet.
+/// Fails with a refusal for root and for a system without a host, and before anything is removed
+/// where the sessions cannot be read or are live and the person did not ask to end them.
 pub async fn remove_host(
-    _paths: &HostPaths,
-    _arguments: &UninstallArguments,
-    _json: bool,
+    paths: &HostPaths,
+    arguments: &UninstallArguments,
+    json: bool,
 ) -> Result<Completion> {
-    Err(CliError::Other(Shown::said(
-        "kr host uninstall is not built yet",
-    )))
+    #[cfg(unix)]
+    {
+        removal::remove_host(paths, arguments, json).await
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (paths, arguments, json);
+        Err(CliError::Usage(Shown::said(
+            "the host runs on macOS and on Linux, so this system has nothing to uninstall",
+        )))
+    }
 }

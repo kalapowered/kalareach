@@ -1706,6 +1706,13 @@ pub struct UninstallArguments {
     /// host's pairings and keys go with them.
     #[arg(long)]
     pub purge: bool,
+    /// The release store a copy of this program removes after the first run has handed over to
+    /// it. The first run passes it; nothing else needs it.
+    #[arg(long, hide = true, value_name = "STORE")]
+    pub finish_store: Option<std::path::PathBuf>,
+    /// That the first run left something as it was, so that the copy's exit status says so too.
+    #[arg(long, hide = true, requires = "finish_store")]
+    pub finish_left: bool,
 }
 
 /// `kr host policy`.
