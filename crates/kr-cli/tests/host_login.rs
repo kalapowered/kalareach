@@ -632,6 +632,11 @@ fn the_inspection_reports_what_the_manager_says_of_the_enable_not_what_the_recor
         "the manager says the unit is enabled: {}",
         shown.said
     );
+    assert!(
+        compact(&shown.said).contains("\"manager\":true"),
+        "the command says that a user manager answers: {}",
+        shown.said
+    );
     // An enable that failed or was ended: the record still has the choice, and the manager does
     // not say that the unit is enabled.
     fs::remove_file(world.units.join("default.target.wants").join(&name)).expect("no link");
