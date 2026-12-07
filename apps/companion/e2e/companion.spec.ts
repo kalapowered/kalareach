@@ -2301,7 +2301,7 @@ async function withLabelFace(page: Page, rule: string): Promise<void> {
 // KR-REQ-13.19: the tab bar names each destination whole at a person's own text size. With text too
 // large for four labels side by side, the tabs take two rows of two, or a row each where two columns
 // still cut a label, and no label runs into another or out of its own tab. Each tab stays the platform's target, and the tabs read in their order.
-// KR-REQ-13.09: the phone's destinations are Attention, Sessions, Hosts and Account, in that order.
+// KR-REQ-13.09: the phone's destinations are Needs you, Sessions and Computers, in that order.
 test.describe("the phone's tab bar", () => {
   // The letters as the system sets them, then as a face whose bold is much wider than its regular,
   // which the label of the tab the person is on is set in (its letters are spaced wider wherever the
@@ -2326,7 +2326,7 @@ test.describe("the phone's tab bar", () => {
         ? `:root .m-tab[aria-current='page'] .m-tab-label, :root .m-tab-label::after, :root .m-tabbar[data-measuring] .m-tab-label { letter-spacing: ${face.em}em; }`
         : `:root .m-tab-label { letter-spacing: ${face.em}em; }`
 
-  /** A form the bar is laid out in: four tabs side by side, two rows of two, or a tab to a row. */
+  /** A form the bar is laid out in: three tabs side by side, two rows (two tabs, then one), or a tab to a row. */
   type Form = 'row' | 'pairs' | 'column'
 
   /** A box in the page, as the four lines that bound it. */
@@ -2403,7 +2403,7 @@ test.describe("the phone's tab bar", () => {
   const crowding = (seen: BarLayout, width: number, at: string, beside: boolean): string[] => {
     const problems: string[] = []
     // A bar read as empty, or with the count on another tab, would pass every check below.
-    if (seen.tabs.length !== 4) problems.push(`${at}: the bar was read with ${seen.tabs.length} tabs`)
+    if (seen.tabs.length !== 3) problems.push(`${at}: the bar was read with ${seen.tabs.length} tabs`)
     if (seen.badge?.tab !== 0) problems.push(`${at}: the count is on tab ${(seen.badge?.tab ?? -1) + 1}, not the first`)
     for (const [index, tab] of seen.tabs.entries()) {
       const { word, name, glyph } = tab
@@ -2500,8 +2500,8 @@ test.describe("the phone's tab bar", () => {
     readonly covers: string
   }
 
-  // The bar takes the first of three forms in which every label shows whole: four tabs side by side
-  // (row), two rows of two (pairs), or a tab to a row (column). Which form a screen, a text size and a
+  // The bar takes the first of three forms in which every label shows whole: three tabs side by side
+  // (row), two rows (pairs), or a tab to a row (column). Which form a screen, a text size and a
   // face lead to follows the widths of the platform's system font, which differ from one platform to
   // the next, so each case is chosen for the form it shows, and asserts that form where the Mac's font
   // and the Linux runner's DejaVu Sans agree on it. The bar's size follows the chrome unit, which stops
@@ -5030,7 +5030,7 @@ test.describe("the phone's field above a keyboard the platform panned the page f
       // Away from the session while the keyboard is still up: what the destination opens on is not
       // scrolled by what the session did. The tab bar is under the keyboard, so the tab is pressed
       // as a pointer would press it, not scrolled to.
-      await page.getByRole('button', { name: 'Attention' }).dispatchEvent('click')
+      await page.getByRole('button', { name: /^Needs you/ }).dispatchEvent('click')
       await expect(page.locator('.m-session')).toHaveCount(0)
       expect(
         await page.evaluate(() => {
