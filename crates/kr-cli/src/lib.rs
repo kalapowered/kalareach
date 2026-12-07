@@ -46,6 +46,10 @@
 //! | [`shell`] | `kr shell`: the guarded startup entries and what the integration resolved to |
 //! | [`unknown`] | A mutation whose outcome the host did not establish: the command names the action and sends it no more |
 //! | [`update`] | `kr host install`, `kr host update` and `kr host versions`: the releases this host keeps side by side |
+//! | [`update_notice`] | The one line that says a newer host release is out |
+//! | [`restore`] | `kr restore`: bringing back the sessions a restart ended |
+//! | [`agent_hook`] | `kr agent hook`: the call an agent makes into a session |
+//! | [`wait`] | `kr wait`: waiting for a command in a session to finish |
 //! | [`barrier`] | The lock a command takes before it writes a stored record, which an update holds across its check of the stores and its switch |
 //! | [`output`] | Everything written on standard output, and the only writer there |
 //! | [`report`] | Text for people and the `--json` shapes |
@@ -54,6 +58,7 @@
 
 pub mod account;
 pub mod action;
+pub mod agent_hook;
 pub mod answer;
 pub mod attach;
 pub mod backup;
@@ -97,6 +102,7 @@ pub mod repair;
 pub mod report;
 pub mod resolve;
 pub mod restart_launch;
+pub mod restore;
 pub mod secret_input;
 pub mod service_manager;
 pub mod session;
@@ -111,7 +117,9 @@ pub mod terminal_profile;
 pub mod uninstall;
 pub mod unknown;
 pub mod update;
+pub mod update_notice;
 pub mod voice_credential;
+pub mod wait;
 pub mod windows;
 pub mod workflow;
 pub mod workspace;

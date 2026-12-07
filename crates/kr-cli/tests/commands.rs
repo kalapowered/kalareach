@@ -13,7 +13,7 @@
 use std::process::{Command, Output, Stdio};
 
 use clap::{CommandFactory as _, Parser as _};
-use kr_cli::cli::{Cli, Command as Parsed, ExternalCommand, PairCommand};
+use kr_cli::cli::{Cli, Command as Parsed, ExternalCommand, PairArguments, PairCommand};
 use serde_json::Value;
 
 mod support;
@@ -454,8 +454,9 @@ fn a_short_form_names_its_command_and_the_families_have_none() {
             long.join(" ")
         );
     }
-    let Parsed::Pair(PairCommand::Status(status)) =
-        parse(&["p", "status", UUID]).expect("parses").command
+    let Parsed::Pair(PairArguments {
+        command: Some(PairCommand::Status(status)),
+    }) = parse(&["p", "status", UUID]).expect("parses").command
     else {
         panic!("kr p status is kr pair status");
     };
