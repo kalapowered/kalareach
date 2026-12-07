@@ -62,7 +62,7 @@ serde_json.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
 
 # The workspace forbids unsafe code, which a crate that asks the kernel directly cannot honour. This
-# crate denies it instead and allows it in exactly eighteen modules, each of which says why:
+# crate denies it instead and allows it in exactly nineteen modules, each of which says why:
 # `clock::windows` (the interrupt-time counter), `paths::windows` (owner-only access-control lists),
 # `paths::account` (the system's account database, which a directory-service account is only in),
 # `identity::process_times` (a process's creation time, whether it has exited, and ending it),
@@ -78,7 +78,8 @@ tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
 # sealed release), `conditions::windows` (the power status and the thermal zones' performance
 # counters), `conditions::macos` (the system's thermal pressure level), `memory_limit` (a job
 # object that limits a process's committed memory) and `background::platform` (the I/O class of a
-# thread or a process, a process's priority class, and the priority the kernel holds for a thread). Nothing else in this crate may relax the
+# thread or a process, a process's priority class, and the priority the kernel holds for a thread)
+# and `volume::platform` (the UUID of a volume and the list of mounts, on macOS). Nothing else in this crate may relax the
 # rule.
 [lints.rust]
 missing_docs = "warn"

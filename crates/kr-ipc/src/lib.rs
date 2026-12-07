@@ -86,6 +86,7 @@ pub mod starter;
 #[cfg(feature = "testing")]
 pub mod testing;
 pub mod verify;
+pub mod volume;
 
 pub use crate::error::{IpcError, Result};
 
