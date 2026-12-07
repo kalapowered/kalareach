@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use kr_client::shown;
 use kr_client::shown::Shown;
 use serde::{Deserialize, Serialize};
 
@@ -252,9 +253,9 @@ impl Plan {
     }
 }
 
-/// What setup recorded in the state directory: the steps whose work stands, and the profile file
-/// that holds the search path block. It is a summary for the person and for "already done"; no
-/// removal works from it, because each integration keeps a record of its own.
+/// What setup recorded in the state directory: the steps whose work stands, and the files that
+/// hold the search path block. It is a summary for the person and for "already done"; no removal
+/// works from it, because each integration keeps a record of its own.
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Record {
     /// The record's format.
@@ -263,51 +264,157 @@ pub struct Record {
     /// The steps whose work stands, each with the word of its outcome.
     #[serde(default)]
     pub steps: BTreeMap<String, String>,
-    /// The profile file that holds the search path block.
+    /// The files that hold the search path block.
     #[serde(default)]
-    pub path_file: Option<PathBuf>,
+    pub path_files: Vec<PathBuf>,
 }
+
+/// What reading the record found.
+pub enum Loaded {
+    /// No record is there.
+    Absent,
+    /// A record of this format.
+    Found(Record),
+    /// A record that a newer `kr` wrote, with its version: setup does not rewrite it.
+    Newer(u32),
+    /// A record that cannot be used, and why: setup treats it as absent.
+    Damaged(Shown),
+}
+
+/// What keeping the record came to.
+pub enum Wrote {
+    /// There was nothing new to keep, and nothing was written.
+    Unchanged,
+    /// The record was written; the words say what was done to the state directory, where
+    /// anything was.
+    Written(Option<Shown>),
+}
+
+/// The most of the record that setup reads.
+const RECORD_LIMIT: u64 = 64 * 1024;
+
+/// The words a step's work stands in: what [`Record::note`] writes.
+const STANDING: [&str; 2] = ["done", "already done"];
+
+/// The count that keeps every temporary name of this process apart.
+static TEMPORARIES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 impl Record {
     /// The file the record is kept in, in the state directory.
     pub const FILE: &'static str = "setup.json";
 
-    /// Reads the record. A record that is missing or cannot be read is an empty one.
+    /// The format that this build writes and reads.
+    pub const VERSION: u32 = 1;
+
+    /// Reads the record: bounded, and without following a link at its name. Steps that this build
+    /// does not know, and values that are not one of the words of a step whose work stands, are
+    /// not carried on.
     #[must_use]
-    pub fn read(state_root: &Path) -> Self {
-        std::fs::read(state_root.join(Self::FILE))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
+    pub fn read(state_root: &Path) -> Loaded {
+        let path = state_root.join(Self::FILE);
+        let damaged = |why: Shown| {
+            Loaded::Damaged(shown!(
+                "the setup record {} could not be used ({}); setup goes on as if there were none",
+                Shown::root(&path),
+                why
+            ))
+        };
+        match std::fs::symlink_metadata(&path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Loaded::Absent,
+            Err(error) => return damaged(Shown::io(&error)),
+            Ok(metadata) if !metadata.is_file() => {
+                return damaged(Shown::said("it is not a regular file"));
+            }
+            Ok(_) => {}
+        }
+        let bytes = match read_record_file(&path) {
+            Ok(bytes) => bytes,
+            Err(error) => return damaged(Shown::io(&error)),
+        };
+        if bytes.len() as u64 > RECORD_LIMIT {
+            return damaged(Shown::said("it is too large"));
+        }
+        let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+            return damaged(Shown::said("it is not JSON"));
+        };
+        let version = value.get("version").and_then(serde_json::Value::as_u64);
+        match version {
+            Some(version) if version > u64::from(Self::VERSION) => {
+                return Loaded::Newer(u32::try_from(version).unwrap_or(u32::MAX));
+            }
+            Some(version) if version == u64::from(Self::VERSION) => {}
+            _ => return damaged(Shown::said("it has no version that this build knows")),
+        }
+        let Ok(mut record) = serde_json::from_value::<Self>(value) else {
+            return damaged(Shown::said("it does not have the form of a setup record"));
+        };
+        record.steps.retain(|step, word| {
+            Step::from_id(step).is_some() && STANDING.contains(&word.as_str())
+        });
+        record.path_files.retain(|file| file.is_absolute());
+        Loaded::Found(record)
     }
 
-    /// Writes the record, whole, and replaces the old one in one step.
+    /// Writes the record, whole, and replaces the old one in one step: a temporary file with a
+    /// name of its own, made exclusively and owner only, is written and synced, then renamed over
+    /// the record, and the directory is synced. A state directory that is a link, that belongs to
+    /// another user or that is not a directory is refused. A directory that others can use is
+    /// tightened, and the words that say so come back.
     ///
     /// # Errors
     ///
-    /// Says that the record could not be written.
-    pub fn write(&self, state_root: &Path) -> Result<(), Shown> {
+    /// Says that the record could not be written, with its path and the cause.
+    pub fn write(&self, state_root: &Path) -> Result<Option<Shown>, Shown> {
+        let target = state_root.join(Self::FILE);
+        let failed = |why: Shown| {
+            shown!(
+                "the setup record {} could not be written: {}",
+                Shown::root(&target),
+                why
+            )
+        };
         let bytes = serde_json::to_vec(self)
-            .map_err(|_| Shown::said("the setup record could not be made"))?;
-        let partial = state_root.join("setup.json.partial");
-        // The state directory is the host's own, owner only; a first run may be the first to make it.
-        kr_ipc::paths::create_dir_all_owner_only(state_root)
-            .and_then(|()| std::fs::write(&partial, bytes))
-            .and_then(|()| std::fs::rename(&partial, state_root.join(Self::FILE)))
-            .map_err(|_| Shown::said("the setup record could not be written"))
+            .map_err(|_| failed(Shown::said("the record could not be made")))?;
+        let note = prepare_directory(state_root)?;
+        let temporary =
+            write_temporary(state_root, &bytes).map_err(|error| failed(Shown::io(&error)))?;
+        let moved = std::fs::rename(&temporary, &target).and_then(|()| sync_directory(state_root));
+        if let Err(error) = moved {
+            // This process made the temporary file just now, under its own name.
+            let _ = std::fs::remove_file(&temporary);
+            return Err(failed(Shown::io(&error)));
+        }
+        Ok(note)
+    }
+
+    /// Keeps the record where it holds something that `baseline`, the record that this run read,
+    /// did not: a run that has nothing new to keep writes nothing, not even the directory.
+    ///
+    /// # Errors
+    ///
+    /// Says that the record could not be written, as [`Self::write`] does.
+    pub fn keep(&self, baseline: &Self, state_root: &Path) -> Result<Wrote, Shown> {
+        if self == baseline {
+            Ok(Wrote::Unchanged)
+        } else {
+            self.write(state_root).map(Wrote::Written)
+        }
     }
 
     /// Whether the record says the step's work stands.
     #[must_use]
     pub fn holds(&self, step: Step) -> bool {
-        self.steps.contains_key(step.id())
+        self.steps
+            .get(step.id())
+            .is_some_and(|word| STANDING.contains(&word.as_str()))
     }
 
     /// Notes what a step came to: a step whose work stands is recorded, and one that came to
-    /// anything else keeps the record it had.
+    /// anything else keeps the record it had. The check changes nothing, so it leaves nothing to
+    /// keep.
     pub fn note(&mut self, step: Step, outcome: &Outcome) {
-        if outcome.holds() {
-            self.version = 1;
+        if outcome.holds() && step != Step::Check {
+            self.version = Self::VERSION;
             self.steps
                 .insert(step.id().to_owned(), outcome.word().to_owned());
         }
@@ -315,3 +422,128 @@ impl Record {
 }
 
 kr_client::debug_as_name!(Record);
+
+/// Reads the record file, without following a link at its name and without blocking on a file
+/// that is not a regular one.
+fn read_record_file(path: &Path) -> std::io::Result<Vec<u8>> {
+    use std::io::Read as _;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::other("it is not a regular file"));
+    }
+    let mut bytes = Vec::new();
+    file.take(RECORD_LIMIT + 1).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// Makes the state directory ready for the record: a directory that is not there is made owner
+/// only; a link, another user's directory and a file that is not a directory are refused; a
+/// directory that group or others can use is tightened to owner only, and the words say so.
+fn prepare_directory(state_root: &Path) -> Result<Option<Shown>, Shown> {
+    let refuse = |why: Shown| {
+        shown!(
+            "the setup record could not be written: the state directory {} {}",
+            Shown::root(state_root),
+            why
+        )
+    };
+    let metadata = match std::fs::symlink_metadata(state_root) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            kr_ipc::paths::create_dir_all_owner_only(state_root).map_err(|error| {
+                shown!(
+                    "the setup record could not be written: {} could not be made: {}",
+                    Shown::root(state_root),
+                    Shown::io(&error)
+                )
+            })?;
+            return Ok(None);
+        }
+        Err(error) => return Err(refuse(shown!("cannot be read: {}", Shown::io(&error)))),
+        Ok(metadata) => metadata,
+    };
+    if metadata.file_type().is_symlink() {
+        return Err(refuse(Shown::said("is a link, so setup does not use it")));
+    }
+    if !metadata.is_dir() {
+        return Err(refuse(Shown::said("is not a directory")));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+        if metadata.uid() != rustix::process::geteuid().as_raw() {
+            return Err(refuse(Shown::said("belongs to another user")));
+        }
+        if metadata.mode() & 0o077 != 0 {
+            std::fs::set_permissions(state_root, std::fs::Permissions::from_mode(0o700)).map_err(
+                |error| {
+                    refuse(shown!(
+                        "could not be made owner only: {}",
+                        Shown::io(&error)
+                    ))
+                },
+            )?;
+            return Ok(Some(shown!(
+                "the state directory {} could be used by others; setup made it owner only",
+                Shown::root(state_root)
+            )));
+        }
+    }
+    Ok(None)
+}
+
+/// Writes `bytes` to a file in `directory` whose name is made for this call, exclusively and with
+/// owner-only access, and syncs it. The name comes back.
+fn write_temporary(directory: &Path, bytes: &[u8]) -> std::io::Result<PathBuf> {
+    use std::io::Write as _;
+    use std::sync::atomic::Ordering;
+    for _ in 0..16 {
+        let name = format!(
+            ".setup.json.{}.{}.partial",
+            std::process::id(),
+            TEMPORARIES.fetch_add(1, Ordering::Relaxed)
+        );
+        let path = directory.join(name);
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(0o600);
+        }
+        match options.open(&path) {
+            Ok(mut file) => {
+                let written = file.write_all(bytes).and_then(|()| file.sync_all());
+                if let Err(error) = written {
+                    // The file this call made just now.
+                    let _ = std::fs::remove_file(&path);
+                    return Err(error);
+                }
+                return Ok(path);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Err(std::io::Error::other("no free name for the temporary file"))
+}
+
+/// Syncs the directory, so that the rename is kept. A system that cannot sync a directory is
+/// left as it is.
+fn sync_directory(directory: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        std::fs::File::open(directory)?.sync_all()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = directory;
+        Ok(())
+    }
+}

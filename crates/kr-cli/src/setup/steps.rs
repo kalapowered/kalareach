@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 
 use kr_client::shown;
 use kr_client::shown::Shown;
+use kr_shell_integration::host::startup::HomeLayout;
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 
 use super::path;
 use super::plan::{Outcome, Plan, Record, Step};
@@ -171,7 +173,7 @@ impl Call {
 pub struct Ran {
     /// Whether the command ended with success within its bound.
     pub ok: bool,
-    /// What it wrote on its standard output.
+    /// What it wrote on its standard output, up to the bound of the runner.
     pub output: Vec<u8>,
 }
 
@@ -184,16 +186,35 @@ pub trait Surface {
     /// Asks a yes or no question, and gives the answer. `default_yes` is the answer a bare return
     /// gives.
     fn confirm(&self, question: &Shown, default_yes: bool) -> bool;
-    /// Runs one command of this program and waits for it, within a bound. The command's input is
-    /// closed, its output is captured and its errors are dropped.
+    /// Runs one command of this program that only reads, and waits for it, within a bound. The
+    /// command's input is closed, its output is captured and its errors are dropped.
     fn invoke(&self, call: &Call) -> Ran;
-    /// Says a prompt and waits until the person presses Enter.
-    fn pause(&self, prompt: &Shown);
+    /// Runs one command of this program that changes something, and waits for it, within a bound.
+    /// Its own summary lines go to the terminal as the command writes them. Says whether it ended
+    /// with success.
+    fn act(&self, call: &Call) -> bool;
+    /// Says a prompt and waits until the person presses Enter. Says whether Enter came: the end of
+    /// the input, a read error and an interrupt are not an answer.
+    fn pause(&self, prompt: &Shown) -> bool;
     /// Runs one command of this program as ONE child that holds the terminal's own input, output
     /// and errors, and says whether it ended with success. Nothing is piped, and nothing it shows
     /// or reads is captured: a command that the person answers at the keyboard runs this way.
     fn attach(&self, call: &Call) -> bool;
 }
+
+/// Whether this installation has an environment identity yet. Reading it creates nothing, and a
+/// command that would create it is not run before the person says yes.
+#[derive(Clone)]
+pub enum Environment {
+    /// The identity is recorded.
+    Recorded,
+    /// None is recorded: this host has not started anything yet.
+    Absent,
+    /// The record could not be read, and why.
+    Unreadable(Shown),
+}
+
+kr_client::debug_as_name!(Environment);
 
 /// What setup reads of this machine and this person's account.
 #[derive(Clone)]
@@ -202,12 +223,18 @@ pub struct Host {
     pub home: PathBuf,
     /// The file name of the person's shell, where `$SHELL` names one.
     pub shell: Option<String>,
+    /// The home folder as the shell-entry code reads it: with `ZDOTDIR` and `XDG_CONFIG_HOME`.
+    pub layout: HomeLayout,
     /// The directories of the search path, in order.
     pub search_path: Vec<PathBuf>,
     /// The directory that holds the `kr` that setup puts on the search path.
     pub kr_directory: PathBuf,
+    /// Whether this `kr` is a release of a store, so that an update keeps its directory.
+    pub in_store: bool,
     /// The host's state directory, where `setup.json` is kept.
     pub state_root: PathBuf,
+    /// Whether this installation's environment identity is recorded.
+    pub environment: Environment,
     /// Whether this process runs as root.
     pub root: bool,
     /// Whether this is macOS.
@@ -219,6 +246,11 @@ pub struct Host {
 }
 
 kr_client::debug_as_name!(Host);
+
+/// What setup says where it is started as root, and what a refusal before the program's own
+/// admission says.
+pub const ROOT_REFUSAL: &str = "kr setup changes your own account's files, so it does not run \
+                                as root. Run it again as your own user.";
 
 impl Host {
     /// The first file on the search path that is named `program` and can be run.
@@ -234,10 +266,7 @@ impl Host {
     #[must_use]
     pub fn refusal(&self) -> Option<Shown> {
         if self.root {
-            Some(Shown::said(
-                "kr setup changes your own account's files, so it does not run as root. \
-                 Run it again as your own user.",
-            ))
+            Some(Shown::said(ROOT_REFUSAL))
         } else if !self.supported {
             Some(Shown::said(
                 "There is no host for this system in this build: the host runs on macOS and \
@@ -264,7 +293,16 @@ fn is_program(path: &Path) -> bool {
     path.is_file()
 }
 
-/// The `shell status` answer: whether every shell has its entry in place.
+/// Whether two directories are the same one, by their real paths.
+fn same_directory(left: &Path, right: &Path) -> bool {
+    left == right
+        || matches!(
+            (std::fs::canonicalize(left), std::fs::canonicalize(right)),
+            (Ok(left), Ok(right)) if left == right
+        )
+}
+
+/// The `shell status` answer: every shell, and each file of its entry.
 #[derive(Deserialize)]
 struct ShellDocument {
     #[serde(default)]
@@ -274,7 +312,7 @@ struct ShellDocument {
 #[derive(Deserialize)]
 struct ShellOne {
     #[serde(default)]
-    flags: Vec<EntryOne>,
+    entries: Vec<EntryOne>,
 }
 
 #[derive(Deserialize)]
@@ -323,49 +361,32 @@ struct ProfileOne {
     profile: Option<String>,
 }
 
-fn shell_entries_in_place(ran: &Ran) -> bool {
-    ran.ok
-        && serde_json::from_slice::<ShellDocument>(&ran.output).is_ok_and(|document| {
-            !document.shells.is_empty()
-                && document.shells.iter().all(|shell| {
-                    !shell.flags.is_empty() && shell.flags.iter().all(|entry| entry.installed)
-                })
-        })
-}
-
-/// The start the host's configuration chooses, where it chooses one.
-fn chosen_start(ran: &Ran) -> Option<String> {
-    if !ran.ok {
-        return None;
+/// What a status command said, where it ended with success and said a document of the form that
+/// was asked for. Nothing else is an answer.
+fn read<T: DeserializeOwned>(ran: &Ran) -> Option<T> {
+    if ran.ok {
+        serde_json::from_slice(&ran.output).ok()
+    } else {
+        None
     }
-    serde_json::from_slice::<StartupDocument>(&ran.output)
-        .ok()
-        .and_then(|document| document.startup)
-        .and_then(|startup| startup.controller)
 }
 
-fn skill_in_place(ran: &Ran) -> bool {
-    ran.ok
-        && serde_json::from_slice::<SkillDocument>(&ran.output).is_ok_and(|document| {
-            document.ok && document.status.is_some_and(|status| status.installed)
-        })
+/// The outcome of a step whose state could not be read: it does nothing, and says what to run.
+fn unread(call: &Call) -> Outcome {
+    Outcome::Pending(shown!(
+        "could not read what is already done; nothing was changed. Run `{}` when you can",
+        call.retry()
+    ))
 }
 
 /// The terminal programs that are installed and have no profile yet.
-fn terminals_without_profile(ran: &Ran) -> Vec<TerminalId> {
-    if !ran.ok {
-        return Vec::new();
-    }
-    serde_json::from_slice::<ProfileDocument>(&ran.output)
-        .map(|document| {
-            document
-                .terminals
-                .iter()
-                .filter(|one| one.installed && one.profile.as_deref() == Some("none"))
-                .filter_map(|one| TerminalId::parse(&one.terminal))
-                .collect()
-        })
-        .unwrap_or_default()
+fn terminals_without_profile(document: ProfileDocument) -> Vec<TerminalId> {
+    document
+        .terminals
+        .iter()
+        .filter(|one| one.installed && one.profile.as_deref() == Some("none"))
+        .filter_map(|one| TerminalId::parse(&one.terminal))
+        .collect()
 }
 
 /// The words that close a step: its outcome, and what it adds.
@@ -388,7 +409,7 @@ fn goes_ahead(step: Step, plan: &Plan, surface: &dyn Surface, question: &Shown) 
 
 /// Runs one command and turns a failure into the outcome that says what to run by hand.
 fn act(surface: &dyn Surface, call: &Call) -> Outcome {
-    if surface.invoke(call).ok {
+    if surface.act(call) {
         Outcome::Done
     } else {
         Outcome::Failed(shown!(
@@ -414,10 +435,10 @@ pub fn execute(
             .map(|step| (step, Outcome::Refused(reason.clone())))
             .collect();
     }
-    // A person learns of the daily read before the first one: what it tells the site, and both ways
-    // to stop it.
+    // A person learns of the daily read before the first one: where it goes, what it tells the
+    // site, and both ways to stop it.
     surface.say(&Shown::said(
-        "Once a day, an interactive `kr` command reads the update pointer the project publishes. The site sees the address the read comes from and the time of the request, and nothing else is sent.",
+        "Once a day, an interactive `kr` command reads the update pointer that the project publishes at reach.kala.to. The site sees the address the read comes from, the time of the request and a fixed program name.",
     ));
     surface.say(&shown!(
         "To stop it, set `{}` to `off` in the host's configuration, or set `{}=1` for one command.",
@@ -435,12 +456,6 @@ pub fn execute(
         };
         surface.say(&shown!("   {}", closing(&outcome)));
         record.note(step, &outcome);
-        if step == Step::Path {
-            let profile = path::profile(&host.home, host.shell.as_deref(), host.macos);
-            if path::is_in(&profile) {
-                record.path_file = Some(profile.file);
-            }
-        }
         results.push((step, outcome));
     }
     results
@@ -452,13 +467,13 @@ fn run_step(
     host: &Host,
     plan: &Plan,
     surface: &dyn Surface,
-    record: &Record,
+    record: &mut Record,
 ) -> Outcome {
     match step {
         Step::Check => check(host, surface),
-        Step::Path => put_on_path(host, plan, surface),
+        Step::Path => put_on_path(host, plan, surface, record),
         Step::Shell => shell_entry(plan, surface),
-        Step::Startup => choose_start(plan, surface),
+        Step::Startup => choose_start(host, plan, surface),
         Step::Network => join_network(plan, surface, record),
         Step::Agents => connect_agents(host, plan, surface),
         Step::Terminal => add_profile(plan, surface),
@@ -474,6 +489,11 @@ fn check(host: &Host, surface: &dyn Surface) -> Outcome {
         "   kr: {}",
         Shown::root(&host.kr_directory.join("kr"))
     ));
+    if !host.in_store {
+        surface.say(&Shown::said(
+            "   this kr is not part of a store, so the search path block names its own directory, which no update keeps",
+        ));
+    }
     let git = if host.on_path("git").is_some() {
         "Git: found"
     } else if host.macos {
@@ -488,52 +508,92 @@ fn check(host: &Host, surface: &dyn Surface) -> Outcome {
     Outcome::Done
 }
 
-fn put_on_path(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
+fn put_on_path(host: &Host, plan: &Plan, surface: &dyn Surface, record: &mut Record) -> Outcome {
     if let Some(found) = host.on_path("kr")
         && let Some(directory) = found.parent()
     {
+        if same_directory(directory, &host.kr_directory) {
+            surface.say(&shown!(
+                "   kr is already on your search path, in {}",
+                Shown::root(directory)
+            ));
+            return Outcome::AlreadyDone;
+        }
         surface.say(&shown!(
-            "   kr is already on your search path, in {}",
-            Shown::root(directory)
+            "   the kr that your search path finds is in {}, not in {}",
+            Shown::root(directory),
+            Shown::root(&host.kr_directory)
         ));
+    }
+    let path::Choice::Files(files) = path::choose(&host.layout, host.shell.as_deref(), host.macos)
+    else {
+        return Outcome::Pending(shown!(
+            "your shell reads no startup file that setup writes; put {} first on your search path yourself",
+            Shown::root(&host.kr_directory)
+        ));
+    };
+    let mut missing = Vec::new();
+    for profile in &files {
+        match path::is_in(profile, &host.home) {
+            Ok(true) => {}
+            Ok(false) => missing.push(profile),
+            Err(reason) => return Outcome::Failed(reason),
+        }
+    }
+    let named = |profiles: &[&path::Profile]| {
+        Shown::joined(
+            profiles.iter().map(|profile| Shown::root(&profile.file)),
+            " and ",
+        )
+    };
+    let here: Vec<PathBuf> = files.iter().map(|profile| profile.file.clone()).collect();
+    if missing.is_empty() {
+        surface.say(&shown!(
+            "   {} already hold the block",
+            named(&files.iter().collect::<Vec<_>>())
+        ));
+        record.path_files = here;
         return Outcome::AlreadyDone;
     }
-    let profile = path::profile(&host.home, host.shell.as_deref(), host.macos);
-    if path::is_in(&profile) {
-        surface.say(&shown!(
-            "   {} already holds the block",
-            Shown::root(&profile.file)
-        ));
-        return Outcome::AlreadyDone;
-    }
-    let question = shown!(
-        "   Add kr to your search path in {}?",
-        Shown::root(&profile.file)
-    );
+    let question = shown!("   Add kr to your search path in {}?", named(&missing));
     if !goes_ahead(Step::Path, plan, surface, &question) {
         return Outcome::Declined;
     }
-    match path::add(&profile, &host.home, &host.kr_directory) {
-        Ok(path::Added::Written) => {
-            surface.say(&shown!(
-                "   added the block to {}; open a new terminal to use it",
-                Shown::root(&profile.file)
-            ));
-            Outcome::Done
-        }
-        Ok(path::Added::Already) => Outcome::AlreadyDone,
-        Err(reason) => {
-            surface.say(&shown!(
-                "   to do it yourself, put {} on your search path",
-                Shown::root(&host.kr_directory)
-            ));
-            Outcome::Failed(reason)
+    for profile in missing {
+        match path::add(profile, &host.home, &host.kr_directory) {
+            Ok(path::Added::Written) => {
+                surface.say(&shown!(
+                    "   added the block to {}; open a new terminal to use it",
+                    Shown::root(&profile.file)
+                ));
+            }
+            Ok(path::Added::Already) => {}
+            Err(reason) => {
+                surface.say(&shown!(
+                    "   to do it yourself, put {} on your search path",
+                    Shown::root(&host.kr_directory)
+                ));
+                return Outcome::Failed(reason);
+            }
         }
     }
+    record.path_files = here;
+    Outcome::Done
+}
+
+/// Whether every shell that `kr shell status` lists has each file of its entry in place.
+fn entries_in_place(document: &ShellDocument) -> bool {
+    !document.shells.is_empty()
+        && document.shells.iter().all(|shell| {
+            !shell.entries.is_empty() && shell.entries.iter().all(|entry| entry.installed)
+        })
 }
 
 fn shell_entry(plan: &Plan, surface: &dyn Surface) -> Outcome {
-    if shell_entries_in_place(&surface.invoke(&Call::ShellStatus)) {
+    let Some(document) = read::<ShellDocument>(&surface.invoke(&Call::ShellStatus)) else {
+        return unread(&Call::ShellStatus);
+    };
+    if entries_in_place(&document) {
         surface.say(&Shown::said("   the shell entry is already in place"));
         return Outcome::AlreadyDone;
     }
@@ -544,8 +604,28 @@ fn shell_entry(plan: &Plan, surface: &dyn Surface) -> Outcome {
     act(surface, &Call::ShellInstall)
 }
 
-fn choose_start(plan: &Plan, surface: &dyn Surface) -> Outcome {
-    match chosen_start(&surface.invoke(&Call::StartupShow)).as_deref() {
+fn choose_start(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
+    // The command that shows the start finds this installation's environment, and makes it where
+    // it is not there: it is not run before the person says yes, and where no identity is
+    // recorded there is nothing chosen to read.
+    let chosen = match &host.environment {
+        Environment::Absent => None,
+        Environment::Unreadable(reason) => {
+            return Outcome::Pending(shown!(
+                "could not tell whether a start is chosen ({}); nothing was changed. Run `{}` when you can",
+                reason.clone(),
+                Call::StartupStandalone.retry()
+            ));
+        }
+        Environment::Recorded => {
+            let Some(document) = read::<StartupDocument>(&surface.invoke(&Call::StartupShow))
+            else {
+                return unread(&Call::StartupShow);
+            };
+            document.startup.and_then(|startup| startup.controller)
+        }
+    };
+    match chosen.as_deref() {
         Some("standalone") => {
             surface.say(&Shown::said("   the host already starts as standalone"));
             return Outcome::AlreadyDone;
@@ -576,19 +656,27 @@ fn join_network(plan: &Plan, surface: &dyn Surface, record: &Record) -> Outcome 
     if !goes_ahead(Step::Network, plan, surface, &question) {
         return Outcome::Declined;
     }
-    if surface.invoke(&Call::NetworkJoin).ok {
+    if surface.act(&Call::NetworkJoin) {
         Outcome::Done
     } else {
         Outcome::Pending(shown!(
-            "not joined (offline, or a proxy refused); run `{}` when you can",
+            "not joined: `{}` did not finish; run it when you can",
             Call::NetworkJoin.retry()
         ))
     }
 }
 
+/// What the status of one agent said.
+enum Connected {
+    Yes,
+    No,
+    Unread,
+}
+
 fn connect_agents(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
     let (mut found, mut connected, mut already, mut declined) = (0_u32, 0_u32, 0_u32, 0_u32);
     let mut failed = None;
+    let mut unread_call = None;
     for agent in Agent::ALL {
         if host.on_path(agent.program()).is_none() {
             surface.say(&shown!(
@@ -599,10 +687,42 @@ fn connect_agents(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
             continue;
         }
         found += 1;
-        if skill_in_place(&surface.invoke(&Call::SkillStatus(agent))) {
-            surface.say(&shown!("   {}: already connected", agent.label()));
-            already += 1;
-            continue;
+        // The status command finds this installation's environment and makes it where it is not
+        // there, so with no identity recorded the agent is not connected and nothing is run.
+        let status = match &host.environment {
+            Environment::Absent => Connected::No,
+            Environment::Unreadable(_) => Connected::Unread,
+            Environment::Recorded => {
+                match read::<SkillDocument>(&surface.invoke(&Call::SkillStatus(agent))) {
+                    Some(document)
+                        if document.ok
+                            && document
+                                .status
+                                .as_ref()
+                                .is_some_and(|status| status.installed) =>
+                    {
+                        Connected::Yes
+                    }
+                    Some(_) => Connected::No,
+                    None => Connected::Unread,
+                }
+            }
+        };
+        match status {
+            Connected::Yes => {
+                surface.say(&shown!("   {}: already connected", agent.label()));
+                already += 1;
+                continue;
+            }
+            Connected::Unread => {
+                surface.say(&shown!(
+                    "   {}: could not read whether it is connected",
+                    agent.label()
+                ));
+                unread_call.get_or_insert(Call::SkillStatus(agent));
+                continue;
+            }
+            Connected::No => {}
         }
         let question = shown!("   Connect {} to KalaReach?", agent.label());
         if !goes_ahead(Step::Agents, plan, surface, &question) {
@@ -619,6 +739,8 @@ fn connect_agents(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
     }
     if let Some(reason) = failed {
         Outcome::Failed(reason)
+    } else if let Some(call) = unread_call {
+        unread(&call)
     } else if connected > 0 {
         Outcome::Done
     } else if declined > 0 {
@@ -633,7 +755,10 @@ fn connect_agents(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
 }
 
 fn add_profile(plan: &Plan, surface: &dyn Surface) -> Outcome {
-    let terminals = terminals_without_profile(&surface.invoke(&Call::ProfileStatus));
+    let Some(document) = read::<ProfileDocument>(&surface.invoke(&Call::ProfileStatus)) else {
+        return unread(&Call::ProfileStatus);
+    };
+    let terminals = terminals_without_profile(document);
     if terminals.is_empty() {
         surface.say(&Shown::said(
             "   no supported terminal program needs the profile",
@@ -687,9 +812,12 @@ fn pair(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
         "   Install the KalaReach app on your phone: open {} on the phone.",
         PHONE_PAGE
     ));
-    surface.pause(&Shown::said(
+    // Only an Enter starts the pairing: the end of the input, a read error and an interrupt do not.
+    if !surface.pause(&Shown::said(
         "   Press Enter when the app is on your phone, and `kr pair` starts.",
-    ));
+    )) {
+        return later();
+    }
     // The one step that runs its command attached to the terminal: the person types the word and
     // the phone's value in the child, and setup reads only how it ended.
     if surface.attach(&Call::Pair) {
@@ -699,5 +827,40 @@ fn pair(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
             "`{}` did not finish: run it yourself to pair",
             Call::Pair.retry()
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kr_shell_integration::contract::qualification::ShellKind;
+
+    use super::{PathBuf, Ran, ShellDocument, entries_in_place, read};
+    use crate::shell::{EntryReport, ShellReport, document};
+
+    /// What `kr shell status --json` writes for one shell, made by the command's own builder.
+    fn written_by_the_command(installed: bool) -> Ran {
+        let report = ShellReport {
+            kind: ShellKind::Zsh,
+            package: None,
+            entries: vec![EntryReport {
+                file: PathBuf::from("/home/someone/.zshrc"),
+                path: "/home/someone/.zshrc".to_owned(),
+                reason: "the interactive file this shell reads",
+                installed,
+                change: None,
+            }],
+        };
+        Ran {
+            ok: true,
+            output: serde_json::to_vec(&document(&[report]).json()).expect("a document"),
+        }
+    }
+
+    #[test]
+    fn the_reader_takes_the_entries_the_command_writes() {
+        let in_place = read::<ShellDocument>(&written_by_the_command(true)).expect("a document");
+        assert!(entries_in_place(&in_place));
+        let not_yet = read::<ShellDocument>(&written_by_the_command(false)).expect("a document");
+        assert!(!entries_in_place(&not_yet));
     }
 }

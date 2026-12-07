@@ -13,10 +13,11 @@ use std::fs;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 
-use kr_cli::setup::path::{self, Added, Profile, Syntax};
-use kr_cli::setup::plan::{Outcome, Plan, Record, Step};
-use kr_cli::setup::steps::{Agent, Call, Host, Ran, Surface, TerminalId, execute};
+use kr_cli::setup::path::{self, Added, Choice, Profile, Syntax};
+use kr_cli::setup::plan::{Loaded, Outcome, Plan, Record, Step, Wrote};
+use kr_cli::setup::steps::{Agent, Call, Environment, Host, Ran, Surface, TerminalId, execute};
 use kr_client::shown::Shown;
+use kr_shell_integration::host::startup::HomeLayout;
 
 /// What the stand-in saw, in order.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -45,6 +46,10 @@ struct Stand {
     failing: BTreeSet<&'static str>,
     terminals: Vec<&'static str>,
     answers: Answers,
+    /// Whether `pause` ends with an Enter. False is the end of the input.
+    enter: bool,
+    /// The status commands, by the command that does their step again, that end with a failure.
+    unreadable: BTreeSet<&'static str>,
 }
 
 impl Stand {
@@ -55,7 +60,21 @@ impl Stand {
             failing: BTreeSet::new(),
             terminals: Vec::new(),
             answers,
+            enter: true,
+            unreadable: BTreeSet::new(),
         }
+    }
+
+    /// A stand-in whose status command for `retry` fails.
+    fn unreadable(mut self, retry: &'static str) -> Self {
+        self.unreadable.insert(retry);
+        self
+    }
+
+    /// A stand-in whose input ends where setup waits for Enter.
+    fn at_the_end_of_input(mut self) -> Self {
+        self.enter = false;
+        self
     }
 
     fn failing(mut self, retry: &'static str) -> Self {
@@ -159,6 +178,13 @@ impl Surface for Stand {
 
     fn invoke(&self, call: &Call) -> Ran {
         self.events.borrow_mut().push(Event::Ran(call.clone()));
+        let status = matches!(
+            call,
+            Call::ShellStatus | Call::StartupShow | Call::SkillStatus(_) | Call::ProfileStatus
+        );
+        if status && self.unreadable.contains(call.retry()) {
+            return Ran::default();
+        }
         let done = |key: &str| self.world.borrow().contains(key);
         let make = |key: String| {
             if self.failing.contains(call.retry()) {
@@ -172,8 +198,10 @@ impl Surface for Stand {
             }
         };
         match call {
+            // The shape of the document `kr shell status --json` writes: the state of each file is
+            // in `entries`, and `flags` lists the package's own flags as words.
             Call::ShellStatus => self.answer(format!(
-                r#"{{"ok":true,"shells":[{{"shell":"zsh","flags":[{{"installed":{}}}]}}]}}"#,
+                r#"{{"shells":[{{"shell":"zsh","executable":null,"flags":["--login"],"version":null,"editor_abi":null,"integration_version":null,"integration_mode":"managed","entries":[{{"path":"/home/someone/.zshrc","reason":"the interactive file this shell reads","installed":{},"change":null}}]}}]}}"#,
                 done("shell")
             )),
             Call::ShellInstall => make("shell".to_owned()),
@@ -210,10 +238,15 @@ impl Surface for Stand {
         }
     }
 
-    fn pause(&self, prompt: &Shown) {
+    fn act(&self, call: &Call) -> bool {
+        self.invoke(call).ok
+    }
+
+    fn pause(&self, prompt: &Shown) -> bool {
         self.events
             .borrow_mut()
             .push(Event::Paused(prompt.to_string()));
+        self.enter
     }
 
     fn attach(&self, call: &Call) -> bool {
@@ -260,9 +293,17 @@ impl World {
         Host {
             home: self.home(),
             shell: Some("zsh".to_owned()),
+            layout: HomeLayout {
+                home: self.home(),
+                zdotdir: None,
+                xdg_config_home: None,
+                powershell: None,
+            },
             search_path: vec![self.dir.path().join("bin")],
             kr_directory: self.dir.path().join("store").join("current").join("bin"),
+            in_store: true,
             state_root: self.state(),
+            environment: Environment::Recorded,
             root: false,
             macos: false,
             supported: true,
@@ -307,6 +348,21 @@ fn count(text: &str, needle: &str) -> usize {
     text.matches(needle).count()
 }
 
+fn zshrc_profile(world: &World) -> Profile {
+    Profile {
+        file: world.zshrc(),
+        syntax: Syntax::Posix,
+    }
+}
+
+/// The record that is kept in the state folder, where one is.
+fn found(world: &World) -> Record {
+    match Record::read(&world.state()) {
+        Loaded::Found(record) => record,
+        _ => panic!("a record was expected in the state folder"),
+    }
+}
+
 const ORIGINAL: &str = "export EDITOR=vi\nalias ll='ls -l'\n";
 
 #[test]
@@ -324,7 +380,7 @@ fn the_block_is_written_once() {
     assert!(matches!(outcome(&second, Step::Path), Outcome::AlreadyDone));
     let after_second = fs::read_to_string(world.zshrc()).expect("the profile");
     assert_eq!(after_second, after_first, "a second run changes nothing");
-    assert_eq!(record.path_file, Some(world.zshrc()));
+    assert_eq!(record.path_files, vec![world.zshrc()]);
 }
 
 #[test]
@@ -394,11 +450,12 @@ fn a_link_that_stays_in_home_is_followed() {
     let target = world.home().join("dotfiles-zshrc");
     fs::write(&target, ORIGINAL).expect("a file");
     symlink(&target, world.zshrc()).expect("a link");
-    let profile = path::profile(&world.home(), Some("zsh"), false);
+    let profile = zshrc_profile(&world);
     let added = path::add(&profile, &world.home(), Path::new("/opt/kr/bin")).expect("added");
     assert_eq!(added, Added::Written);
     let text = fs::read_to_string(&target).expect("the file");
-    assert!(text.starts_with(ORIGINAL) && path::holds(&text), "{text}");
+    assert!(text.starts_with(ORIGINAL), "{text}");
+    assert!(path::holds(text.as_bytes(), &world.zshrc()).expect("marks"));
     assert!(
         fs::symlink_metadata(world.zshrc())
             .expect("metadata")
@@ -411,14 +468,28 @@ fn a_link_that_stays_in_home_is_followed() {
 #[test]
 fn the_block_comes_out_exactly() {
     let block = path::block(Syntax::Posix, Path::new("/opt/kr/bin")).expect("a block");
-    for text in ["", ORIGINAL, "one\n\ntwo\n"] {
-        let with = format!("{text}{}", path::addition(text, &block));
-        assert!(path::holds(&with), "{with}");
-        assert_eq!(path::without_block(&with), text);
+    let file = Path::new("profile");
+    // Every file comes back as it was, the one with no final line feed and the empty one too.
+    for text in ["", ORIGINAL, "one\n\ntwo\n", "no final line feed", "\n"] {
+        let with = format!("{text}{}", path::addition(text.as_bytes(), &block));
+        assert!(path::holds(with.as_bytes(), file).expect("marks"), "{with}");
+        let without = path::without_block(with.as_bytes(), &block).expect("the exact block");
+        assert_eq!(without, text.as_bytes(), "{with:?}");
     }
-    assert_eq!(path::without_block(ORIGINAL), ORIGINAL);
+    let plain = path::without_block(ORIGINAL.as_bytes(), &block).expect("no block");
+    assert_eq!(plain, ORIGINAL.as_bytes());
+    // Any other form of the marks is refused with words and changes nothing.
+    let changed = block.replace("export PATH", "export OTHER");
+    let edited = format!("{ORIGINAL}{changed}");
+    assert!(path::without_block(edited.as_bytes(), &block).is_err());
+    let lone = format!("{ORIGINAL}{}\nmy own line\n", path::BEGIN);
+    assert!(path::without_block(lone.as_bytes(), &block).is_err());
     let fish = path::block(Syntax::Fish, Path::new("/opt/kr/bin")).expect("a block");
-    assert!(fish.contains("fish_add_path \"/opt/kr/bin\""), "{fish}");
+    assert!(!fish.contains("fish_add_path"), "{fish}");
+    assert!(
+        fish.contains("set -gx PATH \"/opt/kr/bin\" $PATH"),
+        "{fish}"
+    );
 }
 
 #[test]
@@ -429,6 +500,7 @@ fn a_directory_a_line_cannot_hold_writes_nothing() {
         "/opt/`x`",
         "/opt/a\\b",
         "/opt/a\nb",
+        "/opt/a:b",
         "relative",
     ] {
         assert!(
@@ -449,7 +521,8 @@ fn a_directory_a_line_cannot_hold_writes_nothing() {
 fn a_kr_already_on_the_search_path_changes_no_file() {
     let world = World::new();
     world.program("kr");
-    let host = world.with_everything();
+    let mut host = world.with_everything();
+    host.kr_directory = world.dir.path().join("bin");
     let results = execute(
         &host,
         &yes(),
@@ -465,17 +538,52 @@ fn a_kr_already_on_the_search_path_changes_no_file() {
 
 #[test]
 fn the_profile_is_the_shells_own() {
-    let home = Path::new("/home/someone");
-    let file = |shell: Option<&str>, macos: bool| path::profile(home, shell, macos).file;
-    assert_eq!(file(Some("zsh"), true), home.join(".zshrc"));
-    assert_eq!(file(Some("bash"), true), home.join(".bash_profile"));
-    assert_eq!(file(Some("bash"), false), home.join(".bashrc"));
+    let world = World::new();
+    let home = world.home();
+    let layout = |zdotdir: Option<&Path>, xdg: Option<&Path>| HomeLayout {
+        home: home.clone(),
+        zdotdir: zdotdir.map(Path::to_path_buf),
+        xdg_config_home: xdg.map(Path::to_path_buf),
+        powershell: None,
+    };
+    let files = |layout: &HomeLayout, shell: Option<&str>, macos: bool| match path::choose(
+        layout, shell, macos,
+    ) {
+        Choice::Files(files) => files.into_iter().map(|profile| profile.file).collect(),
+        Choice::ByHand => Vec::new(),
+    };
+    let plain = layout(None, None);
+    assert_eq!(files(&plain, Some("zsh"), true), vec![home.join(".zshrc")]);
+    // The directory that zsh reads its files from is `ZDOTDIR`, where one is set.
+    let dots = world.dir.path().join("dots");
     assert_eq!(
-        file(Some("fish"), false),
-        home.join(".config/fish/config.fish")
+        files(&layout(Some(&dots), None), Some("zsh"), false),
+        vec![dots.join(".zshrc")]
     );
-    assert_eq!(file(Some("nu"), false), home.join(".profile"));
-    assert_eq!(file(None, false), home.join(".profile"));
+    // Linux: a login bash and a bash that is not a login shell both find the block.
+    assert_eq!(
+        files(&plain, Some("bash"), false),
+        vec![home.join(".bashrc"), home.join(".bash_profile")]
+    );
+    // A Mac: the one file that a Terminal window reads, which is `.bash_profile` where no login
+    // file is there.
+    assert_eq!(
+        files(&plain, Some("bash"), true),
+        vec![home.join(".bash_profile")]
+    );
+    let xdg = world.dir.path().join("xdg");
+    assert_eq!(
+        files(&layout(None, Some(&xdg)), Some("fish"), false),
+        vec![xdg.join("fish/config.fish")]
+    );
+    assert_eq!(
+        files(&plain, Some("fish"), false),
+        vec![home.join(".config/fish/config.fish")]
+    );
+    // A shell that reads none of these files gets nothing written.
+    for shell in [Some("tcsh"), Some("csh"), Some("nu"), Some("xonsh"), None] {
+        assert!(matches!(path::choose(&plain, shell, false), Choice::ByHand));
+    }
 }
 
 #[test]
@@ -701,7 +809,7 @@ fn a_second_run_changes_nothing() {
     let first = stand.actions().len();
     assert!(first > 0);
     record.write(&world.state()).expect("the record");
-    let mut record = Record::read(&world.state());
+    let mut record = found(&world);
     let results = execute(&host, &yes(), &stand, &mut record);
     assert_eq!(stand.actions().len(), first, "a second run acts on nothing");
     for step in [
@@ -864,20 +972,33 @@ fn the_check_names_the_way_to_get_git_on_a_mac() {
 #[test]
 fn the_record_keeps_what_stands() {
     let world = World::new();
-    assert_eq!(Record::read(&world.state()), Record::default());
+    assert!(matches!(Record::read(&world.state()), Loaded::Absent));
     let mut record = Record::default();
     record.note(Step::Shell, &Outcome::Done);
     record.note(Step::Network, &Outcome::Declined);
-    record.path_file = Some(world.zshrc());
+    record.path_files = vec![world.zshrc()];
     record.write(&world.state()).expect("written");
-    let read = Record::read(&world.state());
+    let read = found(&world);
     assert_eq!(read, record);
     assert!(read.holds(Step::Shell));
     assert!(!read.holds(Step::Network));
-    assert!(
-        !world.state().join("setup.json.partial").exists(),
+    let names: Vec<String> = fs::read_dir(world.state())
+        .expect("the state folder")
+        .map(|entry| {
+            entry
+                .expect("an entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    assert_eq!(
+        names,
+        vec!["setup.json".to_owned()],
         "no partial file stays"
     );
+    let mode = fs::metadata(world.state().join("setup.json")).expect("metadata");
+    assert_eq!(mode.mode() & 0o077, 0, "the record is owner only");
 }
 
 #[test]
@@ -1028,7 +1149,7 @@ fn the_daily_read_is_explained_before_any_step_runs() {
 fn the_writer_adds_the_block_once() {
     let world = World::new();
     fs::write(world.zshrc(), ORIGINAL).expect("a profile");
-    let profile = path::profile(&world.home(), Some("zsh"), false);
+    let profile = zshrc_profile(&world);
     let directory = Path::new("/opt/kr/bin");
     let first = path::add(&profile, &world.home(), directory).expect("added");
     assert_eq!(first, Added::Written);
@@ -1040,5 +1161,416 @@ fn the_writer_adds_the_block_once() {
         fs::read_to_string(world.zshrc()).expect("the profile"),
         once,
         "a second write changes nothing"
+    );
+}
+
+/// A run of every step on the stand-in, where the person says yes to the default of each question.
+fn run_yes(host: &Host, stand: &Stand) -> Vec<(Step, Outcome)> {
+    execute(host, &yes(), stand, &mut Record::default())
+}
+
+#[test]
+fn a_dangling_link_at_the_profile_is_refused() {
+    let world = World::new();
+    let outside = world.outside().join("missing-zshrc");
+    symlink(&outside, world.zshrc()).expect("a link");
+    let results = run_yes(&world.with_everything(), &Stand::new(Answers::Defaults));
+    assert!(
+        matches!(outcome(&results, Step::Path), Outcome::Failed(_)),
+        "{:?}",
+        outcome(&results, Step::Path)
+    );
+    assert!(!outside.exists(), "nothing is made at the end of the link");
+    // The same where the link's target would stand inside the home folder.
+    let inside = world.home().join("missing-inside");
+    fs::remove_file(world.zshrc()).expect("the case's own link");
+    symlink(&inside, world.zshrc()).expect("a link");
+    let results = run_yes(&world.with_everything(), &Stand::new(Answers::Defaults));
+    assert!(matches!(outcome(&results, Step::Path), Outcome::Failed(_)));
+    assert!(!inside.exists(), "nothing is made at the end of the link");
+}
+
+#[test]
+fn bash_on_a_mac_writes_the_login_file_that_is_there() {
+    let world = World::new();
+    let profile = world.home().join(".profile");
+    fs::write(&profile, ORIGINAL).expect("a profile");
+    let mut host = world.with_everything();
+    host.shell = Some("bash".to_owned());
+    host.macos = true;
+    let results = run_yes(&host, &Stand::new(Answers::Defaults));
+    assert!(
+        matches!(outcome(&results, Step::Path), Outcome::Done),
+        "{:?}",
+        outcome(&results, Step::Path)
+    );
+    let text = fs::read_to_string(&profile).expect("the profile");
+    assert_eq!(count(&text, path::BEGIN), 1, "{text}");
+    assert!(
+        !world.home().join(".bash_profile").exists(),
+        "a new .bash_profile would stop bash from reading .profile"
+    );
+    assert!(!world.home().join(".bashrc").exists());
+}
+
+#[test]
+fn bash_on_linux_writes_the_block_where_both_kinds_of_shell_read() {
+    let world = World::new();
+    let mut host = world.with_everything();
+    host.shell = Some("bash".to_owned());
+    let results = run_yes(&host, &Stand::new(Answers::Defaults));
+    assert!(matches!(outcome(&results, Step::Path), Outcome::Done));
+    for name in [".bashrc", ".bash_profile"] {
+        let text = fs::read_to_string(world.home().join(name)).expect("a profile");
+        assert_eq!(count(&text, path::BEGIN), 1, "{name}: {text}");
+    }
+    let again = run_yes(&host, &Stand::new(Answers::Defaults));
+    assert!(matches!(outcome(&again, Step::Path), Outcome::AlreadyDone));
+}
+
+#[test]
+fn a_shell_that_reads_no_profile_gets_nothing_written() {
+    let world = World::new();
+    let mut host = world.with_everything();
+    host.shell = Some("tcsh".to_owned());
+    let stand = Stand::new(Answers::Defaults);
+    let results = run_yes(&host, &stand);
+    let path_step = outcome(&results, Step::Path);
+    assert!(
+        matches!(path_step, Outcome::Pending(_)) && !path_step.fails(),
+        "{path_step:?}"
+    );
+    let said = stand.said().join("\n");
+    assert!(
+        said.contains("reads no startup file that setup writes"),
+        "{said}"
+    );
+    assert!(
+        fs::read_dir(world.home()).expect("home").next().is_none(),
+        "no file is written"
+    );
+}
+
+#[test]
+fn a_file_that_is_not_a_small_regular_file_is_refused() {
+    let world = World::new();
+    let host = world.with_everything();
+    fs::create_dir(world.zshrc()).expect("a folder");
+    let results = run_yes(&host, &Stand::new(Answers::Defaults));
+    assert!(matches!(outcome(&results, Step::Path), Outcome::Failed(_)));
+    fs::remove_dir(world.zshrc()).expect("the case's own folder");
+    let big = vec![b'#'; usize::try_from(path::READ_LIMIT).expect("a size") + 1];
+    fs::write(world.zshrc(), &big).expect("a big profile");
+    let results = run_yes(&host, &Stand::new(Answers::Defaults));
+    assert!(matches!(outcome(&results, Step::Path), Outcome::Failed(_)));
+    assert_eq!(
+        fs::read(world.zshrc()).expect("the profile"),
+        big,
+        "left as it was"
+    );
+}
+
+#[test]
+fn a_lone_begin_mark_gets_no_second_block() {
+    let world = World::new();
+    let lone = format!("{ORIGINAL}{}\nexport KEEP=1\n", path::BEGIN);
+    fs::write(world.zshrc(), &lone).expect("a profile");
+    let results = run_yes(&world.with_everything(), &Stand::new(Answers::Defaults));
+    assert!(
+        matches!(outcome(&results, Step::Path), Outcome::Failed(_)),
+        "{:?}",
+        outcome(&results, Step::Path)
+    );
+    assert_eq!(
+        fs::read_to_string(world.zshrc()).expect("the profile"),
+        lone,
+        "a file with one mark alone is not written"
+    );
+}
+
+#[test]
+fn a_link_at_the_records_temporary_name_is_not_followed() {
+    let world = World::new();
+    let victim = world.outside().join("victim");
+    fs::write(&victim, "keep me\n").expect("a file");
+    symlink(&victim, world.state().join("setup.json.partial")).expect("a link");
+    let mut record = Record::default();
+    record.note(Step::Shell, &Outcome::Done);
+    record.write(&world.state()).expect("the record is written");
+    assert_eq!(
+        fs::read_to_string(&victim).expect("the file"),
+        "keep me\n",
+        "the target of a link at a temporary name is kept"
+    );
+    assert_eq!(found(&world), record);
+}
+
+#[test]
+fn the_state_folder_is_checked_before_the_record_is_written() {
+    let world = World::new();
+    let mut record = Record::default();
+    record.note(Step::Shell, &Outcome::Done);
+    // A folder that group and others can use is tightened, and setup says so.
+    fs::set_permissions(world.state(), fs::Permissions::from_mode(0o755)).expect("a mode");
+    let note = record.write(&world.state()).expect("written");
+    assert!(note.is_some(), "setup says that it tightened the folder");
+    let mode = fs::metadata(world.state()).expect("metadata").mode();
+    assert_eq!(mode & 0o077, 0, "the folder is owner only: {mode:o}");
+    // A link in its place is refused.
+    let linked = world.dir.path().join("linked");
+    symlink(world.outside(), &linked).expect("a link");
+    assert!(record.write(&linked).is_err());
+    assert!(
+        fs::read_dir(world.outside())
+            .expect("outside")
+            .next()
+            .is_none(),
+        "nothing is written through the link"
+    );
+}
+
+#[test]
+fn a_record_that_cannot_be_used_is_said_and_one_from_a_newer_kr_is_kept() {
+    let world = World::new();
+    let file = world.state().join("setup.json");
+    let newer = r#"{"version":2,"steps":{"shell":"done"},"future":true}"#;
+    fs::write(&file, newer).expect("a record");
+    assert!(matches!(Record::read(&world.state()), Loaded::Newer(2)));
+    for damaged in ["not json", r#"{"steps":{}}"#, r#"{"version":1,"steps":7}"#] {
+        fs::write(&file, damaged).expect("a record");
+        assert!(
+            matches!(Record::read(&world.state()), Loaded::Damaged(_)),
+            "{damaged}"
+        );
+    }
+    // A link at the record's name is not followed.
+    fs::remove_file(&file).expect("the case's own file");
+    let victim = world.outside().join("record");
+    fs::write(&victim, newer).expect("a file");
+    symlink(&victim, &file).expect("a link");
+    assert!(matches!(Record::read(&world.state()), Loaded::Damaged(_)));
+    fs::remove_file(&file).expect("the case's own link");
+    // Words that are not a step's, and a failure word of the network step, are not carried on.
+    fs::write(
+        &file,
+        r#"{"version":1,"steps":{"network":"failed","shell":"done","bogus":"done"}}"#,
+    )
+    .expect("a record");
+    let read = found(&world);
+    assert!(read.holds(Step::Shell));
+    assert!(
+        !read.holds(Step::Network),
+        "only a success word counts as done"
+    );
+    assert_eq!(read.steps.len(), 1);
+}
+
+#[test]
+fn a_run_with_every_step_declined_writes_nothing() {
+    let world = World::new();
+    fs::remove_dir(world.state()).expect("the case's own empty folder");
+    let mut host = world.with_everything();
+    host.environment = Environment::Absent;
+    let stand = Stand::new(Answers::Always(false));
+    let mut record = Record::default();
+    let results = execute(&host, &skipping(&["pair"]), &stand, &mut record);
+    assert!(matches!(outcome(&results, Step::Path), Outcome::Declined));
+    assert!(matches!(outcome(&results, Step::Shell), Outcome::Declined));
+    assert!(matches!(outcome(&results, Step::Agents), Outcome::Declined));
+    assert!(stand.actions().is_empty(), "{:?}", stand.actions());
+    let kept = record
+        .keep(&Record::default(), &world.state())
+        .expect("kept");
+    assert!(matches!(kept, Wrote::Unchanged));
+    assert!(!world.state().exists(), "no state folder is made");
+    assert!(!world.zshrc().exists(), "no profile is made");
+}
+
+#[test]
+fn no_status_command_that_makes_the_identity_runs_before_a_yes() {
+    let world = World::new();
+    let mut host = world.with_everything();
+    host.environment = Environment::Absent;
+    let stand = Stand::new(Answers::Always(false));
+    execute(&host, &skipping(&["pair"]), &stand, &mut Record::default());
+    let asked_for_state = stand
+        .calls()
+        .iter()
+        .any(|call| matches!(call, Call::StartupShow | Call::SkillStatus(_)));
+    assert!(!asked_for_state, "{:?}", stand.calls());
+    // Where the identity cannot be read, the steps that need it do nothing and say what to run.
+    host.environment = Environment::Unreadable(Shown::said("the identity file is not readable"));
+    let stand = Stand::new(Answers::Always(true));
+    let results = run_yes(&host, &stand);
+    assert!(matches!(
+        outcome(&results, Step::Startup),
+        Outcome::Pending(_)
+    ));
+    assert!(matches!(
+        outcome(&results, Step::Agents),
+        Outcome::Pending(_)
+    ));
+    assert!(
+        !stand
+            .actions()
+            .iter()
+            .any(|call| matches!(call, Call::StartupStandalone | Call::SkillInstall(_))),
+        "{:?}",
+        stand.actions()
+    );
+}
+
+#[test]
+fn a_status_that_cannot_be_read_changes_nothing() {
+    let world = World::new();
+    let host = world.with_everything();
+    let stand = Stand::new(Answers::Always(true))
+        .with_terminal("terminal")
+        .unreadable("kr shell install")
+        .unreadable("kr host startup --set standalone")
+        .unreadable("kr host terminal-profile status");
+    let results = run_yes(&host, &stand);
+    for step in [Step::Shell, Step::Startup, Step::Terminal] {
+        let found = outcome(&results, step);
+        assert!(
+            matches!(found, Outcome::Pending(_)),
+            "{}: {found:?}",
+            step.id()
+        );
+    }
+    assert!(
+        !stand.actions().iter().any(|call| matches!(
+            call,
+            Call::ShellInstall | Call::StartupStandalone | Call::ProfileInstall(_)
+        )),
+        "{:?}",
+        stand.actions()
+    );
+}
+
+#[test]
+fn the_end_of_input_at_the_pause_starts_no_pairing() {
+    let world = World::new();
+    let stand = Stand::new(Answers::Defaults).at_the_end_of_input();
+    let results = execute(
+        &world.with_everything(),
+        &asking(),
+        &stand,
+        &mut Record::default(),
+    );
+    assert_eq!(stand.pauses(), 1, "setup waits for Enter once");
+    assert!(
+        stand.attached().is_empty(),
+        "no pairing starts without an Enter: {:?}",
+        stand.attached()
+    );
+    let pair = outcome(&results, Step::Pair);
+    assert!(
+        matches!(pair, Outcome::Pending(_)) && !pair.fails(),
+        "{pair:?}"
+    );
+}
+
+#[test]
+fn a_second_run_with_the_real_shape_of_the_shell_status_asks_nothing() {
+    let world = World::new();
+    let host = world.with_everything();
+    let stand = Stand::new(Answers::Defaults);
+    let mut record = Record::default();
+    execute(&host, &yes(), &stand, &mut record);
+    assert!(
+        stand.calls().contains(&Call::ShellInstall),
+        "a first run installs"
+    );
+    let installs = stand.actions().len();
+    let asked = stand.questions();
+    let second = execute(&host, &asking(), &stand, &mut record);
+    assert!(
+        matches!(outcome(&second, Step::Shell), Outcome::AlreadyDone),
+        "{:?}",
+        outcome(&second, Step::Shell)
+    );
+    assert_eq!(stand.questions(), asked, "a second run asks nothing");
+    assert_eq!(stand.actions().len(), installs, "a second run does nothing");
+}
+
+#[test]
+fn a_kr_that_the_path_finds_elsewhere_does_not_count_as_this_one() {
+    let world = World::new();
+    world.program("kr");
+    let host = world.with_everything();
+    let stand = Stand::new(Answers::Defaults);
+    let results = run_yes(&host, &stand);
+    assert!(matches!(outcome(&results, Step::Path), Outcome::Done));
+    let said = stand.said().join("\n");
+    assert!(
+        said.contains("the kr that your search path finds is in"),
+        "{said}"
+    );
+}
+
+/// The polite end of a child that outlasts its bound. These cases start children of their own
+/// from absolute paths and signal nothing else; every wait has a bound.
+fn start_sh(
+    script: &str,
+) -> (
+    std::process::Child,
+    std::io::BufReader<std::process::ChildStdout>,
+) {
+    let mut child = std::process::Command::new("/bin/sh")
+        .arg("-c")
+        .arg(script)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("a child of the case");
+    let out = child.stdout.take().expect("its output");
+    (child, std::io::BufReader::new(out))
+}
+
+#[test]
+fn a_child_that_is_asked_to_end_ends_before_the_hard_end() {
+    use std::io::BufRead as _;
+    use std::os::unix::process::ExitStatusExt as _;
+    let (mut child, mut out) = start_sh("echo ready; exec /bin/sleep 60");
+    let mut line = String::new();
+    out.read_line(&mut line).expect("the child's line");
+    assert_eq!(line.trim(), "ready");
+    let started = std::time::Instant::now();
+    kr_cli::setup::end_child(&mut child);
+    let status = child.wait().expect("the child is gone");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(4),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(
+        status.signal(),
+        Some(15),
+        "it ended at the request, not by force"
+    );
+}
+
+#[test]
+fn a_child_that_ignores_the_request_is_ended_after_the_bounded_wait() {
+    use std::io::BufRead as _;
+    use std::os::unix::process::ExitStatusExt as _;
+    let (mut child, mut out) = start_sh("trap '' TERM; echo ready; exec /bin/sleep 60");
+    let mut line = String::new();
+    out.read_line(&mut line).expect("the child's line");
+    assert_eq!(line.trim(), "ready");
+    let started = std::time::Instant::now();
+    kr_cli::setup::end_child(&mut child);
+    let status = child.wait().expect("the child is gone");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(20),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(
+        status.signal(),
+        Some(9),
+        "it was ended by force after the wait"
     );
 }

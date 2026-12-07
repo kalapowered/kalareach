@@ -219,6 +219,11 @@ fn start_library() -> Result<()> {
 }
 
 async fn run(cli: Cli) -> Result<Completion> {
+    // Setup refuses root before this copy is admitted to a store: the admission writes into the
+    // store as the user that runs it, and setup is for the person's own account.
+    if matches!(cli.command, Command::Setup(_)) {
+        kr_cli::setup::refuse_root()?;
+    }
     // A kr a package manager put on the search path runs as the store's own copy of its release,
     // admitted there by its first command. Installing it by hand is a command of its own. The
     // commands that recover from a release the current one refuses admit nothing: they run as the

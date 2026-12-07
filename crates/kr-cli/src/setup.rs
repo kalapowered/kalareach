@@ -6,7 +6,8 @@
 //! runs that command as a child, with one fixed argument list, through the [`steps::Surface`]
 //! seam. The child is the `kr` of this very release, so that the command a step runs is the one
 //! that the person started setup with, whatever an update has made current since. What the run
-//! did is kept in `setup.json` in the state directory.
+//! did is kept in `setup.json` in the state directory, and only where there is something new to
+//! keep.
 
 pub mod path;
 pub mod plan;
@@ -15,20 +16,22 @@ pub mod steps;
 use std::io::{IsTerminal as _, Read as _};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use kr_client::shown;
 use kr_client::shown::Shown;
 use kr_ipc::install::{Program, Running};
 use kr_ipc::paths::HostPaths;
+use kr_shell_integration::host::startup::HomeLayout;
 
 use crate::cli::SetupArguments;
 use crate::error::{CliError, Result};
 use crate::output::{self, Document};
 use crate::report::Completion;
 
-use self::plan::{Outcome, Plan, Record, Step};
-use self::steps::{Call, Host, Ran, Surface};
+use self::plan::{Loaded, Outcome, Plan, Record, Step, Wrote};
+use self::steps::{Call, Environment, Host, Ran, Surface};
 
 /// How long one command of this program may run before setup ends it.
 const COMMAND_BOUND: Duration = Duration::from_secs(120);
@@ -36,6 +39,41 @@ const COMMAND_BOUND: Duration = Duration::from_secs(120);
 /// How long the person may take over a command that setup runs attached to the terminal, such as
 /// the pairing: the person answers it, so the bound is long, and it ends a child that outlasts it.
 const ATTACHED_BOUND: Duration = Duration::from_secs(30 * 60);
+
+/// How much of a command's answer setup keeps. A command that says more is read to its end and
+/// the rest is dropped.
+const OUTPUT_LIMIT: usize = 1 << 20;
+
+/// How long a child that was asked to end has before it is ended without being asked.
+const POLITE_WAIT: Duration = Duration::from_secs(5);
+
+/// How often a running child is looked at.
+const LOOK: Duration = Duration::from_millis(50);
+
+/// What came of keeping the record.
+enum Recorded {
+    /// There was nothing new to keep, or the record is a newer `kr`'s and stays as it is.
+    Unchanged,
+    /// The record was written; the words say what was done to the state directory, where
+    /// anything was.
+    Written(Option<Shown>),
+    /// The record could not be written, and why.
+    Failed(Shown),
+}
+
+/// Refuses to run as root, before the program is admitted to a store or anything else is read.
+/// The words are the ones of the refusal that the run itself makes.
+///
+/// # Errors
+///
+/// Fails when this process runs as root.
+pub fn refuse_root() -> Result<()> {
+    if running_as_root() {
+        Err(CliError::Usage(Shown::said(steps::ROOT_REFUSAL)))
+    } else {
+        Ok(())
+    }
+}
 
 /// Runs `kr setup`.
 ///
@@ -61,23 +99,46 @@ pub async fn first_run(
     }
     let running = kr_ipc::install::this_process()
         .map_err(|error| CliError::Other(crate::update::said(error)))?;
-    let host = discover(paths.state_root(), running)?;
+    own_programs_stand_beside(running)?;
+    let host = discover(paths, running)?;
     let console = Console {
         program: running.own(Program::Kr),
         quiet: json,
     };
-    let mut record = Record::read(&host.state_root);
+    let mut notes = Vec::new();
+    let (baseline, newer) = match Record::read(&host.state_root) {
+        Loaded::Absent => (Record::default(), false),
+        Loaded::Found(record) => (record, false),
+        Loaded::Newer(_) => {
+            notes.push(Shown::said(
+                "the setup record was written by a newer kr, so this kr does not use or change it",
+            ));
+            (Record::default(), true)
+        }
+        Loaded::Damaged(reason) => {
+            notes.push(reason);
+            (Record::default(), false)
+        }
+    };
+    for note in &notes {
+        console.say(note);
+    }
+    let mut record = baseline.clone();
     let results = steps::execute(&host, &plan, &console, &mut record);
     let refused = results
         .iter()
         .any(|(_, outcome)| matches!(outcome, Outcome::Refused(_)));
-    let recorded = if refused {
-        Ok(())
+    let recorded = if refused || newer {
+        Recorded::Unchanged
     } else {
-        record.write(&host.state_root)
+        match record.keep(&baseline, &host.state_root) {
+            Ok(Wrote::Unchanged) => Recorded::Unchanged,
+            Ok(Wrote::Written(note)) => Recorded::Written(note),
+            Err(reason) => Recorded::Failed(reason),
+        }
     };
     if json {
-        output::document(&report(&results, recorded.is_ok()));
+        output::document(&report(&results, &recorded, &notes));
     } else {
         closing_lines(&results, &recorded);
     }
@@ -85,7 +146,7 @@ pub async fn first_run(
         .iter()
         .filter(|(_, outcome)| outcome.fails())
         .count();
-    if failed == 0 && recorded.is_ok() {
+    if failed == 0 && !matches!(recorded, Recorded::Failed(_)) {
         Ok(Completion::Done)
     } else {
         Ok(Completion::Reported(CliError::Other(Shown::said(
@@ -94,8 +155,41 @@ pub async fn first_run(
     }
 }
 
+/// Refuses a program that cannot run the host's own commands as its own release: outside a store
+/// the child is the `kr` that stands beside this program, so this program has to be that `kr`,
+/// and the programs of the host have to stand beside it.
+fn own_programs_stand_beside(running: &Running) -> Result<()> {
+    if running.store().is_some() {
+        return Ok(());
+    }
+    let named_kr = kr_ipc::install::image_path()
+        .ok()
+        .and_then(|image| {
+            image
+                .file_name()
+                .map(|name| name == Program::Kr.file_name().as_str())
+        })
+        .unwrap_or(false);
+    if !named_kr {
+        return Err(CliError::Usage(Shown::said(
+            "setup runs the kr that stands beside this program, so it runs only as the program \
+             named kr: run it by that name",
+        )));
+    }
+    for program in [Program::Controller, Program::Worker] {
+        if !running.own(program).is_file() {
+            return Err(CliError::Usage(shown!(
+                "{} is not beside this kr, and setup cannot start a host without it: run setup from \
+                 a complete installation",
+                program.name()
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Reads this machine and this account.
-fn discover(state_root: &Path, running: &Running) -> Result<Host> {
+fn discover(paths: &HostPaths, running: &Running) -> Result<Host> {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .filter(|home| home.is_absolute())
@@ -115,12 +209,25 @@ fn discover(state_root: &Path, running: &Running) -> Result<Host> {
         .map(|variable| std::env::split_paths(&variable).collect())
         .unwrap_or_default();
     let system = std::env::consts::OS;
+    // Reading the recorded identity creates nothing: the commands that read the host's state
+    // make the identity where there is none.
+    let environment = match paths.recorded_environment_id() {
+        Ok(Some(_)) => Environment::Recorded,
+        Ok(None) => Environment::Absent,
+        Err(error) => Environment::Unreadable(Shown::ipc(&error)),
+    };
     Ok(Host {
+        layout: HomeLayout {
+            home: home.clone(),
+            ..HomeLayout::from_environment()
+        },
         home,
         shell,
         search_path,
         kr_directory: stable_directory(running),
-        state_root: state_root.to_path_buf(),
+        in_store: running.store().is_some(),
+        state_root: paths.state_root().to_path_buf(),
+        environment,
         root: running_as_root(),
         macos: system == "macos",
         supported: system == "macos" || system == "linux",
@@ -152,7 +259,7 @@ fn running_as_root() -> bool {
 }
 
 /// The text a run ends with.
-fn closing_lines(results: &[(Step, Outcome)], recorded: &std::result::Result<(), Shown>) {
+fn closing_lines(results: &[(Step, Outcome)], recorded: &Recorded) {
     let refused = results
         .iter()
         .any(|(_, outcome)| matches!(outcome, Outcome::Refused(_)));
@@ -168,6 +275,16 @@ fn closing_lines(results: &[(Step, Outcome)], recorded: &std::result::Result<(),
         .filter(|(_, outcome)| matches!(outcome, Outcome::Pending(_)))
         .count();
     output::say(&Shown::said(""));
+    // What could not be kept is said before anything that says the run is done.
+    let unrecorded = if let Recorded::Failed(reason) = recorded {
+        output::say(reason);
+        true
+    } else {
+        false
+    };
+    if let Recorded::Written(Some(note)) = recorded {
+        output::say(note);
+    }
     if failed > 0 {
         output::say(&shown!(
             "{} step(s) failed. Run `kr setup` again after you fix what each one says.",
@@ -178,21 +295,24 @@ fn closing_lines(results: &[(Step, Outcome)], recorded: &std::result::Result<(),
             "{} step(s) are not done yet. Each one says what to run when you can.",
             pending
         ));
-    } else {
+    } else if !unrecorded {
         output::say(&Shown::said("Setup is done."));
     }
-    output::say(&Shown::said(
-        "Open a new terminal so that the search path and the shell entry apply.",
-    ));
-    if let Err(reason) = recorded {
-        output::say(reason);
+    // A new terminal reads the files that setup wrote for the search path and the shell entry.
+    if results.iter().any(|(step, outcome)| {
+        matches!(step, Step::Path | Step::Shell) && matches!(outcome, Outcome::Done)
+    }) {
+        output::say(&Shown::said(
+            "Open a new terminal so that the search path and the shell entry apply.",
+        ));
     }
 }
 
 /// The run as a document for a script.
-fn report(results: &[(Step, Outcome)], recorded: bool) -> Document {
-    let ok = recorded && results.iter().all(|(_, outcome)| !outcome.fails());
-    Document::new().with("ok", ok).with(
+fn report(results: &[(Step, Outcome)], recorded: &Recorded, notes: &[Shown]) -> Document {
+    let kept = !matches!(recorded, Recorded::Failed(_));
+    let ok = kept && results.iter().all(|(_, outcome)| !outcome.fails());
+    let mut document = Document::new().with("ok", ok).with(
         "steps",
         results
             .iter()
@@ -206,7 +326,24 @@ fn report(results: &[(Step, Outcome)], recorded: bool) -> Document {
                 document
             })
             .collect::<Vec<_>>(),
-    )
+    );
+    let mut record = Document::new().with("written", matches!(recorded, Recorded::Written(_)));
+    match recorded {
+        Recorded::Failed(reason) => record.set("failure", reason.clone()),
+        Recorded::Written(Some(note)) => record.set("note", note.clone()),
+        _ => {}
+    }
+    document.set("record", record);
+    if !notes.is_empty() {
+        document.set(
+            "notes",
+            notes
+                .iter()
+                .map(|note| Document::new().with("note", note.clone()))
+                .collect::<Vec<_>>(),
+        );
+    }
+    document
 }
 
 /// The terminal and this program's own commands.
@@ -243,93 +380,186 @@ impl Surface for Console {
     }
 
     fn invoke(&self, call: &Call) -> Ran {
-        run_own_program(&self.program, call)
+        run_own_program(
+            &self.program,
+            call,
+            Streams::Captured,
+            self.quiet,
+            COMMAND_BOUND,
+        )
     }
 
-    fn pause(&self, prompt: &Shown) {
+    fn act(&self, call: &Call) -> bool {
+        run_own_program(
+            &self.program,
+            call,
+            Streams::Summary,
+            self.quiet,
+            COMMAND_BOUND,
+        )
+        .ok
+    }
+
+    fn pause(&self, prompt: &Shown) -> bool {
         output::say(prompt);
         let mut line = String::new();
-        let _ = std::io::stdin().read_line(&mut line);
+        // Only a line that was read is an Enter: the end of the input and a read error are not.
+        matches!(std::io::stdin().read_line(&mut line), Ok(count) if count > 0)
     }
 
     fn attach(&self, call: &Call) -> bool {
-        attach_own_program(&self.program, call)
+        run_own_program(
+            &self.program,
+            call,
+            Streams::Attached,
+            false,
+            ATTACHED_BOUND,
+        )
+        .ok
     }
 }
 
-/// Runs this very program with the fixed arguments of `call`, and ends it when it does not finish
-/// within [`COMMAND_BOUND`].
-fn run_own_program(program: &Path, call: &Call) -> Ran {
-    let Ok(mut child) = std::process::Command::new(program)
-        .args(call.arguments())
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-    else {
+/// How the streams of a child are set.
+#[derive(Clone, Copy)]
+enum Streams {
+    /// Input closed, output piped and kept up to a bound, errors dropped.
+    Captured,
+    /// Input closed, output and errors on the terminal, where the person reads the command's own
+    /// summary lines (and nowhere, for a script that reads a document).
+    Summary,
+    /// Input, output and errors are the terminal's own.
+    Attached,
+}
+
+/// Runs this release's own `kr` with the fixed arguments of `call`, and ends it when it does not
+/// finish within `bound`: first with a request to end, then without one.
+fn run_own_program(
+    program: &Path,
+    call: &Call,
+    streams: Streams,
+    quiet: bool,
+    bound: Duration,
+) -> Ran {
+    let on_terminal = || {
+        if quiet {
+            Stdio::null()
+        } else {
+            Stdio::inherit()
+        }
+    };
+    let mut command = std::process::Command::new(program);
+    command.args(call.arguments());
+    match streams {
+        Streams::Captured => {
+            command
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null());
+        }
+        Streams::Summary => {
+            command
+                .stdin(Stdio::null())
+                .stdout(on_terminal())
+                .stderr(on_terminal());
+        }
+        Streams::Attached => {
+            command
+                .stdin(Stdio::inherit())
+                .stdout(Stdio::inherit())
+                .stderr(Stdio::inherit());
+        }
+    }
+    let Ok(mut child) = command.spawn() else {
         return Ran::default();
     };
-    let reader = child.stdout.take().and_then(|pipe| {
-        std::thread::Builder::new()
-            .name("setup answer".to_owned())
-            .spawn(move || {
-                let mut pipe = pipe;
-                let mut bytes = Vec::new();
-                let _ = pipe.read_to_end(&mut bytes);
-                bytes
-            })
-            .ok()
-    });
-    let deadline = Instant::now() + COMMAND_BOUND;
+    let reader = child.stdout.take().and_then(collect);
+    let deadline = Instant::now() + bound;
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),
-            Ok(None) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(20));
-            }
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(LOOK),
             Ok(None) | Err(_) => {
-                // This process's own child, not collected yet, so the number is still its.
-                let _ = child.kill();
-                let _ = child.wait();
+                end_child(&mut child);
                 break None;
             }
         }
     };
-    let output = reader
-        .and_then(|reader| reader.join().ok())
-        .unwrap_or_default();
+    // The wait for the answer ends at the child's own deadline, even where a process that the
+    // child started keeps the pipe open.
+    let output = match reader {
+        None => Some(Vec::new()),
+        Some(receiver) => receiver
+            .recv_timeout(
+                deadline
+                    .saturating_duration_since(Instant::now())
+                    .max(Duration::from_millis(200)),
+            )
+            .ok(),
+    };
     Ran {
-        ok: status.is_some_and(|status| status.success()),
-        output,
+        ok: status.is_some_and(|status| status.success()) && output.is_some(),
+        output: output.unwrap_or_default(),
     }
 }
 
-/// Runs this very program with the fixed arguments of `call` as ONE child that holds this
-/// terminal's input, output and errors, and ends it when it does not finish within
-/// [`ATTACHED_BOUND`]. Nothing is piped and nothing is read back but how it ended.
-fn attach_own_program(program: &Path, call: &Call) -> bool {
-    let Ok(mut child) = std::process::Command::new(program)
-        .args(call.arguments())
-        .stdin(Stdio::inherit())
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit())
-        .spawn()
-    else {
-        return false;
-    };
-    let deadline = Instant::now() + ATTACHED_BOUND;
-    loop {
+/// Reads a child's output on a thread of its own: keeps the first [`OUTPUT_LIMIT`] bytes, reads
+/// and drops the rest, and sends what it kept when the pipe closes.
+fn collect(mut pipe: std::process::ChildStdout) -> Option<mpsc::Receiver<Vec<u8>>> {
+    let (sender, receiver) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("setup answer".to_owned())
+        .spawn(move || {
+            let mut kept = Vec::new();
+            let mut chunk = [0_u8; 8192];
+            loop {
+                match pipe.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(count) => {
+                        let room = OUTPUT_LIMIT.saturating_sub(kept.len());
+                        kept.extend_from_slice(&chunk[..count.min(room)]);
+                    }
+                }
+            }
+            let _ = sender.send(kept);
+        })
+        .ok()?;
+    Some(receiver)
+}
+
+/// Ends a child that outlasted its bound: asks it to end, waits [`POLITE_WAIT`] at most, and then
+/// ends it. It acts on that one child, by its own handle and number, and only one that nothing has
+/// waited for yet.
+pub fn end_child(child: &mut std::process::Child) {
+    ask_to_end(child);
+    let until = Instant::now() + POLITE_WAIT;
+    while Instant::now() < until {
         match child.try_wait() {
-            Ok(Some(status)) => return status.success(),
-            Ok(None) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(100));
-            }
-            Ok(None) | Err(_) => {
-                // This process's own child, not collected yet, so the number is still its.
-                let _ = child.kill();
-                let _ = child.wait();
-                return false;
-            }
+            Ok(Some(_)) => return,
+            Ok(None) => std::thread::sleep(LOOK),
+            Err(_) => break,
         }
     }
+    // This process's own child, not collected yet, so the number is still its.
+    let _ = child.kill();
+    let _ = child.wait();
 }
+
+/// Asks the child to end, by its own process number and only while it has not been waited for, so
+/// that the number cannot belong to another process. A number that is not above 1 is never sent
+/// to: 0 and negative numbers address groups, and 1 is the first process of the system.
+#[cfg(unix)]
+fn ask_to_end(child: &std::process::Child) {
+    let Ok(number) = i32::try_from(child.id()) else {
+        return;
+    };
+    if number <= 1 {
+        return;
+    }
+    if let Some(pid) = rustix::process::Pid::from_raw(number) {
+        let _ = rustix::process::kill_process(pid, rustix::process::Signal::TERM);
+    }
+}
+
+/// A system without signals has no request to end: the child is ended without one.
+#[cfg(not(unix))]
+fn ask_to_end(_child: &std::process::Child) {}
