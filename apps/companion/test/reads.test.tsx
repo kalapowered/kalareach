@@ -357,10 +357,11 @@ describe("the phone's lists show their newest read", () => {
     )
   }
 
+  /** The places of a connected phone, whose connection names the environment of the host it reaches. */
   function hostsThrough(port: HostPort): ReactNode {
     return (
       <AppProvider port={port}>
-        <MobileHosts surface="android" />
+        <MobileHosts surface="android" connected={true} environmentId="3f1a2c40-11aa-4b2c-9d3e-000000000001" />
       </AppProvider>
     )
   }
