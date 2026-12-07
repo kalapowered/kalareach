@@ -387,18 +387,13 @@ pub(crate) fn push_element(text: &str, path: &[&str], element: &str) -> Result<I
 
 /// Returns `text` without the element at `index` of the array at `path`, every other byte kept.
 ///
-/// When `created` is more than 0, the array and the `created - 1` members before it came with the
-/// element, and they go too when the element was the only one in it, each only while it is empty.
+/// The array stays, empty when the element was its only one: whether the array and the members
+/// above it were made by the element is the caller's to say, and [`remove`] takes them out.
 ///
 /// # Errors
 ///
 /// Returns a refusal when the text cannot be read or the element is not there.
-pub(crate) fn remove_element(
-    text: &str,
-    path: &[&str],
-    index: usize,
-    created: usize,
-) -> Result<String, String> {
+pub(crate) fn remove_element(text: &str, path: &[&str], index: usize) -> Result<String, String> {
     let document = Document::read(text)?;
     let array = document
         .array_at(path)?
@@ -407,9 +402,6 @@ pub(crate) fn remove_element(
         .elements
         .get(index)
         .ok_or_else(|| format!("{} has no element {index}", path.join(".")))?;
-    if array.elements.len() == 1 && created > 0 {
-        return remove(text, path, created - 1);
-    }
     let (from, to) = if array.elements.len() == 1 {
         (element.lead, element.end)
     } else if index == 0 {
@@ -874,28 +866,38 @@ mod tests {
             } else {
                 assert!(pushed.created >= 1, "{original:?}");
             }
-            let restored = remove_element(&pushed.text, &HOOKS, spans.len() - 1, pushed.created)
-                .expect("removes");
+            let taken = remove_element(&pushed.text, &HOOKS, spans.len() - 1).expect("removes");
+            // What the addition made is taken out as the caller says it was made.
+            let restored = if pushed.created > 0 {
+                remove(&taken, &HOOKS, pushed.created - 1).expect("takes what was made")
+            } else {
+                taken
+            };
             assert_eq!(restored, original, "the document is the one it was");
         }
     }
 
     #[test]
-    fn an_array_and_its_object_that_the_addition_made_go_with_the_element() {
+    fn an_element_goes_alone_and_the_members_the_addition_made_go_only_when_asked_and_empty() {
         let pushed = push_element("{\"a\": 1}", &HOOKS, ELEMENT).expect("adds");
         assert_eq!(pushed.created, 2, "the object and the array");
         let kept = push_element(&pushed.text, &HOOKS, "7").expect("adds a second");
         assert_eq!(kept.created, 0);
         // Another element is in the array, so the array stays when ours goes.
-        let removed = remove_element(&kept.text, &HOOKS, 0, pushed.created).expect("removes");
+        let removed = remove_element(&kept.text, &HOOKS, 0).expect("removes");
         let spans = elements_at(&removed, &HOOKS)
             .expect("reads")
             .expect("the array is there");
         assert_eq!(spans.len(), 1);
         assert_eq!(&removed[spans[0].clone()], "7");
-        // Alone in it, the element takes the array and the object it made along with it.
-        let alone = remove_element(&pushed.text, &HOOKS, 0, pushed.created).expect("removes");
-        assert_eq!(alone, "{\"a\": 1}");
+        // Alone in it, the element leaves the array empty, and the members it made go when the
+        // caller takes them.
+        let alone = remove_element(&pushed.text, &HOOKS, 0).expect("removes");
+        assert_eq!(elements_at(&alone, &HOOKS), Ok(Some(Vec::new())));
+        assert_eq!(
+            remove(&alone, &HOOKS, 1).expect("takes what was made"),
+            "{\"a\": 1}"
+        );
     }
 
     #[test]
@@ -906,16 +908,16 @@ mod tests {
         // The bytes that stay are stated as a value, so that a removal that takes one more byte, or
         // that leaves a document that cannot be read, fails here and not at a later call.
         assert_eq!(
-            remove_element(text, &HOOKS, 1, 0),
+            remove_element(text, &HOOKS, 1),
             Ok("{\"hooks\": {\"Stop\": [ {\"a\": 1},\n    {\"c\": \"]\"} ]}}".to_owned()),
             "the element and the separator before it go, and no other byte"
         );
-        let first = remove_element(text, &HOOKS, 0, 0).expect("removes the first");
+        let first = remove_element(text, &HOOKS, 0).expect("removes the first");
         assert_eq!(
             first,
             "{\"hooks\": {\"Stop\": [ {\"b\": [2]},\n    {\"c\": \"]\"} ]}}"
         );
-        let last = remove_element(text, &HOOKS, 2, 0).expect("removes the last");
+        let last = remove_element(text, &HOOKS, 2).expect("removes the last");
         assert_eq!(
             last,
             "{\"hooks\": {\"Stop\": [ {\"a\": 1} , {\"b\": [2]} ]}}"
@@ -951,7 +953,7 @@ mod tests {
             assert!(refused.contains(why), "{text}: {refused}");
             assert!(elements_at(text, &HOOKS).is_err(), "{text}");
         }
-        assert!(remove_element("{\"hooks\": {\"Stop\": [1]}}", &HOOKS, 1, 0).is_err());
-        assert!(remove_element("{\"hooks\": {}}", &HOOKS, 0, 0).is_err());
+        assert!(remove_element("{\"hooks\": {\"Stop\": [1]}}", &HOOKS, 1).is_err());
+        assert!(remove_element("{\"hooks\": {}}", &HOOKS, 0).is_err());
     }
 }

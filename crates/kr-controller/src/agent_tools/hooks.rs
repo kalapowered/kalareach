@@ -6,22 +6,31 @@
 //! discards what the program prints, prints the fixed text `{}` and exits 0, whatever the program
 //! did and also where it is not there or is an older release that does not know the subcommand,
 //! so that no agent reads a failure or a word of this host as a request to block, allow or answer
-//! what it was doing. The line is a stable interface: it lives in the person's
-//! own file, so a later release finds its older elements by the digest it recorded and replaces
-//! them in place.
+//! what it was doing. The line is a stable interface: it lives in the person's own file, so a
+//! later release finds its older elements by the digest it recorded and replaces them in place.
 //!
 //! What an element is: a command that the agent runs with the agent's own rights, at each of its
 //! events. An update or a rollback changes the program that the line runs, with no new consent from
 //! the person, and code under the same account that can replace that program or edit the settings
 //! file decides what the hook does.
 //!
-//! The settings file is the person's. Every other hook, matcher and time limit in it is kept byte
-//! for byte, and so is the file's access mode. This host refuses, with the file untouched, a file
-//! that is a link, that it cannot read or that is not a JSON document it can edit exactly, and
-//! an element that runs `kr agent hook` and that this host did not write.
+//! The settings file is the person's. An operation reads it once, makes every edit on that text,
+//! notes what it is about to write in the record, and replaces the file only if the file is still
+//! exactly the bytes it read (same file, same owner, same mode): a save by the agent or the person
+//! in between makes it read and plan again, three times at most, and then it writes nothing. Every
+//! other hook, matcher and time limit in the file is kept byte for byte, and so is the file's access
+//! mode. Every refusal of this layer stops the hooks alone: no element is written, changed or
+//! removed, and the words say what was not written and why. A refusal is made for a link, a file
+//! that is not a regular file or is larger than the limit, a file that cannot be read, that
+//! carries an access control list or another owner, or that is not a JSON document this host can
+//! edit exactly; for an element that runs `kr agent hook` and that this host did not write, for
+//! more than one element that equals one this host wrote, and for a program path that another
+//! account could replace.
 
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
+use kr_ipc::install::{Program, Store};
 use kr_protocol::scalars::Digest256;
 use kr_protocol::skill::{
     AgentTarget, AgentToolsParams, ChangeManifest, ChangeOperation, InstallScope,
@@ -29,17 +38,16 @@ use kr_protocol::skill::{
 use serde_json::Value;
 
 use super::{
-    CONFIGURATION_BY_HAND, ControllerError, InstallationRecord, Installer, PRIVATE, Removal,
-    Result, digest_of, display, guard_access_controls, names_path, not_exact, under,
-    write_atomically,
+    ControllerError, InstallationRecord, Installer, PRIVATE, Result, digest_of, display,
+    guard_access_controls, merge, names_path, same_target, under,
 };
+use crate::catalogue::files::write_atomically_unless;
 use crate::catalogue::native_bridge::json;
 
 /// The events whose hook this host installs for Claude Code, each with the time limit, in seconds,
 /// that its element carries: the session's end is cut at 1 second and every other event at 5.
 ///
-/// This is the one place that names the hooked events. Codex gets a row of its own when a hook of
-/// its settings is shown to fire at an approval request.
+/// This is the one place that names the hooked events. Codex gets a table of its own.
 const CLAUDE_CODE_EVENTS: &[(&str, u32)] = &[
     ("PermissionRequest", 5),
     ("PermissionDenied", 5),
@@ -72,6 +80,16 @@ const PATH_CHARACTERS: &str = "/._+@ -";
 /// What an entry says of the members that its element made.
 const NEW_ARRAY: &str = " (new array)";
 const NEW_OBJECT_AND_ARRAY: &str = " (new hooks object and array)";
+
+/// The largest settings file this host reads, in bytes. The limit is enforced during the read.
+const SETTINGS_LIMIT: u64 = 4 * 1024 * 1024;
+
+/// How many times an operation starts again from its read when the file changed under it.
+const ATTEMPTS: usize = 3;
+
+/// What follows a refusal of the hooks: what is not there, and what the person can do.
+const HOOKS_UNWRITTEN: &str = "no hook element is written, so the phone hears nothing of this \
+                               agent's waits, until this is changed and `kr skill install` runs again";
 
 /// The settings file that holds an agent's hook elements and the events hooked in it.
 #[derive(Clone, Debug)]
@@ -129,6 +147,17 @@ pub(super) fn is_hook_operation(operation: &ChangeOperation) -> bool {
     matches!(operation, ChangeOperation::AddConfigurationEntry { entry, .. } if parse_entry(entry).is_some())
 }
 
+/// Returns the event and the count of members made, when the operation is a hook element for the
+/// document at `path`.
+fn hook_of<'a>(operation: &'a ChangeOperation, path: &Path) -> Option<(&'a str, usize)> {
+    match operation {
+        ChangeOperation::AddConfigurationEntry {
+            path: held, entry, ..
+        } if names_path(held, path) => parse_entry(entry),
+        _ => None,
+    }
+}
+
 /// Returns true when a command line runs `kr agent hook`, in whatever shell form it is written.
 fn runs_agent_hook(command: &str) -> bool {
     let words: Vec<&str> = command
@@ -153,26 +182,83 @@ fn element_runs_agent_hook(element: &Value) -> bool {
     direct.into_iter().chain(nested).any(runs_agent_hook)
 }
 
-/// One element of an event's array: where it is, what it says and its canonical digest.
-struct Found {
-    value: Value,
-    digest: Digest256,
+/// What stops an operation of this layer: a refusal, which stops the hooks alone and carries its
+/// words, or a failure of the host's own, which stops the operation.
+enum Stop {
+    Refused(String),
+    Failed(ControllerError),
 }
 
-/// The refusal of a settings file this host will not write through.
-fn refused(path: &Path, why: &str) -> ControllerError {
-    ControllerError::PermissionDenied {
-        detail: format!("{} {why}; {CONFIGURATION_BY_HAND}", display(path)),
+impl From<ControllerError> for Stop {
+    fn from(error: ControllerError) -> Self {
+        Self::Failed(error)
+    }
+}
+
+type Step<T> = std::result::Result<T, Stop>;
+
+/// The refusal of a settings file, in words that name it.
+fn refusal(path: &Path, why: &str) -> Stop {
+    Stop::Refused(format!("{} {why}", display(path)))
+}
+
+/// The refusal of a settings file that this host cannot edit exactly.
+fn inexact(path: &Path, reason: &str) -> Stop {
+    refusal(
+        path,
+        &format!("is not a document this host can edit exactly: {reason}"),
+    )
+}
+
+/// Reads a refusal of the write itself as one of this layer, and every other error as a failure.
+fn refusal_of(error: ControllerError) -> Stop {
+    match error {
+        ControllerError::PermissionDenied { detail } => Stop::Refused(detail),
+        other => Stop::Failed(other),
+    }
+}
+
+/// The words of a refusal as the install result carries them.
+fn not_written(why: &str) -> String {
+    format!("{why}; {HOOKS_UNWRITTEN}")
+}
+
+/// A settings file as it was read: its text and which file it was.
+struct Snapshot {
+    text: String,
+    identity: [u64; 5],
+}
+
+/// Which file a handle names, who owns it and its mode, so that a file saved over by a rename is
+/// told from the one that was read.
+fn identity_of(metadata: &std::fs::Metadata) -> [u64; 5] {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        [
+            metadata.dev(),
+            metadata.ino(),
+            u64::from(metadata.uid()),
+            u64::from(metadata.gid()),
+            u64::from(metadata.mode()),
+        ]
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = metadata;
+        [0; 5]
     }
 }
 
 /// Reads a settings file for a change: `None` when there is none, and a refusal, with words and
-/// nothing touched, for a link, a file that cannot be read and a document that is not JSON this
-/// host can edit exactly.
-fn read_settings(path: &Path) -> Result<Option<String>> {
+/// nothing touched, for a link, a file that is not a regular file, one over the limit, one that
+/// cannot be read, one with a byte order mark and a document that is not JSON this host can edit
+/// exactly. The file is opened without following a link or waiting for a writer, and at most the
+/// limit is read.
+fn read_settings(path: &Path) -> Step<Option<Snapshot>> {
     match std::fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_symlink() => {
-            return Err(refused(
+            return Err(refusal(
                 path,
                 "is a link, and this host does not write through a link",
             ));
@@ -180,388 +266,1044 @@ fn read_settings(path: &Path) -> Result<Option<String>> {
         Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => {
-            return Err(refused(
+            return Err(refusal(
                 path,
                 &format!("cannot be examined ({})", error.kind()),
             ));
         }
     }
-    let text = std::fs::read_to_string(path)
-        .map_err(|error| refused(path, &format!("cannot be read ({})", error.kind())))?;
-    json::Document::read(&text).map_err(|reason| not_exact(path, &reason))?;
-    Ok(Some(text))
+    let mut file = match kr_ipc::install::open_regular_file(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+            return Err(refusal(
+                path,
+                "is not a regular file, and this host reads and writes only a regular file",
+            ));
+        }
+        Err(error) => {
+            return Err(refusal(path, &format!("cannot be read ({})", error.kind())));
+        }
+    };
+    let unreadable =
+        |error: std::io::Error| refusal(path, &format!("cannot be read ({})", error.kind()));
+    let identity = identity_of(&file.metadata().map_err(unreadable)?);
+    let mut bytes = Vec::new();
+    (&mut file)
+        .take(SETTINGS_LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(unreadable)?;
+    if u64::try_from(bytes.len()).is_ok_and(|length| length > SETTINGS_LIMIT) {
+        return Err(refusal(path, "is larger than 4 MiB"));
+    }
+    let text = String::from_utf8(bytes).map_err(|_| refusal(path, "is not valid UTF-8"))?;
+    if text.starts_with('\u{feff}') {
+        return Err(refusal(
+            path,
+            "starts with a byte order mark, which this host does not edit through",
+        ));
+    }
+    json::Document::read(&text).map_err(|reason| inexact(path, &reason))?;
+    guard_access_controls(path, HOOKS_UNWRITTEN).map_err(|error| match error {
+        ControllerError::PermissionDenied { detail } => Stop::Refused(detail),
+        other => Stop::Refused(format!("{}: {other}", display(path))),
+    })?;
+    Ok(Some(Snapshot { text, identity }))
 }
 
-/// Returns the elements of the array `hooks.<event>`, in order, when it is there.
-fn elements(path: &Path, text: &str, event: &str) -> Result<Vec<Found>> {
-    let spans = json::elements_at(text, &["hooks", event])
-        .map_err(|reason| not_exact(path, &reason))?
-        .unwrap_or_default();
-    spans
-        .into_iter()
-        .map(|span| {
-            let value: Value = serde_json::from_str(&text[span])
-                .map_err(|error| not_exact(path, &error.to_string()))?;
-            let digest = digest_of(value.to_string().as_bytes());
-            Ok(Found { value, digest })
+/// Returns true when the file is no longer what was read: other bytes, another file, another owner
+/// or mode, or a file where there was none. A link or a file that is not a regular file now is a
+/// refusal. This is the last look before a rename or a deletion.
+fn superseded(path: &Path, read: Option<&Snapshot>) -> Result<bool> {
+    let changed_to = |why: &str| ControllerError::PermissionDenied {
+        detail: format!("{} {why}", display(path)),
+    };
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            return Err(changed_to(
+                "is a link now, and this host does not write through a link",
+            ));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(read.is_some()),
+        Err(error) => return Err(super::storage(error)),
+    }
+    let Some(read) = read else {
+        return Ok(true);
+    };
+    let mut file = match kr_ipc::install::open_regular_file(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+            return Err(changed_to("is not a regular file now"));
+        }
+        Err(error) => return Err(super::storage(error)),
+    };
+    if identity_of(&file.metadata().map_err(super::storage)?) != read.identity {
+        return Ok(true);
+    }
+    let mut bytes = Vec::new();
+    (&mut file)
+        .take(SETTINGS_LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(super::storage)?;
+    Ok(bytes != read.text.as_bytes())
+}
+
+/// What a replacement of the settings file did.
+#[derive(Debug, PartialEq, Eq)]
+enum Replaced {
+    Done,
+    /// The file was not what was read, so nothing was written.
+    Superseded,
+}
+
+/// Writes `edited` over the settings file that was read as `read`, only if the file is still
+/// exactly that.
+fn replace_settings(path: &Path, read: Option<&Snapshot>, edited: &str) -> Step<Replaced> {
+    if read.is_none()
+        && let Some(parent) = path.parent()
+    {
+        std::fs::create_dir_all(parent).map_err(super::storage)?;
+    }
+    let written =
+        write_atomically_unless(path, edited.as_bytes(), PRIVATE, &|| superseded(path, read))
+            .map_err(refusal_of)?;
+    Ok(if written {
+        Replaced::Done
+    } else {
+        Replaced::Superseded
+    })
+}
+
+/// Deletes the settings file that was read as `read`, only if it is still exactly that.
+fn remove_settings_file(path: &Path, read: &Snapshot) -> Step<Replaced> {
+    if superseded(path, Some(read)).map_err(refusal_of)? {
+        return Ok(Replaced::Superseded);
+    }
+    std::fs::remove_file(path).map_err(super::storage)?;
+    if let Some(parent) = path.parent() {
+        super::sync_directory(parent, kr_flush::NameKind::File)?;
+    }
+    Ok(Replaced::Done)
+}
+
+/// One element of an event's array: what it says and its canonical digest.
+struct Found {
+    value: Value,
+    digest: Digest256,
+}
+
+/// Returns the elements of the array `hooks.<event>` of a parsed settings document, in order:
+/// none when it is not there, and a refusal when `hooks` is not an object or the event's value is
+/// not an array.
+fn elements_of(path: &Path, document: &Value, event: &str) -> Step<Vec<Found>> {
+    let Some(hooks) = document.get("hooks") else {
+        return Ok(Vec::new());
+    };
+    let Some(hooks) = hooks.as_object() else {
+        return Err(refusal(path, "has a `hooks` member that is not an object"));
+    };
+    let Some(array) = hooks.get(event) else {
+        return Ok(Vec::new());
+    };
+    let Some(array) = array.as_array() else {
+        return Err(refusal(
+            path,
+            &format!("has something other than an array under hooks.{event}"),
+        ));
+    };
+    Ok(array
+        .iter()
+        .map(|value| Found {
+            digest: digest_of(value.to_string().as_bytes()),
+            value: value.clone(),
+        })
+        .collect())
+}
+
+/// What the record says of one event's element: its digest and the members it made.
+#[derive(Clone, Copy)]
+struct Claim {
+    digest: Digest256,
+    created: usize,
+}
+
+/// What a record holds about one event of one document: the element it recorded, and the element
+/// that an installation was in the middle of writing when it stopped (a pending note).
+#[derive(Clone, Copy, Default)]
+struct Claims {
+    recorded: Option<Claim>,
+    noted: Option<Claim>,
+}
+
+impl Claims {
+    /// Returns true when this digest is one that a record or a note names.
+    fn names(&self, digest: &Digest256) -> bool {
+        [self.recorded, self.noted]
+            .into_iter()
+            .flatten()
+            .any(|claim| claim.digest == *digest)
+    }
+
+    /// The members the element made, as far as the record and the note say: the larger count.
+    fn made(&self) -> usize {
+        [self.recorded, self.noted]
+            .into_iter()
+            .flatten()
+            .map(|claim| claim.created)
+            .max()
+            .unwrap_or(0)
+    }
+}
+
+fn claims_of(record: &InstallationRecord, path: &Path, event: &str) -> Claims {
+    let find = |operations: &[ChangeOperation]| {
+        operations.iter().find_map(|operation| match operation {
+            ChangeOperation::AddConfigurationEntry { digest, .. } => hook_of(operation, path)
+                .filter(|(held, _)| *held == event)
+                .map(|(_, created)| Claim {
+                    digest: *digest,
+                    created,
+                }),
+            _ => None,
+        })
+    };
+    Claims {
+        recorded: find(&record.manifest.operations),
+        noted: find(&record.pending),
+    }
+}
+
+/// The events that a record or a note holds an element for, in the order it holds them.
+fn claimed_events(record: &InstallationRecord, path: &Path) -> Vec<String> {
+    let mut events: Vec<String> = Vec::new();
+    for operation in record.manifest.operations.iter().chain(&record.pending) {
+        if let Some((event, _)) = hook_of(operation, path)
+            && !events.iter().any(|held| held == event)
+        {
+            events.push(event.to_owned());
+        }
+    }
+    events
+}
+
+/// Returns the one element of an event that a record or a note names, with its position and the
+/// members it made. A refusal when more than one element equals a named one: this host does not
+/// pick between them.
+fn standing_element(
+    path: &Path,
+    event: &str,
+    found: &[Found],
+    claims: &Claims,
+) -> Step<Option<(usize, usize, Digest256)>> {
+    let mut matches = found
+        .iter()
+        .enumerate()
+        .filter(|(_, element)| claims.names(&element.digest));
+    let Some((index, element)) = matches.next() else {
+        return Ok(None);
+    };
+    let more = matches.count();
+    if more > 0 {
+        return Err(refusal(
+            path,
+            &format!(
+                "holds {} elements under hooks.{event} that equal ones this host wrote, and this \
+                 host does not pick between them; remove the copies you did not make",
+                more + 1
+            ),
+        ));
+    }
+    // A note whose element stands says how far the interrupted write got, and the larger of its
+    // count and the record's keeps what either made.
+    let created = if claims
+        .noted
+        .is_some_and(|noted| noted.digest == element.digest)
+    {
+        claims.made()
+    } else {
+        claims.recorded.map_or(0, |recorded| recorded.created)
+    };
+    Ok(Some((index, created, element.digest)))
+}
+
+/// One element this host writes: its event, its text and its canonical digest.
+struct Wanted {
+    event: &'static str,
+    element: String,
+    digest: Digest256,
+}
+
+/// Returns the text of the element for one event, and its canonical digest.
+pub(super) fn element_for(program: &str, agent: &str, seconds: u32) -> (String, Digest256) {
+    let command = COMMAND_FORM
+        .replace("{program}", program)
+        .replace("{agent}", agent);
+    let element = serde_json::json!({
+        "hooks": [{ "type": "command", "command": command, "timeout": seconds }]
+    });
+    let text = element.to_string();
+    let digest = digest_of(text.as_bytes());
+    (text, digest)
+}
+
+fn wanted_elements(program: &str, document: &HookDocument) -> Vec<Wanted> {
+    document
+        .events
+        .iter()
+        .map(|&(event, seconds)| {
+            let (element, digest) = element_for(program, document.agent, seconds);
+            Wanted {
+                event,
+                element,
+                digest,
+            }
         })
         .collect()
 }
 
-/// Returns the names of the events that the document hooks, in its order.
-fn hooked_events(path: &Path, text: &str) -> Result<Vec<String>> {
-    let document: Value =
-        serde_json::from_str(text).map_err(|error| not_exact(path, &error.to_string()))?;
-    Ok(document
-        .get("hooks")
-        .and_then(Value::as_object)
-        .map(|hooks| hooks.keys().cloned().collect())
-        .unwrap_or_default())
+/// A settings file this host creates, holding the element of the first event.
+fn new_document(path: &Path, wanted: &Wanted) -> Step<String> {
+    let element: Value =
+        serde_json::from_str(&wanted.element).map_err(|error| inexact(path, &error.to_string()))?;
+    let document = serde_json::json!({ "hooks": { (wanted.event): [element] } });
+    let pretty = serde_json::to_string_pretty(&document)
+        .map_err(|error| Stop::Failed(ControllerError::InvalidArgument(error.to_string())))?;
+    Ok(format!("{pretty}\n"))
+}
+
+/// Refuses an element of the document that runs `kr agent hook` and that no record or note names:
+/// one this host did not write, or one it wrote and somebody changed. An event that the table has
+/// left is looked at when its element is retired.
+fn refuse_foreign(
+    path: &Path,
+    document: &Value,
+    record: &InstallationRecord,
+    table: &[Wanted],
+) -> Step<()> {
+    let Some(hooks) = document.get("hooks").and_then(Value::as_object) else {
+        return Ok(());
+    };
+    for event in hooks.keys() {
+        let claims = claims_of(record, path, event);
+        if claims.recorded.is_some() && !table.iter().any(|wanted| wanted.event == event) {
+            continue;
+        }
+        // A value that is not an array holds no element; the events this host writes are checked
+        // for their type where it writes them.
+        let Ok(found) = elements_of(path, document, event) else {
+            continue;
+        };
+        for element in found {
+            if element_runs_agent_hook(&element.value) && !claims.names(&element.digest) {
+                let words = if claims.recorded.is_some() {
+                    format!(
+                        "has a hook for {event} that runs `kr agent hook`, that this host wrote and \
+                         that has been changed since; restore it or remove it by hand"
+                    )
+                } else {
+                    format!(
+                        "already has a hook for {event} that runs `kr agent hook` and that this \
+                         host did not write; remove it by hand"
+                    )
+                };
+                return Err(refusal(path, &words));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Returns true when the array `hooks.<event>` of the text is there and has no element.
+fn array_is_empty(path: &Path, text: &str, event: &str) -> Step<bool> {
+    let spans =
+        json::elements_at(text, &["hooks", event]).map_err(|reason| inexact(path, &reason))?;
+    Ok(spans.is_some_and(|spans| spans.is_empty()))
+}
+
+/// Returns true when the `hooks` member of the text is an object with no member.
+fn hooks_object_is_empty(path: &Path, text: &str) -> Step<bool> {
+    let document = json::Document::read(text).map_err(|reason| inexact(path, &reason))?;
+    let member = document
+        .value_at(text, &["hooks"])
+        .map_err(|reason| inexact(path, &reason))?;
+    Ok(member
+        .and_then(|member| serde_json::from_str::<Value>(member).ok())
+        .and_then(|member| member.as_object().map(serde_json::Map::is_empty))
+        .unwrap_or(false))
+}
+
+/// Takes the arrays and the `hooks` object that a record says an element made out of the text,
+/// each only while it is empty: the ownership of a container does not depend on which element is
+/// removed last.
+fn tidy_containers(path: &Path, mut text: String, made: &[(String, usize)]) -> Step<String> {
+    for (event, created) in made {
+        if *created >= 1 && array_is_empty(path, &text, event)? {
+            text = json::remove(&text, &["hooks", event], 0)
+                .map_err(|reason| inexact(path, &reason))?;
+        }
+    }
+    if made.iter().any(|(_, created)| *created >= 2) && hooks_object_is_empty(path, &text)? {
+        text = json::remove(&text, &["hooks"], 0).map_err(|reason| inexact(path, &reason))?;
+    }
+    Ok(text)
+}
+
+/// What an installation will do to the settings file and to the record.
+struct InstallPlan {
+    /// The text the file holds once the plan is carried out.
+    edited: String,
+    /// Every element the record should hold for the document afterwards.
+    operations: Vec<ChangeOperation>,
+    /// The elements that the edit writes or replaces; each is noted before the file is replaced.
+    written: Vec<ChangeOperation>,
+    /// The events whose recorded element the plan retires.
+    retired: Vec<String>,
+    /// What the person should read.
+    lines: Vec<String>,
+}
+
+/// Plans the whole installation on the text that was read: every element, every retirement and
+/// every adoption of a note, with no write.
+fn plan_install(
+    path: &Path,
+    text: Option<&str>,
+    table: &[Wanted],
+    record: &InstallationRecord,
+    created_document: bool,
+) -> Step<InstallPlan> {
+    let parsed: Value = match text {
+        Some(text) => {
+            serde_json::from_str(text).map_err(|error| inexact(path, &error.to_string()))?
+        }
+        None => Value::Null,
+    };
+    refuse_foreign(path, &parsed, record, table)?;
+    let hooks_stand = parsed.get("hooks").is_some();
+    let operation =
+        |event: &str, digest: Digest256, created: usize| ChangeOperation::AddConfigurationEntry {
+            path: display(path),
+            entry: entry_name(event, created),
+            digest,
+            created_document,
+        };
+    let mut current = text.map(str::to_owned);
+    let mut plan = InstallPlan {
+        edited: String::new(),
+        operations: Vec::new(),
+        written: Vec::new(),
+        retired: Vec::new(),
+        lines: Vec::new(),
+    };
+    for wanted in table {
+        let claims = claims_of(record, path, wanted.event);
+        let found = elements_of(path, &parsed, wanted.event)?;
+        let element_path = ["hooks", wanted.event];
+        match standing_element(path, wanted.event, &found, &claims)? {
+            Some((_, created, digest)) if digest == wanted.digest => {
+                plan.operations
+                    .push(operation(wanted.event, wanted.digest, created));
+            }
+            Some((index, created, _)) => {
+                let before = current.as_deref().unwrap_or_default();
+                current = Some(
+                    json::replace_element(before, &element_path, index, &wanted.element)
+                        .map_err(|reason| inexact(path, &reason))?,
+                );
+                let planned = operation(wanted.event, wanted.digest, created);
+                plan.written.push(planned.clone());
+                plan.operations.push(planned);
+            }
+            None => {
+                let (edited, made) = match current.take() {
+                    None => (new_document(path, wanted)?, 2),
+                    Some(before) => {
+                        let pushed = json::push_element(&before, &element_path, &wanted.element)
+                            .map_err(|reason| inexact(path, &reason))?;
+                        (pushed.text, pushed.created)
+                    }
+                };
+                current = Some(edited);
+                // What an earlier element of this event made stays made while the `hooks` object
+                // stands: the person may have emptied or deleted the array this host put it in.
+                let created = if hooks_stand {
+                    made.max(claims.made())
+                } else {
+                    made
+                };
+                let planned = operation(wanted.event, wanted.digest, created);
+                plan.written.push(planned.clone());
+                plan.operations.push(planned);
+            }
+        }
+    }
+    // An event that the table no longer holds: its recorded element is taken out when it is
+    // unchanged and named when it was changed.
+    let mut left: Vec<(String, usize)> = Vec::new();
+    for event in claimed_events(record, path)
+        .into_iter()
+        .filter(|event| !table.iter().any(|wanted| wanted.event == event))
+    {
+        let claims = claims_of(record, path, &event);
+        let found = elements_of(path, &parsed, &event)?;
+        match standing_element(path, &event, &found, &claims)? {
+            Some((index, created, _)) => {
+                let before = current.as_deref().unwrap_or_default();
+                current = Some(
+                    json::remove_element(before, &["hooks", &event], index)
+                        .map_err(|reason| inexact(path, &reason))?,
+                );
+                left.push((event.clone(), created));
+                plan.retired.push(event);
+            }
+            None if found
+                .iter()
+                .any(|element| element_runs_agent_hook(&element.value)) =>
+            {
+                plan.lines.push(format!(
+                    "hooks.{event} in {} is no longer hooked by this release and was changed after \
+                     this host wrote it, so it stays; remove it by hand",
+                    display(path)
+                ));
+                if let Some(recorded) = claims.recorded {
+                    plan.operations
+                        .push(operation(&event, recorded.digest, recorded.created));
+                }
+            }
+            None => {
+                left.push((event.clone(), claims.made()));
+                plan.retired.push(event);
+            }
+        }
+    }
+    let mut edited = current.unwrap_or_default();
+    if !left.is_empty() {
+        edited = tidy_containers(path, edited, &left)?;
+        // The `hooks` object that a retired element made belongs to the elements that remain.
+        if left.iter().any(|(_, created)| *created >= 2)
+            && let Some(first) = plan.operations.iter().position(|planned| {
+                matches!(planned, ChangeOperation::AddConfigurationEntry { entry, .. }
+                    if parse_entry(entry).is_some_and(|(_, created)| created >= 1))
+            })
+            && let ChangeOperation::AddConfigurationEntry { entry, digest, .. } =
+                plan.operations[first].clone()
+            && let Some((event, _)) = parse_entry(&entry)
+        {
+            plan.operations[first] = operation(event, digest, 2);
+            if let Some(written) = plan
+                .written
+                .iter_mut()
+                .find(|written| same_target(written, &plan.operations[first]))
+            {
+                *written = plan.operations[first].clone();
+            }
+        }
+    }
+    // What is written is known to hold each element once, where it was put.
+    let check: Value =
+        serde_json::from_str(&edited).map_err(|error| inexact(path, &error.to_string()))?;
+    for wanted in table {
+        let held = elements_of(path, &check, wanted.event)?
+            .iter()
+            .filter(|element| element.digest == wanted.digest)
+            .count();
+        if held != 1 {
+            return Err(inexact(
+                path,
+                &format!("could not place the hook for {} exactly once", wanted.event),
+            ));
+        }
+    }
+    plan.edited = edited;
+    Ok(plan)
+}
+
+/// Returns true when the record holds a note for a hook element of this document.
+fn is_hook_note(note: &ChangeOperation, path: &Path) -> bool {
+    hook_of(note, path).is_some()
 }
 
 impl Installer {
-    /// Returns the absolute path of `kr` the lines name, or `None` where this host writes no
-    /// element: a path that is not absolute, or one with a character that a shell reads as more
-    /// than itself. A line never carries the bare name, which the person's path would resolve to
-    /// anything.
-    fn hook_program(&self) -> Option<&str> {
+    /// Returns the absolute path of `kr` the lines name, or the words for why this host writes no
+    /// element: a path that is not absolute, one with a character that a shell reads as more than
+    /// itself, one that is not the stable path of an installed release (`<store>/current/bin/kr`),
+    /// and one that another account could replace, because the line runs inside every tool call of
+    /// the person's agent. A line never carries the bare name, which the person's path would
+    /// resolve to anything.
+    pub(super) fn hook_program(&self) -> std::result::Result<&str, String> {
         let program = self.executable.as_str();
-        (Path::new(program).is_absolute()
-            && program.chars().all(|character| {
-                character.is_ascii_alphanumeric() || PATH_CHARACTERS.contains(character)
-            }))
-        .then_some(program)
-    }
-
-    /// Returns the text of the element for one event, and its canonical digest.
-    pub(super) fn hook_element(
-        &self,
-        document: &HookDocument,
-        seconds: u32,
-    ) -> Option<(String, Digest256)> {
-        let program = self.hook_program()?;
-        let command = COMMAND_FORM
-            .replace("{program}", program)
-            .replace("{agent}", document.agent);
-        let element = serde_json::json!({
-            "hooks": [{ "type": "command", "command": command, "timeout": seconds }]
-        });
-        let text = element.to_string();
-        let digest = digest_of(text.as_bytes());
-        Some((text, digest))
-    }
-
-    /// Refuses, before anything is written, what the hook elements of an installation could not be
-    /// written through: a settings file that is a link, that cannot be read or that is not JSON
-    /// this host edits exactly, and an element that runs `kr agent hook` and that this host did
-    /// not write.
-    pub(super) fn check_hooks(
-        &self,
-        document: &HookDocument,
-        recorded: Option<&InstallationRecord>,
-    ) -> Result<()> {
-        let path = document.path.as_path();
-        let Some(text) = read_settings(path)? else {
-            return Ok(());
-        };
-        guard_access_controls(path, CONFIGURATION_BY_HAND)?;
-        for (event, _) in document.events {
-            elements(path, &text, event)?;
+        if !Path::new(program).is_absolute() {
+            return Err(format!(
+                "this host has no absolute path for `kr` (it has `{program}`), and a hook line \
+                 never names the bare command"
+            ));
         }
-        for event in hooked_events(path, &text)? {
-            for found in elements(path, &text, &event)? {
-                if element_runs_agent_hook(&found.value)
-                    && !owns(recorded, path, &event, &found.digest)
-                {
-                    return Err(ControllerError::PermissionDenied {
-                        detail: format!(
-                            "{} already has a hook for {event} that runs `kr agent hook` and that \
-                             this host did not write; remove it before installing",
-                            display(path)
-                        ),
-                    });
-                }
-            }
+        if !program.chars().all(|character| {
+            character.is_ascii_alphanumeric() || PATH_CHARACTERS.contains(character)
+        }) {
+            return Err(format!(
+                "the path of `kr` ({program}) holds a character that a shell reads as more than \
+                 itself"
+            ));
         }
-        Ok(())
+        if Store::of_stable_path(Path::new(program), Program::Kr).is_none() {
+            return Err(format!(
+                "this `kr` ({program}) is not an installed release of a store, so its path is not \
+                 one that an update keeps valid"
+            ));
+        }
+        only_the_person_can_write(Path::new(program), &self.home)?;
+        Ok(program)
     }
 
     /// Adds the element of each hooked event to the settings file, or brings an element of an
-    /// earlier release up to this release's form in its place.
+    /// earlier release up to this release's form in its place, and returns what the person should
+    /// read: the words of a refusal, which stops the hooks alone, or nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the record cannot be written or a file cannot be.
     pub(super) fn install_hooks(
         &self,
         params: &AgentToolsParams,
         document: &HookDocument,
         record: &mut InstallationRecord,
-    ) -> Result<()> {
-        // Where this host has no absolute path for `kr` it writes no element: a line never
-        // carries the bare name, which the person's path would resolve to anything.
-        if self.hook_program().is_none() {
-            return Ok(());
+    ) -> Result<Vec<String>> {
+        match self.write_hooks(params, document, record) {
+            Ok(lines) => Ok(lines),
+            Err(Stop::Refused(why)) => Ok(vec![not_written(&why)]),
+            Err(Stop::Failed(error)) => Err(error),
         }
+    }
+
+    fn write_hooks(
+        &self,
+        params: &AgentToolsParams,
+        document: &HookDocument,
+        record: &mut InstallationRecord,
+    ) -> Step<Vec<String>> {
+        let program = self.hook_program().map_err(Stop::Refused)?;
+        let table = wanted_elements(program, document);
         let path = document.path.as_path();
-        for &(event, seconds) in document.events {
-            let Some((element, digest)) = self.hook_element(document, seconds) else {
-                return Ok(());
-            };
-            let text = read_settings(path)?;
-            let recorded = recorded_element(record, path, event);
-            let present = match (&text, &recorded) {
-                (Some(text), Some((recorded_digest, _))) => elements(path, text, event)?
-                    .iter()
-                    .position(|found| found.digest == *recorded_digest),
-                _ => None,
-            };
-            if present.is_some() && recorded.as_ref().is_some_and(|(held, _)| *held == digest) {
-                continue;
-            }
-            // The edited text, how many members the element made, and whether this host made the
-            // document.
-            let element_path = ["hooks", event];
-            let (edited, created) = match (&text, present) {
-                (Some(text), Some(index)) => {
-                    let created = recorded.as_ref().map_or(0, |(_, created)| *created);
-                    (
-                        json::replace_element(text, &element_path, index, &element)
-                            .map_err(|reason| not_exact(path, &reason))?,
-                        created,
-                    )
-                }
-                (Some(text), None) => {
-                    let pushed = json::push_element(text, &element_path, &element)
-                        .map_err(|reason| not_exact(path, &reason))?;
-                    (pushed.text, pushed.created)
-                }
-                (None, _) => {
-                    let value: Value = serde_json::from_str(&element)
-                        .map_err(|error| ControllerError::InvalidArgument(error.to_string()))?;
-                    let created = serde_json::json!({ "hooks": { event: [value] } });
-                    let pretty = serde_json::to_string_pretty(&created)
-                        .map_err(|error| ControllerError::InvalidArgument(error.to_string()))?;
-                    (format!("{pretty}\n"), 2)
-                }
-            };
-            let created_document = self.created_document(record, path) || text.is_none();
-            if text.is_none()
-                && let Some(parent) = path.parent()
-            {
-                std::fs::create_dir_all(parent).map_err(super::storage)?;
-            }
-            let planned = ChangeOperation::AddConfigurationEntry {
-                path: display(path),
-                entry: entry_name(event, created),
-                digest,
+        for _ in 0..ATTEMPTS {
+            let read = read_settings(path)?;
+            let created_document = self.created_document(record, path) || read.is_none();
+            let plan = plan_install(
+                path,
+                read.as_ref().map(|read| read.text.as_str()),
+                &table,
+                record,
                 created_document,
-            };
-            self.confirm_existing(params, record, &planned)?;
-            self.begin(params, record, planned.clone())?;
-            write_atomically(path, edited.as_bytes(), PRIVATE)?;
-            let written = std::fs::read_to_string(path).map_err(super::storage)?;
-            if !elements(path, &written, event)?
-                .iter()
-                .any(|found| found.digest == digest)
-            {
-                return Err(ControllerError::InvalidArgument(format!(
-                    "{} did not keep the hook for {event}",
-                    display(path)
-                )));
-            }
-            // The element is written and read back, so the record may stop naming the one it
-            // replaced: dropped earlier, a stop in between would leave an element nobody claims.
-            record.manifest.operations.retain(|operation| {
-                !matches!(operation, ChangeOperation::AddConfigurationEntry { path: held, entry, .. }
-                    if names_path(held, path)
-                        && parse_entry(entry).is_some_and(|(held_event, _)| held_event == event))
-            });
-            self.finish(params, record, planned)?;
-        }
-        Ok(())
-    }
-
-    /// Refuses, before a removal changes anything, a settings file it could not edit.
-    pub(super) fn hook_removable(&self, path: &Path) -> Result<()> {
-        read_settings(path).map(|_| ())
-    }
-
-    /// Returns whether an element with this digest is in the array of an event, for the pending
-    /// notes of an installation that stopped.
-    pub(super) fn hook_element_present(
-        &self,
-        path: &Path,
-        event: &str,
-        digest: &Digest256,
-    ) -> Result<bool> {
-        let Some(text) = read_settings(path)? else {
-            return Ok(false);
-        };
-        Ok(elements(path, &text, event)?
-            .iter()
-            .any(|found| found.digest == *digest))
-    }
-
-    /// Removes one hook element, when it is still the one that was written.
-    pub(super) fn remove_hook_element(
-        &self,
-        path: &Path,
-        entry: &str,
-        digest: Digest256,
-        created_document: bool,
-    ) -> Result<Removal> {
-        let Some((event, created)) = parse_entry(entry) else {
-            return Ok(Removal::Kept("it is not a hook element".to_owned()));
-        };
-        let Some(text) = read_settings(path)? else {
-            return Ok(Removal::Kept("it is already gone".to_owned()));
-        };
-        let found = elements(path, &text, event)?;
-        let Some(index) = found.iter().position(|found| found.digest == digest) else {
-            return Ok(Removal::Kept(
-                if found
-                    .iter()
-                    .any(|found| element_runs_agent_hook(&found.value))
-                {
-                    "it has changed since it was installed"
+            )?;
+            let changes_file = read.as_ref().is_none_or(|read| read.text != plan.edited);
+            let before = (record.manifest.operations.clone(), record.pending.clone());
+            // What the record says before the file changes: the elements that already stand are
+            // recorded, the ones about to be written are noted, and every note this plan resolved
+            // is gone.
+            record.pending.retain(|note| !is_hook_note(note, path));
+            for planned in &plan.operations {
+                if plan.written.iter().any(|noted| same_target(noted, planned)) {
+                    merge(&mut record.pending, planned.clone());
                 } else {
-                    "it is already gone"
+                    merge(&mut record.manifest.operations, planned.clone());
                 }
-                .to_owned(),
-            ));
-        };
-        let edited = json::remove_element(&text, &["hooks", event], index, created)
-            .map_err(|reason| not_exact(path, &reason))?;
-        let empty = json::Document::read(&edited).is_ok_and(|document| document.is_empty());
-        if created_document && empty {
-            std::fs::remove_file(path).map_err(super::storage)?;
-            if let Some(parent) = path.parent() {
-                super::sync_directory(parent, kr_flush::NameKind::File)?;
             }
-            return Ok(Removal::Removed);
+            if !changes_file {
+                retire(record, path, &plan.retired);
+                if (&record.manifest.operations, &record.pending) != (&before.0, &before.1) {
+                    self.write(params, record)?;
+                }
+                return Ok(plan.lines);
+            }
+            self.write(params, record)?;
+            if replace_settings(path, read.as_ref(), &plan.edited)? == Replaced::Done {
+                for planned in &plan.written {
+                    record.pending.retain(|noted| !same_target(noted, planned));
+                    merge(&mut record.manifest.operations, planned.clone());
+                }
+                retire(record, path, &plan.retired);
+                self.write(params, record)?;
+                return Ok(plan.lines);
+            }
         }
-        write_atomically(path, edited.as_bytes(), PRIVATE)?;
-        Ok(Removal::Removed)
-    }
-
-    /// Says what no longer matches for one recorded hook element, or `None` when it is as written.
-    pub(super) fn hook_drift(
-        &self,
-        path: &Path,
-        entry: &str,
-        digest: &Digest256,
-    ) -> Result<Option<String>> {
-        let Some((event, _)) = parse_entry(entry) else {
-            return Ok(None);
-        };
-        let name = format!("hooks.{event}");
-        let Some(text) = read_settings(path)? else {
-            return Ok(Some(format!("{name} is missing from {}", display(path))));
-        };
-        let found = elements(path, &text, event)?;
-        if found.iter().any(|found| found.digest == *digest) {
-            return Ok(None);
-        }
-        Ok(Some(
-            if found
-                .iter()
-                .any(|found| element_runs_agent_hook(&found.value))
-            {
-                format!("{name} in {} has changed", display(path))
-            } else {
-                format!("{name} is missing from {}", display(path))
-            },
+        record.pending.retain(|note| !is_hook_note(note, path));
+        self.write(params, record)?;
+        Err(refusal(
+            path,
+            "changed under this host each of the three times it read it, so nothing was written",
         ))
     }
 
+    /// Removes the recorded, unchanged hook elements, and returns the elements removed and one line
+    /// for each that stays, with its reason. Nothing is changed for an event whose value is not as
+    /// recorded, and a removal never stops half way through its own list.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a file cannot be written.
+    pub(super) fn remove_hooks(
+        &self,
+        record: &InstallationRecord,
+    ) -> Result<(Vec<ChangeOperation>, Vec<String>)> {
+        let operations: Vec<&ChangeOperation> = record
+            .manifest
+            .operations
+            .iter()
+            .rev()
+            .filter(|operation| is_hook_operation(operation))
+            .collect();
+        let mut paths: Vec<&str> = Vec::new();
+        for operation in &operations {
+            if !paths.contains(&operation.path()) {
+                paths.push(operation.path());
+            }
+        }
+        let mut removed = Vec::new();
+        let mut retained = Vec::new();
+        for path in paths {
+            let group: Vec<&ChangeOperation> = operations
+                .iter()
+                .copied()
+                .filter(|operation| operation.path() == path)
+                .collect();
+            match remove_hooks_from(Path::new(path), &group) {
+                Ok((gone, stays)) => {
+                    removed.extend(gone);
+                    retained.extend(stays);
+                }
+                Err(Stop::Refused(why)) => {
+                    for operation in group {
+                        if let ChangeOperation::AddConfigurationEntry { entry, .. } = operation
+                            && let Some((event, _)) = parse_entry(entry)
+                        {
+                            retained.push(format!("hooks.{event} in {path}: {why}"));
+                        }
+                    }
+                }
+                Err(Stop::Failed(error)) => return Err(error),
+            }
+        }
+        Ok((removed, retained))
+    }
+
+    /// Says what no longer matches for the recorded hook elements, in the words a person reads.
+    /// Each settings file is read once.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a file cannot be examined for a reason of the host's own.
+    pub(super) fn hooks_drift(&self, manifest: &ChangeManifest) -> Result<Vec<String>> {
+        let mut drift = Vec::new();
+        let mut paths: Vec<&str> = Vec::new();
+        for operation in &manifest.operations {
+            if is_hook_operation(operation) && !paths.contains(&operation.path()) {
+                paths.push(operation.path());
+            }
+        }
+        for path in paths {
+            let settings = Path::new(path);
+            let read = match read_settings(settings) {
+                Ok(read) => read,
+                Err(Stop::Refused(why)) => {
+                    drift.push(format!("the hook elements cannot be checked: {why}"));
+                    continue;
+                }
+                Err(Stop::Failed(error)) => return Err(error),
+            };
+            let document: Option<Value> = read
+                .as_ref()
+                .and_then(|read| serde_json::from_str(&read.text).ok());
+            for operation in &manifest.operations {
+                let ChangeOperation::AddConfigurationEntry { digest, .. } = operation else {
+                    continue;
+                };
+                let Some((event, _)) = hook_of(operation, settings) else {
+                    continue;
+                };
+                let name = format!("hooks.{event}");
+                let Some(document) = document.as_ref() else {
+                    drift.push(format!("{name} is missing from {path}"));
+                    continue;
+                };
+                match elements_of(settings, document, event) {
+                    Err(Stop::Refused(why)) => {
+                        drift.push(format!("{name} cannot be checked: {why}"))
+                    }
+                    Err(Stop::Failed(error)) => return Err(error),
+                    Ok(found) => {
+                        let held = found
+                            .iter()
+                            .filter(|element| element.digest == *digest)
+                            .count();
+                        if held == 0 {
+                            drift.push(
+                                if found
+                                    .iter()
+                                    .any(|element| element_runs_agent_hook(&element.value))
+                                {
+                                    format!("{name} in {path} has changed")
+                                } else {
+                                    format!("{name} is missing from {path}")
+                                },
+                            );
+                        } else if held > 1 {
+                            drift.push(format!("{name} in {path} is there {held} times"));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(drift)
+    }
+
     /// Says which hook elements this release would write that the record does not hold as this
-    /// release writes them: none for an agent whose settings this host does not hook.
+    /// release writes them, and why this host writes none where it cannot: nothing for an agent
+    /// whose settings this host does not hook.
     pub(super) fn hook_gaps(&self, manifest: &ChangeManifest) -> Vec<String> {
         let Some(document) = document_for(&self.home, manifest.agent, manifest.scope) else {
             return Vec::new();
         };
-        if self.hook_program().is_none() {
-            return Vec::new();
+        let path = document.path.as_path();
+        let program = match self.hook_program() {
+            Ok(program) => program,
+            Err(why) => return vec![not_written(&why)],
+        };
+        let recorded: Vec<(&str, Digest256)> = manifest
+            .operations
+            .iter()
+            .filter_map(|operation| match operation {
+                ChangeOperation::AddConfigurationEntry { digest, .. } => {
+                    hook_of(operation, path).map(|(event, _)| (event, *digest))
+                }
+                _ => None,
+            })
+            .collect();
+        if recorded.is_empty() {
+            return vec![format!(
+                "no hook element is installed in {}, so the phone hears nothing of this agent's \
+                 waits; `kr skill install` writes them",
+                display(path)
+            )];
         }
         let mut gaps = Vec::new();
-        for &(event, seconds) in document.events {
-            let Some((_, planned)) = self.hook_element(&document, seconds) else {
-                continue;
-            };
-            let held = manifest
-                .operations
-                .iter()
-                .find_map(|operation| match operation {
-                    ChangeOperation::AddConfigurationEntry {
-                        path,
-                        entry,
-                        digest,
-                        ..
-                    } if names_path(path, &document.path)
-                        && parse_entry(entry).is_some_and(|(held, _)| held == event) =>
-                    {
-                        Some(*digest)
-                    }
-                    _ => None,
-                });
-            match held {
+        for wanted in wanted_elements(program, &document) {
+            match recorded.iter().find(|(event, _)| *event == wanted.event) {
                 None => gaps.push(format!(
-                    "hooks.{event} is not installed in {}",
-                    display(&document.path)
+                    "hooks.{} is not installed in {}",
+                    wanted.event,
+                    display(path)
                 )),
-                Some(held) if held != planned => gaps.push(format!(
-                    "hooks.{event} in {} was written by an earlier release",
-                    display(&document.path)
+                Some((_, held)) if *held != wanted.digest => gaps.push(format!(
+                    "hooks.{} in {} was written by an earlier release",
+                    wanted.event,
+                    display(path)
                 )),
                 Some(_) => {}
+            }
+        }
+        for (event, _) in &recorded {
+            if !document.events.iter().any(|(held, _)| held == event) {
+                gaps.push(format!(
+                    "hooks.{event} in {} is no longer hooked by this release; the next \
+                     installation takes it out",
+                    display(path)
+                ));
             }
         }
         gaps
     }
 }
 
-/// Returns the digest and the made-count the record holds for one event's element.
-fn recorded_element(
-    record: &InstallationRecord,
-    path: &Path,
-    event: &str,
-) -> Option<(Digest256, usize)> {
-    record
-        .manifest
-        .operations
-        .iter()
-        .find_map(|operation| match operation {
-            ChangeOperation::AddConfigurationEntry {
-                path: held,
-                entry,
-                digest,
-                ..
-            } if names_path(held, path) => parse_entry(entry)
-                .filter(|(held_event, _)| *held_event == event)
-                .map(|(_, created)| (*digest, created)),
-            _ => None,
-        })
+/// Takes the retired events' elements out of the record.
+fn retire(record: &mut InstallationRecord, path: &Path, retired: &[String]) {
+    record.manifest.operations.retain(|operation| {
+        !hook_of(operation, path).is_some_and(|(event, _)| retired.iter().any(|gone| gone == event))
+    });
 }
 
-/// Returns true when a record of this host wrote the element with this digest under this event: as
-/// a recorded change, or as a change it was in the middle of when an installation stopped.
-fn owns(
-    recorded: Option<&InstallationRecord>,
+/// Removes the recorded hook elements of one settings file in one edit.
+fn remove_hooks_from(
     path: &Path,
-    event: &str,
-    digest: &Digest256,
-) -> bool {
-    recorded.is_some_and(|record| {
-        record
-            .manifest
-            .operations
+    group: &[&ChangeOperation],
+) -> Step<(Vec<ChangeOperation>, Vec<String>)> {
+    for _ in 0..ATTEMPTS {
+        let Some(read) = read_settings(path)? else {
+            let stays = group
+                .iter()
+                .filter_map(|operation| removal_line(operation, "it is already gone"))
+                .collect();
+            return Ok((Vec::new(), stays));
+        };
+        let plan = plan_removal(path, &read.text, group)?;
+        if plan.edited == read.text {
+            return Ok((plan.removed, plan.stays));
+        }
+        let outcome = if plan.delete_file {
+            remove_settings_file(path, &read)?
+        } else {
+            replace_settings(path, Some(&read), &plan.edited)?
+        };
+        if outcome == Replaced::Done {
+            return Ok((plan.removed, plan.stays));
+        }
+    }
+    Err(refusal(
+        path,
+        "changed under this host each of the three times it read it, so nothing was removed",
+    ))
+}
+
+/// The line that says why one recorded element stays.
+fn removal_line(operation: &ChangeOperation, reason: &str) -> Option<String> {
+    let ChangeOperation::AddConfigurationEntry { path, entry, .. } = operation else {
+        return None;
+    };
+    let (event, _) = parse_entry(entry)?;
+    Some(format!("hooks.{event} in {path}: {reason}"))
+}
+
+/// What a removal will do to one settings file.
+struct RemovalPlan {
+    edited: String,
+    removed: Vec<ChangeOperation>,
+    stays: Vec<String>,
+    /// The file is one this host created and nothing is left in it.
+    delete_file: bool,
+}
+
+/// Plans the removal of every recorded element on the text that was read: each element that is
+/// there once and unchanged goes, each other stays with its reason, and the arrays and the `hooks`
+/// object that the record says were made go when they are empty. Nothing is written.
+fn plan_removal(path: &Path, text: &str, group: &[&ChangeOperation]) -> Step<RemovalPlan> {
+    let parsed: Value =
+        serde_json::from_str(text).map_err(|error| inexact(path, &error.to_string()))?;
+    let mut edited = text.to_owned();
+    let mut removed = Vec::new();
+    let mut stays = Vec::new();
+    let mut made: Vec<(String, usize)> = Vec::new();
+    let mut created_document = false;
+    for operation in group {
+        let ChangeOperation::AddConfigurationEntry {
+            entry,
+            digest,
+            created_document: made_the_file,
+            ..
+        } = operation
+        else {
+            continue;
+        };
+        let Some((event, created)) = parse_entry(entry) else {
+            continue;
+        };
+        created_document |= *made_the_file;
+        let found = match elements_of(path, &parsed, event) {
+            Ok(found) => found,
+            Err(Stop::Refused(why)) => {
+                stays.extend(removal_line(operation, &why));
+                continue;
+            }
+            Err(other) => return Err(other),
+        };
+        let positions: Vec<usize> = found
             .iter()
-            .chain(record.pending.iter())
-            .any(|operation| {
-                matches!(
+            .enumerate()
+            .filter(|(_, element)| element.digest == *digest)
+            .map(|(index, _)| index)
+            .collect();
+        match positions.as_slice() {
+            [] => {
+                let changed = found
+                    .iter()
+                    .any(|element| element_runs_agent_hook(&element.value));
+                stays.extend(removal_line(
                     operation,
-                    ChangeOperation::AddConfigurationEntry { path: held, entry, digest: held_digest, .. }
-                        if names_path(held, path)
-                            && held_digest == digest
-                            && parse_entry(entry).is_some_and(|(held_event, _)| held_event == event)
-                )
-            })
+                    if changed {
+                        "it was changed after this host wrote it"
+                    } else {
+                        "it is already gone"
+                    },
+                ));
+                if !changed {
+                    made.push((event.to_owned(), created));
+                }
+            }
+            [index] => {
+                edited = json::remove_element(&edited, &["hooks", event], *index)
+                    .map_err(|reason| inexact(path, &reason))?;
+                removed.push((*operation).clone());
+                made.push((event.to_owned(), created));
+            }
+            many => stays.extend(removal_line(
+                operation,
+                &format!(
+                    "{} elements equal the one this host wrote, and this host does not pick \
+                     between them",
+                    many.len()
+                ),
+            )),
+        }
+    }
+    edited = tidy_containers(path, edited, &made)?;
+    let delete_file = created_document
+        && edited != text
+        && json::Document::read(&edited).is_ok_and(|document| document.is_empty());
+    Ok(RemovalPlan {
+        edited,
+        removed,
+        stays,
+        delete_file,
     })
+}
+
+/// Returns why a program, or a folder above it up to the person's home or the root, could be
+/// replaced by an account other than the person's, or `Ok` when only the person (or the
+/// superuser) can write each of them. The line runs inside every tool call of the agent.
+#[cfg(unix)]
+fn only_the_person_can_write(program: &Path, home: &Path) -> std::result::Result<(), String> {
+    use std::os::unix::fs::MetadataExt as _;
+
+    let person = rustix::process::geteuid().as_raw();
+    let canonical =
+        |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let home_places = [home.to_path_buf(), canonical(home)];
+    let starts = [program.to_path_buf(), canonical(program)];
+    for start in &starts {
+        let mut place = Some(start.as_path());
+        while let Some(item) = place {
+            if home_places.iter().any(|home| home == item) {
+                break;
+            }
+            let metadata = std::fs::metadata(item).map_err(|error| {
+                format!(
+                    "{} cannot be examined ({}), so this host cannot tell who can replace the \
+                     program",
+                    display(item),
+                    error.kind()
+                )
+            })?;
+            if metadata.mode() & 0o022 != 0 {
+                return Err(format!(
+                    "{} can be written by a group or by others, so another account could replace \
+                     the program that every hook runs",
+                    display(item)
+                ));
+            }
+            if metadata.uid() != person && metadata.uid() != 0 {
+                return Err(format!(
+                    "{} belongs to an account that is neither the person's nor the superuser's, so \
+                     it could replace the program that every hook runs",
+                    display(item)
+                ));
+            }
+            place = item.parent();
+        }
+    }
+    Ok(())
+}
+
+/// A system that is not a Unix one writes no hook element.
+#[cfg(not(unix))]
+fn only_the_person_can_write(_program: &Path, _home: &Path) -> std::result::Result<(), String> {
+    Ok(())
 }
