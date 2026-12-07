@@ -499,8 +499,19 @@ fn run_own_program(
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),
             Ok(None) if Instant::now() < deadline => std::thread::sleep(LOOK),
-            Ok(None) | Err(_) => {
+            Ok(None) => {
                 end_child(&mut child);
+                break None;
+            }
+            // The wait failed, so the child may be collected already, and its number may belong to
+            // another process now: it counts as ended, and nothing is sent to it.
+            Err(_) => {
+                if !quiet {
+                    output::say(&shown!(
+                        "   could not wait for `{}`, so setup treats it as ended and sends it no signal",
+                        call.retry()
+                    ));
+                }
                 break None;
             }
         }
@@ -549,34 +560,49 @@ fn collect(mut pipe: std::process::ChildStdout) -> Option<mpsc::Receiver<Vec<u8>
 
 /// Ends a child that outlasted its bound: asks it to end, waits [`POLITE_WAIT`] at most, and then
 /// ends it. It acts on that one child, by its own handle and number, and only one that nothing has
-/// waited for yet.
+/// waited for yet. Where a wait fails, the child may be collected already and its number may be
+/// another process's, so nothing more is sent to it.
 fn end_child(child: &mut std::process::Child) {
+    if !still_ours(&child.try_wait()) {
+        return;
+    }
     ask_to_end(child);
     let until = Instant::now() + POLITE_WAIT;
     while Instant::now() < until {
         match child.try_wait() {
-            Ok(Some(_)) => return,
             Ok(None) => std::thread::sleep(LOOK),
-            Err(_) => break,
+            _ => return,
         }
     }
-    // This process's own child, not collected yet, so the number is still its.
-    let _ = child.kill();
-    let _ = child.wait();
+    // The last look shows whether the child ended in the meantime: only a child that this look
+    // finds not collected and still running is sent the hard end.
+    if still_ours(&child.try_wait()) {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+/// Whether what a wait said lets a signal go to the child's number: only a child that is not
+/// collected and still runs. A wait that failed, or a child that ended, says nothing about whose
+/// the number is.
+fn still_ours(wait: &std::io::Result<Option<std::process::ExitStatus>>) -> bool {
+    matches!(wait, Ok(None))
+}
+
+/// The process number that a signal may go to: above 1, and inside the signed range. 0 and negative
+/// numbers address groups, and 1 is the first process of the system.
+#[cfg(unix)]
+fn signalled_number(id: u32) -> Option<i32> {
+    i32::try_from(id).ok().filter(|number| *number > 1)
 }
 
 /// Asks the child to end, by its own process number and only while it has not been waited for, so
-/// that the number cannot belong to another process. A number that is not above 1 is never sent
-/// to: 0 and negative numbers address groups, and 1 is the first process of the system.
+/// that the number cannot belong to another process.
 #[cfg(unix)]
 fn ask_to_end(child: &std::process::Child) {
-    let Ok(number) = i32::try_from(child.id()) else {
-        return;
-    };
-    if number <= 1 {
-        return;
-    }
-    if let Some(pid) = rustix::process::Pid::from_raw(number) {
+    if let Some(number) = signalled_number(child.id())
+        && let Some(pid) = rustix::process::Pid::from_raw(number)
+    {
         let _ = rustix::process::kill_process(pid, rustix::process::Signal::TERM);
     }
 }
@@ -650,12 +676,17 @@ mod reading {
 mod tests {
     use std::io::BufRead as _;
     use std::os::unix::process::ExitStatusExt as _;
-    use std::process::{Child, ChildStdout, Command, Stdio};
+    use std::process::{Child, Command, ExitStatus, Stdio};
 
-    use super::{Duration, Instant, end_child};
+    use super::{Duration, Instant, POLITE_WAIT, end_child, signalled_number, still_ours};
 
-    /// A shell of the case that says `ready` once its script has set what it needs.
-    fn start_sh(script: &str) -> (Child, std::io::BufReader<ChildStdout>) {
+    /// How long a case waits for its child to say `ready`.
+    const READY_BOUND: Duration = Duration::from_secs(20);
+
+    /// A shell of the case that says `ready` once its script has set what it needs. The wait for
+    /// the word has a bound: a child that does not say it is ended, as the case's own child, and
+    /// the case fails.
+    fn start_ready(script: &str) -> Child {
         let mut child = Command::new("/bin/sh")
             .arg("-c")
             .arg(script)
@@ -665,15 +696,65 @@ mod tests {
             .spawn()
             .expect("a child of the case");
         let out = child.stdout.take().expect("its output");
-        (child, std::io::BufReader::new(out))
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut line = String::new();
+            let _ = std::io::BufReader::new(out).read_line(&mut line);
+            let _ = sender.send(line);
+        });
+        let said = receiver.recv_timeout(READY_BOUND);
+        if !matches!(&said, Ok(line) if line.trim() == "ready") {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("the child of the case did not say ready: {said:?}");
+        }
+        child
+    }
+
+    #[test]
+    fn a_process_number_that_may_be_signalled_is_above_one_and_in_range() {
+        assert_eq!(signalled_number(0), None);
+        assert_eq!(signalled_number(1), None);
+        assert_eq!(signalled_number(2), Some(2));
+        assert_eq!(signalled_number(i32::MAX.cast_unsigned()), Some(i32::MAX));
+        assert_eq!(signalled_number(i32::MAX.cast_unsigned() + 1), None);
+        assert_eq!(signalled_number(u32::MAX), None);
+    }
+
+    #[test]
+    fn only_a_child_that_is_not_collected_and_runs_may_be_signalled() {
+        assert!(still_ours(&Ok(None)));
+        assert!(!still_ours(&Ok(Some(ExitStatus::from_raw(0)))));
+        assert!(!still_ours(&Err(std::io::Error::other("a failed wait"))));
+    }
+
+    #[test]
+    fn a_child_that_somebody_else_collected_is_sent_nothing() {
+        // The case's own child ends at once, and the case collects it by its number, as another
+        // owner of the number would: the standard library's wait then fails. No signal is sent.
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "exit 0"])
+            .spawn()
+            .expect("a child of the case");
+        let pid = rustix::process::Pid::from_raw(i32::try_from(child.id()).expect("a number"))
+            .expect("a number above zero");
+        let collected = rustix::process::waitpid(Some(pid), rustix::process::WaitOptions::empty());
+        assert!(matches!(collected, Ok(Some(_))), "{collected:?}");
+        let wait = child.try_wait();
+        assert!(wait.is_err(), "{wait:?}");
+        assert!(!still_ours(&wait));
+        let started = Instant::now();
+        end_child(&mut child);
+        assert!(
+            started.elapsed() < POLITE_WAIT,
+            "no wait for the polite end: {:?}",
+            started.elapsed()
+        );
     }
 
     #[test]
     fn a_child_that_is_asked_to_end_ends_before_the_hard_end() {
-        let (mut child, mut out) = start_sh("echo ready; exec /bin/sleep 60");
-        let mut line = String::new();
-        out.read_line(&mut line).expect("the child's line");
-        assert_eq!(line.trim(), "ready");
+        let mut child = start_ready("echo ready; exec /bin/sleep 60");
         let started = Instant::now();
         end_child(&mut child);
         let status = child.wait().expect("the child is gone");
@@ -691,13 +772,16 @@ mod tests {
 
     #[test]
     fn a_child_that_ignores_the_request_is_ended_after_the_bounded_wait() {
-        let (mut child, mut out) = start_sh("trap '' TERM; echo ready; exec /bin/sleep 60");
-        let mut line = String::new();
-        out.read_line(&mut line).expect("the child's line");
-        assert_eq!(line.trim(), "ready");
+        let mut child = start_ready("trap '' TERM; echo ready; exec /bin/sleep 60");
         let started = Instant::now();
         end_child(&mut child);
         let status = child.wait().expect("the child is gone");
+        // The hard end comes after the whole polite wait: an immediate hard end would fail here.
+        assert!(
+            started.elapsed() >= POLITE_WAIT - Duration::from_secs(1),
+            "{:?}",
+            started.elapsed()
+        );
         assert!(
             started.elapsed() < Duration::from_secs(20),
             "{:?}",
