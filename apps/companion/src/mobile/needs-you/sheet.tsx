@@ -16,17 +16,37 @@ import { Button, Sheet } from '../../components/ui'
 import { ApprovalRequests } from '../../views/Approvals'
 import { QuestionRequests } from '../../views/Questions'
 import type { CardFacts } from './cards'
-import { useKeptAnswerLocks, type LockBook } from './locks'
+import { useKeptAnswerLocks, type LockBook, type LockState } from './locks'
 
 /** What stands under a request while its answer is on its way. */
 const ON_ITS_WAY = 'Your answer is on its way.'
 
 /** What stands under a request whose answer the host cannot account for. */
 const MAY_HAVE_ARRIVED =
-  'Your answer may have reached the host. This request stays locked on this phone until the host shows it answered or gone.'
+  'Your answer may have reached the host. This request stays locked until the host confirms what happened.'
 
-/** What stands under a request whose answer is kept on this phone, and where it is sent or discarded. */
-const KEPT_HERE = 'Kept on this phone. Send or discard it in Answers kept on this device.'
+/** What stands under a request whose answer is kept on this phone, and where it is reviewed. */
+const KEPT_HERE =
+  'A copy of your answer is kept on this phone. The host has not confirmed it. Review it under Answers kept on this device.'
+
+/** What stands under a request that the host did not take the answer to. */
+const NOT_TAKEN = 'The host did not take your answer. You can answer again.'
+
+/** What stands under a request whose kept copy was discarded. */
+const COPY_GONE = 'The saved copy is gone. The host still lists this request.'
+
+/** What stands under a request whose answer the host took, before the list shows it gone. */
+const HOST_TOOK = 'The host took your answer.'
+
+/** The line for each state of an answer. */
+const WORDS: Record<LockState, string> = {
+  sending: ON_ITS_WAY,
+  unsure: MAY_HAVE_ARRIVED,
+  kept: KEPT_HERE,
+  refused: NOT_TAKEN,
+  discarded: COPY_GONE,
+  taken: HOST_TOOK
+}
 
 /** The item a sheet is for, as the list keys it. */
 function keyOf(facts: CardFacts): string {
@@ -156,10 +176,10 @@ function Request({
   const headingNext = useRef(false)
 
   const onListed = useCallback(
-    (ids: readonly string[]) => {
+    (ids: readonly string[], fresh: boolean) => {
       // A read of one kind frees only the locks of that kind: what it lists is not what the other
       // kind's requests wait on.
-      book.drop(kind, computer, sessionId, ids)
+      if (fresh) book.drop(kind, computer, sessionId, ids)
       setListed(ids)
       if (firstRead.current) {
         // The first read chooses the request, and only the first. A request that arrives after an
@@ -220,30 +240,24 @@ function Request({
     id: held,
     onListed,
     locked: { has: (id: string) => book.has(kind, computer, id) },
-    lock: (id: string) => {
-      book.lock(kind, computer, sessionId, id)
+    lock: (id: string) => book.lock(kind, computer, sessionId, id),
+    unlock: (id: string, attempt: number | undefined) => {
+      book.unlock(kind, computer, id, attempt)
     },
-    unlock: (id: string) => {
-      book.unlock(kind, computer, id)
+    refused: (id: string, attempt: number | undefined) => {
+      book.refused(kind, computer, id, attempt)
     },
-    settled: (id: string, how: 'taken' | 'unsure' | 'kept') => {
-      book.settled(kind, computer, id, how)
+    settled: (id: string, how: 'taken' | 'unsure' | 'kept', attempt: number | undefined, action?: string) => {
+      book.settled(kind, computer, id, how, attempt, action)
     },
-    followed: (id: string, action: string) => {
-      book.follow(kind, computer, id, action)
+    followed: (id: string, action: string, attempt: number | undefined) => {
+      book.follow(kind, computer, id, action, attempt)
     },
     onAsker
   }
   // The line that says why the decisions stand still, true of the state the answer is in.
   const answerState = held === null ? null : book.stateOf(kind, computer, held)
-  const lockWords =
-    answerState === 'sending'
-      ? ON_ITS_WAY
-      : answerState === 'unsure'
-        ? MAY_HAVE_ARRIVED
-        : answerState === 'kept'
-          ? KEPT_HERE
-          : null
+  const lockWords = answerState === null ? null : WORDS[answerState]
   const terminal =
     onOpenTerminal === undefined
       ? undefined
