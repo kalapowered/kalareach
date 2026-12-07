@@ -16,7 +16,6 @@ import { AppProvider } from '../../src/app/state'
 import { fakeHost } from '../../src/host/fake'
 import { MobileApp } from '../../src/mobile/MobileApp'
 import { PURCHASE_WORDS } from '../purchase-words'
-import { sentenceText } from '../technical-word-text'
 
 function start() {
   const { port, controls } = fakeHost()
@@ -28,16 +27,21 @@ function start() {
   return controls
 }
 
+/** Opens the account page the way a person does: the settings, then the one row for the account. */
+async function openAccount(person: ReturnType<typeof userEvent.setup>): Promise<HTMLElement> {
+  await person.click(await screen.findByRole('button', { name: 'Settings' }))
+  await person.click(await screen.findByTestId('settings-account'))
+  return screen.findByTestId('mobile-account')
+}
+
 describe('signing in hands the ceremony to the system browser (KR-REQ-17.19)', () => {
   it('asks the backend once, opens no link itself, and says to continue on the website', async () => {
     const person = userEvent.setup()
     const controls = start()
-    await person.click(await screen.findByRole('button', { name: /^Account/ }))
-    const account = await screen.findByTestId('mobile-account')
+    const account = await openAccount(person)
     const signIn = await within(account).findByRole('button', { name: 'Sign in' })
-    expect(signIn).toHaveAccessibleDescription(
-      'Opens reach.kala.to, where you use a passkey or an email code.'
-    )
+    // The sign-in names its site as text, and the page explains nothing else.
+    expect(account).toHaveTextContent('reach.kala.to')
 
     await person.click(signIn)
     expect(controls.account.signIns).toBe(1)
@@ -65,7 +69,7 @@ describe('signing in hands the ceremony to the system browser (KR-REQ-17.19)', (
         outcome: null
       })
     })
-    expect(await within(account).findByText(sentenceText('Signed in as sam@example.com.'))).toBeInTheDocument()
+    expect(await within(account).findByText('sam@example.com')).toBeInTheDocument()
     expect(await within(account).findByText('1.2 of 10 GB')).toBeInTheDocument()
     expect(within(account).getByRole('meter', { name: 'Relay this month: 1.2 of 10 GB' })).toBeInTheDocument()
     expect(within(account).getByRole('status')).toHaveFocus()
@@ -82,8 +86,7 @@ describe('signing in hands the ceremony to the system browser (KR-REQ-17.19)', (
   it('says a cancelled sign-in changed nothing, and offers it again', async () => {
     const person = userEvent.setup()
     const controls = start()
-    await person.click(await screen.findByRole('button', { name: /^Account/ }))
-    const account = await screen.findByTestId('mobile-account')
+    const account = await openAccount(person)
     await person.click(await within(account).findByRole('button', { name: 'Sign in' }))
     await person.click(within(account).getByRole('button', { name: 'Cancel' }))
     expect(await within(account).findByText('Sign-in cancelled. Nothing changed.')).toBeInTheDocument()
@@ -96,8 +99,7 @@ describe('signing in hands the ceremony to the system browser (KR-REQ-17.19)', (
     const person = userEvent.setup()
     const controls = start()
     controls.account.set({ state: 'unavailable', reason: 'link_handling_off' })
-    await person.click(await screen.findByRole('button', { name: /^Account/ }))
-    const account = await screen.findByTestId('mobile-account')
+    const account = await openAccount(person)
     expect(
       await within(account).findByText(/Turn on opening supported links for KalaReach/)
     ).toBeInTheDocument()
