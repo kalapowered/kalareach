@@ -99,7 +99,7 @@ describe('pairing with a host', () => {
       authority: 'view sessions',
       grant_expires_at_ms: null
     })
-    const heading = await screen.findByRole('heading', { name: 'Check this value on the host' })
+    const heading = await screen.findByRole('heading', { name: 'Verification value' })
     await waitFor(() => {
       expect(document.activeElement).toBe(heading)
     })

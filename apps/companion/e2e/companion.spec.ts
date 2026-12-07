@@ -3775,7 +3775,7 @@ test.describe('pairing', () => {
         }
       })
     })
-    await expect(page.getByRole('heading', { name: 'Check this value on the host' })).toBeFocused()
+    await expect(page.getByRole('heading', { name: 'Verification value' })).toBeFocused()
     await expect(page.getByTestId('verification-value')).toContainText('f3c1')
     await page.screenshot({ path: shot('pairing-value-10.37'), fullPage: true })
   })
