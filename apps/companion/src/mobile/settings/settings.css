@@ -1,0 +1,141 @@
+/* The settings sheet, the account page and the pages the advanced rows open. */
+
+.ms-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-4);
+}
+
+.ms-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-2);
+}
+
+.ms-heading {
+  margin: 0;
+  padding-inline: var(--gap-2);
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.ms-card {
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card, 16px);
+  overflow: hidden;
+}
+
+.ms-card > * + * {
+  border-block-start: 1px solid var(--line);
+}
+
+.ms-row {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-3);
+  inline-size: 100%;
+  padding: var(--gap-2) var(--gap-4);
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: start;
+}
+
+button.ms-row {
+  cursor: pointer;
+  transition: background-color var(--press) var(--ease-out);
+}
+
+button.ms-row:active {
+  background: var(--subtle);
+}
+
+.ms-row[data-tone='danger'] {
+  color: var(--danger);
+}
+
+.ms-row-text {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-inline-size: 0;
+}
+
+.ms-row-title {
+  overflow-wrap: anywhere;
+}
+
+.ms-row-detail {
+  color: var(--muted);
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+
+.ms-row-value {
+  flex: 0 1 auto;
+  min-inline-size: 0;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+  text-align: end;
+}
+
+.ms-chevron {
+  flex: none;
+  color: var(--faint);
+}
+
+[dir='rtl'] .ms-chevron {
+  transform: scaleX(-1);
+}
+
+.ms-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-2);
+  padding: var(--gap-3) var(--gap-4);
+}
+
+.ms-note {
+  margin: 0;
+  padding: var(--gap-3) var(--gap-4);
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.ms-command {
+  display: flex;
+  flex-direction: column;
+  padding: var(--gap-2) var(--gap-4);
+  min-inline-size: 0;
+}
+
+.ms-command code {
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 0.875rem;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.ms-meter {
+  display: block;
+  block-size: 6px;
+  margin-block-start: var(--gap-1);
+  border-radius: 3px;
+  background: var(--subtle);
+  overflow: hidden;
+}
+
+.ms-meter > span {
+  display: block;
+  block-size: 100%;
+  background: var(--accent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  button.ms-row {
+    transition: none;
+  }
+}
