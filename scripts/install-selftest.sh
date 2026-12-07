@@ -45,7 +45,7 @@ all_cases="installs_fresh installs_on_mac rosetta_takes_arm64 intel_mac_takes_in
 starts_setup_with_a_terminal requirement_is_the_release_check committed_root_digest script_text page_command
 malformed_pointer wrong_archive_hash url_outside_base root_refused refused_before_download unsupported_system
 missing_prerequisite signature_failure second_program_fails_the_requirement scan_failure_refuses
-newline_name_is_checked unreadable_folder_refused links_in_archive_refused cut_script temp_removed
+newline_name_refused unreadable_folder_refused links_in_archive_refused cut_script temp_removed
 readonly_dir_removed removal_failure_names_the_path root_digest_mismatch archive_longer_than_pointer pointer_cut_without_length
 checksums_cut_without_length archive_cut_without_length second_redirect_refused redirect_to_http_refused
 curlrc_ignored relative_xdg_refused failure_words"
@@ -907,20 +907,35 @@ case_signature_failure() {
     assert_tmp_empty "after a failed signature check"
 }
 
-# A download that stops at any byte runs nothing: the script is cut at the middle and at the end
-# of each of its lines, and at EVERY byte of its last 40 bytes. A stand-in program stands on PATH
-# for every word that a prefix of those bytes can name (among them kr), and none may run.
+# A download that stops at any byte runs nothing. The script is ONE brace group, so every prefix of
+# it is an unfinished command; the case proves it at these cuts: EVERY byte of the first 1,500
+# (the header, the constants and the start of the function, where a cut leaves a simple command
+# such as a part of a function's name) and of the last 120 bytes (the call and the closing brace),
+# the middle and the end of every line, and every 13th byte over the whole length. That is enough
+# because a cut leaves a command that can run only where it ends a complete command, and the
+# complete commands of the script are all inside the group: the cuts at every byte where the
+# text changes its shape (the two ends), at every line, and at a step of 13 over the body reach
+# each kind of text that the body holds. A stand-in program stands on PATH for every prefix of
+# every word of the first 1,500 and the last 120 bytes and of the first word of every line (among
+# them kr and every part of kr_install), and none may run.
 case_cut_script() {
     start_case linux
     size=$(wc -c < "$c/install.sh" | awk '{ print $1 }')
-    LC_ALL=C awk '{ o += length($0) + 1; print o; print o - int((length($0) + 1) / 2) }' "$c/install.sh" | sort -n | uniq > "$c/out/cuts"
-    first_tail=$((size - 40))
-    while [ "$first_tail" -lt $((size - 1)) ]; do
-        printf '%s\n' "$first_tail" >> "$c/out/cuts"
-        first_tail=$((first_tail + 1))
-    done
-    # every prefix of every word of the last 40 bytes: k, kr, kr_, kr_i, ...
-    tail -c 40 "$c/install.sh" | LC_ALL=C awk '{
+    {
+        LC_ALL=C awk '{ o += length($0) + 1; print o; print o - int((length($0) + 1) / 2) }' "$c/install.sh"
+        LC_ALL=C awk -v size="$size" 'BEGIN {
+            for (n = 1; n <= 1500; n++) print n
+            for (n = size - 120; n < size; n++) print n
+            for (n = 13; n < size; n += 13) print n
+        }'
+    } | sort -n | uniq > "$c/out/cuts"
+    {
+        head -c 1500 "$c/install.sh"
+        printf '\n'
+        tail -c 120 "$c/install.sh"
+        printf '\n'
+        awk '{ print $1 }' "$c/install.sh"
+    } | LC_ALL=C awk '{
         for (i = 1; i <= NF; i++) for (n = 1; n <= length($i); n++) print substr($i, 1, n)
     }' | sort -u > "$c/out/words"
     while IFS= read -r word; do
@@ -940,12 +955,10 @@ case_cut_script() {
         ( cd "$c/cwd" && head -c "$cut_at" "$c/install.sh" | run_env "$shell_path" > /dev/null 2>&1 )
         [ ! -s "$c/out/requests.log" ] || fail "a script cut at byte $cut_at reached the server"
         [ ! -e "$c/out/stub.log" ] || fail "a script cut at byte $cut_at ran a program: $(head -1 "$c/out/stub.log")"
-        [ -z "$(ls -A "$c/tmp")" ] || fail "a script cut at byte $cut_at made a temporary folder"
-        [ -z "$(ls -A "$c/home")" ] || fail "a script cut at byte $cut_at wrote to the home"
-        [ -z "$(ls -A "$c/cwd")" ] || fail "a script cut at byte $cut_at wrote to the working folder"
+        [ -z "$(find "$c/tmp" "$c/home" "$c/cwd" -mindepth 1 2>/dev/null | head -1)" ] || fail "a script cut at byte $cut_at made or wrote a file"
         [ ! -e "$c/out/kr.log" ] || fail "a script cut at byte $cut_at ran a program"
     done < "$c/out/cuts"
-    [ "$count" -ge 100 ] || fail "only $count cuts were made"
+    [ "$count" -ge 3000 ] || fail "only $count cuts were made"
     run_install
     assert_eq "$rc" 0 "the whole script does not install"
 }
@@ -1028,23 +1041,21 @@ case_removal_failure_names_the_path() {
     assert_has "$c/out/stderr" "$c/tmp/$kept" "the refusal does not name the path of the folder"
 }
 
-# A name with a line feed is handed to the check whole: a good signature passes it, and a bad one
-# refuses.
-case_newline_name_is_checked() {
+# A name with a line feed is refused whatever its signature, before any signature check and before
+# any program of the archive runs (no release holds such a name, and line-based tools split it).
+case_newline_name_refused() {
     start_case mac
-    P_EXTRA=newlinegood
-    publish
-    run_install
-    assert_eq "$rc" 0 "an archive with a good program whose name holds a line feed does not install"
-    assert_has "$c/out/codesign.log" "/bin/odd" "the program with a line feed in its name was not checked"
-    rm -rf "${c:?}/home/Library"
-    P_EXTRA=newline
-    publish
-    reset_run
-    run_install
-    assert_rc_refused "a program whose name holds a line feed and whose signature fails"
-    assert_missing "$c/out/kr.log" "a program ran after a failed signature check"
-    assert_tmp_empty "after a failed signature check of a name with a line feed"
+    for extra in newlinegood newline; do
+        P_EXTRA=$extra
+        publish
+        reset_run
+        run_install
+        assert_rc_refused "an archive with a name that holds a line feed ($extra)"
+        assert_has "$c/out/stderr" 'line feed' "$extra: the refusal does not name the line feed"
+        [ ! -s "$c/out/codesign.log" ] || fail "$extra: a signature check ran before the refusal"
+        [ ! -s "$c/out/kr.log" ] || fail "$extra: a program of the archive ran"
+        assert_tmp_empty "after a name with a line feed ($extra)"
+    done
 }
 
 # A folder that nothing can read is refused before anything is read, and the cleanup can still
