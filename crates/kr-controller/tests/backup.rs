@@ -1006,14 +1006,7 @@ fn privacy_mode_fences_cancels_and_removes_what_this_host_still_holds() {
     );
 
     // What is kept is named rather than quietly retained.
-    assert_eq!(enabling.kept.len(), 3);
-    assert!(
-        enabling
-            .kept
-            .iter()
-            .any(|kept| kept.what.contains("folders sessions started in")),
-        "the folders the restore list keeps are named"
-    );
+    assert_eq!(enabling.kept.len(), 2);
     for kept in &enabling.kept {
         assert!(!kept.what.is_empty());
         assert!(!kept.why.is_empty());

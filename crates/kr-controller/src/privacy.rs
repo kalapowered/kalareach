@@ -4996,6 +4996,13 @@ mod tests {
                 .iter()
                 .any(|kept| kept.what == "session names people pinned")
         );
+        assert!(
+            report
+                .kept
+                .iter()
+                .any(|kept| kept.what.contains("folders sessions started in")),
+            "the folders the restore list keeps are named"
+        );
         let described = host
             .descriptions
             .describe(session(1), &facts, whole, &host.privacy.state())
