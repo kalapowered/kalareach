@@ -4151,7 +4151,7 @@ mod tests {
             ("claude", "Claude Code", "Claude Code"),
         ] {
             // The worker's record, for a wait on the tool, under the program of that name.
-            let rows = kr_worker::signals::Signals::default().apply(
+            let rows = kr_worker::signals::rows_of_one_signal(
                 1_000_000,
                 kr_worker::signals::Signal {
                     process: &identity,
