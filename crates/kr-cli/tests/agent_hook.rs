@@ -1,19 +1,27 @@
 //! `kr agent hook`: what an agent's event becomes, and that the command never stops the agent.
 //!
-//! Every input here is a made-up value: an event as the agents document it, with no real
-//! conversation text and no real identity. The cases that run the command start a copy of `kr` on
-//! the internal disk against a host tree of their own, with a worker stand-in that the case itself
-//! holds, and nothing outside that tree is read or written.
+//! Every input here is a made-up value: an event as the agents send it, with the members that a
+//! live run of each agent showed, and no real conversation text and no real identity. The cases
+//! that run the command start a copy of `kr` on the internal disk against a host tree of their own,
+//! with a worker that the case itself holds, and nothing outside that tree is read or written.
 
-use kr_cli::agent_hook::signal_for;
+use kr_cli::agent_hook::{EVENTS, NEUTRAL, ending_after, signal_for};
 use kr_protocol::ids::SessionId;
 use kr_protocol::scalars::Uuid;
 use kr_protocol::signal::{AgentSignalSetParams, AgentSignalState, SignalAgent};
 
-const REQUEST: &str = r#"{"session_id":"made-up-conversation-one","transcript_path":"/made/up/transcript.jsonl","cwd":"/made/up","permission_mode":"default","hook_event_name":"PermissionRequest","tool_name":"MadeUpTool","tool_input":{"command":"made-up-command --flag","description":"made-up words"}}"#;
+/// The request of a permission as Claude Code sends it: it carries no identity of the call.
+const REQUEST: &str = r#"{"session_id":"made-up-conversation-one","transcript_path":"/made/up/transcript.jsonl","cwd":"/made/up","hook_event_name":"PermissionRequest","permission_mode":"default","effort":{"level":"made-up"},"tool_name":"MadeUpTool","tool_input":{"command":"made-up-command --flag","description":"made-up words"},"permission_suggestions":[{"type":"addRules","destination":"session","mode":"default","directories":["/made/up"]}]}"#;
 
-/// The end of the same call: the members arrive in another order, with a result beside them.
-const ENDED: &str = r#"{"hook_event_name":"PostToolUse","tool_response":{"output":"made-up output"},"tool_input":{"description":"made-up words","command":"made-up-command --flag"},"tool_name":"MadeUpTool","tool_use_id":"made-up-call-one","session_id":"made-up-conversation-one","cwd":"/made/up"}"#;
+/// The event before the same call: it carries the identity of the call.
+const BEFORE_TOOL: &str = r#"{"session_id":"made-up-conversation-one","transcript_path":"/made/up/transcript.jsonl","cwd":"/made/up","hook_event_name":"PreToolUse","permission_mode":"default","prompt_id":"made-up-prompt-one","tool_name":"MadeUpTool","tool_input":{"command":"made-up-command --flag","description":"made-up words"},"tool_use_id":"made-up-call-one"}"#;
+
+/// The end of the same call: the members arrive in another order, with the identity of the call and
+/// a result beside them.
+const ENDED: &str = r#"{"hook_event_name":"PostToolUse","tool_response":{"interrupted":false,"stdout":"made-up output"},"duration_ms":12,"tool_input":{"description":"made-up words","command":"made-up-command --flag"},"tool_name":"MadeUpTool","tool_use_id":"made-up-call-one","prompt_id":"made-up-prompt-one","session_id":"made-up-conversation-one","cwd":"/made/up"}"#;
+
+/// The end of a call whose input changed between its request and its end.
+const ENDED_CHANGED: &str = r#"{"hook_event_name":"PostToolUse","tool_input":{"description":"made-up words","command":"made-up-command --other-flag"},"tool_name":"MadeUpTool","tool_use_id":"made-up-call-one","session_id":"made-up-conversation-one"}"#;
 
 const DENIED: &str = r#"{"session_id":"made-up-conversation-one","hook_event_name":"PermissionDenied","tool_name":"MadeUpTool","tool_input":{"command":"made-up-command --flag","description":"made-up words"},"reason":"made-up reason"}"#;
 
@@ -21,17 +29,25 @@ const OTHER_CALL: &str = r#"{"session_id":"made-up-conversation-one","hook_event
 
 const OTHER_TOOL: &str = r#"{"session_id":"made-up-conversation-one","hook_event_name":"PermissionRequest","tool_name":"AnotherMadeUpTool","tool_input":{"command":"made-up-command --flag","description":"made-up words"}}"#;
 
+/// The same call with other words for the person.
+const OTHER_WORDS: &str = r#"{"session_id":"made-up-conversation-one","hook_event_name":"PermissionRequest","tool_name":"MadeUpTool","tool_input":{"command":"made-up-command --flag","description":"other made-up words"}}"#;
+
 const OTHER_CONVERSATION: &str = r#"{"session_id":"made-up-conversation-two","hook_event_name":"PermissionRequest","tool_name":"MadeUpTool","tool_input":{"command":"made-up-command --flag","description":"made-up words"}}"#;
 
-const FAILED: &str = r#"{"session_id":"made-up-conversation-one","hook_event_name":"PostToolUseFailure","tool_name":"MadeUpTool","tool_input":{"command":"made-up-command --flag","description":"made-up words"},"error":"made-up error","is_interrupt":false}"#;
+const FAILED: &str = r#"{"session_id":"made-up-conversation-one","hook_event_name":"PostToolUseFailure","tool_name":"MadeUpTool","tool_input":{"command":"made-up-command --flag","description":"made-up words"},"error":"made-up error"}"#;
 
-const INTERRUPTED: &str = r#"{"session_id":"made-up-conversation-one","hook_event_name":"PostToolUseFailure","tool_name":"MadeUpTool","tool_input":{"command":"made-up-command --flag","description":"made-up words"},"error":"made-up error","is_interrupt":true}"#;
+const PROMPT: &str = r#"{"session_id":"made-up-conversation-one","hook_event_name":"UserPromptSubmit","prompt_id":"made-up-prompt-one","prompt":"made-up prompt text"}"#;
 
-const PROMPT: &str = r#"{"session_id":"made-up-conversation-one","hook_event_name":"UserPromptSubmit","prompt":"made-up prompt text"}"#;
-
-const STOP: &str = r#"{"session_id":"made-up-conversation-one","hook_event_name":"Stop","stop_hook_active":false}"#;
+const STOP: &str = r#"{"session_id":"made-up-conversation-one","hook_event_name":"Stop","stop_hook_active":false,"last_assistant_message":"made-up words"}"#;
 
 const STOP_FAILED: &str = r#"{"session_id":"made-up-conversation-one","hook_event_name":"StopFailure","error":"made-up error"}"#;
+
+const INTERRUPT: &str = r#"{"session_id":"made-up-conversation-one","hook_event_name":"Interrupt","permission_mode":"default","prompt_id":"made-up-prompt-one","reason":"made-up","source":"made-up","via":"made-up"}"#;
+
+const SESSION_START: &str = r#"{"session_id":"made-up-conversation-one","hook_event_name":"SessionStart","source":"startup","model":"made-up-model"}"#;
+
+const SESSION_END: &str =
+    r#"{"session_id":"made-up-conversation-one","hook_event_name":"SessionEnd","reason":"other"}"#;
 
 const PERMISSION_NOTICE: &str = r#"{"session_id":"made-up-conversation-one","hook_event_name":"Notification","notification_type":"permission_prompt","message":"made-up notice words"}"#;
 
@@ -41,22 +57,28 @@ const OTHER_NOTICE: &str = r#"{"session_id":"made-up-conversation-one","hook_eve
 
 const ELICITATION: &str = r#"{"session_id":"made-up-conversation-one","hook_event_name":"Elicitation","mcp_server_name":"made-up-server","message":"made-up question words","mode":"form","elicitation_id":"made-up-elicitation-one"}"#;
 
-const ELICITATION_RESULT: &str = r#"{"session_id":"made-up-conversation-one","hook_event_name":"ElicitationResult","mcp_server_name":"made-up-server","action":"accept","content":{"made-up-field":"made-up answer"},"elicitation_id":"made-up-elicitation-one"}"#;
+/// The result of the same elicitation, with another identity than the question had.
+const ELICITATION_RESULT: &str = r#"{"session_id":"made-up-conversation-one","hook_event_name":"ElicitationResult","mcp_server_name":"made-up-server","action":"accept","content":{"made-up-field":"made-up answer"},"elicitation_id":"made-up-elicitation-two"}"#;
 
-const OTHER_ELICITATION: &str = r#"{"session_id":"made-up-conversation-one","hook_event_name":"Elicitation","mcp_server_name":"made-up-server","message":"made-up question words","elicitation_id":"made-up-elicitation-two"}"#;
+const OTHER_SERVER: &str = r#"{"session_id":"made-up-conversation-one","hook_event_name":"Elicitation","mcp_server_name":"another-made-up-server","message":"made-up question words"}"#;
 
-const BEFORE_TOOL: &str = r#"{"session_id":"made-up-conversation-one","hook_event_name":"PreToolUse","tool_name":"MadeUpTool","tool_input":{"command":"made-up-command --flag"}}"#;
+/// The request of an approval as Codex sends it: its input holds words for the person, and it
+/// carries no identity of the call.
+const CODEX_REQUEST: &str = r#"{"session_id":"made-up-thread-one","turn_id":"made-up-turn-one","transcript_path":"/made/up/transcript.jsonl","cwd":"/made/up","hook_event_name":"PermissionRequest","model":"made-up-model","permission_mode":"default","tool_name":"MadeUpTool","tool_input":{"command":"made-up-command --flag","description":"made-up words"}}"#;
 
-const SESSION_END: &str =
-    r#"{"session_id":"made-up-conversation-one","hook_event_name":"SessionEnd","reason":"other"}"#;
+const CODEX_BEFORE_TOOL: &str = r#"{"session_id":"made-up-thread-one","turn_id":"made-up-turn-one","cwd":"/made/up","hook_event_name":"PreToolUse","model":"made-up-model","permission_mode":"default","tool_name":"MadeUpTool","tool_input":{"command":"made-up-command --flag"},"tool_use_id":"made-up-call-two"}"#;
 
-const CODEX_REQUEST: &str = r#"{"session_id":"made-up-thread-one","turn_id":"made-up-turn-one","cwd":"/made/up","hook_event_name":"PermissionRequest","model":"made-up-model","tool_name":"MadeUpTool","tool_input":{"command":"made-up-command --flag"}}"#;
-
-const CODEX_ENDED: &str = r#"{"session_id":"made-up-thread-one","turn_id":"made-up-turn-one","hook_event_name":"PostToolUse","tool_name":"MadeUpTool","tool_input":{"command":"made-up-command --flag"},"tool_response":"made-up output","tool_use_id":"made-up-call-two"}"#;
+/// The end of the same call: its input has the command and not the words for the person.
+const CODEX_ENDED: &str = r#"{"session_id":"made-up-thread-one","turn_id":"made-up-turn-one","cwd":"/made/up","hook_event_name":"PostToolUse","model":"made-up-model","permission_mode":"default","tool_name":"MadeUpTool","tool_input":{"command":"made-up-command --flag"},"tool_response":"made-up output","tool_use_id":"made-up-call-two"}"#;
 
 const CODEX_PROMPT: &str = r#"{"session_id":"made-up-thread-one","turn_id":"made-up-turn-one","hook_event_name":"UserPromptSubmit","prompt":"made-up prompt text"}"#;
 
 const CODEX_STOP: &str = r#"{"session_id":"made-up-thread-one","turn_id":"made-up-turn-one","hook_event_name":"Stop","last_assistant_message":"made-up words"}"#;
+
+const CODEX_INTERRUPT: &str = r#"{"session_id":"made-up-thread-one","turn_id":"made-up-turn-one","hook_event_name":"Interrupt","model":"made-up-model","permission_mode":"default"}"#;
+
+const CODEX_SESSION_END: &str =
+    r#"{"session_id":"made-up-thread-one","hook_event_name":"SessionEnd","reason":"other"}"#;
 
 /// Words that appear in the inputs above and must never reach the wire.
 const MADE_UP_WORDS: &[&str] = &[
@@ -79,6 +101,10 @@ fn claude(input: &str) -> Option<AgentSignalSetParams> {
     signal(SignalAgent::ClaudeCode, input)
 }
 
+fn codex(input: &str) -> Option<AgentSignalSetParams> {
+    signal(SignalAgent::Codex, input)
+}
+
 fn key_of(params: &AgentSignalSetParams) -> [u8; 32] {
     *params
         .key
@@ -88,47 +114,99 @@ fn key_of(params: &AgentSignalSetParams) -> [u8; 32] {
         .as_bytes()
 }
 
+/// The name of the event that an input carries.
+fn event_name(input: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(input).ok()?;
+    value
+        .get("hook_event_name")?
+        .as_str()
+        .map(ToOwned::to_owned)
+}
+
+/// Whether a live run of the real agent showed the event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Probe {
+    /// The event was seen, with the members of the fixture.
+    Seen,
+    /// No run drove the event: its row stands on the agent's own documentation.
+    NotDriven,
+}
+
 /// Every event of each agent that the table names becomes the state it means, with a key exactly
-/// where the state names a wait, and an event that it does not name becomes nothing.
+/// where the state names a wait, and an event that it does not name becomes nothing. Every row of
+/// the table is named here, and the rows that no live run drove are marked.
 #[test]
 fn each_event_becomes_the_state_it_means() {
     use AgentSignalState::{Blocked, Clear, Done, Idle, Working};
-    let rows: &[(SignalAgent, &str, Option<AgentSignalState>)] = &[
-        (SignalAgent::ClaudeCode, REQUEST, Some(Blocked)),
-        (SignalAgent::ClaudeCode, DENIED, Some(Clear)),
-        (SignalAgent::ClaudeCode, ENDED, Some(Clear)),
-        (SignalAgent::ClaudeCode, FAILED, Some(Clear)),
-        (SignalAgent::ClaudeCode, INTERRUPTED, Some(Idle)),
-        (SignalAgent::ClaudeCode, ELICITATION, Some(Blocked)),
-        (SignalAgent::ClaudeCode, ELICITATION_RESULT, Some(Clear)),
-        (SignalAgent::ClaudeCode, PROMPT, Some(Working)),
-        (SignalAgent::ClaudeCode, STOP, Some(Done)),
-        (SignalAgent::ClaudeCode, STOP_FAILED, Some(Idle)),
-        (SignalAgent::ClaudeCode, IDLE_NOTICE, Some(Idle)),
-        (SignalAgent::ClaudeCode, SESSION_END, Some(Idle)),
-        (SignalAgent::ClaudeCode, PERMISSION_NOTICE, None),
-        (SignalAgent::ClaudeCode, OTHER_NOTICE, None),
-        (SignalAgent::ClaudeCode, BEFORE_TOOL, None),
-        (SignalAgent::Codex, CODEX_REQUEST, Some(Blocked)),
-        (SignalAgent::Codex, CODEX_ENDED, Some(Clear)),
-        (SignalAgent::Codex, CODEX_PROMPT, Some(Working)),
-        (SignalAgent::Codex, CODEX_STOP, Some(Done)),
+    use Probe::{NotDriven, Seen};
+    let rows: &[(SignalAgent, &str, Option<AgentSignalState>, Probe)] = &[
+        (SignalAgent::ClaudeCode, REQUEST, Some(Blocked), Seen),
+        (SignalAgent::ClaudeCode, DENIED, Some(Clear), NotDriven),
+        (SignalAgent::ClaudeCode, ENDED, Some(Clear), Seen),
+        (SignalAgent::ClaudeCode, FAILED, Some(Clear), NotDriven),
+        (
+            SignalAgent::ClaudeCode,
+            ELICITATION,
+            Some(Blocked),
+            NotDriven,
+        ),
+        (
+            SignalAgent::ClaudeCode,
+            ELICITATION_RESULT,
+            Some(Clear),
+            NotDriven,
+        ),
+        (SignalAgent::ClaudeCode, PROMPT, Some(Working), Seen),
+        (SignalAgent::ClaudeCode, STOP, Some(Done), Seen),
+        (SignalAgent::ClaudeCode, STOP_FAILED, Some(Idle), NotDriven),
+        (SignalAgent::ClaudeCode, INTERRUPT, Some(Idle), Seen),
+        (SignalAgent::ClaudeCode, SESSION_END, Some(Idle), Seen),
+        // A notice of any kind sends nothing, and so do the events that no row names.
+        (SignalAgent::ClaudeCode, PERMISSION_NOTICE, None, Seen),
+        (SignalAgent::ClaudeCode, IDLE_NOTICE, None, Seen),
+        (SignalAgent::ClaudeCode, OTHER_NOTICE, None, NotDriven),
+        (SignalAgent::ClaudeCode, BEFORE_TOOL, None, Seen),
+        (SignalAgent::ClaudeCode, SESSION_START, None, Seen),
+        (SignalAgent::Codex, CODEX_REQUEST, Some(Blocked), Seen),
+        (SignalAgent::Codex, CODEX_ENDED, Some(Clear), Seen),
+        (SignalAgent::Codex, CODEX_PROMPT, Some(Working), Seen),
+        (SignalAgent::Codex, CODEX_STOP, Some(Done), Seen),
+        (SignalAgent::Codex, CODEX_INTERRUPT, Some(Idle), Seen),
+        // Codex's session end never came in a live run: its row stands on the documentation.
+        (SignalAgent::Codex, CODEX_SESSION_END, Some(Idle), NotDriven),
+        (SignalAgent::Codex, CODEX_BEFORE_TOOL, None, Seen),
         // An event that one agent has and the other does not name changes nothing for the other.
-        (SignalAgent::Codex, STOP_FAILED, None),
-        (SignalAgent::Codex, SESSION_END, None),
+        (SignalAgent::Codex, STOP_FAILED, None, NotDriven),
+        (SignalAgent::Codex, PERMISSION_NOTICE, None, NotDriven),
     ];
-    for (agent, input, expected) in rows {
+    for (agent, input, expected, probe) in rows {
         let sent = signal(*agent, input);
         assert_eq!(
             sent.as_ref().map(|sent| sent.state),
             *expected,
-            "{agent:?}: {input}"
+            "{agent:?} ({probe:?}): {input}"
         );
         if let Some(sent) = sent {
             assert!(sent.is_well_formed(), "{agent:?}: {input}");
             assert_eq!(sent.agent, *agent);
             assert_eq!(sent.session_id, session());
+            // A key stands exactly where the state is a wait.
+            assert_eq!(
+                sent.key.0.is_some(),
+                matches!(sent.state, Blocked | Clear),
+                "{agent:?}: {input}"
+            );
         }
+    }
+    // The case names every row of the table.
+    for event in EVENTS {
+        assert!(
+            rows.iter().any(|(agent, input, ..)| *agent == event.agent
+                && event_name(input).as_deref() == Some(event.name)),
+            "no row of the case names {:?} {}",
+            event.agent,
+            event.name
+        );
     }
 }
 
@@ -151,22 +229,39 @@ fn input_that_is_not_an_event_sends_nothing() {
         assert!(claude(input).is_none(), "{input}");
     }
     // A member of an unexpected type reads as absent, and the rest of the input still counts.
-    let lenient = r#"{"session_id":"made-up-conversation-one","hook_event_name":"PostToolUseFailure","is_interrupt":"yes","tool_name":4,"unknown":{"deeper":[1,2]}}"#;
+    let lenient = r#"{"session_id":"made-up-conversation-one","hook_event_name":"PostToolUseFailure","tool_name":4,"tool_input":"made-up text","unknown":{"deeper":[1,2]}}"#;
     assert_eq!(
         claude(lenient).expect("a signal").state,
         AgentSignalState::Clear
     );
 }
 
-/// A permission request and the end of the same call give the same key, however the members of
-/// the input are ordered and whatever else the end carries, and two different calls give two keys.
+/// A wait has one key at its request and at its end, made of what both carry and of nothing else:
+/// the request carries no identity of the call for either agent, so no identity stands in the key.
 #[test]
 fn a_request_and_the_end_of_the_same_call_give_one_key_and_two_calls_two() {
+    // The fixtures hold the members of a live run: no identity at the request, one at the tool's
+    // events, and words for the person at the request of Codex and not at its end.
+    assert!(!REQUEST.contains("tool_use_id") && !CODEX_REQUEST.contains("tool_use_id"));
+    assert!(BEFORE_TOOL.contains("tool_use_id") && ENDED.contains("tool_use_id"));
+    assert!(CODEX_BEFORE_TOOL.contains("tool_use_id") && CODEX_ENDED.contains("tool_use_id"));
+    assert!(CODEX_REQUEST.contains("description") && !CODEX_ENDED.contains("description"));
+
     let request = key_of(&claude(REQUEST).expect("a request"));
+    assert_ne!(request, [0; 32]);
+    // The pair has one key, however the members are ordered and whatever else the end carries.
     assert_eq!(key_of(&claude(ENDED).expect("an end")), request);
     assert_eq!(key_of(&claude(DENIED).expect("a denial")), request);
     assert_eq!(key_of(&claude(FAILED).expect("a failure")), request);
-    assert_ne!(request, [0; 32]);
+    // An identity of the call stands in no key: the same end under another identity is the same.
+    let other_identity = ENDED.replace("made-up-call-one", "made-up-call-nine");
+    assert_ne!(other_identity, ENDED);
+    assert_eq!(key_of(&claude(&other_identity).expect("an end")), request);
+    // The same holds for Codex, whose request has words for the person that its end has not.
+    let asked = key_of(&codex(CODEX_REQUEST).expect("a request"));
+    assert_eq!(key_of(&codex(CODEX_ENDED).expect("an end")), asked);
+    assert_ne!(asked, request);
+    // Two different calls have two keys.
     for other in [OTHER_CALL, OTHER_TOOL] {
         assert_ne!(
             key_of(&claude(other).expect("a request")),
@@ -179,41 +274,42 @@ fn a_request_and_the_end_of_the_same_call_give_one_key_and_two_calls_two() {
     let elsewhere = claude(OTHER_CONVERSATION).expect("a request");
     assert_eq!(key_of(&elsewhere), request);
     assert_ne!(elsewhere.source, claude(REQUEST).expect("a request").source);
-    // An elicitation is told by its own identity, and it ends with its own result.
-    let asked = key_of(&claude(ELICITATION).expect("a question"));
+    // The three limits that stay. Words for the person stand in no key, so a call that differs in
+    // nothing else has the same key; an identical call that did not wait has the key of one that
+    // did; and a call whose input changed between its request and its end has two keys.
+    assert_eq!(key_of(&claude(OTHER_WORDS).expect("a request")), request);
+    assert_ne!(key_of(&claude(ENDED_CHANGED).expect("an end")), request);
+    // An elicitation is told by the name of its server alone, at the question and at the result,
+    // whatever identity either carries.
+    let question = key_of(&claude(ELICITATION).expect("a question"));
     assert_eq!(
         key_of(&claude(ELICITATION_RESULT).expect("an answer")),
-        asked
+        question
     );
-    assert_ne!(
-        key_of(&claude(OTHER_ELICITATION).expect("a question")),
-        asked
-    );
-    assert_ne!(asked, request);
-    // The same call of the other agent is told from this agent's.
-    assert_ne!(
-        key_of(&signal(SignalAgent::Codex, CODEX_REQUEST).expect("a request")),
-        request
-    );
-    assert_eq!(
-        key_of(&signal(SignalAgent::Codex, CODEX_ENDED).expect("an end")),
-        key_of(&signal(SignalAgent::Codex, CODEX_REQUEST).expect("a request"))
-    );
+    assert_ne!(key_of(&claude(OTHER_SERVER).expect("a question")), question);
+    assert_ne!(question, request);
 }
 
 /// The permission notice sends nothing, where the permission request of the same conversation
 /// sends a wait: the notice comes after a pause, so it cannot be the start of a wait.
 #[test]
 fn the_permission_notice_sends_nothing() {
+    assert!(claude(PERMISSION_NOTICE).is_none());
+    // The control: the request of the same conversation sends a wait.
     assert_eq!(
         claude(REQUEST).expect("a request").state,
         AgentSignalState::Blocked
     );
-    assert!(claude(PERMISSION_NOTICE).is_none());
-    assert_eq!(
-        claude(IDLE_NOTICE).expect("an idle notice").state,
-        AgentSignalState::Idle
-    );
+}
+
+/// The idle notice sends nothing: a signal that clears waits must not ride on a notice that may not
+/// come while a permission dialog is open.
+#[test]
+fn the_idle_notice_sends_nothing() {
+    assert!(claude(IDLE_NOTICE).is_none());
+    assert!(claude(OTHER_NOTICE).is_none());
+    // The control: the end of a turn does send.
+    assert_eq!(claude(STOP).expect("a stop").state, AgentSignalState::Done);
 }
 
 /// A request holds the session, the agent, the state and two digests, and no text of the agent:
@@ -225,21 +321,22 @@ fn a_request_holds_the_kind_the_state_and_digests_only() {
         ENDED,
         DENIED,
         FAILED,
-        INTERRUPTED,
         PROMPT,
         STOP,
         STOP_FAILED,
-        IDLE_NOTICE,
+        INTERRUPT,
+        SESSION_END,
         ELICITATION,
         ELICITATION_RESULT,
-        SESSION_END,
         CODEX_REQUEST,
         CODEX_ENDED,
         CODEX_PROMPT,
         CODEX_STOP,
+        CODEX_INTERRUPT,
+        CODEX_SESSION_END,
     ];
     for input in inputs {
-        let agent = if input.contains("turn_id") {
+        let agent = if input.contains("turn_id") || input == CODEX_SESSION_END {
             SignalAgent::Codex
         } else {
             SignalAgent::ClaudeCode
@@ -284,6 +381,18 @@ fn a_request_holds_the_kind_the_state_and_digests_only() {
     assert_ne!(*one.source.as_bytes(), key_of(&one));
 }
 
+/// Work that panics ends the command with the same answer as work that returns: the empty object
+/// and status 0.
+#[test]
+fn a_panic_in_the_work_gives_the_neutral_ending() {
+    let outcome = std::panic::catch_unwind(|| ending_after(|| panic!("made-up fault")));
+    assert!(outcome.is_ok(), "the panic left the boundary");
+    let ending = outcome.unwrap_or(NEUTRAL);
+    assert_eq!(ending.status, 0);
+    assert_eq!(ending.text, &b"{}\n"[..]);
+    assert_eq!(ending_after(|| {}), ending);
+}
+
 #[cfg(unix)]
 mod running {
     //! The command as a program: what it prints and how it ends, against workers of every kind.
@@ -297,6 +406,7 @@ mod running {
 
     use kr_cli::agent_hook::INPUT_LIMIT;
     use kr_ipc::endpoint::Listener;
+    use kr_ipc::install::Program;
     use kr_ipc::testing::TempHost;
     use kr_ipc::testing::started_environment::StartedEnvironment;
     use kr_ipc::verify::WorkerIdentity;
@@ -305,6 +415,7 @@ mod running {
     use kr_protocol::ids::{ControllerGeneration, SessionEpoch, SessionId};
     use kr_protocol::scalars::TimestampMs;
     use kr_protocol::session::{Dimensions, DisplayNumber, ShellMode};
+    use kr_protocol::update::ReleaseName;
     use kr_protocol::worker::WorkerDescriptor;
     use kr_worker::pty::ShellCommand;
     use kr_worker::runtime::SessionRuntime;
@@ -313,8 +424,15 @@ mod running {
 
     use super::REQUEST;
 
-    /// How long a run may take in these cases: far over the command's own bound of half a second.
+    /// How long a run may take in these cases: far over the command's own deadline.
     const OWN_LIMIT: Duration = Duration::from_secs(3);
+
+    /// A time that a run which does not wait for its deadline stays well under: the deadline is
+    /// half a second, and a start of the command takes a few tens of milliseconds.
+    const QUICK: Duration = Duration::from_millis(450);
+
+    /// A time that a run which reads no input stays under: the command waits 400 ms for an input.
+    const BEFORE_THE_INPUT_BOUND: Duration = Duration::from_millis(300);
 
     /// Copies the command under test to the internal disk, once.
     fn binary() -> &'static Path {
@@ -333,8 +451,20 @@ mod running {
     enum Input {
         /// The agent writes these bytes and closes its end.
         Whole(Vec<u8>),
+        /// The agent writes these bytes after this long, and closes its end.
+        Late(Vec<u8>, Duration),
         /// The agent writes nothing and keeps its end open.
         Held,
+    }
+
+    /// Where the command's standard output goes.
+    enum Output {
+        /// To a pipe that the case reads.
+        Read,
+        /// To a pipe whose reading end is closed.
+        Closed,
+        /// To a pipe that is full and that nobody reads.
+        Full,
     }
 
     /// How a run ended.
@@ -342,90 +472,224 @@ mod running {
         /// Whether the command ended within the case's own limit.
         finished: bool,
         printed: String,
+        /// What the command wrote to its error stream.
+        errors: String,
         status: Option<i32>,
         took: Duration,
     }
 
     impl Ran {
-        /// The command ended in time, printed an empty object and exited with status 0.
+        /// The command ended in time with status 0 and wrote nothing to its error stream.
+        fn calm(&self) -> bool {
+            self.finished && self.status == Some(0) && self.errors.is_empty()
+        }
+
+        /// The command ended calmly and printed an empty object.
         fn quiet(&self) -> bool {
-            self.finished && self.printed == "{}\n" && self.status == Some(0)
+            self.calm() && self.printed == "{}\n"
         }
     }
 
-    /// Runs `kr agent hook claude-code` in the host tree `temp`, with the session variables given.
-    async fn hook(
-        temp: &TempHost,
-        session: Option<&str>,
-        attachment: Option<&str>,
+    /// One run of the command under test, and how it is set up.
+    struct Run<'a> {
+        temp: &'a TempHost,
+        session: Option<String>,
+        attachment: Option<String>,
+        arguments: Vec<&'static str>,
         input: Input,
-    ) -> Ran {
-        let mut command = Command::new(binary());
-        StartedEnvironment::within(temp.root()).apply(&mut command);
-        command
-            .args(["agent", "hook", "claude-code"])
-            .env("KR_RUNTIME_DIR", temp.paths().runtime_root())
-            .env("KR_STATE_DIR", temp.paths().state_root())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        if let Some(session) = session {
-            command.env("KR_SESSION", session);
-        }
-        if let Some(attachment) = attachment {
-            command.env("KR_ATTACHMENT", attachment);
-        }
-        let started = Instant::now();
-        let mut child = command.spawn().expect("the command starts");
-        let mut agents_end = child.stdin.take().expect("a pipe");
-        // The write is on a thread of its own: the command stops reading at its size bound, and a
-        // write that is larger than that must not hold the case.
-        let held = match input {
-            Input::Whole(bytes) => {
-                std::thread::spawn(move || {
-                    let _ = agents_end.write_all(&bytes);
-                });
-                None
+        output: Output,
+        program: Option<PathBuf>,
+        polled_every: Duration,
+    }
+
+    impl<'a> Run<'a> {
+        /// A run of `kr agent hook claude-code` in the host tree `temp`, with no session variable.
+        fn of(temp: &'a TempHost, input: Input) -> Self {
+            Self {
+                temp,
+                session: None,
+                attachment: None,
+                arguments: vec!["agent", "hook", "claude-code"],
+                input,
+                output: Output::Read,
+                program: None,
+                polled_every: Duration::from_millis(10),
             }
-            Input::Held => Some(agents_end),
-        };
-        // The case waits for the command's end, and not past its own limit: a command that is
-        // still running then is left to end when the worker stand-in is dropped at the case's end.
-        let mut ended = None;
-        while started.elapsed() < OWN_LIMIT {
-            if let Some(status) = child.try_wait().expect("the command can be asked") {
-                ended = Some(status);
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        let took = started.elapsed();
-        drop(held);
-        let Some(status) = ended else {
-            // Reaped by a thread of its own whenever it does end.
-            std::thread::spawn(move || {
-                let _ = child.wait();
-            });
-            return Ran {
-                finished: false,
-                printed: String::new(),
-                status: None,
-                took,
+
+        fn in_session(mut self, session: &str) -> Self {
+            self.session = Some(session.to_owned());
+            self
+        }
+
+        fn with_attachment(mut self, attachment: &str) -> Self {
+            self.attachment = Some(attachment.to_owned());
+            self
+        }
+
+        fn with_arguments(mut self, arguments: &[&'static str]) -> Self {
+            self.arguments = arguments.to_vec();
+            self
+        }
+
+        fn writing_to(mut self, output: Output) -> Self {
+            self.output = output;
+            self
+        }
+
+        fn with_program(mut self, program: &Path) -> Self {
+            self.program = Some(program.to_path_buf());
+            self
+        }
+
+        fn polled_every(mut self, every: Duration) -> Self {
+            self.polled_every = every;
+            self
+        }
+
+        /// Starts the command, waits for its end and not past the case's own limit, and ends the
+        /// command through its own handle when it is still running then.
+        async fn go(self) -> Ran {
+            let mut command = Command::new(self.program.as_deref().unwrap_or_else(|| binary()));
+            StartedEnvironment::within(self.temp.root()).apply(&mut command);
+            command
+                .args(&self.arguments)
+                .env("KR_RUNTIME_DIR", self.temp.paths().runtime_root())
+                .env("KR_STATE_DIR", self.temp.paths().state_root())
+                .stdin(Stdio::piped())
+                .stderr(Stdio::piped());
+            if let Some(session) = &self.session {
+                command.env("KR_SESSION", session);
+            }
+            if let Some(attachment) = &self.attachment {
+                command.env("KR_ATTACHMENT", attachment);
+            }
+            // The case's own end of a pipe that the output goes to, held until the run is over.
+            let mut held_end = None;
+            match self.output {
+                Output::Read => {
+                    command.stdout(Stdio::piped());
+                }
+                Output::Closed => {
+                    let (reader, writer) = std::io::pipe().expect("a pipe");
+                    drop(reader);
+                    command.stdout(Stdio::from(writer));
+                }
+                Output::Full => {
+                    let (reader, writer) = std::io::pipe().expect("a pipe");
+                    fill(&writer).await;
+                    command.stdout(Stdio::from(writer));
+                    held_end = Some(reader);
+                }
+            }
+            let started = Instant::now();
+            let mut child = command.spawn().expect("the command starts");
+            let mut agents_end = child.stdin.take().expect("a pipe");
+            // The write is on a thread of its own: the command stops reading at its size bound,
+            // and a write that is larger than that must not hold the case.
+            let held = match self.input {
+                Input::Whole(bytes) => {
+                    std::thread::spawn(move || {
+                        let _ = agents_end.write_all(&bytes);
+                    });
+                    None
+                }
+                Input::Late(bytes, after) => {
+                    std::thread::spawn(move || {
+                        std::thread::sleep(after);
+                        let _ = agents_end.write_all(&bytes);
+                    });
+                    None
+                }
+                Input::Held => Some(agents_end),
             };
-        };
-        let mut printed = String::new();
-        child
-            .stdout
-            .take()
-            .expect("a pipe")
-            .read_to_string(&mut printed)
-            .expect("what it printed");
-        Ran {
-            finished: true,
-            printed,
-            status: status.code(),
-            took,
+            let mut ended = None;
+            while started.elapsed() < OWN_LIMIT {
+                if let Some(status) = child.try_wait().expect("the command can be asked") {
+                    ended = Some(status);
+                    break;
+                }
+                tokio::time::sleep(self.polled_every).await;
+            }
+            let took = started.elapsed();
+            drop(held);
+            let Some(status) = ended else {
+                // The command is ended through the handle that started it.
+                let _ = child.kill();
+                let _ = child.wait();
+                drop(held_end);
+                return Ran {
+                    finished: false,
+                    printed: String::new(),
+                    errors: String::new(),
+                    status: None,
+                    took,
+                };
+            };
+            let mut printed = String::new();
+            if let Some(mut output) = child.stdout.take() {
+                output
+                    .read_to_string(&mut printed)
+                    .expect("what it printed");
+            }
+            let mut errors = String::new();
+            child
+                .stderr
+                .take()
+                .expect("a pipe")
+                .read_to_string(&mut errors)
+                .expect("what it said");
+            drop(held_end);
+            Ran {
+                finished: true,
+                printed,
+                errors,
+                status: status.code(),
+                took,
+            }
         }
+    }
+
+    /// Fills the pipe that `writer` is the end of: a thread of the case writes until its writes
+    /// stop, which is when the pipe is full. The thread ends when the reading end is closed.
+    async fn fill(writer: &std::io::PipeWriter) {
+        let mut filler = writer.try_clone().expect("a second end of the pipe");
+        let written = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&written);
+        std::thread::spawn(move || {
+            while filler.write_all(&[b'x'; 512]).is_ok() {
+                counted.fetch_add(512, Ordering::SeqCst);
+            }
+        });
+        let mut last = usize::MAX;
+        for _ in 0..40 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let now = written.load(Ordering::SeqCst);
+            if now == last && now > 0 {
+                return;
+            }
+            last = now;
+        }
+    }
+
+    /// The shortest of the times that the runs took.
+    fn best_of(runs: &[Ran]) -> Duration {
+        runs.iter()
+            .map(|ran| ran.took)
+            .fold(Duration::MAX, Duration::min)
+    }
+
+    /// Three runs of the command in a session, each with the same input.
+    async fn three_runs(temp: &TempHost, session: &str, input: impl Fn() -> Input) -> Vec<Ran> {
+        let mut runs = Vec::new();
+        for _ in 0..3 {
+            runs.push(Run::of(temp, input()).in_session(session).go().await);
+        }
+        runs
+    }
+
+    fn request() -> Input {
+        Input::Whole(REQUEST.as_bytes().to_vec())
     }
 
     /// What stands where a worker's descriptor says it is.
@@ -624,7 +888,74 @@ mod running {
         }
     }
 
-    /// Every way the hook can fail ends the same: the empty object and status 0.
+    /// A store of the case's own with one release in it, whose `kr` is a copy of the command under
+    /// test. It is removed with the case.
+    struct Store {
+        root: PathBuf,
+        manifest: PathBuf,
+        program: PathBuf,
+    }
+
+    impl Store {
+        fn create() -> Self {
+            let root =
+                std::env::temp_dir().join(format!("kr-agent-hook-store-{}", kr_ipc::new_uuid()));
+            let store = kr_ipc::install::Store::at(root.join("host"));
+            store.create_directories().expect("the store's directories");
+            std::fs::write(store.record(), b"{}\n").expect("the store's record");
+            let release = ReleaseName::new("0.1.0+aaaaaaaaaaaa").expect("a release name");
+            let directory = store.release_directory(&release);
+            std::fs::create_dir_all(directory.join("bin")).expect("the release's bin");
+            std::fs::write(store.manifest(&release), manifest(&release)).expect("the manifest");
+            let program = directory.join("bin").join(Program::Kr.file_name());
+            kr_ipc::testing::place_program(Path::new(env!("CARGO_BIN_EXE_kr")), &program);
+            Self {
+                root,
+                manifest: store.manifest(&release),
+                program,
+            }
+        }
+    }
+
+    impl Drop for Store {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    /// The manifest of a release, as a store keeps it.
+    fn manifest(release: &ReleaseName) -> String {
+        serde_json::json!({
+            "signed": {
+                "_type": "kalareach-release",
+                "release": release,
+                "sequence": "1",
+                "commit": "4254aa6e62e585478ff8dcff5518f23c7263f4ce",
+                "target": "aarch64-apple-darwin",
+                "os_floor": { "system": "macos", "version": "14.0" },
+                "protocol_version": { "major": 0, "minor": 48, "patch": 0 },
+                "public_majors": [1],
+                "retained_levels": ["0.48"],
+                "shells": [],
+                "agents": [],
+                "dependencies": { "lock_sha256": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "pinned": [], "vectors": [] },
+                "stores": [{
+                    "store": "registry",
+                    "scope": "environment",
+                    "path": "registry.sqlite",
+                    "recording": { "kind": "sqlite_table", "table": "schema_version" },
+                    "version": 7,
+                    "migrates_from": 1,
+                }],
+                "files": [],
+            },
+            "signatures": [],
+        })
+        .to_string()
+    }
+
+    /// Every way the hook can fail ends the same: the empty object, status 0 and nothing on the
+    /// error stream.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn every_failure_prints_an_empty_object_and_exits_zero() {
         let oversize = {
@@ -635,7 +966,6 @@ mod running {
             bytes.extend_from_slice(b"\"}");
             bytes
         };
-        let request = || Input::Whole(REQUEST.as_bytes().to_vec());
         let unknown =
             r#"{"session_id":"made-up-conversation-one","hook_event_name":"MadeUpEvent"}"#;
         // Each row: what is wrong, the worker that stands, the agent's input, and whether the
@@ -690,11 +1020,12 @@ mod running {
             let temp = TempHost::create();
             let stood = stand(&temp, &worker);
             let session = stood.session.to_string();
-            let ran = hook(&temp, Some(&session), None, input).await;
+            let ran = Run::of(&temp, input).in_session(&session).go().await;
             assert!(
                 ran.quiet(),
-                "{row}: printed {:?}, status {:?}, finished {}",
+                "{row}: printed {:?}, said {:?}, status {:?}, finished {}",
                 ran.printed,
+                ran.errors,
                 ran.status,
                 ran.finished
             );
@@ -712,17 +1043,12 @@ mod running {
         let temp = TempHost::create();
         let worker = refusing_worker(&temp);
         let session = worker.session.to_string();
-        let ran = hook(
-            &temp,
-            Some(&session),
-            None,
-            Input::Whole(REQUEST.as_bytes().to_vec()),
-        )
-        .await;
+        let ran = Run::of(&temp, request()).in_session(&session).go().await;
         assert!(
             ran.quiet(),
-            "printed {:?}, status {:?}, finished {}",
+            "printed {:?}, said {:?}, status {:?}, finished {}",
             ran.printed,
+            ran.errors,
             ran.status,
             ran.finished
         );
@@ -735,16 +1061,13 @@ mod running {
         let temp = TempHost::create();
         let stood = stand(&temp, &Worker::Silent);
         let session = stood.session.to_string();
-        let ran = hook(&temp, None, None, Input::Whole(REQUEST.as_bytes().to_vec())).await;
+        let ran = Run::of(&temp, request()).go().await;
         assert!(ran.quiet(), "no variable: {:?}", ran.printed);
         // Only the attachment variable names no worker either.
-        let ran = hook(
-            &temp,
-            None,
-            Some("made-up-attachment"),
-            Input::Whole(REQUEST.as_bytes().to_vec()),
-        )
-        .await;
+        let ran = Run::of(&temp, request())
+            .with_attachment("made-up-attachment")
+            .go()
+            .await;
         assert!(
             ran.quiet(),
             "only the attachment variable: {:?}",
@@ -752,41 +1075,352 @@ mod running {
         );
         assert_eq!(stood.taken.load(Ordering::SeqCst), 0);
         // The control: the same worker, the same input, and the variable that names the session.
-        let ran = hook(
-            &temp,
-            Some(&session),
-            None,
-            Input::Whole(REQUEST.as_bytes().to_vec()),
-        )
-        .await;
+        let ran = Run::of(&temp, request()).in_session(&session).go().await;
         assert!(ran.quiet(), "the session variable: {:?}", ran.printed);
         assert_eq!(stood.taken.load(Ordering::SeqCst), 1);
     }
 
-    /// The one connection and the call end within the bound against a worker that takes the
-    /// connection and never answers; the case holds its own limit well over the bound.
+    /// A worker that takes the connection and never answers cannot hold the command: it ends, with
+    /// the empty object, inside the case's own limit, which is far over the command's deadline.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn the_total_bound_holds_against_a_worker_that_never_answers() {
+    async fn the_command_ends_against_a_worker_that_never_answers() {
         let temp = TempHost::create();
         let stood = stand(&temp, &Worker::Silent);
         let session = stood.session.to_string();
-        let ran = hook(
-            &temp,
-            Some(&session),
-            None,
-            Input::Whole(REQUEST.as_bytes().to_vec()),
-        )
-        .await;
+        let ran = Run::of(&temp, request()).in_session(&session).go().await;
         assert!(
             ran.quiet(),
-            "printed {:?}, status {:?}, finished {} after {:?}",
+            "printed {:?}, said {:?}, status {:?}, finished {} after {:?}",
             ran.printed,
+            ran.errors,
             ran.status,
             ran.finished,
             ran.took
         );
-        assert!(ran.took < OWN_LIMIT, "it took {:?}", ran.took);
         // The control: the worker did take the connection, so the time was spent waiting on it.
         assert_eq!(stood.taken.load(Ordering::SeqCst), 1);
+    }
+
+    /// The bound is near half a second: the best of three whole runs against a worker that never
+    /// answers is far under the two seconds that a bound of another size would take.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_whole_run_ends_near_half_a_second() {
+        let temp = TempHost::create();
+        let stood = stand(&temp, &Worker::Silent);
+        let session = stood.session.to_string();
+        let runs = three_runs(&temp, &session, request).await;
+        let best = best_of(&runs);
+        assert!(
+            best < Duration::from_millis(1500),
+            "the best of three took {best:?}"
+        );
+        assert!(runs.iter().all(Ran::quiet), "a run was not quiet");
+        assert_eq!(stood.taken.load(Ordering::SeqCst), 3);
+    }
+
+    /// A full output that nobody reads cannot hold the command past its deadline: it ends with
+    /// status 0 inside the case's limit, in a session and outside one.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_full_output_that_nobody_reads_does_not_hold_the_command() {
+        let temp = TempHost::create();
+        let stood = stand(&temp, &Worker::Unpublished);
+        let session = stood.session.to_string();
+        let in_a_session = Run::of(&temp, request())
+            .in_session(&session)
+            .writing_to(Output::Full)
+            .go()
+            .await;
+        assert!(
+            in_a_session.calm() && in_a_session.took < Duration::from_millis(1500),
+            "in a session: status {:?}, said {:?}, finished {} after {:?}",
+            in_a_session.status,
+            in_a_session.errors,
+            in_a_session.finished,
+            in_a_session.took
+        );
+        let outside = Run::of(&temp, request())
+            .writing_to(Output::Full)
+            .go()
+            .await;
+        assert!(
+            outside.calm() && outside.took < Duration::from_millis(1500),
+            "outside a session: status {:?}, said {:?}, finished {} after {:?}",
+            outside.status,
+            outside.errors,
+            outside.finished,
+            outside.took
+        );
+    }
+
+    /// An input that arrives late, in full, leaves the call only what is left of the one deadline:
+    /// the whole run ends near half a second against a worker that never answers, not near the
+    /// 0.9 seconds of a separate bound for the input and another for the call.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_late_input_leaves_the_call_what_is_left_of_the_deadline() {
+        let temp = TempHost::create();
+        let stood = stand(&temp, &Worker::Silent);
+        let session = stood.session.to_string();
+        let late = || Input::Late(REQUEST.as_bytes().to_vec(), Duration::from_millis(300));
+        let runs = three_runs(&temp, &session, late).await;
+        let best = best_of(&runs);
+        assert!(
+            best < Duration::from_millis(700),
+            "the best of three took {best:?}"
+        );
+        assert!(runs.iter().all(Ran::quiet), "a run was not quiet");
+        // The control: each run took the input and made its connection.
+        assert_eq!(stood.taken.load(Ordering::SeqCst), 3);
+    }
+
+    /// With no session variable, an input that is held open is not read: the command ends at once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn with_no_session_variable_a_held_input_is_not_read() {
+        let temp = TempHost::create();
+        let mut runs = Vec::new();
+        for _ in 0..3 {
+            runs.push(Run::of(&temp, Input::Held).go().await);
+        }
+        let best = best_of(&runs);
+        assert!(
+            best < BEFORE_THE_INPUT_BOUND,
+            "the best of three took {best:?}"
+        );
+        assert!(runs.iter().all(Ran::quiet), "a run was not quiet");
+    }
+
+    /// The largest input, nested as deeply as it can be, gives the neutral end: no worker is
+    /// reached, and the command does not fault on the depth.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_largest_input_with_deep_nesting_gives_the_neutral_end() {
+        let head = br#"{"session_id":"made-up-conversation-one","hook_event_name":"PermissionRequest","tool_name":"MadeUpTool","tool_input":"#;
+        let tail = b"}";
+        let depth = (usize::try_from(INPUT_LIMIT).expect("a size") - head.len() - tail.len()) / 2;
+        let mut nested = head.to_vec();
+        nested.resize(nested.len() + depth, b'[');
+        nested.resize(nested.len() + depth, b']');
+        nested.extend_from_slice(tail);
+        let temp = TempHost::create();
+        let stood = stand(&temp, &Worker::Closes);
+        let session = stood.session.to_string();
+        let ran = Run::of(&temp, Input::Whole(nested))
+            .in_session(&session)
+            .go()
+            .await;
+        assert!(
+            ran.quiet(),
+            "printed {:?}, said {:?}, status {:?}, finished {} after {:?}",
+            ran.printed,
+            ran.errors,
+            ran.status,
+            ran.finished,
+            ran.took
+        );
+        assert_eq!(stood.taken.load(Ordering::SeqCst), 0);
+    }
+
+    /// A missing or a bad argument gives the neutral end, from the early entry and not from the
+    /// parser, and nothing is sent.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_missing_or_bad_agent_name_gives_the_neutral_end() {
+        let temp = TempHost::create();
+        let stood = stand(&temp, &Worker::Closes);
+        let session = stood.session.to_string();
+        let lines: &[&[&'static str]] = &[
+            &["agent", "hook"],
+            &["agent", "hook", "made-up-agent"],
+            &["agent", "hook", "CLAUDE-CODE"],
+            &["agent", "hook", ""],
+        ];
+        for line in lines {
+            let ran = Run::of(&temp, request())
+                .in_session(&session)
+                .with_arguments(line)
+                .go()
+                .await;
+            assert!(
+                ran.quiet(),
+                "{line:?}: printed {:?}, said {:?}, status {:?}, finished {}",
+                ran.printed,
+                ran.errors,
+                ran.status,
+                ran.finished
+            );
+        }
+        assert_eq!(stood.taken.load(Ordering::SeqCst), 0);
+    }
+
+    /// A command line that the parser reads, with an option before the command, ends the same way
+    /// and still sends the call.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_command_line_that_reaches_the_parser_ends_the_same_way() {
+        let temp = TempHost::create();
+        let stood = stand(&temp, &Worker::Closes);
+        let session = stood.session.to_string();
+        let ran = Run::of(&temp, request())
+            .in_session(&session)
+            .with_arguments(&["--json", "agent", "hook", "claude-code"])
+            .go()
+            .await;
+        assert!(
+            ran.quiet(),
+            "printed {:?}, said {:?}, status {:?}, finished {}",
+            ran.printed,
+            ran.errors,
+            ran.status,
+            ran.finished
+        );
+        assert_eq!(stood.taken.load(Ordering::SeqCst), 1);
+    }
+
+    /// A named pipe where the environment's identity file stands does not cost the run its
+    /// deadline: the lookup does not wait for a writer, and the run ends at once, as it does with
+    /// no file.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_named_pipe_where_the_environment_id_file_stands_does_not_cost_the_deadline() {
+        let temp = TempHost::create();
+        let file = temp.paths().environment_id_file();
+        let _ = std::fs::remove_file(&file);
+        let made = Command::new("/usr/bin/mkfifo")
+            .arg(&file)
+            .status()
+            .is_ok_and(|status| status.success());
+        let stood = stand(&temp, &Worker::Unpublished);
+        let session = stood.session.to_string();
+        let runs = three_runs(&temp, &session, request).await;
+        let best = best_of(&runs);
+        assert!(best < QUICK, "the best of three took {best:?}");
+        assert!(runs.iter().all(Ran::quiet), "a run was not quiet");
+        // The control: the named pipe stood where the file does.
+        assert!(made, "the named pipe was not made");
+    }
+
+    /// A closed output gives status 0 and an empty error stream: the command ignores a write that
+    /// fails.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_closed_output_gives_status_zero_and_an_empty_error_stream() {
+        let temp = TempHost::create();
+        let stood = stand(&temp, &Worker::Unpublished);
+        let session = stood.session.to_string();
+        let ran = Run::of(&temp, request())
+            .in_session(&session)
+            .writing_to(Output::Closed)
+            .go()
+            .await;
+        assert!(
+            ran.calm(),
+            "status {:?}, said {:?}, finished {}",
+            ran.status,
+            ran.errors,
+            ran.finished
+        );
+        // The control: with the output read, the same run prints the empty object.
+        let read = Run::of(&temp, request()).in_session(&session).go().await;
+        assert!(
+            read.quiet(),
+            "printed {:?}, said {:?}",
+            read.printed,
+            read.errors
+        );
+    }
+
+    /// A release that another program holds exclusively, as a removal does, gives the neutral end
+    /// at once: the command does not wait for it and sends nothing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_busy_hold_gives_the_neutral_end_at_once() {
+        let temp = TempHost::create();
+        let stood = stand(&temp, &Worker::Closes);
+        let session = stood.session.to_string();
+        let store = Store::create();
+        let busy = std::fs::File::open(&store.manifest).expect("the release's manifest");
+        let locked = rustix::fs::flock(&busy, rustix::fs::FlockOperation::NonBlockingLockExclusive);
+        let mut runs = Vec::new();
+        for _ in 0..3 {
+            runs.push(
+                Run::of(&temp, request())
+                    .in_session(&session)
+                    .with_program(&store.program)
+                    .go()
+                    .await,
+            );
+        }
+        let best = best_of(&runs);
+        assert!(
+            best < QUICK,
+            "the best of three took {best:?} (the case's lock was taken: {})",
+            locked.is_ok()
+        );
+        assert!(runs.iter().all(Ran::quiet), "a run was not quiet");
+        assert_eq!(stood.taken.load(Ordering::SeqCst), 0);
+        // The control: with the hold free, the same copy makes its one connection.
+        drop(busy);
+        let free = Run::of(&temp, request())
+            .in_session(&session)
+            .with_program(&store.program)
+            .go()
+            .await;
+        assert!(
+            free.quiet(),
+            "printed {:?}, said {:?}",
+            free.printed,
+            free.errors
+        );
+        assert_eq!(stood.taken.load(Ordering::SeqCst), 1);
+    }
+
+    /// The cost of a whole call, in a run by name: with no session variable, in a session whose
+    /// worker answers with a refusal, and in a session whose worker never answers.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "measures the cost of a call; run by name with --ignored and --nocapture"]
+    async fn the_cost_of_a_call() {
+        fn report(label: &str, mut times: Vec<Duration>) {
+            times.sort();
+            let median = (times[(times.len() - 1) / 2] + times[times.len() / 2]) / 2;
+            let largest = times[times.len() - 1];
+            println!(
+                "== cost {label}: median {:.1} ms, largest {} ms over {} runs",
+                median.as_secs_f64() * 1000.0,
+                largest.as_millis(),
+                times.len()
+            );
+        }
+        let one_ms = Duration::from_millis(1);
+        let temp = TempHost::create();
+        let mut without = Vec::new();
+        for _ in 0..20 {
+            let ran = Run::of(&temp, Input::Whole(b"{}".to_vec()))
+                .polled_every(one_ms)
+                .go()
+                .await;
+            assert!(ran.quiet(), "no session: {:?}", ran.printed);
+            without.push(ran.took);
+        }
+        report("with no session variable", without);
+        let worker = refusing_worker(&temp);
+        let session = worker.session.to_string();
+        let mut answering = Vec::new();
+        for _ in 0..20 {
+            let ran = Run::of(&temp, request())
+                .in_session(&session)
+                .polled_every(one_ms)
+                .go()
+                .await;
+            assert!(ran.quiet(), "a refusing worker: {:?}", ran.printed);
+            answering.push(ran.took);
+        }
+        report("in a session whose worker refuses the call", answering);
+        let quiet_temp = TempHost::create();
+        let silent = stand(&quiet_temp, &Worker::Silent);
+        let silent_session = silent.session.to_string();
+        let mut waiting = Vec::new();
+        for _ in 0..20 {
+            let ran = Run::of(&quiet_temp, request())
+                .in_session(&silent_session)
+                .polled_every(one_ms)
+                .go()
+                .await;
+            assert!(ran.quiet(), "a silent worker: {:?}", ran.printed);
+            waiting.push(ran.took);
+        }
+        report("in a session whose worker never answers", waiting);
     }
 }
