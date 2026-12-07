@@ -406,13 +406,28 @@ async fn the_skill_installs_reports_and_removes_at_both_scopes_by_its_removal_re
         &in_project,
     )
     .await;
+    // This daemon runs outside an install store, so no hook line can name its `kr` for good: the
+    // user-scope installation writes no hook element and says so, once, in words about the hooks.
+    // The project scope has no hook.
+    assert_eq!(
+        installed_user.unresolved.len(),
+        1,
+        "{:?}",
+        installed_user.unresolved
+    );
+    assert!(
+        installed_user.unresolved[0].contains("not an installed release of a store")
+            && installed_user.unresolved[0].contains("no hook element is written"),
+        "{:?}",
+        installed_user.unresolved
+    );
+    assert!(
+        installed_project.unresolved.is_empty(),
+        "{:?}",
+        installed_project.unresolved
+    );
     for installed in [&installed_user, &installed_project] {
         assert!(!installed.already_installed);
-        assert!(
-            installed.unresolved.is_empty(),
-            "{:?}",
-            installed.unresolved
-        );
         assert!(
             installed
                 .manifest
@@ -470,12 +485,13 @@ async fn the_skill_installs_reports_and_removes_at_both_scopes_by_its_removal_re
     // Each installation's record, read back as the removal it would run.
     let recorded_user = recorded(&mut client, &user).await;
     let recorded_project = recorded(&mut client, &in_project).await;
-    for (record, installed) in [
-        (&recorded_user, &installed_user),
-        (&recorded_project, &installed_project),
+    for (record, installed, gaps) in [
+        (&recorded_user, &installed_user, 1),
+        (&recorded_project, &installed_project, 0),
     ] {
         assert!(record.installed);
-        assert!(record.drift.is_empty(), "{:?}", record.drift);
+        // The one gap of the user scope is the hooks that were not written.
+        assert_eq!(record.drift.len(), gaps, "{:?}", record.drift);
         assert!(!record.files.is_empty());
         assert!(record.files.iter().all(InstalledFile::is_intact));
         assert!(!record.removal.is_empty());
@@ -494,7 +510,17 @@ async fn the_skill_installs_reports_and_removes_at_both_scopes_by_its_removal_re
         &user,
     )
     .await;
-    assert!(again.already_installed);
+    // It is not "already installed" while the hooks are not there, and it repeats the same one line.
+    assert!(!again.already_installed);
+    assert_eq!(again.unresolved.len(), 1, "{:?}", again.unresolved);
+    let again_project: AgentToolsInstallResult = change(
+        &mut client,
+        environment_id,
+        Method::AgentToolsInstall,
+        &in_project,
+    )
+    .await;
+    assert!(again_project.already_installed);
 
     // The record is the host's rather than the daemon process's: a replacement reads it back.
     drop(client);
