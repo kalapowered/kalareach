@@ -488,6 +488,24 @@ fn a_host_whose_first_start_chose_the_directory_gets_the_install_section_and_one
 }
 
 #[test]
+fn a_stop_or_restart_of_the_unit_ends_the_daemon_alone() {
+    let world = World::new();
+    let done = world.kr(&["host", "startup", "--set", "service"], &[]);
+    assert!(done.success, "{}", done.said);
+    let (_, unit) = world.unit().expect("the unit");
+    let service = unit.split("[Service]\n").nth(1).expect("a service section");
+    assert_eq!(
+        service
+            .lines()
+            .filter(|line| *line == "KillMode=process")
+            .count(),
+        1,
+        "the service section tells the manager to end the daemon alone, which keeps a worker in the unit's own control group running: {unit}"
+    );
+    assert!(!unit.contains("KillMode=control-group"), "{unit}");
+}
+
+#[test]
 fn the_unit_holds_only_fixed_words_and_the_programs_stable_path() {
     let world = World::new();
     let _daemon = world.first_start();
