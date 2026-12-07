@@ -47,6 +47,14 @@ const STAND_IN_RUNNING: &str = "KR_ADOPTION_STAND_IN_RUNNING";
 /// How long a test waits for something that should happen promptly, before it calls it a failure.
 const LIVENESS: Duration = Duration::from_secs(60);
 
+/// The agents of a session that signals nothing, for a look that follows the terminal.
+fn agents() -> Arc<kr_worker::signals::Agents> {
+    Arc::new(kr_worker::signals::Agents::new(
+        Arc::new(kr_worker::notices::SessionNotices::default()),
+        kr_worker::testing::order_clock(Arc::new(kr_ipc::clock::SystemSharedClock)),
+    ))
+}
+
 /// The stand-in program's body. Run by the test harness with nothing set, it does nothing.
 #[test]
 fn the_stand_in_program() {
@@ -3010,7 +3018,7 @@ async fn an_idle_session_does_not_read_its_foreground_on_every_interval() {
     let mut typing = Typing::start(&setup.host, kr_worker::testing::posix_script("exec cat"));
     // With the producer of the session's application following every look, which adds no read.
     let producer = kr_worker::application::Producer::new(Arc::downgrade(&typing.runtime));
-    let adoptions = Arc::new(setup.adoptions.following(producer));
+    let adoptions = Arc::new(setup.adoptions.following(producer, agents()));
     let watching = tokio::spawn(kr_worker::broker::adoption::watch(
         Arc::clone(&adoptions),
         Arc::downgrade(&typing.runtime),
@@ -3211,7 +3219,7 @@ async fn the_program_holding_the_terminal_is_the_application_until_the_prompt_re
     let mut typing = Typing::start(&setup.host, shell);
     let producer = kr_worker::application::Producer::new(Arc::downgrade(&typing.runtime));
     let mut published = producer.subscribe();
-    let adoptions = Arc::new(setup.adoptions.following(Arc::clone(&producer)));
+    let adoptions = Arc::new(setup.adoptions.following(Arc::clone(&producer), agents()));
     let watching = tokio::spawn(kr_worker::broker::adoption::watch(
         Arc::clone(&adoptions),
         Arc::downgrade(&typing.runtime),
@@ -3290,7 +3298,7 @@ async fn a_wrapper_that_execs_the_program_names_the_program_after_the_exec() {
     let mut typing = Typing::start(&setup.host, shell);
     let producer = kr_worker::application::Producer::new(Arc::downgrade(&typing.runtime));
     let mut published = producer.subscribe();
-    let adoptions = Arc::new(setup.adoptions.following(Arc::clone(&producer)));
+    let adoptions = Arc::new(setup.adoptions.following(Arc::clone(&producer), agents()));
     let watching = tokio::spawn(kr_worker::broker::adoption::watch(
         Arc::clone(&adoptions),
         Arc::downgrade(&typing.runtime),
@@ -3340,7 +3348,7 @@ async fn the_command_the_integration_answered_for_names_the_program_that_runs_it
     let answered = vec![(assistant.display().to_string(), None)];
     let typing = Typing::start(&setup.host, kr_worker::testing::posix_script("exec cat"));
     let producer = kr_worker::application::Producer::new(Arc::downgrade(&typing.runtime));
-    let mut following = Following::new(Arc::clone(&producer));
+    let mut following = Following::new(Arc::clone(&producer), agents());
 
     // The system starts the script under the interpreter its first line names, with the script's
     // path as the interpreter's argument, so the script is what runs. One look is not a program:
@@ -3419,7 +3427,7 @@ async fn a_shell_that_execs_the_script_the_line_named_is_named_for_it_once_it_ru
     kr_ipc::testing::place_script(&assistant, "#!/bin/sh\nsleep 60\ntrue\n");
     let typing = Typing::start(&setup.host, kr_worker::testing::posix_script("exec cat"));
     let producer = kr_worker::application::Producer::new(Arc::downgrade(&typing.runtime));
-    let mut following = Following::new(Arc::clone(&producer));
+    let mut following = Following::new(Arc::clone(&producer), agents());
 
     let mut command = Command::new("/bin/sh");
     command.arg("-c").arg(format!(
@@ -3468,7 +3476,7 @@ async fn a_script_that_execs_its_interpreter_on_another_script_is_no_longer_name
     kr_ipc::testing::place_script(&other, "#!/bin/sh\nsleep 60\ntrue\n");
     let typing = Typing::start(&setup.host, kr_worker::testing::posix_script("exec cat"));
     let producer = kr_worker::application::Producer::new(Arc::downgrade(&typing.runtime));
-    let mut following = Following::new(Arc::clone(&producer));
+    let mut following = Following::new(Arc::clone(&producer), agents());
 
     let started = setup.start_script(&assistant);
     let foreground = Setup::foreground(&started, vec![(assistant.display().to_string(), None)]);
