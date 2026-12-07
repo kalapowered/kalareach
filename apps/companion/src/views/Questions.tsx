@@ -26,12 +26,14 @@ import type { PinnedRequest } from './Approvals'
 import {
   failureCode,
   failureMessage,
+  failureRetry,
   watch,
   type KeptAnswer,
   type SettledAnswer,
   type Watch
 } from '../host/port'
 import { ask } from '../mobile/model/call'
+import { leavesOutcomeUnknown } from '../model/receipts'
 import {
   EMPTY_FORM,
   answerOf,
@@ -208,8 +210,14 @@ export function QuestionRequests({
 
   // A send that did not end in an answer taken here: the question is no longer the person's own
   // answer, and a read that found it gone meanwhile had left it unsaid, so how it ended is said now.
-  const notAnsweredHere = (question: Question) => {
-    // The host took no answer, so the question can be answered again.
+  const notAnsweredHere = (question: Question, mayHaveArrived = false) => {
+    // The host took no answer, so the question can be answered again. A failure the host could not
+    // account for may have carried it: the question stays locked, and a read that finds it gone is
+    // not taken to be another's answer.
+    if (mayHaveArrived) {
+      pin?.settled(question.question_id, 'unsure')
+      return
+    }
     pin?.unlock(question.question_id)
     answeredHere.current.delete(question.question_id)
     if (!listed.current.some((each) => each.question_id === question.question_id)) {
@@ -330,6 +338,8 @@ export function QuestionRequests({
         }
         setForms((current) => without(current, question.question_id))
         setShownSends((current) => without(current, question.question_id))
+        // The host took it, or a copy is kept here: the question stays locked either way.
+        pin?.settled(question.question_id, outcome.outcome === 'kept' ? 'kept' : 'taken')
         if (outcome.outcome === 'taken') {
           say(
             outcome.leftover
@@ -364,7 +374,10 @@ export function QuestionRequests({
           return
         }
         setRefusals((current) => ({ ...current, [question.question_id]: words }))
-        notAnsweredHere(question)
+        notAnsweredHere(
+          question,
+          leavesOutcomeUnknown({ code: code ?? 'REQUEST_FAILED', retry: failureRetry(error) })
+        )
         // A new answer replaces the one kept before it when it is recorded, and a refusal of it
         // removes the new one: the kept answers are read again to show what is left.
         keptChanged()
@@ -450,7 +463,9 @@ export function QuestionRequests({
                 {question.context}
               </p>
             ) : null}
-            <p className="small faint">{expiryWords(question, now)}</p>
+            {/* On the phone nothing above the decisions changes its length as time passes: the time
+                left is read under Details. */}
+            {pin === undefined ? <p className="small faint">{expiryWords(question, now)}</p> : null}
             {question.kind === 'input' ? (
               <label className="form-field" htmlFor={`${idBase}-text`}>
                 <span>Your answer</span>
@@ -547,6 +562,9 @@ export function QuestionRequests({
             {pin === undefined ? null : (
               <details className="question-details">
                 <summary>Details</summary>
+                <p className="small faint" data-testid="question-expiry">
+                  {expiryWords(question, now)}
+                </p>
                 <p className="small muted" data-testid="question-asker-process">
                   {asker.process}
                 </p>
@@ -661,6 +679,13 @@ function KeptRow({
   )
 }
 
+/** Where the sends of kept answers that are on their way are held, outside the rows that draw them. */
+export interface SendLocks {
+  readonly has: (questionId: string) => boolean
+  readonly lock: (questionId: string) => void
+  readonly unlock: (questionId: string) => void
+}
+
 /**
  * The answers kept on this device, for one session or for all of them.
  *
@@ -670,9 +695,16 @@ function KeptRow({
  */
 export function KeptAnswers({
   sessionId,
-  review
+  review,
+  sends
 }: {
   readonly sessionId?: string
+  /**
+   * Given, the phone's sheet: the answers whose send is on its way are held here and not in the rows,
+   * so closing the sheet and opening it again does not free a second send. Without it the rows hold
+   * their own.
+   */
+  readonly sends?: SendLocks
   /**
    * Given, the phone's place: the answers are counted and one control opens them, and nothing here
    * sends or discards one. The sheet that `review` opens draws the answers without it.
@@ -811,9 +843,10 @@ export function KeptAnswers({
           kept={each}
           settled={settled.get(each.question_id) ?? null}
           where={named.get(each.session_id) ?? null}
-          busy={busy === each.question_id}
+          busy={busy === each.question_id || (sends?.has(each.question_id) ?? false)}
           onSend={() => {
             setBusy(each.question_id)
+            sends?.lock(each.question_id)
             // An uncertain earlier send the page has shown in the kept answer's standing is the one
             // this press names.
             const standing = settled.get(each.question_id)
@@ -846,6 +879,7 @@ export function KeptAnswers({
               })
               .finally(() => {
                 setBusy(null)
+                sends?.unlock(each.question_id)
                 keptChanged()
               })
           }}

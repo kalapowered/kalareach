@@ -226,6 +226,11 @@
   margin: 0;
 }
 
+/* Why the decisions stand still: under them, so that it moves nothing that stands above. */
+.nu-locked {
+  margin: var(--gap-2) 0 0;
+}
+
 .nu-sheet .approval-sent {
   display: grid;
   gap: var(--gap-2);

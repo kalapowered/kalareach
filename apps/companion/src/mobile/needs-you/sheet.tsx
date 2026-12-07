@@ -6,8 +6,8 @@
  * that arrives, or one that leaves, never changes what the buttons answer. When the request it holds
  * has ended, because it was answered or because the host closed it, the sheet says so and stays, and
  * only a press of "Next request" shows another. The buttons lock while an answer is on its way, and
- * an answered request stays locked until a read no longer lists it; the lock is the sheet's own, so
- * closing the sheet and opening it again frees nothing.
+ * an answered request stays locked until a read no longer lists it; the locks are the window's own,
+ * so closing the sheet, or leaving the place, frees nothing.
  */
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
@@ -16,6 +16,14 @@ import { Button, Sheet } from '../../components/ui'
 import { ApprovalRequests } from '../../views/Approvals'
 import { QuestionRequests } from '../../views/Questions'
 import type { CardFacts } from './cards'
+import { useKeptAnswerLocks, type LockBook } from './locks'
+
+/** What stands under a request while its answer is on its way. */
+const ON_ITS_WAY = 'Your answer is on its way.'
+
+/** What stands under a request whose answer the host cannot account for. */
+const MAY_HAVE_ARRIVED =
+  'Your answer may have reached the host. This request stays locked on this phone until the host shows it answered or gone.'
 
 /** The item a sheet is for, as the list keys it. */
 function keyOf(facts: CardFacts): string {
@@ -25,13 +33,19 @@ function keyOf(facts: CardFacts): string {
 /** The sheet for one waiting item, shut while there is none. */
 export function AnswerSheet({
   facts,
+  book,
   onClose,
   onAnswered,
   onOpenSession,
-  onOpenTerminal
+  onOpenTerminal,
+  focusWhenGone
 }: {
   readonly facts: CardFacts | null
+  /** The window's locks: they outlive this sheet and the place that draws it. */
+  readonly book: LockBook
   readonly onClose: () => void
+  /** Where the focus goes as the sheet closes when the card that opened it has left the list. */
+  readonly focusWhenGone?: () => HTMLElement | null
   /** Called once an answer has been taken, so the list can be read again. */
   readonly onAnswered: () => void
   readonly onOpenSession: (sessionId: string) => void
@@ -46,32 +60,8 @@ export function AnswerSheet({
   const sessionId = shown?.entry.row.item.session_id ?? null
   const key = shown === null ? null : keyOf(shown)
 
-  // The requests whose answer is on its way or was taken, by the session that lists them. The lock is
-  // kept here, above the request, so that it outlives the sheet's closing.
-  const [locked, setLocked] = useState<ReadonlyMap<string, string>>(() => new Map())
-  const lock = useCallback((id: string, session: string) => {
-    setLocked((held) => (held.get(id) === session ? held : new Map(held).set(id, session)))
-  }, [])
-  const unlock = useCallback((id: string) => {
-    setLocked((held) => {
-      if (!held.has(id)) return held
-      const next = new Map(held)
-      next.delete(id)
-      return next
-    })
-  }, [])
-  // A read that no longer lists a locked request of its session has dropped it.
-  const drop = useCallback((session: string, listed: readonly string[]) => {
-    setLocked((held) => {
-      let next: Map<string, string> | null = null
-      for (const [id, owner] of held) {
-        if (owner !== session || listed.includes(id)) continue
-        next ??= new Map(held)
-        next.delete(id)
-      }
-      return next ?? held
-    })
-  }, [])
+  // An answer kept on this device holds its question's lock only while the copy is kept.
+  useKeptAnswerLocks(book)
 
   // Who asked the request that is drawn, as the request says it, for the sheet's header.
   const [named, setNamed] = useState<{ readonly key: string; readonly name: string | null } | null>(null)
@@ -89,6 +79,7 @@ export function AnswerSheet({
       // The decisions are at the foot of the body, above a footer that only opens the session: a
       // message in a row under the body would take its foot from view, so it is drawn above it.
       messageAt="head"
+      focusWhenGone={focusWhenGone}
       onClose={onClose}
       footer={
         sessionId === null ? null : (
@@ -114,10 +105,7 @@ export function AnswerSheet({
             facts={shown}
             sessionId={sessionId}
             itemKey={key}
-            locked={locked}
-            lock={lock}
-            unlock={unlock}
-            drop={drop}
+            book={book}
             askedBy={askedBy}
             onClose={onClose}
             onAnswered={onAnswered}
@@ -134,10 +122,7 @@ function Request({
   facts,
   sessionId,
   itemKey,
-  locked,
-  lock,
-  unlock,
-  drop,
+  book,
   askedBy,
   onClose,
   onAnswered,
@@ -146,16 +131,14 @@ function Request({
   readonly facts: CardFacts
   readonly sessionId: string
   readonly itemKey: string
-  readonly locked: ReadonlyMap<string, string>
-  readonly lock: (id: string, session: string) => void
-  readonly unlock: (id: string) => void
-  readonly drop: (session: string, listed: readonly string[]) => void
+  readonly book: LockBook
   readonly askedBy: (itemKey: string, name: string | null) => void
   readonly onClose: () => void
   readonly onAnswered: () => void
   readonly onOpenTerminal?: (sessionId: string) => void
 }): ReactNode {
   const asksApproval = facts.entry.row.item.rule === 'attention.pending_approval'
+  const kind = asksApproval ? 'approval' : 'question'
   // The request the sheet holds, and what the last read of the session listed.
   const [held, setHeld] = useState<string | null>(null)
   const [listed, setListed] = useState<readonly string[] | null>(null)
@@ -167,7 +150,9 @@ function Request({
 
   const onListed = useCallback(
     (ids: readonly string[]) => {
-      drop(sessionId, ids)
+      // A read of one kind frees only the locks of that kind: what it lists is not what the other
+      // kind's requests wait on.
+      book.drop(kind, sessionId, ids)
       setListed(ids)
       if (firstRead.current) {
         // The first read chooses the request, and only the first. A request that arrives after an
@@ -183,7 +168,7 @@ function Request({
         setEnded(!ids.includes(heldNow.current))
       }
     },
-    [drop, sessionId]
+    [book, kind, sessionId]
   )
 
   const onAsker = useCallback(
@@ -227,13 +212,22 @@ function Request({
   const pin = {
     id: held,
     onListed,
-    locked,
+    locked: { has: (id: string) => book.has(kind, id) },
     lock: (id: string) => {
-      lock(id, sessionId)
+      book.lock(kind, sessionId, id)
     },
-    unlock,
+    unlock: (id: string) => {
+      book.unlock(kind, id)
+    },
+    settled: (id: string, how: 'taken' | 'unsure' | 'kept') => {
+      book.settled(kind, id, how)
+    },
     onAsker
   }
+  // The line that says why the decisions stand still, true of the state the answer is in.
+  const answerState = held === null ? null : book.stateOf(kind, held)
+  const lockWords =
+    answerState === 'sending' ? ON_ITS_WAY : answerState === 'unsure' ? MAY_HAVE_ARRIVED : null
   const terminal =
     onOpenTerminal === undefined
       ? undefined
@@ -250,7 +244,7 @@ function Request({
     <div className="nu-sheet" data-testid="needs-you-sheet" ref={body}>
       {/* Spoken from the first draw, so a screen reader that hears the sheet open hears what changes. */}
       <div className="visually-hidden" role="status" data-testid="needs-you-live">
-        {ended ? 'This request is no longer waiting.' : ''}
+        {ended ? 'This request is no longer waiting.' : (lockWords ?? '')}
       </div>
       {held !== null ? (
         // The line has its height from the first draw, whether it says anything or not: a second
@@ -294,6 +288,12 @@ function Request({
         <ApprovalRequests sessionId={sessionId} pin={pin} onAnswered={onAnswered} openTerminal={terminal} />
       ) : (
         <QuestionRequests sessionId={sessionId} pin={pin} onAnswered={onAnswered} />
+      )}
+      {/* Under the decisions, so a line that appears when a person presses moves nothing above them. */}
+      {lockWords === null || ended ? null : (
+        <p className="nu-locked small muted" data-testid="needs-you-locked">
+          {lockWords}
+        </p>
       )}
     </div>
   )

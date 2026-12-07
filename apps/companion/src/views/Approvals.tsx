@@ -26,7 +26,7 @@ import { AGENT_READ_CADENCE_MS } from '../app/agent'
 import { readOnCadence } from '../app/cadence'
 import { useConnectionRights } from '../app/rights'
 import { useApp } from '../app/state'
-import { failureMessage, failureRetry, watch, type Watch } from '../host/port'
+import { failureCode, failureMessage, failureRetry, watch, type Watch } from '../host/port'
 import { ask } from '../mobile/model/call'
 import {
   actionableApprovals,
@@ -46,6 +46,7 @@ import {
   CHANNEL_ANSWER_WORDS,
   channelAnswersRest,
   endsAsChannelEnd,
+  leavesOutcomeUnknown,
   outcomeMessage,
   outcomeTone
 } from '../model/receipts'
@@ -92,6 +93,11 @@ export interface PinnedRequest {
   readonly lock: (id: string) => void
   /** The host did not take the answer to this request, so it can be answered again. */
   readonly unlock: (id: string) => void
+  /**
+   * What became of the answer, when the host's word is not that it took nothing: it was taken, the
+   * host cannot say, or a copy is kept on this device. The request stays locked in each case.
+   */
+  readonly settled: (id: string, how: 'taken' | 'unsure' | 'kept') => void
   /** Who asked the request that is drawn, as the request itself says it; null while none is drawn. */
   readonly onAsker: (asker: string | null) => void
 }
@@ -327,8 +333,12 @@ export function ApprovalRequests({
       })
     )
       .then((settled) => {
-        // An answer the host did not take leaves the request waiting, to be answered again.
-        if (NOT_TAKEN.has(answeredState(settled))) pin?.unlock(request.resource.resource_id)
+        // An answer the host did not take leaves the request waiting, to be answered again. One the
+        // host cannot account for may have arrived, so its request stays locked.
+        const state = answeredState(settled)
+        if (NOT_TAKEN.has(state)) pin?.unlock(request.resource.resource_id)
+        else if (state === 'unknown') pin?.settled(request.resource.resource_id, 'unsure')
+        else if (state === 'applied') pin?.settled(request.resource.resource_id, 'taken')
         // The completion feedback waits for the host: what it answered, not what the network did.
         // An answer a channel took and the host's own word left unknown says so, and the
         // connection stops counting it; a lost answer, and any other unknown outcome, say what the
@@ -341,7 +351,13 @@ export function ApprovalRequests({
         say(outcomeMessage(`You chose “${decision.label}”`, settled), outcomeTone(settled))
       })
       .catch((error: unknown) => {
-        pin?.unlock(request.resource.resource_id)
+        // A failure the host could not account for may have carried the answer: the lock stays.
+        const unknown = leavesOutcomeUnknown({
+          code: failureCode(error) ?? 'REQUEST_FAILED',
+          retry: failureRetry(error)
+        })
+        if (unknown) pin?.settled(request.resource.resource_id, 'unsure')
+        else pin?.unlock(request.resource.resource_id)
         say(failureMessage(error), 'danger')
       })
       .finally(() => {
@@ -497,8 +513,11 @@ export function ApprovalRequests({
           >
             {pin === undefined ? <p className="eyebrow">Waiting for you</p> : null}
             <h3>{decoding.projection.summary}</h3>
+            {/* On the phone nothing above the decisions changes its length as time passes: how long the
+                request has waited is read under Details. */}
             <p className="small muted" data-testid={pin === undefined ? undefined : 'approval-read-by'}>
-              {readBy} · asked {describeElapsed(now - Number(resource.recorded_at))} ago
+              {readBy}
+              {pin === undefined ? <> · asked {describeElapsed(now - Number(resource.recorded_at))} ago</> : null}
             </p>
             {pin === undefined ? (
               <details className="approval-source">
@@ -536,6 +555,9 @@ export function ApprovalRequests({
             {pin === undefined ? null : (
               <details className="approval-source approval-details">
                 <summary>Details</summary>
+                <p className="small faint" data-testid="approval-asked">
+                  Asked {describeElapsed(now - Number(resource.recorded_at))} ago
+                </p>
                 <p className="small faint">
                   <TechnicalWord text={decoding.method} /> · request{' '}
                   <TechnicalWord text={decoding.upstream_request_id} />
