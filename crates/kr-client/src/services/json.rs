@@ -9,6 +9,13 @@
 //! strings they decode to, so `"a"` and `"\u0061"` are one name. The service holds the requests it
 //! receives to the same rule.
 //!
+//! One more text says two things at once, in a build that has `serde_json`'s `raw_value` feature:
+//! an object whose first member is named `$serde_json::private::RawValue` is read as the JSON text
+//! that member's string holds, and the walk sees only a string there. A build without the feature
+//! reads the same text as an object with one string member. So [`read`] refuses an object that
+//! names it as well, wherever it stands and whatever it holds, and one answer is read one way by
+//! every build.
+//!
 //! Every service client in this crate reads an answer through [`read`], and so does the host where
 //! it reads the gateway's answers itself. A test in this module walks the service modules and fails
 //! when one of them decodes JSON text any other way.
@@ -24,7 +31,8 @@ use serde::de::{self, DeserializeOwned, DeserializeSeed, MapAccess, SeqAccess, V
 
 use crate::shown::{Said, Shown};
 
-/// Reads one JSON text as `T`, once no object in it names a member twice.
+/// Reads one JSON text as `T`, once no object in it names a member twice or names the member
+/// `serde_json` reads as a second text.
 ///
 /// The whole text is walked first, so a repeat anywhere refuses it, in a member `T` never reads as
 /// much as in one it does: the text is what the service said, and a text that says two things is
@@ -33,7 +41,8 @@ use crate::shown::{Said, Shown};
 /// # Errors
 ///
 /// Returns [`Unreadable`] when the text is not JSON, when an object in it names one member twice,
-/// or when it is not the shape `T` gives it.
+/// or when it is not the shape `T` gives it. An object that names the member `serde_json` reads as
+/// a second text is not the shape `T` gives it, whatever `T` is.
 pub fn read<T: DeserializeOwned>(text: &[u8]) -> Result<T, Unreadable> {
     let named_twice = Cell::new(false);
     let mut walk = serde_json::Deserializer::from_slice(text);
@@ -79,7 +88,8 @@ enum Fault {
     EndedEarly,
     /// An object in the text names one member twice.
     NamedTwice,
-    /// The text is JSON, and not the shape the caller reads.
+    /// The text is JSON, and not the shape the caller reads, or an object in it names
+    /// [`RESERVED_MEMBER`].
     NotTheShape,
 }
 
@@ -128,11 +138,19 @@ crate::debug_as_display!(Unreadable);
 
 impl std::error::Error for Unreadable {}
 
-/// One JSON value of any kind, walked for an object that names a member twice.
+/// The member name that `serde_json`, built with its `raw_value` feature, reads as a second JSON
+/// text: an object whose first member has this name is read as the text that member's string
+/// holds. No service writes it, and the library does not export it, so a test holds it to the
+/// library.
+const RESERVED_MEMBER: &str = "$serde_json::private::RawValue";
+
+/// One JSON value of any kind, walked for an object that names a member twice or names
+/// [`RESERVED_MEMBER`].
 ///
-/// The walk keeps the names of the objects it is inside and nothing else. What it finds is set in
+/// The walk keeps the names of the objects it is inside and nothing else. A repeated name is set in
 /// `named_twice` as well as returned as an error, because the error `serde_json` hands back is one
-/// of its own and says nothing of which rule it was.
+/// of its own and says nothing of which rule it was. The reserved name is returned as an error
+/// alone, which `serde_json` classes as a text that is not the shape read.
 #[derive(Clone, Copy)]
 struct Distinct<'a> {
     named_twice: &'a Cell<bool>,
@@ -186,6 +204,13 @@ impl<'de> Visitor<'de> for Distinct<'_> {
         // A name is read as the string it decodes to, so two spellings of one name are one name.
         let mut names = BTreeSet::new();
         while let Some(name) = members.next_key::<String>()? {
+            // The library reads only a first member so. This refuses the name at any place among
+            // the members, so a later release that reads it elsewhere finds the text refused.
+            if name == RESERVED_MEMBER {
+                return Err(de::Error::custom(
+                    "an object names a member read as a second text",
+                ));
+            }
             if !names.insert(name) {
                 self.named_twice.set(true);
                 return Err(de::Error::custom("an object names one member twice"));
@@ -584,5 +609,131 @@ mod tests {
             twice.to_string(),
             "it names one member of an object twice at line 1 column 10"
         );
+    }
+
+    /// The text that passes a walk which sees only a string where the library reads a second text:
+    /// the reserved member first, and in its string an object that names a member twice.
+    fn second_text() -> String {
+        format!(r#"{{"{RESERVED_MEMBER}":"{{\"a\":1,\"a\":2}}"}}"#)
+    }
+
+    /// A text refused for the reserved member: it is JSON and no shape a client reads, and it is
+    /// not read as a repeated name.
+    fn assert_refused_as_reserved(text: &str) {
+        let fault = refused(text);
+        assert_eq!(fault.fault, Fault::NotTheShape, "{text}: {fault}");
+    }
+
+    /// KR-REQ-04.19: the name this reader refuses is the one the library reads as a second text.
+    ///
+    /// The library does not export it, so this holds the constant to the library. The test build of
+    /// this crate has `raw_value` through a dependency, and there an object whose first member has
+    /// the name is read as the text in its string. A name one character longer is only a name.
+    #[test]
+    fn the_reserved_member_is_the_name_the_library_reads_as_a_second_text() {
+        let inner = r#"{"a":1,"a":2}"#;
+        let library = serde_json::from_str::<serde_json::Value>(&second_text()).expect("JSON");
+        assert_eq!(
+            library,
+            serde_json::json!({ "a": 2 }),
+            "the library did not read the member as a second text: this build needs its raw_value feature"
+        );
+        let longer = format!("{RESERVED_MEMBER}s");
+        let text = format!(r#"{{"{longer}":"{{\"a\":1,\"a\":2}}"}}"#);
+        let library = serde_json::from_str::<serde_json::Value>(&text).expect("JSON");
+        assert_eq!(library.as_object().map(serde_json::Map::len), Some(1));
+        assert_eq!(
+            library
+                .get(longer.as_str())
+                .and_then(serde_json::Value::as_str),
+            Some(inner)
+        );
+    }
+
+    /// KR-REQ-04.19: a text whose first member is the reserved member, and whose string holds a
+    /// second text that names a member twice, is refused as a text that is not the shape read.
+    #[test]
+    fn a_text_that_names_the_reserved_member_first_is_refused() {
+        let text = second_text();
+        let outcome = read::<serde_json::Value>(text.as_bytes());
+        assert!(outcome.is_err(), "{text} was read as {outcome:?}");
+        let fault = outcome.expect_err("refused");
+        assert_eq!(fault.fault, Fault::NotTheShape, "{fault}");
+    }
+
+    /// KR-REQ-04.19: the reserved member is refused wherever it stands among an object's members,
+    /// and whatever it holds.
+    #[test]
+    fn the_reserved_member_is_refused_after_other_members_and_whatever_it_holds() {
+        for text in [
+            format!(r#"{{"a":1,"{RESERVED_MEMBER}":"{{}}"}}"#),
+            format!(r#"{{"a":1,"b":[],"{RESERVED_MEMBER}":"{{\"a\":1,\"a\":2}}"}}"#),
+            format!(r#"{{"{RESERVED_MEMBER}":1,"a":1}}"#),
+            format!(r#"{{"{RESERVED_MEMBER}":null}}"#),
+            format!(r#"{{"{RESERVED_MEMBER}":"text"}}"#),
+            format!(r#"{{"{RESERVED_MEMBER}":[]}}"#),
+            format!(r#"{{"x":0,"{RESERVED_MEMBER}":{{"b":1}}}}"#),
+        ] {
+            assert_refused_as_reserved(&text);
+        }
+    }
+
+    /// KR-REQ-04.19: the reserved member is refused inside an array and inside another object, at
+    /// any depth.
+    #[test]
+    fn the_reserved_member_is_refused_at_any_depth() {
+        for text in [
+            format!(r#"[{{"{RESERVED_MEMBER}":"{{}}"}}]"#),
+            format!(r#"{{"outer":{{"{RESERVED_MEMBER}":"{{}}"}}}}"#),
+            format!(r#"{{"outer":[[{{"inner":{{"{RESERVED_MEMBER}":"{{\"a\":1,\"a\":2}}"}}}}]]}}"#),
+            format!(r#"[1,[{{"a":{{"b":1,"{RESERVED_MEMBER}":2}}}}]]"#),
+        ] {
+            assert_refused_as_reserved(&text);
+        }
+    }
+
+    /// KR-REQ-04.19: an escaped spelling of the reserved member is the same name, to the library
+    /// and here.
+    #[test]
+    fn an_escaped_spelling_of_the_reserved_member_is_refused() {
+        let escaped = r#"{"$serde_json::private::RawValue":"{\"a\":1,\"a\":2}"}"#;
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(escaped).expect("JSON"),
+            serde_json::json!({ "a": 2 }),
+            "the library did not read the escaped spelling as the reserved member"
+        );
+        for text in [
+            escaped,
+            r#"{"$serde_json::private::RawValue":"{}"}"#,
+            r#"{"$serde_json::private::RawValue":"{}"}"#,
+            r#"{"a":1,"$serde_json::private::RawValue":"{}"}"#,
+            r#"{"a":[{"$serde_json::private::RawValue":0}]}"#,
+        ] {
+            assert_refused_as_reserved(text);
+        }
+    }
+
+    /// KR-REQ-04.19: the refusal is exact. The reserved name as a string value, and a member whose
+    /// name only begins with it, ends with it or is a part of it, are read as the library reads
+    /// them.
+    #[test]
+    fn the_reserved_name_as_a_value_or_as_part_of_another_name_is_read() {
+        let shorter = &RESERVED_MEMBER[..RESERVED_MEMBER.len() - 1];
+        for text in [
+            format!(r#"{{"a":"{RESERVED_MEMBER}"}}"#),
+            format!(r#"["{RESERVED_MEMBER}",{{"b":["{RESERVED_MEMBER}"]}}]"#),
+            format!(r#""{RESERVED_MEMBER}""#),
+            format!(r#"{{"{RESERVED_MEMBER}s":1}}"#),
+            format!(r#"{{"{RESERVED_MEMBER} ":1}}"#),
+            format!(r#"{{"x{RESERVED_MEMBER}":1}}"#),
+            format!(r#"{{"{shorter}":1}}"#),
+            r#"{"$serde_json::private":{"RawValue":1}}"#.to_owned(),
+        ] {
+            assert_eq!(
+                read::<serde_json::Value>(text.as_bytes()).expect(&text),
+                serde_json::from_str::<serde_json::Value>(&text).expect(&text),
+                "{text}"
+            );
+        }
     }
 }
