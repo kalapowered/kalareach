@@ -12,7 +12,7 @@ use crate::report::Completion;
 /// # Errors
 ///
 /// Fails with a refusal that says the command is not built yet.
-pub async fn run(
+pub async fn remove_host(
     _paths: &HostPaths,
     _arguments: &UninstallArguments,
     _json: bool,

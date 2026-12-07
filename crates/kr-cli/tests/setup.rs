@@ -147,7 +147,7 @@ impl Surface for Stand {
         self.events.borrow_mut().push(Event::Said(line.to_string()));
     }
 
-    fn ask(&self, question: &Shown, default_yes: bool) -> bool {
+    fn confirm(&self, question: &Shown, default_yes: bool) -> bool {
         self.events
             .borrow_mut()
             .push(Event::Asked(question.to_string(), default_yes));
@@ -157,7 +157,7 @@ impl Surface for Stand {
         }
     }
 
-    fn run(&self, call: &Call) -> Ran {
+    fn invoke(&self, call: &Call) -> Ran {
         self.events.borrow_mut().push(Event::Ran(call.clone()));
         let done = |key: &str| self.world.borrow().contains(key);
         let make = |key: String| {
@@ -1021,5 +1021,24 @@ fn the_daily_read_is_explained_before_any_step_runs() {
             .iter()
             .all(|line| !line.contains("updates.check")),
         "a refused run says nothing of the read"
+    );
+}
+
+#[test]
+fn the_writer_adds_the_block_once() {
+    let world = World::new();
+    fs::write(world.zshrc(), ORIGINAL).expect("a profile");
+    let profile = path::profile(&world.home(), Some("zsh"), false);
+    let directory = Path::new("/opt/kr/bin");
+    let first = path::add(&profile, &world.home(), directory).expect("added");
+    assert_eq!(first, Added::Written);
+    let once = fs::read_to_string(world.zshrc()).expect("the profile");
+    assert_eq!(count(&once, path::BEGIN), 1, "{once}");
+    let again = path::add(&profile, &world.home(), directory).expect("added again");
+    assert_eq!(again, Added::Already, "a second write finds the block");
+    assert_eq!(
+        fs::read_to_string(world.zshrc()).expect("the profile"),
+        once,
+        "a second write changes nothing"
     );
 }
