@@ -325,7 +325,7 @@ fn service_definition(host: &Host<'_>, account: &mut Account) -> Result<()> {
 
 /// Offers to turn lingering off, only where setup's record says that setup turned it on.
 fn lingering(host: &Host<'_>, account: &mut Account) -> Result<()> {
-    if !linger::recorded(host.paths) {
+    if !linger::recorded(host.paths, linger::account_number()) {
         return Ok(());
     }
     let question = Shown::said(
@@ -452,7 +452,7 @@ fn found(host: &Host<'_>) -> Vec<(Remover, Shown)> {
             shown!("the service definition that {} records", Shown::root(&file)),
         ));
     }
-    if linger::recorded(host.paths) {
+    if linger::recorded(host.paths, linger::account_number()) {
         found.push((
             Remover::Lingering,
             Shown::said("lingering, which setup turned on (offered, never taken without a yes)"),
