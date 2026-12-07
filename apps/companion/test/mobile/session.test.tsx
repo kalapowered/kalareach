@@ -17,8 +17,6 @@ import { fakeHost, LOST_CONTROL, terminalScreen, type HeldReads } from '../../sr
 import { receivedFailure } from '../../src/host/tauri'
 import capacityRefusals from '../fixtures/capacity-refusals.json'
 import tieRefusals from '../../../../tests/fixtures/tie-refusals.json'
-import { DraftBook } from '../../src/model/draft-book'
-import { describeMode } from '../../src/mobile/model/gestures'
 import { MobileSession } from '../../src/mobile/views/MobileSession'
 import { useLifecycle } from '../../src/mobile/useLifecycle'
 import { SLOW_MS, WAITING } from '../../src/terminal/modes'
@@ -552,6 +550,8 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
       </AppProvider>
     )
     await person.click(screen.getByRole('tab', { name: 'Terminal' }))
+    // The tray holds the window's moves and what the view says of itself.
+    await person.click(await screen.findByRole('button', { name: 'More keys and options' }))
     return person
   }
 
@@ -920,13 +920,13 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
     person: ReturnType<typeof userEvent.setup>,
     controls: ReturnType<typeof fakeHost>['controls']
   ): Promise<void> {
-    await person.click(screen.getByRole('button', { name: 'Take control' }))
+    await person.click(screen.getByRole('switch', { name: 'Take control', checked: false }))
     // A held take is granted here; one that is not has been, or is granted by itself.
     act(() => {
       controls.terminalViews[0]?.grantControl()
     })
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: 'Look around' })).toBeInTheDocument()
+      expect(screen.getByRole('switch', { name: 'Take control', checked: true })).toBeInTheDocument()
       expect(controls.terminalViews[0]?.control.state).toBe('controlling')
     })
     await waitFor(() => {
@@ -1016,7 +1016,7 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
       expect(gridShift()).toEqual({ x: 0, y: 32 })
       expect(screen.getByTestId('mobile-terminal')).toHaveAttribute('aria-busy', 'true')
       // Taking control brings the window back to the live screen, behind the moves made.
-      await person.click(screen.getByRole('button', { name: 'Take control' }))
+      await person.click(screen.getByRole('switch', { name: 'Take control', checked: false }))
       expect(controls.terminalViews[0]?.moves.at(-1)).toEqual({ number: 3, live: true })
     } finally {
       restore()
@@ -1112,7 +1112,7 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
       })
       // The return is made and the pane left in one turn, before native code can settle it.
       act(() => {
-        fireEvent.click(screen.getByRole('button', { name: 'Take control' }))
+        fireEvent.click(screen.getByRole('switch', { name: 'Take control', checked: false }))
         fireEvent.click(screen.getByRole('tab', { name: 'Conversation' }))
       })
       controls.holdTerminalViews()
@@ -1149,7 +1149,7 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
       })
       // The view ends before native code settles the return, which the end leaves unsettled.
       act(() => {
-        fireEvent.click(screen.getByRole('button', { name: 'Take control' }))
+        fireEvent.click(screen.getByRole('switch', { name: 'Take control', checked: false }))
         controls.terminalViews[0]?.end('The session closed.')
       })
       controls.holdTerminalViews()
@@ -1185,10 +1185,10 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
       finger('pointerup', 1, 10, 100)
       const queued = view?.moves.length ?? 0
       expect(queued).toBeGreaterThan(0)
-      await person.click(screen.getByRole('button', { name: 'Take control' }))
-      await person.click(await screen.findByRole('button', { name: 'Look around' }))
+      await person.click(screen.getByRole('switch', { name: 'Take control', checked: false }))
+      await person.click(await screen.findByRole('switch', { name: 'Take control', checked: true }))
       // A drag moves the window only in view mode.
-      await screen.findByRole('button', { name: 'Take control' })
+      await screen.findByRole('switch', { name: 'Take control', checked: false })
       // The return took the restore's place, and the drag with it: a second drag of the same size
       // has all its room again, and is sent.
       finger('pointerdown', 2, 330, 100)
@@ -1326,8 +1326,8 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
       await waitFor(() => {
         expect(screen.getAllByTestId('mobile-terminal-line').length).toBeGreaterThan(0)
       })
-      await person.click(screen.getByRole('button', { name: 'Take control' }))
-      await screen.findByRole('button', { name: 'Look around' })
+      await person.click(screen.getByRole('switch', { name: 'Take control', checked: false }))
+      await screen.findByRole('switch', { name: 'Take control', checked: true })
       finger('pointerdown', 1, 100, 100)
       finger('pointerdown', 2, 200, 100)
       finger('pointermove', 2, 160, 100)
@@ -1351,7 +1351,7 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
       // A row and a half down; control is taken with the finger still down, and then it lifts.
       finger('pointerdown', 1, 100, 100)
       finger('pointermove', 1, 100, 124)
-      await person.click(screen.getByRole('button', { name: 'Take control' }))
+      await person.click(screen.getByRole('switch', { name: 'Take control', checked: false }))
       // The part not sent is gone, and the return is drawn over the row sent: the live screen.
       expect(gridShift()).toEqual({ x: 0, y: 0 })
       finger('pointerup', 1, 100, 124)
@@ -1361,7 +1361,7 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
       ])
 
       // The same with the view ending under the finger.
-      await person.click(screen.getByRole('button', { name: 'Look around' }))
+      await person.click(screen.getByRole('switch', { name: 'Take control', checked: true }))
       finger('pointerdown', 1, 100, 100)
       finger('pointermove', 1, 100, 108)
       act(() => {
@@ -1387,7 +1387,7 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
       })
       finger('pointerdown', 1, 100, 100)
       finger('pointermove', 1, 100, 124)
-      await person.click(screen.getByRole('button', { name: 'Take control' }))
+      await person.click(screen.getByRole('switch', { name: 'Take control', checked: false }))
       finger('pointermove', 1, 100, 180)
       finger('pointerup', 1, 100, 180)
       expect(controls.terminalViews[0]?.moves).toEqual([
@@ -1398,12 +1398,12 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
 
       // Look around, drag half a row, and take control and look around again without the finger
       // moving: the drag is over, and what it had not sent is gone.
-      await person.click(screen.getByRole('button', { name: 'Look around' }))
+      await person.click(screen.getByRole('switch', { name: 'Take control', checked: true }))
       finger('pointerdown', 2, 100, 100)
       finger('pointermove', 2, 100, 108)
       expect(gridShift()).toEqual({ x: 0, y: 8 })
-      await person.click(screen.getByRole('button', { name: 'Take control' }))
-      await person.click(screen.getByRole('button', { name: 'Look around' }))
+      await person.click(screen.getByRole('switch', { name: 'Take control', checked: false }))
+      await person.click(screen.getByRole('switch', { name: 'Take control', checked: true }))
       expect(gridShift()).toEqual({ x: 0, y: 0 })
       finger('pointermove', 2, 100, 140)
       finger('pointerup', 2, 100, 140)
@@ -1429,7 +1429,7 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
     expect(screen.getByRole('button', { name: 'Move the window down' })).toBeDisabled()
     await person.click(up)
     expect(controls.terminalViews[0]?.moves).toEqual([{ number: 1, across: 0, down: -8 }])
-    await person.click(screen.getByRole('button', { name: 'Take control' }))
+    await person.click(screen.getByRole('switch', { name: 'Take control', checked: false }))
     expect(screen.queryByRole('button', { name: 'Move the window up' })).toBeNull()
   })
 
@@ -1456,7 +1456,7 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
     kept(fingerEvent('pointerup', 3, 100, 100))
     expect(kept(dragOfText(), line())).toBe(true)
     // Control mode: the press and a drag of selected text are the browser's, as before.
-    await person.click(screen.getByRole('button', { name: 'Take control' }))
+    await person.click(screen.getByRole('switch', { name: 'Take control', checked: false }))
     expect(kept(fingerEvent('pointerdown', 1, 100, 100, 'mouse'))).toBe(false)
     kept(fingerEvent('pointerup', 1, 100, 100, 'mouse'))
     expect(kept(dragOfText(), line())).toBe(false)
@@ -1526,7 +1526,7 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
       })
       await takeControl(person, controls)
       expect(
-        screen.getByText('Control: your keys go to the program, which is not using the wheel. Look around to scroll.')
+        screen.getByText('Control: your keys go to the program, which is not using the wheel. Turn control off to scroll.')
       ).toBeInTheDocument()
       finger('pointerdown', 1, 49, 105)
       finger('pointermove', 1, 49, 40)
@@ -1546,14 +1546,13 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
       expect(screen.getAllByTestId('mobile-terminal-line').length).toBeGreaterThan(0)
     })
     const escape = () => screen.getByRole('button', { name: 'Escape' })
-    // Watching: the keys wait for control, and the field is the draft's, with keys of its own.
+    // Watching: the keys wait for control, and there is no program keyboard.
     expect(escape()).toBeDisabled()
-    screen.getByLabelText('Message this session').focus()
     await person.keyboard('{ArrowUp}')
     expect(programInputs(controls)).toEqual([])
     expect(programKeyboard()).toBeNull()
     // Taking: still nothing reaches the program.
-    await person.click(screen.getByRole('button', { name: 'Take control' }))
+    await person.click(screen.getByRole('switch', { name: 'Take control', checked: false }))
     expect(screen.getByText('Asking the session for control…')).toBeInTheDocument()
     expect(escape()).toBeDisabled()
     expect(programKeyboard()).toBeNull()
@@ -1606,7 +1605,7 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
     await waitFor(() => {
       expect(programInputs(controls)).toEqual([{ kind: 'text', take: 1, text: 'ls' }])
     })
-    await person.click(screen.getByRole('button', { name: 'Look around' }))
+    await person.click(screen.getByRole('switch', { name: 'Take control', checked: true }))
     expect(programKeyboard()).toBeNull()
     expect(screen.getByLabelText('Message this session')).toHaveValue('a draft')
     expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()
@@ -1683,7 +1682,7 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
     act(() => {
       controls.terminalViews[0]?.attach()
     })
-    await person.click(screen.getByRole('button', { name: 'Take control' }))
+    await person.click(screen.getByRole('switch', { name: 'Take control', checked: false }))
     await waitFor(() => {
       expect(screen.getByRole('button', { name: 'Escape' })).toBeEnabled()
     })
@@ -1736,7 +1735,7 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
       await waitFor(() => {
         expect(screen.getByRole('button', { name: 'Attach again' })).toHaveFocus()
       })
-      expect(screen.getByRole('button', { name: 'Take control' })).toBeDisabled()
+      expect(screen.getByRole('switch', { name: 'Take control', checked: false })).toBeDisabled()
       cleanup()
     }
   })
@@ -1748,7 +1747,7 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
       expect(screen.getAllByTestId('mobile-terminal-line').length).toBeGreaterThan(0)
     })
     await takeControl(person, controls)
-    screen.getByRole('button', { name: 'Look around' }).focus()
+    screen.getByRole('switch', { name: 'Take control', checked: true }).focus()
     act(() => {
       controls.terminalViews[0]?.end('The session ended.')
     })
@@ -1782,7 +1781,7 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
       })
       expect(screen.queryByTestId('attach-again'), by).toBeNull()
       if (by === 'keyboard') {
-        expect(screen.getByRole('button', { name: 'Take control' }), by).toHaveFocus()
+        expect(screen.getByRole('switch', { name: 'Take control', checked: false }), by).toHaveFocus()
       } else {
         expect(document.activeElement, by).toBe(document.body)
       }
@@ -1806,7 +1805,7 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
     await waitFor(() => {
       expect(screen.getAllByTestId('mobile-terminal-line').length).toBeGreaterThan(0)
     })
-    expect(screen.getByRole('button', { name: 'Take control' })).not.toHaveFocus()
+    expect(screen.getByRole('switch', { name: 'Take control', checked: false })).not.toHaveFocus()
     act(() => {
       controls.terminalViews[1]?.end('The session ended again.')
     })
@@ -1822,7 +1821,7 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
     await waitFor(() => {
       expect(screen.getAllByTestId('mobile-terminal-line').length).toBeGreaterThan(0)
     })
-    expect(screen.getByRole('button', { name: 'Take control' })).toHaveFocus()
+    expect(screen.getByRole('switch', { name: 'Take control', checked: false })).toHaveFocus()
   })
 
   it('pays the focus owed once the mode button can take it, unless the person put it on another control first', async () => {
@@ -1851,7 +1850,7 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
         await waitFor(() => {
           expect(programKeyboard()).toBeNull()
         })
-        expect(screen.getByRole('button', { name: 'Take control' }), String(elsewhere)).not.toHaveFocus()
+        expect(screen.getByRole('switch', { name: 'Take control', checked: false }), String(elsewhere)).not.toHaveFocus()
         if (elsewhere) {
           // Put on another control and let go again, with no commit between.
           const draft = screen.getByLabelText('Message this session')
@@ -1869,9 +1868,9 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
           })
         })
         if (elsewhere) {
-          expect(screen.getByRole('button', { name: 'Take control' }), 'settled').not.toHaveFocus()
+          expect(screen.getByRole('switch', { name: 'Take control', checked: false }), 'settled').not.toHaveFocus()
         } else {
-          expect(screen.getByRole('button', { name: 'Take control' }), 'paid').toHaveFocus()
+          expect(screen.getByRole('switch', { name: 'Take control', checked: false }), 'paid').toHaveFocus()
         }
         cleanup()
       }
@@ -1895,9 +1894,9 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
     })
     fireEvent.click(screen.getByRole('tab', { name: 'Terminal' }))
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: 'Take control' })).toBeEnabled()
+      expect(screen.getByRole('switch', { name: 'Take control', checked: false })).toBeEnabled()
     })
-    expect(screen.getByRole('button', { name: 'Take control' })).not.toHaveFocus()
+    expect(screen.getByRole('switch', { name: 'Take control', checked: false })).not.toHaveFocus()
   })
 
   it('leaves the focus alone when control ends after the person put it on a control outside the composer and let it go', async () => {
@@ -1923,40 +1922,8 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
         setTimeout(resolve, 0)
       })
     })
-    expect(screen.getByRole('button', { name: 'Take control' })).not.toHaveFocus()
+    expect(screen.getByRole('switch', { name: 'Take control', checked: false })).not.toHaveFocus()
     expect(document.body).toHaveFocus()
-  })
-
-  it('moves on from the draft field with Control-Tab and back with Control-Shift-Tab, and leaves it Tab', async () => {
-    const { port, controls } = fakeHost()
-    controls.holdTerminalControl()
-    const person = await onTerminal(port)
-    await waitFor(() => {
-      expect(screen.getAllByTestId('mobile-terminal-line').length).toBeGreaterThan(0)
-    })
-    await person.type(screen.getByLabelText('Message this session'), 'ls')
-    const field = screen.getByLabelText('Message this session')
-    for (const state of ['watching', 'taking'] as const) {
-      if (state === 'taking') await person.click(screen.getByRole('button', { name: 'Take control' }))
-      // The chord's default is prevented and the field moves the focus itself; a browser does
-      // nothing with Control-Tab in a field.
-      field.focus()
-      expect(fireEvent.keyDown(field, { key: 'Tab', code: 'Tab', ctrlKey: true }), state).toBe(false)
-      expect(screen.getByRole('button', { name: 'Send' }), state).toHaveFocus()
-      field.focus()
-      expect(
-        fireEvent.keyDown(field, { key: 'Tab', code: 'Tab', ctrlKey: true, shiftKey: true }),
-        state
-      ).toBe(false)
-      // Back past the terminal keys, which wait for control, to the status's More.
-      expect(screen.getByRole('button', { name: 'More' }), state).toHaveFocus()
-      // Tab and Shift-Tab are the platform's.
-      field.focus()
-      expect(fireEvent.keyDown(field, { key: 'Tab', code: 'Tab' }), state).toBe(true)
-      expect(fireEvent.keyDown(field, { key: 'Tab', code: 'Tab', shiftKey: true }), state).toBe(true)
-      expect(field, state).toHaveFocus()
-    }
-    expect(programInputs(controls)).toEqual([])
   })
 
   it('returns to view mode when control ends, says why, and moves focus from a key that can no longer be pressed', async () => {
@@ -1974,7 +1941,7 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
     })
     expect(await screen.findByText(LOST_CONTROL)).toBeInTheDocument()
     expect(escape).toBeDisabled()
-    const mode = screen.getByRole('button', { name: 'Take control' })
+    const mode = screen.getByRole('switch', { name: 'Take control', checked: false })
     expect(mode).toHaveFocus()
     expect(screen.getByRole('button', { name: 'Move the window up' })).toBeInTheDocument()
     // Asking again clears the words.
@@ -1993,219 +1960,7 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
     await waitFor(() => {
       expect(programKeyboard()).toBeNull()
     })
-    expect(screen.getByRole('button', { name: 'Take control' })).toHaveFocus()
-  })
-
-  it('folds the composer to one line with Send beside it while the terminal shows, and leaves the picker to the conversation', async () => {
-    const { port } = fakeHost()
-    const person = userEvent.setup()
-    render(
-      <AppProvider port={port}>
-        <OnSession sessionId={SESSION_MAIN} />
-      </AppProvider>
-    )
-    const empty = 'Write something to send.'
-    expect(screen.getByRole('group', { name: 'Add an attachment' })).toBeInTheDocument()
-    expect(screen.getByText(empty)).toBeInTheDocument()
-
-    await person.click(screen.getByRole('tab', { name: 'Terminal' }))
-    const field = screen.getByLabelText('Message this session')
-    expect(field).toHaveAttribute('rows', '1')
-    expect(field.parentElement).toContainElement(screen.getByRole('button', { name: 'Send' }))
-    // An empty draft needs no words while Send stands disabled beside it, and attachments are
-    // added in the conversation.
-    expect(screen.queryByRole('group', { name: 'Add an attachment' })).toBeNull()
-    expect(screen.queryByText(empty)).toBeNull()
-    expect(field).not.toHaveAttribute('aria-describedby')
-
-    await person.click(screen.getByRole('tab', { name: 'Conversation' }))
-    expect(screen.getByRole('group', { name: 'Add an attachment' })).toBeInTheDocument()
-    expect(screen.getByText(empty)).toBeInTheDocument()
-  })
-
-  it('keeps every other reason Send is held back beside the folded field', async () => {
-    const { port } = fakeHost()
-    // The one answer that means nobody knows what became of a submission.
-    const uncertain = {
-      ...port,
-      composerSubmit: () =>
-        Promise.reject({
-          code: 'OUTCOME_UNKNOWN',
-          message: 'The host did not say what became of it.',
-          user_action: 'ask'
-        })
-    }
-    const person = await onTerminal(uncertain)
-    const field = screen.getByLabelText('Message this session')
-    await person.type(field, 'ls')
-    await person.click(screen.getByRole('button', { name: 'Send' }))
-    const reason = await screen.findByText(/no confirmed outcome yet/)
-    expect(field).toHaveAttribute('aria-describedby', reason.id)
-    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
-    // The reason comes before the field's line, above it, where the composer yields first.
-    expect(reason.compareDocumentPosition(field) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-  })
-
-  it('says a send the host cannot take now was not taken, and keeps what was typed', async () => {
-    const { port } = fakeHost()
-    // A transient code is the host saying it cannot take the send now; it is not a refusal.
-    const forNow = {
-      ...port,
-      composerSubmit: () =>
-        Promise.reject({
-          code: 'RESOURCE_UNAVAILABLE',
-          message: 'The host cannot take that now.',
-          user_action: 'retry',
-          retry: 'transient'
-        })
-    }
-    const person = await onTerminal(forNow)
-    const field = screen.getByLabelText('Message this session')
-    await person.type(field, 'ls')
-    await person.click(screen.getByRole('button', { name: 'Send' }))
-    expect(await screen.findByText('Not taken for now')).toBeInTheDocument()
-    expect(field).toHaveValue('ls')
-  })
-
-  it('ends a send as unknown when the host says so by the category of its code, and not only by the code', async () => {
-    const { port } = fakeHost()
-    const ends = vi.spyOn(DraftBook.prototype, 'endSend')
-    // A code this page has no word for, in the category the protocol gives only to a host that
-    // cannot say what became of a send. The category is what native code hands over with the code.
-    const uncertain = {
-      ...port,
-      composerSubmit: () =>
-        Promise.reject({
-          code: 'A_CODE_FROM_A_NEWER_HOST',
-          message: 'The host did not say what became of it.',
-          user_action: 'ask',
-          retry: 'outcome_unknown'
-        })
-    }
-    const person = await onTerminal(uncertain)
-    const field = screen.getByLabelText('Message this session')
-    await person.type(field, 'ls')
-    await person.click(screen.getByRole('button', { name: 'Send' }))
-    expect(await screen.findByText(/no confirmed outcome yet/)).toBeInTheDocument()
-    // The draft keeps its uncertain-send state: the book is told the send ended as unknown.
-    expect(ends.mock.calls.map((call) => call[1])).toEqual(['unknown'])
-    expect(field).toHaveValue('ls')
-  })
-
-  it('lets the bar yield while a keyboard covers part of the session, and not for what lies under it', async () => {
-    const { port } = fakeHost()
-    // jsdom lays nothing out: a window 800 pixels high, and a session that ends 90 pixels above its
-    // bottom, over the shell's padding and its tab bar.
-    const window800 = Object.getOwnPropertyDescriptor(window, 'innerHeight')
-    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 800 })
-    const rects = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (
-      this: Element
-    ) {
-      if (this.classList.contains('m-shell')) return DOMRect.fromRect({ x: 0, y: 0, width: 390, height: 800 })
-      return this.classList.contains('m-session')
-        ? DOMRect.fromRect({ x: 0, y: 100, width: 390, height: 610 })
-        : new DOMRect()
-    })
-    const root = document.documentElement
-    try {
-      await onTerminal(port)
-      const session = document.querySelector<HTMLElement>('.m-session')
-      expect(session?.style.getPropertyValue('--under-session')).toBe('90px')
-      expect(session).not.toHaveAttribute('data-keyboard')
-      // A keyboard that covers no more than what lies under the session covers none of it.
-      act(() => {
-        root.style.setProperty('--keyboard', '80px')
-      })
-      await act(async () => {
-        await Promise.resolve()
-      })
-      expect(session).not.toHaveAttribute('data-keyboard')
-      act(() => {
-        root.style.setProperty('--keyboard', '300px')
-      })
-      await waitFor(() => {
-        expect(session).toHaveAttribute('data-keyboard')
-      })
-      act(() => {
-        root.style.removeProperty('--keyboard')
-      })
-      await waitFor(() => {
-        expect(session).not.toHaveAttribute('data-keyboard')
-      })
-    } finally {
-      rects.mockRestore()
-      root.style.removeProperty('--keyboard')
-      if (window800 === undefined) Reflect.deleteProperty(window, 'innerHeight')
-      else Object.defineProperty(window, 'innerHeight', window800)
-    }
-  })
-
-  it('says in two lines what the view is doing, and all of it when asked', async () => {
-    const { port } = fakeHost()
-    const person = await onTerminal(port)
-    await waitFor(() => {
-      expect(screen.getAllByTestId('mobile-terminal-line')).toHaveLength(8)
-    })
-    const more = screen.getByRole('button', { name: 'More' })
-    const status = document.getElementById(more.getAttribute('aria-controls') ?? '')
-    expect(more).toHaveAttribute('aria-expanded', 'false')
-    expect(status).toHaveAttribute('data-expanded', 'false')
-    // All of it is there for a screen reader either way: the warnings, the mode's sentence and the
-    // host's presentation.
-    expect(status).toContainElement(screen.getByTestId('substituted-count'))
-    expect(status).toContainElement(screen.getByTestId('terminal-presentation'))
-    expect(status?.textContent).toContain(describeMode({ number: 0, state: 'watching', ended: null }, 'reaches'))
-
-    await person.click(more)
-    expect(screen.getByRole('button', { name: 'Less' })).toHaveAttribute('aria-expanded', 'true')
-    expect(status).toHaveAttribute('data-expanded', 'true')
-    await person.click(screen.getByRole('button', { name: 'Less' }))
-    expect(screen.getByRole('button', { name: 'More' })).toHaveAttribute('aria-expanded', 'false')
-  })
-
-  it('keeps its controls in keyboard order: the mode, the moves, the status, the keys and the field, with Send after it', async () => {
-    const { port, controls } = fakeHost()
-    const person = await onTerminal(port)
-    await waitFor(() => {
-      expect(screen.getAllByTestId('mobile-terminal-line')).toHaveLength(8)
-    })
-    await person.type(screen.getByLabelText('Message this session'), 'ls')
-    /** The names of the controls Tab reaches from `start`, in order. */
-    const tabbing = async (start: HTMLElement): Promise<string[]> => {
-      start.focus()
-      const reached: string[] = []
-      for (let step = 0; step < 24; step += 1) {
-        await person.tab()
-        const focused = document.activeElement
-        reached.push(
-          focused?.tagName === 'TEXTAREA'
-            ? 'the field'
-            : (focused?.getAttribute('aria-label') ?? focused?.textContent ?? '')
-        )
-      }
-      return reached
-    }
-    // Watching: the mode, the moves, the status and the field, and Tab goes on from the field to
-    // Send. The keys wait for control, out of the way.
-    const watching = await tabbing(screen.getByRole('button', { name: 'Take control' }))
-    const at = (reached: string[], name: string) => reached.indexOf(name)
-    expect(at(watching, 'Move the window up')).toBe(0)
-    expect(at(watching, 'More')).toBeGreaterThan(at(watching, 'Move the window up'))
-    expect(at(watching, 'Escape')).toBe(-1)
-    expect(at(watching, 'the field')).toBe(at(watching, 'More') + 1)
-    expect(at(watching, 'Send')).toBe(at(watching, 'the field') + 1)
-
-    // Controlling: the mode, the status, the keys and the program's keyboard in the field's place,
-    // which keeps Tab for the program: the focus stays in it.
-    await takeControl(person, controls)
-    const controlling = await tabbing(screen.getByRole('button', { name: 'Look around' }))
-    expect(at(controlling, 'More')).toBe(0)
-    expect(at(controlling, 'Escape')).toBe(at(controlling, 'More') + 1)
-    expect(at(controlling, 'the field')).toBeGreaterThan(at(controlling, 'Escape'))
-    expect(controlling.slice(at(controlling, 'the field'))).toEqual(
-      controlling.slice(at(controlling, 'the field')).map(() => 'the field')
-    )
-    expect(screen.queryByRole('button', { name: 'Send' })).toBeNull()
+    expect(screen.getByRole('switch', { name: 'Take control', checked: false })).toHaveFocus()
   })
 
   it('ends with the host words and attaches again when asked', async () => {
@@ -2227,116 +1982,6 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
     await waitFor(() => {
       expect(screen.queryByText('This view was detached from the session.')).toBeNull()
     })
-  })
-})
-
-describe("the phone's composer on a short session (KR-REQ-13.19)", () => {
-  it('folds to its line on a session too short for the whole of it and back, keeping the field, its focus and what was typed', async () => {
-    const { port } = fakeHost()
-    const person = userEvent.setup()
-    // jsdom lays nothing out: a session 40 lines of the root text size high, then 20, then 40.
-    const root = document.documentElement
-    root.style.fontSize = '16px'
-    let lines = 40
-    const heights = vi.spyOn(Element.prototype, 'clientHeight', 'get').mockImplementation(function (
-      this: Element
-    ) {
-      return this.classList.contains('m-session') ? lines * 16 : 0
-    })
-    const resized = (to: number) => {
-      lines = to
-      act(() => {
-        window.dispatchEvent(new Event('resize'))
-      })
-    }
-    try {
-      render(
-        <AppProvider port={port}>
-          <OnSession sessionId={SESSION_MAIN} />
-        </AppProvider>
-      )
-      const field = await screen.findByLabelText('Message this session')
-      const send = () => screen.getByRole('button', { name: 'Send' })
-      const line = () => send().closest('.m-composer-line')
-      // The whole composer: Send under the pickers, and words for why an empty draft waits.
-      expect(line()).toBeNull()
-      expect(screen.getByText('Write something to send.')).toBeInTheDocument()
-
-      await person.click(field)
-      await person.type(field, 'hel')
-      resized(20)
-      // Its line: Send beside the field, which needs no words while the draft is empty, the pickers
-      // still under it, and the same field, still focused, still holding what was typed.
-      await waitFor(() => {
-        expect(line()).not.toBeNull()
-      })
-      expect(document.querySelector('.m-session')).toHaveAttribute('data-composer', 'line')
-      expect(screen.getByLabelText('Message this session')).toBe(field)
-      expect(line()).toContainElement(field)
-      expect(field).toHaveFocus()
-      expect(screen.getByRole('group', { name: 'Add an attachment' })).toBeInTheDocument()
-      await person.type(field, 'lo')
-      expect(field).toHaveValue('hello')
-      await person.clear(field)
-      expect(screen.queryByText('Write something to send.')).toBeNull()
-      expect(send()).toBeDisabled()
-
-      resized(40)
-      await waitFor(() => {
-        expect(line()).toBeNull()
-      })
-      expect(document.querySelector('.m-session')).toHaveAttribute('data-composer', 'whole')
-      expect(screen.getByLabelText('Message this session')).toBe(field)
-      expect(field).toHaveFocus()
-      expect(screen.getByText('Write something to send.')).toBeInTheDocument()
-    } finally {
-      heights.mockRestore()
-      root.style.removeProperty('font-size')
-    }
-  })
-
-  it('keeps the focus on Send as it moves beside the field and back', async () => {
-    const { port } = fakeHost()
-    const person = userEvent.setup()
-    const root = document.documentElement
-    root.style.fontSize = '16px'
-    let lines = 40
-    const heights = vi.spyOn(Element.prototype, 'clientHeight', 'get').mockImplementation(function (
-      this: Element
-    ) {
-      return this.classList.contains('m-session') ? lines * 16 : 0
-    })
-    const resized = (to: number) => {
-      lines = to
-      act(() => {
-        window.dispatchEvent(new Event('resize'))
-      })
-    }
-    try {
-      render(
-        <AppProvider port={port}>
-          <OnSession sessionId={SESSION_MAIN} />
-        </AppProvider>
-      )
-      await person.type(await screen.findByLabelText('Message this session'), 'hello')
-      const before = screen.getByRole('button', { name: 'Send' })
-      act(() => {
-        before.focus()
-      })
-      resized(20)
-      await waitFor(() => {
-        expect(screen.getByRole('button', { name: 'Send' }).closest('.m-composer-line')).not.toBeNull()
-      })
-      expect(screen.getByRole('button', { name: 'Send' })).toHaveFocus()
-      resized(40)
-      await waitFor(() => {
-        expect(screen.getByRole('button', { name: 'Send' }).closest('.m-composer-line')).toBeNull()
-      })
-      expect(screen.getByRole('button', { name: 'Send' })).toHaveFocus()
-    } finally {
-      heights.mockRestore()
-      root.style.removeProperty('font-size')
-    }
   })
 })
 

@@ -1,0 +1,272 @@
+/**
+ * The phone's session controls: what Send does on a tap and on a long press, when Stop is drawn,
+ * when the control switch is on, and what reaches the terminal without the control (KR-REQ-13.12,
+ * 13.18).
+ */
+
+import { type ReactNode } from 'react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+
+import { AppProvider } from '../../src/app/state'
+import { fakeHost, LOST_CONTROL } from '../../src/host/fake'
+import { LONG_PRESS_MS } from '../../src/mobile/session/long-press'
+import { MobileSession } from '../../src/mobile/views/MobileSession'
+import { useLifecycle } from '../../src/mobile/useLifecycle'
+
+const SESSION_MAIN = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
+
+function OnSession({ sessionId }: { readonly sessionId: string }): ReactNode {
+  const lifecycle = useLifecycle(null)
+  return (
+    <MobileSession sessionId={sessionId} surface="ios" lifecycle={lifecycle} connected={true} onBack={() => undefined} />
+  )
+}
+
+afterEach(() => {
+  vi.useRealTimers()
+  cleanup()
+})
+
+type Host = ReturnType<typeof fakeHost>
+
+/** Opens the session once its conversation has been read. */
+async function open(
+  through: (port: Host['port']) => Host['port'] = (port) => port,
+  prepare: (host: Host) => void = () => undefined
+): Promise<{ host: Host; person: ReturnType<typeof userEvent.setup> }> {
+  const host = fakeHost()
+  prepare(host)
+  const person = userEvent.setup()
+  render(
+    <AppProvider port={through(host.port)}>
+      <OnSession sessionId={SESSION_MAIN} />
+    </AppProvider>
+  )
+  await screen.findByText('Find why the reconnect test is flaky.')
+  return { host, person }
+}
+
+/** Switches to the terminal view and waits for its screen. */
+async function onTerminal(person: ReturnType<typeof userEvent.setup>): Promise<void> {
+  await person.click(screen.getByRole('tab', { name: 'Terminal' }))
+  await waitFor(() => {
+    expect(screen.getAllByTestId('mobile-terminal-line').length).toBeGreaterThan(0)
+  })
+}
+
+/** Every key, text, paste and wheel turn that reached the host for the program, in order. */
+function programInputs(host: Host) {
+  return (host.controls.terminalViews[0]?.inputs ?? []).filter(
+    (input) => input.kind !== 'take' && input.kind !== 'release'
+  )
+}
+
+/** Presses `send` for as long as a long press takes, and releases it as a finger does. */
+function longPress(send: HTMLElement): void {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  fireEvent.pointerDown(send, { pointerId: 1, isPrimary: true, pointerType: 'touch', clientX: 10, clientY: 10 })
+  act(() => {
+    vi.advanceTimersByTime(LONG_PRESS_MS + 1)
+  })
+  fireEvent.pointerUp(send, { pointerId: 1, isPrimary: true, pointerType: 'touch', clientX: 10, clientY: 10 })
+  fireEvent.click(send)
+  vi.useRealTimers()
+}
+
+describe("the phone's Send", () => {
+  it('sends the text once on a tap, and a long press opens the panel and sends nothing', async () => {
+    const submitted: string[] = []
+    const { person } = await open((port) => ({
+      ...port,
+      composerSubmit: (params, opening, supersedes, mark) => {
+        submitted.push(params.text ?? '')
+        return port.composerSubmit(params, opening, supersedes, mark)
+      }
+    }))
+    await person.type(screen.getByLabelText('Message this session'), 'ls')
+    const send = screen.getByRole('button', { name: 'Send' })
+
+    longPress(send)
+    expect(screen.getByRole('button', { name: 'Steer' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Queue' })).toBeInTheDocument()
+    expect(submitted).toEqual([])
+
+    // A tap after it is a tap: the long press left nothing behind to swallow it.
+    await person.click(send)
+    await waitFor(() => {
+      expect(submitted).toEqual(['ls'])
+    })
+  })
+
+  it('leaves a press that drifts far from where it began as no long press', async () => {
+    const { person } = await open()
+    await person.type(screen.getByLabelText('Message this session'), 'ls')
+    const send = screen.getByRole('button', { name: 'Send' })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    fireEvent.pointerDown(send, { pointerId: 1, isPrimary: true, pointerType: 'touch', clientX: 10, clientY: 10 })
+    fireEvent.pointerMove(send, { pointerId: 1, isPrimary: true, pointerType: 'touch', clientX: 80, clientY: 10 })
+    act(() => {
+      vi.advanceTimersByTime(LONG_PRESS_MS + 1)
+    })
+    vi.useRealTimers()
+    expect(screen.queryByRole('button', { name: 'Steer' })).toBeNull()
+  })
+
+  it('opens the same panel from the visible control, and closes it with Escape', async () => {
+    const { person } = await open()
+    await person.type(screen.getByLabelText('Message this session'), 'ls')
+    const more = screen.getByRole('button', { name: 'More ways to send' })
+    expect(more).toHaveAttribute('aria-expanded', 'false')
+    await person.click(more)
+    expect(more).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByRole('button', { name: 'Steer' })).toHaveAccessibleDescription(/Change the running turn now/)
+    expect(screen.getByRole('button', { name: 'Queue' })).toHaveAccessibleDescription(/Send after this turn ends/)
+    await person.keyboard('{Escape}')
+    expect(screen.queryByRole('button', { name: 'Steer' })).toBeNull()
+    expect(more).toHaveFocus()
+  })
+})
+
+describe("the phone's Stop", () => {
+  it('is drawn only while the host says that the agent works, and takes the place of Send while the field is empty', async () => {
+    await open()
+    // A turn runs: the field is empty, so Stop stands where Send would.
+    const stop = await screen.findByTestId('composer-interrupt')
+    expect(stop).toHaveTextContent('Stop')
+    expect(screen.queryByRole('button', { name: 'Send' })).toBeNull()
+    cleanup()
+
+    // No turn runs: nothing stops, and Send is there.
+    await open(undefined, (host) => {
+      host.controls.records.endTurn(SESSION_MAIN)
+    })
+    expect(screen.getByRole('button', { name: 'Send' })).toBeInTheDocument()
+    expect(screen.queryByTestId('composer-interrupt')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull()
+  })
+
+  it('is drawn in the terminal view only while the host says that the agent works', async () => {
+    const { person } = await open()
+    await onTerminal(person)
+    expect(screen.getByTestId('composer-interrupt')).toBeInTheDocument()
+    cleanup()
+
+    const idle = await open(undefined, (host) => {
+      host.controls.records.endTurn(SESSION_MAIN)
+    })
+    await onTerminal(idle.person)
+    expect(screen.queryByTestId('composer-interrupt')).toBeNull()
+  })
+})
+
+describe("the phone's terminal control switch", () => {
+  it('is on only once the host has granted the control, and off again when it ends', async () => {
+    const { host, person } = await open(undefined, (each) => {
+      each.controls.holdTerminalControl()
+    })
+    await onTerminal(person)
+    const control = screen.getByRole('switch', { name: 'Take control' })
+    expect(control).toHaveAttribute('aria-checked', 'false')
+    expect(control).not.toHaveAttribute('aria-busy')
+
+    await person.click(control)
+    // Asked for, not granted: the switch does not claim a control that nobody gave.
+    await waitFor(() => {
+      expect(control).toHaveAttribute('aria-busy', 'true')
+    })
+    expect(control).toHaveAttribute('aria-checked', 'false')
+
+    act(() => {
+      host.controls.terminalViews[0]?.grantControl()
+    })
+    await waitFor(() => {
+      expect(control).toHaveAttribute('aria-checked', 'true')
+    })
+    expect(control).not.toHaveAttribute('aria-busy')
+
+    act(() => {
+      host.controls.terminalViews[0]?.loseControl()
+    })
+    await waitFor(() => {
+      expect(control).toHaveAttribute('aria-checked', 'false')
+    })
+    expect(screen.getByText(LOST_CONTROL)).toBeInTheDocument()
+  })
+
+  it('takes the control with one tap, and gives it back with one', async () => {
+    const { host, person } = await open()
+    await onTerminal(person)
+    await person.click(screen.getByRole('switch', { name: 'Take control', checked: false }))
+    await waitFor(() => {
+      expect(host.controls.terminalViews[0]?.control.state).toBe('controlling')
+    })
+    await person.click(await screen.findByRole('switch', { name: 'Take control', checked: true }))
+    await waitFor(() => {
+      expect(host.controls.terminalViews[0]?.control.state).toBe('watching')
+    })
+  })
+})
+
+describe('what reaches the terminal without the control', () => {
+  it('sends no key and no text to the terminal while this device does not hold the control', async () => {
+    const { host, person } = await open(undefined, (each) => {
+      each.controls.holdTerminalControl()
+    })
+    await onTerminal(person)
+    const row = screen.getByRole('group', { name: 'Terminal keys' })
+    const keys = Array.from(row.querySelectorAll<HTMLButtonElement>('[data-key]'))
+    expect(keys.length).toBeGreaterThan(0)
+
+    // Watching: every key is off, and presses and typing reach nothing.
+    for (const key of keys) expect(key).toBeDisabled()
+    for (const key of keys) await person.click(key)
+    await person.keyboard('{ArrowUp}ls')
+    expect(programInputs(host)).toEqual([])
+
+    // Asked for, not granted: still nothing.
+    await person.click(screen.getByRole('switch', { name: 'Take control' }))
+    await waitFor(() => {
+      expect(screen.getByRole('switch', { name: 'Take control' })).toHaveAttribute('aria-busy', 'true')
+    })
+    for (const key of keys) expect(key).toBeDisabled()
+    for (const key of keys) await person.click(key)
+    expect(programInputs(host)).toEqual([])
+
+    // Granted: the same key row now reaches the program, so the checks above saw the guard and not a dead row.
+    act(() => {
+      host.controls.terminalViews[0]?.grantControl()
+    })
+    await waitFor(() => {
+      expect(within(row).getByRole('button', { name: 'Escape' })).toBeEnabled()
+    })
+    await person.click(within(row).getByRole('button', { name: 'Escape' }))
+    await waitFor(() => {
+      expect(programInputs(host).map((input) => input.kind)).toEqual(['key', 'key'])
+    })
+  })
+
+  it('opens the rest of the keys and the view words in a tray, and closes it with Escape', async () => {
+    const { person } = await open()
+    await person.click(screen.getByRole('tab', { name: 'Terminal' }))
+    const more = await screen.findByRole('button', { name: 'More keys and options' })
+    expect(more).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByRole('group', { name: 'More terminal keys' })).toBeNull()
+    await person.click(more)
+    const extra = screen.getByRole('group', { name: 'More terminal keys' })
+    expect(Array.from(extra.querySelectorAll('[data-key]')).map((key) => key.getAttribute('data-key'))).toEqual([
+      'alt',
+      'home',
+      'end',
+      'pipe',
+      'dash',
+      'slash',
+      'tilde'
+    ])
+    expect(screen.getByRole('group', { name: 'Move the window' })).toBeInTheDocument()
+    await person.keyboard('{Escape}')
+    expect(screen.queryByRole('group', { name: 'More terminal keys' })).toBeNull()
+    expect(more).toHaveFocus()
+  })
+})
