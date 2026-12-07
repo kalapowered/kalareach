@@ -25,9 +25,12 @@ const ON_ITS_WAY = 'Your answer is on its way.'
 const MAY_HAVE_ARRIVED =
   'Your answer may have reached the host. This request stays locked on this phone until the host shows it answered or gone.'
 
+/** What stands under a request whose answer is kept on this phone, and where it is sent or discarded. */
+const KEPT_HERE = 'Kept on this phone. Send or discard it in Answers kept on this device.'
+
 /** The item a sheet is for, as the list keys it. */
 function keyOf(facts: CardFacts): string {
-  return `${facts.entry.host.reference ?? 'in-use'}:${facts.entry.row.item.key}`
+  return `${facts.computerKey}:${facts.entry.row.item.key}`
 }
 
 /** The sheet for one waiting item, shut while there is none. */
@@ -105,6 +108,7 @@ export function AnswerSheet({
             facts={shown}
             sessionId={sessionId}
             itemKey={key}
+            computer={shown.computerKey}
             book={book}
             askedBy={askedBy}
             onClose={onClose}
@@ -122,6 +126,7 @@ function Request({
   facts,
   sessionId,
   itemKey,
+  computer,
   book,
   askedBy,
   onClose,
@@ -131,6 +136,8 @@ function Request({
   readonly facts: CardFacts
   readonly sessionId: string
   readonly itemKey: string
+  /** The computer the request is from, as its locks name it. */
+  readonly computer: string
   readonly book: LockBook
   readonly askedBy: (itemKey: string, name: string | null) => void
   readonly onClose: () => void
@@ -152,7 +159,7 @@ function Request({
     (ids: readonly string[]) => {
       // A read of one kind frees only the locks of that kind: what it lists is not what the other
       // kind's requests wait on.
-      book.drop(kind, sessionId, ids)
+      book.drop(kind, computer, sessionId, ids)
       setListed(ids)
       if (firstRead.current) {
         // The first read chooses the request, and only the first. A request that arrives after an
@@ -168,7 +175,7 @@ function Request({
         setEnded(!ids.includes(heldNow.current))
       }
     },
-    [book, kind, sessionId]
+    [book, kind, computer, sessionId]
   )
 
   const onAsker = useCallback(
@@ -212,22 +219,31 @@ function Request({
   const pin = {
     id: held,
     onListed,
-    locked: { has: (id: string) => book.has(kind, id) },
+    locked: { has: (id: string) => book.has(kind, computer, id) },
     lock: (id: string) => {
-      book.lock(kind, sessionId, id)
+      book.lock(kind, computer, sessionId, id)
     },
     unlock: (id: string) => {
-      book.unlock(kind, id)
+      book.unlock(kind, computer, id)
     },
     settled: (id: string, how: 'taken' | 'unsure' | 'kept') => {
-      book.settled(kind, id, how)
+      book.settled(kind, computer, id, how)
+    },
+    followed: (id: string, action: string) => {
+      book.follow(kind, computer, id, action)
     },
     onAsker
   }
   // The line that says why the decisions stand still, true of the state the answer is in.
-  const answerState = held === null ? null : book.stateOf(kind, held)
+  const answerState = held === null ? null : book.stateOf(kind, computer, held)
   const lockWords =
-    answerState === 'sending' ? ON_ITS_WAY : answerState === 'unsure' ? MAY_HAVE_ARRIVED : null
+    answerState === 'sending'
+      ? ON_ITS_WAY
+      : answerState === 'unsure'
+        ? MAY_HAVE_ARRIVED
+        : answerState === 'kept'
+          ? KEPT_HERE
+          : null
   const terminal =
     onOpenTerminal === undefined
       ? undefined

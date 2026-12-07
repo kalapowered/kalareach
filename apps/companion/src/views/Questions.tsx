@@ -682,9 +682,11 @@ function KeptRow({
 
 /** Where the sends of kept answers that are on their way are held, outside the rows that draw them. */
 export interface SendLocks {
-  readonly has: (questionId: string) => boolean
-  readonly lock: (questionId: string) => void
-  readonly unlock: (questionId: string) => void
+  readonly has: (sessionId: string, questionId: string) => boolean
+  readonly lock: (sessionId: string, questionId: string) => void
+  readonly unlock: (sessionId: string, questionId: string) => void
+  /** The host took the kept answer: its question stays locked as taken until a read drops it. */
+  readonly taken: (sessionId: string, questionId: string) => void
 }
 
 /**
@@ -844,10 +846,10 @@ export function KeptAnswers({
           kept={each}
           settled={settled.get(each.question_id) ?? null}
           where={named.get(each.session_id) ?? null}
-          busy={busy === each.question_id || (sends?.has(each.question_id) ?? false)}
+          busy={busy === each.question_id || (sends?.has(each.session_id, each.question_id) ?? false)}
           onSend={() => {
             setBusy(each.question_id)
-            sends?.lock(each.question_id)
+            sends?.lock(each.session_id, each.question_id)
             // An uncertain earlier send the page has shown in the kept answer's standing is the one
             // this press names.
             const standing = settled.get(each.question_id)
@@ -860,6 +862,10 @@ export function KeptAnswers({
               })
             )
               .then((outcome) => {
+                // The host took the answer: its question reads as taken, though the kept copy goes.
+                if (outcome.outcome === 'landed' || outcome.outcome === 'taken') {
+                  sends?.taken(each.session_id, each.question_id)
+                }
                 if (outcome.outcome === 'landed') {
                   say(landedWords(outcome.action_id, outcome.refused))
                 } else if (outcome.outcome === 'waiting') {
@@ -880,7 +886,7 @@ export function KeptAnswers({
               })
               .finally(() => {
                 setBusy(null)
-                sends?.unlock(each.question_id)
+                sends?.unlock(each.session_id, each.question_id)
                 keptChanged()
               })
           }}
