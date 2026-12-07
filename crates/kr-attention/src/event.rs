@@ -350,6 +350,33 @@ pub enum EventKind {
         /// The conversation's digest, as hexadecimal text.
         source: String,
     },
+    /// A person's local input reached a session while an agent in it waited. The wait stands and
+    /// stays in the inbox; what ends is its pushes, the first and every repeat, because the person
+    /// is at the terminal that shows the prompt.
+    AgentAttended {
+        /// The session the agent runs in.
+        session_id: SessionId,
+        /// The foreground program's process identifier.
+        pid: u64,
+        /// The kernel's start value for that process.
+        start_value: u64,
+        /// The conversation's digest, as hexadecimal text.
+        source: String,
+    },
+    /// An agent's turn finished, as the worker's record of its hook's signal says, and is waiting
+    /// to be reviewed. It is the review rule's event, with one fact more: whether a person is
+    /// typing at an attached terminal, in which case the item is raised and no push is sent.
+    AgentDone {
+        /// The session the agent runs in.
+        session_id: SessionId,
+        /// The turn.
+        turn_id: AgentTurnId,
+        /// The version of the turn's result that is waiting to be reviewed.
+        version: u64,
+        /// Whether a terminal that can give input is attached and a person typed into the session
+        /// lately.
+        at_terminal: bool,
+    },
     /// Contact with the host was lost.
     HostContactLost {
         /// What was lost, as the transport named it.

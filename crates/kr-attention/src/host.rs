@@ -1356,12 +1356,18 @@ fn consume(
 /// late rather than new review work. Raising its item again would reopen a review an actor has
 /// already completed, and announce it a second time once the rule's window had passed.
 fn reopens_nothing(state: &State, event: &SourceEvent) -> bool {
-    let EventKind::TurnCompleted {
+    let (EventKind::TurnCompleted {
         session_id,
         turn_id,
         version,
         ..
-    } = &event.kind
+    }
+    | EventKind::AgentDone {
+        session_id,
+        turn_id,
+        version,
+        ..
+    }) = &event.kind
     else {
         return false;
     };
@@ -1434,6 +1440,29 @@ fn record_semantics(state: &mut State, event: &SourceEvent) {
                     SemanticChangeKind::TurnCompleted,
                     *session_id,
                     change_text(event, || summary.clone()),
+                    event.at_ms,
+                );
+            }
+        }
+        // A turn that an agent's signal ended is review work like any other, with no change set.
+        EventKind::AgentDone {
+            session_id,
+            turn_id,
+            version,
+            ..
+        } => {
+            if state.reviews.record_version(
+                ReviewSubject::CompletedTurn {
+                    session_id: *session_id,
+                    turn_id: turn_id.clone(),
+                },
+                *version,
+                event.at_ms,
+            ) {
+                state.visits.record(
+                    SemanticChangeKind::TurnCompleted,
+                    *session_id,
+                    change_text(event, String::new),
                     event.at_ms,
                 );
             }

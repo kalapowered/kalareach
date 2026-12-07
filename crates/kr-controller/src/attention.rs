@@ -99,12 +99,18 @@ use crate::service::LeaseAsked;
 
 mod change_sets;
 pub mod order;
+pub(crate) mod signal_leases;
 
 /// What one answer of a method in this group is.
 pub type Answer<T> = std::result::Result<T, ProtocolError>;
 
 /// The longest a link waits for a page beyond the wait it asked the worker to hold.
 const PAGE_GRACE: Duration = Duration::from_secs(15);
+
+/// How long the first push of a waiting agent is held back while a terminal that can give input is
+/// attached to its session, so that a person at the terminal answers the prompt before a phone is
+/// told of it.
+pub const AGENT_PUSH_GRACE_MS: u64 = 20_000;
 
 /// The longest a read waits for a live session's text.
 ///
@@ -842,6 +848,13 @@ pub struct AttentionModule {
     /// not, so only the first wakes the maintenance loop.
     clock_owed: AtomicBool,
     origins: std::sync::Mutex<Origins>,
+    /// The waits of agents that began while a terminal that can give input was attached, as the
+    /// session and the moment the worker recorded each, for as long as the first push of one may
+    /// still be held back ([`AGENT_PUSH_GRACE_MS`]).
+    graced: std::sync::Mutex<BTreeSet<(SessionId, u64)>>,
+    /// What the journal's rows say each agent's record is doing and since when, which the sleep
+    /// rule reads its leases from.
+    leases: std::sync::Mutex<signal_leases::SignalLeases>,
     /// Wakes the maintenance loop when a timer may have moved.
     wake: Arc<tokio::sync::Notify>,
     /// The clock the leases of released session text are held to: the machine's continuous clock,
@@ -1013,6 +1026,8 @@ impl AttentionModule {
             boot,
             clock_owed: AtomicBool::new(false),
             origins: std::sync::Mutex::new(Origins::default()),
+            graced: std::sync::Mutex::new(BTreeSet::new()),
+            leases: std::sync::Mutex::new(signal_leases::SignalLeases::default()),
             wake: Arc::new(tokio::sync::Notify::new()),
             release_clock: Arc::new(kr_ipc::clock::SystemSharedClock),
             automation_pass: std::sync::Mutex::new(()),
@@ -1266,6 +1281,69 @@ impl AttentionModule {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    /// Takes what a page's signal rows say: the waits that began while a terminal was attached,
+    /// which the first push waits out ([`AGENT_PUSH_GRACE_MS`]) and which are forgotten once the
+    /// grace has run out, and the times each record's sleep lease is counted from.
+    fn note_signal_rows(&self, session_id: SessionId, page: &AttentionSourcePage) {
+        let now_ms = self.reading().wall_ms.get();
+        let mut graced = self
+            .graced
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        graced.retain(|(_, at_ms)| now_ms.saturating_sub(*at_ms) <= AGENT_PUSH_GRACE_MS);
+        let mut leases = self
+            .leases
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for record in &page.host_events.records {
+            let Some(kr_protocol::attention::SessionEventNotice::AgentSignal(signal)) =
+                record.session_event.as_ref()
+            else {
+                continue;
+            };
+            leases.note(session_id, signal, record.recorded_at_ms.get());
+            if signal.change == kr_protocol::signal::AgentSignalChange::Waiting
+                && signal.terminal
+                && now_ms.saturating_sub(record.recorded_at_ms.get()) <= AGENT_PUSH_GRACE_MS
+            {
+                graced.insert((session_id, record.recorded_at_ms.get()));
+            }
+        }
+    }
+
+    /// What each session with an agent's record still holds of its sleep lease at `now_ms`. The
+    /// records of a session that is not in `live` are forgotten first.
+    pub(crate) fn signal_leases(
+        &self,
+        now_ms: u64,
+        live: &BTreeSet<SessionId>,
+    ) -> BTreeMap<SessionId, signal_leases::Lease> {
+        let mut leases = self
+            .leases
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        leases.retain_sessions(live);
+        leases.at(now_ms)
+    }
+
+    /// Whether an announcement is still inside its grace: a waiting agent whose wait began with a
+    /// terminal attached, announced less than [`AGENT_PUSH_GRACE_MS`] after the worker recorded it.
+    fn held_for_grace(&self, item: &kr_attention::engine::Item, now_ms: u64) -> bool {
+        if item.rule != kr_protocol::attention::AttentionRule::AgentWaiting {
+            return false;
+        }
+        let Some(session_id) = item.session() else {
+            return false;
+        };
+        let began = item.last_seen_ms.get();
+        now_ms.saturating_sub(began) < AGENT_PUSH_GRACE_MS
+            && self
+                .graced
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains(&(session_id, began))
+    }
+
     // ----- Reads ---------------------------------------------------------------------------
 
     /// Serves one read of this group and returns the frame it answers with, its session text
@@ -1483,11 +1561,16 @@ impl AttentionModule {
                 .collect();
             (by_origin, by_name)
         };
+        // A waiting agent's first push waits out its grace while a terminal is attached: what is
+        // held back is offered again, so the push goes when the grace has run out unless local
+        // input has ended its pushes by then.
+        let now_ms = self.reading().wall_ms.get();
         let offer = |item: &kr_attention::engine::Item| {
             item.origin
                 .session()
                 .is_none_or(|session_id| !held_by_origin.contains(&session_id))
                 && named_by(item).is_none_or(|session_id| !held_by_name.contains(&session_id))
+                && !self.held_for_grace(item, now_ms)
         };
         Ok(consume(&mut store, &offer))
     }
@@ -3126,6 +3209,7 @@ impl AttentionModule {
         cursors: Cursors,
         page: &AttentionSourcePage,
     ) -> Answer<Taken> {
+        self.note_signal_rows(session_id, page);
         let events = events_of(session_id, page);
         let complete = cursors.reached_by(page);
         let built_at_boot_ms = page.built_at_boot_ms.get();
@@ -3510,6 +3594,7 @@ impl AttentionModule {
             };
             let page = kr_worker::attention_source::page(journal, &request, 0, usize::MAX, true)
                 .map_err(|_| Unfinished::Journal)?;
+            self.note_signal_rows(session_id, &page);
             let events = events_of(session_id, &page);
             let done = cursors.reached_by(&page);
             let reading = self.reading();
@@ -4555,16 +4640,21 @@ pub fn host_event(session_id: SessionId, record: &AttentionHostRecord) -> Source
                             "signal-{}",
                             record.sequence.get()
                         )) {
-                            Ok(turn_id) => EventKind::TurnCompleted {
+                            Ok(turn_id) => EventKind::AgentDone {
                                 session_id,
                                 turn_id,
                                 version: record.sequence.get(),
-                                change_set: None,
-                                summary: String::new(),
+                                at_terminal: signal.terminal && signal.typed,
                             },
                             Err(_) => EventKind::Observed,
                         }
                     }
+                    AgentSignalChange::Attended => EventKind::AgentAttended {
+                        session_id,
+                        pid,
+                        start_value,
+                        source,
+                    },
                     AgentSignalChange::Working
                     | AgentSignalChange::Idle
                     | AgentSignalChange::Ended => EventKind::AgentSettled {
