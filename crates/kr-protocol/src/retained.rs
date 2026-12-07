@@ -555,6 +555,20 @@ pub static RETAINED: [RetainedLevel; 1] = [RetainedLevel::new(
                  carries it.",
         },
         Compatible {
+            at: "SessionEventNotice#key:agent_signal",
+            reason: "A row of a session's host events that a worker writes only when an agent of \
+                 the session signals a change of its state, and that only a worker of this build \
+                 has a rule for. A worker of the retained level has no such rule, so it never \
+                 writes the row, and this build's daemon reads no page of that level that \
+                 carries it: the level's own surface refuses a page that does. The page travels \
+                 on the daemon's own link to a worker and never reaches a client. A worker of \
+                 this build writes the row only for the daemon that started it, which is of this \
+                 build's level: a daemon of the retained level does not retain this build's \
+                 level, so it refuses a worker of this build at the hello and is never sent a \
+                 page that carries the row, and the level's writer refuses such a page rather \
+                 than send it.",
+        },
+        Compatible {
             at: "SessionReadResult.held",
             reason: "A member that is absent from the wire unless this build's worker answered a \
                  read of its session while a storage call held the session, and a worker of the \
