@@ -267,9 +267,9 @@ pub struct FixtureRun {
 /// time, and it counts as passed only when the program reports that it ran one test and that test
 /// passed, so that a name that matches nothing is no pass.
 ///
-/// Both streams are read while the program runs, and the helper keeps the first [`KEPT_LIMIT`] bytes
-/// of each: it goes on reading and drops what comes after, so that a program that writes a great
-/// deal is never held at a full pipe, and the log says how much was dropped. A program that has
+/// Both streams are read while the program runs, and the helper keeps the first 16 MiB of each: it
+/// goes on reading and drops what comes after, so that a program that writes a great deal is never
+/// held at a full pipe, and the log says how much was dropped. A program that has
 /// not ended within the helper's bound is ended through its own handle and does not pass: the last
 /// line of the log says that it did not end in time, however it writes. A process that the program
 /// started and left running may hold a stream open after the program has ended; the helper then

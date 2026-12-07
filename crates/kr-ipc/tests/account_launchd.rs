@@ -844,10 +844,12 @@ fn the_fixture_that_leaves_a_process_holding_its_streams() {
 /// How the flood fixtures write: a chunk to each stream they flood, then a pause, until they have
 /// written for `FLOOD_FOR`. That is at most some hundred MiB in all, and the fixture ends by itself:
 /// a helper that does not end it, or does not read it, is shown by a case that fails, not by one
-/// that stands.
+/// that stands. `FLOOD_SLACK` is how long after `FLOOD_FOR` a write that waits at a full pipe is
+/// given before the fixture ends its own process.
 const FLOOD_CHUNK: usize = 16 * 1024;
 const FLOOD_PAUSE: Duration = Duration::from_millis(1);
 const FLOOD_FOR: Duration = Duration::from_secs(8);
+const FLOOD_SLACK: Duration = Duration::from_secs(1);
 
 /// The bound that the flood cases give a fixture, which is well under `FLOOD_FOR`, and how many
 /// bytes of each stream they let the helper keep: far under what the fixture writes within the
@@ -866,8 +868,29 @@ fn end_of(log: &str) -> String {
         .join(" | ")
 }
 
-/// Writes `FLOOD_CHUNK` bytes to each stream that is asked for, and pauses, for `how_long`.
+/// Floods the streams that are asked for for `how_long`, and ends this process when the flood has
+/// not ended `FLOOD_SLACK` after that. The writing is a thread of its own: a write waits at a full
+/// pipe for as long as the helper does not read it, and a fixture that looked at its clock only
+/// between writes would wait there too, so that a helper that neither read nor ended it would hold
+/// its case until the limit of the step that runs it. The main thread ends the process at the time
+/// limit whatever the writer does. The fixture ends only itself: it signals no process.
 fn flood(output: bool, error: bool, how_long: Duration) {
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        write_flood(output, error, how_long);
+        let _ = done.send(());
+    });
+    match finished.recv_timeout(how_long + FLOOD_SLACK) {
+        Ok(()) => {}
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => std::process::exit(3),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            panic!("the thread that writes the flood ended without finishing it")
+        }
+    }
+}
+
+/// Writes `FLOOD_CHUNK` bytes to each stream that is asked for, and pauses, for `how_long`.
+fn write_flood(output: bool, error: bool, how_long: Duration) {
     use std::io::Write as _;
 
     let (hashes, percents) = (vec![b'#'; FLOOD_CHUNK], vec![b'%'; FLOOD_CHUNK]);
