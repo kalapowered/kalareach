@@ -87,6 +87,8 @@ function startHoldingTheAnswerToPreviews(): {
 
 async function openHosts(): Promise<HTMLElement> {
   await userEvent.click(await screen.findByRole('button', { name: 'Computers' }))
+  // Each computer's own notifications stand in the pairing flow, one press from the cards.
+  await userEvent.click(await screen.findByTestId('pair-another'))
   return screen.findByTestId('host-notifications')
 }
 
@@ -363,7 +365,7 @@ describe('the notifications of a paired host', () => {
       </AppProvider>
     )
     await userEvent.click(await screen.findByRole('button', { name: 'Computers' }))
-    await screen.findByTestId('paired-hosts')
+    await screen.findByTestId('computer-cards')
     expect(screen.queryByTestId('host-notifications')).toBeNull()
   })
 })
