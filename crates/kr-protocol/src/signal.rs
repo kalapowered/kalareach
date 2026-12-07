@@ -175,6 +175,10 @@ pub enum AgentSignalChange {
     /// The record ended: its agent process ended or left the foreground, the conversation's end
     /// was signalled, or the record's own time ran out.
     Ended,
+    /// A person's local input reached the session while a wait of the record stood. Journaled once
+    /// for each wait that begins, so a person who is typing at the terminal is not paged about a
+    /// prompt that they are looking at. The wait stands: only its pushes end.
+    Attended,
 }
 
 /// One change of an agent's record, as the attention store reads it from the session's host
@@ -198,6 +202,27 @@ pub struct AgentSignalNotice {
     /// table knows it, and null otherwise. It is the only thing the words of the item and of the
     /// push take from the program.
     pub product: Nullable<SignalAgent>,
+    /// Whether a terminal attachment that can give input was open when the change was recorded.
+    /// A wait that begins with one open is pushed only after a grace, and a finished turn is
+    /// pushed only when no such terminal has had input lately. Absent from the wire when false.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub terminal: bool,
+    /// Whether a person's local input reached the session within the last
+    /// [`TYPED_WINDOW_MS`] milliseconds when the change was recorded. Absent from the wire when
+    /// false.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub typed: bool,
+}
+
+/// How long local input counts as recent for a finished turn, in milliseconds.
+pub const TYPED_WINDOW_MS: u64 = 120_000;
+
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip predicate takes a reference"
+)]
+const fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 #[cfg(test)]
@@ -283,6 +308,8 @@ mod tests {
             source: Digest256::from_bytes([1; 32]),
             change: AgentSignalChange::Waiting,
             product: Nullable(Some(SignalAgent::Codex)),
+            terminal: false,
+            typed: false,
         };
         let written = serde_json::to_value(&notice).expect("a record");
         let mut members: Vec<&str> = written
