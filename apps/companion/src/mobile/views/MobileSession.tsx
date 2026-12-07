@@ -706,6 +706,8 @@ export function MobileSession({
     let liftedFor = 0
     let settleTimer = 0
     const moved: Position = { area: null, top: 0 }
+    // Where an area is to be put back once the session has its whole layout again.
+    let pending: Position = { area: null, top: 0 }
     const cover = (again = true) => {
       const style = getComputedStyle(root)
       const covered = parseFloat(style.getPropertyValue('--keyboard')) || 0
@@ -727,7 +729,19 @@ export function MobileSession({
       if (covered !== liftedFor) {
         liftedFor = covered
         element.style.removeProperty('--lift-more')
-        if (covered === 0) putBack(moved)
+        if (covered === 0) {
+          // The session is still laid out for the keyboard for one more render (the dock lies against
+          // the terminal), and a position that room cannot hold is cut: what was cut is put back once
+          // the session is whole again, below.
+          pending = { area: moved.area, top: moved.top }
+          putBack(moved)
+        } else {
+          pending = { area: null, top: 0 }
+        }
+      }
+      if (covered === 0 && pending.area !== null && !element.hasAttribute('data-keyboard')) {
+        pending.area.scrollTop = pending.top
+        pending = { area: null, top: 0 }
       }
       const typing = document.activeElement
       const scroller = element.closest<HTMLElement>('.m-main')
