@@ -99,7 +99,7 @@
   padding: var(--gap-3) var(--gap-4);
   border: 1px solid var(--line);
   border-inline-start: 3px solid var(--warning);
-  border-radius: 12px;
+  border-radius: var(--radius-control);
   background: var(--raised);
 }
 
