@@ -566,6 +566,77 @@ fn every_rule_in_the_set_is_raised_by_the_typed_event_it_covers() {
     assert_eq!(seen, expected, "every rule in the set was exercised");
 }
 
+/// An agent that begins to wait raises one urgent item named by the host's own words, a second
+/// conversation of the same program raises another, and a settle ends only the item it names.
+#[test]
+fn a_waiting_agent_raises_an_urgent_item_and_its_settle_ends_that_item_alone() {
+    let waiting = |sequence: u64, source: &str, product: &str| {
+        event(
+            AttentionSource::HostEvents,
+            sequence,
+            sequence * 1_000,
+            EventKind::AgentWaiting {
+                session_id: session(1),
+                pid: 41,
+                start_value: 9,
+                source: source.to_owned(),
+                product: product.to_owned(),
+            },
+        )
+    };
+    let settled = |sequence: u64, source: &str| {
+        event(
+            AttentionSource::HostEvents,
+            sequence,
+            sequence * 1_000,
+            EventKind::AgentSettled {
+                session_id: session(1),
+                pid: 41,
+                start_value: 9,
+                source: source.to_owned(),
+            },
+        )
+    };
+    let mut attention = engine();
+    let outcomes = attention
+        .apply(&waiting(1, "aa", "Claude Code"), reading(1_000))
+        .expect("the store records the decision");
+    assert_eq!(
+        raised(&outcomes),
+        BTreeSet::from([AttentionRule::AgentWaiting])
+    );
+    let item = whole_inbox(&attention);
+    assert_eq!(item.len(), 1);
+    assert_eq!(item[0].rule, AttentionRule::AgentWaiting);
+    assert_eq!(
+        item[0].level,
+        kr_protocol::attention::AttentionLevel::Urgent
+    );
+    attention
+        .apply(&waiting(2, "bb", "Claude Code"), reading(2_000))
+        .expect("the store records the decision");
+    assert_eq!(
+        whole_inbox(&attention).len(),
+        2,
+        "another conversation, another item"
+    );
+    attention
+        .apply(&settled(3, "aa"), reading(3_000))
+        .expect("the store records the decision");
+    assert_eq!(
+        whole_inbox(&attention).len(),
+        1,
+        "the settle ends the item of its own conversation and no other"
+    );
+    attention
+        .apply(&settled(4, "bb"), reading(4_000))
+        .expect("the store records the decision");
+    assert!(whole_inbox(&attention).is_empty());
+    attention
+        .apply(&settled(5, "cc"), reading(5_000))
+        .expect("a settle of an item nobody raised is no fault");
+}
+
 #[test]
 fn a_command_that_succeeded_raises_nothing() {
     let mut attention = engine();
