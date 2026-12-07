@@ -166,19 +166,23 @@ impl Locations {
     }
 }
 
-/// Whether `url` is a place that is read from: `https`, or `http` on a loopback host where
-/// `plain_loopback` allows it, with a host and no user information, query or fragment. The pointer's
-/// address and the base of the archives are held to this one rule.
-fn is_place(url: &reqwest::Url, plain_loopback: bool) -> bool {
-    let loopback = url.host_str().is_some_and(|host| {
+/// Whether the host of `url` is this machine.
+fn is_loopback(url: &reqwest::Url) -> bool {
+    url.host_str().is_some_and(|host| {
         host == "localhost"
             || host
                 .trim_matches(|character| character == '[' || character == ']')
                 .parse::<std::net::IpAddr>()
                 .is_ok_and(|ip| ip.is_loopback())
-    });
+    })
+}
+
+/// Whether `url` is a place that is read from: `https`, or `http` on a loopback host where
+/// `plain_loopback` allows it, with a host and no user information, query or fragment. The pointer's
+/// address and the base of the archives are held to this one rule.
+fn is_place(url: &reqwest::Url, plain_loopback: bool) -> bool {
     let scheme_allowed =
-        url.scheme() == "https" || (plain_loopback && loopback && url.scheme() == "http");
+        url.scheme() == "https" || (plain_loopback && is_loopback(url) && url.scheme() == "http");
     let bare = url.username().is_empty()
         && url.password().is_none()
         && url.query().is_none()
@@ -408,8 +412,13 @@ pub(crate) async fn fetch(
 
 /// Whether an archive's download follows a redirect: the first one, when it goes to an `https`
 /// address. `requested` is how many addresses the download has asked, the first included.
-fn follows(requested: usize, next: &reqwest::Url) -> bool {
-    requested == 1 && next.scheme() == "https"
+/// `plain_loopback` is false in every program that reads an archive; only a case that has no
+/// certificate that the platform trusts sets it, so that it can show a second redirect refused
+/// after a first one that went to a loopback address.
+fn follows(requested: usize, next: &reqwest::Url, plain_loopback: bool) -> bool {
+    requested == 1
+        && (next.scheme() == "https"
+            || (plain_loopback && next.scheme() == "http" && is_loopback(next)))
 }
 
 /// The client that reads an archive: it follows exactly one redirect, to any `https` host. The
@@ -418,11 +427,20 @@ fn archive_client(
     proxy: Option<&ProxyUrl>,
     limits: (Duration, Duration),
 ) -> std::result::Result<reqwest::Client, Refused> {
+    archive_client_with(proxy, limits, false)
+}
+
+/// [`archive_client`], where `plain_loopback` is what [`follows`] says it is.
+fn archive_client_with(
+    proxy: Option<&ProxyUrl>,
+    limits: (Duration, Duration),
+    plain_loopback: bool,
+) -> std::result::Result<reqwest::Client, Refused> {
     client(
         proxy,
         limits,
-        reqwest::redirect::Policy::custom(|attempt| {
-            if follows(attempt.previous().len(), attempt.url()) {
+        reqwest::redirect::Policy::custom(move |attempt| {
+            if follows(attempt.previous().len(), attempt.url(), plain_loopback) {
                 attempt.follow()
             } else {
                 attempt.error("a redirect that this host does not follow")
@@ -743,9 +761,69 @@ mod tests {
     fn a_redirect_is_followed_once_and_only_to_an_https_address() {
         let https = reqwest::Url::parse("https://objects.example/archive").expect("an address");
         let plain = reqwest::Url::parse("http://objects.example/archive").expect("an address");
-        assert!(follows(1, &https), "the first redirect, to any https host");
-        assert!(!follows(2, &https), "a second redirect");
-        assert!(!follows(1, &plain), "a redirect to http");
+        assert!(
+            follows(1, &https, false),
+            "the first redirect, to any https host"
+        );
+        assert!(!follows(2, &https, false), "a second redirect");
+        assert!(!follows(1, &plain, false), "a redirect to http");
+        let loopback = reqwest::Url::parse("http://127.0.0.1:1/archive").expect("an address");
+        assert!(
+            !follows(1, &loopback, false),
+            "a redirect to http on loopback"
+        );
+    }
+
+    /// KR-REQ-26.09: the client that reads an archive, over loopback with its real redirect policy:
+    /// a first redirect is followed, a second one is refused and never asked for, and a redirect to
+    /// plain `http` on another host is refused before any connection. The accepted `https`
+    /// redirect needs a certificate that the platform trusts, which no case has: here the first
+    /// redirect goes to loopback, which only a case may allow.
+    #[test]
+    fn the_archive_client_follows_one_redirect_and_refuses_the_second_and_http() {
+        use standin::{Reply, Standin};
+
+        let standin = Standin::start();
+        standin.reply("/a", Reply::Redirect(standin.address("/b")));
+        standin.reply("/b", Reply::Redirect(standin.address("/c")));
+        standin.reply("/c", Reply::Body(b"arrived".to_vec()));
+        standin.reply("/d", Reply::Redirect(standin.address("/c")));
+        standin.reply(
+            "/x",
+            Reply::Redirect("http://objects.example/archive".to_owned()),
+        );
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        let limits = (Duration::from_secs(3), Duration::from_secs(3));
+        let client = archive_client_with(None, limits, true).expect("a client");
+        let get = |path: &str| {
+            runtime.block_on(async {
+                tokio::time::timeout(
+                    Duration::from_secs(5),
+                    client.get(standin.address(path)).send(),
+                )
+                .await
+                .expect("an answer inside the case's own bound")
+            })
+        };
+
+        let one = get("/d").expect("one redirect is followed");
+        assert!(one.status().is_success(), "{}", one.status());
+        assert_eq!(standin.requests(), ["/d", "/c"]);
+
+        let two = get("/a").expect_err("a second redirect is refused");
+        assert!(two.is_redirect(), "{two}");
+        assert_eq!(
+            standin.requests(),
+            ["/d", "/c", "/a", "/b"],
+            "the address of the second redirect was never asked for"
+        );
+
+        let plain = get("/x").expect_err("a redirect to http is refused");
+        assert!(plain.is_redirect(), "{plain}");
+        assert_eq!(standin.requests().len(), 5, "and nothing was asked for");
     }
 
     /// KR-REQ-26.09: an archive is held to the release, the sequence and the target that the pointer
