@@ -553,7 +553,10 @@ fn a_link_that_stays_in_home_is_followed() {
     assert_eq!(added, Added::Written);
     let text = fs::read_to_string(&target).expect("the file");
     assert!(text.starts_with(ORIGINAL), "{text}");
-    assert!(path::holds(text.as_bytes(), &world.zshrc()).expect("marks"));
+    assert!(matches!(
+        path::holds(text.as_bytes(), &profile, Path::new("/opt/kr/bin")),
+        Ok(path::Held::Yes)
+    ));
     assert!(
         fs::symlink_metadata(world.zshrc())
             .expect("metadata")
@@ -565,17 +568,92 @@ fn a_link_that_stays_in_home_is_followed() {
 
 #[test]
 fn the_block_comes_out_exactly() {
-    let block = path::block(Syntax::Posix, Path::new("/opt/kr/bin")).expect("a block");
-    let file = Path::new("profile");
-    // Every file comes back as it was, the one with no final line feed and the empty one too.
-    for text in ["", ORIGINAL, "one\n\ntwo\n", "no final line feed", "\n"] {
-        let with = format!("{text}{}", path::addition(text.as_bytes(), &block));
-        assert!(path::holds(with.as_bytes(), file).expect("marks"), "{with}");
+    let directory = Path::new("/opt/kr/bin");
+    let block = path::block(Syntax::Posix, directory).expect("a block");
+    let profile = Profile {
+        file: PathBuf::from("profile"),
+        syntax: Syntax::Posix,
+    };
+    // The bytes of the block: a line feed, then the marks' lines and the line between them, each
+    // ended by a line feed.
+    assert_eq!(path::addition(&block), format!("\n{block}"));
+    assert_eq!(
+        block,
+        format!(
+            "{}\n{}\n{}\n",
+            path::BEGIN,
+            path::line(Syntax::Posix, directory).expect("a line"),
+            path::END
+        )
+    );
+    // Every file comes back as it was: the empty one, the one with no final line feed and the one
+    // with CRLF line ends too.
+    for text in [
+        "",
+        ORIGINAL,
+        "one\n\ntwo\n",
+        "no final line feed",
+        "\n",
+        "one\r\ntwo\r\n",
+        "one\r\ntwo",
+    ] {
+        let with = format!("{text}{}", path::addition(&block));
+        assert!(
+            matches!(
+                path::holds(with.as_bytes(), &profile, directory),
+                Ok(path::Held::Yes)
+            ),
+            "{with}"
+        );
         let without = path::without_block(with.as_bytes(), &block).expect("the exact block");
         assert_eq!(without, text.as_bytes(), "{with:?}");
     }
+    // Lines that the person adds above the block, after setup wrote it into an empty file, stay
+    // whole when the block comes out: no two of their lines are joined.
+    let into_empty = path::addition(&block);
+    let above = format!("export A=1\nexport B=2\n{into_empty}");
+    let without = path::without_block(above.as_bytes(), &block).expect("the exact block");
+    assert_eq!(without, b"export A=1\nexport B=2\n");
+    let one_line = format!("export A=1{into_empty}");
+    let without = path::without_block(one_line.as_bytes(), &block).expect("the exact block");
+    assert_eq!(without, b"export A=1");
+    // A block that stands at the end with no final line feed is the block too.
+    let unended = format!("{ORIGINAL}\n{}", block.trim_end());
+    assert!(matches!(
+        path::holds(unended.as_bytes(), &profile, directory),
+        Ok(path::Held::Yes)
+    ));
+    assert_eq!(
+        path::without_block(unended.as_bytes(), &block).expect("the block"),
+        ORIGINAL.as_bytes()
+    );
     let plain = path::without_block(ORIGINAL.as_bytes(), &block).expect("no block");
     assert_eq!(plain, ORIGINAL.as_bytes());
+    // Doubled and reversed marks are refused with words, and nothing is changed.
+    let doubled = format!("{ORIGINAL}{block}{block}");
+    assert!(path::holds(doubled.as_bytes(), &profile, directory).is_err());
+    assert!(path::without_block(doubled.as_bytes(), &block).is_err());
+    let reversed = format!("{ORIGINAL}{}\n{}\n", path::END, path::BEGIN);
+    assert!(path::holds(reversed.as_bytes(), &profile, directory).is_err());
+    assert!(path::without_block(reversed.as_bytes(), &block).is_err());
+    // Marks in order that hold another directory's block, or other lines, are not this block.
+    let other = path::block(Syntax::Posix, Path::new("/opt/other/bin")).expect("a block");
+    let of_another = format!("{ORIGINAL}{other}");
+    let Ok(path::Held::Another(words)) = path::holds(of_another.as_bytes(), &profile, directory)
+    else {
+        panic!("a block for another directory is not this one");
+    };
+    let words = words.to_string();
+    assert!(
+        words.contains("/opt/other/bin") && words.contains("/opt/kr/bin"),
+        "{words}"
+    );
+    assert!(!words.contains("already"), "{words}");
+    let other_lines = format!("{ORIGINAL}{}\necho hello\n{}\n", path::BEGIN, path::END);
+    assert!(matches!(
+        path::holds(other_lines.as_bytes(), &profile, directory),
+        Ok(path::Held::Another(_))
+    ));
     // Any other form of the marks is refused with words and changes nothing.
     let changed = block.replace("export PATH", "export OTHER");
     let edited = format!("{ORIGINAL}{changed}");
@@ -616,22 +694,82 @@ fn a_directory_a_line_cannot_hold_writes_nothing() {
 }
 
 #[test]
-fn a_kr_already_on_the_search_path_changes_no_file() {
+fn the_search_path_of_this_terminal_is_no_evidence_for_the_next_one() {
     let world = World::new();
     world.program("kr");
     let mut host = world.with_everything();
+    // This terminal's search path finds this very `kr`, as where an installer or the person set it
+    // for this one shell. The profile does not hold the block, and a new terminal would not find kr.
     host.kr_directory = world.dir.path().join("bin");
+    let stand = Stand::new(Answers::Always(false));
+    let results = execute(&host, &asking(), &stand, &mut Record::default());
+    assert!(
+        matches!(outcome(&results, Step::Path), Outcome::Declined),
+        "the step asks: {:?}",
+        outcome(&results, Step::Path)
+    );
+    let asked = stand
+        .events
+        .borrow()
+        .iter()
+        .find_map(|event| match event {
+            Event::Asked(question, _) if question.contains("search path") => Some(question.clone()),
+            _ => None,
+        })
+        .expect("the question of the step");
+    assert!(
+        asked.contains("this terminal already finds this kr"),
+        "{asked}"
+    );
+    assert!(!world.zshrc().exists(), "no profile is made by a no");
+    // Under --yes the block is written all the same.
     let results = execute(
         &host,
         &yes(),
         &Stand::new(Answers::Defaults),
         &mut Record::default(),
     );
-    assert!(matches!(
-        outcome(&results, Step::Path),
-        Outcome::AlreadyDone
-    ));
-    assert!(!world.zshrc().exists(), "no profile is made");
+    assert!(matches!(outcome(&results, Step::Path), Outcome::Done));
+    let written = fs::read_to_string(world.zshrc()).expect("the profile");
+    assert_eq!(count(&written, path::BEGIN), 1, "{written}");
+}
+
+#[test]
+fn a_block_for_another_folder_is_not_this_installations_block() {
+    let world = World::new();
+    let host = world.with_everything();
+    let other = Path::new("/opt/other/bin");
+    let profile = zshrc_profile(&world);
+    path::add(&profile, &world.home(), other).expect("the block of another folder");
+    let before = fs::read(world.zshrc()).expect("the profile");
+    let stand = Stand::new(Answers::Defaults);
+    let results = run_yes(&host, &stand);
+    let Outcome::Pending(words) = outcome(&results, Step::Path) else {
+        panic!("{:?}", outcome(&results, Step::Path));
+    };
+    let words = words.to_string();
+    let said = stand.said().join("\n");
+    for text in [&words, &said] {
+        assert!(!text.contains("already hold"), "{text}");
+    }
+    assert!(words.contains("/opt/other/bin"), "{words}");
+    assert!(
+        words.contains(&host.kr_directory.display().to_string()),
+        "{words}"
+    );
+    assert!(
+        words.contains("export PATH="),
+        "the line to put there: {words}"
+    );
+    assert_eq!(fs::read(world.zshrc()).expect("the profile"), before);
+    // Marks in order with other lines between them are no block of this installation either.
+    fs::write(
+        world.zshrc(),
+        format!("{}\necho hello\n{}\n", path::BEGIN, path::END),
+    )
+    .expect("a profile");
+    let results = run_yes(&host, &Stand::new(Answers::Defaults));
+    assert!(matches!(outcome(&results, Step::Path), Outcome::Pending(_)));
 }
 
 #[test]
@@ -1862,6 +2000,12 @@ fn a_shell_that_reads_no_profile_gets_nothing_written() {
         said.contains("reads no startup file that setup writes"),
         "{said}"
     );
+    // The words give the one line to add by hand, not only the folder.
+    let Outcome::Pending(words) = path_step else {
+        panic!("{path_step:?}");
+    };
+    let line = format!("export PATH=\"{}:$PATH\"", host.kr_directory.display());
+    assert!(words.to_string().contains(&line), "{words}");
     assert!(
         fs::read_dir(world.home()).expect("home").next().is_none(),
         "no file is written"
@@ -2215,11 +2359,36 @@ fn a_kr_that_the_path_finds_elsewhere_does_not_count_as_this_one() {
     world.program("kr");
     let host = world.with_everything();
     let stand = Stand::new(Answers::Defaults);
-    let results = run_yes(&host, &stand);
+    let results = execute(&host, &asking(), &stand, &mut Record::default());
     assert!(matches!(outcome(&results, Step::Path), Outcome::Done));
-    let said = stand.said().join("\n");
+    let events = stand.events.borrow();
+    let asked = events
+        .iter()
+        .find_map(|event| match event {
+            Event::Asked(question, _) if question.contains("search path") => Some(question.clone()),
+            _ => None,
+        })
+        .expect("the question of the step");
+    assert!(asked.contains("this terminal finds a kr in"), "{asked}");
+    assert!(asked.contains("not this one"), "{asked}");
+}
+
+#[test]
+fn a_terminal_that_finds_no_kr_says_so_in_the_question() {
+    let world = World::new();
+    let host = world.with_everything();
+    let stand = Stand::new(Answers::Defaults);
+    execute(&host, &asking(), &stand, &mut Record::default());
+    let events = stand.events.borrow();
+    let asked = events
+        .iter()
+        .find_map(|event| match event {
+            Event::Asked(question, _) if question.contains("search path") => Some(question.clone()),
+            _ => None,
+        })
+        .expect("the question of the step");
     assert!(
-        said.contains("the kr that your search path finds is in"),
-        "{said}"
+        asked.contains("this terminal does not find this kr yet"),
+        "{asked}"
     );
 }
