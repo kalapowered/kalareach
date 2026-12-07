@@ -513,7 +513,7 @@ fn run_step(
         Step::Startup => choose_start(host, plan, surface),
         Step::Network => join_network(plan, surface, record),
         Step::Agents => connect_agents(host, plan, surface),
-        Step::Terminal => add_profile(plan, surface),
+        Step::Terminal => add_profile(host, plan, surface),
         Step::Pair => pair(host, plan, surface),
         Step::Start => start::start_daemon(host, plan, surface),
         Step::Login => login::login_item(host, plan, surface),
@@ -795,24 +795,63 @@ fn connect_agents(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
     }
 }
 
-fn add_profile(plan: &Plan, surface: &dyn Surface) -> Outcome {
+/// Reads which terminal programs need the profile. The outcome comes back where there is nothing
+/// to do or the status could not be read.
+fn terminals_to_do(surface: &dyn Surface) -> Result<Vec<TerminalId>, Outcome> {
     let Some(document) = read::<ProfileDocument>(&surface.invoke(&Call::ProfileStatus)) else {
-        return unread(&Call::ProfileStatus);
+        return Err(unread(&Call::ProfileStatus));
     };
     let terminals = terminals_without_profile(document);
     if terminals.is_empty() {
         surface.say(&Shown::said(
             "   no supported terminal program needs the profile",
         ));
-        return Outcome::NotNeeded;
+        return Err(Outcome::NotNeeded);
     }
-    let question = shown!(
-        "   Make each new window or tab of {} terminal program(s) a session of its own?",
-        terminals.len()
-    );
-    if !goes_ahead(Step::Terminal, plan, surface, &question) {
-        return Outcome::Declined;
-    }
+    Ok(terminals)
+}
+
+fn add_profile(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
+    // The status command finds this installation's environment, and makes it where it is not
+    // there: with no identity recorded it is not run before the person says yes.
+    let terminals = match &host.environment {
+        Environment::Unreadable(reason) => {
+            return Outcome::Pending(shown!(
+                "could not tell which terminal programs need the profile ({}); nothing was changed. Run `{}` when you can",
+                reason.clone(),
+                Call::ProfileStatus.retry()
+            ));
+        }
+        Environment::Absent => {
+            surface.say(&Shown::said(
+                "   no host has started on this account yet, so setup has not looked at your terminal programs",
+            ));
+            let question = Shown::said(
+                "   Make each new window or tab of your supported terminal programs a session of its own?",
+            );
+            if !goes_ahead(Step::Terminal, plan, surface, &question) {
+                return Outcome::Declined;
+            }
+            match terminals_to_do(surface) {
+                Ok(terminals) => terminals,
+                Err(outcome) => return outcome,
+            }
+        }
+        Environment::Recorded => {
+            let terminals = match terminals_to_do(surface) {
+                Ok(terminals) => terminals,
+                Err(outcome) => return outcome,
+            };
+            let question = shown!(
+                "   Make each new window or tab of {} terminal program(s) a session of its own?",
+                terminals.len()
+            );
+            if !goes_ahead(Step::Terminal, plan, surface, &question) {
+                return Outcome::Declined;
+            }
+            terminals
+        }
+    };
     for terminal in terminals {
         if let Outcome::Failed(reason) = act(surface, &Call::ProfileInstall(terminal)) {
             return Outcome::Failed(reason);

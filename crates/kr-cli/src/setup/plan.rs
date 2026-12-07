@@ -240,6 +240,16 @@ impl Outcome {
     }
 }
 
+/// Whether a step of this run ran by a yes, which is a question that got yes or `--yes`: only
+/// then does the run keep a record. The check changes nothing, so it never counts, and a step
+/// that found its work done, or that was declined, skipped or left pending, ran nothing.
+#[must_use]
+pub fn acted(results: &[(Step, Outcome)]) -> bool {
+    results
+        .iter()
+        .any(|(step, outcome)| *step != Step::Check && matches!(outcome, Outcome::Done))
+}
+
 /// Which steps run, and whether the questions are asked.
 #[derive(Clone, Debug)]
 pub struct Plan {
@@ -424,14 +434,16 @@ impl Record {
         Ok(note)
     }
 
-    /// Keeps the record where it holds something that `baseline`, the record that this run read,
-    /// did not: a run that has nothing new to keep writes nothing, not even the directory.
+    /// Keeps the record where this run changed something that it records and the record holds
+    /// something that `baseline`, the record that this run read, did not. A run in which no step
+    /// ran by a yes, or one that has nothing new to keep, writes nothing, not even the directory:
+    /// `acted` says whether a step ran (see [`acted`]).
     ///
     /// # Errors
     ///
     /// Says that the record could not be written, as [`Self::write`] does.
-    pub fn keep(&self, baseline: &Self, state_root: &Path) -> Result<Wrote, Shown> {
-        if self == baseline {
+    pub fn keep(&self, baseline: &Self, state_root: &Path, acted: bool) -> Result<Wrote, Shown> {
+        if !acted || self == baseline {
             Ok(Wrote::Unchanged)
         } else {
             self.write(state_root).map(Wrote::Written)
