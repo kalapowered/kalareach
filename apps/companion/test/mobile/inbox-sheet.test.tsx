@@ -200,7 +200,8 @@ function scripted({
           (each) => each.question_id === held.question_id && each.state === 'pending'
         )
         if (!listedAgain) {
-          return { ...found, questions: [...found.questions.filter((each) => each.question_id !== held.question_id), held] }
+          // The host lists it where it listed it before, ahead of the questions that came after.
+          return { ...found, questions: [held, ...found.questions.filter((each) => each.question_id !== held.question_id)] }
         }
       }
       if (!state.later || params.question_id !== null || first === undefined) return found
@@ -754,11 +755,13 @@ describe('the locks of the sheet', () => {
     await sheetGone()
 
     // The person leaves the place, and comes back to it.
-    await userEvent.click(screen.getByRole('button', { name: /^Sessions/ }))
+    // The inbox has a view of its own named "Needs you", so the places are found on the bar.
+    const onTheBar = () => within(screen.getByRole('navigation', { name: 'Sections' }))
+    await userEvent.click(onTheBar().getByRole('button', { name: /^Sessions/ }))
     await waitFor(() => {
       expect(screen.queryByTestId('needs-you-list')).toBeNull()
     })
-    await userEvent.click(screen.getByRole('button', { name: /^Attention/ }))
+    await userEvent.click(onTheBar().getByRole('button', { name: /^Needs you/ }))
     await userEvent.click(await screen.findByRole('button', { name: APPROVAL_CARD }))
     const allow = await within(await screen.findByTestId('approval')).findByRole('button', { name: 'Allow once' })
     expect((allow as HTMLButtonElement).disabled).toBe(true)
@@ -1098,8 +1101,11 @@ describe('the locks of the sheet', () => {
     // The question is read as it is listed, and its decisions stay still.
     await userEvent.click(await screen.findByRole('button', { name: QUESTION_CARD }))
     const again = await screen.findByTestId('question')
-    const radio = within(again).getByRole('radio', { name: 'main' })
-    expect((radio as HTMLInputElement).disabled).toBe(true)
+    // The host lists the other question too, behind this one.
+    expect(screen.getByTestId('needs-you-step').textContent).toBe('Request 1 of 2')
+    const radio = within(again).getByRole<HTMLInputElement>('radio', { name: 'main' })
+    // The choices stand in a fieldset that the lock disables as a whole.
+    expect(radio.disabled || (radio.closest('fieldset')?.disabled ?? false)).toBe(true)
     expect(screen.queryByTestId('needs-you-locked')?.textContent ?? null).toBe(HOST_TOOK)
   })
 })
