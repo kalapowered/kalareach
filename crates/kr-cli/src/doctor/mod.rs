@@ -21,6 +21,7 @@
 pub mod bundle;
 pub mod configuration;
 pub mod content;
+pub mod update_check;
 
 use kr_client::shown;
 use kr_client::shown::Shown;
@@ -36,11 +37,12 @@ use crate::stdout_line;
 
 /// Adds the service start's own check to the daemon's diagnostics, where there is anything of it
 /// to report: whether the definition kr wrote is the one `kr new` would have the service manager
-/// start the daemon from.
+/// start the daemon from, and the line that says where the daily read of the update pointer
+/// stands.
 ///
 /// The daemon does not know how it was started, so this command, which wrote the definition,
 /// looks at it. An environment that neither chooses the service start nor has a definition of it
-/// installed gets no check.
+/// installed gets no check of it.
 #[must_use]
 pub fn with_startup(
     mut result: HostDoctorResult,
@@ -50,6 +52,7 @@ pub fn with_startup(
         result.healthy &= !check.status.is_failure();
         result.checks.push(check);
     }
+    result.checks.push(update_check::check());
     result
 }
 
