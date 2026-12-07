@@ -62,22 +62,22 @@ for (const scale of [1, 2]) {
     await openSheet(page, { width: 390, height: 844 }, 'attention.pending_approval')
     await expect(page.getByTestId('approval')).toBeVisible()
 
-    /** Where what the person reads and presses stands, from the top of the sheet's body. */
+    /** Where the answers stand on the screen, and whether they stand in the foot and nowhere else. */
     const placed = () =>
       page.evaluate(() => {
-        const body = document.querySelector<HTMLElement>('.dialog-body')
-        const top = (selector: string): number => {
-          const element = document.querySelector<HTMLElement>(selector)
-          if (body === null || element === null) throw new Error(`nothing draws ${selector}`)
-          return element.getBoundingClientRect().top - body.getBoundingClientRect().top + body.scrollTop
-        }
+        const foot = document.querySelector<HTMLElement>('[data-testid="needs-you-foot"]')
+        const decisions = document.querySelector<HTMLElement>('.approval-decisions')
+        const first = document.querySelector<HTMLElement>('.approval-decisions [data-option]')
+        if (foot === null || decisions === null || first === null) throw new Error('the answers are not drawn')
         return {
-          sent: top('[data-testid="approval-sent"]'),
-          decisions: top('.approval-decisions'),
-          first: top('.approval-decisions [data-option]')
+          inFoot: foot.contains(decisions) && document.querySelectorAll('.approval-decisions').length === 1,
+          foot: foot.getBoundingClientRect().height,
+          decisions: decisions.getBoundingClientRect().top,
+          first: first.getBoundingClientRect().top
         }
       })
     const before = await placed()
+    expect(before.inFoot, 'the answers stand in the foot and nowhere else').toBe(true)
 
     // A second request of the session arrives and the sheet reads the session's requests again.
     await page.evaluate((session) => {
@@ -90,7 +90,7 @@ for (const scale of [1, 2]) {
     await expect(page.getByTestId('needs-you-step')).toHaveText('Request 1 of 2')
 
     const after = await placed()
-    expect(after.sent, 'what the agent sent has not moved').toBeCloseTo(before.sent, 0)
+    expect(after.foot, 'the foot keeps its height while a request is open').toBeCloseTo(before.foot, 0)
     expect(after.decisions, 'the decisions have not moved').toBeCloseTo(before.decisions, 0)
     expect(after.first, 'the first decision has not moved').toBeCloseTo(before.first, 0)
   })
@@ -118,17 +118,15 @@ test('nothing above the decisions of an approval changes as the minute passes, a
   const above = () =>
     page.evaluate(() => {
       const approval = document.querySelector<HTMLElement>('[data-testid="approval"]')
-      const decisions = approval?.querySelector<HTMLElement>('.approval-decisions') ?? null
-      const body = document.querySelector<HTMLElement>('.dialog-body')
-      if (approval === null || decisions === null || body === null) throw new Error('the approval is not drawn')
-      const words: string[] = []
-      for (const child of Array.from(approval.children)) {
-        if (child === decisions) break
-        words.push(child.textContent)
-      }
+      const decisions = document.querySelector<HTMLElement>('[data-testid="needs-you-foot"] .approval-decisions')
+      if (approval === null || decisions === null) throw new Error('the approval is not drawn')
+      // What the request says above the answers: the time it has waited is read under Details.
+      const words = Array.from(approval.children)
+        .filter((child) => !child.matches('.approval-details'))
+        .map((child) => child.textContent)
       return {
         words: words.join(' | '),
-        decisions: decisions.getBoundingClientRect().top - body.getBoundingClientRect().top + body.scrollTop
+        decisions: decisions.getBoundingClientRect().top
       }
     })
 
@@ -182,7 +180,7 @@ test('the sheet of a question rests above a software keyboard, with its send con
   await page.evaluate((height) => {
     document.documentElement.style.setProperty('--keyboard', `${height}px`)
   }, keyboard)
-  const send = question.getByRole('button', { name: 'Send answer' })
+  const send = page.getByTestId('needs-you-foot').getByRole('button', { name: 'Send answer' })
   await send.scrollIntoViewIfNeeded()
   const screen = page.viewportSize()
   if (screen === null) throw new Error('the page has no size')

@@ -66,7 +66,8 @@ describe.each(PLATFORMS)('the %s inbox sheet of an approval that cannot be answe
       controls.records.withoutCapability(SESSION_MAIN, 'agent.approval')
     })
     const approval = await openCard()
-    expect(within(approval).getByRole('button', { name: 'Allow once' })).toBeDisabled()
+    // The decisions stand in the sheet's foot; the way to the terminal stands with the request.
+    expect(screen.getByRole('button', { name: 'Allow once' })).toBeDisabled()
     const offer = await within(approval).findByTestId('approval-offer')
     expect(offer).toHaveTextContent('Claude Code asks for approvals in its terminal. Answer them there.')
     expect(within(offer).getByTestId('approval-offer-reason')).toHaveTextContent(NO_RECORD)
@@ -101,7 +102,7 @@ describe.each(PLATFORMS)('the %s inbox sheet of an approval that cannot be answe
     expect(within(approval).getByTestId('approval-inspection-failed')).toHaveTextContent(
       'The record store cannot be read.'
     )
-    expect(within(approval).queryByRole('button', { name: 'Allow once' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Allow once' })).toBeNull()
     await userEvent.click(within(offer).getByRole('button', { name: 'Open the terminal' }))
     await waitFor(() => {
       expect(paneShown()).toBe('terminal')

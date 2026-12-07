@@ -89,15 +89,28 @@ describe('an agent that waits for the person is one card with one control', () =
     expect(card.getAttribute('data-rule')).toBe('attention.agent_waiting')
     expect(card.getAttribute('data-kind')).toBe('agent_waiting')
     expect(card.querySelector('.nu-title')?.textContent, 'the host’s own words are the title').toBe(WORDS)
-    expect(card.querySelector('.nu-pill')?.textContent).toBe('Needs you')
+    expect(
+      card.querySelector('.nu-pill'),
+      'no pill under the chip that holds only what needs the person'
+    ).toBeNull()
     const computer = card.getAttribute('data-host') ?? ''
     expect(computer.length).toBeGreaterThan(0)
     expect(card.querySelector('.nu-who')?.textContent, 'the session and its computer').toBe(
       `Session ${number} · ${computer}`
     )
+    expect(
+      (card.querySelector('.nu-wait')?.textContent ?? '').length,
+      'how long it has waited, at the right of the title'
+    ).toBeGreaterThan(0)
     const buttons = within(card).getAllByRole('button')
     expect(buttons).toHaveLength(1)
     expect(buttons[0]?.textContent).toBe('Open terminal')
+    expect(buttons[0]?.className, 'the one action is the strong button').toContain('btn-primary')
+
+    // Under 'All' the card says that it waits for the person.
+    await userEvent.click(screen.getByRole('button', { name: 'All' }))
+    const listed = await screen.findByTestId('needs-you-agent-card')
+    expect(listed.querySelector('.nu-pill')?.textContent).toBe('Needs you')
   })
 
   it('says_in_the_rules_words_what_waits_when_the_host_withheld_its_own_line', async () => {

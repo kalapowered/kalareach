@@ -66,7 +66,8 @@ for (const size of SIZES) {
         const card = page.getByTestId('needs-you-agent-card')
         await expect(card).toBeVisible()
         await expect(card.locator('.nu-title')).toHaveText('Claude Code is waiting for you')
-        await expect(card.locator('.nu-pill')).toHaveText('Needs you')
+        // Under the chip 'Needs you' every card needs the person: the card says nothing of it.
+        await expect(card.locator('.nu-pill')).toHaveCount(0)
 
         // One control, and it is the way to the terminal.
         const buttons = card.getByRole('button')
