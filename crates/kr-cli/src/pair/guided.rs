@@ -31,7 +31,7 @@ use kr_protocol::pairing::{PairStatus, PairingConsumedReason};
 use kr_protocol::preauth::PairStatusResult;
 
 use super::{
-    OWNER_DEVICE_POLL, Terminal, approve, device_name, ended_because, issue, read_status,
+    OWNER_DEVICE_POLL, Terminal, approve, device_name, ended_because, issue, read_status_within,
     show_guided_invitation, typed_value_was_wrong, withdraw_invitation,
 };
 use crate::cli::{PairInvitationArguments, PairInviteArguments};
@@ -637,7 +637,7 @@ impl Live<'_> {
 
     async fn read(&mut self, invitation_id: InvitationId) -> Result<PairStatusResult> {
         let client = self.connection().await?;
-        let read = plugin::ask_within(read_status(client, invitation_id)).await;
+        let read = read_status_within(client, invitation_id).await;
         self.settle(read)
     }
 }

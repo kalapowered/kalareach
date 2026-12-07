@@ -953,3 +953,103 @@ async fn a_second_guided_pairing_is_refused_while_the_first_runs() {
     let (code, printed) = first.finish_with_code();
     assert_eq!(code, 10, "{printed}");
 }
+
+/// How long the command is given to end against a host that says nothing: the bound on a read
+/// (thirty seconds) with room to spare. A command that is still running then was never bounded.
+const SILENT_HOST_BOUND: Duration = Duration::from_secs(90);
+
+/// The first read of the host's status in `kr pair confirm` is bounded: a host that answers the
+/// opening exchange and then says nothing ends the command with words for a status read, and does
+/// not hold it, its lock or `kr setup` for ever. The command runs in this test, against a stand-in
+/// host of the case's own temporary folder.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_host_that_never_answers_the_first_status_read_does_not_hold_the_confirmation() {
+    let temp = kr_ipc::testing::TempHost::create();
+    let paths =
+        kr_ipc::paths::HostPaths::new(temp.root().join("r"), temp.root().join("s")).expect("roots");
+    let environment_id = paths.open_environment_id().expect("an environment");
+    let endpoint = paths
+        .environment(environment_id)
+        .controller_endpoint()
+        .expect("an endpoint path");
+    let listener = Listener::bind(&endpoint).expect("a local endpoint");
+    let silent = tokio::spawn(answer_the_opening_and_say_nothing(listener, environment_id));
+    let invitation = kr_protocol::ids::InvitationId::new(kr_ipc::new_uuid());
+    let ended = tokio::time::timeout(
+        SILENT_HOST_BOUND,
+        kr_cli::pair::run(
+            &paths,
+            kr_cli::cli::PairCommand::Confirm(kr_cli::cli::PairInvitationArguments {
+                invitation: invitation.to_string(),
+                environment: None,
+            }),
+            false,
+        ),
+    )
+    .await;
+    silent.abort();
+    assert!(
+        ended.is_ok(),
+        "the confirmation was still waiting after {SILENT_HOST_BOUND:?} for a host that says nothing"
+    );
+    let error = ended
+        .expect("the command ended")
+        .expect_err("a host that says nothing gives no status");
+    assert!(
+        error.to_string().contains("the read of invitation"),
+        "the words are those of a status read: {error}"
+    );
+    assert_eq!(error.exit_code(), 3, "{error}");
+}
+
+/// A stand-in host that answers one caller's opening exchange and then reads every request without
+/// answering any.
+async fn answer_the_opening_and_say_nothing(
+    listener: Listener,
+    environment_id: kr_protocol::ids::EnvironmentId,
+) {
+    use kr_protocol::envelope::ControlFrame;
+
+    let Ok((connection, peer)) = listener.accept().await else {
+        return;
+    };
+    let (mut reader, mut writer) =
+        kr_ipc::framed::split(connection, kr_protocol::frame::StreamKind::Control);
+    let Ok(ControlFrame::Hello(hello)) = reader.read_message::<ControlFrame>().await else {
+        return;
+    };
+    let connection_id =
+        kr_protocol::ids::ConnectionId::new(kr_protocol::scalars::Uuid::from_bytes([42; 16]));
+    let acknowledgement = kr_protocol::local::LocalHelloAck {
+        selected_version: PROTOCOL_VERSION,
+        role: kr_protocol::local::LocalRole::Controller,
+        connection_id,
+        environment_id,
+        boot_identity: kr_ipc::identity::boot_identity().expect("a boot identity"),
+        peer: kr_protocol::local::LocalPeer {
+            uid: kr_protocol::scalars::U64::new(u64::from(peer.uid)),
+            gid: kr_protocol::scalars::U64::new(u64::from(peer.gid)),
+            pid: kr_protocol::scalars::Nullable::null(),
+        },
+        action_window: kr_protocol::hello::ActionWindow {
+            action_window_id: kr_protocol::ids::ActionWindowId::new("window-1")
+                .expect("a literal window identifier"),
+            connection_id,
+            boot_epoch: kr_protocol::ids::BootEpoch::new(1),
+            issued_at_ms: kr_protocol::scalars::TimestampMs::new(0),
+            valid_for_ms: kr_protocol::scalars::DurationMs::new(60_000),
+        },
+        capabilities: kr_protocol::scalars::CanonicalSet::new(),
+        max_receive: hello.max_receive,
+        build: None,
+    };
+    if writer
+        .write_message(&ControlFrame::HelloAck(Box::new(acknowledgement)))
+        .await
+        .is_err()
+    {
+        return;
+    }
+    // Every request is read and none is answered, until the caller lets go of the connection.
+    while reader.read_message::<ControlFrame>().await.is_ok() {}
+}
