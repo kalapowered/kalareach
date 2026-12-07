@@ -210,16 +210,16 @@ export function QuestionRequests({
 
   // A send that did not end in an answer taken here: the question is no longer the person's own
   // answer, and a read that found it gone meanwhile had left it unsaid, so how it ended is said now.
-  const notAnsweredHere = (question: Question, mayHaveArrived = false) => {
+  const notAnsweredHere = (question: Question, mayHaveArrived = false, attempt?: number) => {
     // The host took no answer, so the question can be answered again. On the phone's sheet a failure
     // the host could not account for may have carried it: the question stays locked, and a read that
     // finds it gone is not taken to be another's answer. The page of every question closes it as it
     // always did.
     if (mayHaveArrived && pin !== undefined) {
-      pin.settled(question.question_id, 'unsure')
+      pin.settled(question.question_id, 'unsure', attempt)
       return
     }
-    pin?.unlock(question.question_id)
+    pin?.unlock(question.question_id, attempt)
     answeredHere.current.delete(question.question_id)
     if (!listed.current.some((each) => each.question_id === question.question_id)) {
       closeEnded(question)
@@ -299,7 +299,7 @@ export function QuestionRequests({
     const made = answerOf(question, form)
     if (!('answer' in made)) return
     setAnswering(question.question_id)
-    pin?.lock(question.question_id)
+    const attempt = pin?.lock(question.question_id)
     // The answer is the person's own from the moment it is sent: a read on the cadence can come back
     // before the send's outcome does, and find the question gone because this answer ended it.
     answeredHere.current.add(question.question_id)
@@ -321,7 +321,7 @@ export function QuestionRequests({
         if (outcome.outcome === 'held') {
           setShownSends((current) => ({ ...current, [question.question_id]: outcome.action_id }))
           setRefusals((current) => ({ ...current, [question.question_id]: HELD_WORDS }))
-          notAnsweredHere(question)
+          notAnsweredHere(question, false, attempt)
           keptChanged()
           return
         }
@@ -333,14 +333,14 @@ export function QuestionRequests({
             [question.question_id]:
               'The host has an earlier send of your answer and has not finished with it. Nothing was sent now.'
           }))
-          notAnsweredHere(question)
+          notAnsweredHere(question, false, attempt)
           keptChanged()
           return
         }
         setForms((current) => without(current, question.question_id))
         setShownSends((current) => without(current, question.question_id))
         // The host took it, or a copy is kept here: the question stays locked either way.
-        pin?.settled(question.question_id, outcome.outcome === 'kept' ? 'kept' : 'taken')
+        pin?.settled(question.question_id, outcome.outcome === 'kept' ? 'kept' : 'taken', attempt)
         if (outcome.outcome === 'taken') {
           say(
             outcome.leftover
@@ -362,7 +362,7 @@ export function QuestionRequests({
         const words = refusalWords(error, failureMessage(error))
         const code = failureCode(error)
         if (code === 'QUESTION_RESOLVED' || code === 'QUESTION_EXPIRED') {
-          pin?.unlock(question.question_id)
+          pin?.unlock(question.question_id, attempt)
           answeredHere.current.delete(question.question_id)
           setClosed((current) => ({
             ...current,
@@ -377,7 +377,8 @@ export function QuestionRequests({
         setRefusals((current) => ({ ...current, [question.question_id]: words }))
         notAnsweredHere(
           question,
-          leavesOutcomeUnknown({ code: code ?? 'REQUEST_FAILED', retry: failureRetry(error) })
+          leavesOutcomeUnknown({ code: code ?? 'REQUEST_FAILED', retry: failureRetry(error) }),
+          attempt
         )
         // A new answer replaces the one kept before it when it is recorded, and a refusal of it
         // removes the new one: the kept answers are read again to show what is left.
@@ -401,10 +402,16 @@ export function QuestionRequests({
   const open = questions.filter((each) => !(each.question_id in closed))
   // The sheet is told which questions the last read listed, and draws only the one it chose.
   const onListed = pin?.onListed
+  const reported = useRef<unknown>(null)
   useEffect(() => {
     if (onListed !== undefined && shown !== null) {
+      // What the sheet learns of the locks comes from a read, once; a question that ended here since
+      // is told again, but that is not a read.
+      const fresh = reported.current !== shown
+      reported.current = shown
       onListed(
-        shown.questions.filter((each) => !(each.question_id in closed)).map((each) => each.question_id)
+        shown.questions.filter((each) => !(each.question_id in closed)).map((each) => each.question_id),
+        fresh
       )
     }
   }, [shown, closed, onListed])

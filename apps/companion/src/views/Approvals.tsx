@@ -82,27 +82,38 @@ export interface PinnedRequest {
   /** The request that is drawn. Null: none is chosen yet, and nothing is drawn. */
   readonly id: string | null
   /** The open requests after each read, in the order the host listed them. */
-  readonly onListed: (ids: readonly string[]) => void
+  readonly onListed: (ids: readonly string[], fresh: boolean) => void
   /**
    * The requests whose answer is on its way, or was taken and has not yet been dropped by a read.
    * The sheet keeps them, so closing it and opening it again does not free a request to be answered
    * twice.
    */
   readonly locked: { readonly has: (id: string) => boolean }
-  /** An answer to this request is sent now. */
-  readonly lock: (id: string) => void
+  /**
+   * An answer to this request is sent now. The mark that it returns names this press, and what a
+   * later call says of an older press never changes the lock of a newer one.
+   */
+  readonly lock: (id: string) => number
+  /** The request needs no lock: the host ended it, or the answer was never sent. */
+  readonly unlock: (id: string, attempt: number | undefined) => void
   /** The host did not take the answer to this request, so it can be answered again. */
-  readonly unlock: (id: string) => void
+  readonly refused: (id: string, attempt: number | undefined) => void
   /**
    * What became of the answer, when the host's word is not that it took nothing: it was taken, the
-   * host cannot say, or a copy is kept on this device. The request stays locked in each case.
+   * host cannot say, or a copy is kept on this device. The request stays locked in each case. The
+   * action is the host's identifier of the answer, where it gave one.
    */
-  readonly settled: (id: string, how: 'taken' | 'unsure' | 'kept') => void
+  readonly settled: (
+    id: string,
+    how: 'taken' | 'unsure' | 'kept',
+    attempt: number | undefined,
+    action?: string
+  ) => void
   /**
    * The host holds the answer to this request and has not finished with it: the request stays locked
    * while the record of this action is followed, and is released if the record says nothing was taken.
    */
-  readonly followed: (id: string, action: string) => void
+  readonly followed: (id: string, action: string, attempt: number | undefined) => void
   /** Who asked the request that is drawn, as the request itself says it; null while none is drawn. */
   readonly onAsker: (asker: string | null) => void
 }
@@ -329,7 +340,7 @@ export function ApprovalRequests({
 
   const answer = (request: Waiting, decision: OfferedDecision) => {
     setAnswering(request.resource.resource_id)
-    pin?.lock(request.resource.resource_id)
+    const attempt = pin?.lock(request.resource.resource_id)
     ask(() =>
       port.approvalRespond({
         target: targetOf(sessionId, request.resource.application_instance_id, request.facts.binding),
@@ -342,10 +353,11 @@ export function ApprovalRequests({
         // host cannot account for may have arrived, so its request stays locked. One the host holds
         // and has not finished with is followed by its record, which says later what became of it.
         const state = answeredState(settled)
-        if (NOT_TAKEN.has(state)) pin?.unlock(request.resource.resource_id)
-        else if (state === 'unknown') pin?.settled(request.resource.resource_id, 'unsure')
-        else if (state === 'applied') pin?.settled(request.resource.resource_id, 'taken')
-        else if (settled.action_id !== null) pin?.followed(request.resource.resource_id, settled.action_id)
+        const id = request.resource.resource_id
+        if (NOT_TAKEN.has(state)) pin?.refused(id, attempt)
+        else if (state === 'unknown') pin?.settled(id, 'unsure', attempt, settled.action_id ?? undefined)
+        else if (state === 'applied') pin?.settled(id, 'taken', attempt)
+        else if (settled.action_id !== null) pin?.followed(id, settled.action_id, attempt)
         // The completion feedback waits for the host: what it answered, not what the network did.
         // An answer a channel took and the host's own word left unknown says so, and the
         // connection stops counting it; a lost answer, and any other unknown outcome, say what the
@@ -363,8 +375,8 @@ export function ApprovalRequests({
           code: failureCode(error) ?? 'REQUEST_FAILED',
           retry: failureRetry(error)
         })
-        if (unknown) pin?.settled(request.resource.resource_id, 'unsure')
-        else pin?.unlock(request.resource.resource_id)
+        if (unknown) pin?.settled(request.resource.resource_id, 'unsure', attempt)
+        else pin?.unlock(request.resource.resource_id, attempt)
         say(failureMessage(error), 'danger')
       })
       .finally(() => {
@@ -379,9 +391,15 @@ export function ApprovalRequests({
   const now = shown?.atMs ?? 0
   // The sheet is told which requests the last read listed, and draws only the one it chose.
   const onListed = pin?.onListed
+  const reported = useRef<unknown>(null)
   useEffect(() => {
     if (onListed !== undefined && shown !== null) {
-      onListed(shown.requests.map((each) => each.resource.resource_id))
+      const fresh = reported.current !== shown
+      reported.current = shown
+      onListed(
+        shown.requests.map((each) => each.resource.resource_id),
+        fresh
+      )
     }
   }, [shown, onListed])
   const requests =
