@@ -43,7 +43,7 @@ export function NotificationsGroup({ surface }: { readonly surface: Surface }): 
       <ControlRow
         surface={surface}
         title="Notify me"
-        detail={stopped?.words}
+        detail={stopped?.words ?? (on ? "Turn off in the phone's Settings" : undefined)}
         testId="settings-notifications"
       >
         <Switch checked={on} label="Notify me" disabled={hosts.length === 0} onChange={turn} />
