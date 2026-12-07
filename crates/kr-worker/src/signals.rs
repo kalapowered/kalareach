@@ -362,10 +362,18 @@ impl Table {
                 if let Some(key) = key
                     && (record.waits.len() < MAX_WAITS || record.waits.contains_key(&key))
                 {
+                    // A repeat joins the wait that stands and keeps the time it was set; once that
+                    // wait's lease has ended, the repeat makes a new wait with a time of its own.
                     let wait = record.waits.entry(key).or_insert(Wait {
                         count: 0,
                         set_ms: now,
                     });
+                    if now.saturating_sub(wait.set_ms) >= WAIT_LEASE_MS {
+                        *wait = Wait {
+                            count: 0,
+                            set_ms: now,
+                        };
+                    }
                     wait.count = wait.count.saturating_add(1);
                 }
                 if !was_waiting && !record.waits.is_empty() {
@@ -1251,6 +1259,51 @@ mod tests {
             rig.apply(AT + 301 * MINUTE, 1, AgentSignalState::Clear, Some(8)),
             [AgentSignalChange::Working],
             "the wait that stood past its lease ends by its clear"
+        );
+    }
+
+    /// The times at which the waits that stand were set, oldest first.
+    fn set_times(rig: &Rig) -> Vec<u64> {
+        let mut times: Vec<u64> = rig
+            .agents
+            .lock()
+            .records
+            .values()
+            .flat_map(|record| record.waits.values().map(|wait| wait.set_ms))
+            .collect();
+        times.sort_unstable();
+        times
+    }
+
+    /// A repeat of a standing key joins the wait and does not renew its time, so the lease runs from
+    /// the first set; a repeat after the lease has ended makes a new wait that one clear ends.
+    #[test]
+    fn a_repeated_blocked_joins_its_wait_and_keeps_its_time_until_the_lease_ends() {
+        let rig = Rig::new();
+        let _ = rig.apply(AT, 1, AgentSignalState::Blocked, Some(7));
+        let _ = rig.apply(AT + 60 * MINUTE, 1, AgentSignalState::Blocked, Some(7));
+        assert_eq!(
+            set_times(&rig),
+            [AT],
+            "a repeat joins the wait that stands and does not renew its time"
+        );
+        assert_eq!(rig.evidence(AT + 119 * MINUTE), Some(Evidence::Blocked));
+        assert_eq!(
+            rig.evidence(AT + 121 * MINUTE),
+            None,
+            "the lease ran from the first set"
+        );
+        let _ = rig.apply(AT + 130 * MINUTE, 1, AgentSignalState::Blocked, Some(7));
+        assert_eq!(
+            set_times(&rig),
+            [AT + 130 * MINUTE],
+            "a blocked after the lease ended makes a new wait"
+        );
+        assert_eq!(rig.evidence(AT + 131 * MINUTE), Some(Evidence::Blocked));
+        assert_eq!(
+            rig.apply(AT + 132 * MINUTE, 1, AgentSignalState::Clear, Some(7)),
+            [AgentSignalChange::Working],
+            "one clear ends the new wait"
         );
     }
 
