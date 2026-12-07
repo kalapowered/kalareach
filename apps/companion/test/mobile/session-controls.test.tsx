@@ -11,7 +11,11 @@ import userEvent from '@testing-library/user-event'
 
 import { AppProvider } from '../../src/app/state'
 import { fakeHost, LOST_CONTROL } from '../../src/host/fake'
+import type { ProgramInput } from '../../src/host/port'
+import { NO_LATCH, ROW_KEYS } from '../../src/mobile/model/accessory'
+import { tapKey } from '../../src/mobile/session/key-send'
 import { LONG_PRESS_MS } from '../../src/mobile/session/long-press'
+import { TerminalDock } from '../../src/mobile/session/TerminalDock'
 import { MobileSession } from '../../src/mobile/views/MobileSession'
 import { useLifecycle } from '../../src/mobile/useLifecycle'
 
@@ -268,5 +272,88 @@ describe('what reaches the terminal without the control', () => {
     await person.keyboard('{Escape}')
     expect(screen.queryByRole('group', { name: 'More terminal keys' })).toBeNull()
     expect(more).toHaveFocus()
+  })
+})
+
+describe('the keys of the row, on their own', () => {
+  const control = {
+    id: 'control',
+    held: false,
+    asking: false,
+    disabled: false,
+    reason: null,
+    reasonId: 'control-reason',
+    reasonTestId: null,
+    onTake: () => undefined,
+    onRelease: () => undefined
+  }
+
+  /** The dock with its keys on or off, and what its key handler was given. */
+  function dock(keysOff: boolean): { readonly taps: string[] } {
+    const taps: string[] = []
+    render(
+      <TerminalDock
+        surface="ios"
+        latch={NO_LATCH}
+        keysOff={keysOff}
+        onKey={(key) => {
+          taps.push(key.id)
+        }}
+        control={control}
+        stop={null}
+        thin={null}
+        trayId="tray"
+        trayOpen={true}
+        onTray={() => undefined}
+        tray={null}
+      />
+    )
+    return { taps }
+  }
+
+  it('are off for a person and a screen reader while this device does not hold the control, and a press calls the key handler no time', async () => {
+    const person = userEvent.setup()
+    const { taps } = dock(true)
+    const keys = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-key]'))
+    expect(keys.length).toBeGreaterThan(ROW_KEYS.length)
+    for (const key of keys) {
+      expect(key).toBeDisabled()
+      await person.click(key)
+    }
+    expect(taps).toEqual([])
+  })
+
+  it('call the key handler once for a press while this device holds the control', async () => {
+    const person = userEvent.setup()
+    const { taps } = dock(false)
+    for (const key of Array.from(document.querySelectorAll<HTMLButtonElement>('[data-key]'))) {
+      expect(key).toBeEnabled()
+      await person.click(key)
+    }
+    expect(taps.length).toBe(document.querySelectorAll('[data-key]').length)
+  })
+
+  it('send nothing to the view from a tap that reaches the handler without the control, and a press and a release with it', () => {
+    const escape = ROW_KEYS.find((key) => key.id === 'esc')
+    if (escape === undefined) throw new Error('the row has no Escape key')
+    const reached: ProgramInput[] = []
+    const tap = (held: boolean) => {
+      tapKey({
+        key: escape,
+        locks: { capsLock: false, numLock: false },
+        held,
+        latch: NO_LATCH,
+        setLatch: () => undefined,
+        takeLatch: () => NO_LATCH,
+        toProgram: (input) => {
+          reached.push(input)
+          return Promise.resolve()
+        }
+      })
+    }
+    tap(false)
+    expect(reached).toEqual([])
+    tap(true)
+    expect(reached.map((input) => (input.kind === 'key' ? input.event : input.kind))).toEqual(['press', 'release'])
   })
 })

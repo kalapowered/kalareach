@@ -146,10 +146,11 @@ import { AttachmentPicker } from '../components/picker'
 import { AttachControl } from '../session/AttachControl'
 import { BannerStack } from '../session/BannerStack'
 import { SendControl, type SendAction } from '../session/SendControl'
+import { tapKey } from '../session/key-send'
 import { TerminalDock } from '../session/TerminalDock'
 import '../session/session.css'
 import { useCameraControl } from '../model/camera'
-import { afterKey, held as holds, NO_LATCH, pressModifier, rowKey, type Latch } from '../model/accessory'
+import { afterKey, held as holds, NO_LATCH, type Latch } from '../model/accessory'
 import { ask } from '../model/call'
 import { describeMode } from '../model/gestures'
 import { putBack, restOn, type Position } from '../model/keyboard'
@@ -1567,22 +1568,18 @@ export function MobileSession({
               latch={latch}
               keysOff={!controlling || !canControl}
               onKey={(key, locks) => {
-                const modifier = key.modifier
-                if (modifier !== undefined) {
-                  const next = pressModifier(latchNow.current, modifier)
-                  latchNow.current = next
-                  setLatch(next)
-                  return
-                }
-                // A tap is reported once it has ended: its press, then its release, with what the
-                // row held for it.
-                const typed = rowKey(key, takeLatch(), locks)
-                if (typed === null) return
-                for (const event of ['press', 'release'] as const) {
-                  toProgram({ kind: 'key', event, ...typed }).catch(() => {
-                    // The view says why a key did not reach the program.
-                  })
-                }
+                tapKey({
+                  key,
+                  locks,
+                  held: controlling && canControl,
+                  latch: latchNow.current,
+                  setLatch: (next) => {
+                    latchNow.current = next
+                    setLatch(next)
+                  },
+                  takeLatch,
+                  toProgram
+                })
               }}
               control={{
                 id: modeButtonId,
