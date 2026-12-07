@@ -688,7 +688,7 @@ export function NotifyScreen({
             disabled={view === null || state === 'working'}
             onCommit={turnOn}
           >
-            {blocked ? (unknown ? 'Register again' : 'Try again') : 'Turn on notifications'}
+            {blocked ? (unknown ? 'Turn on notifications again' : 'Try again') : 'Turn on notifications'}
           </CommitButton>
           <CommitButton tone="quiet" data-testid="notifications-later" onCommit={notNow}>
             Not now
