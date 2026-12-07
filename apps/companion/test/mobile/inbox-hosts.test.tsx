@@ -266,7 +266,8 @@ describe('the inbox of a phone paired with two hosts', () => {
     expect(refusal).not.toHaveAttribute('data-kind', 'failed_action')
     expect(rowsOf('laptop')).toHaveLength(0)
     // It hides what the host holds in every view, so it is told in every view.
-    await userEvent.setup().click(screen.getByRole('button', { name: /^Needs you/ }))
+    const views = within(screen.getByRole('group', { name: 'Filter the inbox' }))
+    await userEvent.setup().click(views.getByRole('button', { name: /^Needs you/ }))
     expect(screen.getByTestId('inbox-refusal')).toBeInTheDocument()
   })
 
