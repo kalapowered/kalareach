@@ -201,7 +201,9 @@ describe('settings without leaving a live session', () => {
     for (const surface of SURFACES) {
       const { person } = start(surface)
       for (const destination of [/^Needs you/, /^Sessions/, /^Computers/]) {
-        await person.click(await screen.findByRole('button', { name: destination }))
+        // The inbox has a view of its own named "Needs you", so a place is found on the bar.
+        const bar = within(await screen.findByRole('navigation', { name: 'Sections' }))
+        await person.click(await bar.findByRole('button', { name: destination }))
         await person.click(screen.getByRole('button', { name: 'Settings' }))
         const sheet = await screen.findByRole('dialog', { name: 'Settings' })
         await person.click(within(sheet).getByRole('button', { name: 'Close settings' }))
