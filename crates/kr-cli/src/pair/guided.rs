@@ -148,7 +148,7 @@ enum Left {
 trait Steps {
     /// `kr pair invite --owner`: asks for the owner's confirmation and issues the invitation.
     /// Returns its identifier and when it expires, in UTC milliseconds.
-    async fn issue(&mut self) -> Result<(InvitationId, u64)>;
+    async fn issue_invitation(&mut self) -> Result<(InvitationId, u64)>;
     /// Shows the invitation issued last, as `kr pair invite` shows it.
     fn show_invitation(&mut self, invitation_id: InvitationId) -> Result<()>;
     /// The host's `pair.status` of an invitation.
@@ -194,7 +194,7 @@ async fn drive(steps: &mut impl Steps) -> Result<()> {
         }
     }
     loop {
-        let (invitation_id, expires_at_ms) = steps.issue().await?;
+        let (invitation_id, expires_at_ms) = steps.issue_invitation().await?;
         // The note is written before the invitation is shown, so that no invitation is on a screen
         // that a later run cannot find.
         if let Err(error) = steps.note(invitation_id) {
@@ -546,7 +546,7 @@ fn device_lines(invitation_id: InvitationId, status: &PairStatusResult) -> Vec<L
 }
 
 impl Steps for Live<'_> {
-    async fn issue(&mut self) -> Result<(InvitationId, u64)> {
+    async fn issue_invitation(&mut self) -> Result<(InvitationId, u64)> {
         let invited = issue(&self.environment, &self.arguments, &self.build_id).await?;
         let issued = (invited.invitation_id, invited.expires_at_ms.get());
         self.invited = Some(invited);
