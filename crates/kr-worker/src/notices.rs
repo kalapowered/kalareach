@@ -32,10 +32,28 @@ pub struct SessionNotices {
     queued: tokio::sync::Notify,
 }
 
+/// How many notices the queue holds before it sheds the notices that may be shed. A journal that
+/// takes nothing, such as one whose store is full, leaves the queue growing; the rows that start a
+/// wait, attend it or start a turn are the ones given up, and the rows that end one are not.
+pub const CAPACITY: usize = 256;
+
 impl SessionNotices {
     /// Queues one notice with its stamp and wakes the task that writes them.
     pub fn push(&self, notice: SessionEventNotice, stamp: Option<OrderStamp>) {
         self.lock().push_back((notice, stamp));
+        self.queued.notify_one();
+    }
+
+    /// Queues one notice that may be given up, as [`Self::push`] does, unless the queue already
+    /// holds [`CAPACITY`] notices, in which case the notice is dropped.
+    pub fn push_sheddable(&self, notice: SessionEventNotice, stamp: Option<OrderStamp>) {
+        {
+            let mut queue = self.lock();
+            if queue.len() >= CAPACITY {
+                return;
+            }
+            queue.push_back((notice, stamp));
+        }
         self.queued.notify_one();
     }
 
@@ -69,5 +87,50 @@ impl SessionNotices {
     fn lock(&self) -> std::sync::MutexGuard<'_, VecDeque<Queued>> {
         // Every change is one push or pop, so a panic elsewhere leaves nothing half done.
         self.queue.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kr_protocol::scalars::U64;
+
+    use super::*;
+
+    fn notice() -> SessionEventNotice {
+        SessionEventNotice::CommandCompleted {
+            exit_status: U64::new(1),
+        }
+    }
+
+    /// The queue sheds the notices that may be shed once it holds its capacity, and takes the
+    /// notices that may not be shed whatever it holds.
+    #[test]
+    fn a_full_queue_sheds_the_notices_that_may_be_shed_and_keeps_the_others() {
+        let queue = SessionNotices::default();
+        for _ in 0..CAPACITY + 10 {
+            queue.push_sheddable(notice(), None);
+        }
+        let held = |queue: &SessionNotices| {
+            let mut held = 0;
+            for _ in 0..CAPACITY + 20 {
+                if queue.front().is_none() {
+                    break;
+                }
+                queue.taken();
+                held += 1;
+            }
+            held
+        };
+        let first = held(&queue);
+        assert_eq!(first, CAPACITY, "the queue holds no more than its capacity");
+        for _ in 0..CAPACITY {
+            queue.push_sheddable(notice(), None);
+        }
+        queue.push(notice(), None);
+        assert_eq!(
+            held(&queue),
+            CAPACITY + 1,
+            "a notice that may not be shed is queued whatever the queue holds"
+        );
     }
 }
