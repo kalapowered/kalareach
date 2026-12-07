@@ -155,12 +155,27 @@ const SAME: &[Same] = &[
     },
     Same {
         root: "WorkerReady",
-        digest: "5bec3a4b125a87ab5bbfc013594aae0c621b6f513ecfb1ff3d093bb94eb5dcab",
-        reason: "A member that is absent from the wire unless a Windows worker's check of its host \
-                 finished within its bound. A worker of the retained level never writes it, and \
-                 this build reads a report without it as a host whose check is not known, so what \
-                 that level writes is read as before. A report that carries it reaches only the \
-                 daemon of the release that started the worker.",
+        digest: "d5c85bfeed4e1c14d4a5065c2fd4dd740d01d2eb618f224f2d5b677a1771b825",
+        reason: "Two members that are absent from the wire: `gateway_peer_check`, unless a Windows \
+                 worker's check of its host finished within its bound, and `start_chain`, unless \
+                 the worker held the start of its root shell to a chain, which it does only for a \
+                 launch that carried one. A worker of the retained level never writes either, and \
+                 this build reads a report without them as a host whose check is not known and as \
+                 a start that was not held to a chain, so what that level writes is read as \
+                 before. A report that carries either reaches only the daemon of the release that \
+                 started the worker, and a daemon of the retained level, which does not retain \
+                 this build's level, refuses such a worker at the hello.",
+    },
+    Same {
+        root: "WorkerLaunchSpec",
+        digest: "9bfaf0a3010996c41e9c97421b8bf9a9862a3d9daff3f4aceed7ff9bfb9a9bd9",
+        reason: "A member that is absent from the wire unless the daemon read the chain of the \
+                 directory a session is to start in and sent it to the worker it launched. A \
+                 daemon of the retained level never writes it, and this build's worker reads a \
+                 specification without it as a start with nothing to compare, which is what that \
+                 level's daemon gave. A specification that carries the member is written only by \
+                 a daemon of this build, which launches only the worker program of its own \
+                 install, so a worker of the retained level never reads one.",
     },
     Same {
         root: "InsertionBegin",
