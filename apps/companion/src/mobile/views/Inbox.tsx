@@ -65,6 +65,7 @@ import { ask } from '../model/call'
 import { useOtherHosts } from '../model/hosts-inbox'
 import { useKeepPlace } from '../model/keep-place'
 import {
+  AgentWaitingCard,
   NeedsYouCard,
   NeedsYouLine,
   NothingWaits,
@@ -93,7 +94,7 @@ const VIEWS: readonly { readonly id: View; readonly label: string }[] = [
   { id: 'all', label: 'All' }
 ]
 
-/** At this many waiting items, or more, each is one line. */
+/** At this many approvals and questions, or more, each is one line. */
 const COMPACT_FROM = 3
 
 /** The largest page of the inbox one read asks for. */
@@ -128,6 +129,7 @@ const NO_WORKING: readonly WorkingSession[] = []
 /** No counts. */
 const NOTHING: AttentionCounts = {
   pending_decision: 0,
+  agent_waiting: 0,
   failed_action: 0,
   unknown_result: 0,
   results_not_read: 0,
@@ -453,8 +455,13 @@ export function Inbox({
   const notes = useMemo(() => (here ? inboxNotes(here.result) : []), [here])
   // What waits for the person comes first in both views, in the order the inbox keeps; every other
   // kind is in "All", each in its own words.
-  const waiting = hosted.filter((each) => each.row.kind === 'pending_decision')
-  const rest = chosen === 'all' ? hosted.filter((each) => each.row.kind !== 'pending_decision') : []
+  const waiting = hosted.filter(
+    (each) => each.row.kind === 'pending_decision' || each.row.kind === 'agent_waiting'
+  )
+  const rest = chosen === 'all' ? hosted.filter((each) => !waiting.includes(each)) : []
+  // An agent's card is never a line: its one control is the way to its terminal. Only what is
+  // decided here is counted toward the one-line form.
+  const decisions = waiting.filter((each) => each.row.kind === 'pending_decision').length
   // What the computer in use was last read to say of its sessions is not "working" now when it is out
   // of contact, and a session that has something waiting is told by its card, not as working too.
   const inUseOutOfContact = latest !== null && latest.contact.state === 'out_of_contact'
@@ -584,7 +591,9 @@ export function Inbox({
             }}
           >
             {each.label}
-            {each.id === 'needs' && counts.pending_decision > 0 ? ` (${counts.pending_decision})` : ''}
+            {each.id === 'needs' && counts.pending_decision + counts.agent_waiting > 0
+              ? ` (${counts.pending_decision + counts.agent_waiting})`
+              : ''}
           </button>
         ))}
       </div>
@@ -604,9 +613,27 @@ export function Inbox({
             const review = () => {
               choose(entry)
             }
+            if (entry.row.kind === 'agent_waiting') {
+              const canOpen = entry.row.item.session_id !== null && onOpenTerminal !== undefined
+              return (
+                <li key={`${entry.host.reference ?? 'in-use'}:${entry.row.item.key}`}>
+                  <AgentWaitingCard
+                    facts={facts}
+                    minTarget={target}
+                    onOpenTerminal={
+                      canOpen
+                        ? () => {
+                            openTerminalOf(entry)
+                          }
+                        : undefined
+                    }
+                  />
+                </li>
+              )
+            }
             return (
               <li key={`${entry.host.reference ?? 'in-use'}:${entry.row.item.key}`}>
-                {waiting.length >= COMPACT_FROM ? (
+                {decisions >= COMPACT_FROM ? (
                   <NeedsYouLine facts={facts} minTarget={target} onReview={review} />
                 ) : (
                   <NeedsYouCard facts={facts} minTarget={target} onReview={review} />
