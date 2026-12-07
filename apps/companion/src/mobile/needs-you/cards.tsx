@@ -1,8 +1,9 @@
 /**
  * What waits for the person, as cards.
  *
- * A card says which session asks, on which computer, how long it has waited, and what it asks, in
- * the words the host served for it. Who asked is read in the sheet, from the request itself. It has one control, Review, and a tap anywhere on the card is
+ * A card says what it asks, in the words the host served for it, and how long it has waited; under
+ * that, which session asks and on which computer. Who asked is read in the sheet, from the request
+ * itself. It has one control, Review, the card's strong action, and a tap anywhere on the card is
  * that control. No answer is given here: the list is read again while it is on the screen, and a
  * card that moved under the thumb could put the wrong request under it. The answer is made in the
  * sheet, which holds one request still.
@@ -63,15 +64,16 @@ export function NeedsYouCard({
       {...marks(facts)}
     >
       <div className="nu-head">
-        <h3 className="nu-title">{facts.session}</h3>
+        {/* The host's own words, as they arrive: what the request holds is read in the sheet. */}
+        <h3 className="nu-title">{facts.entry.row.title}</h3>
         <span className="nu-wait">{describeElapsed(facts.waitingMs)}</span>
       </div>
-      <p className="nu-who">{facts.computer}</p>
-      {/* The host's own words, as they arrive: what the request holds is read in the sheet. */}
-      <p className="nu-ask">{facts.entry.row.title}</p>
+      <p className="nu-who">
+        {facts.session} · {facts.computer}
+      </p>
       <button
         type="button"
-        className="btn nu-review"
+        className="btn btn-primary nu-review"
         data-review=""
         style={{ minBlockSize: minTarget }}
         aria-label={`Review. ${facts.entry.row.announcement} ${facts.where}.`}
@@ -123,27 +125,35 @@ export function NeedsYouLine({
 export function AgentWaitingCard({
   facts,
   minTarget,
+  pill,
   onOpenTerminal
 }: {
   readonly facts: CardFacts
   readonly minTarget: number
+  /** Whether the card says 'Needs you': not where every card on the screen needs the person. */
+  readonly pill: boolean
   readonly onOpenTerminal: (() => void) | undefined
 }): ReactNode {
   return (
     <article className="nu-card nu-agent" data-testid="needs-you-agent-card" {...marks(facts)}>
       <div className="nu-head">
         <h3 className="nu-title">{facts.entry.row.title}</h3>
-        <span className="nu-pill" data-state="needs">
-          Needs you
-        </span>
+        <span className="nu-wait">{describeElapsed(facts.waitingMs)}</span>
       </div>
-      <p className="nu-who">
-        {facts.session} · {facts.computer}
-      </p>
+      <div className="nu-sub">
+        <p className="nu-who">
+          {facts.session} · {facts.computer}
+        </p>
+        {pill ? (
+          <span className="nu-pill" data-state="needs">
+            Needs you
+          </span>
+        ) : null}
+      </div>
       {onOpenTerminal === undefined ? null : (
         <button
           type="button"
-          className="btn nu-review"
+          className="btn btn-primary nu-review"
           data-open-terminal=""
           style={{ minBlockSize: minTarget, minInlineSize: minTarget }}
           aria-label={`Open terminal. ${facts.entry.row.announcement} ${facts.where}.`}

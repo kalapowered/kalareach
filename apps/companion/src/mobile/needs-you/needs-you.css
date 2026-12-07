@@ -14,18 +14,31 @@
 
 /* ---- A card ---------------------------------------------------------------------------------- */
 
+/* The look's plain card. The first card of the list alone has the lime fade, as the first request
+   to be answered. */
 .nu-card {
   display: grid;
   cursor: pointer;
   gap: var(--gap-2);
   padding: var(--gap-4);
-  border: 1px solid var(--status-needs-line, var(--warning-line));
+  border: 1px solid var(--line);
   border-radius: var(--radius-card, 16px);
-  background: linear-gradient(180deg, var(--status-needs-bg, var(--warning-soft)), var(--raised) 70%);
+  background: var(--raised);
+  box-shadow: var(--shadow-card);
   color: var(--text);
   transition:
     transform var(--state) var(--ease-out),
     background-color var(--state) var(--ease-out);
+}
+
+.nu-stack > li:first-child > .nu-card {
+  background:
+    linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--status-needs-bg, var(--warning-soft)) 60%, transparent),
+      transparent 52%
+    ),
+    var(--raised);
 }
 
 .nu-card:has(.nu-review:active) {
@@ -60,15 +73,24 @@
   overflow-wrap: anywhere;
 }
 
-.nu-ask {
-  margin: var(--gap-1) 0 0;
-  font-size: var(--text-body, 1.0625rem);
-  overflow-wrap: anywhere;
+/* Row 2 of a card: the session and the computer, and where it is drawn the pill. */
+.nu-sub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--gap-1) var(--gap-3);
 }
 
+/* Row 3: the one strong action, at the card's full width. The inline floor that the shell sets is a
+   least; the padding makes the button the look's large one. */
 .nu-review {
-  justify-self: start;
-  margin-block-start: var(--gap-1);
+  justify-self: stretch;
+  inline-size: 100%;
+  margin-block-start: var(--gap-2);
+  padding-block: 15px;
+  font-size: var(--text-body, 1.0625rem);
+  font-weight: 700;
 }
 
 .nu-review:focus-visible {
@@ -76,18 +98,9 @@
   outline-offset: 2px;
 }
 
-/* An agent that waits: the person answers in its terminal, so a tap on the card itself does nothing,
-   and the pill wraps under the host's words rather than squeezing them. */
+/* An agent that waits: the person answers in its terminal, so a tap on the card itself does nothing. */
 .nu-agent {
   cursor: default;
-}
-
-.nu-agent .nu-head {
-  flex-wrap: wrap;
-}
-
-.nu-agent .nu-title {
-  flex: 1 1 10rem;
 }
 
 /* ---- Three or more waiting: one line each ---------------------------------------------------- */
@@ -100,9 +113,9 @@
   gap: var(--gap-1) var(--gap-3);
   inline-size: 100%;
   padding: var(--gap-2) var(--gap-4);
-  border: 1px solid var(--status-needs-line, var(--warning-line));
+  border: 1px solid var(--line);
   border-radius: var(--radius-control, 12px);
-  background: var(--status-needs-bg, var(--warning-soft));
+  background: var(--raised);
   color: inherit;
   font: inherit;
   text-align: start;
