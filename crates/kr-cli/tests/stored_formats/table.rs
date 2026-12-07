@@ -1655,7 +1655,7 @@ pub fn named() -> Vec<Named> {
         leaf(
             StoreScope::StateRoot,
             "host-linger",
-            "a marker that `kr host linger --enable` turned lingering on for the user, which `kr host linger --disable` reads before it turns it off; a file with one fixed line, and a reader that finds it absent or unreadable takes it as not there",
+            "a marker that `kr host linger --enable` turned lingering on for the user, which `kr host linger --disable` reads before it turns it off; a file of four lines: one fixed line, then the device, the file number and the change time of the login manager's file for the user as it was after the enable, which the command compares with that file as it is when it reads the marker, and a reader that finds it absent, unreadable or not of this form takes it as not there",
         ),
         content(
             StoreScope::StateRoot,
