@@ -85,7 +85,7 @@ use std::time::{Duration, Instant};
 use kr_client::shown;
 use kr_client::shown::Shown;
 use kr_ipc::install::{Permit, Written};
-use kr_ipc::paths::EnvironmentPaths;
+use kr_ipc::paths::{EnvironmentPaths, HostPaths};
 use kr_protocol::ids::EnvironmentId;
 use serde::{Deserialize, Serialize};
 
@@ -1431,6 +1431,40 @@ pub fn remove(environment: &EnvironmentPaths, _held: &Lock) -> Result<Removal> {
     removal.removed.push(record_file);
     removal.notes.extend(told(platform::forget(&record)));
     Ok(removal)
+}
+
+/// What taking back the start at login and at boot did.
+pub struct TakenBack {
+    /// What removing the service definition and the one link of the boot enable did.
+    pub removal: Removal,
+    /// What turning lingering off came to, where this installation's record says that it turned it
+    /// on. None where no such record stands.
+    pub lingering: Option<crate::linger::Change>,
+}
+
+/// Takes back, by their records alone, everything the boot choice wrote: the service definition
+/// and the one link of its enable (see [`remove`]), and then lingering where the record says that
+/// kr turned it on and the login manager still holds the file the record names. What a person
+/// set up by hand, or turned on again since, is left as it is. The caller holds the environment's
+/// service lock, which is why it is asked for.
+///
+/// # Errors
+///
+/// Returns what [`remove`] returns, and what the system refused where lingering could not be turned
+/// off, with the record kept so that the command can be run again.
+pub fn take_back(
+    environment: &EnvironmentPaths,
+    held: &Lock,
+    paths: &HostPaths,
+    uid: u32,
+) -> Result<TakenBack> {
+    let removal = remove(environment, held)?;
+    let lingering = if crate::linger::has_record(paths.state_root()) {
+        Some(crate::linger::disable(paths, uid)?)
+    } else {
+        None
+    };
+    Ok(TakenBack { removal, lingering })
 }
 
 /// What removing does where there is no record of a unit: a record of a link with no record of the
