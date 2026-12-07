@@ -1188,6 +1188,14 @@
     },
     {
       "scope": "environment",
+      "path": "restore",
+      "reason": "the list of sessions a restore can start again, with the folder each started in; a file that cannot be read, or that has a field or a version this release does not know, is read as an empty list and written again",
+      "children": [],
+      "opaque": false,
+      "databases": false
+    },
+    {
+      "scope": "environment",
       "path": "secrets",
       "reason": "the secret store's fallback files, one per name, in the secret store's own format",
       "children": [],
