@@ -24,6 +24,8 @@ enum Event {
     Said(String),
     Asked(String, bool),
     Ran(Call),
+    Paused(String),
+    Attached(Call),
 }
 
 /// How the stand-in answers a question.
@@ -64,6 +66,26 @@ impl Stand {
     fn with_terminal(mut self, terminal: &'static str) -> Self {
         self.terminals.push(terminal);
         self
+    }
+
+    /// The commands that were run attached to the terminal, in order.
+    fn attached(&self) -> Vec<Call> {
+        self.events
+            .borrow()
+            .iter()
+            .filter_map(|event| match event {
+                Event::Attached(call) => Some(call.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn pauses(&self) -> usize {
+        self.events
+            .borrow()
+            .iter()
+            .filter(|event| matches!(event, Event::Paused(_)))
+            .count()
     }
 
     fn calls(&self) -> Vec<Call> {
@@ -184,7 +206,19 @@ impl Surface for Stand {
                 ))
             }
             Call::ProfileInstall(terminal) => make(terminal.as_str().to_owned()),
+            Call::Pair => make("pair".to_owned()),
         }
+    }
+
+    fn pause(&self, prompt: &Shown) {
+        self.events
+            .borrow_mut()
+            .push(Event::Paused(prompt.to_string()));
+    }
+
+    fn attach(&self, call: &Call) -> bool {
+        self.events.borrow_mut().push(Event::Attached(call.clone()));
+        !self.failing.contains(call.retry())
     }
 }
 
@@ -232,6 +266,7 @@ impl World {
             root: false,
             macos: false,
             supported: true,
+            in_session: false,
         }
     }
 
@@ -464,6 +499,7 @@ fn call_argument_lists_are_fixed() {
             Call::SkillInstall(Agent::Codex),
             "skill install --agent codex --scope user",
         ),
+        (Call::Pair, "pair"),
         (Call::ProfileStatus, "host terminal-profile status --json"),
         (
             Call::ProfileInstall(terminal),
@@ -539,6 +575,7 @@ fn root_changes_nothing_and_says_so() {
         "no command runs: {:?}",
         stand.calls()
     );
+    assert!(stand.attached().is_empty() && stand.pauses() == 0);
     assert_eq!(stand.questions(), 0);
     assert!(!world.zshrc().exists(), "no profile is made");
     assert_eq!(record, Record::default());
@@ -559,7 +596,7 @@ fn a_system_without_a_host_changes_nothing() {
     host.supported = false;
     let stand = Stand::new(Answers::Defaults);
     let results = execute(&host, &yes(), &stand, &mut Record::default());
-    assert!(stand.calls().is_empty());
+    assert!(stand.calls().is_empty() && stand.attached().is_empty());
     assert!(!world.zshrc().exists());
     assert!(
         results
@@ -591,12 +628,19 @@ fn a_skipped_step_changes_nothing() {
             Call::NetworkJoin => step == Step::Network,
             Call::SkillStatus(_) | Call::SkillInstall(_) => step == Step::Agents,
             Call::ProfileStatus | Call::ProfileInstall(_) => step == Step::Terminal,
+            Call::Pair => step == Step::Pair,
         };
         assert!(
             stand.calls().iter().all(|call| !own(call)),
             "{} ran: {:?}",
             step.id(),
             stand.calls()
+        );
+        assert!(
+            stand.attached().iter().all(|call| !own(call)),
+            "{} ran attached: {:?}",
+            step.id(),
+            stand.attached()
         );
         if step == Step::Path {
             assert!(!world.zshrc().exists(), "the skipped path step wrote");
@@ -611,7 +655,7 @@ fn a_skipped_step_changes_nothing() {
         &stand,
         &mut Record::default(),
     );
-    assert!(stand.calls().is_empty());
+    assert!(stand.calls().is_empty() && stand.attached().is_empty());
     assert_eq!(stand.questions(), 0);
     assert!(!world.zshrc().exists());
 }
@@ -692,8 +736,9 @@ fn each_step_says_what_it_does_before_it_acts() {
                 Call::NetworkJoin => step == Step::Network,
                 Call::SkillStatus(_) | Call::SkillInstall(_) => step == Step::Agents,
                 Call::ProfileStatus | Call::ProfileInstall(_) => step == Step::Terminal,
+                Call::Pair => step == Step::Pair,
             },
-            Event::Said(_) => false,
+            Event::Said(_) | Event::Paused(_) | Event::Attached(_) => false,
         })
     };
     for step in [
@@ -764,7 +809,7 @@ fn the_steps_of_the_next_part_say_so_and_run_nothing() {
     let host = world.with_everything();
     let stand = Stand::new(Answers::Defaults);
     let results = execute(&host, &yes(), &stand, &mut Record::default());
-    for step in [Step::Login, Step::Start, Step::Pair] {
+    for step in [Step::Login, Step::Start] {
         assert!(matches!(outcome(&results, step), Outcome::Later));
     }
     assert!(
@@ -832,5 +877,149 @@ fn the_record_keeps_what_stands() {
     assert!(
         !world.state().join("setup.json.partial").exists(),
         "no partial file stays"
+    );
+}
+
+#[test]
+fn the_pairing_runs_attached_and_setup_reads_how_it_ended() {
+    let world = World::new();
+    let host = world.with_everything();
+    let stand = Stand::new(Answers::Always(true));
+    let results = execute(&host, &asking(), &stand, &mut Record::default());
+    assert_eq!(stand.attached(), [Call::Pair], "the pairing is attached");
+    assert!(
+        !stand.calls().contains(&Call::Pair),
+        "the pairing is never run through the runner that pipes: {:?}",
+        stand.calls()
+    );
+    assert!(matches!(outcome(&results, Step::Pair), Outcome::Done));
+    assert_eq!(stand.pauses(), 1, "setup waits for Enter once");
+    let events = stand.events.borrow();
+    let said = |needle: &str| {
+        events
+            .iter()
+            .position(|event| matches!(event, Event::Said(line) if line.contains(needle)))
+            .unwrap_or_else(|| panic!("{needle} is never said"))
+    };
+    let paused = events
+        .iter()
+        .position(|event| matches!(event, Event::Paused(_)))
+        .expect("a pause");
+    let attached = events
+        .iter()
+        .position(|event| matches!(event, Event::Attached(_)))
+        .expect("an attach");
+    assert!(
+        said("https://reach.kala.to/tester") < paused,
+        "the phone links show before the wait"
+    );
+    assert!(
+        paused < attached,
+        "setup waits before it starts the pairing"
+    );
+    drop(events);
+
+    let failing = Stand::new(Answers::Always(true)).failing("kr pair");
+    let results = execute(&host, &asking(), &failing, &mut Record::default());
+    let pair = outcome(&results, Step::Pair);
+    assert!(pair.fails(), "{pair:?}");
+    assert!(
+        pair.detail()
+            .expect("a detail")
+            .to_string()
+            .contains("kr pair")
+    );
+}
+
+#[test]
+fn yes_and_a_session_stop_before_the_pairing() {
+    let world = World::new();
+    let host = world.with_everything();
+    let stand = Stand::new(Answers::Always(true));
+    let results = execute(&host, &yes(), &stand, &mut Record::default());
+    let pair = outcome(&results, Step::Pair);
+    assert!(
+        matches!(pair, Outcome::Pending(_)) && !pair.fails(),
+        "{pair:?}"
+    );
+    assert!(
+        pair.detail()
+            .expect("a detail")
+            .to_string()
+            .contains("kr pair")
+    );
+    assert!(stand.attached().is_empty() && stand.pauses() == 0);
+
+    let mut host = world.with_everything();
+    host.in_session = true;
+    let stand = Stand::new(Answers::Always(true));
+    let results = execute(&host, &asking(), &stand, &mut Record::default());
+    assert!(matches!(outcome(&results, Step::Pair), Outcome::Pending(_)));
+    assert!(stand.attached().is_empty() && stand.pauses() == 0);
+    assert!(
+        stand
+            .said()
+            .iter()
+            .any(|line| line.contains("outside every session")),
+        "{:?}",
+        stand.said()
+    );
+}
+
+#[test]
+fn the_daemon_starts_before_the_questions_about_start_at_login() {
+    let place = |step: Step| {
+        Step::ALL
+            .iter()
+            .position(|one| *one == step)
+            .expect("a step")
+    };
+    assert!(place(Step::Start) < place(Step::Login));
+    assert!(place(Step::Startup) < place(Step::Start));
+    assert!(place(Step::Login) < place(Step::Pair));
+}
+
+#[test]
+fn the_daily_read_is_explained_before_any_step_runs() {
+    let world = World::new();
+    let all: Vec<&str> = Step::ALL.iter().map(|step| step.id()).collect();
+    for plan in [yes(), skipping(&all)] {
+        let stand = Stand::new(Answers::Defaults);
+        execute(
+            &world.with_everything(),
+            &plan,
+            &stand,
+            &mut Record::default(),
+        );
+        let events = stand.events.borrow();
+        let words = |needle: &str| {
+            events
+                .iter()
+                .position(|event| matches!(event, Event::Said(line) if line.contains(needle)))
+                .unwrap_or_else(|| panic!("{needle} is never said"))
+        };
+        let address = words("the address the read comes from and the time of the request");
+        let stop = words("updates.check");
+        assert!(words("KR_NO_UPDATE_CHECK=1") == stop);
+        let first_step = words("1. ");
+        assert!(address < stop && stop < first_step);
+        assert!(
+            events
+                .iter()
+                .take(first_step)
+                .all(|event| matches!(event, Event::Said(_))),
+            "nothing runs or asks before the words"
+        );
+    }
+    let mut host = world.with_everything();
+    host.root = true;
+    let stand = Stand::new(Answers::Defaults);
+    execute(&host, &yes(), &stand, &mut Record::default());
+    assert!(
+        stand
+            .said()
+            .iter()
+            .all(|line| !line.contains("updates.check")),
+        "a refused run says nothing of the read"
     );
 }

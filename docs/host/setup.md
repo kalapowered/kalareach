@@ -12,8 +12,8 @@ own would not change.
 - It does not run as root. Run as root, it says so, changes nothing, and fails. The files it writes
   are the files of the account that runs it.
 - It does not run on a system without a host. The host runs on macOS and on Linux.
-- It does not pair a phone, install a login item, change the sleep policy or start the daemon in
-  this build. Those steps are listed, print `comes with the next part`, and do nothing.
+- It does not install a login item, change the sleep policy or start the daemon in this build.
+  Those steps are listed, print `comes with the next part`, and do nothing.
 - It never appends to a file outside the person's home folder, and it follows no link that leaves it.
 
 ## The steps
@@ -25,15 +25,30 @@ own would not change.
 | 3 | `shell` | Runs `kr shell install`. | yes | yes |
 | 4 | `startup` | Runs `kr host startup --set standalone`. A start you chose before, `standalone` or `service`, stays as it is. | yes | yes |
 | 5 | `network` | Runs `kr host network --join`. Offline, or behind a proxy that refuses, it prints the command to run later and goes on. | yes | yes |
-| 6 | `login` | Comes with the next part. | none | |
-| 7 | `start` | Comes with the next part. | none | |
+| 6 | `start` | Comes with the next part. The daemon starts before the questions about starting at login. | none | |
+| 7 | `login` | Comes with the next part. | none | |
 | 8 | `agents` | For `claude` and `codex` found on the search path, runs `kr skill install --agent <agent> --scope user`. | one for each agent | yes |
 | 9 | `terminal` | For each supported terminal program that is installed and has no profile, runs `kr host terminal-profile install <terminal>`. | one | **no** |
-| 10 | `pair` | Comes with the next part. | none | |
+| 10 | `pair` | Says how to get the phone app, waits for Enter, then runs `kr pair`. See below. | Enter | |
+
+Before the first step, setup says that an interactive `kr` command reads the update pointer once a
+day, that the site sees the address the read comes from and the time of the request and nothing
+else, and the two ways to stop it: the configuration value `updates.check` set to `off`, or
+`KR_NO_UPDATE_CHECK=1` for one command.
 
 A step that fails does not stop the run. The run ends with a failure status and each failed step
 names the command to run by hand. A network step that could not reach the service is "not done
 yet" and does not fail the run.
+
+## The pairing step
+
+The step prints one line, "Install the KalaReach app on your phone: open
+`https://reach.kala.to/tester` on the phone.", and waits for Enter. Then it runs `kr pair` as one
+child that holds this terminal's own input, output and errors, and reads only how the child ended.
+The word you type and the value the phone shows are typed in `kr pair`, never in setup: nothing is
+piped, no pseudo-terminal stands between, and no output is captured. With `--yes` or `--json`, and
+inside a KalaReach session (`KR_SESSION` or `KR_ATTACHMENT` is set), setup stops before the step and
+prints `kr pair` as the command to run.
 
 ## The profile block
 
@@ -67,6 +82,8 @@ The two marker lines are what a removal finds the block by.
 ## The record
 
 Setup keeps `setup.json` in the host's state directory: the steps whose work stands, each with
-the word of its outcome, and the profile file that holds the block. A removal reads it. A step
-that was declined, skipped or failed leaves no entry, and a missing or unreadable record counts as
-an empty one. The `network` step reads the record to tell a join made earlier by setup.
+the word of its outcome, and the profile file that holds the block. It is a summary for the person
+and for "already done". Nothing removes by it: each integration keeps a record of its own, and a
+removal finds the search path block by its two marker lines. A step that was declined, skipped or
+failed leaves no entry, and a missing or unreadable record counts as an empty one. The `network`
+step reads the record to tell a join made earlier by setup.
