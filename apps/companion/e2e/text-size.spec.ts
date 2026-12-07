@@ -784,7 +784,7 @@ test.describe('at the largest text size on a screen 320 points wide', () => {
       await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
       const field = page.getByLabel('Message this session')
       await field.fill('hello there')
-      const send = page.getByRole('button', { name: 'Send' })
+      const send = page.getByRole('button', { name: 'Send', exact: true })
       const fieldBox = await field.boundingBox()
       const sendBox = await send.boundingBox()
       expect(fieldBox?.width ?? 0, 'the field is wide enough to read what is typed').toBeGreaterThan(150)
