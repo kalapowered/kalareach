@@ -9,10 +9,12 @@
 # release itself; on macOS each program is checked against the release's signature requirement
 # before any of them runs.
 #
-# The whole body is one function, and the last line is one complete brace group around the call, so
-# a download that stops at any byte runs nothing. Run it as your own user, not as root: it writes
-# only below your home directory.
-
+# Everything below is ONE brace group, which opens on the next line and closes on the last. The shell
+# reads to the closing brace before it runs anything, so a download that stops at any byte is an
+# unfinished command and runs nothing: not even a program of the name that a cut leaves. The body
+# is one function inside it. Run it as your own user, not as root: it writes only below your home
+# directory.
+{
 KR_SITE_URL='https://reach.kala.to/tester/latest.json'
 KR_RELEASE_BASE='https://github.com/kalapowered/kalareach/releases/download'
 KR_ROOT_SHA256='a6eb42c12a825ef455b1be3d4494833ba50c219cac30cfdd9712ec5559803438'
@@ -272,6 +274,12 @@ kr_install() {
     # anything of the tree is read or run.
     kr_links=$(find "$kr_tmp/unpacked" -type l -print 2>/dev/null) || refuse "cannot read the unpacked archive."
     [ -z "$kr_links" ] || refuse "the archive holds a symbolic link. Nothing was run."
+    # No release holds a name with a line feed; a name that line-based tools split is refused here,
+    # before any program of the archive runs.
+    kr_lf='
+'
+    kr_odd=$(find "$kr_tmp/unpacked" -name "*$kr_lf*" -print 2>/dev/null) || refuse "cannot read the unpacked archive."
+    [ -z "$kr_odd" ] || refuse "the archive holds a name with a line feed. Nothing was run."
     [ -f "$kr_tree/bin/kr" ] && [ -f "$kr_tree/share/update-root.json" ] || refuse "the archive does not hold bin/kr and share/update-root.json under $kr_top."
 
     kr_root_have=$(sha256_of "$kr_tree/share/update-root.json")
@@ -329,4 +337,5 @@ kr_install() {
     say "The host is installed. To finish, run kr setup in a terminal: \"$kr_kr\" setup"
 }
 
-{ kr_install; }
+kr_install
+}
