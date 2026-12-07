@@ -1,14 +1,18 @@
 /**
- * The computers place of a phone: one card for each paired computer, in plain words, and a computer
- * that is out of contact drawn as offline and never as failed.
+ * The computers place of a phone: one card for each paired computer, in plain words. A card draws
+ * only its own computer's facts, says what a computer is doing no more than this phone knows (a
+ * computer out of contact is offline and never failed; one still being reached has no state; one
+ * that refused says so in its own words), and forgets a computer by that computer's own reference.
  */
 
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { AppProvider } from '../../src/app/state'
 import { fakeHost } from '../../src/host/fake'
-import type { HostRow, OtherHost } from '../../src/host/port'
+import type { HostError, HostPort, HostRow, OtherHost } from '../../src/host/port'
+import { receivedFailure } from '../../src/host/tauri'
 import { MobileHosts } from '../../src/mobile/views/Places'
 
 afterEach(() => {
@@ -35,6 +39,44 @@ const LAPTOP: HostRow = {
   in_contact: false
 }
 
+const REFUSAL: HostError = receivedFailure({
+  code: 'PERMISSION_DENIED',
+  message: 'this device may not read this host',
+  user_action: 'fix_configuration',
+  retry: 'configuration_change'
+})
+
+/** A promise that the case settles when it chooses. */
+function deferred(): { promise: Promise<void>; resolve: () => void; reject: (failure: unknown) => void } {
+  let resolve: () => void = () => undefined
+  let reject: (failure: unknown) => void = () => undefined
+  const promise = new Promise<void>((done, fail) => {
+    resolve = done
+    reject = fail
+  })
+  return { promise, resolve, reject }
+}
+
+function show(port: HostPort, connected = true): void {
+  render(
+    <AppProvider port={port}>
+      <MobileHosts surface="ios" connected={connected} environmentId={null} />
+    </AppProvider>
+  )
+}
+
+/** The cards, in the order they stand. */
+function cardsOf(list: HTMLElement): HTMLElement[] {
+  return Array.from(list.querySelectorAll<HTMLElement>(':scope > li'))
+}
+
+/** The card that says `text`. */
+function cardSaying(list: HTMLElement, text: string): HTMLElement {
+  const found = cardsOf(list).find((each) => (each.textContent ?? '').includes(text))
+  if (found === undefined) throw new Error(`no card says ${text}`)
+  return found
+}
+
 describe('the computers place of a phone', () => {
   it('draws a computer that is out of contact as offline, and never as failed', async () => {
     const { port, controls } = fakeHost()
@@ -50,19 +92,17 @@ describe('the computers place of a phone', () => {
     }
     controls.setPairing({ hosts: [STUDIO, LAPTOP] })
     controls.setOtherHosts([lost])
-    render(
-      <AppProvider port={port}>
-        <MobileHosts surface="ios" connected environmentId={null} />
-      </AppProvider>
-    )
+    show(port)
     const cards = await screen.findByTestId('computer-cards')
     // The words arrive with the read of the other computers; the card's state is checked on its
     // own value as soon as they stand.
     await waitFor(() => {
       expect(cards.textContent).toContain('Offline for 18 minutes')
     })
-    const card = [...cards.querySelectorAll('li')].find((each) => each.textContent?.includes('laptop'))
-    expect(card?.getAttribute('data-status')).toBe('offline')
+    const card = cardSaying(cards, 'laptop')
+    // The pill's own kind, and the card's.
+    expect(within(card).getByTestId('status-pill').getAttribute('data-status')).toBe('offline')
+    expect(card.getAttribute('data-status')).toBe('offline')
     // Nothing on the page is drawn as a failure: not the card, not its pill, not a line of words.
     expect(document.querySelector('[data-status="failed"]')).toBeNull()
     expect(document.querySelector('.danger-text, .btn-danger')).toBeNull()
@@ -71,16 +111,217 @@ describe('the computers place of a phone', () => {
   it('says a computer’s name, system, sessions and state in plain words', async () => {
     const { port, controls } = fakeHost()
     controls.setPairing({ hosts: [STUDIO] })
-    render(
-      <AppProvider port={port}>
-        <MobileHosts surface="ios" connected environmentId={null} />
-      </AppProvider>
-    )
+    show(port)
     const card = await screen.findByTestId('host-in-use')
     await waitFor(() => {
       expect(card).toHaveTextContent('macOS · 3 sessions · In use')
     })
     expect(card).toHaveTextContent('studio')
     expect(card).toHaveTextContent('Connected')
+  })
+
+  // A card draws the connection's facts only where the connection is to that very computer. The
+  // pairing list names the new computer in use first and the connection follows, and in between the
+  // new card says that it is reaching the computer and nothing of the one before.
+  it('draws nothing of another computer on a card while the connection is still to that one', async () => {
+    const { port, controls } = fakeHost()
+    controls.setHostInUse({ kind: 'paired', reference: STUDIO.reference, name: 'studio' })
+    controls.setPairing({ hosts: [STUDIO, LAPTOP] })
+    show(port)
+    const cards = await screen.findByTestId('computer-cards')
+    await waitFor(() => {
+      expect(cards.textContent).toContain('macOS · 3 sessions · In use')
+    })
+
+    // The pairing changes to the laptop; the connection's change is held back.
+    const release = controls.holdPublications()
+    act(() => {
+      controls.setPairing({ hosts: [{ ...STUDIO, in_use: false }, { ...LAPTOP, in_use: true }] })
+    })
+    await waitFor(() => {
+      expect(screen.getByTestId('host-in-use').textContent).toContain('laptop')
+    })
+    const said = screen.getByTestId('host-in-use').textContent ?? ''
+    expect(said.includes('macOS')).toBe(false)
+    expect(said.includes('sessions')).toBe(false)
+    expect(said.includes('Connected')).toBe(false)
+    expect(said).toContain('Reaching laptop')
+
+    // Once the connection follows, the card draws its own facts.
+    act(() => {
+      release()
+    })
+    await waitFor(() => {
+      expect(screen.getByTestId('host-in-use').textContent).toContain('macOS')
+    })
+    expect(screen.getByTestId('host-in-use').textContent).not.toContain('Reaching')
+  })
+
+  // Offline is said only where contact is known to be lost: while the phone still reaches the
+  // computer there is no state, and the card says that it is reaching it.
+  it('says no state while a computer is still being reached', async () => {
+    const { port, controls } = fakeHost()
+    controls.setHostInUse({ kind: 'paired', reference: STUDIO.reference, name: 'studio' })
+    controls.setContact({ state: 'unknown' })
+    controls.setPairing({ hosts: [{ ...STUDIO, in_contact: null }] })
+    show(port, false)
+    const card = await screen.findByTestId('host-in-use')
+    await waitFor(() => {
+      expect(card.textContent).toContain('Reaching studio')
+    })
+    expect(within(card).queryAllByTestId('status-pill')).toHaveLength(0)
+    expect(card.textContent).not.toContain('Offline')
+  })
+
+  it('says that a computer refused, in its own words, and never that it is connected', async () => {
+    const { port, controls } = fakeHost()
+    controls.setHostInUse({ kind: 'paired', reference: STUDIO.reference, name: 'studio' })
+    controls.setContact({ state: 'refused', refusal: REFUSAL, request: 'connection' })
+    controls.setPairing({ hosts: [STUDIO] })
+    show(port)
+    const card = await screen.findByTestId('host-in-use')
+    await waitFor(() => {
+      expect(within(card).queryAllByTestId('status-pill').map((pill) => pill.textContent)).toEqual(['Refused'])
+    })
+    expect(card.textContent).not.toContain('Connected')
+    expect(card.closest('li')?.getAttribute('data-status')).toBe('refused')
+    expect(within(card).getByTestId('host-refusal-words').textContent).toContain('may not read this host')
+  })
+
+  // A computer that refuses its session list reads as an empty list, so a count is drawn only for
+  // the computer in use.
+  it('draws a session count only for the computer in use', async () => {
+    const { port, controls } = fakeHost()
+    controls.setHostInUse({ kind: 'paired', reference: STUDIO.reference, name: 'studio' })
+    controls.setPairing({ hosts: [STUDIO, { ...LAPTOP, in_contact: null }] })
+    controls.setInboxHosts([
+      {
+        reference: LAPTOP.reference,
+        name: 'laptop',
+        inbox_epoch: 1,
+        read_serial: 1,
+        read_at_ms: Date.now(),
+        result: {
+          items: [],
+          more: false,
+          dropped: '0',
+          gaps: [],
+          quiet_hours: null,
+          quiet_hours_provable: true,
+          quiet_now: false
+        },
+        sessions: []
+      }
+    ])
+    show(port)
+    const cards = await screen.findByTestId('computer-cards')
+    await waitFor(() => {
+      expect(cardSaying(cards, 'studio').textContent).toContain('3 sessions')
+    })
+    expect(cardSaying(cards, 'laptop').textContent).not.toContain('session')
+  })
+
+  // A tap that changes the computer shows it, in view, and a second tap waits for the first.
+  it('says that it is reaching a computer after a tap, and ignores a second tap', async () => {
+    const { port, controls } = fakeHost()
+    controls.setPairing({ hosts: [STUDIO, { ...LAPTOP, in_contact: null }] })
+    const gate = deferred()
+    const used: string[] = []
+    show({
+      ...port,
+      hostsUse: async (reference) => {
+        used.push(reference)
+        await gate.promise
+        return port.hostsUse(reference)
+      }
+    })
+    const cards = await screen.findByTestId('computer-cards')
+    await userEvent.click(await within(cards).findByTestId('use-host'))
+    expect(cardSaying(cards, 'laptop').textContent).toContain('Reaching laptop')
+    await userEvent.click(within(cards).getByTestId('use-host'))
+    expect(used).toEqual([LAPTOP.reference])
+
+    // Forget is not available while the computer is reached, and the card says why.
+    await userEvent.click(within(cardSaying(cards, 'studio')).getByTestId('computer-details-toggle'))
+    expect(within(cards).getByTestId('forget-host')).toBeDisabled()
+    expect(within(cards).getByTestId('forget-unavailable').textContent).toContain('laptop')
+
+    await act(async () => {
+      gate.resolve()
+      await gate.promise
+    })
+    await waitFor(() => {
+      expect(controls.usedHosts).toEqual([LAPTOP.reference])
+    })
+  })
+
+  // Two computers with one name are told apart by the first group of their marks.
+  it('shows the first group of the mark beside two computers that have one name', async () => {
+    const { port, controls } = fakeHost()
+    const twin: HostRow = { ...LAPTOP, name: 'studio' }
+    controls.setPairing({ hosts: [STUDIO, twin, { ...LAPTOP, reference: 'office-reference', name: 'office' }] })
+    show(port)
+    const cards = await screen.findByTestId('computer-cards')
+    const notes = within(cards)
+      .getAllByTestId('host-mark-note')
+      .map((each) => each.textContent)
+    expect(notes).toEqual(['3fa9', '41b2'])
+  })
+})
+
+describe('forgetting a computer from its card', () => {
+  const failure = {
+    code: 'RESOURCE_UNAVAILABLE',
+    message: 'This computer could not change its records of hosts.',
+    user_action: 'nothing'
+  }
+
+  /** The cards of two computers with the details of one open. */
+  async function twoComputers(port: HostPort): Promise<HTMLElement> {
+    show(port)
+    return await screen.findByTestId('computer-cards')
+  }
+
+  // Each forget and each failure stands by its own computer's reference: one that is slow does not
+  // stop another card's question, and one that failed shows on its own card, never beside another's.
+  it('keeps each forget and each failure on its own card', async () => {
+    const { port, controls } = fakeHost()
+    controls.setPairing({ hosts: [STUDIO, { ...LAPTOP, in_contact: null }] })
+    const slow = deferred()
+    const cards = await twoComputers({
+      ...port,
+      hostsForget: async (reference) => {
+        if (reference === LAPTOP.reference) await slow.promise
+        return port.hostsForget(reference)
+      }
+    })
+    const laptop = cardSaying(cards, 'laptop')
+    await userEvent.click(within(laptop).getByTestId('computer-details-toggle'))
+    await userEvent.click(await within(laptop).findByTestId('forget-host'))
+    await userEvent.click(await within(laptop).findByTestId('forget-host-confirm'))
+    await within(laptop).findByTestId('forgetting-host')
+
+    // After the second yes the request cannot be taken back: no 'Keep it', no button on the card.
+    expect(within(laptop).queryByTestId('keep-host')).toBeNull()
+    expect(within(laptop).queryByTestId('forget-host-confirm')).toBeNull()
+    expect(within(cardSaying(cards, 'studio')).queryByTestId('forgetting-host')).toBeNull()
+
+    // Another card's question opens while the first forget is still out.
+    const studio = cardSaying(cards, 'studio')
+    await userEvent.click(within(studio).getByTestId('computer-details-toggle'))
+    await userEvent.click(await within(studio).findByTestId('forget-host'))
+    const question = await within(studio).findByTestId('forget-host-ask')
+    expect(within(question).getByTestId('forget-host-confirm')).toHaveAttribute('aria-disabled', 'false')
+
+    // The first computer's failure shows on its own card, outside the details, and not beside the
+    // other computer's question.
+    await act(async () => {
+      slow.reject(failure)
+      await slow.promise.catch(() => undefined)
+    })
+    expect(within(laptop).queryByTestId('forget-host-failure')).not.toBeNull()
+    expect(within(studio).queryByTestId('forget-host-failure')).toBeNull()
+    expect(within(laptop).getByTestId('forget-host-failure').textContent).toContain('could not change its records')
+    expect(controls.forgottenHosts).toEqual([])
   })
 })
