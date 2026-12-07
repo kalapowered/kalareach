@@ -971,6 +971,10 @@ pub struct Inspection {
     /// Whether the manager, asked now, says that the unit is enabled. Only asked where the boot
     /// choice is recorded: a record alone says what was chosen, not what the manager holds.
     pub boot_enabled: bool,
+    /// Whether the host's keys record, read now, no longer names the owner-only directory: a later
+    /// first start chose the keyring. A boot unit then cannot open the keys before someone signs
+    /// in. Only asked where the boot choice is recorded.
+    pub boot_keys_moved: bool,
 }
 
 impl Inspection {
@@ -989,6 +993,7 @@ impl Inspection {
         if self.boot {
             document.set("boot", true);
             document.set("boot_enabled", self.boot_enabled);
+            document.set("boot_keys_moved", self.boot_keys_moved);
         }
         document
     }
@@ -1019,12 +1024,20 @@ impl Inspection {
             }
             (false, _) => "",
         };
+        let keys = if self.boot && self.boot_keys_moved {
+            " The record of where the host keeps its keys no longer names the owner-only directory, \
+             so the unit cannot open the keys when the system starts; kr host startup --set \
+             service takes the boot start back."
+        } else {
+            ""
+        };
         shown!(
-            "{} starts {}; {}{}",
+            "{} starts {}; {}{}{}",
             self.manager.as_str(),
             job,
             found,
-            boot
+            boot,
+            keys
         )
     }
 }
@@ -1079,6 +1092,8 @@ pub fn inspect(
         recorded: record.is_some(),
         boot: record.as_ref().is_some_and(Record::boots),
         boot_enabled,
+        boot_keys_moved: record.as_ref().is_some_and(Record::boots)
+            && Keys::of(environment) != Keys::Directory,
     }))
 }
 
