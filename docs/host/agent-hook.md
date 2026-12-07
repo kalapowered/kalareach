@@ -13,6 +13,9 @@ input that cannot be read, an event it does not know, a missing or unknown agent
 that is being removed, an output that nobody reads or that is closed, and a fault of the command
 itself.
 
+One line is a person's question and not an agent's call: a line with `--help` or `-h` after `hook`
+(before a literal `--`) goes to the command parser, which prints the usage and exits 0.
+
 ## When it does anything
 
 - Without a `KR_SESSION` that parses, it writes `{}` and exits before it opens a file, reads input
@@ -128,12 +131,15 @@ another type than the one it expects counts as absent.
 ## How it ends
 
 One deadline of half a second, counted from the command's first line, covers the release hold, the
-input, the lookup of the worker, the connection and the call. Three threads share the end. The
-thread of the deadline only sleeps and then ends the process, so a read, a write or a lock that
-blocks cannot hold it. One writer thread writes `{}` and a newline through its own copy of the
-output's descriptor, never through the shared one's flags, and ignores a failure: a closed output
-is not an error, and an output that nobody reads costs the answer and not the deadline. The thread
-that does the work runs under a boundary that turns a panic into the same answer.
+input, the lookup of the worker, the connection and the call. Three threads share the end, and the
+thread that started the command only waits for them. The thread of the deadline only sleeps and
+then ends the process, so a read, a write or a lock that blocks cannot hold it. One writer thread
+writes `{}` and a newline through its own copy of the output's descriptor, never through the
+shared one's flags, and ignores a failure: a closed output is not an error, and an output that
+nobody reads costs the answer and not the deadline. The thread that does the work is a new thread
+that no runtime drives, so the command can start its own runtime there on every path, including a
+line that reaches the parser, which runs inside the command's runtime. The work runs under a
+boundary that turns a panic into the same answer.
 
 A call with no session variable takes a few tens of milliseconds, most of it the start of the
 program. A call inside a session whose worker answers takes longer by one connection and one call,
