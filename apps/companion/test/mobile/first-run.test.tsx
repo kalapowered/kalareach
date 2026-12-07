@@ -7,7 +7,7 @@
  * these cases hold the root to is when the application shows, not what is in it.
  */
 
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it } from 'vitest'
 
@@ -75,7 +75,9 @@ function attempt(controls: FakeHostControls, change: Partial<PairingView>): void
 describe('a phone with no host paired', () => {
   it('shows only pairing, with no application, no inbox and no service address', async () => {
     start()
-    expect(await screen.findByRole('heading', { name: 'Pair your computer' })).toBeInTheDocument()
+    await waitFor(() => {
+      expect(screen.queryByRole('heading', { name: 'Pair your computer' })).toBeInTheDocument()
+    })
     expect(screen.getByText('kr pair')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Scan code' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Enter code' })).toBeInTheDocument()
@@ -128,8 +130,10 @@ describe('the value to compare', () => {
     await screen.findByRole('heading', { name: 'Pair your computer' })
     attempt(controls, { state: AWAITING })
     expect(await screen.findByRole('heading', { name: 'Check the value' })).toBeInTheDocument()
-    expect(within(screen.getByTestId('verification-value')).getByText('f3c1')).toBeInTheDocument()
-    expect(within(screen.getByTestId('verification-value')).getByText('46fd')).toBeInTheDocument()
+    const value = screen.queryByTestId('verification-value')
+    expect(value).toBeInTheDocument()
+    expect(value?.textContent).toContain('f3c1')
+    expect(value?.textContent).toContain('46fd')
     expect(
       screen.getByText('Approve this phone on your computer only if it shows the same value.')
     ).toBeInTheDocument()
