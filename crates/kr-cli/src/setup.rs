@@ -363,23 +363,7 @@ impl Surface for Console {
     }
 
     fn confirm(&self, question: &Shown, default_yes: bool) -> bool {
-        let hint = if default_yes { "[Y/n]" } else { "[y/N]" };
-        // Three tries at an answer, and then no: a question has no answer without end.
-        for _ in 0..3 {
-            output::say(&shown!("{} {}", question.clone(), hint));
-            let mut answer = String::new();
-            match std::io::stdin().read_line(&mut answer) {
-                Ok(0) | Err(_) => return false,
-                Ok(_) => {}
-            }
-            match answer.trim().to_ascii_lowercase().as_str() {
-                "" => return default_yes,
-                "y" | "yes" => return true,
-                "n" | "no" => return false,
-                _ => output::say(&Shown::said("Answer y or n.")),
-            }
-        }
-        false
+        answered(&mut std::io::stdin().lock(), question, default_yes)
     }
 
     fn invoke(&self, call: &Call) -> Ran {
@@ -404,10 +388,7 @@ impl Surface for Console {
     }
 
     fn pause(&self, prompt: &Shown) -> bool {
-        output::say(prompt);
-        let mut line = String::new();
-        // Only a line that was read is an Enter: the end of the input and a read error are not.
-        matches!(std::io::stdin().read_line(&mut line), Ok(count) if count > 0)
+        paused(&mut std::io::stdin().lock(), prompt)
     }
 
     fn attach(&self, call: &Call) -> bool {
@@ -420,6 +401,43 @@ impl Surface for Console {
         )
         .ok
     }
+}
+
+/// The next line of `input`, only where it is a whole line: one that ends with a line feed. Text
+/// that is followed by the end of the input, with no line feed, and a read error are no line, so
+/// they are no answer and no Enter.
+fn whole_line(input: &mut impl std::io::BufRead) -> Option<String> {
+    let mut line = String::new();
+    match input.read_line(&mut line) {
+        Ok(count) if count > 0 && line.ends_with('\n') => Some(line),
+        _ => None,
+    }
+}
+
+/// Asks a yes or no question and reads the answer from `input`. A bare return gives the answer
+/// `default_yes`; the end of the input gives no.
+fn answered(input: &mut impl std::io::BufRead, question: &Shown, default_yes: bool) -> bool {
+    let hint = if default_yes { "[Y/n]" } else { "[y/N]" };
+    // Three tries at an answer, and then no: a question has no answer without end.
+    for _ in 0..3 {
+        output::say(&shown!("{} {}", question.clone(), hint));
+        let Some(answer) = whole_line(input) else {
+            return false;
+        };
+        match answer.trim().to_ascii_lowercase().as_str() {
+            "" => return default_yes,
+            "y" | "yes" => return true,
+            "n" | "no" => return false,
+            _ => output::say(&Shown::said("Answer y or n.")),
+        }
+    }
+    false
+}
+
+/// Says a prompt and waits for an Enter: a whole line from `input`, whatever it says.
+fn paused(input: &mut impl std::io::BufRead, prompt: &Shown) -> bool {
+    output::say(prompt);
+    whole_line(input).is_some()
 }
 
 /// How the streams of a child are set.
@@ -566,6 +584,65 @@ fn ask_to_end(child: &std::process::Child) {
 /// A system without signals has no request to end: the child is ended without one.
 #[cfg(not(unix))]
 fn ask_to_end(_child: &std::process::Child) {}
+
+/// The answers that the real reader takes, read from byte slices.
+#[cfg(test)]
+mod reading {
+    use kr_client::shown::Shown;
+
+    use super::{answered, paused, whole_line};
+
+    fn asks(input: &str, default_yes: bool) -> bool {
+        answered(&mut input.as_bytes(), &Shown::said("Go on?"), default_yes)
+    }
+
+    fn pauses(input: &str) -> bool {
+        paused(&mut input.as_bytes(), &Shown::said("Press Enter."))
+    }
+
+    #[test]
+    fn only_a_whole_line_is_a_line() {
+        assert_eq!(whole_line(&mut "y\n".as_bytes()).as_deref(), Some("y\n"));
+        assert_eq!(whole_line(&mut "\n".as_bytes()).as_deref(), Some("\n"));
+        assert_eq!(whole_line(&mut "y".as_bytes()), None);
+        assert_eq!(whole_line(&mut " ".as_bytes()), None);
+        assert_eq!(whole_line(&mut "".as_bytes()), None);
+        assert_eq!(whole_line(&mut [0xff_u8, b'\n'].as_slice()), None);
+    }
+
+    #[test]
+    fn text_with_no_line_feed_is_no_yes_and_no_default() {
+        // 'y' and then the end of the input: no yes.
+        assert!(!asks("y", false));
+        assert!(!asks("y", true));
+        // A space and then the end: not the default answer of a question whose default is yes.
+        assert!(!asks(" ", true));
+        // Nothing and then the end: no.
+        assert!(!asks("", true));
+        // The same text with its line feed is an answer.
+        assert!(asks("y\n", false));
+        assert!(asks(" \n", true));
+        assert!(!asks(" \n", false));
+        assert!(!asks("n\n", true));
+        assert!(!asks("no\n", true));
+    }
+
+    #[test]
+    fn a_question_has_three_tries() {
+        assert!(asks("what\ny\n", false));
+        assert!(!asks("a\nb\nc\ny\n", false));
+        assert!(!asks("what\ny", false));
+    }
+
+    #[test]
+    fn only_a_whole_line_is_an_enter() {
+        assert!(!pauses(""));
+        assert!(!pauses("go"));
+        assert!(!pauses(" "));
+        assert!(pauses("\n"));
+        assert!(pauses("go\n"));
+    }
+}
 
 /// The polite end of a child that outlasts its bound. Each case starts a child of its own from an
 /// absolute path, signals only that child, and waits within a bound.
