@@ -141,6 +141,13 @@ that no runtime drives, so the command can start its own runtime there on every 
 line that reaches the parser, which runs inside the command's runtime. The work runs under a
 boundary that turns a panic into the same answer.
 
+A line that puts a word before `agent hook`, such as the option `--json`, reaches the parser first.
+The steps that every command takes before its own run (the release hold with its wait, the
+admission of an unadmitted copy, the parser itself) are not under the deadline there, and the
+deadline counts from the command's own start. The plain line, `kr agent hook` and the agent's name,
+takes the early entry and has none of those steps. On a parsed line the security library is already
+started, and the command does not start it a second time.
+
 A call with no session variable takes a few tens of milliseconds, most of it the start of the
 program. A call inside a session whose worker answers takes longer by one connection and one call,
 and a worker that never answers costs the whole half second.
