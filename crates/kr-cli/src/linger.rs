@@ -4,7 +4,7 @@
 //! The command reads the setting, turns it on for the user it runs as, and turns it off again only
 //! where its own record says that it turned it on. It never uses `sudo` and never asks for a
 //! password: where the system refuses, it changes nothing and prints the command an administrator
-//! runs. The one place an outside program starts is [`loginctl`], with argument lists made here from
+//! runs. The one place an outside program starts is `loginctl`, with argument lists made here from
 //! fixed words and the user's number.
 
 use std::io::Read as _;
