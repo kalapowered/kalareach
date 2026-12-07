@@ -959,12 +959,15 @@ fn the_fixture_that_leaves_a_process_holding_its_streams() {
 /// How the flood fixtures write: a chunk to each stream they flood, then a pause, until they have
 /// written for `FLOOD_FOR`. That is at most some hundred MiB in all, and the fixture ends by itself:
 /// a helper that does not end it, or does not read it, is shown by a case that fails, not by one
-/// that stands. `FLOOD_SLACK` is how long after `FLOOD_FOR` a write that waits at a full pipe is
-/// given before the fixture ends its own process.
+/// that stands. `FLOOD_SLACK` is how long after a flood's own time (the `how_long` that the fixture
+/// is given: `FLOOD_FOR` for the endless ones, one second for the brief one) a write that waits at
+/// a full pipe is given before the fixture ends its own process. It is long enough that a loaded
+/// machine that stalls a right helper for some seconds does not end the fixture before the helper's
+/// own bound does.
 const FLOOD_CHUNK: usize = 16 * 1024;
 const FLOOD_PAUSE: Duration = Duration::from_millis(1);
 const FLOOD_FOR: Duration = Duration::from_secs(8);
-const FLOOD_SLACK: Duration = Duration::from_secs(1);
+const FLOOD_SLACK: Duration = Duration::from_secs(5);
 
 /// The bound that the flood cases give a fixture, which is well under `FLOOD_FOR`, and how many
 /// bytes of each stream they let the helper keep: far under what the fixture writes within the
