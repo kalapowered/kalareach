@@ -106,7 +106,19 @@ pub async fn run(paths: &HostPaths, direct: bool, json: bool) -> Result<Completi
     };
     live.connection().await?;
     let _lock = take_lock(live.environment.paths.runtime_dir())?;
-    drive(&mut live).await?;
+    completed(drive(&mut live).await)
+}
+
+/// The proof that the host committed a pairing. Only this module makes it, in [`completed`], so that
+/// no other path can ask for the exit status of a committed pairing.
+pub(crate) struct Committed(());
+
+/// The end of a run: a pairing the host committed holds its result through the end of the command,
+/// so that a line which could not be written afterwards does not change the exit status that
+/// `kr setup` reads. Any other end holds nothing.
+fn completed(driven: Result<()>) -> Result<Completion> {
+    driven?;
+    crate::report::hold_committed_result(&Committed(()));
     Ok(Completion::Done)
 }
 
