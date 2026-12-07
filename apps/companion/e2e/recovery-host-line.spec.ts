@@ -609,6 +609,9 @@ for (const largest of [false, true]) {
       await page.emulateMedia({ colorScheme: scheme })
       await page.goto('/harness.html?surface=ios&tab=hosts&scan=both')
       await expect(page.locator('.m-shell')).toBeVisible()
+      // With no computer paired the pairing flow is the place, and it stays the place when a
+      // computer pairs while it shows: the row under test is the flow's own list.
+      await expect(page.getByRole('heading', { name: 'Pair with a host' })).toBeVisible()
       await page.evaluate(() => {
         window.krTestHost?.setPairing({
           hosts: [
