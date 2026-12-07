@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 use kr_cli::setup::path::{self, Added, Choice, Profile, Syntax};
 use kr_cli::setup::plan::{Loaded, Outcome, Plan, Record, Step, Wrote};
-use kr_cli::setup::start::Machine;
+use kr_cli::setup::start::{Machine, battery_in, desktop_named};
 use kr_cli::setup::steps::{Agent, Call, Environment, Host, Ran, Surface, TerminalId, execute};
 use kr_client::shown::Shown;
 use kr_shell_integration::host::startup::HomeLayout;
@@ -37,6 +37,8 @@ enum Answers {
     Defaults,
     /// The same answer to every question.
     Always(bool),
+    /// Yes to a question that holds one of these words, and no to every other.
+    YesTo(&'static [&'static str]),
 }
 
 /// The terminal and this program's own commands, recorded. The stand-in keeps a small world of
@@ -88,6 +90,14 @@ impl Stand {
         self
     }
 
+    /// Starts with `fact` already true in the stand-in's small world: `daemon` (a daemon answers),
+    /// `login`, `boot` (the boot start is chosen), `linger` (lingering is on), `power` (a power
+    /// setting is chosen) or `keys-<word>` (the host's record of where it keeps its keys).
+    fn holding(self, fact: &str) -> Self {
+        self.world.borrow_mut().insert(fact.to_owned());
+        self
+    }
+
     /// The commands that were run attached to the terminal, in order.
     fn attached(&self) -> Vec<Call> {
         self.events
@@ -130,6 +140,9 @@ impl Stand {
                         | Call::StartupShow
                         | Call::SkillStatus(_)
                         | Call::ProfileStatus
+                        | Call::PowerShow
+                        | Call::LoginItemStatus
+                        | Call::LingerStatus
                 )
             })
             .collect()
@@ -174,6 +187,10 @@ impl Surface for Stand {
         match self.answers {
             Answers::Defaults => default_yes,
             Answers::Always(answer) => answer,
+            Answers::YesTo(words) => {
+                let text = question.to_string();
+                words.iter().any(|word| text.contains(word))
+            }
         }
     }
 
@@ -206,11 +223,27 @@ impl Surface for Stand {
                 done("shell")
             )),
             Call::ShellInstall => make("shell".to_owned()),
-            Call::StartupShow => self.answer(if done("startup") {
-                r#"{"ok":true,"startup":{"controller":"standalone"}}"#.to_owned()
-            } else {
-                r#"{"ok":true,"startup":{"controller":null}}"#.to_owned()
-            }),
+            Call::StartupShow => {
+                let controller = if done("startup") {
+                    r#""standalone""#
+                } else {
+                    "null"
+                };
+                let boot_start = ["directory", "keyring", "not_chosen", "unreadable"]
+                    .into_iter()
+                    .find(|word| done(&format!("keys-{word}")))
+                    .map_or(String::new(), |word| {
+                        format!(r#","boot_start":{{"keys":"{word}"}}"#)
+                    });
+                let definition = if done("boot") {
+                    r#","definition":{"boot":true}"#
+                } else {
+                    ""
+                };
+                self.answer(format!(
+                    r#"{{"ok":true,"startup":{{"controller":{controller}{boot_start}{definition}}}}}"#
+                ))
+            }
             Call::StartupStandalone => make("startup".to_owned()),
             Call::NetworkJoin => make("network".to_owned()),
             Call::SkillStatus(agent) => self.answer(format!(
@@ -239,7 +272,10 @@ impl Surface for Stand {
             Call::Restart => make("daemon".to_owned()),
             Call::PowerShow => {
                 if done("daemon") {
-                    self.answer(r#"{"ok":true,"power":{"setting":"off"}}"#.to_owned())
+                    let setting = if done("power") { "mains_only" } else { "off" };
+                    self.answer(format!(
+                        r#"{{"ok":true,"power":{{"setting":"{setting}"}}}}"#
+                    ))
                 } else {
                     Ran::default()
                 }
@@ -640,6 +676,15 @@ fn call_argument_lists_are_fixed() {
             Call::ProfileInstall(terminal),
             "host terminal-profile install iterm2",
         ),
+        (Call::Restart, "host restart"),
+        (Call::PowerShow, "host power --json"),
+        (Call::PowerMains, "host power --set mains_only"),
+        (Call::PowerBattery, "host power --set battery_too"),
+        (Call::LoginItemStatus, "host login-item status --json"),
+        (Call::LoginItemInstall, "host login-item install"),
+        (Call::StartupBoot, "host startup --set service --boot"),
+        (Call::LingerStatus, "host linger --json"),
+        (Call::LingerEnable, "host linger --enable"),
     ];
     for (call, words) in table {
         assert_eq!(call.arguments().join(" "), words, "{call:?}");
@@ -665,6 +710,12 @@ fn each_step_runs_the_fixed_list_of_its_step() {
             "host startup --json",
             "host startup --set standalone",
             "host network --join",
+            // The start reads whether a daemon answers, then starts one.
+            "host power --json",
+            "host restart",
+            // The boot step and the lingering step each read the start.
+            "host startup --json",
+            "host startup --json",
             "skill status --agent claude-code --scope user --json",
             "skill install --agent claude-code --scope user",
             "skill status --agent codex --scope user --json",
@@ -965,24 +1016,371 @@ fn nothing_that_starts_the_host_by_itself_or_changes_power_is_enabled_without_a_
         remote: false,
         uid: 1000,
     };
-    let by_yes = Stand::new(Answers::Defaults);
-    execute(&host, &yes(), &by_yes, &mut Record::default());
-    let by_return = Stand::new(Answers::Defaults);
-    execute(&host, &asking(), &by_return, &mut Record::default());
-    for stand in [&by_yes, &by_return] {
+    // First a host that has chosen the directory for its keys, so that the boot question shows;
+    // then one whose boot start is chosen and lingering is off, so that the lingering question
+    // shows. Every question that can enable something is asked, and its default is no.
+    for held in [&["keys-directory"][..], &["keys-directory", "boot"][..]] {
+        let make = |answers| {
+            held.iter()
+                .fold(Stand::new(answers), |stand, fact| stand.holding(fact))
+        };
+        let by_yes = make(Answers::Defaults);
+        execute(&host, &yes(), &by_yes, &mut Record::default());
+        let by_return = make(Answers::Defaults);
+        execute(&host, &asking(), &by_return, &mut Record::default());
+        assert_eq!(by_yes.questions(), 0, "--yes asks nothing");
+        for stand in [&by_yes, &by_return] {
+            assert!(
+                !stand.actions().iter().any(|call| matches!(
+                    call,
+                    Call::LoginItemInstall
+                        | Call::StartupBoot
+                        | Call::LingerEnable
+                        | Call::PowerMains
+                        | Call::PowerBattery
+                )),
+                "no default answer enables anything: {:?}",
+                stand.actions()
+            );
+        }
+        let enabling: Vec<(String, bool)> = by_return
+            .events
+            .borrow()
+            .iter()
+            .filter_map(|event| match event {
+                Event::Asked(question, default_yes)
+                    if ["sign in", "system starts", "lingering", "awake"]
+                        .iter()
+                        .any(|word| question.contains(word)) =>
+                {
+                    Some((question.clone(), *default_yes))
+                }
+                _ => None,
+            })
+            .collect();
         assert!(
-            !stand.actions().iter().any(|call| matches!(
-                call,
-                Call::LoginItemInstall
-                    | Call::StartupBoot
-                    | Call::LingerEnable
-                    | Call::PowerMains
-                    | Call::PowerBattery
-            )),
-            "no default answer enables anything: {:?}",
-            stand.actions()
+            enabling.len() >= 3,
+            "the login, the boot or lingering, and the power question are all asked: {enabling:?}"
+        );
+        assert!(
+            enabling.iter().all(|(_, default_yes)| !default_yes),
+            "every question that can enable something has the answer no: {enabling:?}"
         );
     }
+}
+
+/// The plan that runs only `kept`, asking each question.
+fn only(kept: &[Step], yes: bool) -> Plan {
+    let skipped: Vec<String> = Step::ALL
+        .into_iter()
+        .filter(|step| !kept.contains(step))
+        .map(|step| step.id().to_owned())
+        .collect();
+    Plan::new(&skipped, yes).expect("a plan")
+}
+
+/// A Linux host with the machine facts given.
+fn linux(world: &World, desktop: bool, battery: bool) -> Host {
+    let mut host = world.host();
+    host.machine = Machine {
+        battery,
+        desktop,
+        remote: false,
+        uid: 1000,
+    };
+    host
+}
+
+#[test]
+fn boot_is_offered_only_where_the_record_names_the_directory() {
+    let world = World::new();
+    let host = linux(&world, false, false);
+    for (fact, offered, pending) in [
+        (Some("keys-directory"), true, false),
+        (Some("keys-keyring"), false, false),
+        (Some("keys-not_chosen"), false, true),
+        (Some("keys-unreadable"), false, true),
+        (None, false, true),
+    ] {
+        let stand = fact.map_or_else(
+            || Stand::new(Answers::Always(true)),
+            |fact| Stand::new(Answers::Always(true)).holding(fact),
+        );
+        let results = execute(
+            &host,
+            &only(&[Step::Boot], false),
+            &stand,
+            &mut Record::default(),
+        );
+        let boot = outcome(&results, Step::Boot);
+        let started = stand.calls().contains(&Call::StartupBoot);
+        assert_eq!(started, offered, "{fact:?}: {:?}", stand.calls());
+        assert_eq!(stand.questions(), usize::from(offered), "{fact:?}");
+        assert_eq!(
+            matches!(boot, Outcome::Pending(_)),
+            pending,
+            "{fact:?}: {boot:?}"
+        );
+        assert_eq!(matches!(boot, Outcome::Done), offered, "{fact:?}: {boot:?}");
+    }
+    // macOS has no boot start and the record is not read at all.
+    let mut mac = linux(&world, true, false);
+    mac.macos = true;
+    let stand = Stand::new(Answers::Always(true)).holding("keys-directory");
+    let results = execute(
+        &mac,
+        &only(&[Step::Boot], false),
+        &stand,
+        &mut Record::default(),
+    );
+    assert!(matches!(outcome(&results, Step::Boot), Outcome::NotNeeded));
+    assert!(stand.calls().is_empty() && stand.questions() == 0);
+}
+
+#[test]
+fn staying_awake_is_asked_only_with_a_battery() {
+    let world = World::new();
+    let stand = Stand::new(Answers::Always(true)).holding("daemon");
+    let results = execute(
+        &linux(&world, false, false),
+        &only(&[Step::Power], false),
+        &stand,
+        &mut Record::default(),
+    );
+    assert!(matches!(outcome(&results, Step::Power), Outcome::NotNeeded));
+    assert!(stand.calls().is_empty() && stand.questions() == 0);
+
+    // With a battery and no daemon that answers, nothing is asked and nothing is set.
+    let stand = Stand::new(Answers::Always(true));
+    let results = execute(
+        &linux(&world, false, true),
+        &only(&[Step::Power], false),
+        &stand,
+        &mut Record::default(),
+    );
+    assert!(matches!(
+        outcome(&results, Step::Power),
+        Outcome::Pending(_)
+    ));
+    assert_eq!(stand.questions(), 0);
+    assert!(
+        !stand.calls().contains(&Call::PowerMains) && !stand.calls().contains(&Call::PowerBattery)
+    );
+
+    // A setting that is already chosen is left alone.
+    let stand = Stand::new(Answers::Always(true))
+        .holding("daemon")
+        .holding("power");
+    let results = execute(
+        &linux(&world, false, true),
+        &only(&[Step::Power], false),
+        &stand,
+        &mut Record::default(),
+    );
+    assert!(matches!(
+        outcome(&results, Step::Power),
+        Outcome::AlreadyDone
+    ));
+    assert_eq!(stand.questions(), 0);
+}
+
+#[test]
+fn power_changes_only_after_a_yes_and_to_the_chosen_value() {
+    let world = World::new();
+    let host = linux(&world, false, true);
+    let power_calls = |answers: Answers, yes_plan: bool| {
+        let stand = Stand::new(answers).holding("daemon");
+        let results = execute(
+            &host,
+            &only(&[Step::Power], yes_plan),
+            &stand,
+            &mut Record::default(),
+        );
+        let changes: Vec<Call> = stand
+            .calls()
+            .into_iter()
+            .filter(|call| matches!(call, Call::PowerMains | Call::PowerBattery))
+            .collect();
+        (
+            changes,
+            stand.questions(),
+            matches!(outcome(&results, Step::Power), Outcome::Declined),
+        )
+    };
+    // No: nothing is set, and the second question is never asked.
+    let (changes, questions, declined) = power_calls(Answers::Always(false), false);
+    assert!(changes.is_empty() && declined, "{changes:?}");
+    assert_eq!(questions, 1);
+    // The bare return and `--yes` are no.
+    let (changes, questions, declined) = power_calls(Answers::Defaults, false);
+    assert!(
+        changes.is_empty() && declined && questions == 1,
+        "{changes:?}"
+    );
+    let (changes, questions, declined) = power_calls(Answers::Defaults, true);
+    assert!(
+        changes.is_empty() && declined && questions == 0,
+        "{changes:?}"
+    );
+    // Yes to the first question only: mains power.
+    let (changes, questions, _) = power_calls(Answers::YesTo(&["Keep this computer awake"]), false);
+    assert_eq!(changes, [Call::PowerMains]);
+    assert_eq!(questions, 2);
+    // Yes to both: the battery too.
+    let (changes, _, _) = power_calls(
+        Answers::YesTo(&["Keep this computer awake", "on its battery"]),
+        false,
+    );
+    assert_eq!(changes, [Call::PowerBattery]);
+}
+
+#[test]
+fn lingering_is_asked_only_where_the_boot_start_is_chosen() {
+    let world = World::new();
+    let linger = |desktop: bool, held: &[&str], answers: Answers, macos: bool| {
+        let mut host = linux(&world, desktop, false);
+        host.macos = macos;
+        let stand = held
+            .iter()
+            .fold(Stand::new(answers), |stand, fact| stand.holding(fact));
+        let results = execute(
+            &host,
+            &only(&[Step::Linger], false),
+            &stand,
+            &mut Record::default(),
+        );
+        let outcome = format!("{:?}", outcome(&results, Step::Linger));
+        (outcome, stand.questions(), stand.calls())
+    };
+    // No boot start, no question and no read of lingering.
+    let (outcome, questions, calls) =
+        linger(false, &["keys-directory"], Answers::Always(true), false);
+    assert_eq!(outcome, "NotNeeded");
+    assert_eq!(questions, 0);
+    assert!(!calls.contains(&Call::LingerStatus) && !calls.contains(&Call::LingerEnable));
+    // macOS has no lingering.
+    let (outcome, questions, _) = linger(true, &["boot"], Answers::Always(true), true);
+    assert_eq!((outcome.as_str(), questions), ("NotNeeded", 0));
+    // A boot start is chosen: asked, on a server and on a desktop host alike; the default is no.
+    for desktop in [false, true] {
+        let (outcome, questions, calls) = linger(desktop, &["boot"], Answers::Defaults, false);
+        assert_eq!(
+            (outcome.as_str(), questions),
+            ("Declined", 1),
+            "desktop {desktop}"
+        );
+        assert!(calls.contains(&Call::LingerStatus) && !calls.contains(&Call::LingerEnable));
+        let (outcome, _, calls) = linger(desktop, &["boot"], Answers::Always(true), false);
+        assert_eq!(outcome, "Done", "desktop {desktop}");
+        assert!(calls.contains(&Call::LingerEnable));
+    }
+    // Already on: left alone, no question.
+    let (outcome, questions, calls) =
+        linger(false, &["boot", "linger"], Answers::Always(true), false);
+    assert_eq!((outcome.as_str(), questions), ("AlreadyDone", 0));
+    assert!(!calls.contains(&Call::LingerEnable));
+}
+
+#[test]
+fn a_refusal_by_the_system_names_the_administrators_command() {
+    let world = World::new();
+    let host = linux(&world, false, false);
+    let stand = Stand::new(Answers::Always(true))
+        .holding("boot")
+        .failing("kr host linger --enable");
+    let results = execute(
+        &host,
+        &only(&[Step::Linger], false),
+        &stand,
+        &mut Record::default(),
+    );
+    let linger = outcome(&results, Step::Linger);
+    assert!(
+        matches!(linger, Outcome::Pending(_)) && !linger.fails(),
+        "{linger:?}"
+    );
+    let said = linger.detail().expect("a detail").to_string();
+    assert!(said.contains("sudo loginctl enable-linger 1000"), "{said}");
+    assert!(
+        stand.calls().iter().all(|call| matches!(
+            call,
+            Call::StartupShow | Call::LingerStatus | Call::LingerEnable
+        )),
+        "{:?}",
+        stand.calls()
+    );
+}
+
+#[test]
+fn the_login_item_is_offered_on_a_desktop_and_a_mac_and_left_alone_where_it_stands() {
+    let world = World::new();
+    let ask = |desktop: bool, macos: bool, held: &[&str]| {
+        let mut host = linux(&world, desktop, false);
+        host.macos = macos;
+        let stand = held
+            .iter()
+            .fold(Stand::new(Answers::Always(true)), |stand, fact| {
+                stand.holding(fact)
+            });
+        let results = execute(
+            &host,
+            &only(&[Step::Login], false),
+            &stand,
+            &mut Record::default(),
+        );
+        (
+            format!("{:?}", outcome(&results, Step::Login)),
+            stand.questions(),
+            stand.calls(),
+            stand.said(),
+        )
+    };
+    let (outcome, questions, calls, _) = ask(false, false, &[]);
+    assert_eq!((outcome.as_str(), questions), ("NotNeeded", 0));
+    assert!(calls.is_empty(), "a server has no login item: {calls:?}");
+    let (outcome, questions, calls, _) = ask(true, false, &[]);
+    assert_eq!((outcome.as_str(), questions), ("Done", 1));
+    assert!(calls.contains(&Call::LoginItemInstall));
+    let (outcome, questions, calls, said) = ask(true, true, &[]);
+    assert_eq!((outcome.as_str(), questions), ("Done", 1));
+    assert!(calls.contains(&Call::LoginItemInstall));
+    assert!(
+        said.iter()
+            .any(|line| line.contains("only while someone is signed in")),
+        "{said:?}"
+    );
+    let (outcome, questions, calls, _) = ask(true, true, &["login"]);
+    assert_eq!((outcome.as_str(), questions), ("AlreadyDone", 0));
+    assert!(!calls.contains(&Call::LoginItemInstall));
+}
+
+#[test]
+fn the_machine_facts_are_read_from_what_the_system_names() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let supply = |name: &str, kind: &str, scope: Option<&str>| {
+        let one = dir.path().join(name);
+        fs::create_dir_all(&one).expect("a supply");
+        fs::write(one.join("type"), format!("{kind}\n")).expect("a type");
+        if let Some(scope) = scope {
+            fs::write(one.join("scope"), format!("{scope}\n")).expect("a scope");
+        }
+    };
+    assert!(
+        !battery_in(&dir.path().join("missing")),
+        "no folder, no battery"
+    );
+    assert!(!battery_in(dir.path()), "an empty folder holds no battery");
+    supply("AC", "Mains", None);
+    supply("hid-mouse", "Battery", Some("Device"));
+    assert!(!battery_in(dir.path()), "mains and a mouse are no battery");
+    supply("BAT0", "Battery", Some("System"));
+    assert!(battery_in(dir.path()), "a system battery is one");
+    assert!(desktop_named(true, false, None));
+    assert!(desktop_named(false, true, None));
+    assert!(desktop_named(false, false, Some("wayland")));
+    assert!(desktop_named(false, false, Some("x11")));
+    assert!(!desktop_named(false, false, Some("tty")));
+    assert!(!desktop_named(false, false, None));
 }
 
 #[test]
