@@ -4104,9 +4104,12 @@ async fn a_signal_from_a_caller_outside_the_session_is_refused_and_changes_nothi
     let wired = wired("sleep 120").await;
     let params = a_wait(&wired);
 
-    let refused = send_a_signal(&wired, &params)
-        .await
-        .expect_err("a caller outside the session is refused");
+    let answer = send_a_signal(&wired, &params).await;
+    assert!(
+        answer.is_err(),
+        "a caller outside the session is refused, not taken: {answer:?}"
+    );
+    let refused = answer.expect_err("refused");
     assert_eq!(refused.code, ErrorCode::NotInKrSession, "{refused:?}");
 
     let profile = kr_protocol::broker::LaunchProfile {
