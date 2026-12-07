@@ -199,25 +199,24 @@ impl Setup {
             .expect("the command runs")
     }
 
-    /// Runs `kr --json skill <arguments>` and returns its document, which must say it succeeded.
-    fn skill(&self, arguments: &[&str]) -> Value {
+    /// Runs `kr --json skill <arguments>` and returns its document, whatever it says about `ok`.
+    fn skill_document(&self, arguments: &[&str]) -> Value {
         let mut all = vec!["--json", "skill"];
         all.extend_from_slice(arguments);
         let output = self.kr(&all);
-        assert!(
-            output.status.success(),
-            "kr {} failed: {}{}",
-            all.join(" "),
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let document: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
+        serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
             panic!(
-                "kr {} printed a JSON document ({error}): {}",
+                "kr {} printed a JSON document ({error}): {}{}",
                 all.join(" "),
-                String::from_utf8_lossy(&output.stdout)
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
             )
-        });
+        })
+    }
+
+    /// Runs `kr --json skill <arguments>` and returns its document, which must say it succeeded.
+    fn skill(&self, arguments: &[&str]) -> Value {
+        let document = self.skill_document(arguments);
         assert_eq!(document["ok"], true, "{document}");
         document
     }
@@ -279,8 +278,22 @@ async fn the_commands_install_report_and_remove_the_skill_at_both_scopes() {
     ];
     let installed_user = setup.skill(&[&["install"][..], &user[..]].concat());
     let installed_project = setup.skill(&[&["install"][..], &in_project[..]].concat());
+    // The copy of `kr` this test runs is not a release of an install store, so no hook line can
+    // name it for good: the install writes no hook element and says so in words about the hooks,
+    // which is why the user-scope installation is not finished. Codex has no hook yet.
+    assert_eq!(installed_user["install"]["finished"], false);
+    let hook_notes = installed_user["install"]["unresolved"]
+        .as_array()
+        .expect("unresolved");
+    assert_eq!(hook_notes.len(), 1, "{installed_user}");
+    let hook_note = hook_notes[0].as_str().expect("a sentence");
+    assert!(
+        hook_note.contains("not an installed release of a store")
+            && hook_note.contains("no hook element is written"),
+        "{hook_note}"
+    );
+    assert_eq!(installed_project["install"]["finished"], true);
     for installed in [&installed_user["install"], &installed_project["install"]] {
-        assert_eq!(installed["finished"], true, "{installed}");
         assert_eq!(installed["already_installed"], false, "{installed}");
         assert!(
             installed["operations"]
@@ -329,46 +342,32 @@ async fn the_commands_install_report_and_remove_the_skill_at_both_scopes() {
     let codex = std::fs::read_to_string(setup.project.join(".codex/config.toml")).expect("reads");
     assert!(codex.contains("[mcp_servers.kalareach]"), "{codex}");
     assert!(codex.contains("# a comment somebody wrote"), "{codex}");
-    // The agent's settings hold their hook first and one element of ours for each hooked event,
-    // each running the absolute `kr` beside the daemon through the fixed shell line.
-    let settings = json_document(&setup.home.join(".claude/settings.json"));
-    assert_eq!(settings["model"], "theirs");
+    // The agent's settings are as the person wrote them, every byte: no element names this copy.
     assert_eq!(
-        settings["hooks"]["Stop"][0]["hooks"][0]["command"],
-        "their-hook"
+        std::fs::read_to_string(setup.home.join(".claude/settings.json")).expect("reads"),
+        own_settings,
+        "a build outside a store writes no hook element"
     );
-    let program = std::fs::canonicalize(&setup.kr)
-        .expect("the copied kr is there")
-        .display()
-        .to_string();
-    let line = format!(
-        "/bin/sh -c \"'{program}' agent hook claude-code >/dev/null 2>&1; echo '{{}}' 2>/dev/null; exit 0\""
-    );
-    for event in ["PermissionRequest", "Stop", "SessionEnd"] {
-        let elements = settings["hooks"][event].as_array().expect("an array");
-        let ours: Vec<&Value> = elements
-            .iter()
-            .filter(|element| element["hooks"][0]["command"] == line.as_str())
-            .collect();
-        assert_eq!(ours.len(), 1, "{event}: {settings}");
-        assert_eq!(
-            ours[0]["hooks"][0]["timeout"],
-            if event == "SessionEnd" { 1 } else { 5 }
-        );
-    }
 
-    // The status prints the removal record, which is exactly what each installation did.
-    let status_user = setup.skill(&[&["status"][..], &user[..]].concat());
+    // The status prints the removal record, which is exactly what each installation did, and it
+    // reads the user-scope installation as not complete for want of its hooks.
+    let status_user = setup.skill_document(&[&["status"][..], &user[..]].concat());
     let status_project = setup.skill(&[&["status"][..], &in_project[..]].concat());
+    assert_eq!(status_user["ok"], false, "{status_user}");
+    let user_drift = status_user["status"]["drift"].as_array().expect("drift");
+    assert_eq!(user_drift.len(), 1, "{status_user}");
+    assert!(
+        user_drift[0]
+            .as_str()
+            .is_some_and(|note| note.contains("not an installed release of a store")
+                && note.contains("no hook element is written")),
+        "{status_user}"
+    );
     for (status, installed) in [
         (&status_user["status"], &installed_user["install"]),
         (&status_project["status"], &installed_project["install"]),
     ] {
         assert_eq!(status["installed"], true, "{status}");
-        assert!(
-            status["drift"].as_array().expect("drift").is_empty(),
-            "{status}"
-        );
         assert!(
             status["files"]
                 .as_array()
@@ -447,32 +446,58 @@ async fn the_commands_install_report_and_remove_the_skill_at_both_scopes() {
     }
 }
 
-/// A hook in the agent's settings that runs `kr agent hook` and that this host did not write stops the
-/// installation, with words, and leaves the file and the tree as they were.
+/// A copy of `kr` outside an install store writes no hook element beside the person's own hook
+/// that runs `kr agent hook`, which stays as it is, while the installation still writes the skill
+/// and the tool server entry: the hooks alone stop, with words, and the removal leaves the
+/// person's element where it is.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_installation_refuses_a_hook_this_host_did_not_write_and_changes_nothing() {
+async fn a_build_outside_a_store_stops_the_hooks_alone_and_leaves_the_persons_hook() {
     let setup = Setup::start().await;
     let foreign = "{\"hooks\":{\"Stop\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"/usr/local/bin/kr agent hook claude-code\"}]}]}}";
     std::fs::create_dir_all(setup.home.join(".claude")).expect("a directory");
     std::fs::write(setup.home.join(".claude/settings.json"), foreign).expect("writes");
-    let output = setup.kr(&[
-        "skill",
-        "install",
-        "--agent",
-        "claude-code",
-        "--scope",
-        "user",
-    ]);
-    assert!(!output.status.success());
-    let said = format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
+    let installed = setup.skill(&["install", "--agent", "claude-code", "--scope", "user"]);
+    let notes = installed["install"]["unresolved"]
+        .as_array()
+        .expect("unresolved");
+    assert_eq!(notes.len(), 1, "{installed}");
+    assert!(
+        notes[0]
+            .as_str()
+            .is_some_and(|note| note.contains("no hook element is written")),
+        "{installed}"
     );
-    assert!(said.contains("kr agent hook"), "{said}");
+    assert_eq!(
+        std::fs::read_to_string(setup.home.join(".claude/settings.json")).expect("reads"),
+        foreign,
+        "the person's element stays, byte for byte, and none is written beside it"
+    );
+    assert!(
+        setup
+            .home
+            .join(".claude/skills/kalareach-contact/SKILL.md")
+            .is_file(),
+        "the skill is installed"
+    );
+    let configuration = json_document(&setup.home.join(".claude.json"));
+    assert_eq!(
+        configuration["mcpServers"]["kalareach"]["args"],
+        serde_json::json!(["agent-tools", "--stdio"]),
+        "the tool server entry is written"
+    );
+
+    // The removal takes the rest away and leaves the person's element where it is.
+    let removed = setup.skill(&["remove", "--agent", "claude-code", "--scope", "user"]);
+    assert!(
+        removed["remove"]["retained"]
+            .as_array()
+            .expect("retained")
+            .is_empty(),
+        "{removed}"
+    );
+    assert!(!setup.home.join(".claude/skills/kalareach-contact").exists());
     assert_eq!(
         std::fs::read_to_string(setup.home.join(".claude/settings.json")).expect("reads"),
         foreign
     );
-    assert!(!setup.home.join(".claude/skills").exists());
 }
