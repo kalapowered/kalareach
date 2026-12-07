@@ -684,7 +684,9 @@ describe('a guest, whose pairing holds no view of any session (KR-REQ-25.28)', (
 
     const shared = await screen.findByTestId('shared-with-you')
     expect(within(shared).getByText('Session 3 · Studio')).toBeInTheDocument()
-    expect(await screen.findByRole('heading', { name: 'On this computer' })).toBeInTheDocument()
+    // The computer in use heads its own sessions by its name, never by a word that reads as the phone.
+    expect(await screen.findByRole('heading', { name: 'Studio' })).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'On this computer' })).toBeNull()
     expect(screen.getByText('Session 1')).toBeInTheDocument()
     expect(screen.queryByText('Nothing is shared with this phone.')).toBeNull()
   })
