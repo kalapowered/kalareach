@@ -17,7 +17,9 @@
  */
 
 import {
+  createContext,
   useCallback,
+  useContext,
   useEffect,
   useId,
   useRef,
@@ -38,6 +40,7 @@ import {
   type HostRow,
   type IntakeView,
   type InvitationSummary,
+  type PairedHostView,
   type PairingFailure,
   type PairingView
 } from '../host/port'
@@ -79,13 +82,21 @@ interface Stopping {
  * line that says why. It is not disabled, because a disabled button loses the focus a keyboard or a
  * screen reader is on.
  */
-interface StopControl {
+export interface StopControl {
   readonly 'aria-disabled': boolean
   readonly 'aria-describedby'?: string
 }
 
 /** Which of the column's states is showing. */
-type Screen = 'entry' | 'pasted' | 'working' | 'awaiting' | 'reconnecting' | 'paired' | 'ended'
+export type PairingScreen =
+  | 'entry'
+  | 'pasted'
+  | 'working'
+  | 'awaiting'
+  | 'reconnecting'
+  | 'paired'
+  | 'ended'
+type Screen = PairingScreen
 
 function screenOf(view: PairingView): Screen {
   switch (view.state.state) {
@@ -130,6 +141,101 @@ function capitalised(words: string): string {
   return words.charAt(0).toUpperCase() + words.slice(1)
 }
 
+/** What a paired host lets this device do, as the column's paired state says it. */
+function pairedSentence(host: PairedHostView, thisDevice: string): string {
+  const name = host.name ?? 'your host'
+  return host.owner
+    ? `${capitalised(thisDevice)} is an owner of ${name}. It will ask you to confirm changes there.`
+    : `${capitalised(thisDevice)} can ${host.authority} on ${name}${until(host.grant_expires_at_ms)}.`
+}
+
+/** What a pasted invitation is, as the person is told before it is used. */
+function invitationSummary(
+  invitation: InvitationSummary,
+  thisDevice: string,
+  now: number
+): ReactNode {
+  if (invitation.mode === 'direct') {
+    const expires =
+      invitation.expires_at_ms !== null
+        ? ` It expires in ${timeLeft(invitation.expires_at_ms, now).replace(' left', '')}.`
+        : ''
+    return `Invitation from a host on this network. If approved, ${thisDevice} can ${invitation.authority ?? 'view sessions'}${until(invitation.grant_expires_at_ms)}.${expires}`
+  }
+  return (
+    <>
+      Code for a host that uses{' '}
+      {invitation.origin_host === null ? 'another service' : <TechnicalWord text={invitation.origin_host} />}.
+    </>
+  )
+}
+
+/**
+ * What a screen that is drawn in place of the column is given: what to show, and the handlers to
+ * call. It is no way to set the attempt's state, to skip a check or to mark a host as paired: every
+ * call goes to native code through the same handlers the column's own controls use, and the state
+ * the screen shows is the state native code reports.
+ */
+export interface PairingModel {
+  readonly view: PairingView
+  readonly screen: PairingScreen
+  /** The service the attempt goes through, by its host name. */
+  readonly service: string
+  /** Where this device brings an invitation in from first. */
+  readonly reading: Reading
+  /** The time the countdown is measured against. */
+  readonly now: number
+  /** Said once when the last minute of a wait begins, and empty otherwise. */
+  readonly announcement: string
+  /** What an approval would let this device do, as one sentence, while the host is asked. */
+  readonly grantLine: string | null
+  /** What the host lets this device do, once it has confirmed. */
+  readonly pairedLine: string | null
+  /** What a pasted invitation is, while one is held. */
+  readonly invitationLine: ReactNode
+  /** The one line that says what native code is doing while it works. */
+  readonly workingLine: string
+  readonly stopControl: StopControl
+  /** Whether a scanner, a picker or the pasteboard is being asked now. */
+  readonly taking: boolean
+  /** The kind of failure that bringing an invitation in ended with, and where it was brought from. */
+  readonly intakeFailure: { readonly kind: WaitlessKind; readonly from: Reading } | null
+  /** What is wrong with the typed code, or null. */
+  readonly codeError: string | null
+  /** What the code field is given. */
+  readonly codeField: {
+    readonly value: string
+    readonly onChange: (typed: string) => void
+    readonly onCompositionStart: () => void
+    readonly onCompositionEnd: (typed: string) => void
+  }
+  /** Whether the typed code is complete enough to send. */
+  readonly codeIsComplete: boolean
+  readonly scan: () => void
+  readonly choosePhoto: () => void
+  readonly paste: () => void
+  /** Checks the typed code and sends it. */
+  readonly pair: () => void
+  /** Sends the pasted invitation that is held. */
+  readonly pairInvitation: () => void
+  /** Ends the wait for the host, as the column's own control does. */
+  readonly stopWaiting: () => void
+  /** Ends the attempt that has finished, and goes on with `afterwards` when native code has answered. */
+  readonly finish: (afterwards?: () => void) => void
+  /** Does what a failure's next action says. */
+  readonly next: (action: NextAction) => void
+  readonly openSettings: () => void
+}
+
+const PairingModelContext = createContext<PairingModel | null>(null)
+
+/** What the column holds, for the screens that `drawn` puts in its place. */
+export function usePairingModel(): PairingModel {
+  const model = useContext(PairingModelContext)
+  if (model === null) throw new Error('usePairingModel is read outside a pairing flow that draws')
+  return model
+}
+
 /**
  * The pairing screen's column.
  *
@@ -143,7 +249,8 @@ export function PairingFlow({
   forgetHost,
   notifications,
   focusTheField = true,
-  device = 'computer'
+  device = 'computer',
+  drawn
 }: {
   readonly chooseHost?: (reference: string) => Promise<void>
   readonly forgetHost?: (reference: string) => Promise<void>
@@ -157,6 +264,11 @@ export function PairingFlow({
   readonly focusTheField?: boolean
   /** What the person calls the device the application runs on, in the words that name it. */
   readonly device?: 'phone' | 'computer'
+  /**
+   * What to draw in place of the column. The state, the checks and the calls to native code stay
+   * here; what is drawn reads what to show and the handlers to call with `usePairingModel`.
+   */
+  readonly drawn?: ReactNode
 } = {}): ReactNode {
   const { port, say } = useApp()
   const [view, setView] = useState<PairingView | null>(null)
@@ -316,6 +428,19 @@ export function PairingFlow({
         ? STOP_LATE_WORDS
         : STOPPING_WORDS
 
+  const startComposing = () => {
+    setComposing(true)
+  }
+  const endComposing = (typed: string) => {
+    setComposing(false)
+    setCodeError(codeProblem(typed))
+  }
+  const typeCode = (typed: string) => {
+    setCode(typed)
+    // An input method's text is checked once its composition ends, not before.
+    if (!composing) setCodeError(codeProblem(typed))
+  }
+
   const pair = () => {
     const problem = codeProblem(code)
     if (problem !== null || !codeComplete(code)) {
@@ -325,6 +450,13 @@ export function PairingFlow({
     setCodeError(null)
     port.pairingStartCode(code).catch((error: unknown) => {
       setCodeError(failureMessage(error))
+    })
+  }
+
+  // The invitation held from the pasteboard is sent as it is read in native code.
+  const pairInvitation = () => {
+    port.pairingStartRead().catch((error: unknown) => {
+      say(failureMessage(error), 'danger')
     })
   }
 
@@ -406,6 +538,15 @@ export function PairingFlow({
     }
   }
 
+  // What the control that ends a wait does: the typed code goes, the attempt stops, and the person
+  // is told what the host still holds.
+  const stopWaiting = () => {
+    setCode('')
+    stop(() => {
+      say('Stopped. The host keeps the request until it expires or the owner declines it.')
+    })
+  }
+
   if (view === null) {
     // The records could not be read, or opened at all: the words are native code's own, and say
     // what does not work, why, and what to do. They stay in place of the column, because there is
@@ -420,6 +561,46 @@ export function PairingFlow({
         </section>
       </div>
     ) : null
+  }
+
+  if (drawn !== undefined) {
+    const model: PairingModel = {
+      view,
+      screen: screen ?? 'entry',
+      service,
+      reading,
+      now,
+      announcement,
+      grantLine:
+        view.state.state === 'awaiting_approval'
+          ? `If approved, ${thisDevice} can ${view.state.authority}${until(view.state.grant_expires_at_ms)}.`
+          : null,
+      pairedLine:
+        view.state.state === 'paired' ? pairedSentence(view.state.host, thisDevice) : null,
+      invitationLine: view.invitation ? invitationSummary(view.invitation, thisDevice, now) : null,
+      workingLine: workingLine(view.state),
+      stopControl,
+      taking,
+      intakeFailure: pasteFailure === null ? null : { kind: pasteFailure, from: failedFrom },
+      codeError,
+      codeField: {
+        value: code,
+        onChange: typeCode,
+        onCompositionStart: startComposing,
+        onCompositionEnd: endComposing
+      },
+      codeIsComplete: codeComplete(code),
+      scan,
+      choosePhoto,
+      paste,
+      pair,
+      pairInvitation,
+      stopWaiting,
+      finish: stop,
+      next,
+      openSettings
+    }
+    return <PairingModelContext.Provider value={model}>{drawn}</PairingModelContext.Provider>
   }
 
   return (
@@ -468,17 +649,12 @@ export function PairingFlow({
                 enterKeyHint="go"
                 aria-invalid={codeError !== null}
                 aria-describedby={codeError !== null ? 'pairing-code-problem' : undefined}
-                onCompositionStart={() => {
-                  setComposing(true)
-                }}
+                onCompositionStart={startComposing}
                 onCompositionEnd={(event) => {
-                  setComposing(false)
-                  setCodeError(codeProblem(event.currentTarget.value))
+                  endComposing(event.currentTarget.value)
                 }}
                 onChange={(event) => {
-                  setCode(event.target.value)
-                  // An input method's text is checked once its composition ends, not before.
-                  if (!composing) setCodeError(codeProblem(event.target.value))
+                  typeCode(event.target.value)
                 }}
               />
               {codeError !== null ? (
@@ -594,11 +770,7 @@ export function PairingFlow({
           invitation={view.invitation}
           heading={heading}
           now={now}
-          onPair={() => {
-            port.pairingStartRead().catch((error: unknown) => {
-              say(failureMessage(error), 'danger')
-            })
-          }}
+          onPair={pairInvitation}
           onCancel={() => {
             stop()
           }}
@@ -636,12 +808,7 @@ export function PairingFlow({
             <Button
               data-testid="stop-waiting"
               {...stopControl}
-              onClick={() => {
-                setCode('')
-                stop(() => {
-                  say('Stopped. The host keeps the request until it expires or the owner declines it.')
-                })
-              }}
+              onClick={stopWaiting}
             >
               Stop waiting
             </Button>
@@ -662,12 +829,7 @@ export function PairingFlow({
             <Button
               data-testid="stop-waiting"
               {...stopControl}
-              onClick={() => {
-                setCode('')
-                stop(() => {
-                  say('Stopped. The host keeps the request until it expires or the owner declines it.')
-                })
-              }}
+              onClick={stopWaiting}
             >
               Stop waiting
             </Button>
@@ -681,9 +843,7 @@ export function PairingFlow({
             Paired with {view.state.host.name ?? 'your host'}
           </h1>
           <p data-testid="paired-line">
-            {view.state.host.owner
-              ? `${capitalised(thisDevice)} is an owner of ${view.state.host.name ?? 'your host'}. It will ask you to confirm changes there.`
-              : `${capitalised(thisDevice)} can ${view.state.host.authority} on ${view.state.host.name ?? 'your host'}${until(view.state.host.grant_expires_at_ms)}.`}
+            {pairedSentence(view.state.host, thisDevice)}
           </p>
           <div className="row">
             <Button
@@ -850,18 +1010,7 @@ function Pasted({
       <Card>
         <div className="card-body">
           <p data-testid="invitation-summary">
-            {invitation.mode === 'direct'
-              ? `Invitation from a host on this network. If approved, ${thisDevice} can ${invitation.authority ?? 'view sessions'}${until(invitation.grant_expires_at_ms)}.${
-                  invitation.expires_at_ms !== null
-                    ? ` It expires in ${timeLeft(invitation.expires_at_ms, now).replace(' left', '')}.`
-                    : ''
-                }`
-              : (
-                  <>
-                    Code for a host that uses{' '}
-                    {invitation.origin_host === null ? 'another service' : <TechnicalWord text={invitation.origin_host} />}.
-                  </>
-                )}
+            {invitationSummary(invitation, thisDevice, now)}
           </p>
         </div>
         <div className="card-footer">
