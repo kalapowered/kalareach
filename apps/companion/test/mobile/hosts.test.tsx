@@ -190,6 +190,8 @@ describe('forgetting a host on a phone', () => {
     await openDetails()
     expect(controls.forgottenHosts).toEqual([])
     await userEvent.click(await screen.findByTestId('forget-host'))
+    // One press only asks: nothing is removed before the confirmation.
+    expect(controls.forgottenHosts).toEqual([])
     const question = await screen.findByTestId('forget-host-ask')
     expect(question).toHaveTextContent('Forget studio?')
     // What is true now: the host keeps any access it still gives this phone, and the phone does
