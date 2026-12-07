@@ -235,8 +235,8 @@ describe('pairing with a host', () => {
       { kind: 'host_unreachable', tries_left: 4, invitation_spent: true },
       'Start again'
     ],
-    ['an owner who declined this device', { kind: 'declined', tries_left: 3 }, 'Done'],
-    ['an owner who withdrew the invitation', { kind: 'withdrawn', tries_left: 3 }, 'Done'],
+    ['an owner who declined this device', { kind: 'declined', tries_left: 3 }, 'Close'],
+    ['an owner who withdrew the invitation', { kind: 'withdrawn', tries_left: 3 }, 'Close'],
     [
       'a host that ended the invitation for too many wrong codes',
       { kind: 'host_tries_used', tries_left: 3 },
