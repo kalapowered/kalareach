@@ -39,6 +39,9 @@ enum Route {
     BodyAndMore(Vec<u8>, u64),
     /// Answers with a redirect to this address.
     Redirect(String),
+    /// Sends this body whole, after noting whether this path still exists: a folder that an
+    /// earlier run left, which the run is to have removed before it asks for the archive.
+    BodyChecking(Vec<u8>, std::path::PathBuf),
 }
 
 /// A server on loopback for the pointer and the archives, that records what it was asked for.
@@ -47,6 +50,8 @@ struct PointerServer {
     asked: Arc<Mutex<Vec<String>>>,
     routes: Arc<Mutex<Vec<(String, Route)>>>,
     sent: Arc<AtomicU64>,
+    /// Whether a path that a `BodyChecking` route watches still existed when it was asked for.
+    left_standing: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
 }
 
@@ -57,6 +62,7 @@ impl PointerServer {
         let asked = Arc::new(Mutex::new(Vec::new()));
         let routes = Arc::new(Mutex::new(Vec::new()));
         let sent = Arc::new(AtomicU64::new(0));
+        let left_standing = Arc::new(AtomicBool::new(false));
         let stop = Arc::new(AtomicBool::new(false));
         let (seen, known, counted, stopped) = (
             Arc::clone(&asked),
@@ -64,6 +70,7 @@ impl PointerServer {
             Arc::clone(&sent),
             Arc::clone(&stop),
         );
+        let noted = Arc::clone(&left_standing);
         std::thread::spawn(move || {
             for connection in listener.incoming() {
                 if stopped.load(Ordering::SeqCst) {
@@ -72,9 +79,13 @@ impl PointerServer {
                 let Ok(connection) = connection else {
                     continue;
                 };
-                let (seen, known, counted) =
-                    (Arc::clone(&seen), Arc::clone(&known), Arc::clone(&counted));
-                std::thread::spawn(move || serve(connection, &seen, &known, &counted));
+                let (seen, known, counted, noted) = (
+                    Arc::clone(&seen),
+                    Arc::clone(&known),
+                    Arc::clone(&counted),
+                    Arc::clone(&noted),
+                );
+                std::thread::spawn(move || serve(connection, &seen, &known, (&counted, &noted)));
             }
         });
         Self {
@@ -82,8 +93,14 @@ impl PointerServer {
             asked,
             routes,
             sent,
+            left_standing,
             stop,
         }
+    }
+
+    /// Whether the path of a `BodyChecking` route still existed when its address was asked for.
+    fn left_standing(&self) -> bool {
+        self.left_standing.load(Ordering::SeqCst)
     }
 
     /// The address of `path` on this server.
@@ -91,11 +108,11 @@ impl PointerServer {
         format!("http://127.0.0.1:{}{path}", self.port)
     }
 
+    /// Answers `path` with `route`, in place of an answer it had.
     fn route(&self, path: &str, route: Route) {
-        self.routes
-            .lock()
-            .expect("a lock")
-            .push((path.to_owned(), route));
+        let mut routes = self.routes.lock().expect("a lock");
+        routes.retain(|(named, _)| named != path);
+        routes.push((path.to_owned(), route));
     }
 
     /// Every path the server was asked for, in order.
@@ -135,7 +152,7 @@ fn serve(
     mut connection: TcpStream,
     asked: &Mutex<Vec<String>>,
     routes: &Mutex<Vec<(String, Route)>>,
-    sent: &AtomicU64,
+    (sent, left_standing): (&AtomicU64, &AtomicBool),
 ) {
     use std::io::Write as _;
 
@@ -165,6 +182,15 @@ fn serve(
         .map(|(_, route)| route.clone());
     match route {
         Some(Route::Body(body)) => {
+            let _ = write!(
+                connection,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = connection.write_all(&body);
+        }
+        Some(Route::BodyChecking(body, watched)) => {
+            left_standing.store(watched.exists(), Ordering::SeqCst);
             let _ = write!(
                 connection,
                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -274,8 +300,19 @@ fn pointer(base: &str, release: &str, sequence: u64, length: u64, digest: &str) 
     )
 }
 
+/// That this build holds no address of the pointer, so that no case can reach a real one: the
+/// debug variables name the only place a program of this build reads. Checked before any program
+/// starts.
+fn assert_no_built_in_address() {
+    assert!(
+        option_env!("KR_TESTER_POINTER_ADDRESS").is_none(),
+        "this build holds the address of a pointer, so a case could reach the real site"
+    );
+}
+
 /// `kr host update` with no archive, as a person runs it, reading the pointer at `variables`.
 fn update(host: &Host, variables: &[(&str, std::ffi::OsString)]) -> (Output, Value) {
+    assert_no_built_in_address();
     let set: Vec<(&str, &std::ffi::OsStr)> = variables
         .iter()
         .map(|(name, value)| (*name, value.as_os_str()))
@@ -349,6 +386,33 @@ fn a_newer_release_that_the_pointer_names_is_downloaded_and_installed() {
             archive_path(second().name().as_str())
         ]
     );
+}
+
+/// KR-REQ-26.09: what an earlier download of the pointer left behind, because the run was stopped,
+/// is removed under the update lock before the next archive is asked for, not after it.
+#[test]
+fn a_stopped_download_is_removed_before_the_next_one_starts() {
+    assert_no_built_in_address();
+    let (host, server, archive) = offered(2, second().name().as_str());
+    let left = host
+        .store
+        .staging()
+        .join(format!("{}.channel", kr_ipc::new_uuid()));
+    kr_ipc::paths::create_private_tree(host.store.root(), &left)
+        .expect("the folder an earlier download left");
+    std::fs::write(left.join("release.tar.gz"), b"half of an archive").expect("half an archive");
+    assert!(left.exists(), "the control: it stands before the run");
+    server.route(
+        &archive_path(second().name().as_str()),
+        Route::BodyChecking(archive.bytes, left.clone()),
+    );
+    let (output, said) = update(&host, &server.variables());
+    assert!(output.status.success(), "{said} {}", words(&output));
+    assert!(
+        !server.left_standing(),
+        "the folder was still there when the next archive was asked for"
+    );
+    assert!(!left.exists(), "and it is gone after the run");
 }
 
 /// KR-REQ-26.09: an archive whose SHA-256 is not the pointer's stops before the hand-over: the

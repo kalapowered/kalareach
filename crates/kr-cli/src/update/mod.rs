@@ -1412,11 +1412,23 @@ async fn run(
     };
     let cycle_id = kr_ipc::new_uuid().to_string();
     let staging = store.staging().join(&cycle_id);
-    // What an earlier read of the channel left behind is removed first: the update lock is held,
-    // and a read of the channel is the one thing that makes such a directory under it.
+    // What an earlier download left behind is removed with this run's own, after it. The update
+    // lock is held, and a read of the channel or of the pointer is the one thing that makes such a
+    // directory under it. The pointer's download is the larger, so what an earlier one left goes
+    // BEFORE this run downloads another archive: stops in a row cannot pile archives up.
+    let removal_failure = |directory: &std::path::PathBuf| {
+        remove_staging(directory).err().map(|error| NotRemoved {
+            what: Remains::Staging,
+            reason: shown!("{}: {}", Shown::root(directory), Shown::io(&error)),
+        })
+    };
     let mut left_over = Vec::new();
-    if channel.is_some() || pointer.is_some() {
+    let mut staging_left: Vec<NotRemoved> = Vec::new();
+    if channel.is_some() {
         left_over.extend(channel::leftovers(store));
+    }
+    if pointer.is_some() {
+        staging_left.extend(channel::leftovers(store).iter().filter_map(removal_failure));
     }
     let cycle = store
         .staging()
@@ -1458,15 +1470,7 @@ async fn run(
     };
     left_over.push(cycle);
     left_over.push(staging.clone());
-    let staging_left: Vec<NotRemoved> = left_over
-        .iter()
-        .filter_map(|directory| {
-            remove_staging(directory).err().map(|error| NotRemoved {
-                what: Remains::Staging,
-                reason: shown!("{}: {}", Shown::root(directory), Shown::io(&error)),
-            })
-        })
-        .collect();
+    staging_left.extend(left_over.iter().filter_map(removal_failure));
     // Whatever the rest of the run decides, the directory that could not be removed is told: beside
     // the result, or beside the failure. The steps below return their failure through the first
     // closure, and no step is awaited inside another future: the whole command runs on the main
