@@ -359,6 +359,10 @@ pub struct DeliveryModule {
     /// composition root has one. Until it does, a preview's object is not placed anywhere and the
     /// push is presented as it always was.
     placer: std::sync::OnceLock<std::sync::Arc<dyn mailbox::ObjectPlacer>>,
+    /// What says, where a push that an agent's signal caused is to leave, whether its item still
+    /// stands. Until the composition root has one, no such push leaves: nothing says that the wait
+    /// is still there.
+    standing: std::sync::OnceLock<std::sync::Arc<dyn kr_delivery::signal_limits::SignalStanding>>,
     /// The gateways a credential may name, once the composition root has them. A revocation owed
     /// at an origin outside them is a gateway that was taken out of the list, and is asked for
     /// until it is made; one owed at an allowed origin is given up as it always was.
@@ -424,6 +428,7 @@ impl DeliveryModule {
             secrets,
             privacy: crate::privacy::PrivacyState::default(),
             placer: std::sync::OnceLock::new(),
+            standing: std::sync::OnceLock::new(),
             gateways: std::sync::OnceLock::new(),
             #[cfg(feature = "testing")]
             key_write: Default::default(),
@@ -475,6 +480,18 @@ impl DeliveryModule {
     /// configuration document. Returns false when one was already attached.
     pub fn attach_placer(&self, placer: std::sync::Arc<dyn mailbox::ObjectPlacer>) -> bool {
         self.placer.set(placer).is_ok()
+    }
+
+    /// Attaches what says whether the item of an agent's signal still stands when its push is to
+    /// leave.
+    ///
+    /// Once: the attention store is the composition root's decision. Returns false when one was
+    /// already attached.
+    pub fn attach_standing(
+        &self,
+        standing: std::sync::Arc<dyn kr_delivery::signal_limits::SignalStanding>,
+    ) -> bool {
+        self.standing.set(standing).is_ok()
     }
 
     /// Stops the next key registration before it asks its admission. Returns the end that says it
@@ -1419,6 +1436,14 @@ impl DeliveryModule {
                 )?;
                 continue;
             }
+            // An agent's signal decided this push when its announcement was taken, and the push
+            // may have waited in the outbox for a transport since. Where it leaves, the wait is
+            // asked about again, and the session's limits are counted.
+            if claimed.next != NextAction::Receipt
+                && !self.signal_push_may_leave(&claimed, now_ms, clock)?
+            {
+                continue;
+            }
             attempted += 1;
             if record.as_push().is_some() {
                 self.attempt_push(
@@ -1729,6 +1754,62 @@ impl DeliveryModule {
         let reading = self.privacy.reading();
         (reading.published().generation == kr_worker::privacy::PrivacyGeneration::new(generation))
             .then_some(reading)
+    }
+
+    /// Whether a claimed delivery that an agent's signal caused may leave now, and settles it as
+    /// cancelled when it may not. Any other delivery may.
+    ///
+    /// Three short steps, none inside another: the journal says what the delivery is for, the
+    /// attention store says whether that wait still stands as the same occurrence and is still
+    /// routed to the owner's phones, and the session's limits count the push. The store is asked
+    /// outside the producer's lock, so no lock is held across the two. The count is made at the
+    /// first attempt only, so a retry of the same push is not a second one; an attempt that fails
+    /// before anything leaves has spent its count.
+    ///
+    /// What is left is the time between the second step and the send: a wait that ends in it is
+    /// not recalled, as a push already on the wire is not.
+    fn signal_push_may_leave(
+        &self,
+        delivery: &ClaimedDelivery,
+        now_ms: u64,
+        clock: &dyn Clock,
+    ) -> Result<bool> {
+        let Some(push) = self.with(|producer| {
+            producer
+                .signal_push_of(delivery.notification_id)
+                .map_err(unavailable)
+        })?
+        else {
+            return Ok(true);
+        };
+        let stands = self
+            .standing
+            .get()
+            .is_some_and(|standing| standing.still_waits(&push.item, push.first_seen_ms));
+        if !stands {
+            self.settle(
+                delivery,
+                DeliveryState::Cancelled,
+                "the wait this push was for no longer stands",
+                now_ms,
+            )?;
+            return Ok(false);
+        }
+        if delivery.attempt == 1 {
+            let counted = self.with(|producer| {
+                Ok(producer.count_signal_push(push.session, push.class, clock.steady_ms()))
+            })?;
+            if !counted {
+                self.settle(
+                    delivery,
+                    DeliveryState::Cancelled,
+                    "the session has pushed as often as the limits for an agent's signals allow",
+                    now_ms,
+                )?;
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Settles a claimed delivery privacy mode took back before it was presented. Nothing was
