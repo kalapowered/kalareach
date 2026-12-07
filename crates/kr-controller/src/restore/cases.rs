@@ -15,6 +15,12 @@ use kr_protocol::scalars::{Bytes, Uuid};
 use super::record::FILE_LIMIT;
 use super::*;
 
+// The volumes the cases stand on, named as a volume names itself: hexadecimal digits and hyphens.
+// The list refuses any other text as a volume's identity when it reads a file back.
+const VOLUME_A: &str = "5c1f0a52-9b1e-4a77-8d2f-0c3d5e6f7a81";
+const INTERNAL: &str = "0b9d3e11-7a2c-4f5e-9c10-2e8a6b4d1f03";
+const EXTERNAL: &str = "7e4a1c99-3d08-4b26-a5f7-9c0e2d8b6a14";
+
 fn session(byte: u8) -> SessionId {
     SessionId::new(Uuid::from_bytes([byte; 16]))
 }
@@ -176,7 +182,7 @@ fn entry(id: u8, order: u64, state: State) -> Entry {
     Entry {
         session_id: session(id),
         order,
-        folder: Some(saved("/work", "vol", 7)),
+        folder: Some(saved("/work", VOLUME_A, 7)),
         closed_at_ms: None,
         state,
         offered_at_ms: None,
@@ -195,8 +201,8 @@ fn list_of(boot: Option<BootIdentity>, entries: Vec<Entry>) -> List {
 #[test]
 fn a_created_session_is_listed_with_the_folder_it_started_in() {
     let (probe, clock) = (Arc::new(FakeProbe::default()), TestClock::at(1_000));
-    probe.put("/work", present("/work", 5, "vol-a", 7));
-    probe.put("/", present("/", 5, "vol-a", 2));
+    probe.put("/work", present("/work", 5, VOLUME_A, 7));
+    probe.put("/", present("/", 5, VOLUME_A, 2));
     let directory = tempfile::tempdir().expect("a directory");
     let path = directory.path().join(RESTORE_FILE);
     let restore = Arc::new(Restore::open(path.clone(), seams(&probe, &clock)));
@@ -209,10 +215,10 @@ fn a_created_session_is_listed_with_the_folder_it_started_in() {
 
     let listed = entries(&restore);
     assert_eq!(listed.len(), 3, "a repeat of a create adds no second entry");
-    assert_eq!(listed[0].folder, Some(saved("/work", "vol-a", 7)));
+    assert_eq!(listed[0].folder, Some(saved("/work", VOLUME_A, 7)));
     assert_eq!(
         listed[1].folder,
-        Some(saved("/", "vol-a", 2)),
+        Some(saved("/", VOLUME_A, 2)),
         "no folder asked for is the root folder, where the worker starts"
     );
     assert_eq!(
@@ -230,7 +236,7 @@ fn a_created_session_is_listed_with_the_folder_it_started_in() {
 #[test]
 fn the_superuser_writes_no_list() {
     let (probe, clock) = (Arc::new(FakeProbe::default()), TestClock::at(1_000));
-    probe.put("/work", present("/work", 5, "vol-a", 7));
+    probe.put("/work", present("/work", 5, VOLUME_A, 7));
     let directory = tempfile::tempdir().expect("a directory");
     let (normal, root) = (
         directory.path().join("normal"),
@@ -443,7 +449,7 @@ async fn a_volume_that_is_not_mounted_is_not_there_yet_and_another_folder_is_rep
     let (probe, clock) = (Arc::new(FakeProbe::default()), TestClock::at(1_000));
     let directory = tempfile::tempdir().expect("a directory");
     let restore = Restore::open(directory.path().join(RESTORE_FILE), seams(&probe, &clock));
-    let folder = saved("/mnt/ext/proj", "ext", 9);
+    let folder = saved("/mnt/ext/proj", EXTERNAL, 9);
     let answer = |entry: Asked, desktop: bool| {
         let restore = &restore;
         async move {
@@ -457,17 +463,17 @@ async fn a_volume_that_is_not_mounted_is_not_there_yet_and_another_folder_is_rep
     let ask = || asked(1, Some(folder.clone()), false);
 
     // The disk is out and its mount point is an empty folder of the root volume.
-    probe.mount(&["root"]);
-    probe.put("/mnt/ext/proj", present("/mnt/ext/proj", 1, "root", 3));
+    probe.mount(&[INTERNAL]);
+    probe.put("/mnt/ext/proj", present("/mnt/ext/proj", 1, INTERNAL, 3));
     assert_eq!(answer(ask(), true).await, Answer::NotThereYet);
 
     // The disk is in, and the path holds another folder, or a folder on another volume.
-    probe.mount(&["root", "ext"]);
-    probe.put("/mnt/ext/proj", present("/mnt/ext/proj", 2, "ext", 10));
+    probe.mount(&[INTERNAL, EXTERNAL]);
+    probe.put("/mnt/ext/proj", present("/mnt/ext/proj", 2, EXTERNAL, 10));
     assert_eq!(answer(ask(), true).await, Answer::Replaced);
-    probe.put("/mnt/ext/proj", present("/mnt/ext/proj", 1, "root", 3));
+    probe.put("/mnt/ext/proj", present("/mnt/ext/proj", 1, INTERNAL, 3));
     assert_eq!(answer(ask(), true).await, Answer::Replaced);
-    probe.put("/mnt/ext/proj", present("/elsewhere/proj", 2, "ext", 9));
+    probe.put("/mnt/ext/proj", present("/elsewhere/proj", 2, EXTERNAL, 9));
     assert_eq!(
         answer(ask(), true).await,
         Answer::Replaced,
@@ -475,13 +481,13 @@ async fn a_volume_that_is_not_mounted_is_not_there_yet_and_another_folder_is_rep
     );
 
     // The folder itself.
-    probe.put("/mnt/ext/proj", present("/mnt/ext/proj", 2, "ext", 9));
+    probe.put("/mnt/ext/proj", present("/mnt/ext/proj", 2, EXTERNAL, 9));
     assert_eq!(answer(ask(), true).await, Answer::Same);
 
     // Not there at all: gone where its volume is mounted, not there yet where it is not.
     probe.put("/mnt/ext/proj", Look::Missing);
     assert_eq!(answer(ask(), true).await, Answer::Gone);
-    probe.mount(&["root"]);
+    probe.mount(&[INTERNAL]);
     assert_eq!(answer(ask(), true).await, Answer::NotThereYet);
 
     // What cannot be read cannot be checked.
@@ -504,8 +510,8 @@ async fn a_volume_that_is_not_mounted_is_not_there_yet_and_another_folder_is_rep
     );
 
     // A session bound to a desktop, on a host with none, is not there yet without any look.
-    probe.mount(&["root", "ext"]);
-    probe.put("/mnt/ext/proj", present("/mnt/ext/proj", 2, "ext", 9));
+    probe.mount(&[INTERNAL, EXTERNAL]);
+    probe.put("/mnt/ext/proj", present("/mnt/ext/proj", 2, EXTERNAL, 9));
     assert_eq!(
         answer(asked(1, Some(folder.clone()), true), false).await,
         Answer::NotThereYet
@@ -524,19 +530,19 @@ async fn the_same_folder_under_a_changed_device_number_reads_the_same() {
         directory.path().join(RESTORE_FILE),
         seams(&probe, &clock),
     ));
-    probe.mount(&["vol-a"]);
-    probe.put("/work", present("/work", 16_777_220, "vol-a", 7));
+    probe.mount(&[VOLUME_A]);
+    probe.put("/work", present("/work", 16_777_220, VOLUME_A, 7));
     restore.created(session(1), Some("/work"));
     settled(&restore);
     let folder = entries(&restore)[0].folder.clone();
     assert_eq!(
         folder,
-        Some(saved("/work", "vol-a", 7)),
+        Some(saved("/work", VOLUME_A, 7)),
         "no device number is kept"
     );
 
     // The machine restarted, and the kernel numbers the volume differently.
-    probe.put("/work", present("/work", 33_554_437, "vol-a", 7));
+    probe.put("/work", present("/work", 33_554_437, VOLUME_A, 7));
     let answers = restore
         .check(&[asked(1, folder, false)], true, Duration::from_secs(5))
         .await;
@@ -552,7 +558,7 @@ async fn looks_at_folders_hold_no_more_threads_than_the_bound() {
     let restore = Restore::open(directory.path().join(RESTORE_FILE), bounded);
     let gate = Gate::closed();
     probe.hold_looks_at(&gate);
-    let folder = saved("/work", "vol-a", 7);
+    let folder = saved("/work", VOLUME_A, 7);
     let many: Vec<Asked> = (1..=5)
         .map(|id| asked(id, Some(folder.clone()), false))
         .collect();
@@ -572,8 +578,8 @@ async fn looks_at_folders_hold_no_more_threads_than_the_bound() {
 
     // Released, the threads end and give their places back.
     settled(&restore);
-    probe.put("/work", present("/work", 1, "vol-a", 7));
-    probe.mount(&["vol-a"]);
+    probe.put("/work", present("/work", 1, VOLUME_A, 7));
+    probe.mount(&[VOLUME_A]);
     let after = restore
         .check(&many[..1], true, Duration::from_secs(5))
         .await;
