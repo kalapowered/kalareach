@@ -83,14 +83,7 @@
   overflow: hidden;
 }
 
-/*
- * The shared controls on a phone. The pills of a status read at the small size, and the tabs of a
- * segmented control keep their words on one line on a screen 320 points wide.
- */
-:root:is([data-surface='ios'], [data-surface='android']) .badge {
-  font-size: var(--text-small);
-}
-
+/* The tabs of a segmented control keep their words on one line on a screen 320 points wide. */
 :root:is([data-surface='ios'], [data-surface='android']) .segmented button {
   padding-inline: var(--gap-2);
 }
@@ -346,14 +339,14 @@
    * text and leaves a length in em where it was, as Android's does, would otherwise grow the digits
    * out of a circle that did not grow.
    */
-  min-inline-size: 1.7em;
-  padding-inline: 0.4em;
+  min-inline-size: 1.4167em;
+  padding-inline: 0.3333em;
   border-radius: 999px;
   background: var(--danger);
   color: var(--primary-text);
   font-size: calc(var(--chrome-unit) * 0.75);
   font-weight: 700;
-  line-height: 1.7;
+  line-height: 1.4167;
   text-align: center;
 }
 

@@ -7,7 +7,7 @@
  * text token on a surface token keeps a contrast of 4.5 to 1 or more, in light, in dark and in high
  * contrast; a control's outline keeps 3 to 1.
  *
- * Motion has three durations and one curve. 160 ms is a press, 200 ms is a state change and a
+ * Motion has three durations and one curve. 120 ms is a press, 160 ms is a state change, 200 ms is a
  * surface arriving; nothing in the interface is slower than that, and a keyboard-driven change is
  * not animated at all.
  */
@@ -130,8 +130,8 @@
   /* Motion. The out curve is strong on purpose: the built-in easings read as hesitation. */
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
-  --press: 160ms;
-  --state: 200ms;
+  --press: 120ms;
+  --state: 160ms;
   --surface-in: 200ms;
 
   /* Shape. Controls are 12, cards 16 and sheets 20; a pill is fully round. */
