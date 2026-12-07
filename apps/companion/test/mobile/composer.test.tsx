@@ -205,7 +205,7 @@ describe("the phone's Queue (KR-REQ-13.12)", () => {
     const submitted = host.controls.submissions
 
     await person.type(field, 'then run the linter')
-    await person.click(await screen.findByRole('button', { name: 'Queue' }))
+    await person.click(await reach('Queue'))
 
     await waitFor(() => {
       expect(queued).toHaveLength(1)
@@ -223,18 +223,18 @@ describe("the phone's Queue (KR-REQ-13.12)", () => {
     await open(undefined, (host) => {
       host.controls.records.withoutCapability(SESSION_MAIN, 'agent.prompt.queue')
     })
-    expect(screen.queryByRole('button', { name: 'Queue' })).toBeNull()
+    expect((await reachOrNull('Queue'))).toBeNull()
     expect(screen.getByRole('button', { name: 'Send' })).toBeInTheDocument()
   })
 
   it('is not offered to a device that holds no right to prompt', async () => {
     const host = await open()
-    await screen.findByRole('button', { name: 'Queue' })
+    await reach('Queue')
     act(() => {
       host.controls.setRights(EVERY_RIGHT.filter((right) => right !== 'agent.prompt'))
     })
-    await waitFor(() => {
-      expect(screen.queryByRole('button', { name: 'Queue' })).toBeNull()
+    await waitFor(async () => {
+      expect((await reachOrNull('Queue'))).toBeNull()
     })
   })
 
@@ -255,7 +255,7 @@ describe("the phone's Queue (KR-REQ-13.12)", () => {
     const field = screen.getByLabelText('Message this session')
 
     await person.type(field, 'then run the linter')
-    await person.click(await screen.findByRole('button', { name: 'Queue' }))
+    await person.click(await reach('Queue'))
 
     expect(await screen.findByText('Refused by the host')).toBeInTheDocument()
     expect(field).toHaveValue('then run the linter')
@@ -273,7 +273,7 @@ describe("the phone's Queue (KR-REQ-13.12)", () => {
     await person.type(field, 'and then the seed')
 
     expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
-    expect(screen.getByRole('button', { name: 'Queue' })).toBeDisabled()
+    expect((await reach('Queue'))).toBeDisabled()
   })
 })
 
@@ -296,7 +296,7 @@ describe("the phone's Steer (KR-REQ-13.12)", () => {
     const field = screen.getByLabelText('Message this session')
 
     await person.type(field, 'use the other file')
-    await person.click(await screen.findByRole('button', { name: 'Steer' }))
+    await person.click(await reach('Steer'))
 
     await waitFor(() => {
       expect(steered).toHaveLength(1)
@@ -304,30 +304,30 @@ describe("the phone's Steer (KR-REQ-13.12)", () => {
     expect(steered[0]).toMatchObject({ turn: 'turn-9', text: 'use the other file', revision: '4' })
     expect(typeof steered[0]?.opening).toBe('string')
     expect(field).toHaveValue('use the other file')
-    expect(screen.getByRole('button', { name: 'Steer' })).toBeEnabled()
+    expect((await reach('Steer'))).toBeEnabled()
   })
 
   it('is off until something is written to steer with', async () => {
     const person = userEvent.setup()
     await open()
-    expect(await screen.findByRole('button', { name: 'Steer' })).toBeDisabled()
+    expect(await reach('Steer')).toBeDisabled()
     await person.type(screen.getByLabelText('Message this session'), 'x')
-    expect(screen.getByRole('button', { name: 'Steer' })).toBeEnabled()
+    expect((await reach('Steer'))).toBeEnabled()
   })
 
   it('is not offered while no turn runs, and not where the agent has not said it can steer', async () => {
     await open(undefined, (host) => {
       host.controls.records.endTurn(SESSION_MAIN)
     })
-    expect(screen.queryByRole('button', { name: 'Steer' })).toBeNull()
-    expect(screen.getByRole('button', { name: 'Queue' })).toBeInTheDocument()
+    expect((await reachOrNull('Steer'))).toBeNull()
+    expect((await reach('Queue'))).toBeInTheDocument()
     cleanup()
 
     await open(undefined, (host) => {
       host.controls.records.withoutCapability(SESSION_MAIN, 'agent.steer')
     })
-    expect(screen.queryByRole('button', { name: 'Steer' })).toBeNull()
-    expect(screen.getByRole('button', { name: 'Queue' })).toBeInTheDocument()
+    expect((await reachOrNull('Steer'))).toBeNull()
+    expect((await reach('Queue'))).toBeInTheDocument()
   })
 
   it('is held with Send while an earlier action has no confirmed outcome', async () => {
@@ -341,12 +341,12 @@ describe("the phone's Steer (KR-REQ-13.12)", () => {
     await screen.findByTestId('composer-send-anyway')
     await person.type(field, 'and then the seed')
 
-    expect(screen.getByRole('button', { name: 'Steer' })).toBeDisabled()
+    expect((await reach('Steer'))).toBeDisabled()
   })
 })
 
 describe("the phone's Interrupt (KR-REQ-13.12)", () => {
-  const INTERRUPT = 'Interrupt the current turn'
+  const INTERRUPT = 'Stop'
 
   it('interrupts the running turn, naming the conversation as it is now, and leaves what was written alone', async () => {
     const person = userEvent.setup()
@@ -467,25 +467,20 @@ describe("the composer under the phone's terminal (KR-REQ-13.12)", () => {
     return person
   }
 
-  it('is the field and Send in one line, with Interrupt after them, and leaves Steer and Queue to the conversation', async () => {
-    const person = await underTerminal()
-    await person.type(screen.getByLabelText('Message this session'), 'ls')
+  it('has no message field, keeps Stop with the terminal keys, and leaves Steer and Queue to the conversation', async () => {
+    await underTerminal()
 
-    const send = screen.getByRole('button', { name: 'Send' })
-    const interrupt = screen.getByRole('button', { name: 'Interrupt the current turn' })
-    expect(interrupt).toBeEnabled()
+    expect(screen.queryByLabelText('Message this session')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Send' })).toBeNull()
+    const stop = screen.getByRole('button', { name: 'Stop' })
+    expect(stop).toBeEnabled()
+    expect(stop.closest('.ms-dock')).not.toBeNull()
     expect(screen.queryByRole('button', { name: 'Steer' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Queue' })).toBeNull()
-    // The line is one row: the three share a parent, in the order the keyboard reaches them.
-    const line = send.parentElement
-    expect(interrupt.parentElement).toBe(line)
-    expect(screen.getByLabelText('Message this session').parentElement).toBe(line)
-    expect(
-      [...(line?.children ?? [])].map((each) => (each.tagName === 'TEXTAREA' ? 'field' : each.textContent))
-    ).toEqual(['field', 'Send', '■'])
+    expect(screen.queryByRole('button', { name: 'More ways to send' })).toBeNull()
   })
 
-  it('interrupts the running turn from the line', async () => {
+  it('interrupts the running turn from the terminal view', async () => {
     const interrupted: string[] = []
     const person = await underTerminal((port) => ({
       ...port,
@@ -495,7 +490,7 @@ describe("the composer under the phone's terminal (KR-REQ-13.12)", () => {
       }
     }))
 
-    await person.click(screen.getByRole('button', { name: 'Interrupt the current turn' }))
+    await person.click((await reach('Stop')))
 
     await waitFor(() => {
       expect(interrupted).toEqual(['turn-9'])
@@ -520,7 +515,7 @@ if (typeof File.prototype.arrayBuffer !== 'function') {
 
 /** The input that takes any file, in the picker the composer shows. */
 function filesInput(): HTMLInputElement {
-  const group = screen.getByRole('group', { name: 'Add an attachment' })
+  const group = screen.getByRole('group', { name: 'Add an attachment', hidden: true })
   const input = [...(group.parentElement?.querySelectorAll<HTMLInputElement>('input[type="file"]') ?? [])].find(
     (each) => each.getAttribute('accept') === '*/*'
   )
@@ -553,12 +548,12 @@ describe("the phone's Steer with a file on the draft, on a host it is not paired
         })
       )
       await person.type(screen.getByLabelText('Message this session'), 'use the other file')
-      expect(await screen.findByRole('button', { name: 'Steer' })).toBeEnabled()
+      expect(await reach('Steer')).toBeEnabled()
 
       await person.upload(filesInput(), new File([new Uint8Array(12)], 'notes.pdf', { type: 'application/pdf' }))
 
-      await waitFor(() => {
-        expect(screen.getByRole('button', { name: 'Steer' })).toBeDisabled()
+      await waitFor(async () => {
+        expect((await reach('Steer'))).toBeDisabled()
       })
       expect(screen.getByText(SENTENCE)).toBeInTheDocument()
       expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
@@ -592,7 +587,7 @@ describe('the phone refuses text longer than one prompt carries before it sends 
       const field = screen.getByLabelText('Message this session')
       // 40,000 accented letters are 80,000 bytes of UTF-8, over the 65,536 that one prompt may be.
       fireEvent.change(field, { target: { value: LONG } })
-      await screen.findByRole('button', { name: 'Steer' })
+      await reach('Steer')
 
       await person.click(await screen.findByRole('button', { name: action }))
       // The person is told, in the desktop's words, that it was too long and that it is kept.
@@ -615,81 +610,6 @@ describe('the phone refuses text longer than one prompt carries before it sends 
 })
 
 
-describe("the phone's composer on a window too short for the whole composer (KR-REQ-13.12)", () => {
-  /** Lays the session out `lines` lines high, as jsdom lays nothing out. */
-  function sessionOf(lines: { height: number }): () => void {
-    document.documentElement.style.fontSize = '16px'
-    const heights = vi.spyOn(Element.prototype, 'clientHeight', 'get').mockImplementation(function (this: Element) {
-      return this.classList.contains('m-session') ? lines.height : 0
-    })
-    return () => {
-      heights.mockRestore()
-      document.documentElement.style.removeProperty('font-size')
-    }
-  }
-
-  it('puts the three actions in a row above the line that holds the field and Send', async () => {
-    const person = userEvent.setup()
-    const end = sessionOf({ height: 20 * 16 })
-    try {
-      await open()
-      await waitFor(() => {
-        expect(document.querySelector('.m-session')).toHaveAttribute('data-composer', 'line')
-      })
-      await person.type(screen.getByLabelText('Message this session'), 'use the other file')
-
-      const row = document.querySelector('.m-composer-more')
-      const line = document.querySelector('.m-composer-line')
-      expect(row).not.toBeNull()
-      expect(
-        [...(row?.querySelectorAll('button') ?? [])].map((each) => each.getAttribute('data-testid'))
-      ).toEqual(['composer-interrupt', 'composer-steer', 'composer-queue'])
-      expect([...(line?.children ?? [])].map((each) => (each.tagName === 'TEXTAREA' ? 'field' : each.textContent))).toEqual([
-        'field',
-        'Send'
-      ])
-      // The row comes first, so it is also what the keyboard reaches first.
-      expect(row?.compareDocumentPosition(line as Node)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
-    } finally {
-      end()
-    }
-  })
-
-  it('keeps the focus on an action when the window changes between the two forms', async () => {
-    const person = userEvent.setup()
-    const size = { height: 40 * 16 }
-    const end = sessionOf(size)
-    try {
-      await open()
-      await waitFor(() => {
-        expect(document.querySelector('.m-session')).toHaveAttribute('data-composer', 'whole')
-      })
-      await person.type(screen.getByLabelText('Message this session'), 'use the other file')
-      for (const name of ['Interrupt the current turn', 'Steer', 'Queue']) {
-        screen.getByRole('button', { name }).focus()
-        size.height = 20 * 16
-        act(() => {
-          window.dispatchEvent(new Event('resize'))
-        })
-        await waitFor(() => {
-          expect(document.querySelector('.m-session')).toHaveAttribute('data-composer', 'line')
-        })
-        expect(screen.getByRole('button', { name }), `${name} in the line's form`).toHaveFocus()
-        size.height = 40 * 16
-        act(() => {
-          window.dispatchEvent(new Event('resize'))
-        })
-        await waitFor(() => {
-          expect(document.querySelector('.m-session')).toHaveAttribute('data-composer', 'whole')
-        })
-        expect(screen.getByRole('button', { name }), `${name} in the whole form`).toHaveFocus()
-      }
-    } finally {
-      end()
-    }
-  })
-})
-
 describe("the phone's Interrupt, in the cases that hold its rules (KR-REQ-13.12)", () => {
   it('names the conversation as it is now, not the one the draft was written for', async () => {
     const person = userEvent.setup()
@@ -710,11 +630,11 @@ describe("the phone's Interrupt, in the cases that hold its rules (KR-REQ-13.12)
       host.controls.setConnected(true)
     })
     expect(await screen.findByText(/The conversation changed since this was written/)).toBeInTheDocument()
-    await waitFor(() => {
-      expect(screen.getByRole('button', { name: 'Interrupt the current turn' })).toBeEnabled()
+    await waitFor(async () => {
+      expect((await reach('Stop'))).toBeEnabled()
     })
 
-    await person.click(screen.getByRole('button', { name: 'Interrupt the current turn' }))
+    await person.click((await reach('Stop')))
 
     await waitFor(() => {
       expect(interrupted).toHaveLength(1)
@@ -733,7 +653,7 @@ describe("the phone's Interrupt, in the cases that hold its rules (KR-REQ-13.12)
     }))
     await person.type(screen.getByLabelText('Message this session'), 'Keep the timer')
 
-    await person.click(await screen.findByRole('button', { name: 'Interrupt the current turn' }))
+    await person.click(await reach('Stop'))
 
     await waitFor(() => {
       expect(screen.getByTestId('said')).toHaveTextContent(/^The host refused the interrupt\.$/)
@@ -751,7 +671,7 @@ describe("the phone's Interrupt, in the cases that hold its rules (KR-REQ-13.12)
     }))
     await person.type(screen.getByLabelText('Message this session'), 'use the other file')
 
-    await person.click(await screen.findByRole('button', { name: 'Steer' }))
+    await person.click(await reach('Steer'))
 
     await waitFor(() => {
       expect(screen.getByTestId('said')).toHaveTextContent('The host refused it. What you wrote is still here.')
@@ -782,7 +702,7 @@ describe("the phone's Interrupt, in the cases that hold its rules (KR-REQ-13.12)
         })
       }
     }))
-    const interrupt = await screen.findByRole('button', { name: 'Interrupt the current turn' })
+    const interrupt = await reach('Stop')
 
     await person.click(interrupt)
     await person.click(interrupt)
@@ -813,14 +733,14 @@ describe("the phone's actions made in one tick of the clock (KR-REQ-13.12)", () 
 
       // The queued prompt is on its way to the host, which has it and has not answered yet.
       await person.type(field, 'run the migration')
-      await person.click(screen.getByRole('button', { name: 'Queue' }))
+      await person.click((await reach('Queue')))
       await waitFor(() => {
         expect(held.count).toBe(1)
       })
       expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
 
       // An interrupt is not held back by a prompt on its way, and is answered while that is.
-      const interrupt = screen.getByRole('button', { name: 'Interrupt the current turn' })
+      const interrupt = (await reach('Stop'))
       expect(interrupt).toBeEnabled()
       await person.click(interrupt)
       await screen.findByText('Applied')
@@ -833,10 +753,29 @@ describe("the phone's actions made in one tick of the clock (KR-REQ-13.12)", () 
       // nobody knows the end of, and it still holds the session though an interrupt is applied.
       expect(screen.getAllByText('Applied')).toHaveLength(1)
       expect(screen.getByText(/One action has no confirmed outcome yet/)).toBeInTheDocument()
-      expect(screen.getByRole('button', { name: 'Queue' })).toBeDisabled()
-      expect(screen.getByRole('button', { name: 'Interrupt the current turn' })).toBeEnabled()
+      expect((await reach('Queue'))).toBeDisabled()
+      expect((await reach('Stop'))).toBeEnabled()
     } finally {
       clock.mockRestore()
     }
   })
 })
+
+/** An action that stands behind Send's panel or in its place: the control, with the panel opened if need be. */
+async function reach(name: string): Promise<HTMLElement> {
+  const found = screen.queryByRole('button', { name })
+  if (found !== null) return found
+  const more = await screen.findByRole('button', { name: 'More ways to send' })
+  if (more.getAttribute('aria-expanded') !== 'true') fireEvent.click(more)
+  return screen.findByRole('button', { name })
+}
+
+/** As `reach`, and null where the action is not offered. */
+async function reachOrNull(name: string): Promise<HTMLElement | null> {
+  const found = screen.queryByRole('button', { name })
+  if (found !== null) return found
+  const more = screen.queryByRole('button', { name: 'More ways to send' })
+  if (more === null) return null
+  if (more.getAttribute('aria-expanded') !== 'true') fireEvent.click(more)
+  return screen.queryByRole('button', { name })
+}
