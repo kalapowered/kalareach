@@ -2088,6 +2088,19 @@ fn the_state_folder_is_checked_before_the_record_is_written() {
             .is_none(),
         "nothing is written through the link"
     );
+    // The same link named with a separator at its end is a link as well.
+    let with_separator = PathBuf::from(format!("{}/", linked.display()));
+    let refused = record
+        .write(&with_separator)
+        .expect_err("a link that ends in a separator is refused");
+    assert!(refused.to_string().contains("link"), "{refused}");
+    assert!(
+        fs::read_dir(world.outside())
+            .expect("outside")
+            .next()
+            .is_none(),
+        "nothing is written through the link with a separator"
+    );
 }
 
 #[test]
