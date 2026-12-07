@@ -753,7 +753,9 @@ convention:
 
 An agent running in a session reaches the host through its contact tools, which call four
 private-IPC methods over a connection bound to its own verified application: `question.create`,
-`question.read_own`, `question.cancel_own` and `alert.create`. Each names one question or one
+`question.read_own`, `question.cancel_own` and `alert.create`. Its hook reaches the host through
+a fifth, `agent.signal.set`, which says that the agent works, waits or is done and carries no
+text of the caller. Each names one question or one
 session, and none is a listing or a search. No method lets an agent list sessions, search a
 session's history, read another session's output, send input to another session, route a message
 between sessions or schedule other agents. The method table is the whole of what a host answers, so
