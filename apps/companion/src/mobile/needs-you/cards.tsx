@@ -46,7 +46,13 @@ export function requestOf(facts: CardFacts): {
 } {
   const { item, title } = facts.entry.row
   if (item.rule === 'attention.pending_approval' && item.summary !== null) {
-    return { lead: `${facts.agent ?? 'The agent'} wants to run`, command: item.summary, words: title }
+    // The host's line reads "<agent> asks to run <command>": the command goes in the box, once.
+    const asked = /^.+? asks to run (.+)$/s.exec(item.summary)
+    return {
+      lead: `${facts.agent ?? 'The agent'} wants to run`,
+      command: asked?.[1] ?? item.summary,
+      words: title
+    }
   }
   return { lead: null, command: null, words: title }
 }
