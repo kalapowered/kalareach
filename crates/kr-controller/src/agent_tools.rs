@@ -4414,7 +4414,8 @@ mod tests {
         let params = params(AgentTarget::Codex, InstallScope::User);
         installer.install(&params).expect("installs");
 
-        // Interrupted after the entry was written and before it was recorded.
+        // Interrupted after the entry was written and before it was recorded. The entry is the
+        // server entry: Codex's hook elements are entries of the record too.
         let path = installer.record_path(&params);
         let mut record =
             read_record(&std::fs::read_to_string(&path).expect("the record")).expect("reads");
@@ -4424,6 +4425,7 @@ mod tests {
             .iter()
             .position(|operation| {
                 matches!(operation, ChangeOperation::AddConfigurationEntry { .. })
+                    && !hooks::is_hook_operation(operation)
             })
             .expect("an entry was written");
         record.pending = vec![record.manifest.operations.remove(written)];
@@ -4443,7 +4445,14 @@ mod tests {
         );
         let repaired = moved.install(&params).expect("repairs");
 
-        assert!(repaired.unresolved.is_empty(), "{:?}", repaired.unresolved);
+        // That path is not one of a store, so the only word for the person is that no hook line
+        // names it: nothing is left unaccounted for in the record.
+        assert_eq!(repaired.unresolved.len(), 1, "{:?}", repaired.unresolved);
+        assert!(
+            repaired.unresolved[0].contains("not an installed release of a store"),
+            "{:?}",
+            repaired.unresolved
+        );
         let recorded = moved.recorded(&params).expect("reads").expect("a record");
         assert!(recorded.is_complete());
         assert!(recorded.pending.is_empty());
@@ -4462,7 +4471,7 @@ mod tests {
             removed.removed.iter().any(|operation| matches!(
                 operation,
                 ChangeOperation::AddConfigurationEntry { .. }
-            )),
+            ) && !hooks::is_hook_operation(operation)),
             "{:?}",
             removed.removed
         );
