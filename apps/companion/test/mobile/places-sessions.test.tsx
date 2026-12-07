@@ -13,6 +13,7 @@ import { AppProvider } from '../../src/app/state'
 import { fakeHost } from '../../src/host/fake'
 import type { HostError, HostInbox, HostPort, HostRow, OtherHost } from '../../src/host/port'
 import { receivedFailure } from '../../src/host/tauri'
+import { bookOf } from '../../src/model/held-shares'
 import { MobileSessions } from '../../src/mobile/views/Places'
 
 afterEach(() => {
@@ -334,6 +335,8 @@ describe('the sessions place of a phone', () => {
     const { port, controls } = fakeHost()
     controls.sharing.asPhone()
     controls.sharing.hold({ session: '3' })
+    // The shell tells what is held where the connection stands; the place alone does not.
+    bookOf(port).reach({ connected: true, paired: true, environmentId: '3f1a2c40-11aa-4b2c-9d3e-000000000001' })
     show(port)
     await screen.findByTestId('shared-with-you')
     await screen.findByText('Session 1')
