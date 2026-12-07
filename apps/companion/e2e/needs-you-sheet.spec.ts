@@ -96,6 +96,54 @@ for (const scale of [1, 2]) {
   })
 }
 
+test('nothing above the decisions of an approval changes as the minute passes, at text 200%', async ({ page }) => {
+  await withSystemTextScale(page, 2)
+  await openSheet(page, { width: 390, height: 844 }, 'attention.pending_approval')
+  await expect(page.getByTestId('approval')).toBeVisible()
+
+  /** Has the request been made `ago` milliseconds ago by the host's record, and the sheet read it again. */
+  const madeAgo = async (ago: number): Promise<void> => {
+    await page.evaluate(
+      ({ session, before }) => {
+        const requests = window.krTestHost?.records.agentOf(session).resources as unknown as PendingResource[] | undefined
+        const first = requests?.find((each) => each.kind === 'approval' && each.state === 'pending')
+        if (first === undefined) throw new Error('the session holds no approval')
+        first.recorded_at = String(Date.now() - before)
+      },
+      { session: SESSION_MAIN, before: ago }
+    )
+    await readNow(page)
+  }
+  /** The words that stand above the decisions, and where the decisions stand in the sheet's body. */
+  const above = () =>
+    page.evaluate(() => {
+      const approval = document.querySelector<HTMLElement>('[data-testid="approval"]')
+      const decisions = approval?.querySelector<HTMLElement>('.approval-decisions') ?? null
+      const body = document.querySelector<HTMLElement>('.dialog-body')
+      if (approval === null || decisions === null || body === null) throw new Error('the approval is not drawn')
+      const words: string[] = []
+      for (const child of Array.from(approval.children)) {
+        if (child === decisions) break
+        words.push(child.textContent)
+      }
+      return {
+        words: words.join(' | '),
+        decisions: decisions.getBoundingClientRect().top - body.getBoundingClientRect().top + body.scrollTop
+      }
+    })
+
+  await madeAgo(50_000)
+  await expect(page.getByTestId('approval-asked')).toHaveText(/^Asked 5\d seconds ago$/)
+  const before = await above()
+
+  // The minute passes, and the words of the time change: the words above the decisions do not.
+  await madeAgo(70_000)
+  await expect(page.getByTestId('approval-asked')).toHaveText('Asked 1 minute ago')
+  const after = await above()
+  expect(after.words, 'the words above the decisions are the same after the minute').toBe(before.words)
+  expect(after.decisions, 'the decisions have not moved').toBeCloseTo(before.decisions, 0)
+})
+
 test('the one-line form of a waiting item wraps at the largest text size and runs past nothing', async ({ page }) => {
   await withSystemTextScale(page, LARGEST)
   await page.setViewportSize({ width: 320, height: 720 })

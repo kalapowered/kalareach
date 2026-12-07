@@ -559,6 +559,43 @@ describe('the inbox of a phone paired with two hosts', () => {
     held.release()
   })
 
+  it('says_nothing_needs_you_only_once_the_inbox_of_every_paired_computer_is_held', async () => {
+    const { port, controls } = fakeHost()
+    controls.setPairing({ hosts: [STUDIO, LAPTOP] })
+    controls.setHostInUse({ kind: 'paired', reference: STUDIO.reference, name: 'studio' })
+    // The laptop's inbox holds nothing that waits, and its first read comes late.
+    find(controls, [{ ...laptopRead(), row: { ...laptopRows(), result: inboxOf([]), sessions: [] } }])
+    const release = controls.holdInboxHosts()
+    // The studio, the host in use, has been read and holds nothing that waits.
+    const readStudio = port.attentionRead.bind(port)
+    let studioReads = 0
+    const empty: HostPort = {
+      ...port,
+      attentionRead: async (params) => {
+        const answered = await readStudio(params)
+        studioReads += 1
+        return { key: answered.key, value: { ...answered.value, items: [] } }
+      }
+    }
+    render(
+      <AppProvider port={empty}>
+        <MobileApp surface="ios" storage={null} />
+      </AppProvider>
+    )
+    await waitFor(() => {
+      expect(studioReads).toBeGreaterThan(0)
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(screen.queryByText('Nothing needs you.')).toBeNull()
+
+    // Once the laptop has been read too, the calm line is true.
+    release()
+    readNow()
+    expect(await screen.findByText('Nothing needs you.')).toBeInTheDocument()
+  })
+
   it('lists the rows of the host in use as soon as the connection says which it is, not at the next round', async () => {
     const { port, controls } = fakeHost()
     render(
