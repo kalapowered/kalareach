@@ -183,10 +183,10 @@ pub trait Surface {
     fn say(&self, line: &Shown);
     /// Asks a yes or no question, and gives the answer. `default_yes` is the answer a bare return
     /// gives.
-    fn ask(&self, question: &Shown, default_yes: bool) -> bool;
+    fn confirm(&self, question: &Shown, default_yes: bool) -> bool;
     /// Runs one command of this program and waits for it, within a bound. The command's input is
     /// closed, its output is captured and its errors are dropped.
-    fn run(&self, call: &Call) -> Ran;
+    fn invoke(&self, call: &Call) -> Ran;
     /// Says a prompt and waits until the person presses Enter.
     fn pause(&self, prompt: &Shown);
     /// Runs one command of this program as ONE child that holds the terminal's own input, output
@@ -382,13 +382,13 @@ fn goes_ahead(step: Step, plan: &Plan, surface: &dyn Surface, question: &Shown) 
     if plan.yes() {
         step.default_yes()
     } else {
-        surface.ask(question, step.default_yes())
+        surface.confirm(question, step.default_yes())
     }
 }
 
 /// Runs one command and turns a failure into the outcome that says what to run by hand.
 fn act(surface: &dyn Surface, call: &Call) -> Outcome {
-    if surface.run(call).ok {
+    if surface.invoke(call).ok {
         Outcome::Done
     } else {
         Outcome::Failed(shown!(
@@ -533,7 +533,7 @@ fn put_on_path(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
 }
 
 fn shell_entry(plan: &Plan, surface: &dyn Surface) -> Outcome {
-    if shell_entries_in_place(&surface.run(&Call::ShellStatus)) {
+    if shell_entries_in_place(&surface.invoke(&Call::ShellStatus)) {
         surface.say(&Shown::said("   the shell entry is already in place"));
         return Outcome::AlreadyDone;
     }
@@ -545,7 +545,7 @@ fn shell_entry(plan: &Plan, surface: &dyn Surface) -> Outcome {
 }
 
 fn choose_start(plan: &Plan, surface: &dyn Surface) -> Outcome {
-    match chosen_start(&surface.run(&Call::StartupShow)).as_deref() {
+    match chosen_start(&surface.invoke(&Call::StartupShow)).as_deref() {
         Some("standalone") => {
             surface.say(&Shown::said("   the host already starts as standalone"));
             return Outcome::AlreadyDone;
@@ -576,7 +576,7 @@ fn join_network(plan: &Plan, surface: &dyn Surface, record: &Record) -> Outcome 
     if !goes_ahead(Step::Network, plan, surface, &question) {
         return Outcome::Declined;
     }
-    if surface.run(&Call::NetworkJoin).ok {
+    if surface.invoke(&Call::NetworkJoin).ok {
         Outcome::Done
     } else {
         Outcome::Pending(shown!(
@@ -599,7 +599,7 @@ fn connect_agents(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
             continue;
         }
         found += 1;
-        if skill_in_place(&surface.run(&Call::SkillStatus(agent))) {
+        if skill_in_place(&surface.invoke(&Call::SkillStatus(agent))) {
             surface.say(&shown!("   {}: already connected", agent.label()));
             already += 1;
             continue;
@@ -633,7 +633,7 @@ fn connect_agents(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
 }
 
 fn add_profile(plan: &Plan, surface: &dyn Surface) -> Outcome {
-    let terminals = terminals_without_profile(&surface.run(&Call::ProfileStatus));
+    let terminals = terminals_without_profile(&surface.invoke(&Call::ProfileStatus));
     if terminals.is_empty() {
         surface.say(&Shown::said(
             "   no supported terminal program needs the profile",

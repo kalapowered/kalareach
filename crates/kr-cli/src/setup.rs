@@ -41,7 +41,11 @@ const ATTACHED_BOUND: Duration = Duration::from_secs(30 * 60);
 ///
 /// Fails where the arguments cannot be used, or where the run could not start. A run whose steps
 /// failed says so and ends with a failure status.
-pub async fn run(paths: &HostPaths, arguments: &SetupArguments, json: bool) -> Result<Completion> {
+pub async fn first_run(
+    paths: &HostPaths,
+    arguments: &SetupArguments,
+    json: bool,
+) -> Result<Completion> {
     let plan = Plan::new(&arguments.skip, arguments.yes).map_err(CliError::Usage)?;
     if json && !arguments.yes {
         return Err(CliError::Usage(Shown::said(
@@ -221,7 +225,7 @@ impl Surface for Console {
         }
     }
 
-    fn ask(&self, question: &Shown, default_yes: bool) -> bool {
+    fn confirm(&self, question: &Shown, default_yes: bool) -> bool {
         let hint = if default_yes { "[Y/n]" } else { "[y/N]" };
         // Three tries at an answer, and then no: a question has no answer without end.
         for _ in 0..3 {
@@ -241,7 +245,7 @@ impl Surface for Console {
         false
     }
 
-    fn run(&self, call: &Call) -> Ran {
+    fn invoke(&self, call: &Call) -> Ran {
         run_own_program(&self.program, call)
     }
 
