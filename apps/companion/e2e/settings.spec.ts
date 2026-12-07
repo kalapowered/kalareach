@@ -47,19 +47,18 @@ async function withTextScale(page: Page, ratio: number): Promise<void> {
   }, ratio)
 }
 
-/** Opens the harness, tells the fake host two devices changed the colour mode, and opens the choice. */
-async function openTheChoice(page: Page, surface: 'desktop' | 'ios', theme: 'light' | 'dark') {
+/**
+ * Opens the harness, tells the fake host two devices changed the colour mode, and opens the choice.
+ * The choice is the desktop's: the phone's settings hold no card for it.
+ */
+async function openTheChoice(page: Page, surface: 'desktop', theme: 'light' | 'dark') {
   await page.addInitScript((mode) => {
     window.kalareachSettings = { colour_mode: mode }
   }, theme)
-  await page.goto(surface === 'ios' ? '/harness.html?surface=ios' : '/harness.html')
-  await page.waitForSelector(surface === 'ios' ? '.m-shell' : '.app-shell')
-  // The phone reaches the account from its tab bar, the desktop from its sidebar.
-  const account =
-    surface === 'ios'
-      ? page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: /^Account/ })
-      : page.getByRole('button', { name: /^Account/ })
-  await account.click()
+  await page.goto('/harness.html')
+  await page.waitForSelector('.app-shell')
+  // The desktop reaches the account from its sidebar.
+  await page.getByRole('button', { name: /^Account/ }).click()
   await page.evaluate((waiting) => {
     window.krTestHost?.settings.waitingForAChoice(waiting)
     window.krTestHost?.settings.change({
@@ -78,17 +77,12 @@ for (const theme of ['light', 'dark'] as const) {
   // choice is theirs. Every version is whole at the default size and at the largest.
   for (const [surface, size] of [
     ['desktop', 1],
-    ['desktop', 2],
-    ['ios', 1],
-    ['ios', LARGEST]
+    ['desktop', 2]
   ] as const) {
     test(`shows every version whole, ${surface}, text ${size.toFixed(1)}x, ${theme}`, async ({
       page
     }) => {
-      if (surface === 'ios') {
-        await page.setViewportSize({ width: 390, height: 844 })
-        await withTextScale(page, size)
-      } else if (size !== 1) {
+      if (size !== 1) {
         // A desktop browser has no system factor; its own text size scales the root.
         await page.addInitScript((factor) => {
           document.addEventListener('DOMContentLoaded', () => {
@@ -221,74 +215,51 @@ async function photograph(page: Page, element: Locator, path: string): Promise<v
 }
 
 // KR-REQ-13.19: at the largest text size on the narrowest screen the text keeps most of the screen's
-// width. The phone's spacing, the gutters of the account screen and the insets of a card on it
+// width. The phone's spacing, the gutters of the settings sheet and the insets of a row in it
 // included, grows with the text up to one and a half times the base size and stops there: grown
 // without a bound, the two insets take nearly two thirds of a screen 320 points wide, and the text
 // of the settings breaks inside its words.
 for (const surface of ['ios', 'android'] as const) {
-  test(`keeps most of a 320-point screen for the text of the settings card at the largest size, ${surface}`, async ({
+  test(`keeps most of a 320-point screen for the text of the settings at the largest size, ${surface}`, async ({
     page
   }) => {
     await withTextScale(page, LARGEST)
     await page.setViewportSize({ width: 320, height: 720 })
     await page.goto(`/harness.html?surface=${surface}`)
     await page.waitForSelector('.m-shell')
-    await page
-      .getByRole('navigation', { name: 'Sections' })
-      .getByRole('button', { name: /^Account/ })
-      .click()
-    const status = page.getByTestId('settings-sync-status')
-    await expect(status).toBeVisible()
-    const column = await status.evaluate((each) => each.getBoundingClientRect().width)
-    expect(column / 320, 'the share of the screen the card keeps for its text').toBeGreaterThan(0.6)
+    await page.getByRole('button', { name: 'Settings' }).click()
+    const text = page.getByTestId('settings-account').locator('.ms-row-text')
+    await expect(text).toBeVisible()
+    const column = await text.evaluate((each) => each.getBoundingClientRect().width)
+    expect(column / 320, 'the share of the screen a row keeps for its text').toBeGreaterThan(0.6)
   })
 }
 
 for (const surface of ['ios', 'android'] as const) {
-  test(`keeps the settings card, with everything it can say and its choice open, whole at the largest size in a wide face, ${surface}`, async ({
+  test(`keeps the settings sheet, with Advanced open and the sync service page, whole at the largest size in a wide face, ${surface}`, async ({
     page
   }) => {
     await atTheLargestSizeInAWideFace(page, surface, '')
-    await page
-      .getByRole('navigation', { name: 'Sections' })
-      .getByRole('button', { name: /^Account/ })
-      .click()
-    // Before sync is on the card says what it would do and offers to turn it on: the longest of
-    // its words are in this state.
-    const off = page.getByTestId('settings-sync')
-    await expect(off).toHaveAttribute('data-state', 'off')
-    await expect(off.getByTestId('settings-sync-turn-on')).toBeVisible()
-    expect(await overrunning(page, '[data-testid="settings-sync"]'), 'the card before sync is on').toEqual([])
-    await page.evaluate(
-      ({ waiting, host }) => {
-        window.krTestHost?.settings.waitingForAChoice(waiting)
-        window.krTestHost?.settings.change({
-          sync: {
-            state: 'on',
-            kept_at: host,
-            paused: true,
-            conflicts: waiting.others.length,
-            problem: 'The sync service could not be reached, so nothing was sent or received.'
-          }
-        })
-      },
-      { waiting: WAITING, host: LONG_HOST }
-    )
-    const card = page.getByTestId('settings-sync')
-    await card.getByTestId('settings-sync-choose').click()
-    await expect(card.getByTestId('settings-choice')).toBeVisible()
-    await expect(card.getByTestId('settings-sync-status')).toHaveCSS('font-family', /Verdana/)
+    await page.getByRole('button', { name: 'Settings' }).click()
+    const sheet = page.getByTestId('sheet')
+    await expect(sheet).toBeVisible()
+    await page.getByTestId('settings-advanced').click()
+    await expect(page.getByTestId('settings-advanced-licences')).toBeVisible()
+    const content = '[data-testid="settings-content"]'
+    expect(await overrunning(page, content), 'the sheet with Advanced open').toEqual([])
+    await photograph(page, sheet, shot(`wide-settings-${surface}`))
 
-    // The whole panel, so what the cards around the settings say is held too: the account's own
-    // sign-in line and the service card, whose change form is open.
-    await page.getByTestId('change-sync-service').click()
-    await expect(page.getByTestId('sync-service-input')).toBeVisible()
-    const roots = ['[data-testid="account-panel"]', '.account-section-title']
+    // The sync service page, with its change form open and a host that has no short place to break a line.
+    await page.getByTestId('settings-advanced-sync').click()
+    await page.getByTestId('sync-service-change').click()
+    await page.getByTestId('sync-service-input').fill(`https://${LONG_HOST}`)
+    await page.getByTestId('sync-service-save').click()
+    await expect(page.getByTestId('sync-service-input')).toHaveCount(0)
+    const roots = ['[data-testid="sync-service"]']
     for (const root of roots) {
       expect(await overrunning(page, root), `lines of ${root} that run past the screen or their box`).toEqual([])
     }
-    await photograph(page, card, shot(`wide-card-${surface}`))
-    // The control: with the text kept from wrapping, the same measure sees the card run out.
+    // The control: with the text kept from wrapping, the same measure sees the page run out.
     await stopWrapping(page, roots)
     expect(await overrunning(page, roots[0] ?? ''), 'the measure sees text that cannot wrap').not.toEqual([])
   })
@@ -312,7 +283,7 @@ for (const surface of ['ios', 'android'] as const) {
     await expect(sheet.getByTestId('theme-waiting')).toBeVisible()
     await expect(sheet.getByTestId('theme-problem')).toHaveCSS('font-family', /Verdana/)
 
-    const roots = ['.settings-content']
+    const roots = ['[data-testid="settings-content"]']
     for (const root of roots) {
       expect(await overrunning(page, root), `lines of ${root} that run past the screen or their box`).toEqual([])
     }

@@ -272,15 +272,20 @@ interface Kind {
 
 const HARNESS = '/harness.html'
 
-/** The phone's Account screen with a sync service of the given host written in the change form and saved. */
+/** The Sync service page of the phone's Advanced settings, with the given host written in the change form and saved. */
 async function openSyncService(page: Page, host: string): Promise<void> {
   await page.setViewportSize({ width: 390, height: 844 })
-  await page.goto(`${HARNESS}?surface=ios&tab=account`)
+  await page.goto(`${HARNESS}?surface=ios`)
   await page.waitForSelector('.m-shell')
-  await page.getByTestId('change-sync-service').click()
+  await page.getByRole('button', { name: 'Settings' }).click()
+  await page.getByTestId('settings-advanced').click()
+  await page.getByTestId('settings-advanced-sync').click()
+  await page.getByTestId('sync-service-change').click()
   await page.getByTestId('sync-service-input').fill(`https://${host}`)
-  await page.getByTestId('save-sync-service').click()
-  await page.getByTestId('sync-service-changed').waitFor()
+  await page.getByTestId('sync-service-save').click()
+  // The form closes once the service is kept, and the page then draws the new address.
+  await expect(page.getByTestId('sync-service-input')).toHaveCount(0)
+  await page.getByTestId('sync-service-address').waitFor()
 }
 
 async function openSetup(page: Page, names: { application_id?: string; executable?: string }): Promise<void> {
@@ -375,7 +380,7 @@ const KINDS: readonly Kind[] = [
   {
     name: 'a host name',
     open: (page, word) => openSyncService(page, word),
-    selector: '[data-testid="sync-service-changed"]',
+    selector: '[data-testid="sync-service-address"]',
     sample: (word) => word,
     shown: (word) => word,
     parts: HOST,
