@@ -758,6 +758,11 @@ fn a_block_for_another_folder_is_not_this_installations_block() {
     let before = fs::read(world.zshrc()).expect("the profile");
     let stand = Stand::new(Answers::Defaults);
     let results = run_yes(&host, &stand);
+    assert!(
+        matches!(outcome(&results, Step::Path), Outcome::Pending(_)),
+        "a block for another folder is not this one: {:?}",
+        outcome(&results, Step::Path)
+    );
     let Outcome::Pending(words) = outcome(&results, Step::Path) else {
         panic!("{:?}", outcome(&results, Step::Path));
     };
@@ -2246,6 +2251,30 @@ fn a_profile_that_the_block_would_make_too_large_to_read_is_refused() {
     let before = fs::read(world.zshrc()).expect("the profile");
     assert!(path::add(&profile, &world.home(), directory).is_err());
     assert_eq!(fs::read(world.zshrc()).expect("the profile"), before);
+}
+
+#[test]
+fn a_record_that_equals_the_one_read_is_not_written_again() {
+    let world = World::new();
+    let host = world.with_everything();
+    let mut record = Record::default();
+    let first = execute(&host, &yes(), &Stand::new(Answers::Defaults), &mut record);
+    assert!(acted(&first), "the first run changed something");
+    let written = record
+        .keep(&Loaded::Absent, &world.state(), acted(&first))
+        .expect("written");
+    assert!(matches!(written, Wrote::Written(_)));
+    let file = world.state().join("setup.json");
+    let before = fs::read(&file).expect("the record");
+    // A run that acted and came to the very record that it read has nothing new to keep.
+    let read = Record::read(&world.state());
+    assert!(matches!(read, Loaded::Found(_)));
+    let again = record.keep(&read, &world.state(), true).expect("kept");
+    assert!(
+        matches!(again, Wrote::Unchanged),
+        "a record that equals the one read is not written again"
+    );
+    assert_eq!(fs::read(&file).expect("the record"), before);
 }
 
 #[test]
