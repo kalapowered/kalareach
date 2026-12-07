@@ -114,11 +114,13 @@ async function atTheAccount(page: Page, surface: 'desktop' | 'ios', size: number
       }
     })
   }, SIGNED_IN)
-  const account =
-    surface === 'ios'
-      ? page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: /^Account/ })
-      : page.getByRole('button', { name: /^Account/ })
-  await account.click()
+  if (surface === 'ios') {
+    // The phone reaches the account page from the settings, which every screen opens.
+    await page.getByRole('button', { name: 'Settings' }).click()
+    await page.getByTestId('settings-account').click()
+  } else {
+    await page.getByRole('button', { name: /^Account/ }).click()
+  }
   return surface === 'ios' ? page.getByTestId('mobile-account') : page.getByRole('dialog', { name: 'Account' })
 }
 

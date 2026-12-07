@@ -892,8 +892,9 @@ test.describe('reading once it is listening', () => {
     await expect(connection.locator('.status-dot')).toHaveCount(0)
     await expect(page.getByText('Reading the inbox…')).toBeVisible()
     await page.screenshot({ path: shotFor('phone-13.02-before-answer'), fullPage: true })
-    await page.getByRole('button', { name: /^Account/ }).click()
-    await expect(page.getByTestId('account-panel')).toHaveAttribute('aria-busy', 'true')
+    await page.getByRole('button', { name: 'Settings' }).click()
+    await page.getByTestId('settings-account').click()
+    await expect(page.getByTestId('mobile-account')).toHaveAttribute('aria-busy', 'true')
     await expect(page.getByRole('button', { name: 'Sign in' })).toHaveCount(0)
     await page.screenshot({ path: shotFor('phone-account-before-answer'), fullPage: true })
 
@@ -902,7 +903,7 @@ test.describe('reading once it is listening', () => {
     })
     await expect(connection).toHaveText('In contact with this host')
     await expect(page.getByRole('button', { name: 'Sign in' })).toBeVisible()
-    await page.getByRole('button', { name: /^Attention/ }).click()
+    await page.getByRole('button', { name: /^Needs you/ }).click()
     await expect(page.locator('[data-kind="failed_action"]')).toBeVisible()
     await page.screenshot({ path: shotFor('phone-13.02-after-answer'), fullPage: true })
   })
@@ -2576,7 +2577,7 @@ test.describe("the phone's tab bar", () => {
         if (rule !== undefined) await withLabelFace(page, rule)
         await onPhone(page, surface, seen)
         const tabs = page.getByRole('navigation', { name: 'Sections' }).getByRole('button')
-        await expect(tabs).toHaveCount(4)
+        await expect(tabs).toHaveCount(3)
         const placed = await tabs.evaluateAll((buttons) =>
           buttons.map((button) => {
             const label = Array.from(button.children).find(
@@ -2605,7 +2606,7 @@ test.describe("the phone's tab bar", () => {
             }
           })
         )
-        expect(placed.map((each) => each.name)).toEqual(['Attention', 'Sessions', 'Hosts', 'Account'])
+        expect(placed.map((each) => each.name)).toEqual(['Needs you', 'Sessions', 'Computers'])
         // The bar is in the form its rule gives for the labels as this machine's fonts typeset them, with
         // the gap kept from the screen's edges, whichever form that is.
         const chosen = (await page.locator('.m-tabbar').getAttribute('data-form')) ?? 'row'
@@ -2614,7 +2615,7 @@ test.describe("the phone's tab bar", () => {
         // go on passing after it has stopped covering that form.
         if (form !== undefined) {
           const rows = new Set(placed.map((each) => Math.round(each.tab.top))).size
-          expect.soft(rows, `the tabs are in ${form} form`).toBe({ row: 1, pairs: 2, column: 4 }[form])
+          expect.soft(rows, `the tabs are in ${form} form`).toBe({ row: 1, pairs: 2, column: 3 }[form])
         }
         // The room a label keeps for its bold form is not read out: a tab is named once.
         for (const [index, each] of placed.entries()) {
@@ -2731,8 +2732,8 @@ test.describe("the phone's tab bar", () => {
           weights.measured.map(() => weights.weight)
         )
         const list = page.locator('.m-main')
-        for (const [index, name] of ['Attention', 'Sessions', 'Hosts', 'Account', 'Attention'].entries()) {
-          const at = index % 4
+        for (const [index, name] of ['Needs you', 'Sessions', 'Computers', 'Needs you'].entries()) {
+          const at = index % 3
           await tabs.nth(at).click()
           await expect(tabs.nth(at)).toHaveAttribute('aria-current', 'page')
           await settle()
