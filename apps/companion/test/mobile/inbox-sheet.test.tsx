@@ -491,7 +491,8 @@ describe('the sheet holds one request', () => {
       expect(answered).toHaveLength(1)
     })
     await readNow()
-    await userEvent.click(within(await screen.findByTestId('approval')).getByRole('button', { name: 'Allow once' }))
+    await screen.findByTestId('approval')
+    await userEvent.click(inFoot().getByRole('button', { name: 'Allow once' }))
     expect(answers).toHaveLength(1)
     expect(inFoot().getByRole('button', { name: 'Allow once' })).toBeDisabled()
 
@@ -622,6 +623,18 @@ describe('the request, as the sheet draws it', () => {
     expect(document.querySelectorAll('.sheet [tabindex]:not([tabindex="-1"]):not([tabindex="0"])')).toHaveLength(0)
   })
 
+  it('names_the_foots_answers_by_the_heading_of_the_request_they_answer', async () => {
+    const { port } = scripted()
+    const approval = await openApproval(port)
+    const heading = within(approval).getByRole('heading')
+    expect(heading.id, 'the heading can be named').not.toBe('')
+    // The group's label is a reference to the heading, not words of its own.
+    const group = inFoot().getByRole('group', { name: heading.textContent })
+    expect(group.getAttribute('aria-labelledby')).toBe(heading.id)
+    expect(within(group).getByRole('button', { name: 'Allow once' })).toBeInTheDocument()
+    expect(within(group).getByTestId('approval-authority')).toBeInTheDocument()
+  })
+
   it('draws_every_decision_as_a_neutral_button_and_none_as_the_strong_one', async () => {
     const { port } = scripted()
     await openApproval(port)
@@ -709,14 +722,17 @@ describe('the request, as the sheet draws it', () => {
     start(port)
     const cards = await screen.findAllByTestId('needs-you-card')
     const asking = cards.find((each) => each.getAttribute('data-rule') === 'attention.pending_input')
+    // The card's quiet line reads "<session> · <computer>": the computer is what follows the dot.
     const who = asking?.querySelector('.nu-who')?.textContent ?? ''
     expect(who).not.toBe('')
     expect(who).not.toMatch(/Codex|claude/i)
+    const computer = who.split(' · ').slice(1).join(' · ')
+    expect(computer).not.toBe('')
     await userEvent.click(within(asking as HTMLElement).getByRole('button', { name: /^Review/ }))
     await screen.findByTestId('question')
     // The sheet's header names who asked, beside the computer the card names.
     await waitFor(() => {
-      expect(document.querySelector('.dialog-header')).toHaveTextContent(`claude · ${who}`)
+      expect(document.querySelector('.dialog-header')).toHaveTextContent(`claude · ${computer}`)
     })
   })
 
@@ -1089,8 +1105,8 @@ describe('the locks of the sheet', () => {
 
     // The laptop's request has the same identifier in the same session: it is the laptop's own.
     await userEvent.click(await openedBy(LAPTOP_APPROVAL))
-    const laptops = await screen.findByTestId('approval')
-    const allow = await within(laptops).findByRole('button', { name: 'Allow once' })
+    await screen.findByTestId('approval')
+    const allow = await inFoot().findByRole('button', { name: 'Allow once' })
     expect((allow as HTMLButtonElement).disabled).toBe(false)
     release()
   })
@@ -1194,6 +1210,16 @@ describe('the sheet of a question', () => {
     expect(controls.questions.sent[0]?.question_id).toBe(QUESTION_SELECT)
   })
 
+  it('names_the_foots_send_by_the_heading_of_the_question_it_answers', async () => {
+    const { port } = scripted()
+    const question = await openQuestion(port)
+    const heading = within(question).getByTestId('question-text')
+    expect(heading.id, 'the heading can be named').not.toBe('')
+    const group = inFoot().getByRole('group', { name: heading.textContent })
+    expect(group.getAttribute('aria-labelledby')).toBe(heading.id)
+    expect(within(group).getByRole('button', { name: 'Send answer' })).toBeInTheDocument()
+  })
+
   it('keeps_the_choice_of_a_question_that_is_revised_and_sends_it_only_after_a_second_press', async () => {
     const { port, controls } = scripted()
     const question = await openQuestion(port)
@@ -1206,7 +1232,7 @@ describe('the sheet of a question', () => {
     const revised = screen.getByTestId('question')
     expect(revised).toHaveAttribute('data-question', QUESTION_SELECT)
     expect(within(revised).getByRole('radio', { name: 'main' })).toBeChecked()
-    await userEvent.click(within(revised).getByRole('button', { name: 'Send answer' }))
+    await userEvent.click(inFoot().getByRole('button', { name: 'Send answer' }))
     expect(await screen.findByTestId('question-refusal')).toHaveTextContent(
       'This question changed while you were answering it.'
     )

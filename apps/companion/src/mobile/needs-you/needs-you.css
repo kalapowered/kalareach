@@ -337,6 +337,13 @@
   margin: 0;
 }
 
+/* The approval's answers are one group, named by the request's heading: the sentence, then the decisions. */
+.nu-foot .approval-answers {
+  display: grid;
+  gap: var(--gap-3);
+  min-inline-size: 0;
+}
+
 /* Every decision at the foot's full width, one under the other, each a full target. */
 .nu-foot .approval-decisions,
 .nu-foot .question-send {
