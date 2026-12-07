@@ -544,6 +544,7 @@ describe("the phone's lists show their newest read", () => {
 
   it('keeps the newer host list when two reads answer in reverse order', async () => {
     const { port, controls } = fakeHost()
+    controls.setHostInUse({ kind: 'paired', reference: STUDIO.reference, name: STUDIO.name })
     controls.setPairing({ hosts: [STUDIO] })
     const held = controls.hold('environmentList')
     const { rerender } = render(hostsThrough(labelled(port, 'studio before')))
@@ -560,6 +561,7 @@ describe("the phone's lists show their newest read", () => {
 
   it('shows no failure of an older host read that answers after the newer list', async () => {
     const { port, controls } = fakeHost()
+    controls.setHostInUse({ kind: 'paired', reference: STUDIO.reference, name: STUDIO.name })
     controls.setPairing({ hosts: [STUDIO] })
     const held = controls.hold('environmentList')
     controls.setConnected(false)
@@ -580,6 +582,7 @@ describe("the phone's lists show their newest read", () => {
 
   it('keeps the newer failure over an older host list that answers after it', async () => {
     const { port, controls } = fakeHost()
+    controls.setHostInUse({ kind: 'paired', reference: STUDIO.reference, name: STUDIO.name })
     controls.setPairing({ hosts: [STUDIO] })
     const held = controls.hold('environmentList')
     const { rerender } = render(hostsThrough(port))
@@ -634,6 +637,7 @@ describe("the phone's lists show their newest read", () => {
 
   it('shows the hosts it read when nothing overtook the read', async () => {
     const { port, controls } = fakeHost()
+    controls.setHostInUse({ kind: 'paired', reference: STUDIO.reference, name: STUDIO.name })
     controls.setPairing({ hosts: [STUDIO] })
     render(hostsThrough(port))
     await openDetails()
