@@ -2668,9 +2668,9 @@ fn a_store_that_holds_an_item_of_the_results_gap_rule_is_read_listed_and_kept() 
     );
 }
 
-/// A store of schema 14 that holds an item of a workflow's notice rule, which a later release
-/// raises, is read by this build: it opens, lists the item with the rule's word, and every opening
-/// writes the whole state again without losing it, leaving the store at 14.
+/// A store of schema 14, which no release wrote and an earlier build read as it found it, that
+/// holds an item of a workflow's notice rule, is brought forward: it opens, lists the item with the
+/// rule's word, and every opening writes the whole state again without losing it.
 #[test]
 fn a_store_at_14_that_holds_an_item_of_the_automation_notice_rule_is_read_listed_and_kept() {
     an_item_of_a_later_rule_is_read_listed_and_kept(
@@ -2681,10 +2681,10 @@ fn a_store_at_14_that_holds_an_item_of_the_automation_notice_rule_is_read_listed
 }
 
 /// A store that holds an item of the rule for an agent that waits for the person is read and kept,
-/// at schema 14 as it stands and at schema 13 brought forward.
+/// at this build's schema as it stands and at schema 13 and 14 brought forward.
 #[test]
 fn a_store_that_holds_an_item_of_the_waiting_agent_rule_is_read_listed_and_kept() {
-    for version in [13, 14] {
+    for version in [13, 14, kr_attention::store::SCHEMA_VERSION] {
         an_item_of_a_later_rule_is_read_listed_and_kept(
             "attention.agent_waiting",
             "the waiting agent rule",
@@ -2790,21 +2790,25 @@ fn recorded_version(path: &std::path::Path) -> i64 {
         .expect("a version")
 }
 
-/// A store at 14 with a row that names a rule this build does not know is refused whole, on the
-/// rule, and left as it was found: nothing of it is read as a default rule or as no row.
+/// A store at this build's schema with a row that names a rule this build does not know is refused
+/// whole, on the rule, and left as it was found: nothing of it is read as a default rule or as no
+/// row.
 #[test]
-fn a_store_at_14_with_a_row_of_an_unknown_rule_is_refused_whole_and_left_as_found() {
+fn a_store_with_a_row_of_an_unknown_rule_is_refused_whole_and_left_as_found() {
     let (_directory, path) = a_store_with_one_item();
     run_sql(
         &path,
-        "UPDATE attention_schema SET version = 14;
-         UPDATE attention_items SET rule = 'attention.not_a_rule';",
+        "UPDATE attention_items SET rule = 'attention.not_a_rule';",
     );
     assert!(matches!(
         Attention::open(&path, reading(2_000), &opener()),
         Err(kr_attention::Error::StoreUnreadable { field: "rule" })
     ));
-    assert_eq!(recorded_version(&path), 14, "the version is as found");
+    assert_eq!(
+        recorded_version(&path),
+        kr_attention::store::SCHEMA_VERSION,
+        "the version is as found"
+    );
     let held: String = rusqlite::Connection::open(&path)
         .expect("the file opens")
         .query_row("SELECT rule FROM attention_items", [], |row| row.get(0))
