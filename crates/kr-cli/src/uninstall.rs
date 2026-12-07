@@ -16,6 +16,8 @@
 #[cfg(unix)]
 mod path_block;
 #[cfg(unix)]
+mod records;
+#[cfg(unix)]
 mod remains;
 #[cfg(unix)]
 mod removal;
@@ -96,6 +98,45 @@ pub fn refusal(root: bool) -> Option<Shown> {
              root. Run it again as the user the host belongs to.",
         )
     })
+}
+
+/// Whether a command line asks for `kr host uninstall`, read from its words alone: the first two
+/// words that are not options, before any `--`.
+#[must_use]
+pub fn asks_to_uninstall(arguments: &[std::ffi::OsString]) -> bool {
+    let words: Vec<&std::ffi::OsStr> = arguments
+        .iter()
+        .skip(1)
+        .take_while(|argument| argument.as_os_str() != "--")
+        .map(std::ffi::OsString::as_os_str)
+        .filter(|argument| !argument.to_string_lossy().starts_with('-'))
+        .take(2)
+        .collect();
+    words
+        == [
+            std::ffi::OsStr::new("host"),
+            std::ffi::OsStr::new("uninstall"),
+        ]
+}
+
+/// Why a command line is refused before anything is read: it asks to uninstall the host and this
+/// process runs as `root`. The caller asks it before the release is inspected, before the security
+/// library starts and before any path is discovered.
+#[must_use]
+pub fn refusal_for(arguments: &[std::ffi::OsString], root: bool) -> Option<Shown> {
+    if asks_to_uninstall(arguments) {
+        refusal(root)
+    } else {
+        None
+    }
+}
+
+/// [`refusal_for`] for this process: its own arguments and its own user.
+#[cfg(unix)]
+#[must_use]
+pub fn refusal_at_the_start() -> Option<Shown> {
+    let arguments: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    refusal_for(&arguments, rustix::process::geteuid().is_root())
 }
 
 /// Runs `kr host uninstall`.
