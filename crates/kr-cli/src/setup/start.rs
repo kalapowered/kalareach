@@ -90,7 +90,6 @@ fn battery_present() -> bool {
 /// outside program, with a fixed argument list.
 #[cfg(target_os = "macos")]
 fn pmset_batt() -> Option<String> {
-    use std::io::Read as _;
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
 
@@ -101,17 +100,17 @@ fn pmset_batt() -> Option<String> {
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
-    let reader = child.stdout.take().map(|pipe| {
-        std::thread::spawn(move || {
-            let mut bytes = Vec::new();
-            let _ = pipe.take(8192).read_to_end(&mut bytes);
-            bytes
-        })
-    });
+    let reader = child
+        .stdout
+        .take()
+        .and_then(|pipe| crate::child_output::collect(pipe, 8192, "battery answer").ok());
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         match child.try_wait() {
-            Ok(Some(_)) => break,
+            // Its output is read only after a successful exit: what a failed tool prints says
+            // nothing about a battery.
+            Ok(Some(status)) if status.success() => break,
+            Ok(Some(_)) => return None,
             Ok(None) if Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(10));
             }
@@ -123,9 +122,9 @@ fn pmset_batt() -> Option<String> {
             }
         }
     }
-    reader
-        .and_then(|reader| reader.join().ok())
-        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+    reader.map(|reader| {
+        String::from_utf8_lossy(&reader.finish(crate::child_output::GRACE)).into_owned()
+    })
 }
 
 /// Starts the host's daemon with no session, where none answers yet.

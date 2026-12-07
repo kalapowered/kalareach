@@ -66,6 +66,7 @@ pub mod barrier;
 pub mod bind;
 pub mod bridge;
 pub mod changeset;
+pub mod child_output;
 pub mod cli;
 pub mod contact;
 pub mod create;
