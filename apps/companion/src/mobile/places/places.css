@@ -136,7 +136,7 @@
 }
 
 .pl-title {
-  flex: 1 1 10ch;
+  flex: 1 1 7ch;
   min-inline-size: 0;
   font-size: var(--text-body, 1.0625rem);
   font-weight: 600;
@@ -342,6 +342,8 @@
 .pl-pair .btn {
   inline-size: 100%;
   border-radius: var(--radius-control, 12px);
+  font-size: var(--text-body, 1.0625rem);
+  font-weight: 600;
 }
 
 /* ---- A quiet row: the voice entry and the kept drafts ------------------------------------- */
