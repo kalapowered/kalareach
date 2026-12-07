@@ -129,7 +129,7 @@
   border-radius: 4px;
   background: var(--subtle);
   color: var(--muted);
-  font-size: 0.625rem;
+  font-size: 0.75rem;
   font-variant-numeric: tabular-nums;
 }
 
@@ -455,7 +455,7 @@ main .sheet * {
   padding: 3px 0;
   min-height: var(--target);
   min-width: var(--target);
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
   font-weight: 500;
   color: var(--accent);
   background: transparent;
@@ -698,7 +698,7 @@ textarea::placeholder {
 
 .form-hint {
   color: var(--muted);
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
   line-height: 1.65;
   font-weight: 400;
   overflow-wrap: anywhere;
@@ -1008,11 +1008,11 @@ textarea::placeholder {
   max-height: min(88vh, 88dvh);
   display: flex;
   flex-direction: column;
-  background: var(--surface);
+  background: var(--raised);
   color: var(--text);
-  border: 1px solid var(--control-line);
+  border: 1px solid var(--line);
   border-bottom: 0;
-  border-radius: 13px 13px 0 0;
+  border-radius: var(--radius-sheet) var(--radius-sheet) 0 0;
   box-shadow: var(--shadow-sheet);
   overflow: hidden;
   touch-action: none;
@@ -1022,15 +1022,15 @@ textarea::placeholder {
 .sheet-grip {
   display: flex;
   justify-content: center;
-  padding: 10px 0 2px;
+  padding: 12px 0 4px;
   cursor: grab;
 }
 
 .sheet-grip::before {
   content: '';
   width: 40px;
-  height: 4px;
-  border-radius: 2px;
+  height: 5px;
+  border-radius: var(--radius-pill);
   background: var(--control-line);
 }
 
@@ -1701,10 +1701,9 @@ textarea::placeholder {
 
 .account-section-title {
   margin: var(--gap-2) 0 0;
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
   font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  letter-spacing: normal;
   color: var(--faint);
 }
 
