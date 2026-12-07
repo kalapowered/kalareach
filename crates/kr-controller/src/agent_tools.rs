@@ -271,16 +271,19 @@ impl Installer {
             let written = self.keep_provenance(&record, written, &configuration.path);
             self.finish(params, &mut record, written)?;
         }
-        // The hook elements of the agent's own settings, where this host writes any.
-        if let Some(document) = hooks::document_for(&self.home, params.agent, params.scope) {
-            self.install_hooks(params, &document, &mut record)?;
-        }
+        // The hook elements of the agent's own settings, where this host writes any. A refusal of
+        // this layer stops the hooks alone: it comes back as words for the person, and the
+        // installation above stands as it is where no hook is asked for.
+        let hook_lines = match hooks::document_for(&self.home, params.agent, params.scope) {
+            Some(document) => self.install_hooks(params, &document, &mut record)?,
+            None => Vec::new(),
+        };
         // What this run could not account for. Every change it made resolved its own note, and a
         // note about a directory was dropped above, so anything still here belongs to an earlier
         // attempt and names something this installation no longer touches. It is reported, and the
         // record stays open, because claiming an installation finished while something it may have
         // written is unaccounted for is the claim this whole record exists to avoid.
-        let unresolved: Vec<String> = record
+        let mut unresolved: Vec<String> = record
             .pending
             .iter()
             .map(|operation| {
@@ -296,6 +299,9 @@ impl Installer {
             record.state = InstallationRecord::INSTALLED.to_owned();
         }
         self.write(params, &record)?;
+        // What the hooks need from the person does not hold the record open: the skill and the
+        // server entry are installed. It is the install's word that the hooks are not all there.
+        unresolved.extend(hook_lines);
         Ok(AgentToolsInstallResult {
             manifest: record.manifest,
             already_installed: false,
@@ -356,14 +362,10 @@ impl Installer {
                 digest,
                 ..
             } => {
-                if let Some((event, _)) = hooks::parse_entry(entry) {
-                    self.hook_element_present(Path::new(path), event, digest)?
-                } else {
-                    let key = entry
-                        .rsplit_once('.')
-                        .map_or(entry.as_str(), |(key, _)| key);
-                    self.entry_digest_under(Path::new(path), key)? == Some(*digest)
-                }
+                let key = entry
+                    .rsplit_once('.')
+                    .map_or(entry.as_str(), |(key, _)| key);
+                self.entry_digest_under(Path::new(path), key)? == Some(*digest)
             }
             // A directory is claimed when this host creates it, and never afterwards.
             ChangeOperation::CreateDirectory { .. } => false,
@@ -572,30 +574,11 @@ impl Installer {
         // configuration entries first, then the directories, deepest first. Record order is the
         // order the installation wrote things, and a repair can put a directory after the files
         // inside it, which reversed would try to remove a directory that is not empty yet.
-        // The hook elements first, the last one written first: each one's count of the members it
-        // made is true only once the elements written after it are gone.
-        for operation in record.manifest.operations.iter().rev() {
-            if let ChangeOperation::AddConfigurationEntry {
-                path,
-                entry,
-                digest,
-                created_document,
-            } = operation
-                && let Some((event, _)) = hooks::parse_entry(entry)
-            {
-                match self.remove_hook_element(
-                    Path::new(path),
-                    entry,
-                    *digest,
-                    *created_document,
-                )? {
-                    Removal::Removed => removed.push(operation.clone()),
-                    Removal::Kept(reason) => {
-                        retained.push(format!("hooks.{event} in {path}: {reason}"));
-                    }
-                }
-            }
-        }
+        // The hook elements first, the last one written first, all in one edit of their file that
+        // is checked, before it is written, against every recorded element.
+        let (gone, stays) = self.remove_hooks(&record)?;
+        removed.extend(gone);
+        retained.extend(stays);
         for operation in removal_order(&record.manifest.operations) {
             if hooks::is_hook_operation(operation) {
                 continue;
@@ -680,14 +663,9 @@ impl Installer {
                         Some(_) => {}
                     }
                 }
-                ChangeOperation::AddConfigurationEntry {
-                    path,
-                    entry,
-                    digest,
-                    ..
-                } if hooks::parse_entry(entry).is_some() => {
-                    drift.extend(self.hook_drift(Path::new(path), entry, digest)?);
-                }
+                // The hook elements are read together, from one read of their file, below.
+                ChangeOperation::AddConfigurationEntry { entry, .. }
+                    if hooks::parse_entry(entry).is_some() => {}
                 ChangeOperation::AddConfigurationEntry {
                     path,
                     entry,
@@ -707,6 +685,7 @@ impl Installer {
                 }
             }
         }
+        drift.extend(self.hooks_drift(manifest)?);
         if manifest.skill_version != SKILL_VERSION {
             drift.push(format!(
                 "version {} is installed and this host carries {SKILL_VERSION}",
@@ -874,11 +853,12 @@ impl Installer {
             if let ChangeOperation::AddConfigurationEntry { path, entry, .. } = operation {
                 // Read as the removal will read it, so a document it could not edit, one that
                 // names a member twice among them, is refused here rather than half way through.
+                // A hook element's file is not read here: the removal of the elements stops
+                // there alone and names each element that stays.
                 if hooks::parse_entry(entry).is_some() {
-                    self.hook_removable(Path::new(path))?;
-                } else {
-                    self.entry_digest_under(Path::new(path), entry_key(entry))?;
+                    continue;
                 }
+                self.entry_digest_under(Path::new(path), entry_key(entry))?;
                 guard_access_controls(Path::new(path), CONFIGURATION_BY_HAND)?;
             }
         }
@@ -899,14 +879,13 @@ impl Installer {
     pub fn check(&self, params: &AgentToolsParams) -> Result<()> {
         let layout = self.layout(params)?;
         let recorded = self.recorded(params)?;
-        self.check_before_writing(params, &layout, recorded.as_ref())
+        self.check_before_writing(&layout, recorded.as_ref())
     }
 
     /// What an installation that `recorded` describes would not do to the agent's tree, read
     /// from the tree.
     fn check_before_writing(
         &self,
-        params: &AgentToolsParams,
         layout: &Layout,
         recorded: Option<&InstallationRecord>,
     ) -> Result<()> {
@@ -958,9 +937,6 @@ impl Installer {
             // The document's own protection, before anything is written. This host's own files
             // carry no such risk: they are its records and the package it wrote.
             guard_access_controls(&configuration.path, CONFIGURATION_BY_HAND)?;
-        }
-        if let Some(document) = hooks::document_for(&self.home, params.agent, params.scope) {
-            self.check_hooks(&document, recorded)?;
         }
         Ok(())
     }
@@ -1539,8 +1515,15 @@ pub const ACTION_RECORD_VERSION: u32 = 1;
 pub const INSTALLATION_RECORD_VERSION: u32 = InstallationRecord::VERSION;
 
 impl InstallationRecord {
-    /// The shape this build writes, in which a recorded operation is one that happened.
-    const VERSION: u32 = 1;
+    /// The shape this build writes, in which a recorded operation is one that happened and an
+    /// entry under `hooks.` is a hook element of an agent's settings, not a server entry. A release
+    /// from before the hook elements reads that entry as a server and would call it missing, so it
+    /// refuses a record of this version.
+    const VERSION: u32 = 2;
+
+    /// The shape before the hook elements, which this build still reads: it holds the same
+    /// operations, and no entry under `hooks.`.
+    const BEFORE_HOOKS: u32 = 1;
 
     /// The state of a record whose journal has been carried out.
     const INSTALLED: &'static str = "installed";
@@ -1700,7 +1683,7 @@ impl Installer {
         if removal {
             self.removable_from(recorded).map(|_| ())
         } else {
-            self.check_before_writing(params, &layout, recorded.as_ref())
+            self.check_before_writing(&layout, recorded.as_ref())
         }
         .map_err(Declined::ByTheRequest)
     }
@@ -1886,7 +1869,10 @@ fn read_record(text: &str) -> std::result::Result<InstallationRecord, String> {
     // journal wrote a `pending` list, the plan before it had no such thing. Serde's default would
     // erase that difference, so it is read from the document.
     let predicted = version == UNVERSIONED && value.get("pending").is_none();
-    if version != UNVERSIONED && version != u64::from(InstallationRecord::VERSION) {
+    if version != UNVERSIONED
+        && version != u64::from(InstallationRecord::VERSION)
+        && version != u64::from(InstallationRecord::BEFORE_HOOKS)
+    {
         return Err(format!(
             "this record was written in version {version}, which this build does not read; a \
              newer build wrote it and only that one should change it"
@@ -1919,8 +1905,17 @@ const UNVERSIONED: u64 = 0;
 /// Everything that lives inside a directory goes before the directory, and a deeper directory goes
 /// before a shallower one, so nothing is asked to remove a directory something else still occupies.
 fn removal_order(operations: &[ChangeOperation]) -> Vec<&ChangeOperation> {
-    let mut ordered: Vec<&ChangeOperation> = operations.iter().collect();
-    ordered.sort_by_key(|operation| {
+    // The hook elements first, the last one written first: that is the order `remove` takes them.
+    let mut ordered: Vec<&ChangeOperation> = operations
+        .iter()
+        .rev()
+        .filter(|operation| hooks::is_hook_operation(operation))
+        .collect();
+    let mut rest: Vec<&ChangeOperation> = operations
+        .iter()
+        .filter(|operation| !hooks::is_hook_operation(operation))
+        .collect();
+    rest.sort_by_key(|operation| {
         let directory = matches!(operation, ChangeOperation::CreateDirectory { .. });
         // Files and entries first, then directories; within each, the deepest path first.
         (
@@ -1928,6 +1923,7 @@ fn removal_order(operations: &[ChangeOperation]) -> Vec<&ChangeOperation> {
             std::cmp::Reverse(Path::new(operation.path()).components().count()),
         )
     });
+    ordered.extend(rest);
     ordered
 }
 
@@ -1981,7 +1977,18 @@ fn same_target(left: &ChangeOperation, right: &ChangeOperation) -> bool {
                 entry: right_entry,
                 ..
             },
-        ) => names_path(left_path, Path::new(right_path)) && left_entry == right_entry,
+        ) => {
+            names_path(left_path, Path::new(right_path))
+                // A hook element is one by its event: the members it made are a fact about it that
+                // changes when it is written again, not a name.
+                && match (
+                    hooks::parse_entry(left_entry),
+                    hooks::parse_entry(right_entry),
+                ) {
+                    (Some((left_event, _)), Some((right_event, _))) => left_event == right_event,
+                    _ => left_entry == right_entry,
+                }
+        }
         (left, right) => {
             std::mem::discriminant(left) == std::mem::discriminant(right)
                 && names_path(left.path(), Path::new(right.path()))
@@ -2150,20 +2157,63 @@ mod tests {
         root: PathBuf,
     }
 
+    /// The directory of the store that a tree's `kr` stands in, under its home.
+    const STORE_DIR: &str = ".kr-test-store";
+
     impl Tree {
         fn create() -> Self {
             let root = std::env::temp_dir().join(format!("kr-skill-{}", kr_ipc::new_uuid()));
             std::fs::create_dir_all(root.join("home")).expect("a home");
             std::fs::create_dir_all(root.join("state")).expect("a state directory");
-            Self { root }
+            let tree = Self { root };
+            tree.make_store();
+            tree
         }
 
+        /// Makes a store that holds a program at its stable path, writable by its owner alone: the
+        /// directories and the program are set to 0755 whatever this process's mask is.
+        fn make_store(&self) {
+            let program = self.program();
+            let store = self.root.join("home").join(STORE_DIR);
+            std::fs::create_dir_all(program.parent().expect("a bin directory")).expect("a store");
+            std::fs::write(store.join("install.json"), "{}\n").expect("a store record");
+            std::fs::write(&program, "#!/bin/sh\nexit 0\n").expect("a program");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                for path in [
+                    program.clone(),
+                    program.parent().expect("bin").to_path_buf(),
+                    store.join("current"),
+                    store,
+                ] {
+                    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+                        .expect("sets the mode");
+                }
+            }
+        }
+
+        /// An installer whose `kr` is the stable path of a program in a store of this tree.
         fn installer(&self) -> Installer {
             Installer::new(
                 self.root.join("home"),
                 self.root.join("state").join("agent-tools"),
-                "/opt/kalareach/kr".to_owned(),
+                self.program_text(),
             )
+        }
+
+        /// The stable path of `kr` in the store this tree holds: `<store>/current/bin/kr`.
+        fn program(&self) -> PathBuf {
+            self.root
+                .join("home")
+                .join(STORE_DIR)
+                .join("current")
+                .join("bin")
+                .join("kr")
+        }
+
+        fn program_text(&self) -> String {
+            self.program().display().to_string()
         }
 
         fn home(&self) -> PathBuf {
@@ -2462,7 +2512,10 @@ mod tests {
             for entry in entries {
                 let path = entry.expect("an entry").path();
                 if path.is_dir() {
-                    pending.push(path);
+                    // The store that holds the tree's `kr` is not something an installation made.
+                    if path.file_name().is_none_or(|name| name != STORE_DIR) {
+                        pending.push(path);
+                    }
                 } else {
                     let contents = std::fs::read(&path).expect("a readable file");
                     found.insert(path, digest_of(&contents));
@@ -2496,7 +2549,7 @@ mod tests {
         assert_eq!(
             manifest.entry_point,
             vec![
-                "/opt/kalareach/kr".to_owned(),
+                tree.program_text(),
                 ENTRY_ARGS[0].to_owned(),
                 ENTRY_ARGS[1].to_owned()
             ]
@@ -2601,7 +2654,7 @@ mod tests {
         .expect("json");
         assert_eq!(
             configuration["mcpServers"]["kalareach"]["command"],
-            "/opt/kalareach/kr"
+            tree.program_text().as_str()
         );
         assert_eq!(
             configuration["mcpServers"]["kalareach"]["args"][0],
@@ -2928,7 +2981,11 @@ mod tests {
             assert_eq!(elements.len(), 1, "{event}");
             let hook = &elements[0]["hooks"][0];
             assert_eq!(hook["type"], "command");
-            assert_eq!(hook["command"], command_for("/opt/kalareach/kr"), "{event}");
+            assert_eq!(
+                hook["command"],
+                command_for(&tree.program_text()),
+                "{event}"
+            );
             assert_eq!(hook["timeout"], seconds, "{event}");
             assert_eq!(seconds, if event == "SessionEnd" { 1 } else { 5 });
         }
@@ -2991,7 +3048,7 @@ mod tests {
         let document =
             hooks::document_for(&tree.home(), AgentTarget::ClaudeCode, InstallScope::User)
                 .expect("hooked");
-        let (stop, _) = installer.hook_element(&document, 5).expect("an element");
+        let (stop, _) = hooks::element_for(&tree.program_text(), document.agent, 5);
         let text = std::fs::read_to_string(settings(&tree)).expect("reads");
         // Somebody edits one of ours: still a command that runs `kr agent hook`, no longer ours.
         let edited_element = stop.replace("\"timeout\":5", "\"timeout\":6");
@@ -3026,13 +3083,13 @@ mod tests {
         assert!(!found.is_empty());
         for (event, element) in &found {
             let command = element["hooks"][0]["command"].as_str().expect("a command");
-            assert_eq!(command, command_for("/opt/kalareach/kr"), "{event}");
+            assert_eq!(command, command_for(&tree.program_text()), "{event}");
             assert!(
-                command.contains("'/opt/kalareach/kr' agent hook"),
+                command.contains(&format!("'{}' agent hook", tree.program_text())),
                 "{event}"
             );
         }
-        // Where this host has no absolute path for `kr`, it writes no element.
+        // Where this host has no absolute path for `kr`, it writes no element, and says so.
         let bare = Tree::create();
         let installer = Installer::new(
             bare.home(),
@@ -3041,7 +3098,12 @@ mod tests {
         );
         let result = installer.install(&claude_params()).expect("installs");
         assert!(!settings(&bare).exists());
-        assert!(result.unresolved.is_empty(), "{:?}", result.unresolved);
+        assert_eq!(result.unresolved.len(), 1, "{:?}", result.unresolved);
+        assert!(
+            result.unresolved[0].contains("no absolute path for `kr`"),
+            "{:?}",
+            result.unresolved
+        );
         assert!(
             !result
                 .manifest
@@ -3261,7 +3323,7 @@ mod tests {
         let before = Installer::new(tree.home(), records.clone(), "kr".to_owned());
         before.install(&claude_params()).expect("installs");
         assert!(!settings(&tree).exists());
-        let now = Installer::new(tree.home(), records, "/opt/kalareach/kr".to_owned());
+        let now = Installer::new(tree.home(), records, tree.program_text());
         let result = now.install(&claude_params()).expect("installs");
         assert!(
             !result.already_installed,
@@ -4719,7 +4781,7 @@ mod tests {
         let second = std::fs::read_to_string(&document).expect("reads");
         assert_eq!(
             second,
-            first.replace("/opt/kalareach/kr", "/usr/local/bin/kr"),
+            first.replace(&tree.program_text(), "/usr/local/bin/kr"),
             "only the entry changed"
         );
         moved.remove(&params).expect("removes");
