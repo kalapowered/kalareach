@@ -25,6 +25,8 @@ export interface CardFacts {
   readonly where: string
   /** The computer the item is from. The card names no asker: who asked is read in the sheet. */
   readonly computer: string
+  /** The computer as the locks of its answers name it. */
+  readonly computerKey: string
   /** How long the item has waited, by this device's clock. */
   readonly waitingMs: number
 }
