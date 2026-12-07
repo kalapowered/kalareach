@@ -2879,7 +2879,10 @@ test.describe("the phone's conversation", () => {
         })
         expect(end?.endShown, 'the end of the last node is in view').toBe(true)
         expect(end?.shown ?? 0, 'some of the last node is in view').toBeGreaterThan(0)
-        expect(await hiddenPart(page.getByLabel('Message this session')), 'the field is whole in view').toBeLessThanOrEqual(1)
+        const field = page.getByLabel('Message this session')
+        // With the field empty and a turn running, Stop takes Send's place: a word brings Send back.
+        await field.fill('keep going')
+        expect(await hiddenPart(field), 'the field is whole in view').toBeLessThanOrEqual(1)
         expect(await hiddenPart(page.getByRole('button', { name: 'Send', exact: true })), 'Send is whole in view').toBeLessThanOrEqual(1)
         await still(page, `conversation-13.19-${surface}-${seen.width}x${seen.height}-${seen.scale.replace('%', '')}`)
       })
