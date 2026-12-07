@@ -3316,16 +3316,19 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&real).expect("reads"), HAND_WRITTEN);
 
         // Invalid JSON, and JSON this host cannot edit exactly.
-        for text in [
-            "{\"hooks\": ",
-            "[]",
-            "{\"hooks\": {\"Stop\": {}}}",
-            "{\"a\": 1, \"a\": 2}",
+        for (text, why) in [
+            (
+                "{\"hooks\": ",
+                "is not a document this host can edit exactly",
+            ),
+            ("[]", "is not a document this host can edit exactly"),
+            ("{\"hooks\": {\"Stop\": {}}}", ""),
+            ("{\"a\": 1, \"a\": 2}", ""),
         ] {
             let tree = Tree::create();
             put_settings(&tree, text);
             let result = tree.installer().install(&claude_params()).expect(text);
-            assert_hooks_stopped_alone(&tree, &result, "");
+            assert_hooks_stopped_alone(&tree, &result, why);
             assert_eq!(
                 std::fs::read_to_string(settings(&tree)).expect("reads"),
                 text
