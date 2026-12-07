@@ -105,8 +105,10 @@ for (const surface of ['ios', 'android'] as const) {
             }
           })
         })
-        await expect(page.getByRole('heading', { name: 'Check this value on the host' })).toBeVisible()
-        await expect(page.getByText(/Approve this phone on the host/)).toBeVisible()
+        await expect(page.getByRole('heading', { name: 'Verification value' })).toBeVisible()
+        await expect(
+          page.getByText(/If an owner device asks instead, approve this phone there only if it shows the same value/)
+        ).toBeVisible()
         // The value wraps between its groups, and each group stays whole.
         const groups = await page.locator('.verification-group').evaluateAll((all) =>
           all.map((each) => {
