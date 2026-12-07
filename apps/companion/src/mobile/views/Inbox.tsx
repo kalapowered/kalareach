@@ -577,7 +577,7 @@ export function Inbox({
             key={each.id}
             type="button"
             className="m-filter"
-            style={{ minBlockSize: target }}
+            style={{ minInlineSize: target, minBlockSize: target }}
             aria-pressed={chosen === each.id}
             onClick={() => {
               setChosen(each.id)
