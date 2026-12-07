@@ -290,7 +290,9 @@ impl Record {
         let bytes = serde_json::to_vec(self)
             .map_err(|_| Shown::said("the setup record could not be made"))?;
         let partial = state_root.join("setup.json.partial");
-        std::fs::write(&partial, bytes)
+        // The state directory is the host's own, owner only; a first run may be the first to make it.
+        kr_ipc::paths::create_dir_all_owner_only(state_root)
+            .and_then(|()| std::fs::write(&partial, bytes))
             .and_then(|()| std::fs::rename(&partial, state_root.join(Self::FILE)))
             .map_err(|_| Shown::said("the setup record could not be written"))
     }
