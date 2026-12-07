@@ -1859,7 +1859,9 @@ pub struct InstallArguments {
 #[derive(Args)]
 pub struct UpdateArguments {
     /// The release archive to update to, `kalareach-<target>-<release>.tar.gz`. Without it, the
-    /// update reads the release from the update channel this host's configuration document names.
+    /// update reads the release from the update channel this host's configuration document names,
+    /// or, where it names none and this build holds the address of the tester update pointer, from
+    /// the archive that the pointer names.
     #[arg(long)]
     pub archive: Option<PathBuf>,
     /// Check the release and what holds an update now, and change nothing.
