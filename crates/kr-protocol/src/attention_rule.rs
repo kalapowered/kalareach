@@ -280,7 +280,23 @@ impl Rule {
     pub fn next_step_after(&self, taken: usize) -> Option<u64> {
         self.steps.get(taken).map(|step| step.after_ms)
     }
+
+    /// Returns how many times an item of this rule is announced again at its repeat interval, or
+    /// none where it repeats for as long as the condition stands.
+    ///
+    /// A waiting agent is announced when it is raised and at most [`AGENT_WAITING_REPEATS`] times
+    /// after that, so a prompt that nobody answers cannot page a phone for as long as it stands.
+    #[must_use]
+    pub const fn repeat_limit(&self) -> Option<u64> {
+        match self.id {
+            AttentionRule::AgentWaiting => Some(AGENT_WAITING_REPEATS),
+            _ => None,
+        }
+    }
 }
+
+/// How many times a waiting agent is announced again after its first announcement.
+pub const AGENT_WAITING_REPEATS: u64 = 2;
 
 #[cfg(test)]
 mod tests {
