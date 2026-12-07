@@ -166,7 +166,7 @@ trait Steps {
     fn note(&mut self, invitation_id: InvitationId) -> Result<()>;
     /// Removes the note when it names this invitation. It never fails: what the host said of the
     /// invitation is the result, whatever becomes of its note.
-    fn forget(&mut self, invitation_id: InvitationId);
+    fn clear_note(&mut self, invitation_id: InvitationId);
     /// Says why a new invitation is on offer and asks whether to make it.
     fn renew(&mut self, because: &'static str) -> Result<bool>;
     /// Says one line to the person.
@@ -187,7 +187,7 @@ async fn drive(steps: &mut impl Steps) -> Result<()> {
             )));
         }
         let ended = withdrawn(steps, left, false, "the earlier invitation was withdrawn").await?;
-        steps.forget(left);
+        steps.clear_note(left);
         if matches!(ended, Left::Paired) {
             say_paired(steps, left);
             return Ok(());
@@ -204,23 +204,23 @@ async fn drive(steps: &mut impl Steps) -> Result<()> {
         steps.show_invitation(invitation_id)?;
         let because = match wait_for(steps, invitation_id, expires_at_ms).await? {
             Left::Approved => {
-                steps.forget(invitation_id);
+                steps.clear_note(invitation_id);
                 return Ok(());
             }
             Left::Paired => {
                 say_paired(steps, invitation_id);
-                steps.forget(invitation_id);
+                steps.clear_note(invitation_id);
                 return Ok(());
             }
             Left::Cancelled(reason) => {
-                steps.forget(invitation_id);
+                steps.clear_note(invitation_id);
                 return Err(CliError::PairingCancelled(shown!(
                     "{}, and nothing was paired",
                     ended_because(reason)
                 )));
             }
             Left::Ended(because) => {
-                steps.forget(invitation_id);
+                steps.clear_note(invitation_id);
                 because
             }
         };
@@ -616,7 +616,7 @@ impl Steps for Live<'_> {
         write_note(self.directory(), invitation_id)
     }
 
-    fn forget(&mut self, invitation_id: InvitationId) {
+    fn clear_note(&mut self, invitation_id: InvitationId) {
         remove_note_of(self.directory(), invitation_id);
     }
 

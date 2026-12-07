@@ -209,7 +209,7 @@ impl Steps for Recorded {
         Ok(())
     }
 
-    fn forget(&mut self, invitation_id: InvitationId) {
+    fn clear_note(&mut self, invitation_id: InvitationId) {
         self.calls.push(Call::Forget(invitation_id));
         if self.noted == Some(invitation_id) {
             self.noted = None;
