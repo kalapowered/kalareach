@@ -199,11 +199,9 @@ export function MobileHosts({
 
   const paired: readonly HostRow[] = computers
   const usingName = paired.find((each) => each.reference === using)?.name ?? null
-  const own =
-    environments === null
-      ? undefined
-      : (environments.find((each) => each.environment_id === environmentId) ??
-        (environments.length === 1 ? environments[0] : undefined))
+  // The connection names its environment once it is made, and only that one is the card's own: no
+  // other is taken for it by its place in a list that may have come from another computer.
+  const own = environments?.find((each) => each.environment_id === environmentId)
 
   const card = (host: HostRow): ReactNode => {
     // The connection is to this computer: only then are its facts this computer's.
@@ -392,11 +390,15 @@ export function MobileHosts({
                     tone="danger"
                     data-testid="forget-host-confirm"
                     style={{ minBlockSize: target }}
+                    disabled={using !== null}
                     onClick={() => {
                       // From here nothing takes the request back, so the question goes with its
                       // buttons and the card says that it forgets. Each forget and each failure
-                      // stands by its own computer, so another card's question is not held up.
-                      const last = paired.length === 1
+                      // stands by its own computer, so another card's question is not held up. This
+                      // is the last computer when every other one is already being forgotten.
+                      const last = paired.every(
+                        (each) => each.reference === host.reference || forgets.get(each.reference)?.state === 'working'
+                      )
                       setAsking(null)
                       markForget(host.reference, { state: 'working' })
                       focusLine.current = host.reference

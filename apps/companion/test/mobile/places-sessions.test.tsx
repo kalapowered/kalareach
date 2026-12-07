@@ -328,6 +328,18 @@ describe('the sessions place of a phone', () => {
     expect(reads).toBeGreaterThan(1)
   })
 
+  // The sessions of the computer in use stand under its name. Where no name is known yet there is
+  // no heading, and none that reads as the phone.
+  it('draws no heading above its own sessions while the computer has no name', async () => {
+    const { port, controls } = fakeHost()
+    controls.sharing.asPhone()
+    controls.sharing.hold({ session: '3' })
+    show(port)
+    await screen.findByTestId('shared-with-you')
+    await screen.findByText('Session 1')
+    expect(screen.queryAllByTestId('computer-heading').length).toBe(0)
+  })
+
   // No computer in use says so, with one way to the place where one is chosen; it does not call
   // the phone's computer "Your computer" or say that it is offline.
   it('says that no computer is in use, with one way to the Computers place', async () => {
