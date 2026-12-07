@@ -99,3 +99,77 @@ for (const scheme of ['light', 'dark'] as const) {
     expect(await page.evaluate(() => window.krTestHost?.forgottenHosts.length)).toBe(0)
   })
 }
+
+// The largest text size on the narrowest screen: two computers, a card's open details and the
+// question of Forget stay inside the screen, the words of a card keep more than half of it, and
+// every control keeps its touch size in both directions.
+const LARGEST = 53 / 17
+const TARGETS = { ios: 44, android: 48 } as const
+
+for (const surface of ['ios', 'android'] as const) {
+  test(`keeps two computers, open details and the Forget question inside 320 points at the largest text, ${surface}`, async ({
+    page
+  }) => {
+    await page.addInitScript((value) => {
+      const apply = (): boolean => {
+        const root = document.documentElement as HTMLElement | null
+        if (root === null) return false
+        root.style.setProperty('--text-scale', String(value))
+        return true
+      }
+      if (!apply()) {
+        new MutationObserver((_, observer) => {
+          if (apply()) observer.disconnect()
+        }).observe(document, { childList: true })
+      }
+    }, LARGEST)
+    await page.setViewportSize({ width: 320, height: 720 })
+    await page.goto(`/harness.html?surface=${surface}&tab=attention`)
+    await page.waitForSelector('.m-shell')
+    await page.evaluate(() => {
+      const host = (reference: string, name: string, inUse: boolean, mark: string) => ({
+        reference,
+        in_use: inUse,
+        name,
+        mark,
+        owner: true,
+        authority: 'view sessions',
+        grant_expires_at_ms: null,
+        in_contact: inUse
+      })
+      window.krTestHost?.setPairing({
+        hosts: [
+          host('studio-reference', 'Studio Mac', true, '3fa9-1c07-b2e4-77ab'),
+          host('build-reference', 'Office PC', false, '41b2-9c0d-77e1-02aa')
+        ]
+      })
+    })
+    await page.getByRole('button', { name: 'Computers' }).click()
+    const cards = page.locator('.pl-card')
+    await expect(cards).toHaveCount(2)
+
+    // The words of each card keep more than half of the screen, not counting the icon and its gap.
+    for (let index = 0; index < 2; index += 1) {
+      const body = await cards.nth(index).locator('.pl-body').first().boundingBox()
+      expect((body?.width ?? 0) / 320, 'the share of the screen the card keeps for its words').toBeGreaterThan(0.5)
+    }
+
+    // The details and the question of Forget stand open on the second card.
+    await page.getByTestId('computer-details-toggle').nth(1).click()
+    await page.getByTestId('forget-host').click()
+    await expect(page.getByTestId('forget-host-ask')).toBeVisible()
+    expect(await overrunning(page, '.pl-place')).toEqual([])
+
+    const target = TARGETS[surface]
+    for (const id of ['computer-details-toggle', 'keep-host', 'forget-host-confirm', 'use-host']) {
+      const found = page.getByTestId(id)
+      const count = await found.count()
+      for (let index = 0; index < count; index += 1) {
+        const box = await found.nth(index).boundingBox()
+        expect(box?.width ?? 0, `${id} is a finger wide`).toBeGreaterThanOrEqual(target)
+        expect(box?.height ?? 0, `${id} is a finger tall`).toBeGreaterThanOrEqual(target)
+      }
+    }
+    await page.screenshot({ path: screenshotPath(`kr-phone-sessions-largest-${surface}-${test.info().project.name}`) })
+  })
+}

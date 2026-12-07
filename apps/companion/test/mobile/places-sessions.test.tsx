@@ -7,16 +7,94 @@
 
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { AppProvider } from '../../src/app/state'
 import { fakeHost } from '../../src/host/fake'
-import type { HostInbox, HostPort, OtherHost } from '../../src/host/port'
+import type { HostError, HostInbox, HostPort, HostRow, OtherHost } from '../../src/host/port'
+import { receivedFailure } from '../../src/host/tauri'
 import { MobileSessions } from '../../src/mobile/views/Places'
 
 afterEach(() => {
   cleanup()
+  vi.useRealTimers()
 })
+
+const STUDIO: HostRow = {
+  reference: 'studio-reference',
+  in_use: true,
+  name: 'studio',
+  mark: '3fa9-1c07-b2e4-77ab',
+  owner: true,
+  authority: 'view sessions',
+  grant_expires_at_ms: null,
+  in_contact: true
+}
+
+const LAPTOP: HostRow = {
+  ...STUDIO,
+  reference: 'laptop-reference',
+  in_use: false,
+  name: 'laptop',
+  mark: '41b2-9c0d-77e1-02aa',
+  in_contact: null
+}
+
+const REFUSAL: HostError = receivedFailure({
+  code: 'PERMISSION_DENIED',
+  message: 'this device may not read this host',
+  user_action: 'fix_configuration',
+  retry: 'configuration_change'
+})
+
+/** What a visit to the laptop found: the sessions it holds, by number. */
+function inboxOf(sessions: readonly { session_id: string; display_number: string }[]): HostInbox {
+  return {
+    reference: LAPTOP.reference,
+    name: 'laptop',
+    inbox_epoch: 1,
+    read_serial: 1,
+    read_at_ms: Date.now(),
+    result: {
+      items: [],
+      more: false,
+      dropped: '0',
+      gaps: [],
+      quiet_hours: null,
+      quiet_hours_provable: true,
+      quiet_now: false
+    },
+    sessions: [...sessions]
+  }
+}
+
+/** A promise that the case settles when it chooses. */
+function deferred(): { promise: Promise<void>; resolve: () => void } {
+  let resolve: () => void = () => undefined
+  const promise = new Promise<void>((done) => {
+    resolve = done
+  })
+  return { promise, resolve }
+}
+
+/** The place with the connection's state, as the phone's shell hands it over. */
+function showConnected(port: HostPort, connected: boolean, onOpenComputers: () => void = () => undefined): void {
+  render(
+    <AppProvider port={port}>
+      <MobileSessions
+        surface="ios"
+        onOpen={() => undefined}
+        onOpenComputers={onOpenComputers}
+        connected={connected}
+      />
+    </AppProvider>
+  )
+}
+
+/** The words of every status pill on the screen, in order. */
+function pillWords(): (string | null)[] {
+  return screen.queryAllByTestId('status-pill').map((pill) => pill.textContent)
+}
 
 type Listed = Awaited<ReturnType<HostPort['sessionList']>>['sessions'][number]
 
@@ -176,5 +254,132 @@ describe('the sessions place of a phone', () => {
     const row = within(document.body).getByText('Session 9').closest('button')
     expect(row).toHaveAttribute('data-status', 'offline')
     expect(document.querySelector('[data-status="failed"]')).toBeNull()
+  })
+
+  // A state is a claim about now. From a list read longer ago than a state may be taken from, the
+  // rows stand with no state, and one line says when the list was read.
+  it('draws no state from a list that was read too long ago, and says when it was read', async () => {
+    const { port } = fakeHost()
+    const first = await firstSession(port)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    let reads = 0
+    show({
+      ...port,
+      sessionList: () => {
+        reads += 1
+        // The host answers once, then stops answering.
+        return reads === 1
+          ? Promise.resolve({ sessions: [{ ...first, state: 'live', application_state: 'agent_busy' }] })
+          : new Promise<never>(() => undefined)
+      }
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100)
+    })
+    expect(pillWords()).toEqual(['Working'])
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(16_000)
+    })
+    expect(pillWords()).toEqual([])
+    expect(screen.getByTestId('list-read-at').textContent).toContain('The list was read')
+    // The list is asked for again on its cadence, and the answer that never came changed nothing.
+    expect(reads).toBeGreaterThan(1)
+  })
+
+  // No computer in use says so, with one way to the place where one is chosen; it does not call
+  // the phone's computer "Your computer" or say that it is offline.
+  it('says that no computer is in use, with one way to the Computers place', async () => {
+    const { port, controls } = fakeHost()
+    controls.setHostInUse(null)
+    const opened: string[] = []
+    showConnected(port, false, () => opened.push('computers'))
+    const block = await screen.findByTestId('no-computer-in-use')
+    const said = document.body.textContent ?? ''
+    expect(said.includes('Your computer')).toBe(false)
+    expect(said.includes('Offline')).toBe(false)
+    expect(said).toContain('No computer in use')
+    expect(within(block).getAllByRole('button')).toHaveLength(1)
+    await userEvent.click(within(block).getByRole('button', { name: 'Open Computers' }))
+    expect(opened).toEqual(['computers'])
+  })
+
+  // Offline is said only where contact is known to be lost. While the phone is still reaching the
+  // computer there is no state; where it answered and refused, that is its state, in its own words.
+  it('says it is reaching a computer, and no loss, while nothing has ended the try', async () => {
+    const { port, controls } = fakeHost()
+    controls.setHostInUse({ kind: 'paired', reference: STUDIO.reference, name: 'studio' })
+    controls.setContact({ state: 'unknown' })
+    showConnected(port, false)
+    const state = await screen.findByTestId('in-use-state')
+    expect(pillWords()).toEqual([])
+    expect(state.textContent).toContain('Reaching studio')
+    expect(document.body.textContent).not.toContain('Offline')
+  })
+
+  it('says that a computer refused, in its own words, and never that it is connected', async () => {
+    const { port, controls } = fakeHost()
+    controls.setHostInUse({ kind: 'paired', reference: STUDIO.reference, name: 'studio' })
+    controls.setContact({ state: 'refused', refusal: REFUSAL, request: 'connection' })
+    showConnected(port, false)
+    const state = await screen.findByTestId('in-use-state')
+    expect(pillWords()).toEqual(['Refused'])
+    expect(state.getAttribute('data-status')).toBe('refused')
+    expect(document.body.textContent).not.toContain('Connected')
+    expect(screen.getByTestId('host-refusal-words').textContent).toContain('may not read this host')
+  })
+
+  // The groups stand from the list of paired computers at once, so no heading comes later and moves
+  // the rows under a finger; the computer in use is headed by its name, and two computers with one
+  // name are told apart by the first group of their marks.
+  it('heads each group by its computer from the paired list, with a mark where two share a name', async () => {
+    const { port, controls } = fakeHost()
+    controls.setHostInUse({ kind: 'paired', reference: STUDIO.reference, name: 'studio' })
+    controls.setPairing({ hosts: [STUDIO, { ...LAPTOP, name: 'studio' }] })
+    show(port)
+    const heading = await screen.findByTestId('computer-heading')
+    const said = heading.textContent ?? ''
+    expect(said.includes('This computer')).toBe(false)
+    expect(said).toContain('studio')
+    expect(said).toContain('3fa9')
+    const group = document.querySelector('[data-computer="laptop-reference"] h2')
+    expect(group?.textContent).toContain('studio')
+    expect(group?.textContent).toContain('41b2')
+  })
+
+  // A tap on a row of another computer says that the phone is reaching it, and a second tap waits.
+  it('says that it is reaching a computer after a tap on its row, and ignores a second tap', async () => {
+    const { port, controls } = fakeHost()
+    controls.setHostInUse({ kind: 'paired', reference: STUDIO.reference, name: 'studio' })
+    controls.setPairing({ hosts: [STUDIO, LAPTOP] })
+    controls.setInboxHosts([inboxOf([{ session_id: '8a7b6c50-22bb-4c3d-8e4f-000000000931', display_number: '9' }])])
+    const gate = deferred()
+    const used: string[] = []
+    const opened: string[] = []
+    show(
+      {
+        ...port,
+        hostsUse: async (reference) => {
+          used.push(reference)
+          await gate.promise
+          return port.hostsUse(reference)
+        }
+      },
+      (sessionId) => opened.push(sessionId)
+    )
+    const row = (await screen.findByText('Session 9')).closest('button')
+    if (row === null) throw new Error('the row of the laptop’s session stands')
+    await userEvent.click(row)
+    expect(screen.getByTestId('reaching-host').textContent).toContain('Reaching laptop')
+    await userEvent.click(row)
+    expect(used).toEqual([LAPTOP.reference])
+
+    await act(async () => {
+      gate.resolve()
+      await gate.promise
+    })
+    await waitFor(() => {
+      expect(opened).toEqual(['8a7b6c50-22bb-4c3d-8e4f-000000000931'])
+    })
   })
 })

@@ -215,8 +215,12 @@ describe('forgetting a host on a phone', () => {
     await waitFor(() => {
       expect(screen.queryByTestId('computer-cards')).toBeNull()
     })
-    expect(await screen.findByRole('heading', { name: 'Pair with a host' })).toBeInTheDocument()
+    const heading = await screen.findByRole('heading', { name: 'Pair with a host' })
     expect(await screen.findByText(/studio is forgotten/)).toBeInTheDocument()
+    // The last computer is gone: the focus goes to the heading of the flow that takes its place.
+    await waitFor(() => {
+      expect(heading).toHaveFocus()
+    })
   })
 
   // KR-REQ-13.08: the host in use that is forgotten is the host the commands stop going to.
@@ -228,8 +232,16 @@ describe('forgetting a host on a phone', () => {
     await waitFor(() => {
       expect(controls.forgottenHosts).toEqual(['studio-reference'])
     })
+    // Native code names no computer in use once the one in use is forgotten.
+    act(() => {
+      controls.setHostInUse(null)
+    })
     await openTab('Sessions')
-    expect(await screen.findByTestId('sessions-offline')).toBeInTheDocument()
+    const none = await screen.findByTestId('no-computer-in-use')
+    expect(none).toHaveTextContent('No computer in use')
+    // The one way out of it leads to the place where a computer is chosen.
+    await userEvent.click(within(none).getByRole('button', { name: 'Open Computers' }))
+    expect(await screen.findByRole('heading', { name: 'Pair with a host' })).toBeInTheDocument()
   })
 
   it('says why a host could not be forgotten, and leaves it listed', async () => {
@@ -254,10 +266,13 @@ describe('forgetting a host on a phone', () => {
     expect((await screen.findByTestId('forget-host-failure')).textContent).toContain(
       'could not change its records'
     )
-    // The button the person pressed keeps the focus through the refusal, and can be pressed again.
-    const confirm = screen.getByTestId('forget-host-confirm')
-    expect(confirm).toHaveFocus()
-    expect(confirm).toHaveAttribute('aria-disabled', 'false')
+    // After the second yes nothing takes the request back, so no 'Keep it' stands; the card goes
+    // back to its Forget, which has the focus and can be pressed again.
+    expect(screen.queryByTestId('keep-host')).toBeNull()
+    expect(screen.queryByTestId('forget-host-confirm')).toBeNull()
+    await waitFor(() => {
+      expect(screen.getByTestId('forget-host')).toHaveFocus()
+    })
     expect(within(screen.getByTestId('computer-cards')).getByText('studio')).toBeInTheDocument()
   })
 
@@ -284,8 +299,9 @@ describe('the lists of a phone', () => {
       controls.setConnected(false)
     })
     // A computer that is not reached is offline, a calm state of its own and no failure.
-    const offline = await screen.findByTestId('sessions-offline')
-    expect(offline).toHaveAttribute('data-status', 'offline')
+    const offline = await screen.findByTestId('in-use-state')
+    // The pill's own kind says it, not a word beside it.
+    expect(within(offline).getByTestId('status-pill').getAttribute('data-status')).toBe('offline')
     expect(offline).toHaveTextContent('Offline')
     expect(screen.queryByText('Session 1')).toBeNull()
 
