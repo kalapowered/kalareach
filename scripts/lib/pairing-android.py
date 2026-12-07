@@ -1465,7 +1465,7 @@ def pair_by_scan(phone: Phone,directory: Path, picture: str, port: str, shot: st
         if outcome["label"] == "Pairing did not finish":
             # The camera still saw the picture of the host paired before: the phone says it is paired
             # with that host already, and a person closes that and scans again.
-            phone.press("Done")
+            phone.press("Close")
             phone.wait(lambda each: each == "Pair with a host", "the pairing screen after the stale picture")
             opener = "Scan code"
         else:
