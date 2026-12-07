@@ -62,6 +62,8 @@ for (const surface of ['ios', 'android'] as const) {
         }, ratio)
         await page.setViewportSize({ width: 320, height: 720 })
         await page.goto(`/harness.html?surface=${surface}&tab=hosts&paired=studio${state.query}`)
+        // The row stands in the pairing flow's list of hosts, which 'Pair another computer' opens.
+        await page.getByTestId('pair-another').click()
         const row = page.getByTestId('host-notifications')
         await expect(row).toBeVisible()
         await expect(row.getByTestId('notifications-words')).toContainText(state.words)
