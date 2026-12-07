@@ -138,5 +138,5 @@ export const COMPARE_VALUE =
 
 /** The words of the notifications screen. */
 export const NOTIFY_TITLE = 'Tell me when an agent needs me'
-export const NOTIFY_BLOCKED = 'Notifications are off for KalaReach.'
-export const NOTIFY_FAILED = 'Could not turn on notifications.'
+export const NOTIFY_BLOCKED = 'Notifications are off for KalaReach. Turn them on in Settings.'
+export const NOTIFY_FAILED = 'Could not turn on notifications. Try again.'

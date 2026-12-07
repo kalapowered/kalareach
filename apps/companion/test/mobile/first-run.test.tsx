@@ -604,7 +604,9 @@ describe('the question about notifications', () => {
         ]
       })
     })
-    expect(await screen.findByText('Notifications are off for KalaReach.')).toBeInTheDocument()
+    expect(
+      await screen.findByText('Notifications are off for KalaReach. Turn them on in Settings.')
+    ).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Open Settings' })).toBeInTheDocument()
     expect(screen.queryByTestId('the-application')).toBeNull()
   })
@@ -721,7 +723,7 @@ describe('the question about notifications', () => {
     })
   })
 
-  it("keeps native code's words for a registration nobody knows the outcome of, and offers Register again", async () => {
+  it("keeps native code's words for a registration nobody knows the outcome of, and offers to turn notifications on again", async () => {
     const controls = await pairedAndAsked()
     const words =
       'The host may or may not have taken this phone as a destination: the connection ended after the request was sent.'
@@ -742,7 +744,7 @@ describe('the question about notifications', () => {
     })
     expect(await screen.findByText(words)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
-    await userEvent.click(screen.getByRole('button', { name: 'Register again' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Turn on notifications again' }))
     expect(controls.pushEnabledAfter).toEqual(['6f1c2a40-8a1e-4b6d-9d57-0c4f3a6e1b11'])
   })
 
