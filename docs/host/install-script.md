@@ -25,8 +25,8 @@ that the release's `SHA256SUMS` (on GitHub) lists. Only a host that is already i
   (GitHub), and the archive's length has to match `latest.json`.
 - The archive's `share/update-root.json` has to match the digest committed in the script, which the
   self-test compares with `release/tester-channel/root.json`. This vouches for the root file only.
-- The archive may hold no symbolic link. One `find` looks for links in the whole unpacked tree
-  before anything of it is read or run, and its failure refuses.
+- The archive may hold no symbolic link and no name with a line feed. One `find` for each looks in
+  the whole unpacked tree before anything of it is read or run, and its failure refuses.
 - On macOS, before any program of the archive runs, `codesign --verify --strict -R` holds every
   Mach-O file of the tree to the requirement of `scripts/check-macos-signatures.sh`: Apple's
   Developer ID chain and the release team. `find` hands each file to the checking shell as an
@@ -61,8 +61,8 @@ that the release's `SHA256SUMS` (on GitHub) lists. Only a host that is already i
    ship, does not stop a body that declares no length. The limits are 65,536 bytes for the pointer
    and for the checksum file, and the length that `latest.json` gives for the archive.
 5. It compares the hashes, then, where a store already exists, hands the archive to that store's
-   `kr host update --archive`. Otherwise it unpacks the archive, refuses a link, compares the root
-   file, checks signatures on macOS, and runs `bin/kr host install`. It adds no listing of the
+   `kr host update --archive`. Otherwise it unpacks the archive, refuses a link and a name with a
+   line feed, compares the root file, checks signatures on macOS, and runs `bin/kr host install`. It adds no listing of the
    archive before `tar`: the digest binds the archive, and a party that can change the digest can
    change the script too.
 6. At a failure it says what it knows. After a failed update it points to the message of `kr` and
@@ -76,9 +76,14 @@ that the release's `SHA256SUMS` (on GitHub) lists. Only a host that is already i
 8. It starts `kr setup` only where a terminal is there (a probe of `/dev/tty`); with no terminal it
    says `run kr setup in a terminal` and quotes the path of `kr`, which on macOS holds a space.
 
-The whole body is one function, and the last line is one complete brace group around the call:
-every prefix of that line is an unfinished command, so a download that stops at any byte runs
-nothing.
+The whole script after its header comment is one brace group, which opens on the line after the
+comment and closes on the last line, and the body is one function inside it. The shell reads to the
+closing brace before it runs anything, so every prefix of the script is an unfinished command: a
+download that stops at any byte runs nothing, not even a program that has the name that a cut
+leaves (a cut inside `kr_install` leaves `kr_inst`, a cut after `kr` leaves `kr`). The self-test cuts
+the script at every byte of its first 1,500 and its last 120 bytes, at the middle and the end of
+every line and at every 13th byte, with a stand-in program on `PATH` for every part of a word at
+those places.
 
 ## `latest.json`
 
