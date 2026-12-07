@@ -76,6 +76,20 @@
   outline-offset: 2px;
 }
 
+/* An agent that waits: the person answers in its terminal, so a tap on the card itself does nothing,
+   and the pill wraps under the host's words rather than squeezing them. */
+.nu-agent {
+  cursor: default;
+}
+
+.nu-agent .nu-head {
+  flex-wrap: wrap;
+}
+
+.nu-agent .nu-title {
+  flex: 1 1 10rem;
+}
+
 /* ---- Three or more waiting: one line each ---------------------------------------------------- */
 
 /* The parts of a line wrap onto more lines as the text grows: nothing runs past the screen. */
@@ -193,6 +207,13 @@
   background: var(--status-working-bg, var(--accent-soft));
   color: var(--status-working-text, var(--accent));
   font-size: var(--text-caption, 0.8125rem);
+}
+
+/* The pill of a wait, in the colours of the card that it stands on. */
+.nu-pill[data-state='needs'] {
+  border: 1px solid var(--status-needs-line, var(--warning-line));
+  background: var(--status-needs-bg, var(--warning-soft));
+  color: var(--status-needs-text, var(--warning));
 }
 
 /* ---- The sheet ------------------------------------------------------------------------------- */
