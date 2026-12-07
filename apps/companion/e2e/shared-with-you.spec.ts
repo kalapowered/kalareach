@@ -161,6 +161,12 @@ async function drawn(page: Page): Promise<void> {
   await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))))
 }
 
+/** The inbox opens on what waits for the person; its other rows stand under "All". */
+async function showEveryRow(page: Page): Promise<void> {
+  await page.getByRole('button', { name: 'All', exact: true }).click()
+  await expect(page.locator('.m-list [data-attention]').first()).toBeVisible()
+}
+
 /**
  * Scrolls the inbox down, to its end or by `depth`, and lets `invitations` new ones arrive above it:
  * the pill is drawn.
@@ -172,6 +178,7 @@ async function withPill(page: Page, how: { invitations?: number; depth?: number 
       window.krTestHost?.reachAsPhone({ rights: ['session.view'] })
     })
   })
+  await showEveryRow(page)
   const main = page.locator('.m-main')
   await expect(main.locator('[data-attention]').first()).toBeVisible()
   await main.evaluate((element, to) => {
@@ -424,6 +431,7 @@ test.describe('a new invitation while the inbox is scrolled', () => {
         window.krTestHost?.reachAsPhone({ rights: ['session.view'] })
       })
     })
+    await showEveryRow(page)
     const main = page.locator('.m-main')
     await expect(main.locator('[data-attention]').first()).toBeVisible()
     // The person has scrolled down the inbox.
@@ -893,7 +901,7 @@ test.describe('a message in passing over the card an invitation opens', () => {
     await expect(toast).toContainText('Session 3 is shared with you until')
     // Held where it is, as a pointer resting on it holds it, while an item's card is opened over it.
     await toast.dispatchEvent('pointerover', { pointerType: 'mouse', pointerId: 1 })
-    await page.locator('.m-list [data-attention]').first().click()
+    await page.locator('[data-review]').first().click()
     await cardAtRest(page)
     await expect(toast).toBeVisible()
     expect(await toast.evaluate((element) => element.closest('[role="dialog"]') !== null)).toBe(true)
