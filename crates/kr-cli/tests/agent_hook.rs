@@ -1272,6 +1272,47 @@ mod running {
         assert_eq!(stood.taken.load(Ordering::SeqCst), 1);
     }
 
+    /// A line that holds a request for help is a person's question: the parser prints the usage,
+    /// the command ends with status 0, and nothing is sent. The same line without the request is
+    /// an agent's call and ends with the empty object after it sends the call.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_request_for_help_gets_the_usage_and_a_call_gets_the_empty_object() {
+        let temp = TempHost::create();
+        let stood = stand(&temp, &Worker::Closes);
+        let session = stood.session.to_string();
+        let lines: &[&[&'static str]] = &[
+            &["agent", "hook", "--help"],
+            &["agent", "hook", "claude-code", "--help"],
+            &["agent", "hook", "claude-code", "-h"],
+        ];
+        for line in lines {
+            let ran = Run::of(&temp, request())
+                .in_session(&session)
+                .with_arguments(line)
+                .go()
+                .await;
+            assert!(
+                ran.calm() && ran.printed.contains("Usage: kr"),
+                "{line:?}: printed {:?}, said {:?}, status {:?}, finished {}",
+                ran.printed,
+                ran.errors,
+                ran.status,
+                ran.finished
+            );
+        }
+        assert_eq!(stood.taken.load(Ordering::SeqCst), 0);
+        let ran = Run::of(&temp, request()).in_session(&session).go().await;
+        assert!(
+            ran.quiet(),
+            "printed {:?}, said {:?}, status {:?}, finished {}",
+            ran.printed,
+            ran.errors,
+            ran.status,
+            ran.finished
+        );
+        assert_eq!(stood.taken.load(Ordering::SeqCst), 1);
+    }
+
     /// A named pipe where the environment's identity file stands does not cost the run its
     /// deadline: the lookup does not wait for a writer, and the run ends at once, as it does with
     /// no file.

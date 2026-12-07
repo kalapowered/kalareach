@@ -225,7 +225,8 @@ where
 
 /// Takes the process over for `kr agent hook`, from the first line of `kr`'s own entry, and ends it
 /// with [`NEUTRAL`]. The agent's name is read from the command line by hand: no parser stands
-/// between the process's start and the deadline.
+/// between the process's start and the deadline. A line that asks for help does not come here: it
+/// is a person's question, and the parser answers it.
 pub fn enter() -> ! {
     take_over(None)
 }
