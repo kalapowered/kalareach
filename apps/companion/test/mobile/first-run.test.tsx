@@ -764,7 +764,7 @@ describe('a refusal', () => {
     await screen.findByRole('heading', { name: 'Pair your computer' })
     const failure = { kind: 'expired', tries_left: null } as const
     attempt(controls, { state: { state: 'ended', failure, mode: 'code', service: null } })
-    expect(await screen.findByTestId('failure-short')).toHaveTextContent('The invitation has expired.')
+    expect(await screen.findByTestId('failure-short')).toHaveTextContent('The code has expired.')
     const long = failureSentence(failure, 'reach.kala.to', 'code', 'camera')
     const sentence = screen.getByTestId('failure-sentence')
     expect(sentence).toHaveTextContent(long)
@@ -786,7 +786,7 @@ describe('a refusal', () => {
     })
     await userEvent.click(await screen.findByRole('button', { name: 'Scan code' }))
     expect(await screen.findByTestId('paste-failure')).toHaveTextContent(
-      'The camera is off for KalaReach.'
+      'The camera is off for KalaReach. Turn it on in Settings, or type the code.'
     )
     expect(screen.getByRole('button', { name: 'Open Settings' })).toBeInTheDocument()
     expect(screen.getByText('Details')).toBeInTheDocument()
@@ -823,7 +823,7 @@ describe('a refusal', () => {
       }
     })
     expect(await screen.findByTestId('failure-short')).toHaveTextContent(
-      'The pairing service is busy. Try again in about 30 seconds.'
+      'KalaReach is busy. Try again in about 30 seconds.'
     )
   })
 
@@ -833,44 +833,44 @@ describe('a refusal', () => {
     const FACTS: Record<FailureKind, { readonly says: RegExp; readonly not?: RegExp }> = {
       malformed: { says: /ten characters/ },
       device_tries_used: { says: /tried five times/ },
-      service_unreachable: { says: /pairing service could not be reached/, not: /your computer/ },
-      service_not_pairing: { says: /does not offer pairing/ },
+      service_unreachable: { says: /KalaReach could not connect/, not: /your computer/ },
+      service_not_pairing: { says: /cannot pair a computer/ },
       no_host_answered: { says: /No computer answered for this code.*A code lasts five minutes/ },
       not_authenticated: { says: /code did not work/ },
-      host_tries_used: { says: /too many wrong codes/ },
+      host_tries_used: { says: /Too many wrong codes/ },
       expired: { says: /has expired/ },
       timed_out: { says: /did not finish in time/, not: /expired/ },
       did_not_finish: { says: /Pairing did not finish/ },
       declined: { says: /owner declined this phone/, not: /computer declined/ },
-      withdrawn: { says: /invitation was withdrawn/ },
-      host_restarted: { says: /host restarted/ },
+      withdrawn: { says: /code was withdrawn/ },
+      host_restarted: { says: /computer restarted before pairing finished/ },
       another_device_waiting: { says: /Another device is already waiting for approval/ },
       host_unreachable: { says: /Could not reach your computer/ },
-      relay_capacity: { says: /pairing service is busy\. Try again in about 2 minutes/ },
-      relay_fault: { says: /not at fault\. Try again in about 2 minutes/, not: /busy/ },
-      release_skew: { says: /not supported by the pairing service\. Update it/, not: /Try again/ },
-      host_mismatch: { says: /did not match its invitation, so KalaReach stopped before pairing/ },
-      already_paired: { says: /already paired with this host/ },
-      not_an_invitation: { says: /not a KalaReach invitation/ },
+      relay_capacity: { says: /KalaReach is busy\. Try again in about 2 minutes/ },
+      relay_fault: { says: /not working right now\. Try again in about 2 minutes/, not: /busy/ },
+      release_skew: { says: /cannot pair right now\. Update the app/, not: /Try again/ },
+      host_mismatch: { says: /did not match your computer, so pairing stopped/ },
+      already_paired: { says: /already paired with this computer/ },
+      not_an_invitation: { says: /not a KalaReach code/ },
       newer_invitation: { says: /needs a newer version of KalaReach/, not: /Try again/ },
-      nothing_to_paste: { says: /clipboard holds no invitation/ },
-      camera_denied: { says: /camera is off for KalaReach/ },
-      no_code_found: { says: /No KalaReach invitation was found in that picture/ },
+      nothing_to_paste: { says: /clipboard has no code/ },
+      camera_denied: { says: /camera is off for KalaReach\. Turn it on in Settings/ },
+      no_code_found: { says: /No KalaReach code was found in that picture/ },
       reader_failed: { says: /camera could not be started/ },
-      store_failed: { says: /could not keep this device's pairing records safely.*Nothing was sent/ },
+      store_failed: { says: /could not save the pairing on this phone.*Nothing was sent/ },
       approval_unknown: {
-        says: /may have approved this device.*cannot confirm that\. Ask the owner to check the host/
+        says: /may have approved this phone.*cannot tell\. Ask the owner to check on the computer/
       },
       pairing_removed: {
         says: /removed from this phone before it finished, so this phone is not paired/,
         not: /this computer/
       },
       newer_pairing_started: {
-        says: /newer pairing was started on this phone.*was not saved/,
+        says: /Another pairing started on this phone first.*was not saved/,
         not: /this computer/
       },
       paired_again: {
-        says: /This phone was paired with your computer again.*newer pairing is in use/,
+        says: /This phone was paired again.*newer pairing is in use/,
         not: /this computer/
       }
     }

@@ -206,7 +206,7 @@ test('lists the paths of a pairing the managed relay could not take as text, ins
     })
   }, paths)
   await expect(page.getByTestId('failure-sentence')).toHaveText(
-    "The managed relay could not take this pairing now. Try again in about 2 minutes, or bring this device onto the host's network."
+    "Pairing is busy right now. Try again in about 2 minutes, or put this phone on your computer's network."
   )
   const list = page.getByRole('list', { name: 'Until then:' })
   await expect(list.getByRole('listitem')).toHaveText(paths)
@@ -240,7 +240,7 @@ test('says a spent invitation needs a new one, and lets the typed code go', asyn
     })
   })
   await expect(page.getByTestId('failure-sentence')).toHaveText(
-    "The managed relay could not take this pairing now, and this invitation can no longer be used. Ask the host for a new invitation in about 2 minutes, or bring this device onto the host's network and ask for one now."
+    "Pairing is busy right now. This code can no longer be used. Ask your computer for a new one in about 2 minutes, or put this phone on your computer's network and ask for one now."
   )
   const action = page.getByTestId('failure-action')
   await expect(action).toHaveText('Start again')

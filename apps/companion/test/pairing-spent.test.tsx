@@ -61,21 +61,21 @@ const unreachable = (marked: boolean): PairingFailure => ({
 /** The words a failure had before the mark, which an attempt that says nothing of one keeps. */
 const OLD = {
   relay_capacity:
-    "The managed relay could not take this pairing now. Try again in about 2 minutes, or bring this device onto the host's network.",
+    "Pairing is busy right now. Try again in about 2 minutes, or put this phone on your computer's network.",
   relay_fault:
-    "The managed relay service could not admit this pairing now. This is not a fault of the host. Try again in about 10 minutes, or bring this device onto the host's network.",
+    "Pairing is not working right now. Try again in about 10 minutes, or put this phone on your computer's network.",
   host_unreachable:
-    "The host could not be reached. Check that this device is on the host's network, or that the host is online."
+    'Could not reach your computer. Check that this phone is on its network, or that the computer is online.'
 } as const
 
 /** The ruled words for a failure that came after the host locked the invitation. */
 const SPENT = {
   relay_capacity:
-    "The managed relay could not take this pairing now, and this invitation can no longer be used. Ask the host for a new invitation in about 2 minutes, or bring this device onto the host's network and ask for one now.",
+    "Pairing is busy right now. This code can no longer be used. Ask your computer for a new one in about 2 minutes, or put this phone on your computer's network and ask for one now.",
   relay_fault:
-    "The managed relay service could not admit this pairing now, and this invitation can no longer be used. This is not a fault of the host. Ask the host for a new invitation in about 10 minutes, or bring this device onto the host's network and ask for one now.",
+    "Pairing is not working right now. This code can no longer be used. Ask your computer for a new one in about 10 minutes, or put this phone on your computer's network and ask for one now.",
   host_unreachable:
-    "The host could not be reached, and this invitation can no longer be used. Check that this device is on the host's network, or that the host is online, then ask the host for a new invitation."
+    'Could not reach your computer, and this code can no longer be used. Check that this phone is on its network, or that the computer is online, then ask it for a new code.'
 } as const
 
 const KINDS = [
@@ -124,7 +124,7 @@ describe('a pairing that failed after the host locked its invitation', () => {
     attempt(controls, ended({ kind: 'did_not_finish', tries_left: null, invitation_spent: true }))
     expect(await screen.findByRole('heading', { name: 'Pairing did not finish' })).toBeInTheDocument()
     expect((await screen.findByTestId('failure-sentence')).textContent).toBe(
-      'Pairing did not finish. Try again, or ask the host for a new invitation.'
+      'Pairing did not finish. Try again, or ask your computer for a new code.'
     )
     expect(screen.getByTestId('failure-action').textContent).toBe('Try again')
   })
@@ -135,7 +135,7 @@ describe('a pairing that failed after the host locked its invitation', () => {
     await screen.findByLabelText('Pairing code')
     attempt(controls, ended({ kind: 'timed_out', tries_left: null }))
     expect((await screen.findByTestId('failure-sentence')).textContent).toBe(
-      'The host did not finish the exchange in time. Try again, or ask the host for a new invitation.'
+      'Your computer did not finish in time. Try again, or ask it for a new code.'
     )
     expect(screen.getByTestId('failure-action').textContent).toBe('Try again')
   })
@@ -146,7 +146,7 @@ describe('a pairing that failed after the host locked its invitation', () => {
     await screen.findByLabelText('Pairing code')
     attempt(controls, ended({ kind: 'approval_unknown', tries_left: null }))
     expect((await screen.findByTestId('failure-sentence')).textContent).toBe(
-      'The host may have approved this device while KalaReach could not ask, but KalaReach cannot confirm that. Ask the owner to check the host.'
+      'Your computer may have approved this phone, but KalaReach cannot tell. Ask the owner to check on the computer.'
     )
     expect(screen.getByTestId('failure-action').textContent).toBe('Close')
   })

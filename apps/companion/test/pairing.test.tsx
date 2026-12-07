@@ -172,16 +172,16 @@ describe('pairing with a host', () => {
       attempt(controls, ended(kind, 3))
       const sentence = await screen.findByTestId('failure-sentence')
       expect(shown(sentence)).toBe(
-        `${failureWords({ kind }, 'reach.kala.to').sentence} 3 tries left on this device.`
+        `${failureWords({ kind }, 'reach.kala.to').sentence} 3 tries left.`
       )
       // The alert says the service as words, wherever its sentence names it.
       expect(readAloud(sentence)).toBe(
-        `${failureWords({ kind }, 'reach dot kala dot to').sentence} 3 tries left on this device.`
+        `${failureWords({ kind }, 'reach dot kala dot to').sentence} 3 tries left.`
       )
     }
     attempt(controls, ended('declined', null))
     expect((await screen.findByTestId('failure-sentence')).textContent).toBe(
-      'The owner declined this device on the host.'
+      'The owner declined this phone on the computer.'
     )
   })
 
@@ -190,7 +190,7 @@ describe('pairing with a host', () => {
     await screen.findByLabelText('Pairing code')
     attempt(controls, ended('pairing_removed', null))
     expect((await screen.findByTestId('failure-sentence')).textContent).toBe(
-      'The pairing was removed from this computer before it finished, so this computer is not paired with the host. Pair again to use it.'
+      'The pairing was removed from this phone before it finished, so this phone is not paired. Pair again to use it.'
     )
   })
 
@@ -203,7 +203,7 @@ describe('pairing with a host', () => {
     await screen.findByLabelText('Pairing code')
     attempt(controls, ended('newer_pairing_started', null))
     expect((await screen.findByTestId('failure-sentence')).textContent).toBe(
-      'A newer pairing was started on this computer before this one finished, so this one was not saved. Finish the newer pairing, or pair again.'
+      'Another pairing started on this phone first, so this one was not saved. Finish that one, or pair again.'
     )
   })
 
@@ -216,7 +216,7 @@ describe('pairing with a host', () => {
     await screen.findByLabelText('Pairing code')
     attempt(controls, ended('paired_again', null))
     expect((await screen.findByTestId('failure-sentence')).textContent).toBe(
-      'This computer was paired with the host again before this pairing finished, so this one was not saved. The newer pairing is in use.'
+      'This phone was paired again before this one finished, so this one was not saved. The newer pairing is in use.'
     )
   })
 
@@ -258,7 +258,7 @@ describe('pairing with a host', () => {
     attempt(controls, ended('timed_out', 3))
     expect(screen.getByTestId('failure-action').textContent).toBe('Try again')
     expect((await screen.findByTestId('failure-sentence')).textContent).toBe(
-      `${failureWords({ kind: 'timed_out' }, 'reach.kala.to').sentence} 3 tries left on this device.`
+      `${failureWords({ kind: 'timed_out' }, 'reach.kala.to').sentence} 3 tries left.`
     )
   })
 
@@ -273,10 +273,10 @@ describe('pairing with a host', () => {
     })
     const sentence = await screen.findByTestId('failure-sentence')
     expect(shown(sentence)).toBe(
-      "pair.example.org could not be reached. Check this device's connection and try again. 4 tries left on this device."
+      "pair.example.org could not be reached. Check this phone's internet connection and try again. 4 tries left."
     )
     expect(readAloud(sentence)).toBe(
-      "pair dot example dot org could not be reached. Check this device's connection and try again. 4 tries left on this device."
+      "pair dot example dot org could not be reached. Check this phone's internet connection and try again. 4 tries left."
     )
   })
 
@@ -290,14 +290,14 @@ describe('pairing with a host', () => {
       service: null
     })
     expect((await screen.findByTestId('failure-sentence')).textContent).toBe(
-      'The invitation did not work. Ask the host for a new one.'
+      'The code did not work. Ask your computer for a new one.'
     )
     const action = screen.getByTestId('failure-action')
     expect(action.textContent).toBe('Paste again')
     await userEvent.click(action)
     // Pasting again reads the clipboard, which holds nothing now.
     expect((await screen.findByTestId('paste-failure')).textContent).toMatch(
-      /^The clipboard holds no invitation\./
+      /^The clipboard has no code\./
     )
     attempt(controls, {
       state: 'ended',
@@ -316,8 +316,8 @@ describe('pairing with a host', () => {
 
     attempt(controls, turnedAway(null, 20))
     const code = (await screen.findByTestId('failure-sentence')).textContent ?? ''
-    expect(code).toMatch(/managed relay/)
-    expect(code).not.toMatch(/could not be reached/)
+    expect(code).toMatch(/Pairing is busy right now/)
+    expect(code).not.toMatch(/Could not reach your computer/)
     expect(screen.getByTestId('failure-action').textContent).toBe('Try again')
 
     attempt(controls, {
@@ -329,7 +329,7 @@ describe('pairing with a host', () => {
     await waitFor(() => {
       expect(screen.getByTestId('failure-action').textContent).toBe('Paste again')
     })
-    expect(screen.getByTestId('failure-sentence').textContent).toMatch(/managed relay/)
+    expect(screen.getByTestId('failure-sentence').textContent).toMatch(/Pairing is busy right now/)
   })
 
   it('returns to the code, selected, after the code did not work', async () => {
@@ -430,7 +430,7 @@ describe('pairing with a host', () => {
     start()
     await userEvent.click(await screen.findByTestId('paste-invitation'))
     expect((await screen.findByTestId('paste-failure')).textContent).toBe(
-      'The clipboard holds no invitation. Copy the invitation text from the host, then paste again.'
+      'The clipboard has no code. Copy the code from your computer, then paste again.'
     )
   })
 
