@@ -1,0 +1,277 @@
+/*
+ * The place "Needs you": cards, one-line rows, the quiet line and the answer sheet.
+ * Every transition is between 120 and 200 ms. A token the look may supply has a fallback.
+ */
+
+.nu-stack {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--gap-3);
+  margin: 0 0 var(--gap-4);
+  padding: 0;
+  list-style: none;
+}
+
+/* ---- A card ---------------------------------------------------------------------------------- */
+
+.nu-card {
+  /* The Review control is stretched over the card, so a tap anywhere on the card is a tap on it. */
+  position: relative;
+  display: grid;
+  gap: var(--gap-2);
+  padding: var(--gap-4);
+  border: 1px solid var(--status-needs-line, var(--warning-line));
+  border-radius: var(--radius-card, 16px);
+  background: linear-gradient(180deg, var(--status-needs-bg, var(--warning-soft)), var(--raised) 70%);
+  color: var(--text);
+  transition:
+    transform 160ms var(--ease-out),
+    background-color 160ms var(--ease-out);
+}
+
+.nu-card:has(.nu-review:active) {
+  transform: scale(0.985);
+}
+
+.nu-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--gap-3);
+}
+
+.nu-title {
+  margin: 0;
+  min-inline-size: 0;
+  font-size: var(--text-body, 1.0625rem);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.nu-wait {
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-size: var(--text-caption, 0.8125rem);
+}
+
+.nu-who {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-caption, 0.8125rem);
+  overflow-wrap: anywhere;
+}
+
+.nu-ask {
+  margin: var(--gap-1) 0 0;
+  font-size: var(--text-body, 1.0625rem);
+  overflow-wrap: anywhere;
+}
+
+.nu-code {
+  margin: 0;
+  padding: var(--gap-3);
+  border-radius: var(--radius-control, 12px);
+  background: var(--subtle);
+  font-family: var(--font-mono);
+  font-size: 0.9375rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.nu-review {
+  justify-self: start;
+  margin-block-start: var(--gap-1);
+}
+
+.nu-review::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+}
+
+.nu-review:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* ---- Three or more waiting: one line each ---------------------------------------------------- */
+
+.nu-line {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--gap-3);
+  inline-size: 100%;
+  padding: var(--gap-2) var(--gap-4);
+  border: 1px solid var(--status-needs-line, var(--warning-line));
+  border-radius: var(--radius-control, 12px);
+  background: var(--status-needs-bg, var(--warning-soft));
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+  transition: transform 160ms var(--ease-out);
+  -webkit-tap-highlight-color: transparent;
+}
+
+.nu-line:active {
+  transform: scale(0.985);
+}
+
+.nu-line:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.nu-line-title {
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.nu-line-ask {
+  min-inline-size: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: var(--text-caption, 0.8125rem);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---- Nothing waits --------------------------------------------------------------------------- */
+
+.nu-quiet {
+  display: grid;
+  justify-items: center;
+  gap: var(--gap-3);
+  padding: var(--gap-6) var(--gap-4);
+  text-align: center;
+}
+
+.nu-quiet-line {
+  margin: 0;
+  font-size: var(--text-body, 1.0625rem);
+  font-weight: 600;
+}
+
+/* ---- Working, below what waits --------------------------------------------------------------- */
+
+.nu-section {
+  margin: var(--gap-4) 0 var(--gap-2);
+  color: var(--muted);
+  font-size: var(--text-caption, 0.8125rem);
+  font-weight: 600;
+}
+
+.nu-session {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-3);
+  inline-size: 100%;
+  padding: var(--gap-2) var(--gap-4);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control, 12px);
+  background: var(--raised);
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+  transition: transform 160ms var(--ease-out);
+  -webkit-tap-highlight-color: transparent;
+}
+
+.nu-session:active {
+  transform: scale(0.985);
+}
+
+.nu-session:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.nu-session-title {
+  flex: 1 1 auto;
+  font-weight: 600;
+}
+
+.nu-pill {
+  padding: 2px var(--gap-2);
+  border-radius: 999px;
+  background: var(--status-working-bg, var(--accent-soft));
+  color: var(--status-working-text, var(--accent));
+  font-size: var(--text-caption, 0.8125rem);
+}
+
+/* ---- The sheet ------------------------------------------------------------------------------- */
+
+.nu-sheet {
+  display: grid;
+  gap: var(--gap-3);
+}
+
+.nu-sheet .approvals,
+.nu-sheet .questions {
+  display: grid;
+  gap: var(--gap-3);
+}
+
+.nu-sheet h3 {
+  margin: 0;
+  font-size: 1.25rem;
+  overflow-wrap: anywhere;
+}
+
+.nu-sheet .approval,
+.nu-sheet .question {
+  display: grid;
+  gap: var(--gap-3);
+}
+
+/* Deny and Allow side by side at the foot of the request, each a full target. */
+.nu-sheet .approval-decisions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr));
+  gap: var(--gap-3);
+}
+
+.nu-sheet .approval-decisions .btn,
+.nu-sheet .question-send .btn {
+  min-block-size: 48px;
+}
+
+.nu-sheet .question-choice {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-3);
+  min-block-size: 48px;
+  padding: var(--gap-2) var(--gap-4);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control, 12px);
+  background: var(--raised);
+}
+
+.nu-ended,
+.nu-nothing {
+  display: grid;
+  justify-items: start;
+  gap: var(--gap-3);
+}
+
+.nu-ended p,
+.nu-nothing p {
+  margin: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nu-card,
+  .nu-line,
+  .nu-session {
+    transition: none;
+  }
+  .nu-card:has(.nu-review:active),
+  .nu-line:active,
+  .nu-session:active {
+    transform: none;
+  }
+}
