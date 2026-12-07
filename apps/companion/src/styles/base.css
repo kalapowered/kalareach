@@ -203,11 +203,10 @@ main:focus {
 }
 
 .eyebrow {
-  font-size: 0.625rem;
+  font-size: 0.75rem;
   font-weight: 600;
   line-height: 1.5;
-  text-transform: uppercase;
-  letter-spacing: 0.11em;
+  letter-spacing: normal;
   color: var(--faint);
 }
 
