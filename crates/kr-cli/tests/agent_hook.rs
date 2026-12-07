@@ -492,7 +492,6 @@ mod running {
 
     /// One run of the command under test, and how it is set up.
     struct Run<'a> {
-        temp: &'a TempHost,
         session: Option<String>,
         attachment: Option<String>,
         arguments: Vec<&'static str>,
@@ -500,13 +499,14 @@ mod running {
         output: Output,
         program: Option<PathBuf>,
         polled_every: Duration,
+        // Declared last: the host tree is removed after every field that holds a file in it.
+        temp: &'a TempHost,
     }
 
     impl<'a> Run<'a> {
         /// A run of `kr agent hook claude-code` in the host tree `temp`, with no session variable.
         fn of(temp: &'a TempHost, input: Input) -> Self {
             Self {
-                temp,
                 session: None,
                 attachment: None,
                 arguments: vec!["agent", "hook", "claude-code"],
@@ -514,6 +514,7 @@ mod running {
                 output: Output::Read,
                 program: None,
                 polled_every: Duration::from_millis(10),
+                temp,
             }
         }
 
