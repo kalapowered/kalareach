@@ -1302,6 +1302,11 @@ export type ShellMode = 'managed' | 'native_compat'
  */
 export type ControllerStartup = 'standalone' | 'service'
 /**
+ * Whether this host's `kr` reads the update pointer once a day to say that a newer release is
+ * out.
+ */
+export type UpdateCheck = 'daily' | 'off'
+/**
  * Whether this host may install an update without a person naming the release.
  */
 export type UpdatePolicy = 'automatic' | 'manual'
@@ -14509,6 +14514,11 @@ export interface StorageSelection {
  * request or environment variable can set it.
  */
 export interface UpdatesSelection {
+  /**
+   * Whether this host's `kr` reads the update pointer once a day, to say that a newer
+   * release is out. Null or absent is `daily`; `off` stops every read.
+   */
+  check?: UpdateCheck | null
   /**
    * Whether this host may install an update by itself. Null or absent is `manual`.
    */
