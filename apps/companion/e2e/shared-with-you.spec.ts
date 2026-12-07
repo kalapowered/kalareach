@@ -248,7 +248,7 @@ for (const surface of ['ios', 'android'] as const) {
 
           // The tab for this screen counts the two invitations, inside the bar and clear of its label.
           await expect(page.locator('.m-tab-badge')).toHaveText('2')
-          await expect(page.getByRole('button', { name: /^Attention\s*, 2 waiting for you$/ })).toBeVisible()
+          await expect(page.getByRole('button', { name: /^Needs you\s*, 2 waiting for you$/ })).toBeVisible()
           expect(await overrunning(page, '.m-tabbar')).toEqual([])
 
           // The control: with the text kept from wrapping the same measure sees the rows run out.
@@ -368,7 +368,7 @@ for (const surface of ['ios', 'android'] as const) {
             })
           })
           // Accept both, then the host stops listing one.
-          await page.getByRole('button', { name: /^Attention\b/ }).click()
+          await page.getByRole('button', { name: /^Needs you\b/ }).click()
           for (const session of ['3', '4']) {
             await page.getByRole('button', { name: new RegExp(`shared session ${session} with you`) }).click()
             await answerOffer(page, 'accept-offer')
