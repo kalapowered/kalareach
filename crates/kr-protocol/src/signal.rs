@@ -59,7 +59,8 @@ impl SignalAgent {
 )]
 #[serde(rename_all = "snake_case")]
 pub enum AgentSignalState {
-    /// A turn is running: a submitted prompt, or a tool call that ended.
+    /// A turn is running: a submitted prompt. Clears every wait of its `source`, so a tool's end
+    /// is never reported as `working`: it would end the wait of a parallel call.
     Working,
     /// The agent waits for a permission or an answer. Carries a `key`.
     Blocked,
@@ -122,7 +123,9 @@ pub struct AgentSignalSetParams {
     /// For `blocked` and `clear` and for no other state: a digest of the vendor's invocation
     /// identity where the hook's input gives one, and otherwise of the tool's name and input. The
     /// host keeps the digest and none of what it covers. The worker holds it in its memory only: it
-    /// is not journaled and not sent to a client.
+    /// is not journaled and not sent to a client, and the call's stored intent holds it as null.
+    /// What the worker's database keeps of an admitted call is the `source` digest, the state and
+    /// the agent's kind; a malformed call is refused before anything of it is kept.
     pub key: Nullable<Digest256>,
 }
 
@@ -164,11 +167,11 @@ pub struct AgentSignalSetResult {
 #[serde(rename_all = "snake_case")]
 pub enum AgentSignalChange {
     /// The agent works and no wait of it stands. The change is journaled when the state begins and
-    /// again when the lease behind it is renewed, so the time of the journal row is the time of
-    /// the agent's last signal.
+    /// when the waits of the conversation end, and a renewal of the state writes no row: the worker
+    /// holds the lease behind the state in its memory, on its own clock.
     Working,
     /// At least one wait of the agent stands. Journaled when the first wait begins, and not for a
-    /// further wait while one stands, so the time of the row is when the wait was set.
+    /// further wait while one stands.
     Waiting,
     /// The turn ended and the host took the end as a finished turn.
     Done,
@@ -190,8 +193,9 @@ pub enum AgentSignalChange {
 /// It names the agent process by its whole identity and the conversation by its digest, and says
 /// nothing of what the agent was doing: no tool, no key, no text. The store raises the urgent item
 /// of a waiting agent from a `Waiting` change and ends it from any later change of the same
-/// record, so a rebuild from the journal gives the inbox the live host had. The daemon reads the
-/// row's time for the sleep lease.
+/// record, so a rebuild from the journal gives the inbox the live host had. The row's time is the
+/// time the journal wrote it: no lease reads it, because the worker holds the leases on its own
+/// clock and reports their result as the session's state.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AgentSignalNotice {
