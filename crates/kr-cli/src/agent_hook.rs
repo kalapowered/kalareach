@@ -224,7 +224,29 @@ where
 /// between the process's start and the deadline. A line that asks for help does not come here: it
 /// is a person's question, and the parser answers it.
 pub fn enter() -> ! {
-    take_over(None)
+    take_over(Entry::Early)
+}
+
+/// How the command was reached.
+#[derive(Clone, Copy)]
+pub enum Entry {
+    /// From the first line of `kr`'s own entry: nothing has run yet, and the agent's name is on the
+    /// command line.
+    Early,
+    /// From the parser, for the agent that it read: `kr` has started the security library before it
+    /// runs a parsed command.
+    Parsed(HookAgent),
+}
+
+impl Entry {
+    /// Whether the command starts the security library itself. A line that reached the parser
+    /// found the library started already, and a second start is a second entry into it, which the
+    /// library's own order check refuses in a test build and which a release build answers with
+    /// the same result, so the command asks once.
+    #[must_use]
+    pub const fn starts_the_library(self) -> bool {
+        matches!(self, Self::Early)
+    }
 }
 
 /// Runs `kr agent hook` for a command line that the parser read. It never returns a result: it ends
@@ -238,7 +260,7 @@ pub async fn run(
     arguments: &AgentHookArguments,
     _json: bool,
 ) -> Result<Completion> {
-    take_over(Some(arguments.agent))
+    take_over(Entry::Parsed(arguments.agent))
 }
 
 /// The part of [`DEADLINE`] that the answer is given: the answer starts to be written this long
@@ -253,7 +275,7 @@ const WRITE_ROOM: Duration = Duration::from_millis(20);
 /// then ends the process. The work has a thread of its own, which no runtime drives: a line that
 /// reaches the parser comes here from inside the command's runtime, and a runtime cannot be started
 /// on a thread that drives one. The caller's thread waits for the end that the others bring.
-fn take_over(named: Option<HookAgent>) -> ! {
+fn take_over(entry: Entry) -> ! {
     let deadline = Instant::now() + DEADLINE;
     let (hand_over, answer) = mpsc::channel::<Ending>();
     if !(start_watchdog(deadline) && start_writer(deadline, answer)) {
@@ -264,7 +286,7 @@ fn take_over(named: Option<HookAgent>) -> ! {
     }
     // A panic says nothing anywhere: the one answer is all that the agent gets.
     std::panic::set_hook(Box::new(|_| {}));
-    if !start_work(named, deadline, hand_over.clone()) {
+    if !start_work(entry, deadline, hand_over.clone()) {
         let _ = hand_over.send(NEUTRAL);
     }
     loop {
@@ -275,16 +297,12 @@ fn take_over(named: Option<HookAgent>) -> ! {
 /// Starts the thread that does the work, and says whether it started. The thread hands the ending
 /// of the work to the writer. Its stack is the size of a main thread's on the systems that `kr`
 /// runs on, so the work has the room it would have there.
-fn start_work(
-    named: Option<HookAgent>,
-    deadline: Instant,
-    hand_over: mpsc::Sender<Ending>,
-) -> bool {
+fn start_work(entry: Entry, deadline: Instant, hand_over: mpsc::Sender<Ending>) -> bool {
     std::thread::Builder::new()
         .name("hook-work".to_owned())
         .stack_size(8 * 1024 * 1024)
         .spawn(move || {
-            let _ = hand_over.send(ending_after(|| work(named, deadline)));
+            let _ = hand_over.send(ending_after(|| work(entry, deadline)));
         })
         .is_ok()
 }
@@ -348,7 +366,7 @@ fn named_on_the_command_line() -> Option<HookAgent> {
 
 /// What the command does, in order, ending at the first step that has nothing to do. Every step that
 /// fails ends the work and nothing else: the answer is the caller's.
-fn work(named: Option<HookAgent>, deadline: Instant) {
+fn work(entry: Entry, deadline: Instant) {
     // Outside a session there is nothing to tell and nothing to open: this is what every tool call
     // of an agent pays on a computer where no session is running.
     let Some(session) = crate::resolve::current_session() else {
@@ -364,11 +382,15 @@ fn work(named: Option<HookAgent>, deadline: Instant) {
     if matches!(running, Running::Loose { .. }) && crate::update::admit::unadmitted().is_some() {
         return;
     }
-    let Some(agent) = named.or_else(named_on_the_command_line).map(signal_agent) else {
+    let named = match entry {
+        Entry::Early => named_on_the_command_line(),
+        Entry::Parsed(agent) => Some(agent),
+    };
+    let Some(agent) = named.map(signal_agent) else {
         return;
     };
-    // The worker's check needs the security library.
-    if kr_crypto::start::start().is_err() {
+    // The worker's check needs the security library, which a parsed line found started already.
+    if entry.starts_the_library() && kr_crypto::start::start().is_err() {
         return;
     }
     let Some(input) = read_input(deadline) else {
