@@ -806,6 +806,12 @@ textarea::placeholder {
 .terminal-place-note .badge {
   white-space: normal;
   max-inline-size: 100%;
+  padding-inline: 7px;
+}
+
+/* A note is not a status: it takes no dot, so its words keep the room. */
+.terminal-place-note .badge::before {
+  content: none;
 }
 
 .badge.success {
