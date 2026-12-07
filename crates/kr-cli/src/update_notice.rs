@@ -115,7 +115,7 @@ pub fn mark_told(paths: &HostPaths) -> kr_ipc::Result<()> {
 }
 
 /// Whether the person was told.
-fn was_told(paths: &HostPaths) -> bool {
+pub(crate) fn was_told(paths: &HostPaths) -> bool {
     let file = paths.state_root().join(FOLDER).join(TOLD_FILE);
     matches!(
         kr_ipc::paths::read_owner_only_file(&file, FILE_LIMIT),

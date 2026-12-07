@@ -44,35 +44,55 @@ pub fn check() -> DoctorCheck {
     if turned_off {
         return off(CHECK_KEY, " is off, so kr reads no update pointer");
     }
-    let Some(last) = update_notice::last_read(&paths) else {
+    if !update_notice::was_told(&paths) {
         return DoctorCheck::new(
             UPDATE_CHECK,
             TITLE,
             DoctorStatus::Ok,
             Sentence::new().stated(
-                "kr has not read the update pointer: it tells what the read does before the first one",
+                "setup has not yet told what the daily read does, so kr reads no update pointer",
             ),
             None,
         );
+    }
+    let Some(last) = update_notice::last_read(&paths) else {
+        return DoctorCheck::new(
+            UPDATE_CHECK,
+            TITLE,
+            DoctorStatus::Ok,
+            Sentence::new().stated("kr has not read the update pointer yet"),
+            None,
+        );
     };
-    let newer = match (last.sequence, pointer::running_sequence()) {
-        (Some(named), Some(running)) => named > running,
-        _ => false,
-    };
+    // The same question the notice asks: would `kr host update` take the release it names?
+    let newer = last.sequence.is_some_and(|named| {
+        pointer::Standing::of_this_host().is_some_and(|host| host.would_take(named))
+    });
     if newer {
         return DoctorCheck::new(
             UPDATE_CHECK,
             TITLE,
             DoctorStatus::Warning,
-            Sentence::new().stated("the update pointer names a release above the one that runs"),
+            Sentence::new()
+                .stated("the update pointer, last asked for at second ")
+                .number(last.asked)
+                .stated(" since 1970, names a release above the one that runs"),
             Some("run kr host update"),
         );
     }
+    let said = if last.release.is_some() {
+        " since 1970, and none is newer"
+    } else {
+        " since 1970, and has given no answer yet"
+    };
     DoctorCheck::new(
         UPDATE_CHECK,
         TITLE,
         DoctorStatus::Ok,
-        Sentence::new().stated("kr reads the update pointer once a day, and none is newer"),
+        Sentence::new()
+            .stated("kr reads the update pointer once a day; it was last asked for at second ")
+            .number(last.asked)
+            .stated(said),
         None,
     )
 }
