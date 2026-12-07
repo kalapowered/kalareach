@@ -670,11 +670,23 @@ mod tests {
             Err(OUTSIDE_THE_BASE)
         );
 
+        let another_schema = valid.replace(r#""schema": 1"#, r#""schema": 2"#);
+        assert_eq!(
+            Pointer::parse(another_schema.as_bytes(), &places),
+            Err(NOT_A_POINTER)
+        );
+
+        for length in ["0", "1073741825"] {
+            let sized = valid.replacen(r#""length": 1234"#, &format!(r#""length": {length}"#), 1);
+            assert_eq!(
+                Pointer::parse(sized.as_bytes(), &places),
+                Err(NOT_A_POINTER),
+                "an archive length of {length}"
+            );
+        }
+
         let refused = [
             valid.replace(r#""sequence": 7"#, r#""sequence": 7, "extra": 1"#),
-            valid.replace(r#""schema": 1"#, r#""schema": 2"#),
-            valid.replacen(r#""length": 1234"#, r#""length": 0"#, 1),
-            valid.replacen(r#""length": 1234"#, r#""length": 1073741825"#, 1),
             valid.replacen(&"ab".repeat(32), &"AB".repeat(32), 1),
             valid.replacen(r#""sha256""#, r#""sha256": "ab", "sha256""#, 1),
             valid.replace(r#""sequence": 7"#, r#""sequence": 1000000000000000000"#),
