@@ -470,3 +470,81 @@ describe('the pairing entry on a phone', () => {
     expect(document.activeElement).not.toBe(field)
   })
 })
+
+const OWN_SERVICE = { origin: 'https://pair.example.org', host: 'pair.example.org', is_default: false }
+
+/** The pairing entry of the Computers tab, drawn and waiting for a code. */
+async function openPairingEntry(): Promise<{ controls: FakeHostControls }> {
+  const { controls } = start()
+  await openTab('Computers')
+  await screen.findByLabelText('Pairing code')
+  return { controls }
+}
+
+/** An attempt that ended because the service does not offer pairing, which offers to change it. */
+async function failAtTheService(controls: FakeHostControls): Promise<void> {
+  await act(async () => {
+    controls.setPairing({
+      state: {
+        state: 'ended',
+        failure: { kind: 'service_not_pairing', tries_left: null },
+        mode: 'code',
+        service: 'reach.kala.to'
+      }
+    })
+  })
+  await userEvent.click(await screen.findByTestId('failure-action'))
+  await screen.findByTestId('service-input')
+}
+
+describe('the service row of the pairing entry on a phone', () => {
+  // The setting lives under Settings, Advanced: a person who pairs a computer is not shown it.
+  it('does not name the built-in service, and keeps the line that says how this phone appears', async () => {
+    await openPairingEntry()
+    expect(screen.queryByTestId('pairing-service')).toBeNull()
+    expect(screen.queryByTestId('change-service')).toBeNull()
+    expect(screen.queryByTestId('device-name')).not.toBeNull()
+  })
+
+  // A service of the person's own is always said, so that a code is never sent to it unseen.
+  it('names a service that the person chose, with its address', async () => {
+    const { controls } = await openPairingEntry()
+    await act(async () => {
+      controls.setPairing({ origin: OWN_SERVICE })
+    })
+    expect(screen.queryByTestId('pairing-service')?.textContent).toBe('pair.example.org')
+    expect(screen.queryByTestId('change-service')).not.toBeNull()
+  })
+
+  // The failure's action says it opens the form, so the form and the row stand in view with it.
+  it('shows the row with the form when the failure action changes the service, and drops it when the form closes', async () => {
+    const { controls } = await openPairingEntry()
+    await failAtTheService(controls)
+    expect(screen.queryByTestId('pairing-service')?.textContent).toBe('reach.kala.to')
+    expect(screen.queryByTestId('change-service')).not.toBeNull()
+    expect(screen.queryByTestId('service-input')).not.toBeNull()
+    await userEvent.click(screen.getByTestId('change-service'))
+    expect(screen.queryByTestId('service-input')).toBeNull()
+    expect(screen.queryByTestId('pairing-service')).toBeNull()
+    expect(screen.queryByTestId('change-service')).toBeNull()
+  })
+
+  it('keeps focus on the screen when the row leaves with the form', async () => {
+    const { controls } = await openPairingEntry()
+    await failAtTheService(controls)
+    await userEvent.click(screen.getByTestId('change-service'))
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Pair with a host' }))
+  })
+
+  it('keeps the row of a service that the person chose when the form closes', async () => {
+    const { controls } = await openPairingEntry()
+    await act(async () => {
+      controls.setPairing({ origin: OWN_SERVICE })
+    })
+    await userEvent.click(screen.getByTestId('change-service'))
+    expect(screen.queryByTestId('service-input')).not.toBeNull()
+    await userEvent.click(screen.getByTestId('change-service'))
+    expect(screen.queryByTestId('service-input')).toBeNull()
+    expect(screen.queryByTestId('pairing-service')?.textContent).toBe('pair.example.org')
+  })
+})
