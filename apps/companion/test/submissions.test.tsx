@@ -1290,6 +1290,8 @@ describe('on the phone', () => {
     expect(within(earlier).getByText('Outcome unknown')).toBeInTheDocument()
     expect(within(earlier).getByText('run the migration')).toBeInTheDocument()
     expect(screen.getByText(/One action has no confirmed outcome yet/)).toBeInTheDocument()
+    // The field is clear after the send, and Stop takes Send's place while it is: a word brings Send back.
+    await person.type(screen.getByLabelText('Message this session'), 'and then')
     expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
   })
 
