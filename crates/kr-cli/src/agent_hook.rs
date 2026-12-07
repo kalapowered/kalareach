@@ -12,16 +12,33 @@
 //! Nothing the agent wrote travels in it, and nothing is kept: the command writes no file, logs no
 //! input and starts no process.
 //!
-//! Without `KR_SESSION` nothing is read and nothing is connected. With it, the worker is found from
-//! the descriptor that the session published, and the one connection and the call share a bound of
-//! half a second. The command never searches for a session.
+//! The command answers within [`DEADLINE`], counted from its first line, whatever is slow: the
+//! release hold, the input, the lookup of the worker, the connection and the call. A thread of its
+//! own ends the process at the deadline, so nothing that blocks, a read, a write or a lock, can
+//! hold the end. Every way the command ends, a missed deadline, a failure and a panic included,
+//! prints the one answer, [`NEUTRAL`], and exits with its status.
+//!
+//! Without a `KR_SESSION` that parses, the command opens nothing, reads nothing and connects to
+//! nothing: it ends at once with the one answer. With one, it holds its release, reads the event and
+//! finds the worker from the descriptor that the session published. The command never searches for
+//! a session, and it never shows the notice of a newer release: it ends the process itself, before
+//! `kr` reaches that notice.
 
 use std::collections::BTreeMap;
-use std::io::Read as _;
-use std::time::Duration;
+use std::io::{Read as _, Write as _};
+use std::panic::AssertUnwindSafe;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
+#[cfg(unix)]
+use std::os::fd::AsFd as _;
+#[cfg(windows)]
+use std::os::windows::io::AsHandle as _;
+
+use clap::ValueEnum as _;
+use kr_ipc::install::Running;
 use kr_ipc::paths::{EnvironmentPaths, HostPaths};
-use kr_protocol::ids::{EnvironmentId, SessionId};
+use kr_protocol::ids::{BuildId, EnvironmentId, SessionId};
 use kr_protocol::method::Method;
 use kr_protocol::scalars::{Digest256, Nullable};
 use kr_protocol::signal::{
@@ -40,14 +57,29 @@ use kr_client::shown::Shown;
 /// The most bytes of an agent's input that the command reads. An input over it sends nothing.
 pub const INPUT_LIMIT: u64 = 4 * 1024 * 1024;
 
-/// How long the command waits for the agent's input to arrive whole.
+/// How long the command waits for the agent's input to arrive whole, within [`DEADLINE`].
 pub const INPUT_BOUND: Duration = Duration::from_millis(400);
 
-/// How long the one connection and the call take together.
-pub const CALL_BOUND: Duration = Duration::from_millis(500);
+/// How long the whole command may take, counted from its first line.
+pub const DEADLINE: Duration = Duration::from_millis(500);
 
 /// The most environment directories the command looks into for the session's descriptor.
 const ENVIRONMENTS_LOOKED_INTO: usize = 64;
+
+/// How the command ends. It is the same in every case.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ending {
+    /// The process's exit status.
+    pub status: u8,
+    /// What the command writes to its standard output, and nothing else anywhere.
+    pub text: &'static [u8],
+}
+
+/// The ending of every run: an empty object that an agent reads as no opinion, and status 0.
+pub const NEUTRAL: Ending = Ending {
+    status: 0,
+    text: b"{}\n",
+};
 
 /// What one event of an agent does to the host's record of that agent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,7 +94,7 @@ pub enum Effect {
     Cleared(Wait),
     /// The turn ended.
     Done,
-    /// The turn or the conversation ended with no end of a turn to report.
+    /// The turn or the conversation ended with nothing to review.
     Idle,
 }
 
@@ -71,7 +103,7 @@ pub enum Effect {
 pub enum Wait {
     /// A tool call: its name and its input.
     Call,
-    /// An elicitation: its own identity.
+    /// An elicitation: the name of the server that asks.
     Elicitation,
 }
 
@@ -82,54 +114,27 @@ pub struct Event {
     pub agent: SignalAgent,
     /// The agent's name for the event.
     pub name: &'static str,
-    /// For a notice, the kind of notice the event stands for; the row applies to no other kind.
-    pub notice: Option<&'static str>,
     /// What the event does.
     pub effect: Effect,
-    /// Whether the event, when the agent says an interrupt caused it, is a turn-level `Idle`.
-    pub idle_on_interrupt: bool,
 }
 
 impl Event {
-    /// A row that an event of this name, and this kind of notice where it has one, selects.
+    /// A row that an event of this name selects.
     const fn of(agent: SignalAgent, name: &'static str, effect: Effect) -> Self {
         Self {
             agent,
             name,
-            notice: None,
             effect,
-            idle_on_interrupt: false,
-        }
-    }
-
-    /// The row for a notice of one kind.
-    const fn notice(agent: SignalAgent, kind: &'static str, effect: Effect) -> Self {
-        Self {
-            agent,
-            name: "Notification",
-            notice: Some(kind),
-            effect,
-            idle_on_interrupt: false,
-        }
-    }
-
-    /// The row for a failed tool call: it clears its wait, unless an interrupt caused it.
-    const fn failed_call(agent: SignalAgent) -> Self {
-        Self {
-            agent,
-            name: "PostToolUseFailure",
-            notice: None,
-            effect: Effect::Cleared(Wait::Call),
-            idle_on_interrupt: true,
         }
     }
 }
 
 /// The one table of events. An event that no row names changes nothing.
 ///
-/// A permission REQUEST sets a wait and the permission NOTICE sets none: the notice arrives after
-/// a pause, the request at once. An agent's own names are the vendor's: a name that the vendor
-/// changes is a row to change here and nowhere else.
+/// A permission REQUEST sets a wait, and a notice of any kind sets none: a notice arrives after a
+/// pause, the request at once, and a signal that clears waits cannot depend on a notice that may
+/// not come. An agent's own names are the vendor's: a name that the vendor changes is a row to
+/// change here and nowhere else.
 pub const EVENTS: &[Event] = &[
     // Claude Code.
     Event::of(
@@ -147,7 +152,11 @@ pub const EVENTS: &[Event] = &[
         "PostToolUse",
         Effect::Cleared(Wait::Call),
     ),
-    Event::failed_call(SignalAgent::ClaudeCode),
+    Event::of(
+        SignalAgent::ClaudeCode,
+        "PostToolUseFailure",
+        Effect::Cleared(Wait::Call),
+    ),
     Event::of(
         SignalAgent::ClaudeCode,
         "Elicitation",
@@ -161,13 +170,9 @@ pub const EVENTS: &[Event] = &[
     Event::of(SignalAgent::ClaudeCode, "UserPromptSubmit", Effect::Working),
     Event::of(SignalAgent::ClaudeCode, "Stop", Effect::Done),
     Event::of(SignalAgent::ClaudeCode, "StopFailure", Effect::Idle),
-    Event::notice(SignalAgent::ClaudeCode, "idle_prompt", Effect::Idle),
-    Event::notice(
-        SignalAgent::ClaudeCode,
-        "permission_prompt",
-        Effect::Nothing,
-    ),
+    Event::of(SignalAgent::ClaudeCode, "Interrupt", Effect::Idle),
     Event::of(SignalAgent::ClaudeCode, "SessionEnd", Effect::Idle),
+    Event::of(SignalAgent::ClaudeCode, "Notification", Effect::Nothing),
     // Codex: the events whose meaning is the same.
     Event::of(
         SignalAgent::Codex,
@@ -181,6 +186,8 @@ pub const EVENTS: &[Event] = &[
     ),
     Event::of(SignalAgent::Codex, "UserPromptSubmit", Effect::Working),
     Event::of(SignalAgent::Codex, "Stop", Effect::Done),
+    Event::of(SignalAgent::Codex, "Interrupt", Effect::Idle),
+    Event::of(SignalAgent::Codex, "SessionEnd", Effect::Idle),
 ];
 
 /// The members of an agent's input that the command reads. Every other member is ignored, and a
@@ -192,17 +199,11 @@ struct Input {
     #[serde(default, deserialize_with = "text")]
     hook_event_name: Option<String>,
     #[serde(default, deserialize_with = "text")]
-    notification_type: Option<String>,
-    #[serde(default, deserialize_with = "text")]
     tool_name: Option<String>,
     #[serde(default)]
     tool_input: Option<Json>,
     #[serde(default, deserialize_with = "text")]
-    elicitation_id: Option<String>,
-    #[serde(default, deserialize_with = "text")]
     mcp_server_name: Option<String>,
-    #[serde(default, deserialize_with = "flag")]
-    is_interrupt: bool,
 }
 
 /// Reads a member that is text, and takes anything else, and an empty text, as absent.
@@ -222,49 +223,174 @@ where
     })
 }
 
-/// Reads a member that is true or false, and takes anything else as false.
-fn flag<'de, D>(deserializer: D) -> std::result::Result<bool, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Member {
-        Flag(bool),
-        Other(serde::de::IgnoredAny),
-    }
-    Ok(matches!(
-        Member::deserialize(deserializer)?,
-        Member::Flag(true)
-    ))
+/// Takes the process over for `kr agent hook`, from the first line of `kr`'s own entry, and ends it
+/// with [`NEUTRAL`]. The agent's name is read from the command line by hand: no parser stands
+/// between the process's start and the deadline.
+pub fn enter() -> ! {
+    take_over(None)
 }
 
-/// Runs `kr agent hook`.
-///
-/// It prints an empty object and ends with status 0 in every case: whatever the agent's input is,
-/// whatever the worker says and however long it takes.
+/// Runs `kr agent hook` for a command line that the parser read. It never returns a result: it ends
+/// the process as [`enter`] does.
 ///
 /// # Errors
 ///
 /// Never fails: the result type is the command table's.
 pub async fn run(
-    paths: &HostPaths,
+    _paths: &HostPaths,
     arguments: &AgentHookArguments,
     _json: bool,
 ) -> Result<Completion> {
-    let _ = hook(paths, signal_agent(arguments.agent)).await;
-    say_nothing();
-    Ok(Completion::Done)
+    take_over(Some(arguments.agent))
 }
 
-/// Sends the signal that the agent's input stands for, when there is one.
-async fn hook(paths: &HostPaths, agent: SignalAgent) -> Result<()> {
-    let session = crate::resolve::current_session().ok_or_else(unsent)?;
-    let input = read_input().await.ok_or_else(unsent)?;
-    let signal = signal_for(agent, session, &input).ok_or_else(unsent)?;
-    tokio::time::timeout(CALL_BOUND, deliver(paths, &signal))
-        .await
-        .map_err(|_| unsent())?
+/// The part of [`DEADLINE`] that the answer is given: the answer starts to be written this long
+/// before the thread of the deadline ends the process.
+const WRITE_ROOM: Duration = Duration::from_millis(20);
+
+/// Starts the deadline, does the work, and hands the one answer to the thread that writes it.
+///
+/// Three threads end the command. The thread of the deadline ends the process at the deadline and
+/// writes nothing, so nothing that can block holds it. The writer is the only thread that writes:
+/// it writes when the work is over, or [`WRITE_ROOM`] before the deadline when the work is not, and
+/// then ends the process. The work's thread waits for the end that the other two bring.
+fn take_over(named: Option<HookAgent>) -> ! {
+    let deadline = Instant::now() + DEADLINE;
+    let (hand_over, answer) = mpsc::channel::<Ending>();
+    if !(start_watchdog(deadline) && start_writer(deadline, answer)) {
+        // Without the threads the command has no bound: it gives the answer at once and does
+        // nothing else.
+        say(NEUTRAL.text);
+        std::process::exit(i32::from(NEUTRAL.status));
+    }
+    // A panic says nothing anywhere: the one answer is all that the agent gets.
+    std::panic::set_hook(Box::new(|_| {}));
+    let _ = hand_over.send(ending_after(|| work(named, deadline)));
+    loop {
+        std::thread::park();
+    }
+}
+
+/// Runs `body` and gives the ending of the command, whether `body` returns or panics.
+pub fn ending_after(body: impl FnOnce()) -> Ending {
+    let _ = std::panic::catch_unwind(AssertUnwindSafe(body));
+    NEUTRAL
+}
+
+/// Starts the thread that ends the process at `deadline`, and says whether it started.
+///
+/// The thread writes nothing, takes no lock and waits for no other thread: it sleeps, and then it
+/// ends the process with `exit`, whatever the other threads are doing. A thread that is blocked in
+/// a read, a write or a lock ends with the process. `exit` runs the standard library's clean-up of
+/// the standard output, which only tries its lock and flushes a buffer that is empty, because the
+/// command never writes through the library's standard output.
+fn start_watchdog(deadline: Instant) -> bool {
+    std::thread::Builder::new()
+        .name("hook-deadline".to_owned())
+        .spawn(move || {
+            std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+            std::process::exit(i32::from(NEUTRAL.status));
+        })
+        .is_ok()
+}
+
+/// Starts the thread that writes the answer, and says whether it started.
+///
+/// The thread writes the ending that `answer` brings, or [`NEUTRAL`] [`WRITE_ROOM`] before
+/// `deadline` when none has come, and ends the process with the ending's status. It is the only
+/// thread that writes, so the answer is written at most once. A write that blocks, on a pipe that
+/// nobody reads or a stopped terminal, holds this thread and nothing else: the thread of the
+/// deadline ends the process, and the answer that no reader took is lost with it. A write that
+/// fails is no error: an agent that closed its end of the output reads nothing, and the command
+/// still ends with status 0.
+fn start_writer(deadline: Instant, answer: mpsc::Receiver<Ending>) -> bool {
+    std::thread::Builder::new()
+        .name("hook-answer".to_owned())
+        .spawn(move || {
+            let wait = deadline
+                .saturating_duration_since(Instant::now())
+                .saturating_sub(WRITE_ROOM);
+            let ending = answer.recv_timeout(wait).unwrap_or(NEUTRAL);
+            say(ending.text);
+            std::process::exit(i32::from(ending.status));
+        })
+        .is_ok()
+}
+
+/// Writes `text` to the standard output through a copy of its descriptor, which is blocking as the
+/// agent left it: the flags of the open output belong to the agent and to whatever shares it, and
+/// this never changes them.
+fn say(text: &[u8]) {
+    let output = std::io::stdout();
+    #[cfg(unix)]
+    let copy = output.as_fd().try_clone_to_owned();
+    #[cfg(windows)]
+    let copy = output.as_handle().try_clone_to_owned();
+    if let Ok(copy) = copy {
+        let _ = std::fs::File::from(copy).write_all(text);
+    }
+}
+
+/// The agent that a name on the command line stands for: `agent hook <name>`, as the operating
+/// system gave the arguments.
+fn named_on_the_command_line() -> Option<HookAgent> {
+    let mut arguments = std::env::args_os().skip(1);
+    let (group, command, name) = (arguments.next()?, arguments.next()?, arguments.next()?);
+    if group != "agent" || command != "hook" {
+        return None;
+    }
+    HookAgent::from_str(name.to_str()?, false).ok()
+}
+
+/// What the command does, in order, ending at the first step that has nothing to do. Every step that
+/// fails ends the work and nothing else: the answer is the caller's.
+fn work(named: Option<HookAgent>, deadline: Instant) {
+    // Outside a session there is nothing to tell and nothing to open: this is what every tool call
+    // of an agent pays on a computer where no session is running.
+    let Some(session) = crate::resolve::current_session() else {
+        return;
+    };
+    // The release this program belongs to is held for as long as it runs, and never waited for: a
+    // release that is being removed or replaced is no place for a hook to start work.
+    let Ok(running) = kr_ipc::install::this_process_without_waiting() else {
+        return;
+    };
+    // A copy that no store has admitted yet is the first command's to admit, and this is not one.
+    #[cfg(unix)]
+    if matches!(running, Running::Loose { .. }) && crate::update::admit::unadmitted().is_some() {
+        return;
+    }
+    let Some(agent) = named.or_else(named_on_the_command_line).map(signal_agent) else {
+        return;
+    };
+    // The worker's check needs the security library.
+    if kr_crypto::start::start().is_err() {
+        return;
+    }
+    let Some(input) = read_input(deadline) else {
+        return;
+    };
+    let Some(signal) = signal_for(agent, session, &input) else {
+        return;
+    };
+    let Some(build_id) = build_id_of(&running) else {
+        return;
+    };
+    let Ok(paths) = HostPaths::discover() else {
+        return;
+    };
+    let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        return;
+    };
+    let _ = runtime.block_on(deliver(&paths, &signal, build_id));
+}
+
+/// The build identifier that this program presents, from the release it holds.
+fn build_id_of(running: &Running) -> Option<BuildId> {
+    BuildId::new(format!("kr/{}", running.stated_release(crate::RELEASE))).ok()
 }
 
 /// The reason that nothing was sent. It is never shown.
@@ -280,17 +406,13 @@ const fn signal_agent(agent: HookAgent) -> SignalAgent {
     }
 }
 
-/// Prints the empty object that tells an agent the hook has no opinion.
-fn say_nothing() {
-    crate::output::document(&crate::output::Document::new());
-}
-
-/// Reads the agent's input, up to [`INPUT_LIMIT`] bytes and for [`INPUT_BOUND`].
+/// Reads the agent's input, up to [`INPUT_LIMIT`] bytes, for [`INPUT_BOUND`] and not past
+/// `deadline`.
 ///
 /// The read runs on a thread of its own, so an agent that holds its input open leaves the command
 /// to go on without it: the thread ends with the process.
-async fn read_input() -> Option<Vec<u8>> {
-    let (sender, receiver) = tokio::sync::oneshot::channel();
+fn read_input(deadline: Instant) -> Option<Vec<u8>> {
+    let (sender, receiver) = mpsc::channel();
     std::thread::Builder::new()
         .name("hook-input".to_owned())
         .spawn(move || {
@@ -303,10 +425,8 @@ async fn read_input() -> Option<Vec<u8>> {
             let _ = sender.send(whole.then_some(buffer));
         })
         .ok()?;
-    tokio::time::timeout(INPUT_BOUND, receiver)
-        .await
-        .ok()?
-        .ok()?
+    let wait = INPUT_BOUND.min(deadline.saturating_duration_since(Instant::now()));
+    receiver.recv_timeout(wait).ok()?
 }
 
 /// Works out the signal that one event of `agent` stands for in the session `session`, or `None`
@@ -320,19 +440,10 @@ pub fn signal_for(
     let input: Input = serde_json::from_slice(input).ok()?;
     let conversation = input.session_id.as_deref()?;
     let name = input.hook_event_name.as_deref()?;
-    let event = EVENTS.iter().find(|event| {
-        event.agent == agent
-            && event.name == name
-            && event
-                .notice
-                .is_none_or(|kind| Some(kind) == input.notification_type.as_deref())
-    })?;
-    let effect = if event.idle_on_interrupt && input.is_interrupt {
-        Effect::Idle
-    } else {
-        event.effect
-    };
-    let (state, wait) = match effect {
+    let event = EVENTS
+        .iter()
+        .find(|event| event.agent == agent && event.name == name)?;
+    let (state, wait) = match event.effect {
         Effect::Nothing => return None,
         Effect::Working => (AgentSignalState::Working, None),
         Effect::Blocked(wait) => (AgentSignalState::Blocked, Some(wait)),
@@ -360,9 +471,11 @@ fn source_digest(agent: SignalAgent, conversation: &str) -> Digest256 {
 
 /// The digest that tells one wait of a conversation from another.
 ///
-/// A tool call is told by its name and its input at every event, because the identity that an
-/// agent gives a call is not known to stand in the input of the request as well as in the input of
-/// the call's end. An identical parallel call has the same key; the host counts such waits.
+/// A tool call is told by its name and its input at the request and at the end, and by nothing
+/// else: the request of a permission carries no identity of the call, so no identity can stand in
+/// the key. The input stands without its `description` member, which one agent gives at the request
+/// and not at the end. An identical parallel call has the same key, and the host counts such waits.
+/// An elicitation is told by the name of its server alone, at both events.
 fn key_digest(agent: SignalAgent, wait: Wait, input: &Input) -> Digest256 {
     let mut hasher = Sha256::new();
     put(&mut hasher, b"kr-agent-signal-key/1");
@@ -374,21 +487,48 @@ fn key_digest(agent: SignalAgent, wait: Wait, input: &Input) -> Digest256 {
                 &mut hasher,
                 input.tool_name.as_deref().unwrap_or_default().as_bytes(),
             );
-            absorb(
+            absorb_tool_input(
                 &mut hasher,
                 input.tool_input.as_ref().unwrap_or(&Json::Null),
             );
         }
         Wait::Elicitation => {
             put(&mut hasher, b"elicitation");
-            let identity = input
-                .elicitation_id
-                .as_deref()
-                .or(input.mcp_server_name.as_deref());
-            put(&mut hasher, identity.unwrap_or_default().as_bytes());
+            put(
+                &mut hasher,
+                input
+                    .mcp_server_name
+                    .as_deref()
+                    .unwrap_or_default()
+                    .as_bytes(),
+            );
         }
     }
     Digest256::from_bytes(hasher.finalize().into())
+}
+
+/// The member of a tool's input that a key leaves out: words for the person, which an agent gives
+/// at the request of a permission and not always at the end of the call.
+const LEFT_OUT_OF_A_KEY: &str = "description";
+
+/// Adds a tool's input to a key: as [`absorb`] adds any value, except that an input that is an
+/// object stands without its member [`LEFT_OUT_OF_A_KEY`].
+fn absorb_tool_input(hasher: &mut Sha256, input: &Json) {
+    let Json::Members(members) = input else {
+        absorb(hasher, input);
+        return;
+    };
+    let kept = || {
+        members
+            .iter()
+            .filter(|(name, _)| name.as_str() != LEFT_OUT_OF_A_KEY)
+    };
+    hasher.update([7]);
+    count(hasher, kept().count());
+    for (name, member) in kept() {
+        put(hasher, name.as_bytes());
+        absorb(hasher, member);
+    }
 }
 
 /// Adds one field to a digest, with its length first, so that two fields never run together.
@@ -457,10 +597,14 @@ fn absorb(hasher: &mut Sha256, value: &Json) {
 }
 
 /// Makes the one connection to the session's worker and sends the signal.
-async fn deliver(paths: &HostPaths, signal: &AgentSignalSetParams) -> Result<()> {
+async fn deliver(
+    paths: &HostPaths,
+    signal: &AgentSignalSetParams,
+    build_id: BuildId,
+) -> Result<()> {
     let descriptor = published(paths, signal.session_id).ok_or_else(unsent)?;
     let bound = Bound { descriptor };
-    let mut client = bind::open_for_a_call(&bound, crate::build_id()).await?;
+    let mut client = bind::open_for_a_call(&bound, build_id).await?;
     let _: AgentSignalSetResult =
         bind::mutate(&mut client, Method::AgentSignalSet, bound.target(), signal).await?;
     Ok(())
@@ -476,12 +620,12 @@ fn published(paths: &HostPaths, session: SessionId) -> Option<WorkerDescriptor> 
     })
 }
 
-/// The environments that have a directory in this installation, read and never made.
+/// The environments that have a directory in this installation, read and never made. The
+/// installation's own identity is read as the host reads it: a file of its owner's, of a fixed
+/// size, that never makes a read wait.
 fn environments(paths: &HostPaths) -> Vec<EnvironmentPaths> {
     let mut found: Vec<EnvironmentId> = Vec::new();
-    if let Ok(text) = std::fs::read_to_string(paths.environment_id_file())
-        && let Ok(own) = text.trim().parse::<EnvironmentId>()
-    {
+    if let Ok(Some(own)) = paths.recorded_environment_id() {
         found.push(own);
     }
     if let Ok(entries) = std::fs::read_dir(paths.state_root().join("environments")) {

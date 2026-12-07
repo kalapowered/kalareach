@@ -68,6 +68,14 @@ fn protocol_asked_for() -> bool {
 
 /// Runs the command the caller named and returns how it ended.
 fn command() -> ExitCode {
+    // The call an agent makes inside every tool call answers by a deadline of its own and never
+    // fails, so it takes the process over before anything that can wait, read, refuse or print.
+    let mut asked = std::env::args_os().skip(1);
+    if asked.next().is_some_and(|word| word == "agent")
+        && asked.next().is_some_and(|word| word == "hook")
+    {
+        kr_cli::agent_hook::enter();
+    }
     let json = json_asked_for();
     if json || protocol_asked_for() {
         output::claim_for_a_document_or_protocol();
