@@ -115,7 +115,7 @@ describe('an account name the host withholds (KR-REQ-23.25)', () => {
   it('is said to be withheld on a phone, and the host record is not shown', async () => {
     render(
       <AppProvider port={asPairedDevice(true)}>
-        <MobileHosts surface="ios" />
+        <MobileHosts surface="ios" connected={true} environmentId={ENVIRONMENT} />
       </AppProvider>
     )
     const line = await phoneEnvironmentLine()
@@ -125,6 +125,9 @@ describe('an account name the host withholds (KR-REQ-23.25)', () => {
 })
 
 /** One environment with the given account name and directories, and nothing else of note. */
+/** The environment of the scripted host, which a connected phone's connection names. */
+const ENVIRONMENT = '3f1a2c40-11aa-4b2c-9d3e-000000000001'
+
 function environment(
   osUser: string,
   runtime = '/Users/rs/Library/Application Support/KalaReach/run',
@@ -132,7 +135,7 @@ function environment(
 ): EnvironmentListResult['environments'][number] {
   return {
     arch: 'aarch64',
-    environment_id: '3f1a2c40-11aa-4b2c-9d3e-000000000001',
+    environment_id: ENVIRONMENT,
     label: 'studio · macOS',
     live_sessions: '3',
     os: 'macos',
@@ -179,7 +182,7 @@ describe("the owner's own reading (KR-REQ-23.25)", () => {
   it('shows the account name in full on a phone', async () => {
     render(
       <AppProvider port={asOwner(true)}>
-        <MobileHosts surface="android" />
+        <MobileHosts surface="android" connected={true} environmentId={ENVIRONMENT} />
       </AppProvider>
     )
     expect(await phoneEnvironmentLine()).toBe('macos · aarch64 · rs')
