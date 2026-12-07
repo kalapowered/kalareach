@@ -448,6 +448,16 @@ mod tests {
         places
     }
 
+    /// The process numbers of the children that the calling thread made and that still run, as the
+    /// kernel lists them, where it does (Linux); nothing elsewhere.
+    fn own_children() -> Option<String> {
+        if cfg!(target_os = "linux") {
+            std::fs::read_to_string("/proc/thread-self/children").ok()
+        } else {
+            None
+        }
+    }
+
     /// A host that runs the release of `running` and rolled back from none, on a target that the
     /// pointer lists.
     fn standing(running: u64) -> Option<Standing> {
@@ -692,6 +702,7 @@ mod tests {
         let case_paths = paths.clone();
         let started = Instant::now();
         std::thread::spawn(move || {
+            let before = own_children();
             let lines = after(
                 &case_paths,
                 &places,
@@ -699,7 +710,7 @@ mod tests {
                 Instant::now(),
                 &|| standing(1),
             );
-            let _ = done.send(lines.len());
+            let _ = done.send((lines.len(), before, own_children()));
         });
         let received = ended.recv_timeout(Duration::from_secs(8));
         let waited = started.elapsed();
@@ -708,8 +719,17 @@ mod tests {
             waited >= Duration::from_millis(1500),
             "the call came back after {waited:?}, before a read of a silent server could have ended"
         );
-        let lines = received.expect("the read ended within the case's own bound");
+        let (lines, before, children) =
+            received.expect("the read ended within the case's own bound");
         assert_eq!(lines, 0, "a silent server names no release");
+        // Never detached: the thread that made the read has no child process when the read is over,
+        // as it had none before. Only Linux says which children one thread made; where the kernel
+        // does not say, the check is not made.
+        for (when, listed) in [("before", before), ("after", children)] {
+            if let Some(listed) = listed {
+                assert_eq!(listed.trim(), "", "a child process stood {when} the read");
+            }
+        }
         assert_eq!(
             standin.requests().len(),
             1,

@@ -53,6 +53,7 @@ struct PointerServer {
     /// Whether a path that a `BodyChecking` route watches still existed when it was asked for.
     left_standing: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
+    serving: Option<std::thread::JoinHandle<()>>,
 }
 
 impl PointerServer {
@@ -71,14 +72,19 @@ impl PointerServer {
             Arc::clone(&stop),
         );
         let noted = Arc::clone(&left_standing);
-        std::thread::spawn(move || {
-            for connection in listener.incoming() {
-                if stopped.load(Ordering::SeqCst) {
-                    break;
-                }
-                let Ok(connection) = connection else {
+        listener
+            .set_nonblocking(true)
+            .expect("a listener that does not wait");
+        let serving = std::thread::spawn(move || {
+            // Looks for a connection and for the flag every few milliseconds, for two minutes at
+            // most, so that no wait of this server outlasts its case.
+            let began = Instant::now();
+            while !stopped.load(Ordering::SeqCst) && began.elapsed() < Duration::from_secs(120) {
+                let Ok((connection, _)) = listener.accept() else {
+                    std::thread::sleep(Duration::from_millis(20));
                     continue;
                 };
+                let _ = connection.set_nonblocking(false);
                 let (seen, known, counted, noted) = (
                     Arc::clone(&seen),
                     Arc::clone(&known),
@@ -95,6 +101,7 @@ impl PointerServer {
             sent,
             left_standing,
             stop,
+            serving: Some(serving),
         }
     }
 
@@ -142,8 +149,10 @@ impl PointerServer {
 impl Drop for PointerServer {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        // Wakes the accepting thread, which then ends and closes the port.
-        let _ = TcpStream::connect(("127.0.0.1", self.port));
+        // The accepting thread looks at the flag every few milliseconds, ends and closes the port.
+        if let Some(serving) = self.serving.take() {
+            let _ = serving.join();
+        }
     }
 }
 
@@ -571,7 +580,8 @@ fn a_redirect_to_http_is_refused() {
 /// checked, and nothing of it is admitted.
 #[test]
 fn a_manifest_that_names_another_release_than_the_pointer_is_refused() {
-    let (host, server, archive) = offered(3, "0.3.0+cccccccccccc");
+    // The sequence stays the archive's own, so that only the release differs.
+    let (host, server, archive) = offered(2, "0.3.0+cccccccccccc");
     server.route(
         &archive_path("0.3.0+cccccccccccc"),
         Route::Body(archive.bytes),

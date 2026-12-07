@@ -18,32 +18,44 @@ pub(crate) enum Reply {
     Body(Vec<u8>),
     /// Reads the request and says nothing, until the case ends or the silence is over.
     Silent,
+    /// Answers with a redirect to this address.
+    Redirect(String),
 }
+
+/// How long the server takes connections at most, whatever the case does.
+const LIFETIME: Duration = Duration::from_secs(120);
+
+/// How often the server looks for a connection and for its end.
+const POLL: Duration = Duration::from_millis(20);
 
 pub(crate) struct Standin {
     port: u16,
     asked: Arc<Mutex<Vec<String>>>,
     replies: Arc<Mutex<Vec<(String, Reply)>>>,
     stop: Arc<AtomicBool>,
+    serving: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Standin {
     /// Starts the server on a loopback port of its own.
     pub(crate) fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback listener");
+        listener
+            .set_nonblocking(true)
+            .expect("a listener that does not wait");
         let port = listener.local_addr().expect("an address").port();
         let asked = Arc::new(Mutex::new(Vec::new()));
         let replies = Arc::new(Mutex::new(Vec::new()));
         let stop = Arc::new(AtomicBool::new(false));
         let (seen, known, stopped) = (Arc::clone(&asked), Arc::clone(&replies), Arc::clone(&stop));
-        std::thread::spawn(move || {
-            for connection in listener.incoming() {
-                if stopped.load(Ordering::SeqCst) {
-                    break;
-                }
-                let Ok(connection) = connection else {
+        let serving = std::thread::spawn(move || {
+            let started = Instant::now();
+            while !stopped.load(Ordering::SeqCst) && started.elapsed() < LIFETIME {
+                let Ok((connection, _)) = listener.accept() else {
+                    std::thread::sleep(POLL);
                     continue;
                 };
+                let _ = connection.set_nonblocking(false);
                 let (seen, known, stopped) =
                     (Arc::clone(&seen), Arc::clone(&known), Arc::clone(&stopped));
                 std::thread::spawn(move || answer(connection, &seen, &known, &stopped));
@@ -54,6 +66,7 @@ impl Standin {
             asked,
             replies,
             stop,
+            serving: Some(serving),
         }
     }
 
@@ -78,8 +91,10 @@ impl Standin {
 impl Drop for Standin {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        // Wakes the accepting thread, which then ends and closes the port.
-        let _ = TcpStream::connect(("127.0.0.1", self.port));
+        // The accepting thread looks at the flag every few milliseconds, ends and closes the port.
+        if let Some(serving) = self.serving.take() {
+            let _ = serving.join();
+        }
     }
 }
 
@@ -91,6 +106,7 @@ fn answer(
     stop: &AtomicBool,
 ) {
     let _ = connection.set_read_timeout(Some(Duration::from_secs(5)));
+    let _ = connection.set_write_timeout(Some(Duration::from_secs(5)));
     let mut head = Vec::new();
     let mut byte = [0u8; 1];
     while !head.ends_with(b"\r\n\r\n") && head.len() < 8192 {
@@ -121,6 +137,12 @@ fn answer(
                 body.len()
             );
             let _ = connection.write_all(&body);
+        }
+        Some(Reply::Redirect(to)) => {
+            let _ = write!(
+                connection,
+                "HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
         }
         Some(Reply::Silent) => {
             let started = Instant::now();
