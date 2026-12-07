@@ -14,6 +14,7 @@
 //! a member and lost it again is byte for byte the document it was.
 
 use std::collections::BTreeSet;
+use std::ops::Range;
 
 /// The deepest nesting a document may have.
 const MAX_DEPTH: usize = 128;
@@ -48,7 +49,26 @@ struct Member {
 #[derive(Clone, Debug)]
 enum Value {
     Object(Object),
+    Array(Array),
     Other,
+}
+
+/// An array, with the place of each of its elements.
+#[derive(Clone, Debug)]
+struct Array {
+    /// Where its `[` is.
+    open: usize,
+    elements: Vec<Element>,
+}
+
+#[derive(Clone, Debug)]
+struct Element {
+    /// Just after the `[` or `,` that comes before it.
+    lead: usize,
+    /// Where its value begins.
+    start: usize,
+    /// Just after its value.
+    end: usize,
 }
 
 impl Object {
@@ -105,7 +125,7 @@ impl Document {
                 None => return Ok(None),
                 Some((_, member)) => match &member.value {
                     Value::Object(inner) => object = inner,
-                    Value::Other => return Err(not_an_object(name)),
+                    Value::Array(_) | Value::Other => return Err(not_an_object(name)),
                 },
             }
         }
@@ -165,7 +185,7 @@ pub(crate) fn insert(text: &str, path: &[&str], value: &str) -> Result<Inserted,
                     object = inner;
                     present += 1;
                 }
-                Value::Other => return Err(not_an_object(name)),
+                Value::Array(_) | Value::Other => return Err(not_an_object(name)),
             },
         }
     }
@@ -274,6 +294,166 @@ pub(crate) fn replace(text: &str, path: &[&str], value: &str) -> Result<String, 
     Ok(edited)
 }
 
+impl Document {
+    /// Returns the array at `path`, `None` when a member on the way or the member itself is absent.
+    fn array_at(&self, path: &[&str]) -> Result<Option<&Array>, String> {
+        let Some((leaf, ancestors)) = path.split_last() else {
+            return Err("the key names no member".to_owned());
+        };
+        let mut object = &self.root;
+        for name in ancestors {
+            match object.member(name) {
+                None => return Ok(None),
+                Some((_, member)) => match &member.value {
+                    Value::Object(inner) => object = inner,
+                    Value::Array(_) | Value::Other => return Err(not_an_object(name)),
+                },
+            }
+        }
+        match object.member(leaf) {
+            None => Ok(None),
+            Some((
+                _,
+                Member {
+                    value: Value::Array(array),
+                    ..
+                },
+            )) => Ok(Some(array)),
+            Some(_) => Err(format!("{leaf} holds something other than an array")),
+        }
+    }
+}
+
+/// Returns where each element of the array at `path` lies in `text`, or `None` when the array is
+/// absent.
+///
+/// # Errors
+///
+/// Returns a refusal when the text cannot be read, a member on the way is not an object, or the
+/// member is not an array.
+pub(crate) fn elements_at(text: &str, path: &[&str]) -> Result<Option<Vec<Range<usize>>>, String> {
+    let document = Document::read(text)?;
+    Ok(document.array_at(path)?.map(|array| {
+        array
+            .elements
+            .iter()
+            .map(|element| element.start..element.end)
+            .collect()
+    }))
+}
+
+/// Returns `text` with `element` added at the end of the array at `path`, every other byte kept.
+///
+/// The element takes the separation the last element has, so the document keeps its own layout. An
+/// absent array is created, with the objects on the way; `created` then counts them and the array.
+/// `element` is JSON text, written as it is.
+///
+/// # Errors
+///
+/// Returns a refusal when the text cannot be read, a member on the way is not an object, or the
+/// member is not an array.
+pub(crate) fn push_element(text: &str, path: &[&str], element: &str) -> Result<Inserted, String> {
+    let document = Document::read(text)?;
+    let Some(array) = document.array_at(path)? else {
+        let made = insert(text, path, &format!("[{element}]"))?;
+        return Ok(Inserted {
+            text: made.text,
+            created: made.created + 1,
+        });
+    };
+    let (at, added) = match array.elements.last() {
+        Some(last) => (
+            last.end,
+            format!(",{}{element}", &text[last.lead..last.start]),
+        ),
+        None => (array.open + 1, element.to_owned()),
+    };
+    let mut edited = String::with_capacity(text.len() + added.len());
+    edited.push_str(&text[..at]);
+    edited.push_str(&added);
+    edited.push_str(&text[at..]);
+    let placed = elements_at(&edited, path)?;
+    let last = placed.as_ref().and_then(|spans| spans.last());
+    if placed.as_ref().map(Vec::len) != Some(array.elements.len() + 1)
+        || last.and_then(|span| edited.get(span.clone())) != Some(element)
+    {
+        return Err(format!("{} could not be placed", path.join(".")));
+    }
+    Ok(Inserted {
+        text: edited,
+        created: 0,
+    })
+}
+
+/// Returns `text` without the element at `index` of the array at `path`, every other byte kept.
+///
+/// When `created` is more than 0, the array and the `created - 1` members before it came with the
+/// element, and they go too when the element was the only one in it, each only while it is empty.
+///
+/// # Errors
+///
+/// Returns a refusal when the text cannot be read or the element is not there.
+pub(crate) fn remove_element(
+    text: &str,
+    path: &[&str],
+    index: usize,
+    created: usize,
+) -> Result<String, String> {
+    let document = Document::read(text)?;
+    let array = document
+        .array_at(path)?
+        .ok_or_else(|| format!("{} is not there", path.join(".")))?;
+    let element = array
+        .elements
+        .get(index)
+        .ok_or_else(|| format!("{} has no element {index}", path.join(".")))?;
+    if array.elements.len() == 1 && created > 0 {
+        return remove(text, path, created - 1);
+    }
+    let (from, to) = if array.elements.len() == 1 {
+        (element.lead, element.end)
+    } else if index == 0 {
+        (element.start, array.elements[1].start)
+    } else {
+        (array.elements[index - 1].end, element.end)
+    };
+    let mut edited = String::with_capacity(text.len());
+    edited.push_str(&text[..from]);
+    edited.push_str(&text[to..]);
+    Document::read(&edited)?;
+    Ok(edited)
+}
+
+/// Returns `text` with the element at `index` of the array at `path` replaced by `element`, every
+/// other byte kept.
+///
+/// # Errors
+///
+/// Returns a refusal when the text cannot be read or the element is not there.
+pub(crate) fn replace_element(
+    text: &str,
+    path: &[&str],
+    index: usize,
+    element: &str,
+) -> Result<String, String> {
+    let document = Document::read(text)?;
+    let current = document
+        .array_at(path)?
+        .and_then(|array| array.elements.get(index))
+        .ok_or_else(|| format!("{} has no element {index}", path.join(".")))?;
+    let mut edited = String::with_capacity(text.len() + element.len());
+    edited.push_str(&text[..current.start]);
+    edited.push_str(element);
+    edited.push_str(&text[current.end..]);
+    let placed = elements_at(&edited, path)?
+        .and_then(|spans| spans.get(index).cloned())
+        .and_then(|span| edited.get(span).map(str::to_owned));
+    if placed.as_deref() != Some(element) {
+        return Err(format!("{} could not be placed", path.join(".")));
+    }
+    Ok(edited)
+}
+
 fn quoted(name: &str) -> String {
     serde_json::to_string(name).unwrap_or_else(|_| format!("\"{name}\""))
 }
@@ -309,7 +489,7 @@ impl Reader<'_> {
         }
         match self.peek() {
             Some(b'{') => self.object(depth).map(Value::Object),
-            Some(b'[') => self.array(depth).map(|()| Value::Other),
+            Some(b'[') => self.array(depth).map(Value::Array),
             Some(b'"') => self.string().map(|_| Value::Other),
             Some(b't') => self.literal("true").map(|()| Value::Other),
             Some(b'f') => self.literal("false").map(|()| Value::Other),
@@ -373,24 +553,34 @@ impl Reader<'_> {
         }
     }
 
-    fn array(&mut self, depth: usize) -> Result<(), String> {
+    fn array(&mut self, depth: usize) -> Result<Array, String> {
+        let open = self.at;
         self.at += 1;
+        let mut elements = Vec::new();
+        let mut lead = self.at;
         self.skip_whitespace();
         if self.peek() == Some(b']') {
             self.at += 1;
-            return Ok(());
+            return Ok(Array { open, elements });
         }
         loop {
+            let start = self.at;
             self.value(depth + 1)?;
+            elements.push(Element {
+                lead,
+                start,
+                end: self.at,
+            });
             self.skip_whitespace();
             match self.peek() {
                 Some(b',') => {
                     self.at += 1;
+                    lead = self.at;
                     self.skip_whitespace();
                 }
                 Some(b']') => {
                     self.at += 1;
-                    return Ok(());
+                    return Ok(Array { open, elements });
                 }
                 _ => return Err(self.fail("a ',' or ']' was expected")),
             }
@@ -634,5 +824,132 @@ mod tests {
         )
         .expect_err("refuses");
         assert!(refused.contains("already set"), "{refused}");
+    }
+
+    const HOOKS: [&str; 2] = ["hooks", "Stop"];
+    const ELEMENT: &str = "{\"hooks\": [{\"type\": \"command\", \"command\": \"x\"}]}";
+
+    /// Documents of every layout the settings of an agent come in, with and without the array.
+    fn documents() -> Vec<String> {
+        [
+            "{}",
+            "{\"a\": 1}",
+            "{\"hooks\": {}}",
+            "{\"hooks\": {\"Start\": []}}",
+            "{\"hooks\":{\"Stop\":[]}}",
+            "{\"hooks\": {\"Stop\": [ ]}}",
+            "{\"hooks\": {\"Stop\": [\n  ]}}\n",
+            "{\"hooks\": {\"Stop\": [1, 2]}}",
+            "{\"hooks\":{\"Stop\":[ 1 ,\t2 ]},\"z\":0}",
+            "{\"hooks\": {\"Stop\": [[1], {\"a\": [2, {\"b\": \"]\"}]}]}}",
+            "{\"hooks\": {\"Stop\": [\"]\", \"\\\"[\", \"\\\\\", \"\\u005d,\"]}, \"n\": -0.10}",
+            "{\n  \"hooks\": {\n    \"Stop\": [\n      {\"a\": 1},\n      {\"b\": 2}\n    ]\n  }\n}\n",
+            "{\r\n  \"hooks\": {\r\n    \"Stop\": [\r\n      {\"a\": 1}\r\n    ]\r\n  }\r\n}\r\n",
+            "{\r\n  \"hooks\": {\r\n    \"Stop\": [\r\n    ]\r\n  }\r\n}",
+            "{\n\t\"hooks\": {\n\t\t\"Stop\": [\n\t\t\t1\n\t\t]\n\t}\n}",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
+    }
+
+    #[test]
+    fn an_element_is_added_and_taken_out_leaving_every_other_byte() {
+        for original in documents() {
+            let before = elements_at(&original, &HOOKS).expect("reads");
+            let pushed = push_element(&original, &HOOKS, ELEMENT).expect("adds");
+            let spans = elements_at(&pushed.text, &HOOKS)
+                .expect("reads back")
+                .expect("the array is there");
+            let last = spans.last().expect("an element");
+            assert_eq!(&pushed.text[last.clone()], ELEMENT, "{original:?}");
+            assert_eq!(
+                spans.len(),
+                before.as_ref().map_or(0, Vec::len) + 1,
+                "{original:?}"
+            );
+            // The document before the new element and after it is the one that was there.
+            if before.is_some() {
+                assert_eq!(pushed.created, 0, "{original:?}");
+            } else {
+                assert!(pushed.created >= 1, "{original:?}");
+            }
+            let restored = remove_element(&pushed.text, &HOOKS, spans.len() - 1, pushed.created)
+                .expect("removes");
+            assert_eq!(restored, original, "the document is the one it was");
+        }
+    }
+
+    #[test]
+    fn an_array_and_its_object_that_the_addition_made_go_with_the_element() {
+        let pushed = push_element("{\"a\": 1}", &HOOKS, ELEMENT).expect("adds");
+        assert_eq!(pushed.created, 2, "the object and the array");
+        let kept = push_element(&pushed.text, &HOOKS, "7").expect("adds a second");
+        assert_eq!(kept.created, 0);
+        // Another element is in the array, so the array stays when ours goes.
+        let removed = remove_element(&kept.text, &HOOKS, 0, pushed.created).expect("removes");
+        let spans = elements_at(&removed, &HOOKS)
+            .expect("reads")
+            .expect("the array is there");
+        assert_eq!(spans.len(), 1);
+        assert_eq!(&removed[spans[0].clone()], "7");
+        // Alone in it, the element takes the array and the object it made along with it.
+        let alone = remove_element(&pushed.text, &HOOKS, 0, pushed.created).expect("removes");
+        assert_eq!(alone, "{\"a\": 1}");
+    }
+
+    #[test]
+    fn an_element_in_the_middle_goes_with_the_separator_before_it_and_no_other_byte() {
+        let text = "{\"hooks\": {\"Stop\": [ {\"a\": 1} , {\"b\": [2]},\n    {\"c\": \"]\"} ]}}";
+        let spans = elements_at(text, &HOOKS).expect("reads").expect("there");
+        assert_eq!(spans.len(), 3);
+        let removed = remove_element(text, &HOOKS, 1, 0).expect("removes");
+        assert_eq!(
+            removed,
+            "{\"hooks\": {\"Stop\": [ {\"a\": 1},\n    {\"c\": \"]\"} ]}}"
+        );
+        let first = remove_element(text, &HOOKS, 0, 0).expect("removes the first");
+        assert_eq!(
+            first,
+            "{\"hooks\": {\"Stop\": [ {\"b\": [2]},\n    {\"c\": \"]\"} ]}}"
+        );
+        let last = remove_element(text, &HOOKS, 2, 0).expect("removes the last");
+        assert_eq!(
+            last,
+            "{\"hooks\": {\"Stop\": [ {\"a\": 1} , {\"b\": [2]} ]}}"
+        );
+    }
+
+    #[test]
+    fn an_element_is_replaced_in_its_place_leaving_every_other_byte() {
+        let text = "{\"hooks\": {\"Stop\": [ 1 ,\n  {\"a\": [\"]\"]},  3 ]}, \"z\": null}";
+        let replaced = replace_element(text, &HOOKS, 1, "{\"b\": 2}").expect("replaces");
+        assert_eq!(
+            replaced,
+            "{\"hooks\": {\"Stop\": [ 1 ,\n  {\"b\": 2},  3 ]}, \"z\": null}"
+        );
+        assert!(replace_element(text, &HOOKS, 3, "0").is_err());
+    }
+
+    #[test]
+    fn what_is_not_an_array_or_cannot_be_read_exactly_is_refused() {
+        for (text, why) in [
+            ("{\"hooks\": {\"Stop\": {}}}", "other than an array"),
+            ("{\"hooks\": {\"Stop\": \"x\"}}", "other than an array"),
+            ("{\"hooks\": [1]}", "other than an object"),
+            ("{\"hooks\": {\"Stop\": [1,]}}", "was expected"),
+            ("{\"hooks\": {\"Stop\": [1 2]}}", "was expected"),
+            (
+                "{\"hooks\": {\"Stop\": [1], \"Stop\": []}}",
+                "more than once",
+            ),
+            ("{\"hooks\": {\"Stop\": [1]} ", "was expected"),
+        ] {
+            let refused = push_element(text, &HOOKS, ELEMENT).expect_err(text);
+            assert!(refused.contains(why), "{text}: {refused}");
+            assert!(elements_at(text, &HOOKS).is_err(), "{text}");
+        }
+        assert!(remove_element("{\"hooks\": {\"Stop\": [1]}}", &HOOKS, 1, 0).is_err());
+        assert!(remove_element("{\"hooks\": {}}", &HOOKS, 0, 0).is_err());
     }
 }
