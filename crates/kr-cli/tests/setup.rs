@@ -233,7 +233,13 @@ impl Surface for Stand {
                     .into_iter()
                     .find(|word| done(&format!("keys-{word}")))
                     .map_or(String::new(), |word| {
-                        format!(r#","boot_start":{{"keys":"{word}"}}"#)
+                        // `no-manager`: no user service manager answers on this host.
+                        let manager = if done("no-manager") {
+                            r#","manager":false"#
+                        } else {
+                            ""
+                        };
+                        format!(r#","boot_start":{{"keys":"{word}"{manager}}}"#)
                     });
                 let definition = if done("boot") {
                     r#","definition":{"boot":true,"boot_enabled":true}"#
@@ -1352,6 +1358,31 @@ fn a_failed_enable_is_told_apart_from_a_refusal_by_what_the_system_says_after_it
             "{fact}: it is not a refusal by the system: {said}"
         );
     }
+}
+
+#[test]
+fn where_no_user_manager_answers_the_boot_step_says_nothing_to_do_and_asks_nothing() {
+    let world = World::new();
+    let host = linux(&world, false, false);
+    let stand = Stand::new(Answers::Always(true))
+        .holding("keys-directory")
+        .holding("no-manager");
+    let results = execute(
+        &host,
+        &only(&[Step::Boot], false),
+        &stand,
+        &mut Record::default(),
+    );
+    assert!(
+        matches!(outcome(&results, Step::Boot), Outcome::NotNeeded),
+        "{:?}",
+        outcome(&results, Step::Boot)
+    );
+    assert!(
+        !stand.calls().contains(&Call::StartupBoot),
+        "nothing is asked and nothing runs: {:?}",
+        stand.calls()
+    );
 }
 
 #[test]

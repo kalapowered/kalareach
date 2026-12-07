@@ -417,10 +417,17 @@ pub fn boot_report(environment: &EnvironmentPaths) -> Option<crate::output::Docu
     }
     let keys = Keys::of(environment);
     let refusal = boot_refusal(crate::linger::account_number(), true, keys);
+    // Whether a user manager answers: one bounded question to the manager itself, since having
+    // the program proves only that it is installed.
+    #[cfg(target_os = "linux")]
+    let manager = platform::available().is_ok();
+    #[cfg(not(target_os = "linux"))]
+    let manager = false;
     Some(
         crate::output::Document::new()
             .with("keys", keys.word())
             .with("offered", refusal.is_none())
+            .with("manager", manager)
             .with("reason", refusal),
     )
 }
