@@ -529,7 +529,7 @@ fn collect(mut pipe: std::process::ChildStdout) -> Option<mpsc::Receiver<Vec<u8>
 /// Ends a child that outlasted its bound: asks it to end, waits [`POLITE_WAIT`] at most, and then
 /// ends it. It acts on that one child, by its own handle and number, and only one that nothing has
 /// waited for yet.
-pub fn end_child(child: &mut std::process::Child) {
+fn end_child(child: &mut std::process::Child) {
     ask_to_end(child);
     let until = Instant::now() + POLITE_WAIT;
     while Instant::now() < until {
@@ -563,3 +563,70 @@ fn ask_to_end(child: &std::process::Child) {
 /// A system without signals has no request to end: the child is ended without one.
 #[cfg(not(unix))]
 fn ask_to_end(_child: &std::process::Child) {}
+
+/// The polite end of a child that outlasts its bound. Each case starts a child of its own from an
+/// absolute path, signals only that child, and waits within a bound.
+#[cfg(all(test, unix))]
+mod tests {
+    use std::io::BufRead as _;
+    use std::os::unix::process::ExitStatusExt as _;
+    use std::process::{Child, ChildStdout, Command, Stdio};
+
+    use super::{Duration, Instant, end_child};
+
+    /// A shell of the case that says `ready` once its script has set what it needs.
+    fn start_sh(script: &str) -> (Child, std::io::BufReader<ChildStdout>) {
+        let mut child = Command::new("/bin/sh")
+            .arg("-c")
+            .arg(script)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("a child of the case");
+        let out = child.stdout.take().expect("its output");
+        (child, std::io::BufReader::new(out))
+    }
+
+    #[test]
+    fn a_child_that_is_asked_to_end_ends_before_the_hard_end() {
+        let (mut child, mut out) = start_sh("echo ready; exec /bin/sleep 60");
+        let mut line = String::new();
+        out.read_line(&mut line).expect("the child's line");
+        assert_eq!(line.trim(), "ready");
+        let started = Instant::now();
+        end_child(&mut child);
+        let status = child.wait().expect("the child is gone");
+        assert!(
+            started.elapsed() < Duration::from_secs(4),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(
+            status.signal(),
+            Some(15),
+            "it ended at the request, not by force"
+        );
+    }
+
+    #[test]
+    fn a_child_that_ignores_the_request_is_ended_after_the_bounded_wait() {
+        let (mut child, mut out) = start_sh("trap '' TERM; echo ready; exec /bin/sleep 60");
+        let mut line = String::new();
+        out.read_line(&mut line).expect("the child's line");
+        assert_eq!(line.trim(), "ready");
+        let started = Instant::now();
+        end_child(&mut child);
+        let status = child.wait().expect("the child is gone");
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(
+            status.signal(),
+            Some(9),
+            "it was ended by force after the wait"
+        );
+    }
+}
