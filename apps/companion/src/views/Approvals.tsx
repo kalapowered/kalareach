@@ -41,6 +41,7 @@ import {
 } from '../model/agent'
 import { describeElapsed } from '../model/attention'
 import {
+  answeredState,
   CHANNEL_ANSWER_LINE,
   CHANNEL_ANSWER_WORDS,
   channelAnswersRest,
@@ -54,6 +55,9 @@ const SHOWN_SOURCE_CHARS = 4096
 
 /** How many answers a channel took are kept as a line each beside the requests; the rest are counted. */
 const SHOWN_UNCONFIRMED = 5
+
+/** The states of an answer that the host did not take: the request still waits. */
+const NOT_TAKEN: ReadonlySet<string> = new Set(['refused', 'rejected', 'not_taken'])
 
 /** One request, with what its decoder read and what the instance can do now. */
 interface Waiting {
@@ -78,6 +82,18 @@ export interface PinnedRequest {
   readonly id: string | null
   /** The open requests after each read, in the order the host listed them. */
   readonly onListed: (ids: readonly string[]) => void
+  /**
+   * The requests whose answer is on its way, or was taken and has not yet been dropped by a read.
+   * The sheet keeps them, so closing it and opening it again does not free a request to be answered
+   * twice.
+   */
+  readonly locked: { readonly has: (id: string) => boolean }
+  /** An answer to this request is sent now. */
+  readonly lock: (id: string) => void
+  /** The host did not take the answer to this request, so it can be answered again. */
+  readonly unlock: (id: string) => void
+  /** Who asked the request that is drawn, as the request itself says it; null while none is drawn. */
+  readonly onAsker: (asker: string | null) => void
 }
 
 /** The request the agent sent, as text a person can read, and how much of it is not shown. */
@@ -302,6 +318,7 @@ export function ApprovalRequests({
 
   const answer = (request: Waiting, decision: OfferedDecision) => {
     setAnswering(request.resource.resource_id)
+    pin?.lock(request.resource.resource_id)
     ask(() =>
       port.approvalRespond({
         target: targetOf(sessionId, request.resource.application_instance_id, request.facts.binding),
@@ -310,6 +327,8 @@ export function ApprovalRequests({
       })
     )
       .then((settled) => {
+        // An answer the host did not take leaves the request waiting, to be answered again.
+        if (NOT_TAKEN.has(answeredState(settled))) pin?.unlock(request.resource.resource_id)
         // The completion feedback waits for the host: what it answered, not what the network did.
         // An answer a channel took and the host's own word left unknown says so, and the
         // connection stops counting it; a lost answer, and any other unknown outcome, say what the
@@ -322,6 +341,7 @@ export function ApprovalRequests({
         say(outcomeMessage(`You chose “${decision.label}”`, settled), outcomeTone(settled))
       })
       .catch((error: unknown) => {
+        pin?.unlock(request.resource.resource_id)
         say(failureMessage(error), 'danger')
       })
       .finally(() => {
@@ -345,6 +365,12 @@ export function ApprovalRequests({
     pin === undefined
       ? (shown?.requests ?? null)
       : (shown?.requests.filter((each) => each.resource.resource_id === pin.id) ?? null)
+  // The sheet names the asker of the request it draws: the instance the request came from.
+  const onAsker = pin?.onAsker
+  const asker = requests?.[0]?.instance?.plugin_id ?? null
+  useEffect(() => {
+    onAsker?.(asker)
+  }, [asker, onAsker])
 
   if (refusal !== null) {
     return (
@@ -356,7 +382,11 @@ export function ApprovalRequests({
       />
     )
   }
-  const held = pin === undefined ? (shown?.held ?? []) : []
+  // A sheet that holds one request says it for that request only: an answer a channel took and the
+  // host cannot confirm.
+  const held = (shown?.held ?? []).filter(
+    (each) => pin === undefined || each.resource_id === pin.id
+  )
   if (requests === null || (requests.length === 0 && held.length === 0)) return null
 
   return (
@@ -417,7 +447,8 @@ export function ApprovalRequests({
         }
         const decoding = inspection.decoding
         const source = sourceText(decoding.source_bytes)
-        const busy = answering === resource.resource_id
+        const busy =
+          answering === resource.resource_id || (pin?.locked.has(resource.resource_id) ?? false)
         const readBy = (
           <>
             Read by <TechnicalWord text={decoding.plugin_id} /> from{' '}
@@ -437,6 +468,26 @@ export function ApprovalRequests({
             </p>
           </>
         )
+        // On the phone what the agent sent stands whole above the decisions, and what the person
+        // needs no more to decide is behind Details.
+        const pinnedSource = (
+          <div className="approval-sent" data-testid="approval-sent">
+            <p className="small muted">What the agent sent</p>
+            <pre className="code-block" data-testid="approval-source">
+              {source.text}
+            </pre>
+            {source.more > 0 ? (
+              <p className="small warning-text" data-testid="approval-source-cut">
+                This shows the first {SHOWN_SOURCE_CHARS} characters of what the agent sent. {source.more}{' '}
+                more are not shown.
+              </p>
+            ) : null}
+            <p className="small faint">
+              The summary above is what the decoder made of this; the host does not prove it read it
+              correctly.
+            </p>
+          </div>
+        )
         return (
           <article
             className={pin === undefined ? 'approval' : 'approval approval-sheet'}
@@ -446,18 +497,16 @@ export function ApprovalRequests({
           >
             {pin === undefined ? <p className="eyebrow">Waiting for you</p> : null}
             <h3>{decoding.projection.summary}</h3>
+            <p className="small muted" data-testid={pin === undefined ? undefined : 'approval-read-by'}>
+              {readBy} · asked {describeElapsed(now - Number(resource.recorded_at))} ago
+            </p>
             {pin === undefined ? (
-              <>
-                <p className="small muted">
-                  {readBy} · asked {describeElapsed(now - Number(resource.recorded_at))} ago
-                </p>
-                <details className="approval-source">
-                  <summary>What the agent sent</summary>
-                  {sent}
-                </details>
-              </>
+              <details className="approval-source">
+                <summary>What the agent sent</summary>
+                {sent}
+              </details>
             ) : (
-              <p className="small muted">Asked {describeElapsed(now - Number(resource.recorded_at))} ago</p>
+              pinnedSource
             )}
             <p className="small faint" data-testid="approval-authority">
               What you allow, the agent does with its own permissions on this computer.
@@ -487,9 +536,10 @@ export function ApprovalRequests({
             {pin === undefined ? null : (
               <details className="approval-source approval-details">
                 <summary>Details</summary>
-                <p className="small muted">{readBy}</p>
-                <p className="small muted">What the agent sent</p>
-                {sent}
+                <p className="small faint">
+                  <TechnicalWord text={decoding.method} /> · request{' '}
+                  <TechnicalWord text={decoding.upstream_request_id} />
+                </p>
               </details>
             )}
           </article>
