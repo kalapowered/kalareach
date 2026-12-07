@@ -61,7 +61,10 @@ createRoot(root).render(
       <HoldsFixture />
     ) : (
       <AppProvider port={port}>
-        <Shell surface={surfaceOf(window.location.search)} />
+        <Shell
+          surface={surfaceOf(window.location.search)}
+          firstRun={new URLSearchParams(window.location.search).get('first_run') === '1'}
+        />
         <HarnessStrip controls={controls} />
         <TapAwayPutsTheKeyboardAway />
       </AppProvider>
