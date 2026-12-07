@@ -65,9 +65,10 @@ pub enum AgentSignalState {
     Blocked,
     /// The turn ended. Raises the review item once, and clears every wait of its `source`.
     Done,
-    /// The agent shows its idle prompt. It ends a turn whose end the host never heard, and raises
-    /// nothing: the record says `done` afterwards, with no review item and no push. It changes
-    /// nothing when the record does not say `working`.
+    /// The turn ended with nothing to review: an interrupt, a failed stop or the end of the agent's
+    /// session. Clears every wait of its `source` and ends their items, pushes and lease, and
+    /// raises nothing: the record says `done` afterwards, with no review item and no push. It
+    /// changes nothing when the record already says `done`, and starts no record.
     Idle,
     /// One wait ended. Carries the `key` of that wait, and takes one count of it away: two
     /// identical parallel waits need two clears.
@@ -120,7 +121,8 @@ pub struct AgentSignalSetParams {
     pub source: Digest256,
     /// For `blocked` and `clear` and for no other state: a digest of the vendor's invocation
     /// identity where the hook's input gives one, and otherwise of the tool's name and input. The
-    /// host keeps the digest and none of what it covers.
+    /// host keeps the digest and none of what it covers. The worker holds it in its memory only: it
+    /// is not journaled and not sent to a client.
     pub key: Nullable<Digest256>,
 }
 
@@ -170,7 +172,8 @@ pub enum AgentSignalChange {
     Waiting,
     /// The turn ended and the host took the end as a finished turn.
     Done,
-    /// The turn ended with no end signalled, and the record says `done` with no review item.
+    /// The turn was cut short with nothing to review: every wait of the record ended with it, and
+    /// the record says `done` with no review item and no push.
     Idle,
     /// The record ended: its agent process ended or left the foreground, the conversation's end
     /// was signalled, or the record's own time ran out.
