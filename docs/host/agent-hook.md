@@ -148,6 +148,17 @@ deadline counts from the command's own start. The plain line, `kr agent hook` an
 takes the early entry and has none of those steps. On a parsed line the security library is already
 started, and the command does not start it a second time.
 
-A call with no session variable takes a few tens of milliseconds, most of it the start of the
-program. A call inside a session whose worker answers takes longer by one connection and one call,
-and a worker that never answers costs the whole half second.
+## What a call costs
+
+Measured on a debug build, over 20 runs of the whole command each (median, then largest):
+
+| A call | Median | Largest |
+| --- | --- | --- |
+| with no session variable | 6.8 ms | 8 ms |
+| in a session whose worker refuses the call | 27.4 ms | 52 ms |
+| in a session whose worker never answers | 488.1 ms | 493 ms |
+
+The first figure is what every tool call of an agent pays on a computer where no session runs.
+Before the early entry, which skips the parser and the release hold with its wait, the same call
+took 24 to 53 ms on a development computer. In the last row the command writes its answer 20 ms
+before the deadline of half a second, which is why the median is a little under it.
