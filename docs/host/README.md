@@ -7177,7 +7177,7 @@ only when its grant selects that session.
 ### The rule set
 
 Fourteen rules, each with a stable identifier that outlives any change to the wording it produces.
-The engine raises nine of them: nothing in the daemon sends the event that raises
+The engine raises ten of them: nothing in the daemon sends the event that raises
 `attention.host_contact_lost`, and nothing in this release raises `attention.receipt_uncertain`,
 `attention.receipts_gap` or `attention.automation_notice`. This release reads and lists items of
 those three rules that a later release raised, and a client of this release shows them. A push

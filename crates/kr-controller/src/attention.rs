@@ -4525,9 +4525,56 @@ pub fn host_event(session_id: SessionId, record: &AttentionHostRecord) -> Source
                     exit_code: i32::try_from(exit_status.get()).unwrap_or(i32::MAX),
                 }
             }
-            // A change of an agent's record moves the cursor and nothing more until the store
-            // raises the waiting agent's item from it.
-            kr_protocol::attention::SessionEventNotice::AgentSignal(_) => EventKind::Observed,
+            // A wait that begins raises the waiting agent's item, and every other change of the
+            // record ends it. A turn that ended is review work, once: the row's sequence is the
+            // turn's identity, so a record rebuilt from the journal raises the same item. An idle
+            // notice and the end of a record raise nothing.
+            kr_protocol::attention::SessionEventNotice::AgentSignal(signal) => {
+                use kr_protocol::signal::AgentSignalChange;
+                let pid = signal.process.pid.get();
+                let start_value = signal.process.start_value.get();
+                let source: String = signal
+                    .source
+                    .as_bytes()
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect();
+                match signal.change {
+                    AgentSignalChange::Waiting => EventKind::AgentWaiting {
+                        session_id,
+                        pid,
+                        start_value,
+                        source,
+                        product: signal
+                            .product
+                            .0
+                            .map_or_else(String::new, |product| product.product_name().to_owned()),
+                    },
+                    AgentSignalChange::Done => {
+                        match kr_protocol::ids::AgentTurnId::new(format!(
+                            "signal-{}",
+                            record.sequence.get()
+                        )) {
+                            Ok(turn_id) => EventKind::TurnCompleted {
+                                session_id,
+                                turn_id,
+                                version: record.sequence.get(),
+                                change_set: None,
+                                summary: String::new(),
+                            },
+                            Err(_) => EventKind::Observed,
+                        }
+                    }
+                    AgentSignalChange::Working
+                    | AgentSignalChange::Idle
+                    | AgentSignalChange::Ended => EventKind::AgentSettled {
+                        session_id,
+                        pid,
+                        start_value,
+                        source,
+                    },
+                }
+            }
         }
     } else if record.notification {
         EventKind::ApplicationNotice {
