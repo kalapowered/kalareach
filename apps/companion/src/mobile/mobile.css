@@ -59,12 +59,7 @@
    */
   --field-size: 1rem;
   --field-leading: 1.45;
-  /*
-   * The type of a control: 17 px at the base size, in the bars' unit, so it grows with the text up to
-   * one and a half times the base size and holds there. A control's label that grew without bound
-   * would take the screen at the accessibility sizes, as a bar's would.
-   */
-  --text-control: calc(var(--chrome-unit) * 1.0625);
+
   /* The conversation's type, which the room kept for the conversation is counted in. */
   --stream-size: 0.9375rem;
   --stream-leading: 1.55;
@@ -85,43 +80,19 @@
   background: var(--bg);
   color: var(--text);
   font-family: var(--font-ui);
-  /* Body text is 17 px at the base size and follows the system's text size, as the root does. */
-  font-size: var(--text-body);
-  line-height: 1.45;
   overflow: hidden;
 }
 
 /*
- * The shared controls on a phone. A button is as tall as a target, and the one filled button of a
- * screen is 54 px; the type is the body's, and every control keeps its target in both dimensions.
+ * The shared controls on a phone. The pills of a status read at the small size, and the tabs of a
+ * segmented control keep their words on one line on a screen 320 points wide.
  */
-:root:is([data-surface='ios'], [data-surface='android']) :is(.btn, .icon-btn, .text-link) {
-  min-height: var(--target);
-  min-width: var(--target);
-}
-
-:root:is([data-surface='ios'], [data-surface='android']) .btn {
-  font-size: var(--text-control);
-  line-height: 1.3;
-}
-
-/* The composer sits at the foot of a screen that may be short, so its buttons keep their own size. */
-:root:is([data-surface='ios'], [data-surface='android']) .m-composer .btn {
-  min-height: var(--target);
-  font-size: 0.75rem;
-  line-height: 1.4;
-}
-
-:root:is([data-surface='ios'], [data-surface='android']) :is(.btn-primary, .btn-large) {
-  min-height: max(54px, var(--target));
-}
-
 :root:is([data-surface='ios'], [data-surface='android']) .badge {
   font-size: var(--text-small);
 }
 
-:root:is([data-surface='ios'], [data-surface='android']) :is(.segmented button, .filter) {
-  font-size: var(--text-control);
+:root:is([data-surface='ios'], [data-surface='android']) .segmented button {
+  padding-inline: var(--gap-2);
 }
 
 /* ---- Chrome ---------------------------------------------------------------------------------- */
@@ -748,6 +719,7 @@
 .m-node {
   padding-block: var(--gap-2);
   border-block-end: 1px solid var(--line);
+  font-family: var(--font-system);
   font-size: var(--stream-size);
   line-height: var(--stream-leading);
 }
