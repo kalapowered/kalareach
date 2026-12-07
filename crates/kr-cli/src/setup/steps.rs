@@ -3,7 +3,7 @@
 //! A step reads what is already done, says in one line what it is about to do, asks where it
 //! changes something, and does it through the [`Surface`]: the one place that talks to the person
 //! and runs this program's own commands. A later part adds a step by adding a [`Step`], a [`Call`]
-//! for each command it runs and an arm of [`run_step`]; nothing here changes shape.
+//! for each command it runs and an arm of `run_step`; nothing here changes shape.
 
 use std::path::{Path, PathBuf};
 
