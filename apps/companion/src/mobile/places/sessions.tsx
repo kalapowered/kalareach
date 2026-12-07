@@ -255,8 +255,9 @@ export function MobileSessions({
   const inUseRefusal = inUseState?.kind === 'refused' ? refusalLine(inUseContact, inUseRow) : null
   const inUseMark = inUseRow === null ? null : markNote(inUseRow, paired)
   const hasRows = rows !== null && rows.length > 0
-  // The heading of the computer in use is that computer's name, never a word that reads as the phone.
-  const heading = several ? inUseName : sharedHere && hasRows ? (inUseName ?? 'On this computer') : null
+  // The heading of the computer in use is that computer's name; where no name is known yet there is
+  // none, and never a word that reads as the phone.
+  const heading = several || (sharedHere && hasRows) ? inUseName : null
   const settled = rows === null && !error && !noneOfItsOwn
   const showUnreached = settled && inUseHost !== null && connected === false && !several
   const showReading = settled && !noComputer && !showUnreached && !(connected === false && several)

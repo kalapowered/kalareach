@@ -58,10 +58,13 @@ function deferred(): { promise: Promise<void>; resolve: () => void; reject: (fai
   return { promise, resolve, reject }
 }
 
-function show(port: HostPort, connected = true): void {
+/** The environment of the scripted host, which the connection names once it is made. */
+const ENVIRONMENT = '3f1a2c40-11aa-4b2c-9d3e-000000000001'
+
+function show(port: HostPort, connected = true, environmentId: string | null = ENVIRONMENT): void {
   render(
     <AppProvider port={port}>
-      <MobileHosts surface="ios" connected={connected} environmentId={null} />
+      <MobileHosts surface="ios" connected={connected} environmentId={environmentId} />
     </AppProvider>
   )
 }
@@ -251,6 +254,38 @@ describe('the computers place of a phone', () => {
     expect(old).toContain('macOS')
   })
 
+  // A card draws the environment that the connection names. A list that holds no such environment
+  // is not taken for it by its place in the list, so the card draws no system and no count.
+  it('draws no system and no count from a list that holds no environment of the connection', async () => {
+    const { port, controls } = fakeHost()
+    controls.setHostInUse({ kind: 'paired', reference: STUDIO.reference, name: 'studio' })
+    controls.setPairing({ hosts: [STUDIO] })
+    let answered = 0
+    show(
+      {
+        ...port,
+        environmentList: async () => {
+          const list = await port.environmentList()
+          answered += 1
+          return list
+        }
+      },
+      true,
+      'another-environment'
+    )
+    const card = await screen.findByTestId('host-in-use')
+    await waitFor(() => {
+      expect(answered).toBeGreaterThan(0)
+    })
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    const said = card.textContent ?? ''
+    expect(said.includes('macOS')).toBe(false)
+    expect(said.includes('session')).toBe(false)
+    expect(said).toContain('In use')
+  })
+
   // A tap that changes the computer shows it, in view, and a second tap waits for the first.
   it('says that it is reaching a computer after a tap, and ignores a second tap', async () => {
     const { port, controls } = fakeHost()
@@ -361,5 +396,75 @@ describe('forgetting a computer from its card', () => {
     expect(within(studio).queryByTestId('forget-host-failure')).toBeNull()
     expect(within(laptop).getByTestId('forget-host-failure').textContent).toContain('could not change its records')
     expect(controls.forgottenHosts).toEqual([])
+  })
+
+  // The last computer is the one that leaves no other: where the other is already being forgotten,
+  // its yes is the last one too, and the focus goes to the heading of the pairing flow.
+  it('sends the focus to the pairing flow when the last computer goes while another forget is out', async () => {
+    const { port, controls } = fakeHost()
+    controls.setPairing({ hosts: [STUDIO, { ...LAPTOP, in_contact: null }] })
+    const slow = deferred()
+    const cards = await twoComputers({
+      ...port,
+      hostsForget: async (reference) => {
+        if (reference === STUDIO.reference) await slow.promise
+        return port.hostsForget(reference)
+      }
+    })
+    const studio = cardSaying(cards, 'studio')
+    await userEvent.click(within(studio).getByTestId('computer-details-toggle'))
+    await userEvent.click(await within(studio).findByTestId('forget-host'))
+    await userEvent.click(await within(studio).findByTestId('forget-host-confirm'))
+    await within(studio).findByTestId('forgetting-host')
+
+    const laptop = cardSaying(cards, 'laptop')
+    await userEvent.click(within(laptop).getByTestId('computer-details-toggle'))
+    await userEvent.click(await within(laptop).findByTestId('forget-host'))
+    await userEvent.click(await within(laptop).findByTestId('forget-host-confirm'))
+    await waitFor(() => {
+      expect(controls.forgottenHosts).toEqual([LAPTOP.reference])
+    })
+
+    await act(async () => {
+      slow.resolve()
+      await slow.promise
+    })
+    const heading = await screen.findByRole('heading', { name: 'Pair with a host' })
+    await waitFor(() => {
+      expect(document.activeElement === heading).toBe(true)
+    })
+  })
+
+  // From the second yes nothing takes the request back, so while another computer is being reached
+  // the yes waits, as the Forget that asks does.
+  it('holds back the yes of a forget while another computer is being reached', async () => {
+    const { port, controls } = fakeHost()
+    controls.setPairing({ hosts: [STUDIO, { ...LAPTOP, in_contact: null }] })
+    const gate = deferred()
+    const cards = await twoComputers({
+      ...port,
+      hostsUse: async (reference) => {
+        await gate.promise
+        return port.hostsUse(reference)
+      }
+    })
+    const studio = cardSaying(cards, 'studio')
+    await userEvent.click(within(studio).getByTestId('computer-details-toggle'))
+    await userEvent.click(await within(studio).findByTestId('forget-host'))
+    const yes = await within(studio).findByTestId<HTMLButtonElement>('forget-host-confirm')
+    expect(yes.disabled).toBe(false)
+
+    await userEvent.click(within(cardSaying(cards, 'laptop')).getByTestId('use-host'))
+    expect(within(studio).getByTestId<HTMLButtonElement>('forget-host-confirm').disabled).toBe(true)
+    await userEvent.click(yes)
+    expect(controls.forgottenHosts).toEqual([])
+
+    await act(async () => {
+      gate.resolve()
+      await gate.promise
+    })
+    await waitFor(() => {
+      expect(controls.usedHosts).toEqual([LAPTOP.reference])
+    })
   })
 })
