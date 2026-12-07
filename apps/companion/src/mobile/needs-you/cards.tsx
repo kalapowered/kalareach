@@ -1,8 +1,8 @@
 /**
  * What waits for the person, as cards.
  *
- * A card says which session asks, who asks and where, how long it has waited, and what it asks, in
- * the words the host served for it. It has one control, Review, and a tap anywhere on the card is
+ * A card says which session asks, on which computer, how long it has waited, and what it asks, in
+ * the words the host served for it. Who asked is read in the sheet, from the request itself. It has one control, Review, and a tap anywhere on the card is
  * that control. No answer is given here: the list is read again while it is on the screen, and a
  * card that moved under the thumb could put the wrong request under it. The answer is made in the
  * sheet, which holds one request still.
@@ -23,16 +23,10 @@ export interface CardFacts {
   readonly session: string
   /** Where the item is from, for a screen reader: the computer and the session. */
   readonly where: string
-  /** The program in the session's foreground, when the host in use named it. */
-  readonly agent: string | null
+  /** The computer the item is from. The card names no asker: who asked is read in the sheet. */
   readonly computer: string
   /** How long the item has waited, by this device's clock. */
   readonly waitingMs: number
-}
-
-/** Who asks, and where: the agent and the computer, or the computer alone. */
-export function whoAsks(facts: CardFacts): string {
-  return facts.agent === null ? facts.computer : `${facts.agent} · ${facts.computer}`
 }
 
 /** The facts that every card and line carries for a test or a screen reader to find it by. */
@@ -70,7 +64,7 @@ export function NeedsYouCard({
         <h3 className="nu-title">{facts.session}</h3>
         <span className="nu-wait">{describeElapsed(facts.waitingMs)}</span>
       </div>
-      <p className="nu-who">{whoAsks(facts)}</p>
+      <p className="nu-who">{facts.computer}</p>
       {/* The host's own words, as they arrive: what the request holds is read in the sheet. */}
       <p className="nu-ask">{facts.entry.row.title}</p>
       <button

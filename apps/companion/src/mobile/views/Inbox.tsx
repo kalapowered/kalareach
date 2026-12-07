@@ -60,7 +60,7 @@ import {
 } from '../../model/attention'
 import { applicationName } from '../../model/describe'
 import { Confirmations } from '../../pairing/Confirmations'
-import { KeptAnswers } from '../../views/Questions'
+import { KeptAnswers, type SendLocks } from '../../views/Questions'
 import { ask } from '../model/call'
 import { useOtherHosts } from '../model/hosts-inbox'
 import { useKeepPlace } from '../model/keep-place'
@@ -72,6 +72,7 @@ import {
   type CardFacts,
   type WorkingSession
 } from '../needs-you/cards'
+import { useLockBook } from '../needs-you/locks'
 import { AnswerSheet } from '../needs-you/sheet'
 import { minimumTarget, type Surface } from '../platform'
 import { Offers } from './Offers'
@@ -166,13 +167,26 @@ export function Inbox({
   const [open, setOpen] = useState<HostedRow | null>(null)
   // The answers kept on this device are sent from a sheet, never from the place itself.
   const [keptOpen, setKeptOpen] = useState(false)
+  // The answers on their way, held by the window: leaving this place or closing a sheet frees none.
+  const book = useLockBook()
+  const sends = useMemo<SendLocks>(
+    () => ({
+      has: (id) => book.has('kept', id),
+      lock: (id) => {
+        book.lock('kept', null, id)
+      },
+      unlock: (id) => {
+        book.unlock('kept', id)
+      }
+    }),
+    [book]
+  )
   // Each session's display number, by its identifier, as the host in use listed them, and the
-  // program in its foreground where the host named one, under a key of their own: a failed or
-  // differently keyed read of them leaves the inbox as it is.
+  // sessions an agent is busy in, under a key of their own: a failed or differently keyed read of
+  // them leaves the inbox as it is.
   const [numbers, setNumbers] = useState<{
     readonly key: ReadKey
     readonly named: ReadonlyMap<string, string>
-    readonly programs: ReadonlyMap<string, string>
     /** The sessions whose summary says that an agent is busy. */
     readonly working: readonly WorkingSession[]
   } | null>(null)
@@ -234,20 +248,20 @@ export function Inbox({
             setNumbers(null)
             return true
           }
-          const programs = new Map<string, string>()
           const working: WorkingSession[] = []
           for (const session of answer.value.sessions) {
-            const program = applicationName(session)
-            if (program !== null) programs.set(session.session_id, program)
             // "Working" is told only where the host's own summary says an agent is busy.
             if (session.application_state === 'agent_busy' && session.state !== 'closed') {
-              working.push({ id: session.session_id, number: session.display_number, program })
+              working.push({
+                id: session.session_id,
+                number: session.display_number,
+                program: applicationName(session)
+              })
             }
           }
           setNumbers({
             key: answer.key,
             named: new Map(answer.value.sessions.map((session) => [session.session_id, session.display_number])),
-            programs,
             working
           })
           return false
@@ -304,8 +318,6 @@ export function Inbox({
   const here = inbox !== null && latest !== null && holdsFor(inbox.key, latest) ? inbox : null
   const numbered: ReadonlyMap<string, string> =
     numbers !== null && latest !== null && holdsFor(numbers.key, latest) ? numbers.named : NO_NUMBERS
-  const programs: ReadonlyMap<string, string> =
-    numbers !== null && latest !== null && holdsFor(numbers.key, latest) ? numbers.programs : NO_NUMBERS
   const working: readonly WorkingSession[] =
     numbers !== null && latest !== null && holdsFor(numbers.key, latest) ? numbers.working : NO_WORKING
   // Only a paired host in use has a name and a row of contact: the host on this computer has none.
@@ -423,6 +435,11 @@ export function Inbox({
   // A refusal is no kind of item, and it hides what the host holds from every view, so it is told
   // in every view.
   const showRefusals = refusals.length > 0
+  // "Nothing needs you" is a claim about every computer this phone is paired with: it waits until the
+  // inbox of each is held, and it is not made under the banner of a read that failed.
+  const everyInboxHeld = others.contacts.every(
+    (other) => others.hosts?.some((visit) => visit.reference === other.reference) ?? false
+  )
   const whereOf = (entry: HostedRow): string => {
     const sessionId = entry.row.item.session_id
     const named = several ? `${entry.host.name} · ` : ''
@@ -438,14 +455,22 @@ export function Inbox({
       entry,
       session: number === undefined ? 'A session' : `Session ${number}`,
       where: whereOf(entry),
-      // Only the host in use names what runs in a session; another host gives its numbers alone.
-      agent: entry.host.reference === null && sessionId !== null ? (programs.get(sessionId) ?? null) : null,
       computer: entry.host.name,
       waitingMs: Math.max(0, nowMs - Number(entry.row.item.first_seen_ms))
     }
   }
   const closeSheet = useCallback(() => {
     setOpen(null)
+  }, [])
+  // When the card that opened the sheet has left the list, the focus goes to a stable place of it: the
+  // first card that waits, or the heading of the place.
+  const focusWhenGone = useCallback((): HTMLElement | null => {
+    const root = content.current
+    return (
+      root?.querySelector<HTMLElement>('[data-testid="needs-you-list"] [data-review]') ??
+      root?.querySelector<HTMLElement>('.m-filter[aria-pressed="true"]') ??
+      null
+    )
   }, [])
   const answered = useCallback(() => {
     again.current()
@@ -556,9 +581,9 @@ export function Inbox({
             )
           })}
         </ul>
-      ) : chosen === 'needs' && here !== null && !showContacts && !showRefusals ? (
-        // Beside a computer that cannot be read or that refused, "nothing needs you" would say more
-        // than this phone knows.
+      ) : chosen === 'needs' && here !== null && error === null && everyInboxHeld && !showContacts && !showRefusals ? (
+        // Beside a computer that cannot be read, that refused or that has not been read yet, and under
+        // the banner of a failed read, "nothing needs you" would say more than this phone knows.
         <NothingWaits onOpenSessions={onOpenSessions} />
       ) : null}
 
@@ -674,6 +699,8 @@ export function Inbox({
 
       <AnswerSheet
         facts={open === null ? null : factsOf(open)}
+        book={book}
+        focusWhenGone={focusWhenGone}
         onClose={closeSheet}
         onAnswered={answered}
         onOpenSession={onOpenSession}
@@ -681,7 +708,7 @@ export function Inbox({
       />
 
       <Sheet open={keptOpen} title="Answers kept on this device" closeLabel="Close kept answers" onClose={closeKept}>
-        <KeptAnswers />
+        <KeptAnswers sends={sends} />
       </Sheet>
     </div>
   )
