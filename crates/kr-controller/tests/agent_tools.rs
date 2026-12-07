@@ -406,21 +406,25 @@ async fn the_skill_installs_reports_and_removes_at_both_scopes_by_its_removal_re
         &in_project,
     )
     .await;
-    // This daemon runs outside an install store, so no hook line can name its `kr` for good: the
-    // user-scope installation writes no hook element and says so, once, in words about the hooks.
-    // The project scope has no hook.
+    // This daemon runs outside an install store, so it knows its `kr` only by the bare name, and no
+    // hook line names that: where this host writes hook elements (a Unix system), the user-scope
+    // installation writes none and says so, once, in words about the hooks. The project scope has
+    // no hook, and neither has any scope on another system.
+    let hook_lines = usize::from(cfg!(unix));
     assert_eq!(
         installed_user.unresolved.len(),
-        1,
+        hook_lines,
         "{:?}",
         installed_user.unresolved
     );
-    assert!(
-        installed_user.unresolved[0].contains("not an installed release of a store")
-            && installed_user.unresolved[0].contains("no hook element is written"),
-        "{:?}",
-        installed_user.unresolved
-    );
+    if cfg!(unix) {
+        assert!(
+            installed_user.unresolved[0].contains("no absolute path for `kr`")
+                && installed_user.unresolved[0].contains("no hook element is written"),
+            "{:?}",
+            installed_user.unresolved
+        );
+    }
     assert!(
         installed_project.unresolved.is_empty(),
         "{:?}",
@@ -486,7 +490,7 @@ async fn the_skill_installs_reports_and_removes_at_both_scopes_by_its_removal_re
     let recorded_user = recorded(&mut client, &user).await;
     let recorded_project = recorded(&mut client, &in_project).await;
     for (record, installed, gaps) in [
-        (&recorded_user, &installed_user, 1),
+        (&recorded_user, &installed_user, hook_lines),
         (&recorded_project, &installed_project, 0),
     ] {
         assert!(record.installed);
@@ -511,8 +515,8 @@ async fn the_skill_installs_reports_and_removes_at_both_scopes_by_its_removal_re
     )
     .await;
     // It is not "already installed" while the hooks are not there, and it repeats the same one line.
-    assert!(!again.already_installed);
-    assert_eq!(again.unresolved.len(), 1, "{:?}", again.unresolved);
+    assert_eq!(again.already_installed, hook_lines == 0);
+    assert_eq!(again.unresolved.len(), hook_lines, "{:?}", again.unresolved);
     let again_project: AgentToolsInstallResult = change(
         &mut client,
         environment_id,
