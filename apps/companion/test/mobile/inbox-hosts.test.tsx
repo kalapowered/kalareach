@@ -595,4 +595,45 @@ describe('the inbox of a phone paired with two hosts', () => {
     // The session opens on the host that is now in use.
     expect(await screen.findByRole('button', { name: 'Back to sessions' })).toBeInTheDocument()
   })
+
+  it('takes the other host into use before it opens the terminal of its notice', async () => {
+    const person = userEvent.setup()
+    const { controls } = start()
+    await waitFor(() => {
+      expect(rowsOf('laptop')).toHaveLength(2)
+    })
+    // The laptop raises a notice that a program in one of its sessions printed.
+    const read = laptopRead()
+    const held = read.row.result?.items ?? []
+    find(controls, [
+      {
+        ...read,
+        row: {
+          ...read.row,
+          result: inboxOf([
+            ...held,
+            item({
+              key: 'attention.application_notice|~laptop-3',
+              rule: 'attention.application_notice',
+              source: 'host_events',
+              level: 'informational',
+              summary: 'Build finished on the laptop',
+              trusted: false,
+              routing: 'lease_holder'
+            })
+          ])
+        }
+      }
+    ])
+    readNow()
+    const notice = await screen.findByText('Build finished on the laptop')
+    const entry = notice.closest('li')
+    expect(entry).not.toBeNull()
+    expect(controls.usedHosts).toEqual([])
+    await person.click(within(entry as HTMLElement).getByRole('button', { name: 'Open terminal' }))
+    await waitFor(() => {
+      expect(controls.usedHosts).toEqual([LAPTOP.reference])
+    })
+    expect(await screen.findByRole('button', { name: 'Back to sessions' })).toBeInTheDocument()
+  })
 })

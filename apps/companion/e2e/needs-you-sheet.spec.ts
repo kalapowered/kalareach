@@ -1,0 +1,147 @@
+/**
+ * The phone's place "Needs you" and its sheet, measured in a page: the decisions of an approval do
+ * not move when a second request arrives, the one-line form of a waiting item wraps at the largest
+ * text size, and the sheet that holds a question stays above a software keyboard.
+ */
+
+import { expect, test, type Page } from '@playwright/test'
+import type { PendingResource } from '@kalareach/protocol'
+
+import { PRESENTATION_DEADLINE } from './bounds'
+import { overrunning } from './layout'
+
+const SESSION_MAIN = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
+
+/** The largest accessibility size's body text, 53 points, against 17 at the default setting. */
+const LARGEST = 53 / 17
+
+/** The ratio the system gives the page, set before it loads, as a phone that already had it opens it. */
+async function withSystemTextScale(page: Page, ratio: number): Promise<void> {
+  await page.addInitScript((value) => {
+    const apply = (): boolean => {
+      const root = document.documentElement as HTMLElement | null
+      if (root === null) return false
+      root.style.setProperty('--text-scale', String(value))
+      return true
+    }
+    if (!apply()) {
+      new MutationObserver((_, observer) => {
+        if (apply()) observer.disconnect()
+      }).observe(document, { childList: true })
+    }
+  }, ratio)
+}
+
+/** Has every read that happens while the page is shown happen now. */
+async function readNow(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+}
+
+/** Opens the phone's inbox at a size and the sheet of the item that `rule` raised. */
+async function openSheet(
+  page: Page,
+  size: { readonly width: number; readonly height: number },
+  rule: 'attention.pending_approval' | 'attention.pending_input'
+): Promise<void> {
+  await page.setViewportSize(size)
+  await page.goto('/harness.html?surface=ios&tab=attention')
+  await page.locator(`[data-attention^="${rule}"]`).first().click()
+  // The sheet arrives on a spring, and nothing is measured or pressed until it is at rest.
+  await expect(page.getByTestId('sheet')).toHaveAttribute('data-presentation', 'here', {
+    timeout: PRESENTATION_DEADLINE
+  })
+}
+
+for (const scale of [1, 2]) {
+  test(`the decisions of an approval stand still when a second request arrives, at text ${scale * 100}%`, async ({
+    page
+  }) => {
+    await withSystemTextScale(page, scale)
+    await openSheet(page, { width: 390, height: 844 }, 'attention.pending_approval')
+    await expect(page.getByTestId('approval')).toBeVisible()
+
+    /** Where what the person reads and presses stands, from the top of the sheet's body. */
+    const placed = () =>
+      page.evaluate(() => {
+        const body = document.querySelector<HTMLElement>('.dialog-body')
+        const top = (selector: string): number => {
+          const element = document.querySelector<HTMLElement>(selector)
+          if (body === null || element === null) throw new Error(`nothing draws ${selector}`)
+          return element.getBoundingClientRect().top - body.getBoundingClientRect().top + body.scrollTop
+        }
+        return {
+          sent: top('[data-testid="approval-sent"]'),
+          decisions: top('.approval-decisions'),
+          first: top('.approval-decisions [data-option]')
+        }
+      })
+    const before = await placed()
+
+    // A second request of the session arrives and the sheet reads the session's requests again.
+    await page.evaluate((session) => {
+      const requests = window.krTestHost?.records.agentOf(session).resources as unknown as PendingResource[] | undefined
+      const first = requests?.find((each) => each.kind === 'approval' && each.state === 'pending')
+      if (requests === undefined || first === undefined) throw new Error('the session holds no approval')
+      requests.push({ ...first, resource_id: 'second-request', recorded_at: String(Number(first.recorded_at) + 1000) })
+    }, SESSION_MAIN)
+    await readNow(page)
+    await expect(page.getByTestId('needs-you-step')).toHaveText('Request 1 of 2')
+
+    const after = await placed()
+    expect(after.sent, 'what the agent sent has not moved').toBeCloseTo(before.sent, 0)
+    expect(after.decisions, 'the decisions have not moved').toBeCloseTo(before.decisions, 0)
+    expect(after.first, 'the first decision has not moved').toBeCloseTo(before.first, 0)
+  })
+}
+
+test('the one-line form of a waiting item wraps at the largest text size and runs past nothing', async ({ page }) => {
+  await withSystemTextScale(page, LARGEST)
+  await page.setViewportSize({ width: 320, height: 720 })
+  await page.goto('/harness.html?surface=ios&tab=attention')
+  await page.locator('.nu-card').first().waitFor()
+  // The host holds one more item that waits, with words long enough to need more than one line.
+  await page.evaluate(() => {
+    const item = window.krTestHost?.records.attentionItem('attention.application_notice') as unknown as
+      | { rule: string; summary: string | null; trusted: boolean }
+      | undefined
+    if (item === undefined) throw new Error('the host holds no notice')
+    item.rule = 'attention.pending_approval'
+    item.trusted = true
+    item.summary = 'A request that the host worded at some length, with scripts/release-candidate-publish.sh in it'
+  })
+  await readNow(page)
+  await expect(page.locator('.nu-line')).toHaveCount(3)
+  expect(await overrunning(page, '.nu-line'), 'lines of a waiting item that run past it or the screen').toEqual([])
+  const across = await page.evaluate(() => ({
+    page: document.documentElement.scrollWidth,
+    screen: window.innerWidth,
+    wrapping: Array.from(document.querySelectorAll<HTMLElement>('.nu-line-title, .nu-line-ask')).every(
+      (each) => getComputedStyle(each).whiteSpace !== 'nowrap' && getComputedStyle(each).textOverflow !== 'ellipsis'
+    )
+  }))
+  expect(across.page, 'the page is no wider than the screen').toBeLessThanOrEqual(across.screen)
+  expect(across.wrapping, 'no part of a line is kept to one line').toBe(true)
+})
+
+test('the sheet of a question rests above a software keyboard, with its send control in reach', async ({ page }) => {
+  await openSheet(page, { width: 390, height: 844 }, 'attention.pending_input')
+  const question = page.getByTestId('question').first()
+  await expect(question).toBeVisible()
+  // The keyboard covers the lower part of the screen, as the phone measures it.
+  const keyboard = 320
+  await page.evaluate((height) => {
+    document.documentElement.style.setProperty('--keyboard', `${height}px`)
+  }, keyboard)
+  const send = question.getByRole('button', { name: 'Send answer' })
+  await send.scrollIntoViewIfNeeded()
+  const screen = page.viewportSize()
+  if (screen === null) throw new Error('the page has no size')
+  const sheet = await page.locator('.sheet').boundingBox()
+  const control = await send.boundingBox()
+  if (sheet === null || control === null) throw new Error('the sheet or its send control has no box')
+  const keyboardTop = screen.height - keyboard
+  expect(sheet.y + sheet.height, 'the sheet ends above the keyboard').toBeLessThanOrEqual(keyboardTop + 1)
+  expect(control.y + control.height, 'the send control is above the keyboard').toBeLessThanOrEqual(keyboardTop + 1)
+})
