@@ -121,32 +121,26 @@ pub async fn first_run(
         quiet: json,
     };
     let mut notes = Vec::new();
-    let (baseline, newer) = match Record::read(&host.state_root) {
-        Loaded::Absent => (Record::default(), false),
-        Loaded::Found(record) => (record, false),
-        Loaded::Newer(_) => {
-            notes.push(Shown::said(
-                "the setup record was written by a newer kr, so this kr does not use or change it",
-            ));
-            (Record::default(), true)
-        }
-        Loaded::Damaged(reason) => {
-            notes.push(reason);
-            (Record::default(), false)
-        }
-    };
+    let read = Record::read(&host.state_root);
+    match &read {
+        Loaded::Newer(_) => notes.push(Shown::said(
+            "the setup record was written by a newer kr, so this kr does not use or change it",
+        )),
+        Loaded::Large(reason) | Loaded::Damaged(reason) => notes.push(reason.clone()),
+        Loaded::Absent | Loaded::Found(_) => {}
+    }
     for note in &notes {
         console.say(note);
     }
-    let mut record = baseline.clone();
+    let mut record = Record::start_from(&read);
     let results = steps::execute(&host, &plan, &console, &mut record);
     let refused = results
         .iter()
         .any(|(_, outcome)| matches!(outcome, Outcome::Refused(_)));
-    let recorded = if refused || newer {
+    let recorded = if refused {
         Recorded::Unchanged
     } else {
-        match record.keep(&baseline, &host.state_root, plan::acted(&results)) {
+        match record.keep(&read, &host.state_root, plan::acted(&results)) {
             Ok(Wrote::Unchanged) => Recorded::Unchanged,
             Ok(Wrote::Written(note)) => Recorded::Written(note),
             Err(reason) => Recorded::Failed(reason),

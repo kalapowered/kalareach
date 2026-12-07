@@ -623,7 +623,17 @@ pub fn add(profile: &Profile, home: &Path, directory: &Path) -> Result<Added, Sh
         Held::No => {}
     }
     let before = bytes.len() as u64;
-    append_whole(&mut file, profile, before, addition(&block).as_bytes())?;
+    let appended = addition(&block);
+    // The next run has to be able to read the file again: it is not written where the block would
+    // take it past the limit of the reader.
+    if before + appended.len() as u64 > READ_LIMIT {
+        return Err(shown!(
+            "{} is too large to take the block and still be read by setup (the limit is {} bytes), so setup does not write it",
+            Shown::root(&profile.file),
+            READ_LIMIT
+        ));
+    }
+    append_whole(&mut file, profile, before, appended.as_bytes())?;
     Ok(Added::Written)
 }
 
