@@ -1,6 +1,10 @@
 /* The settings sheet, the account page and the pages the advanced rows open. */
 
 .ms-page {
+  /* The inset of a row and the space between its text and its chevron stay at the base size: grown
+     with the text, they take the room that a line of a screen 320 points wide needs for its words. */
+  --ms-inset: min(var(--gap-4), 16px);
+  --ms-space: min(var(--gap-3), 12px);
   display: flex;
   flex-direction: column;
   gap: var(--gap-4);
@@ -34,9 +38,9 @@
 .ms-row {
   display: flex;
   align-items: center;
-  gap: var(--gap-3);
+  gap: var(--ms-space);
   inline-size: 100%;
-  padding: var(--gap-2) var(--gap-4);
+  padding: var(--gap-2) var(--ms-inset);
   border: 0;
   background: transparent;
   color: var(--text);
@@ -95,12 +99,12 @@ button.ms-row:active {
   display: flex;
   flex-direction: column;
   gap: var(--gap-2);
-  padding: var(--gap-3) var(--gap-4);
+  padding: var(--gap-3) var(--ms-inset);
 }
 
 .ms-note {
   margin: 0;
-  padding: var(--gap-3) var(--gap-4);
+  padding: var(--gap-3) var(--ms-inset);
   color: var(--muted);
   overflow-wrap: anywhere;
 }
@@ -118,7 +122,7 @@ button.ms-row:active {
 .ms-command {
   display: flex;
   flex-direction: column;
-  padding: var(--gap-2) var(--gap-4);
+  padding: var(--gap-2) var(--ms-inset);
   min-inline-size: 0;
 }
 
