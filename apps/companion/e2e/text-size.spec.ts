@@ -801,23 +801,25 @@ test.describe('at the largest text size on a screen 320 points wide', () => {
   // half times the base size and stops there: grown without a bound, the gutters of the screen and the
   // insets of a row take nearly two thirds of the screen, and the words of the row break inside
   // themselves.
-  // The last part is what the address adds so that the tab has a card: the computers place draws a
-  // card for each computer this phone is paired with.
+  // The third part is the card whose insets are measured; the fourth is what the address adds so that
+  // the tab has a card (the computers place draws a card for each computer this phone is paired with);
+  // the last is the box of the words, whose width is measured, which is the card's own where the card
+  // holds nothing but words and is narrower than the card where an icon and a gap stand beside them.
   const CARDS = [
-    ['the attention inbox', 'attention', '.nu-card', ''],
-    ['the session list', 'sessions', '.m-row', ''],
-    ['the hosts', 'hosts', '.pl-body', '&paired=studio'],
-    ['the account', 'account', '.ms-row', '']
+    ['the attention inbox', 'attention', '.nu-card', '', '.nu-card'],
+    ['the session list', 'sessions', '.m-row', '', '.m-row'],
+    ['the hosts', 'hosts', '.pl-card-main', '&paired=studio', '.pl-body'],
+    ['the account', 'account', '.ms-row', '', '.ms-row']
   ] as const
 
   for (const surface of ['ios', 'android'] as const) {
-    for (const [name, tab, card, paired] of CARDS) {
+    for (const [name, tab, , paired, words] of CARDS) {
       test(`keeps more than half of the screen for the text of a card on ${name} on ${surface}`, async ({ page }) => {
         await withSystemTextScale(page, LARGEST)
         await page.setViewportSize({ width: 320, height: 720 })
         await page.goto(`/harness.html?surface=${surface}&tab=${tab}${paired}`)
-        await expect(page.locator(card).first()).toBeVisible()
-        const column = await page.locator(card).first().evaluate((each) => {
+        await expect(page.locator(words).first()).toBeVisible()
+        const column = await page.locator(words).first().evaluate((each) => {
           const style = getComputedStyle(each)
           const around =
             parseFloat(style.paddingLeft) +
