@@ -1723,6 +1723,11 @@ pub fn named() -> Vec<Named> {
         ),
         leaf(
             StoreScope::Environment,
+            "restore",
+            "the list of sessions a restore can start again, with the folder each started in; a file that cannot be read, or that has a field or a version this release does not know, is read as an empty list and written again",
+        ),
+        leaf(
+            StoreScope::Environment,
             "release-matrix.json",
             "the last accepted copy of the published release matrix; a file that cannot be read or verified is read as none and written again",
         ),
