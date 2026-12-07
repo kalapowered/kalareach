@@ -143,9 +143,9 @@ function capitalised(words: string): string {
 
 /** What a paired host lets this device do, as the column's paired state says it. */
 function pairedSentence(host: PairedHostView, thisDevice: string): string {
-  const name = host.name ?? 'your host'
+  const name = host.name ?? 'your computer'
   return host.owner
-    ? `${capitalised(thisDevice)} is an owner of ${name}. It will ask you to confirm changes there.`
+    ? `${capitalised(thisDevice)} is an owner of ${name}. You confirm sensitive changes here.`
     : `${capitalised(thisDevice)} can ${host.authority} on ${name}${until(host.grant_expires_at_ms)}.`
 }
 
@@ -160,11 +160,11 @@ function invitationSummary(
       invitation.expires_at_ms !== null
         ? ` It expires in ${timeLeft(invitation.expires_at_ms, now).replace(' left', '')}.`
         : ''
-    return `Invitation from a host on this network. If approved, ${thisDevice} can ${invitation.authority ?? 'view sessions'}${until(invitation.grant_expires_at_ms)}.${expires}`
+    return `Code from a computer on your network. Once approved, ${thisDevice} can ${invitation.authority ?? 'view sessions'}${until(invitation.grant_expires_at_ms)}.${expires}`
   }
   return (
     <>
-      Code for a host that uses{' '}
+      Code for a computer that pairs through{' '}
       {invitation.origin_host === null ? 'another service' : <TechnicalWord text={invitation.origin_host} />}.
     </>
   )
@@ -455,7 +455,7 @@ export function PairingFlow({
   const pair = () => {
     const problem = codeProblem(code)
     if (problem !== null || !codeComplete(code)) {
-      setCodeError(problem ?? 'A code has ten characters.')
+      setCodeError(problem ?? 'Enter all ten characters of the code.')
       return
     }
     setCodeError(null)
@@ -490,7 +490,7 @@ export function PairingFlow({
           setFailedFrom(from)
           setPasteFailure(result.failure)
         }
-        if (result.cleared) say('The invitation was taken from the clipboard and cleared from it.')
+        if (result.cleared) say('The code was taken from the clipboard and cleared from it.')
         if (result.declined) say('Nothing was contacted.')
       })
       .catch((error: unknown) => {
@@ -554,7 +554,7 @@ export function PairingFlow({
   const stopWaiting = () => {
     setCode('')
     stop(() => {
-      say('Stopped. The host keeps the request until it expires or the owner declines it.')
+      say('Stopped. Your computer keeps the request until it expires or its owner declines it.')
     })
   }
 
@@ -609,7 +609,7 @@ export function PairingFlow({
     return failure ? (
       <div className="pairing-column">
         <section aria-labelledby="pairing-unavailable" className="pairing-section">
-          <h1 id="pairing-unavailable">Cannot pair</h1>
+          <h1 id="pairing-unavailable">Pairing is not available</h1>
           <p role="alert" className="pairing-unavailable" data-testid="records-failure">
             {failure}
           </p>
@@ -819,8 +819,8 @@ export function PairingFlow({
           </h1>
           <VerificationValue value={view.state.value} />
           <p>
-            When the host asks, type this value. If an owner device asks instead, approve {thisDevice} there
-            only if it shows the same value.
+            Type this value on the computer that asks for it. If a device that is already paired asks
+            instead, approve this one there only if it shows the same value.
           </p>
           <p className="muted" data-testid="grant-line">
             If approved, {thisDevice} can {view.state.authority}
@@ -866,7 +866,7 @@ export function PairingFlow({
       {screen === 'paired' && view.state.state === 'paired' ? (
         <section aria-labelledby="pairing-paired" className="pairing-section">
           <h1 id="pairing-paired" ref={heading} tabIndex={-1}>
-            Paired with {view.state.host.name ?? 'your host'}
+            Paired with {view.state.host.name ?? 'your computer'}
           </h1>
           <p data-testid="paired-line">
             {pairedSentence(view.state.host, thisDevice)}
@@ -996,11 +996,11 @@ function workingLine(state: AttemptState): string {
   if (state.state !== 'working') return ''
   switch (state.stage) {
     case 'reaching_service':
-      return 'Reaching the pairing service'
+      return 'Connecting'
     case 'checking_code':
       return 'Checking the code'
     case 'reaching_host':
-      return 'Reaching the host'
+      return 'Reaching your computer'
   }
 }
 
