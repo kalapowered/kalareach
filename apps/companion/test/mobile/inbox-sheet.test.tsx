@@ -582,7 +582,7 @@ describe('the locks of the sheet', () => {
 
     await userEvent.click(await openedBy('attention.pending_approval'))
     const allow = await within(await screen.findByTestId('approval')).findByRole('button', { name: 'Allow once' })
-    expect(allow).toBeDisabled()
+    expect((allow as HTMLButtonElement).disabled).toBe(true)
     await userEvent.click(allow)
     expect(answers).toHaveLength(1)
     release()
@@ -632,7 +632,7 @@ describe('the locks of the sheet', () => {
     await userEvent.click(screen.getByRole('button', { name: /^Attention/ }))
     await userEvent.click(await screen.findByRole('button', { name: APPROVAL_CARD }))
     const allow = await within(await screen.findByTestId('approval')).findByRole('button', { name: 'Allow once' })
-    expect(allow).toBeDisabled()
+    expect((allow as HTMLButtonElement).disabled).toBe(true)
     await userEvent.click(allow)
     expect(answers).toHaveLength(1)
     release()
@@ -649,9 +649,9 @@ describe('the locks of the sheet', () => {
     })
     // The failure is shown, and the request stays locked, with the reason in one plain line.
     await waitFor(() => {
-      expect(screen.getByTestId('needs-you-locked')).toHaveTextContent(MAY_HAVE_ARRIVED)
+      expect(screen.queryByTestId('needs-you-locked')?.textContent ?? null).toBe(MAY_HAVE_ARRIVED)
     })
-    expect(allow).toBeDisabled()
+    expect((allow as HTMLButtonElement).disabled).toBe(true)
     await userEvent.click(allow)
     expect(answers).toHaveLength(1)
   })
