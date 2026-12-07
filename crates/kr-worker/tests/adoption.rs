@@ -3452,6 +3452,106 @@ async fn a_shell_that_execs_the_script_the_line_named_is_named_for_it_once_it_ru
     typing.close().await;
 }
 
+/// A table of processes in which every process is a direct child of one program: the hook of an
+/// agent that runs in the foreground, with no shell between.
+struct ChildrenOf(ProcessStartIdentity);
+
+impl kr_worker::signals::Processes for ChildrenOf {
+    fn parent(&self, _child: &ProcessStartIdentity) -> Option<ProcessStartIdentity> {
+        Some(self.0.clone())
+    }
+
+    fn is_shell(&self, _process: &ProcessStartIdentity) -> bool {
+        false
+    }
+}
+
+/// What the journal's queue holds, oldest first, and empties it; at most sixteen are read.
+fn queued_changes(
+    notices: &kr_worker::notices::SessionNotices,
+) -> Vec<kr_protocol::signal::AgentSignalChange> {
+    let mut changes = Vec::new();
+    for _ in 0..16 {
+        let Some((kr_protocol::attention::SessionEventNotice::AgentSignal(notice), _)) =
+            notices.front()
+        else {
+            break;
+        };
+        changes.push(notice.change);
+        notices.taken();
+    }
+    changes
+}
+
+/// The record of an agent that waits ends when the session's look at the foreground finds the
+/// agent's process gone, with no signal after it, and not before: a look at a foreground whose
+/// leader cannot be read ends no record, since a program that cannot be read has not been shown to
+/// have left. The ended row follows the wait's own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_end_of_the_agent_process_ends_its_record_at_the_next_look_of_the_session() {
+    use kr_protocol::signal::{
+        AgentSignalChange, AgentSignalSetParams, AgentSignalState, SignalAgent,
+    };
+    use kr_worker::application::Following;
+    use kr_worker::signals::{Agents, Arrival, Look};
+
+    let setup = Setup::new();
+    let typing = Typing::start(&setup.host, kr_worker::testing::posix_script("exec cat"));
+    let producer = kr_worker::application::Producer::new(Arc::downgrade(&typing.runtime));
+    let notices = Arc::new(kr_worker::notices::SessionNotices::default());
+    let agents = Arc::new(Agents::new(
+        Arc::clone(&notices),
+        Arc::new(kr_ipc::clock::SystemSharedClock),
+    ));
+    let mut following = Following::new(Arc::clone(&producer), Arc::clone(&agents));
+
+    let started = setup.start();
+    let foreground = Setup::foreground(&started, Vec::new());
+    let hook = kr_ipc::identity::current_process_start_identity().expect("a process identity");
+    let counted = agents.signal(
+        &ChildrenOf(started.process.clone()),
+        Arrival {
+            caller: &hook,
+            look: Look::Program(&started.process),
+            product: None,
+            terminal: false,
+        },
+        &AgentSignalSetParams {
+            session_id: session(),
+            agent: SignalAgent::ClaudeCode,
+            state: AgentSignalState::Blocked,
+            source: Digest256::from_bytes([1; 32]),
+            key: Nullable::some(Digest256::from_bytes([2; 32])),
+        },
+    );
+    assert!(counted, "the hook of the foreground program counts");
+    assert!(agents.holds_records());
+
+    following.look(Some(&foreground));
+    assert!(
+        agents.holds_records(),
+        "a look that finds the program still in the foreground keeps its record"
+    );
+
+    started.end();
+    following.look(Some(&foreground));
+    assert!(
+        agents.holds_records(),
+        "a foreground whose leader cannot be read ends no record"
+    );
+
+    following.look(None);
+    assert!(
+        !agents.holds_records(),
+        "the look that finds the shell in the foreground ends the record of the program that left"
+    );
+    assert_eq!(
+        queued_changes(&notices),
+        [AgentSignalChange::Waiting, AgentSignalChange::Ended]
+    );
+    typing.close().await;
+}
+
 /// A script that execs the interpreter that runs it on another script is no longer named for the
 /// script it was: the process and its image are the same before and after, and the look before
 /// the exec found the script running.
