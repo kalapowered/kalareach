@@ -3727,25 +3727,71 @@ jobs:
           # the application, or the application itself, so the launch check failed on those runs.
           # The hosted runner has 16 GB, which the next line prints.
           free -m
-          "$ANDROID_HOME/emulator/emulator" -avd "$avd" -no-window -no-audio -no-boot-anim -no-snapshot \
-            -memory 4096 -gpu swiftshader_indirect -accel on > "$kr_artifacts/android-app/emulator.log" 2>&1 &
-          emulator=$!
+          # The host's adb key and server exist before the device does. On a hosted run the device
+          # booted in about 70 seconds and the host's adb then refused it as unauthorized until the
+          # wait ended, the key being made only by the first adb command, after the device was up.
+          # The key is made here and the server started, so that the device meets a server that
+          # already has its key. The cause of the refusal is not proven; this is the cure for what
+          # was seen, and the two repairs in the wait are for a refusal that comes anyway.
+          mkdir -p "$HOME/.android"
+          if [ ! -f "$HOME/.android/adbkey" ]; then
+            adb keygen "$HOME/.android/adbkey"
+          fi
+          adb start-server
+          # The port is named so that a second start takes the serial of the first.
+          start_emulator() {
+            "$ANDROID_HOME/emulator/emulator" -avd "$avd" -port 5554 -no-window -no-audio -no-boot-anim \
+              -no-snapshot -memory 4096 -gpu swiftshader_indirect -accel on \
+              >> "$kr_artifacts/android-app/emulator.log" 2>&1 &
+            emulator=$!
+          }
+          start_emulator
           trap 'kill "$emulator" 2> /dev/null || true' EXIT
           serial="emulator-5554"
           started=$SECONDS
+          # Two repairs, each at most once in its window, and no test step is ever run again: a
+          # device that adb lists as unauthorized has the adb server restarted (at most every 20
+          # seconds); a device that is not up after 150 seconds has the emulator started once more
+          # (a person can lower the 150 with KR_EMULATOR_RESTART_AFTER to try the restart). The
+          # bound of 600 seconds counts from the first start and is not extended by the second.
+          restart_after="${KR_EMULATOR_RESTART_AFTER:-150}"
+          emulator_starts=1
+          adb_restarted_at=-20
           until [ "$(adb -s "$serial" shell getprop sys.boot_completed 2> /dev/null | tr -d '\r')" = 1 ]; do
             if ! kill -0 "$emulator" 2> /dev/null; then
               echo "::error::the emulator ended before it finished starting"
               tail -n 40 "$kr_artifacts/android-app/emulator.log"
               exit 1
             fi
-            if [ $((SECONDS - started)) -gt 600 ]; then
-              echo "::error::the emulator did not finish starting"
+            waited=$((SECONDS - started))
+            state="$(adb devices 2> /dev/null | awk -v serial="$serial" '$1 == serial { print $2 }')"
+            if [ "$waited" -gt 600 ]; then
+              echo "::error::the emulator did not finish starting (adb state: ${state:-none}, starts: $emulator_starts)"
+              adb devices || true
               exit 1
+            fi
+            if [ "$state" = unauthorized ] && [ $((SECONDS - adb_restarted_at)) -ge 20 ]; then
+              echo "adb lists the device as unauthorized after $waited seconds: restarting the adb server"
+              adb kill-server || true
+              adb start-server || true
+              adb_restarted_at=$SECONDS
+            elif [ "$waited" -ge "$restart_after" ] && [ "$emulator_starts" -eq 1 ]; then
+              echo "the device is not up after $waited seconds (adb state: ${state:-none}): starting the emulator once more"
+              kill "$emulator" 2> /dev/null || true
+              for _ in $(seq 1 20); do
+                kill -0 "$emulator" 2> /dev/null || break
+                sleep 1
+              done
+              kill -9 "$emulator" 2> /dev/null || true
+              adb kill-server || true
+              adb start-server || true
+              adb_restarted_at=$SECONDS
+              start_emulator
+              emulator_starts=2
             fi
             sleep 2
           done
-          echo "the emulator finished starting after $((SECONDS - started)) seconds"
+          echo "the emulator finished starting after $((SECONDS - started)) seconds, with $emulator_starts start(s) of the emulator"
           failed=0
           bash scripts/native-library-tests.sh android --serial "$serial" || failed=1
           bash scripts/android-app-launch.sh \
