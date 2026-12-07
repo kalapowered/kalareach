@@ -122,16 +122,27 @@ kr_install() {
         *) refuse "this processor (${kr_machine:-unknown}) is not supported. The host runs on x86_64 and arm64." ;;
     esac
     if [ "$kr_os" = darwin ] && [ "$kr_cpu" = x86_64 ]; then
-        # An arm64 Mac answers hw.optional.arm64 with 1 also to a shell that runs under Rosetta; an
-        # Intel Mac has no such value. A sysctl that answers nothing at all is no answer: refuse,
-        # and never take the Intel archive by default.
-        kr_arm=$(sysctl -n hw.optional.arm64 2>/dev/null) || {
-            sysctl -n hw.ncpu >/dev/null 2>&1 || refuse "cannot tell whether this shell runs under Rosetta: sysctl gives no answer."
-            kr_arm=0
-        }
-        if [ "$kr_arm" = 1 ]; then
-            say "This shell runs under Rosetta on an arm64 Mac: installing the arm64 host."
-            kr_cpu=aarch64
+        # uname -m says x86_64 to an Intel Mac and to a shell under Rosetta on an arm64 Mac. The
+        # processor key tells them apart: 1 is arm64 (a translated shell), 0 is Intel, any other
+        # value is refused. An Intel Mac has no such key, so a failure takes the Intel archive only
+        # where its own words say that the key is unknown and a control query answers; every other
+        # failure is refused with its words, and the Intel archive is never taken by default.
+        if kr_arm=$(sysctl -n hw.optional.arm64 2>&1); then
+            case $kr_arm in
+                1)
+                    say "This shell runs under Rosetta on an arm64 Mac: installing the arm64 host."
+                    kr_cpu=aarch64
+                    ;;
+                0) ;;
+                *) refuse "sysctl hw.optional.arm64 answered \"$kr_arm\", which is neither 1 (arm64) nor 0 (Intel)." ;;
+            esac
+        else
+            case $kr_arm in
+                *'unknown oid'*)
+                    sysctl -n hw.ncpu >/dev/null 2>&1 || refuse "cannot tell whether this shell runs under Rosetta: sysctl answers no query (\"$kr_arm\")."
+                    ;;
+                *) refuse "cannot tell whether this shell runs under Rosetta: sysctl hw.optional.arm64 failed (\"$kr_arm\")." ;;
+            esac
         fi
     fi
 
@@ -175,7 +186,7 @@ kr_install() {
         kr_missing="$kr_missing sha256sum"
     fi
     if [ "$kr_os" = darwin ]; then
-        command -v file >/dev/null 2>&1 || kr_missing="$kr_missing file"
+        command -v od >/dev/null 2>&1 || kr_missing="$kr_missing od"
         [ -x "$KR_CODESIGN" ] || kr_missing="$kr_missing $KR_CODESIGN"
     fi
     [ -z "$kr_missing" ] || refuse "these programs are missing:$kr_missing. Install them and run the install command again."
@@ -222,6 +233,15 @@ kr_install() {
     # The pointer: the release, and for each target the archive's address, length and SHA-256.
     fetch "$KR_SITE_URL" "$kr_tmp/latest.json" 65536 120 'latest.json'
     kr_pointer="$kr_tmp/latest.json"
+    # One check of the whole file, before any line of it is read: a carriage return anywhere in it,
+    # on a line this script reads or on one it does not, refuses.
+    kr_cr_status=0
+    awk 'index($0, "\r") { found = 1 } END { exit found }' "$kr_pointer" || kr_cr_status=$?
+    case $kr_cr_status in
+        0) ;;
+        1) refuse "latest.json holds a carriage return." ;;
+        *) refuse "cannot read latest.json." ;;
+    esac
     expect "$(json_value "$kr_pointer" '' schema)" '^1$' 'the schema'
     unquote "$(json_value "$kr_pointer" '' release)"
     kr_release=$kr_unquoted
@@ -289,32 +309,39 @@ kr_install() {
 
     if [ "$kr_os" = darwin ]; then
         kr_requirement=$(requirement "$KR_TEAM_ID")
-        kr_kind=$(file -b "$kr_tree/bin/kr") || refuse "cannot examine bin/kr."
-        case $kr_kind in
-            *Mach-O*) ;;
-            *) refuse "bin/kr is not a program of the archive." ;;
-        esac
-        # Every regular file of the tree goes to the checking shell as an argument of find itself, so
-        # that no name is split and no status is lost: find fails where it cannot read a folder, the
-        # shell fails where file fails, and a Mach-O file that does not satisfy the requirement
-        # fails the shell. Any failure refuses.
+        # Every regular file of the tree is read for its first four bytes, which are the magic number
+        # of a Mach-O file, thin or fat, in either byte order; a match is held to the requirement.
+        # The bytes decide, not a program's words about the file: a file that cannot be read is
+        # refused, never skipped, and so is a fat header however many slices it names. A file of
+        # fewer than four bytes matches nothing. bin/kr must match and pass: the checking shell
+        # prints a line when it has, and no other line is accepted. find hands every
+        # file to the checking shell as an argument, so that no name is split and no status is lost:
+        # find fails where it cannot read a folder, the shell fails where od fails, and a Mach-O
+        # file that does not satisfy the requirement fails the shell. Any failure refuses.
         # shellcheck disable=SC2016 # the checking shell expands its own variables
-        find "$kr_tree" -type f -exec sh -c '
+        kr_scan='
+            set -f
             codesign=$1
             requirement=$2
-            shift 2
+            main=$3
+            shift 3
             for item do
-                kind=$(file -b "$item") || exit 1
-                case $kind in
-                    *Mach-O*)
-                        "$codesign" --verify --strict -R "$requirement" "$item" >/dev/null 2>&1 || {
-                            printf "kalareach install: %s does not satisfy the signature requirement.\n" "$item" >&2
-                            exit 1
-                        }
-                        ;;
+                bytes=$(od -An -tx1 -N4 "$item") || exit 1
+                bytes=$(printf %s $bytes)
+                case $bytes in
+                    feedface | cefaedfe | feedfacf | cffaedfe) ;;
+                    cafebabe | bebafeca | cafebabf | bfbafeca) ;;
+                    *) continue ;;
                 esac
+                "$codesign" --verify --strict -R "$requirement" "$item" >/dev/null 2>&1 || {
+                    printf "kalareach install: %s does not satisfy the signature requirement.\n" "$item" >&2
+                    exit 1
+                }
+                if [ "$item" = "$main" ]; then printf "bin/kr checked\n"; fi
             done
-        ' sh "$KR_CODESIGN" "$kr_requirement" {} + || refuse "a program of the archive does not satisfy the signature requirement of team $KR_TEAM_ID, or the check could not be made. Nothing was run."
+        '
+        kr_seen=$(find "$kr_tree" -type f -exec sh -c "$kr_scan" sh "$KR_CODESIGN" "$kr_requirement" "$kr_tree/bin/kr" {} +) || refuse "a program of the archive does not satisfy the signature requirement of team $KR_TEAM_ID, or the check could not be made. Nothing was run."
+        [ "$kr_seen" = 'bin/kr checked' ] || refuse "bin/kr is not a program of the archive, or it was not checked. Nothing was run."
     fi
 
     kr_rc=0
