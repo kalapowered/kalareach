@@ -1451,7 +1451,7 @@ async fn run(
             &current_manifest,
             archive,
             &staging,
-            (check, held_to.as_ref(), None),
+            (check, held_to.as_ref(), NamedBy::Person),
         )
         .map(|target| Staged::Release(Box::new(target))),
         (None, None, None) => unreachable!("an update without an archive has a channel"),
@@ -1971,7 +1971,8 @@ fn rolled_back_from(
 
 /// Stages the release in `archive` and checks it against the current release; with `check`, the
 /// staged copy goes with the staging directory and nothing is admitted. An archive that a channel's
-/// entry named is also checked against what that entry listed, before anything else of it is used.
+/// entry or the pointer named is also checked against what that one said, before anything else of
+/// it is used: `named_by` carries that check.
 fn stage_archive(
     store: &Store,
     update_lock: &kr_ipc::install::StoreLock,
@@ -1979,7 +1980,7 @@ fn stage_archive(
     current: &kr_protocol::update::ReleaseManifest,
     archive: &std::path::Path,
     staging: &std::path::Path,
-    (check, automatic, agrees): (bool, Option<&AutomaticHold>, Option<&ManifestCheck<'_>>),
+    (check, automatic, named_by): (bool, Option<&AutomaticHold>, NamedBy<'_>),
 ) -> Result<kr_protocol::update::ReleaseManifest> {
     kr_ipc::paths::create_private_tree(store.root(), staging)?;
     let (staged, written) = release::unpack(archive, staging)?;
@@ -1987,8 +1988,10 @@ fn stage_archive(
     let manifest = trusted.verify(&document)?;
     // What named the archive, a channel's entry or the pointer, is held to what the signed manifest
     // says, before anything of the archive is used.
-    if let Some(agrees) = agrees {
-        agrees(&manifest)?;
+    match named_by {
+        NamedBy::Person => {}
+        NamedBy::Channel(listed) => listed.agrees_with(&manifest)?,
+        NamedBy::Pointer(expected) => expected.agrees_with(&manifest)?,
     }
     release::check_files(&manifest, &written)?;
     // The release's own root, now that its digest is known to be the listed one: it is this
@@ -2027,9 +2030,18 @@ fn stage_archive(
     Ok(manifest)
 }
 
-/// What an archive's manifest is held to once it is verified: that it is the release that named the
-/// archive said it is.
-type ManifestCheck<'a> = dyn Fn(&kr_protocol::update::ReleaseManifest) -> Result<()> + 'a;
+/// Who named an archive, and so what its signed manifest is held to once it is verified. A person
+/// who names a file by hand owes no check beyond the store's own; a channel's entry and the pointer
+/// each owe the check that the manifest is the release they said it is, and carry it here, so that
+/// an arm that owes one cannot be written without it.
+enum NamedBy<'a> {
+    /// A person, with `--archive`.
+    Person,
+    /// A channel's entry, which listed the release, its sequence and its files.
+    Channel(&'a channel::Listed),
+    /// The pointer, which named the release, its sequence and the target.
+    Pointer(&'a pointer::Expected),
+}
 
 /// What reading the channel for a release came to.
 enum Staged {
@@ -2063,11 +2075,7 @@ async fn stage_from_channel(
             current,
             &archive,
             staging,
-            (
-                held.0,
-                held.1,
-                Some(&|manifest| listed.agrees_with(manifest)),
-            ),
+            (held.0, held.1, NamedBy::Channel(&listed)),
         )
         .map(|target| Staged::Release(Box::new(target))),
         // An automatic run is the one that holds a release to the hold.
