@@ -2154,6 +2154,68 @@ fn a_record_that_cannot_be_used_is_said_and_one_from_a_newer_kr_is_kept() {
 }
 
 #[test]
+fn a_record_that_is_newer_or_too_large_to_read_is_kept_byte_for_byte() {
+    let newer = r#"{"version":2,"steps":{"shell":"done"},"future":true}"#.to_owned();
+    let large = format!(r#"{{"version":2,"pad":"{}"}}"#, "x".repeat(70 * 1024));
+    for (name, text) in [("newer", newer), ("large", large)] {
+        let world = World::new();
+        let file = world.state().join("setup.json");
+        fs::write(&file, &text).expect("a record");
+        let read = Record::read(&world.state());
+        assert!(
+            matches!(
+                (&read, name),
+                (Loaded::Newer(_), "newer") | (Loaded::Large(_), "large")
+            ),
+            "{name}"
+        );
+        // A run that changes something does not replace it.
+        let host = world.with_everything();
+        let stand = Stand::new(Answers::Always(true));
+        let mut record = Record::start_from(&read);
+        let results = execute(&host, &skipping(&["pair"]), &stand, &mut record);
+        assert!(acted(&results), "{name}: the run changed something");
+        let kept = record
+            .keep(&read, &world.state(), acted(&results))
+            .expect("kept");
+        assert!(matches!(kept, Wrote::Unchanged), "{name}");
+        assert_eq!(
+            fs::read(&file).expect("the record"),
+            text.as_bytes(),
+            "{name}: the record is as it was"
+        );
+    }
+}
+
+#[test]
+fn a_profile_that_the_block_would_make_too_large_to_read_is_refused() {
+    let directory = Path::new("/opt/kr/bin");
+    let block = path::block(Syntax::Posix, directory).expect("a block");
+    let room = usize::try_from(path::READ_LIMIT).expect("a size") - path::addition(&block).len();
+    // A file that the block brings exactly to the limit is written, and the next run reads it.
+    let world = World::new();
+    let profile = zshrc_profile(&world);
+    fs::write(world.zshrc(), vec![b'#'; room]).expect("a profile");
+    let added = path::add(&profile, &world.home(), directory).expect("written");
+    assert_eq!(added, Added::Written);
+    assert_eq!(
+        fs::metadata(world.zshrc()).expect("metadata").len(),
+        path::READ_LIMIT
+    );
+    assert!(matches!(
+        path::held(&profile, &world.home(), directory),
+        Ok(path::Held::Yes)
+    ));
+    // One byte more would leave a file that the next run cannot read: nothing is written.
+    let world = World::new();
+    let profile = zshrc_profile(&world);
+    fs::write(world.zshrc(), vec![b'#'; room + 1]).expect("a profile");
+    let before = fs::read(world.zshrc()).expect("the profile");
+    assert!(path::add(&profile, &world.home(), directory).is_err());
+    assert_eq!(fs::read(world.zshrc()).expect("the profile"), before);
+}
+
+#[test]
 fn a_run_with_every_step_declined_writes_nothing() {
     let world = World::new();
     fs::remove_dir(world.state()).expect("the case's own empty folder");
@@ -2167,7 +2229,7 @@ fn a_run_with_every_step_declined_writes_nothing() {
     assert!(matches!(outcome(&results, Step::Agents), Outcome::Declined));
     assert!(stand.actions().is_empty(), "{:?}", stand.actions());
     let kept = record
-        .keep(&Record::default(), &world.state(), acted(&results))
+        .keep(&Loaded::Absent, &world.state(), acted(&results))
         .expect("kept");
     assert!(matches!(kept, Wrote::Unchanged));
     assert!(!world.state().exists(), "no state folder is made");
@@ -2197,7 +2259,7 @@ fn a_run_with_no_yes_keeps_no_record_even_where_the_search_path_has_kr() {
             .collect::<Vec<_>>()
     );
     let kept = record
-        .keep(&Record::default(), &world.state(), acted(&results))
+        .keep(&Loaded::Absent, &world.state(), acted(&results))
         .expect("kept");
     assert!(matches!(kept, Wrote::Unchanged));
     assert!(!world.state().exists(), "no state folder is made");
@@ -2232,7 +2294,7 @@ fn a_run_where_every_step_is_already_done_keeps_no_record() {
     );
     assert!(!acted(&results));
     let kept = record
-        .keep(&baseline, &world.state(), acted(&results))
+        .keep(&Loaded::Absent, &world.state(), acted(&results))
         .expect("kept");
     assert!(matches!(kept, Wrote::Unchanged));
     assert!(!world.state().exists(), "no state folder is made");
