@@ -609,8 +609,10 @@ describe('the request, as the sheet draws it', () => {
     await openApproval(port)
     const header = document.querySelector('.dialog-header')
     expect(header).not.toBeNull()
-    // An approval is named by the instance it came from.
-    expect(header).toHaveTextContent(/openai\.codex · /)
+    // An approval is named by the instance it came from, once the sheet has read the request.
+    await waitFor(() => {
+      expect(header).toHaveTextContent(/openai\.codex · /)
+    })
   })
 
   it('names_the_verified_asker_of_a_question_in_the_header', async () => {
