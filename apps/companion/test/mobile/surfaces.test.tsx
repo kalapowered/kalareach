@@ -75,6 +75,11 @@ async function showAll(): Promise<void> {
   await userEvent.click(await screen.findByRole('button', { name: 'All' }))
 }
 
+/** The bar of places. The inbox has a view of its own named "Needs you", so a place is found here. */
+async function theBar(): Promise<HTMLElement> {
+  return screen.findByRole('navigation', { name: 'Sections' })
+}
+
 describe('the inbox is the primary mobile surface (KR-REQ-13.01, 13.02)', () => {
   it('opens on the inbox with the four kinds apart', async () => {
     start('ios')
@@ -107,7 +112,7 @@ describe('the inbox is the primary mobile surface (KR-REQ-13.01, 13.02)', () => 
 
   it('counts only what a person can act on in the tab badge', async () => {
     start('ios')
-    const tab = await screen.findByRole('button', { name: /^Needs you/ })
+    const tab = await within(await theBar()).findByRole('button', { name: /^Needs you/ })
     // Two decisions and one failure; the lost host, the review and the notice are not counted.
     await waitFor(() => {
       expect(within(tab).getByText('3')).toBeInTheDocument()
@@ -466,7 +471,7 @@ describe("the owner's confirmations on a phone", () => {
   it('head Needs you with a button named for the phone\u2019s own ceremony, and count in the tab badge', async () => {
     const person = userEvent.setup()
     const { controls } = start('ios')
-    const tab = await screen.findByRole('button', { name: /^Needs you/ })
+    const tab = await within(await theBar()).findByRole('button', { name: /^Needs you/ })
     await waitFor(() => {
       expect(within(tab).getByText('3')).toBeInTheDocument()
     })
@@ -777,7 +782,7 @@ describe('the commercial surface (KR-REQ-17.32)', () => {
     const person = userEvent.setup()
     start('android')
     for (const place of [/^Needs you/, /^Sessions/, /^Computers/]) {
-      await person.click(await screen.findByRole('button', { name: place }))
+      await person.click(await within(await theBar()).findByRole('button', { name: place }))
       await person.click(await screen.findByRole('button', { name: 'Settings' }))
       const row = await screen.findByTestId('settings-account')
       expect(row).toHaveTextContent('Sign in')
