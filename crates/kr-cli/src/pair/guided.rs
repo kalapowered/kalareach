@@ -10,11 +10,12 @@
 //! One guided pairing runs at a time in an environment: a lock beside the note of the invitation
 //! is held for the whole run, and a second run refuses and names the first run's invitation.
 //!
-//! The exit code says how the pairing ended. 0 is a pairing the host committed, said in one line.
-//! 10 is an invitation that was withdrawn or a device that was denied, and 11 an invitation that
-//! ended and was not renewed. A refusal by a guard keeps the exit code that the plain subcommands
-//! give for it (6 without a terminal, 8 inside a session). When the host's word on how the
-//! pairing ended cannot be had, the run ends with 1 and says so: the device may be paired.
+//! The exit code says how the pairing ended, and `kr setup` reads it. 0 is a pairing the host
+//! committed, said in one line, and a line that could not be written afterwards does not change
+//! it. 10 is an invitation that was withdrawn or a device that was denied, and 11 an invitation
+//! that ended and was not renewed. A refusal by a guard keeps the exit code that the plain
+//! subcommands give for it (6 without a terminal, 8 inside a session). When the host's word on how
+//! the pairing ended cannot be had, the run ends with 1 and says so: the device may be paired.
 
 use std::fs::TryLockError;
 use std::io::IsTerminal as _;
