@@ -24,7 +24,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 
 import type { AttentionReadResult } from '@kalareach/protocol'
 
-import { Badge, Banner, Button } from '../../components/ui'
+import { Badge, Banner, Button, Sheet } from '../../components/ui'
 import { readOnCadence } from '../../app/cadence'
 import { useApp } from '../../app/state'
 import {
@@ -164,6 +164,8 @@ export function Inbox({
   const [error, setError] = useState<string | null>(null)
   const [chosen, setChosen] = useState<View>('needs')
   const [open, setOpen] = useState<HostedRow | null>(null)
+  // The answers kept on this device are sent from a sheet, never from the place itself.
+  const [keptOpen, setKeptOpen] = useState(false)
   // Each session's display number, by its identifier, as the host in use listed them, and the
   // program in its foreground where the host named one, under a key of their own: a failed or
   // differently keyed read of them leaves the inbox as it is.
@@ -408,6 +410,13 @@ export function Inbox({
   // kind is in "All", each in its own words.
   const waiting = hosted.filter((each) => each.row.kind === 'pending_decision')
   const rest = chosen === 'all' ? hosted.filter((each) => each.row.kind !== 'pending_decision') : []
+  // What the computer in use was last read to say of its sessions is not "working" now when it is out
+  // of contact, and a session that has something waiting is told by its card, not as working too.
+  const inUseOutOfContact = latest !== null && latest.contact.state === 'out_of_contact'
+  const waitingSessions = new Set(
+    waiting.filter((each) => each.host.reference === null).map((each) => each.row.item.session_id)
+  )
+  const workingNow = working.filter((each) => !waitingSessions.has(each.id))
   // A host that does not answer is told in both views: "Nothing needs you" beside a host that
   // cannot be reached would claim more than this phone knows.
   const showContacts = contacts.length > 0
@@ -441,25 +450,47 @@ export function Inbox({
   const answered = useCallback(() => {
     again.current()
   }, [])
-  // A row of another host is answered where that host's worker is, so the host is taken into use
-  // first. A host that cannot be taken says why, and nothing opens.
+  const openKept = useCallback(() => {
+    setKeptOpen(true)
+  }, [])
+  const closeKept = useCallback(() => {
+    setKeptOpen(false)
+  }, [])
+  // A row of another host is answered or opened where that host's worker is, so the host is taken
+  // into use first. A host that cannot be taken says why, and nothing opens.
+  const takeIntoUse = useCallback(
+    async (entry: HostedRow): Promise<boolean> => {
+      if (entry.host.reference === null) return true
+      try {
+        await port.hostsUse(entry.host.reference)
+      } catch (failure: unknown) {
+        say(failureMessage(failure), 'danger')
+        return false
+      }
+      seeOthersAgain()
+      return true
+    },
+    [port, say, seeOthersAgain]
+  )
   const choose = useCallback(
     (entry: HostedRow) => {
       void (async () => {
-        if (entry.host.reference !== null) {
-          try {
-            await port.hostsUse(entry.host.reference)
-          } catch (failure: unknown) {
-            say(failureMessage(failure), 'danger')
-            return
-          }
-          seeOthersAgain()
-        }
+        if (!(await takeIntoUse(entry))) return
         if (entry.row.actionable) setOpen(entry)
         else if (entry.row.item.session_id) onOpenSession(entry.row.item.session_id)
       })()
     },
-    [port, say, seeOthersAgain, onOpenSession]
+    [takeIntoUse, onOpenSession]
+  )
+  const openTerminalOf = useCallback(
+    (entry: HostedRow) => {
+      void (async () => {
+        if (!(await takeIntoUse(entry))) return
+        const sessionId = entry.row.item.session_id
+        if (sessionId && onOpenTerminal !== undefined) onOpenTerminal(sessionId)
+      })()
+    },
+    [takeIntoUse, onOpenTerminal]
   )
   // The generic words for a host that could not be read give way to the row that says it better.
   const inUseOut =
@@ -479,7 +510,7 @@ export function Inbox({
         />
       ) : null}
 
-      <KeptAnswers />
+      <KeptAnswers review={openKept} />
 
       <div className="m-filters" role="group" aria-label="Filter the inbox">
         {VIEWS.map((each) => (
@@ -525,12 +556,14 @@ export function Inbox({
             )
           })}
         </ul>
-      ) : chosen === 'needs' && here !== null ? (
+      ) : chosen === 'needs' && here !== null && !showContacts && !showRefusals ? (
+        // Beside a computer that cannot be read or that refused, "nothing needs you" would say more
+        // than this phone knows.
         <NothingWaits onOpenSessions={onOpenSessions} />
       ) : null}
 
-      {chosen === 'needs' && here !== null ? (
-        <WorkingList sessions={working} minTarget={target} onOpen={onOpenSession} />
+      {chosen === 'needs' && here !== null && !inUseOutOfContact ? (
+        <WorkingList sessions={workingNow} minTarget={target} onOpen={onOpenSession} />
       ) : null}
 
       {showContacts ? (
@@ -549,7 +582,8 @@ export function Inbox({
                 <span className="m-row-head">
                   <span className="m-row-kind">{KIND_LABEL.disconnected}</span>
                   {each.escalatesAtMs !== null && nowMs >= each.escalatesAtMs ? (
-                    <Badge tone="danger">Urgent</Badge>
+                    // Lost contact is never a failure, so it never takes the failure's tone.
+                    <Badge tone="warning">Urgent</Badge>
                   ) : null}
                   <span className="m-row-where">{each.host.name}</span>
                 </span>
@@ -621,17 +655,13 @@ export function Inbox({
                 <span className="m-row-title">{entry.row.title}</span>
                 <span className="m-row-detail">{entry.row.detail}</span>
               </button>
-              {entry.row.kind === 'notice' &&
-              entry.host.reference === null &&
-              entry.row.item.session_id &&
-              onOpenTerminal !== undefined ? (
+              {entry.row.kind === 'notice' && entry.row.item.session_id && onOpenTerminal !== undefined ? (
                 // A notice that a program or a hook raised: the host's own words, and the way to the
-                // terminal where the program is waiting.
+                // terminal where the program is waiting, on the computer that raised it.
                 <Button
                   tone="quiet"
                   onClick={() => {
-                    const sessionId = entry.row.item.session_id
-                    if (sessionId) onOpenTerminal(sessionId)
+                    openTerminalOf(entry)
                   }}
                 >
                   Open terminal
@@ -649,6 +679,10 @@ export function Inbox({
         onOpenSession={onOpenSession}
         onOpenTerminal={onOpenTerminal}
       />
+
+      <Sheet open={keptOpen} title="Answers kept on this device" closeLabel="Close kept answers" onClose={closeKept}>
+        <KeptAnswers />
+      </Sheet>
     </div>
   )
 }

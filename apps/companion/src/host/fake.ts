@@ -2892,7 +2892,18 @@ export function fakeHost(
           inboxPageItems === null
             ? params
             : { ...params, max_items: String(Math.min(Number(asked.max_items), inboxPageItems)) }
-        return keyedNow(records.attentionRead(page))
+        const read = records.attentionRead(page)
+        // A paired device is served the host's own words for an approval and no item text.
+        return keyedNow(
+          pairedDevice
+            ? {
+                ...read,
+                items: read.items.map((item) =>
+                  item.rule === 'attention.pending_approval' ? { ...item, summary: null } : item
+                )
+              }
+            : read
+        )
       }),
     attentionAcknowledge: (params) => {
       requireConnection()

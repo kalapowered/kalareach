@@ -66,17 +66,6 @@
   overflow-wrap: anywhere;
 }
 
-.nu-code {
-  margin: 0;
-  padding: var(--gap-3);
-  border-radius: var(--radius-control, 12px);
-  background: var(--subtle);
-  font-family: var(--font-mono);
-  font-size: 0.9375rem;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
 .nu-review {
   justify-self: start;
   margin-block-start: var(--gap-1);
@@ -89,11 +78,12 @@
 
 /* ---- Three or more waiting: one line each ---------------------------------------------------- */
 
+/* The parts of a line wrap onto more lines as the text grows: nothing runs past the screen. */
 .nu-line {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: center;
-  gap: var(--gap-3);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--gap-1) var(--gap-3);
   inline-size: 100%;
   padding: var(--gap-2) var(--gap-4);
   border: 1px solid var(--status-needs-line, var(--warning-line));
@@ -117,8 +107,10 @@
 }
 
 .nu-line-title {
+  flex: 0 1 auto;
+  min-inline-size: 0;
   font-weight: 600;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .nu-line-where {
@@ -128,13 +120,15 @@
 }
 
 .nu-line-ask {
+  flex: 1 1 8rem;
   min-inline-size: 0;
-  overflow: hidden;
   color: var(--muted);
-  font-family: var(--font-mono);
   font-size: var(--text-caption, 0.8125rem);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+}
+
+.nu-line .nu-wait {
+  margin-inline-start: auto;
 }
 
 /* ---- Nothing waits --------------------------------------------------------------------------- */
@@ -224,6 +218,40 @@
 .nu-sheet .question {
   display: grid;
   gap: var(--gap-3);
+}
+
+/* The count line keeps its height whether or not it says anything, so a second request that
+   arrives moves nothing that stands under it. */
+.nu-step {
+  margin: 0;
+}
+
+.nu-sheet .approval-sent {
+  display: grid;
+  gap: var(--gap-2);
+}
+
+.nu-sheet .approval-sent p {
+  margin: 0;
+}
+
+/* What the agent sent is shown whole, wrapped; the sheet's body is what scrolls. */
+.nu-sheet .code-block {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: 0.8125rem/1.6 var(--font-mono);
+}
+
+/*
+ * Above a software keyboard the sheet rests on the keyboard's top edge, by the measure the phone
+ * keeps (`--keyboard`, less what the platform has panned the page by), and is no taller than what is
+ * left above it: the answer field and "Send answer" stay in view while a person types.
+ */
+.sheet:has(.nu-sheet) {
+  --nu-lift: max(0px, calc(var(--keyboard, 0px) - var(--pan, 0px)));
+  inset-block-end: var(--nu-lift);
+  max-height: min(88vh, 88dvh, calc(100dvh - var(--nu-lift) - 3rem));
 }
 
 /* Deny and Allow side by side at the foot of the request, each a full target. */

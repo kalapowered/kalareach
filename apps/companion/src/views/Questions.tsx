@@ -209,6 +209,8 @@ export function QuestionRequests({
   // A send that did not end in an answer taken here: the question is no longer the person's own
   // answer, and a read that found it gone meanwhile had left it unsaid, so how it ended is said now.
   const notAnsweredHere = (question: Question) => {
+    // The host took no answer, so the question can be answered again.
+    pin?.unlock(question.question_id)
     answeredHere.current.delete(question.question_id)
     if (!listed.current.some((each) => each.question_id === question.question_id)) {
       closeEnded(question)
@@ -288,6 +290,7 @@ export function QuestionRequests({
     const made = answerOf(question, form)
     if (!('answer' in made)) return
     setAnswering(question.question_id)
+    pin?.lock(question.question_id)
     // The answer is the person's own from the moment it is sent: a read on the cadence can come back
     // before the send's outcome does, and find the question gone because this answer ended it.
     answeredHere.current.add(question.question_id)
@@ -348,6 +351,7 @@ export function QuestionRequests({
         const words = refusalWords(error, failureMessage(error))
         const code = failureCode(error)
         if (code === 'QUESTION_RESOLVED' || code === 'QUESTION_EXPIRED') {
+          pin?.unlock(question.question_id)
           answeredHere.current.delete(question.question_id)
           setClosed((current) => ({
             ...current,
@@ -391,6 +395,12 @@ export function QuestionRequests({
     }
   }, [shown, closed, onListed])
   const waitingNow = pin === undefined ? open : open.filter((each) => each.question_id === pin.id)
+  // The sheet names the asker the worker verified for the question it draws.
+  const onAsker = pin?.onAsker
+  const asker = waitingNow[0] === undefined ? null : askerOf(waitingNow[0]).executable
+  useEffect(() => {
+    onAsker?.(asker)
+  }, [asker, onAsker])
 
   if (refusal !== null && waitingNow.length === 0 && ended.length === 0) {
     return (
@@ -418,7 +428,8 @@ export function QuestionRequests({
         const asker = askerOf(question)
         const form = formOf(question)
         const made = answerOf(question, form)
-        const busy = answering === question.question_id
+        const busy =
+          answering === question.question_id || (pin?.locked.has(question.question_id) ?? false)
         const problem = 'problem' in made ? made.problem : null
         const note = refusals[question.question_id] ?? null
         const idBase = `question-${question.question_id}`
@@ -657,7 +668,17 @@ function KeptRow({
  * answer's question stands, and each session's answer is applied when it arrives; where it cannot,
  * the answers are shown as they are kept, unchecked.
  */
-export function KeptAnswers({ sessionId }: { readonly sessionId?: string }): ReactNode {
+export function KeptAnswers({
+  sessionId,
+  review
+}: {
+  readonly sessionId?: string
+  /**
+   * Given, the phone's place: the answers are counted and one control opens them, and nothing here
+   * sends or discards one. The sheet that `review` opens draws the answers without it.
+   */
+  readonly review?: () => void
+}): ReactNode {
   const { port, say, keptVersion, keptChanged } = useApp()
   const [kept, setKept] = useState<readonly KeptAnswer[]>([])
   const [unreadable, setUnreadable] = useState(0)
@@ -772,7 +793,19 @@ export function KeptAnswers({ sessionId }: { readonly sessionId?: string }): Rea
           detail="They are left where they are, and nothing has been done with them."
         />
       ) : null}
-      {kept.map((each) => (
+      {review !== undefined && kept.length > 0 ? (
+        <article className="question kept" data-testid="kept-answers-summary">
+          <p className="eyebrow">Answers kept on this device</p>
+          <p>
+            {kept.length === 1
+              ? 'One answer is kept on this device.'
+              : `${String(kept.length)} answers are kept on this device.`}{' '}
+            The host did not confirm that it took them.
+          </p>
+          <Button onClick={review}>Review</Button>
+        </article>
+      ) : null}
+      {(review === undefined ? kept : []).map((each) => (
         <KeptRow
           key={each.question_id}
           kept={each}
