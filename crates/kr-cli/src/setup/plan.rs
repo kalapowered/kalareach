@@ -25,6 +25,13 @@ pub enum Step {
     Start,
     /// Start the host when the person signs in.
     Login,
+    /// Start the host when the system starts, where it can.
+    Boot,
+    /// Keep the person's service manager running after the last sign-out, so that the boot start
+    /// works.
+    Linger,
+    /// Keep a laptop awake while an agent works.
+    Power,
     /// Connect the agents found on the search path.
     Agents,
     /// Add the terminal profile.
@@ -35,7 +42,7 @@ pub enum Step {
 
 impl Step {
     /// Every step, in the order they run.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 13] = [
         Self::Check,
         Self::Path,
         Self::Shell,
@@ -43,6 +50,9 @@ impl Step {
         Self::Network,
         Self::Start,
         Self::Login,
+        Self::Boot,
+        Self::Linger,
+        Self::Power,
         Self::Agents,
         Self::Terminal,
         Self::Pair,
@@ -59,6 +69,9 @@ impl Step {
             Self::Network => "network",
             Self::Login => "login",
             Self::Start => "start",
+            Self::Boot => "boot",
+            Self::Linger => "linger",
+            Self::Power => "power",
             Self::Agents => "agents",
             Self::Terminal => "terminal",
             Self::Pair => "pair",
@@ -82,6 +95,9 @@ impl Step {
             Self::Network => "Join the network",
             Self::Login => "Start the host when you sign in",
             Self::Start => "Start the host",
+            Self::Boot => "Start the host when the system starts",
+            Self::Linger => "Keep your service manager running after you sign out",
+            Self::Power => "Keep this computer awake while an agent works",
             Self::Agents => "Connect your agents",
             Self::Terminal => "Add the terminal profile",
             Self::Pair => "Pair your phone",
@@ -107,8 +123,21 @@ impl Step {
             Self::Network => {
                 "Runs `kr host network --join`: reads the service's description and writes the relay and discovery settings."
             }
-            Self::Login => "Installs the login item that starts the host when you sign in.",
-            Self::Start => "Starts the host's daemon with no session.",
+            Self::Login => {
+                "Runs `kr host login-item install`: the host starts when you sign in. Asked on macOS and on a Linux desktop."
+            }
+            Self::Start => {
+                "Runs `kr host restart`: starts the host's daemon with no session, and replaces one that runs. No session is stopped and its workers keep running; a phone's connection closes until the new daemon is up."
+            }
+            Self::Boot => {
+                "On Linux, for a host whose keys are in the owner-only directory, runs `kr host startup --set service --boot`: your service manager starts the daemon when it starts, instead of `kr new` starting it."
+            }
+            Self::Linger => {
+                "After a boot start, runs `kr host linger --enable`: your service manager, and so the daemon, then starts at boot, not at your next sign-in. Never uses `sudo`."
+            }
+            Self::Power => {
+                "On a computer with a battery, runs `kr host power --set <choice>` so that the computer stays awake while an agent works."
+            }
             Self::Agents => {
                 "Runs `kr skill install` at user scope for `claude` and `codex`, where your search path has them."
             }
@@ -130,22 +159,25 @@ impl Step {
                 | Self::Shell
                 | Self::Startup
                 | Self::Network
+                | Self::Start
+                | Self::Login
+                | Self::Boot
+                | Self::Linger
+                | Self::Power
                 | Self::Agents
                 | Self::Terminal
         )
     }
 
     /// The answer a question of this step has when the person only presses return, and the answer
-    /// `--yes` gives it.
+    /// `--yes` gives it. A step that makes the host start by itself, or changes the computer's
+    /// power policy, has the answer no.
     #[must_use]
     pub const fn default_yes(self) -> bool {
-        !matches!(self, Self::Terminal)
-    }
-
-    /// Whether this build leaves the step to a later part.
-    #[must_use]
-    pub const fn comes_later(self) -> bool {
-        matches!(self, Self::Login | Self::Start)
+        !matches!(
+            self,
+            Self::Terminal | Self::Login | Self::Boot | Self::Linger | Self::Power
+        )
     }
 }
 
@@ -166,8 +198,6 @@ pub enum Outcome {
     Pending(Shown),
     /// The step failed. The run fails.
     Failed(Shown),
-    /// This build leaves the step to a later part.
-    Later,
     /// The run refused to start, and nothing was changed.
     Refused(Shown),
 }
@@ -184,7 +214,6 @@ impl Outcome {
             Self::NotNeeded => "nothing to do",
             Self::Pending(_) => "not done yet",
             Self::Failed(_) => "failed",
-            Self::Later => "comes with the next part",
             Self::Refused(_) => "refused",
         }
     }
@@ -232,7 +261,8 @@ impl Plan {
                 None => {
                     return Err(Shown::said(
                         "--skip names something that is not a step; the steps are check, path, \
-                         shell, startup, network, login, start, agents, terminal and pair",
+                         shell, startup, network, start, login, boot, linger, power, agents, \
+                         terminal and pair",
                     ));
                 }
             }
