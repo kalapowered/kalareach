@@ -485,9 +485,14 @@ describe('what needs the person is counted once', () => {
       expect(screen.queryByTestId('offers')).not.toBeNull()
       expect(screen.queryByTestId('confirm-request')).not.toBeNull()
     })
-    // Under the chip 'Needs you' the list holds the three actionable kinds.
+    // Under the chip 'Needs you' the place holds the three actionable kinds: the decision and the
+    // waiting agent as cards, and the failed action as the row under them.
     expect(
-      [...new Set(Array.from(list.querySelectorAll('[data-kind]')).map((each) => each.getAttribute('data-kind')))].sort()
+      [
+        ...new Set(
+          Array.from(document.querySelectorAll('[data-attention][data-kind]')).map((each) => each.getAttribute('data-kind'))
+        )
+      ].sort()
     ).toEqual(['agent_waiting', 'failed_action', 'pending_decision'])
     // The invitation and the owed confirmation stand above the list, outside it.
     for (const above of [screen.getByTestId('offers'), screen.getByTestId('confirm-request')]) {

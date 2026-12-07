@@ -92,7 +92,8 @@ describe('a request whose parent gives no foot', () => {
     const question = await screen.findByTestId('question')
     const send = within(question).getByRole('button', { name: 'Send answer' })
     expect(send).toBeDisabled()
-    await userEvent.click(within(question).getByRole('radio', { name: 'main' }))
+    // The question the host lists first asks for words, so an answer stands once words are typed.
+    await userEvent.type(within(question).getByRole('textbox', { name: 'Your answer' }), 'v1.2')
     await waitFor(() => {
       expect(send).toBeEnabled()
     })

@@ -237,14 +237,18 @@
 
 /* ---- The sheet ------------------------------------------------------------------------------- */
 
+/* Every grid of the sheet has one column that is never wider than its box: a field or a word that is
+   wider than the sheet at the largest text wraps inside the column and does not widen the track. */
 .nu-sheet {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--gap-3);
 }
 
 .nu-sheet .approvals,
 .nu-sheet .questions {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--gap-3);
 }
 
@@ -257,7 +261,13 @@
 .nu-sheet .approval,
 .nu-sheet .question {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--gap-3);
+}
+
+.nu-sheet textarea {
+  inline-size: 100%;
+  min-inline-size: 0;
 }
 
 /* The count line takes room only while it says something. */
@@ -339,6 +349,7 @@
 
 .nu-foot {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--gap-2);
   box-sizing: border-box;
   inline-size: 100%;
@@ -358,6 +369,7 @@
 
 .nu-foot-answers {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--gap-3);
   min-inline-size: 0;
 }
@@ -373,6 +385,7 @@
 /* The approval's answers are one group, named by the request's heading: the sentence, then the decisions. */
 .nu-foot .approval-answers {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--gap-3);
   min-inline-size: 0;
 }
