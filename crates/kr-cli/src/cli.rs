@@ -80,18 +80,19 @@ pub enum Command {
     /// Serve this environment to a local process bridge, or manage the environments this host has
     /// enrolled.
     Bridge(BridgeArguments),
-    /// Pair a device with this host. With no word after it, one guided pairing: it issues an
-    /// invitation, shows what the device has to compare, takes your two answers and confirms. The
-    /// words below do each step alone: issue an invitation, approve the device that answers it,
+    /// Pair a device with this host: issue an invitation, approve the device that answers it,
     /// withdraw one, or show where one has reached.
     #[command(visible_alias = "p")]
     Pair(PairArguments),
     /// Bring back the sessions a restart ended, as new sessions in the folders where they started.
     /// Without a session number, every one that can be brought back.
+    #[command(hide = true)]
     Restore(RestoreArguments),
     /// Commands that agents run inside their sessions.
+    #[command(hide = true)]
     Agent(AgentArguments),
     /// Wait for a command in a session to finish, and say how it ended.
+    #[command(hide = true)]
     Wait(WaitArguments),
     /// Manage the source repositories of an environment. Plugin repositories are `kr plugin repo`.
     #[command(subcommand)]
