@@ -9871,6 +9871,11 @@ impl WorkerService {
     /// that named nothing keeps a null there: its subject is resolved from the capability when it
     /// runs, and the capability is exactly what this record must not hold. That costs a recovery
     /// nothing, because an intent that was never dispatched is not resumed.
+    ///
+    /// An agent's signal keeps the digest of its conversation, its state and its agent's kind. It
+    /// is read, and refused when it is malformed, before the intent is encoded, so a malformed call
+    /// leaves nothing of its text. The key of a wait is emptied: the worker holds it in memory
+    /// only, and the intent that is recovered is not the wait.
     fn intent_of(mutation: &MutationRequest, method: Method) -> Result<Vec<u8>> {
         let redacted;
         let recorded = match method {
@@ -9892,6 +9897,23 @@ impl WorkerService {
                 let params: SessionDetachParams = parse(&mutation.params)?;
                 let params = SessionDetachParams {
                     line_token: Nullable::null(),
+                    ..params
+                };
+                redacted = MutationRequest {
+                    params: ParamsValue::from_typed(&params)
+                        .map_err(|error| WorkerError::InvalidArgument(error.to_string()))?,
+                    ..mutation.clone()
+                };
+                &redacted
+            }
+            // A signal's call is read, and refused when it is malformed, before anything of it is
+            // kept. What is kept is its conversation digest, its state and its agent's kind; the
+            // wait's key stays in the worker's memory, so it is emptied here.
+            Method::AgentSignalSet => {
+                let params: kr_protocol::signal::AgentSignalSetParams = parse(&mutation.params)?;
+                Self::check_signal_shape(&params)?;
+                let params = kr_protocol::signal::AgentSignalSetParams {
+                    key: Nullable::null(),
                     ..params
                 };
                 redacted = MutationRequest {
@@ -10747,13 +10769,7 @@ impl WorkerService {
             Method::AgentSignalSet => {
                 let params: kr_protocol::signal::AgentSignalSetParams = parse(&mutation.params)?;
                 Self::check_session(session, params.session_id)?;
-                if !params.is_well_formed() {
-                    return Err(WorkerError::PreconditionFailed {
-                        detail: "a signal carries a key when it blocks or clears a wait, and \
-                                 never otherwise"
-                            .to_owned(),
-                    });
-                }
+                Self::check_signal_shape(&params)?;
                 Self::bound_source(state)?;
                 Ok(())
             }
@@ -12777,6 +12793,20 @@ impl WorkerService {
         _params: &kr_protocol::signal::AgentSignalSetParams,
     ) -> kr_protocol::signal::AgentSignalOutcome {
         kr_protocol::signal::AgentSignalOutcome::Ignored
+    }
+
+    /// Refuses a signal whose key is not where its state needs it: a signal carries a key when it
+    /// blocks or clears a wait, and never otherwise.
+    fn check_signal_shape(params: &kr_protocol::signal::AgentSignalSetParams) -> Result<()> {
+        if params.is_well_formed() {
+            Ok(())
+        } else {
+            Err(WorkerError::PreconditionFailed {
+                detail: "a signal carries a key when it blocks or clears a wait, and never \
+                         otherwise"
+                    .to_owned(),
+            })
+        }
     }
 
     /// Binds the caller on this connection to this session, for a source-side question method.
