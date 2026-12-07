@@ -23,7 +23,6 @@ import type {
 } from '../../src/host/port'
 import { Shell } from '../../src/mobile/entry'
 import { FirstRun } from '../../src/mobile/first-run/FirstRun'
-import { QUESTION_SETTLES_MS } from '../../src/mobile/first-run/screens'
 import { shownFailure } from '../../src/mobile/first-run/words'
 import {
   actionLabel,
@@ -382,9 +381,8 @@ describe('the host confirms', () => {
     const done = await screen.findByRole('button', { name: 'Continue' })
     const held = controls.holdStop()
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    const user = userEvent.setup({ delay: null })
     try {
-      await user.click(done)
+      fireEvent.click(done)
       // Native code publishes the first screen again before the stop has answered.
       attempt(controls, { state: { state: 'idle' } })
       const line = screen.getByTestId('stop-line')
@@ -489,11 +487,27 @@ describe('the question about notifications', () => {
     }
   }
 
+  /** The press of a pointer at the place of Continue. */
+  function pressAt(control: HTMLElement): void {
+    fireEvent.pointerDown(control, { ...AT, button: 0, pointerId: 1 })
+  }
+
+  /** Its release, and the click that follows it. */
+  function releaseAt(control: HTMLElement): void {
+    fireEvent.pointerUp(control, { ...AT, button: 0, pointerId: 1 })
+    fireEvent.click(control, { ...AT, detail: 1 })
+  }
+
+  /** A complete tap at the place of Continue. */
+  function tapAt(control: HTMLElement): void {
+    pressAt(control)
+    releaseAt(control)
+  }
+
   /** Pairs against a held stop and taps Continue completely, so that the answer is still to come. */
   async function tappedContinue(): Promise<{
     controls: FakeHostControls
     held: ReturnType<FakeHostControls['holdStop']>
-    user: ReturnType<typeof userEvent.setup>
   }> {
     const { controls } = start()
     await screen.findByRole('heading', { name: 'Pair your computer' })
@@ -501,11 +515,8 @@ describe('the question about notifications', () => {
     const done = await screen.findByRole('button', { name: 'Continue' })
     const held = controls.holdStop()
     place(done)
-    // The question's own timer is the one this step holds: the answer shows it, and it stays unsettled.
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    const user = userEvent.setup({ delay: null })
-    await user.pointer({ target: done, keys: '[MouseLeft]', coords: AT })
-    return { controls, held, user }
+    tapAt(done)
+    return { controls, held }
   }
 
   it('raises the system question on Turn on notifications, and goes on to the application once they are on', async () => {
@@ -552,55 +563,47 @@ describe('the question about notifications', () => {
   })
 
   it('does not count a press that began before the notifications screen showed', async () => {
-    const { controls, held, user } = await tappedContinue()
-    try {
-      // The answer comes between two complete taps at the place of Continue.
-      await act(async () => {
-        held.answer()
-        await Promise.resolve()
-      })
-      const later = screen.getByRole('button', { name: 'Not now' })
-      const turnOn = screen.getByRole('button', { name: 'Turn on notifications' })
-      place(later, turnOn)
-      await user.pointer({ target: later, keys: '[MouseLeft]', coords: AT })
-      expect(screen.queryByTestId('the-application')).toBeNull()
-      await user.pointer({ target: turnOn, keys: '[MouseLeft]', coords: AT })
-      expect(controls.pushEnabled).toEqual([])
-      expect(screen.getByRole('heading', { name: 'Tell me when an agent needs me' })).toBeInTheDocument()
-      // Once the question has stood still, a tap answers it.
-      act(() => {
-        vi.advanceTimersByTime(QUESTION_SETTLES_MS)
-      })
-      await user.pointer({ target: later, keys: '[MouseLeft]', coords: AT })
-      expect(screen.queryByTestId('the-application')).not.toBeNull()
-    } finally {
-      vi.useRealTimers()
-    }
+    const { controls, held } = await tappedContinue()
+    // The answer comes between two complete taps at the place of Continue.
+    await act(async () => {
+      held.answer()
+      await Promise.resolve()
+    })
+    const later = screen.getByRole('button', { name: 'Not now' })
+    const turnOn = screen.getByRole('button', { name: 'Turn on notifications' })
+    place(later, turnOn)
+    tapAt(later)
+    expect(screen.queryByTestId('the-application')).toBeNull()
+    tapAt(turnOn)
+    expect(controls.pushEnabled).toEqual([])
+    expect(screen.getByRole('heading', { name: 'Tell me when an agent needs me' })).toBeInTheDocument()
+    // Once the question has stood still, a tap answers it.
+    await waitFor(() => {
+      expect(screen.getByRole('main')).toHaveAttribute('data-settled', 'true')
+    })
+    tapAt(later)
+    expect(screen.queryByTestId('the-application')).not.toBeNull()
   })
 
   it('does not take a press that began before the question settled', async () => {
-    const { controls, held, user } = await tappedContinue()
-    try {
-      await act(async () => {
-        held.answer()
-        await Promise.resolve()
-      })
-      const later = screen.getByRole('button', { name: 'Not now' })
-      place(later)
-      // The press begins at once and is let go after the question has settled.
-      await user.pointer({ target: later, keys: '[MouseLeft>]', coords: AT })
-      act(() => {
-        vi.advanceTimersByTime(QUESTION_SETTLES_MS)
-      })
-      await user.pointer({ keys: '[/MouseLeft]', coords: AT })
-      expect(screen.queryByTestId('the-application')).toBeNull()
-      expect(controls.pushEnabled).toEqual([])
-      // A press that begins after it has settled counts.
-      await user.pointer({ target: later, keys: '[MouseLeft]', coords: AT })
-      expect(screen.queryByTestId('the-application')).not.toBeNull()
-    } finally {
-      vi.useRealTimers()
-    }
+    const { controls, held } = await tappedContinue()
+    await act(async () => {
+      held.answer()
+      await Promise.resolve()
+    })
+    const later = screen.getByRole('button', { name: 'Not now' })
+    place(later)
+    // The press begins at once and is let go after the question has settled.
+    pressAt(later)
+    await waitFor(() => {
+      expect(screen.getByRole('main')).toHaveAttribute('data-settled', 'true')
+    })
+    releaseAt(later)
+    expect(screen.queryByTestId('the-application')).toBeNull()
+    expect(controls.pushEnabled).toEqual([])
+    // A press that begins after it has settled counts.
+    tapAt(later)
+    expect(screen.queryByTestId('the-application')).not.toBeNull()
   })
 
   it('looks again at where notifications stand when the person comes back from the settings', async () => {
