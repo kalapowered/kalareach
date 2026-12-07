@@ -806,7 +806,7 @@ test.describe('at the largest text size on a screen 320 points wide', () => {
   const CARDS = [
     ['the attention inbox', 'attention', '.nu-card', ''],
     ['the session list', 'sessions', '.m-row', ''],
-    ['the hosts', 'hosts', '.pl-card-main', '&paired=studio'],
+    ['the hosts', 'hosts', '.pl-body', '&paired=studio'],
     ['the account', 'account', '.ms-row', '']
   ] as const
 
