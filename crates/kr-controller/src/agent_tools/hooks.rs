@@ -1317,3 +1317,83 @@ fn only_the_person_can_write(program: &Path, home: &Path) -> std::result::Result
 fn only_the_person_can_write(_program: &Path, _home: &Path) -> std::result::Result<(), String> {
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A folder of the case's own, made fresh.
+    fn folder() -> PathBuf {
+        let folder = std::env::temp_dir().join(format!("kr-hooks-{}", kr_ipc::new_uuid()));
+        std::fs::create_dir_all(&folder).expect("a folder");
+        folder
+    }
+
+    /// The seam is the module's own: the read, the plan and the replacement are three calls, so the
+    /// case saves the file between the read and the replacement as the agent can.
+    #[test]
+    fn a_file_saved_after_it_was_read_is_not_put_back_to_what_was_read() {
+        let folder = folder();
+        let path = folder.join("settings.json");
+        std::fs::write(&path, "{\"a\": 1}\n").expect("writes");
+        let read = read_settings(&path).ok().flatten().expect("a file");
+        // The agent saves in between.
+        std::fs::write(&path, "{\"a\": 2, \"newer\": true}\n").expect("saves");
+        let outcome = replace_settings(&path, Some(&read), "{\"a\": 1, \"hooks\": {}}\n").ok();
+        assert_eq!(
+            outcome,
+            Some(Replaced::Superseded),
+            "the replacement is not made"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("reads"),
+            "{\"a\": 2, \"newer\": true}\n",
+            "the newer bytes stay"
+        );
+        assert_eq!(
+            std::fs::read_dir(&folder).expect("lists").count(),
+            1,
+            "no copy is left beside it"
+        );
+        // A file that is still what was read is replaced.
+        let read = read_settings(&path).ok().flatten().expect("a file");
+        let outcome = replace_settings(&path, Some(&read), "{\"a\": 3}\n").ok();
+        assert_eq!(outcome, Some(Replaced::Done));
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("reads"),
+            "{\"a\": 3}\n"
+        );
+        // A file made where there was none is not replaced either.
+        let other = folder.join("other.json");
+        let outcome = replace_settings(&other, None, "{}\n").ok();
+        assert_eq!(outcome, Some(Replaced::Done));
+        std::fs::write(&other, "{\"theirs\": 1}\n").expect("saves");
+        let outcome = replace_settings(&other, None, "{\"ours\": 1}\n").ok();
+        assert_eq!(outcome, Some(Replaced::Superseded));
+        assert_eq!(
+            std::fs::read_to_string(&other).expect("reads"),
+            "{\"theirs\": 1}\n"
+        );
+        std::fs::remove_dir_all(&folder).expect("cleans up");
+    }
+
+    /// A file this host made is deleted only when it is still the bytes that were read.
+    #[test]
+    fn a_file_saved_after_it_was_read_is_not_deleted() {
+        let folder = folder();
+        let path = folder.join("settings.json");
+        std::fs::write(&path, "{\n}\n").expect("writes");
+        let read = read_settings(&path).ok().flatten().expect("a file");
+        std::fs::write(&path, "{\"theirs\": 1}\n").expect("saves");
+        let outcome = remove_settings_file(&path, &read).ok();
+        assert_eq!(outcome, Some(Replaced::Superseded));
+        assert!(path.is_file(), "the newer file is not deleted");
+        let read = read_settings(&path).ok().flatten().expect("a file");
+        assert_eq!(
+            remove_settings_file(&path, &read).ok(),
+            Some(Replaced::Done)
+        );
+        assert!(!path.exists());
+        std::fs::remove_dir_all(&folder).expect("cleans up");
+    }
+}
