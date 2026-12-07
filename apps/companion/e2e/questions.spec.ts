@@ -90,7 +90,7 @@ for (const surface of ['ios', 'android'] as const) {
       // Each thing a finger presses: a choice is its whole row, and so is Send.
       const small = await page.evaluate((least) => {
         const pressed = document.querySelectorAll<HTMLElement>(
-          '[data-testid="question"] .question-choice, [data-testid="question"] button, [data-testid="question"] textarea'
+          '[data-testid="question"] .question-choice, [data-testid="question"] button, [data-testid="question"] textarea, [data-testid="needs-you-foot"] .question-send button'
         )
         return [...pressed]
           .map((element) => ({ box: element.getBoundingClientRect(), name: element.textContent?.slice(0, 30) ?? '' }))
@@ -101,7 +101,7 @@ for (const surface of ['ios', 'android'] as const) {
 
       // Every enabled control can be reached and pressed: a trial press stops short of the press.
       const controls = page.locator(
-        '[data-testid="question"] input:visible:not([disabled]), [data-testid="question"] button:visible:not([disabled]), [data-testid="question"] textarea:visible:not([disabled])'
+        '[data-testid="question"] input:visible:not([disabled]), [data-testid="question"] button:visible:not([disabled]), [data-testid="question"] textarea:visible:not([disabled]), [data-testid="needs-you-foot"] .question-send button:visible:not([disabled])'
       )
       const count = await controls.count()
       expect(count, 'controls found on the question').toBeGreaterThan(0)
@@ -136,7 +136,8 @@ for (const surface of ['ios', 'android'] as const) {
       await withSystemTextScale(page, LARGEST)
       await openQuestion(page, surface)
       const question = page.getByTestId('question').first()
-      const send = question.getByRole('button', { name: 'Send answer' })
+      // Send stands in the sheet's foot, where it is always in view.
+      const send = page.getByTestId('needs-you-foot').getByRole('button', { name: 'Send answer' })
       await expect(send).toBeDisabled()
       await question.getByRole('radio').first().check()
       await expect(send).toBeEnabled()

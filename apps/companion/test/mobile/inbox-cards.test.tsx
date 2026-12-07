@@ -76,7 +76,13 @@ describe('what waits for the person is drawn as cards that answer nothing', () =
     // An approval says what the host says of it, as it arrives; what the request holds is read in
     // the sheet, and the card makes no claim of its own about it.
     const approval = cards.find((card) => card.getAttribute('data-rule') === 'attention.pending_approval')
-    expect(approval?.querySelector('.nu-ask')?.textContent).toBe('An approval is waiting for you')
+    expect(approval?.querySelector('.nu-title')?.textContent, 'what is asked is the title').toBe(
+      'An approval is waiting for you'
+    )
+    expect(
+      Array.from(approval?.children ?? []).map((each) => each.className),
+      'the title and its age, one quiet line, then the one strong action'
+    ).toEqual(['nu-head', 'nu-who', 'btn btn-primary nu-review'])
     expect(approval?.querySelector('pre, code')).toBeNull()
     // Nothing in the list decides, answers or sends.
     expect(within(list).queryByRole('button', { name: /^(Allow|Deny|Send)/ })).toBeNull()
