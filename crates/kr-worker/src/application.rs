@@ -781,27 +781,26 @@ impl Following {
     }
 
     /// Ends the agents' records whose program does not hold the terminal at this look, without a
-    /// new signal. A record the look cannot place is left as it is: a program whose identity
-    /// cannot be read now has not been shown to have left. The work is one identity read and the
-    /// session's few records ([`crate::signals::MAX_RECORDS`]).
+    /// new signal, and takes what the records say now, since a lease may have ended since the last
+    /// look. A look that cannot read the leader's identity ends no record that leaving would end: a
+    /// program whose identity cannot be read now has not been shown to have left, and only a
+    /// record's own lifetime ends it. The work is one identity read and the session's few records
+    /// ([`crate::signals::MAX_RECORDS`]).
     fn sweep_signals(&self, foreground: Option<&crate::broker::adoption::Foreground>) {
         if !self.agents.holds_records() {
             return;
         }
-        let program = match foreground {
-            None => None,
-            Some(foreground) => {
-                let Some(identity) = leader_of(foreground)
-                    .and_then(|leader| kr_ipc::identity::process_start_identity(leader).ok())
-                else {
-                    return;
-                };
-                Some(identity)
-            }
+        let identity = foreground.map(|foreground| {
+            leader_of(foreground)
+                .and_then(|leader| kr_ipc::identity::process_start_identity(leader).ok())
+        });
+        let look = match identity.as_ref() {
+            None => crate::signals::Look::Empty,
+            Some(Some(program)) => crate::signals::Look::Program(program),
+            Some(None) => crate::signals::Look::Unreadable,
         };
-        if self.agents.sweep(kr_ipc::now_ms().get(), program.as_ref()) {
-            self.producer.observe_signals(self.agents.evidence());
-        }
+        self.agents.sweep(look);
+        self.producer.observe_signals(self.agents.evidence());
     }
 
     /// Takes one look: `None` when the root shell holds the terminal, and what the watch read when
