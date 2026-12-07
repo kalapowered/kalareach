@@ -417,7 +417,7 @@ function EnterCode({
 function ServiceScreen({ model }: { readonly model: PairingModel }): ReactNode {
   return (
     <Page
-      title="Pairing service"
+      title="Change the pairing service"
       titleId="first-run-service"
       actions={
         <Button tone="quiet" data-testid="service-back" onClick={model.closeServiceForm}>
