@@ -20,6 +20,7 @@
 
 .ms-banners-list {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--gap-1);
   min-inline-size: 0;
 }
@@ -37,6 +38,15 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* The title is its own box inside the line, so it ends at the line's end and not at the end of its words. */
+.ms-banners:not([data-open]) .ms-banners-list .banner > .spacer > strong {
+  display: inline-block;
+  max-inline-size: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: bottom;
 }
 
 .ms-banners-toggle {
@@ -72,16 +82,16 @@
 }
 
 /*
- * While a keyboard covers the session, the terminal has the room above it: the view switch takes no
- * room (putting the keyboard away brings it back, and it shows while it holds the focus) and the dock
- * lies against the terminal. The gaps between the rows move into the rows themselves, so a row with
- * nothing in it takes no room.
+ * While a keyboard covers the session, or the window is a phone's made short by one, the terminal
+ * has the room above it: the view switch takes no room (putting the keyboard away brings it back, and
+ * it shows while a key has the focus on it) and the dock lies against the terminal. The gaps between
+ * the rows move into the rows themselves, so a row with nothing in it takes no room.
  */
 .m-session[data-keyboard][data-pane='terminal'] {
   row-gap: 0;
 }
 
-.m-session[data-keyboard][data-pane='terminal'] .segmented:not(:focus-within) {
+.m-session[data-keyboard][data-pane='terminal'] .segmented:not(:has(:focus-visible)) {
   position: absolute;
   inline-size: 1px;
   block-size: 1px;
@@ -100,6 +110,38 @@
 
 .m-session[data-keyboard][data-pane='terminal'] .ms-dock {
   padding-block-start: 0;
+}
+
+@media (max-height: 530px) and (max-width: 480px) {
+  .m-session[data-pane='terminal'] {
+    row-gap: 0;
+  }
+
+  .m-session[data-pane='terminal'] .segmented:not(:has(:focus-visible)) {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .m-session[data-pane='terminal'] .ms-banners:not([data-count='0']) {
+    margin-block-end: var(--gap-3);
+  }
+
+  .m-session[data-pane='terminal'] > .m-composer.ms-composer {
+    margin-block-start: var(--gap-3);
+  }
+
+  .m-session[data-pane='terminal'] .ms-dock {
+    padding-block-start: 0;
+  }
+}
+
+/* Under the conversation the row below the pane starts a little under the gap, so a touch in the gap is on nothing. */
+.m-session[data-pane='semantic'] > .m-composer.ms-composer {
+  padding-block-start: var(--gap-1);
 }
 
 /*
