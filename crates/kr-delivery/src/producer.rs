@@ -209,7 +209,19 @@ pub struct Production {
     pub lines: Vec<ContentLine>,
 }
 
+/// What a notice's collapse group ends with when an agent's signal caused it, so that the notice
+/// tells the allowance it belongs to without a member of its own: a notice written before this
+/// had none and reads as any other.
+const SIGNAL_GROUP_SUFFIX: &str = "/signal";
+
 impl Notice {
+    /// Whether an agent's signal caused this notice: a waiting agent, or a finished turn that the
+    /// host raised from a signal. A signal may use half of a phone's allowance and no more.
+    fn is_agent_signal(&self) -> bool {
+        self.rule == AttentionRule::AgentWaiting.as_str()
+            || self.collapse_group.ends_with(SIGNAL_GROUP_SUFFIX)
+    }
+
     /// Builds a notice from one attention announcement.
     ///
     /// The summary is the announcement's own line when that line is the host's own words. It goes
@@ -240,9 +252,14 @@ impl Notice {
             environment_id: None,
             observed_at_ms: TimestampMs::new(now_ms),
             collapse_group: format!(
-                "{}/{}",
+                "{}/{}{}",
                 session.map_or_else(|| "-".to_owned(), |id| id.to_string()),
-                announcement.rule.as_str()
+                announcement.rule.as_str(),
+                if announcement.is_agent_signal() {
+                    SIGNAL_GROUP_SUFFIX
+                } else {
+                    ""
+                }
             ),
             expires_at_ms: TimestampMs::new(
                 now_ms.saturating_add(DEFAULT_NOTIFICATION_LIFETIME_MS),
@@ -549,6 +566,9 @@ enum Dropped {
     /// Nothing recorded the privacy state it was decided under, and it was decided at or before the
     /// moment privacy mode was last turned off, so it may have been decided while the mode was on.
     BeforeTheLift,
+    /// An agent's signal that its session has already pushed as often as the limits allow. The
+    /// item stays in the inbox; only the push is not sent.
+    Limited,
 }
 
 impl Dropped {
@@ -602,11 +622,15 @@ impl Fate {
             stamp.generation == privacy.generation && stamp.private == privacy.private
         };
         if privacy.private {
+            // A waiting agent is the one rule of a signal that is told while privacy mode is on, and
+            // only as the generic alert: no program's name and no title, because the alert is built
+            // from the announcement's rule alone.
             if !matches!(
                 announcement.rule,
                 AttentionRule::PendingApproval
                     | AttentionRule::PendingInput
                     | AttentionRule::InputIdleReminder
+                    | AttentionRule::AgentWaiting
             ) {
                 return Self::Drop(Dropped::Withheld);
             }
@@ -839,6 +863,9 @@ pub struct Producer {
     preview_key: kr_crypto::keys::NotificationPreviewKeyPair,
     mailbox_key: kr_crypto::keys::StoredEnvelopeKeyPair,
     collapse_secret: [u8; 32],
+    /// What each session has cost a phone in pushes for agents' signals. It is kept in memory, so
+    /// a restart of the host starts the counts again: see [`crate::signal_limits`].
+    limits: crate::signal_limits::SignalLimits,
 }
 
 /// How many unproduced events one page of recovery reads.
@@ -865,6 +892,7 @@ impl Producer {
             preview_key,
             mailbox_key,
             collapse_secret,
+            limits: crate::signal_limits::SignalLimits::default(),
         })
     }
 
@@ -943,7 +971,7 @@ impl Producer {
             return Ok(Taken::default());
         }
         let lifted_at_ms = self.journal.lifted_at_ms()?;
-        let fates: Vec<Fate> = {
+        let mut fates: Vec<Fate> = {
             let engine = attention
                 .engine()
                 .map_err(|error| DeliveryError::Source(error.to_string()))?;
@@ -952,6 +980,24 @@ impl Producer {
                 .map(|announcement| Fate::of(engine, announcement, privacy, lifted_at_ms, now_ms))
                 .collect()
         };
+        // What an agent's signals may cost a phone is limited for each session, whatever the
+        // item: a wait that ends and begins again is the same session using the same allowance.
+        // A push that is over a limit leaves the item in the inbox and sends nothing.
+        for (announcement, fate) in announcements.iter().zip(fates.iter_mut()) {
+            if let Some(session) = announcement.session_id
+                && announcement.is_agent_signal()
+                && matches!(fate, Fate::Produce(_) | Fate::Alert(_))
+            {
+                let class = if announcement.rule == AttentionRule::ReviewReady {
+                    crate::signal_limits::Class::Done
+                } else {
+                    crate::signal_limits::Class::Waiting
+                };
+                if !self.limits.admit(session, class, now_ms) {
+                    *fate = Fate::Drop(Dropped::Limited);
+                }
+            }
+        }
         let mut taken = Taken::default();
         let mut settled = Vec::with_capacity(announcements.len());
         let mut cursor = self
@@ -1455,7 +1501,13 @@ impl Producer {
             .journal
             .budget(&destination.id)?
             .map_or_else(|| Budget::fresh(now_ms), |stored| Budget::restored(&stored));
-        let decision = budget.admit(now_ms, preview::fresh_notification_id);
+        // An agent's signal may use half of the phone's allowance and no more, so that an approval
+        // or a question always finds the other half.
+        let decision = if notice.is_agent_signal() {
+            budget.admit_signal(now_ms, preview::fresh_notification_id)
+        } else {
+            budget.admit(now_ms, preview::fresh_notification_id)
+        };
 
         let (identifier, suppression) = match decision {
             Admission::Send => (notification_id, None),
@@ -3961,6 +4013,120 @@ mod tests {
         );
         assert!(!taken.skipped);
         assert_eq!(attention.awaiting_delivery().expect("a count"), 0);
+    }
+
+    /// A waiting agent raised with the host's table's product name, as the worker's record gives it.
+    fn raise_agent_waiting(attention: &mut Attention, sequence: u64, wall_ms: u64) {
+        attention
+            .apply(
+                &SourceEvent::new(
+                    EventCursor::in_session(session(1), AttentionSource::HostEvents, sequence),
+                    TimestampMs::new(wall_ms),
+                    EventKind::AgentWaiting {
+                        session_id: session(1),
+                        pid: 41,
+                        start_value: 9,
+                        source: "aa".to_owned(),
+                        product: "Claude Code".to_owned(),
+                    },
+                ),
+                reading(0, wall_ms),
+            )
+            .expect("the store records the wait");
+    }
+
+    /// The end of the same wait, as the worker's record gives it.
+    fn settle_agent(attention: &mut Attention, sequence: u64, wall_ms: u64) {
+        attention
+            .apply(
+                &SourceEvent::new(
+                    EventCursor::in_session(session(1), AttentionSource::HostEvents, sequence),
+                    TimestampMs::new(wall_ms),
+                    EventKind::AgentSettled {
+                        session_id: session(1),
+                        pid: 41,
+                        start_value: 9,
+                        source: "aa".to_owned(),
+                    },
+                ),
+                reading(0, wall_ms),
+            )
+            .expect("the store records the end");
+    }
+
+    /// With privacy mode on, a waiting agent is the generic alert and nothing else: no preview, no
+    /// product's name and no title, and the collapse group names no session.
+    #[test]
+    fn the_privacy_form_of_a_waiting_agent_carries_no_name() {
+        let mut producer = producer();
+        let _phones = two_phones(&mut producer);
+        let mut attention = store();
+        raise_agent_waiting(&mut attention, 1, NOON);
+        producer.journal_mut().fence(1).expect("a fence");
+        let private = PrivacyView {
+            generation: 1,
+            private: true,
+        };
+        let taken = take(
+            &mut producer,
+            &mut attention,
+            &Everything(BTreeSet::new()),
+            private,
+        );
+        assert_eq!(taken.alerts, 2, "the wait, once for each phone");
+        let deliveries = producer.journal().deliveries().expect("a read");
+        assert_eq!(deliveries.len(), 2);
+        for delivery in &deliveries {
+            let content = delivery.content.as_deref().expect("a request");
+            let text = String::from_utf8_lossy(content);
+            assert!(
+                !text.contains("Claude") && !text.contains("Codex"),
+                "no product's name reaches the alert: {text}"
+            );
+            let request: PushDeliveryRequest =
+                serde_json::from_slice(content).expect("a push request");
+            assert!(
+                request.preview.as_ref().is_none(),
+                "no preview, so no title"
+            );
+            assert_eq!(request.hints.alert, PushAlert::SessionNeedsAttention);
+        }
+    }
+
+    /// A session's pushes for a waiting agent are limited for the session and not for the item: a
+    /// wait that ends and begins again is the same session using the same allowance, so a cycle
+    /// of sets and clears never starts the count over.
+    #[test]
+    fn a_sessions_limits_hold_across_clear_and_set_cycles() {
+        let mut producer = producer();
+        let _phones = two_phones(&mut producer);
+        let mut attention = store();
+        let mut admitted = 0;
+        // The cycles are bounded, and each one is a new wait a minute after the last.
+        for cycle in 0..6_u64 {
+            let at = NOON + cycle * 60_000;
+            raise_agent_waiting(&mut attention, 2 * cycle + 1, at);
+            let taken = producer
+                .take_from_attention(
+                    &mut attention,
+                    &|_| true,
+                    &Everything(BTreeSet::new()),
+                    SCOPE,
+                    PrivacyView {
+                        generation: 0,
+                        private: false,
+                    },
+                    at,
+                )
+                .expect("a take");
+            admitted += taken.taken - taken.dropped;
+            settle_agent(&mut attention, 2 * cycle + 2, at + 1_000);
+        }
+        assert_eq!(
+            admitted,
+            crate::signal_limits::SHORT_LIMIT,
+            "six waits in six minutes cost the session three pushes and no more"
+        );
     }
 
     /// While privacy mode is on, a pending approval still owes an alert, with no preview and a
