@@ -77,6 +77,23 @@ pub fn refuse_root() -> Result<()> {
     }
 }
 
+/// Refuses `--json` without `--yes`, from the arguments alone: a script cannot answer questions.
+/// The entry calls it before a package manager's release is admitted to a store, and the run calls
+/// it again, so that the words stay in one place.
+///
+/// # Errors
+///
+/// Fails when `json` is set and `arguments` do not say `--yes`.
+pub fn refuse_json_without_yes(arguments: &SetupArguments, json: bool) -> Result<()> {
+    if json && !arguments.yes {
+        Err(CliError::Usage(Shown::said(
+            "--json needs --yes: a script cannot answer questions",
+        )))
+    } else {
+        Ok(())
+    }
+}
+
 /// Runs `kr setup`.
 ///
 /// # Errors
@@ -89,11 +106,7 @@ pub async fn first_run(
     json: bool,
 ) -> Result<Completion> {
     let plan = Plan::new(&arguments.skip, arguments.yes).map_err(CliError::Usage)?;
-    if json && !arguments.yes {
-        return Err(CliError::Usage(Shown::said(
-            "--json needs --yes: a script cannot answer questions",
-        )));
-    }
+    refuse_json_without_yes(arguments, json)?;
     if !arguments.yes && !std::io::stdin().is_terminal() {
         return Err(CliError::Usage(Shown::said(
             "setup asks questions, so it needs a terminal: run it in one, or add --yes",
@@ -658,6 +671,25 @@ mod reading {
         assert!(asks("what\ny\n", false));
         assert!(!asks("a\nb\nc\ny\n", false));
         assert!(!asks("what\ny", false));
+    }
+
+    #[test]
+    fn json_without_yes_is_refused_from_the_arguments_alone() {
+        let ask = crate::cli::SetupArguments {
+            skip: Vec::new(),
+            yes: false,
+        };
+        let refused = super::refuse_json_without_yes(&ask, true).expect_err("refused");
+        assert!(
+            refused.to_string().contains("--json needs --yes"),
+            "{refused}"
+        );
+        assert!(super::refuse_json_without_yes(&ask, false).is_ok());
+        let yes = crate::cli::SetupArguments {
+            skip: Vec::new(),
+            yes: true,
+        };
+        assert!(super::refuse_json_without_yes(&yes, true).is_ok());
     }
 
     #[test]
