@@ -435,7 +435,7 @@
   padding: var(--gap-3) var(--gap-4);
   border: 1px solid var(--line);
   border-inline-start-width: 3px;
-  border-radius: 12px;
+  border-radius: var(--radius-card);
   background: var(--raised);
   color: inherit;
   font: inherit;
@@ -553,7 +553,7 @@
 .m-empty {
   padding: var(--gap-6) var(--gap-4);
   border: 1px dashed var(--line);
-  border-radius: 12px;
+  border-radius: var(--radius-card);
   color: var(--faint);
   text-align: center;
 }
@@ -816,7 +816,7 @@
   overflow: hidden;
   min-block-size: 0;
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: var(--radius-control);
   background: var(--surface);
   /* The view owns the gesture, so the browser's own panning and zooming are off inside it. */
   touch-action: none;
@@ -978,7 +978,7 @@
   min-block-size: calc(var(--target) * 1.4);
   padding: var(--gap-3);
   border: 1px solid var(--control-line);
-  border-radius: 10px;
+  border-radius: var(--radius-control);
   background: var(--raised);
   color: var(--text);
   font: inherit;
@@ -1129,7 +1129,7 @@
   min-block-size: var(--target);
   padding-inline: var(--gap-2);
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   background: var(--surface);
   color: var(--text);
   font-family: var(--font-mono);
@@ -1400,7 +1400,7 @@
   padding: var(--gap-3) var(--gap-4);
   border: 1px solid var(--line);
   border-inline-start-width: 3px;
-  border-radius: 12px;
+  border-radius: var(--radius-control);
   background: var(--surface);
   font-size: 0.8125rem;
   transition:
