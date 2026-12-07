@@ -8,7 +8,7 @@
 #![cfg(unix)]
 
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
@@ -56,6 +56,8 @@ struct Stand {
     enter: bool,
     /// The status commands, by the command that does their step again, that end with a failure.
     unreadable: BTreeSet<&'static str>,
+    /// The status commands, by the same name, that end with success and say this document.
+    replies: BTreeMap<&'static str, &'static str>,
 }
 
 impl Stand {
@@ -68,7 +70,14 @@ impl Stand {
             answers,
             enter: true,
             unreadable: BTreeSet::new(),
+            replies: BTreeMap::new(),
         }
+    }
+
+    /// A stand-in whose status command for `retry` ends with success and says `document`.
+    fn replying(mut self, retry: &'static str, document: &'static str) -> Self {
+        self.replies.insert(retry, document);
+        self
     }
 
     /// A stand-in whose status command for `retry` fails.
@@ -218,6 +227,9 @@ impl Surface for Stand {
         if status && self.unreadable.contains(call.retry()) {
             return Ran::default();
         }
+        if status && let Some(document) = self.replies.get(call.retry()) {
+            return self.answer((*document).to_owned());
+        }
         let done = |key: &str| self.world.borrow().contains(key);
         let make = |key: String| {
             if self.failing.contains(call.retry()) {
@@ -238,11 +250,13 @@ impl Surface for Stand {
                 done("shell")
             )),
             Call::ShellInstall => make("shell".to_owned()),
+            // The shape of the document `kr host startup --json` writes: the start that is chosen,
+            // what the host's configuration document turned out to be, and the boot start's record.
             Call::StartupShow => {
-                let controller = if done("startup") {
-                    r#""standalone""#
+                let (controller, source, document_state, revision) = if done("startup") {
+                    (r#""standalone""#, "host_configuration", "loaded", "1")
                 } else {
-                    "null"
+                    ("null", "default", "absent", "0")
                 };
                 let boot_start = ["directory", "keyring", "not_chosen", "unreadable"]
                     .into_iter()
@@ -265,7 +279,7 @@ impl Surface for Stand {
                     ""
                 };
                 self.answer(format!(
-                    r#"{{"ok":true,"startup":{{"controller":{controller}{boot_start}{definition}}}}}"#
+                    r#"{{"ok":true,"environment_id":"x","startup":{{"controller":{controller},"source":"{source}","document":"/x","document_state":"{document_state}","revision":"{revision}"{boot_start}{definition}}}}}"#
                 ))
             }
             Call::StartupStandalone => make("startup".to_owned()),
@@ -2318,6 +2332,82 @@ fn a_status_that_cannot_be_read_changes_nothing() {
         "{:?}",
         stand.actions()
     );
+}
+
+/// An answer that lacks what the step needs, or that says nothing at all, is no "nothing chosen":
+/// the step is pending with words and changes nothing, also under `--yes`.
+#[test]
+fn a_status_answer_that_lacks_a_needed_field_is_pending_not_nothing_chosen() {
+    let shell = "kr shell install";
+    let startup = "kr host startup --set standalone";
+    let agent = "kr skill install --agent claude-code --scope user";
+    let terminal = "kr host terminal-profile status";
+    let cases: [(&str, Step, &[&'static str]); 4] = [
+        (
+            shell,
+            Step::Shell,
+            &[
+                "{}",
+                r#"{"shells":[{}]}"#,
+                r#"{"shells":[{"entries":[{}]}]}"#,
+            ],
+        ),
+        (
+            startup,
+            Step::Startup,
+            &[
+                "{}",
+                r#"{"ok":true,"startup":{}}"#,
+                r#"{"startup":{"controller":null}}"#,
+                r#"{"startup":{"document_state":"loaded"}}"#,
+                r#"{"startup":{"controller":null,"document_state":"invalid"}}"#,
+                r#"{"startup":{"controller":null,"document_state":"unreadable"}}"#,
+                r#"{"startup":{"controller":null,"document_state":"unknown_version"}}"#,
+            ],
+        ),
+        (
+            agent,
+            Step::Agents,
+            &[
+                "{}",
+                r#"{"ok":true}"#,
+                r#"{"status":{"installed":false}}"#,
+                r#"{"ok":true,"status":{}}"#,
+            ],
+        ),
+        (
+            terminal,
+            Step::Terminal,
+            &[
+                "{}",
+                r#"{"terminals":[{}]}"#,
+                r#"{"terminals":[{"terminal":"terminal","installed":true}]}"#,
+            ],
+        ),
+    ];
+    for (retry, step, documents) in cases {
+        for document in documents {
+            let world = World::new();
+            let host = world.with_everything();
+            let stand = Stand::new(Answers::Always(true))
+                .with_terminal("terminal")
+                .replying(retry, document);
+            let results = run_yes(&host, &stand);
+            let found = outcome(&results, step);
+            assert!(
+                matches!(found, Outcome::Pending(_)),
+                "{} with {document}: {found:?}",
+                step.id()
+            );
+            let changed = stand.actions().iter().any(|call| match step {
+                Step::Shell => matches!(call, Call::ShellInstall),
+                Step::Startup => matches!(call, Call::StartupStandalone),
+                Step::Agents => matches!(call, Call::SkillInstall(Agent::ClaudeCode)),
+                _ => matches!(call, Call::ProfileInstall(_)),
+            });
+            assert!(!changed, "{} with {document}", step.id());
+        }
+    }
 }
 
 #[test]

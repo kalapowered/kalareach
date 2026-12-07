@@ -339,63 +339,69 @@ fn same_directory(left: &Path, right: &Path) -> bool {
         )
 }
 
-/// The `shell status` answer: every shell, and each file of its entry.
+/// A field that has to be there, and may say nothing: a missing field is an error where a null is
+/// not. A status answer that lacks a field which a step needs is not an answer of "nothing
+/// chosen".
+fn nullable<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer)
+}
+
+/// The `shell status` answer: every shell, and each file of its entry. Every field is needed.
 #[derive(Deserialize)]
 struct ShellDocument {
-    #[serde(default)]
     shells: Vec<ShellOne>,
 }
 
 #[derive(Deserialize)]
 struct ShellOne {
-    #[serde(default)]
     entries: Vec<EntryOne>,
 }
 
 #[derive(Deserialize)]
 struct EntryOne {
-    #[serde(default)]
     installed: bool,
 }
 
-/// The `host startup` answer: which start is chosen.
+/// The `host startup` answer: which start is chosen, and what state the document is in.
 #[derive(Deserialize)]
 struct StartupDocument {
-    startup: Option<StartupOne>,
+    startup: StartupOne,
 }
 
 #[derive(Deserialize)]
 struct StartupOne {
+    #[serde(deserialize_with = "nullable")]
     controller: Option<String>,
+    document_state: String,
 }
 
 /// The `skill status` answer.
 #[derive(Deserialize)]
 struct SkillDocument {
-    #[serde(default)]
     ok: bool,
-    status: Option<SkillOne>,
+    status: SkillOne,
 }
 
 #[derive(Deserialize)]
 struct SkillOne {
-    #[serde(default)]
     installed: bool,
 }
 
 /// The `terminal-profile status` answer.
 #[derive(Deserialize)]
 struct ProfileDocument {
-    #[serde(default)]
     terminals: Vec<ProfileOne>,
 }
 
 #[derive(Deserialize)]
 struct ProfileOne {
     terminal: String,
-    #[serde(default)]
     installed: bool,
-    profile: Option<String>,
+    profile: String,
 }
 
 /// What a status command said, where it ended with success and said a document of the form that
@@ -421,7 +427,7 @@ fn terminals_without_profile(document: ProfileDocument) -> Vec<TerminalId> {
     document
         .terminals
         .iter()
-        .filter(|one| one.installed && one.profile.as_deref() == Some("none"))
+        .filter(|one| one.installed && one.profile == "none")
         .filter_map(|one| TerminalId::parse(&one.terminal))
         .collect()
 }
@@ -684,7 +690,15 @@ fn choose_start(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
             else {
                 return unread(&Call::StartupShow);
             };
-            document.startup.and_then(|startup| startup.controller)
+            // A document that the host cannot use chooses nothing, and says why: that is no
+            // "nothing chosen".
+            if !matches!(
+                document.startup.document_state.as_str(),
+                "absent" | "loaded"
+            ) {
+                return unread(&Call::StartupShow);
+            }
+            document.startup.controller
         }
     };
     match chosen.as_deref() {
@@ -756,17 +770,9 @@ fn connect_agents(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
             Environment::Unreadable(_) => Connected::Unread,
             Environment::Recorded => {
                 match read::<SkillDocument>(&surface.invoke(&Call::SkillStatus(agent))) {
-                    Some(document)
-                        if document.ok
-                            && document
-                                .status
-                                .as_ref()
-                                .is_some_and(|status| status.installed) =>
-                    {
-                        Connected::Yes
-                    }
-                    Some(_) => Connected::No,
-                    None => Connected::Unread,
+                    Some(document) if document.ok && document.status.installed => Connected::Yes,
+                    Some(document) if document.ok => Connected::No,
+                    _ => Connected::Unread,
                 }
             }
         };
