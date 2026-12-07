@@ -17,14 +17,14 @@ mod path_block;
 #[cfg(unix)]
 mod purge;
 #[cfg(unix)]
+mod remains;
+#[cfg(unix)]
 mod removal;
 #[cfg(unix)]
 mod sessions;
-#[cfg(unix)]
-mod store;
 
 #[cfg(unix)]
-pub use store::hand_over;
+pub use remains::{Target, removal_line};
 
 use kr_client::shown::Shown;
 use kr_ipc::paths::HostPaths;
@@ -56,15 +56,13 @@ pub enum Remover {
     TerminalProfile,
     /// The state and runtime folders, which go only on `--purge` and a typed word.
     StateFolders,
-    /// The release store.
-    Store,
 }
 
 impl Remover {
     /// Every remover, in the order they run. The agents' hook entries join here, between the
     /// sessions and the login item, while the daemon still runs: one line in this list and one
     /// arm where the removers are carried out.
-    pub const ORDER: [Self; 10] = [
+    pub const ORDER: [Self; 9] = [
         Self::Sessions,
         Self::LoginItem,
         Self::ServiceDefinition,
@@ -74,7 +72,6 @@ impl Remover {
         Self::PathBlock,
         Self::TerminalProfile,
         Self::StateFolders,
-        Self::Store,
     ];
 
     /// What a person is told it is called.
@@ -90,7 +87,6 @@ impl Remover {
             Self::PathBlock => "search path block",
             Self::TerminalProfile => "terminal profile",
             Self::StateFolders => "state folders",
-            Self::Store => "release store",
         }
     }
 }

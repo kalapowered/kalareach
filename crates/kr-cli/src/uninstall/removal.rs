@@ -11,7 +11,7 @@ use kr_ipc::paths::HostPaths;
 use kr_shell_integration::host::startup::{EntryRecord, HomeLayout};
 use kr_shell_integration::host::terminal_profile::record::ProfileRecord;
 
-use super::{Remover, path_block, purge, refusal, sessions, store};
+use super::{Remover, path_block, purge, refusal, remains, sessions};
 use crate::cli::{
     LoginItemCommand, TerminalProfileArguments, TerminalProfileCommand, TerminalProfileRemove,
     UninstallArguments,
@@ -117,21 +117,6 @@ pub(super) async fn remove_host(
     if let Some(why) = refusal(running_as_root()) {
         return Err(CliError::Usage(why));
     }
-    // The copy of this program that removes the store reads nothing else and starts nothing.
-    if let Some(root) = &arguments.finish_store {
-        let mut account = Account::default();
-        store::finish(root, &mut account)?;
-        account.say(Remover::Store, json);
-        // The first run hands `--purge` over only where it deleted the folders.
-        say_what_stays(paths, arguments, arguments.purge, false);
-        return Ok(if account.problem || arguments.finish_left {
-            Completion::Reported(CliError::Other(Shown::said(
-                "uninstall left some things as they were, and said which",
-            )))
-        } else {
-            Completion::Done
-        });
-    }
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .filter(|home| home.is_absolute())
@@ -157,7 +142,7 @@ pub(super) async fn remove_host(
     let mut progress = Progress::default();
     for remover in Remover::ORDER {
         let mut account = Account::default();
-        if let Some(completion) = take_out(remover, &host, &lives, progress, &mut account).await? {
+        if let Some(completion) = take_out(remover, &host, &lives, &mut account).await? {
             return Ok(completion);
         }
         account.say(remover, json);
@@ -170,6 +155,14 @@ pub(super) async fn remove_host(
         progress.purged,
         found.is_empty() && lives.is_empty(),
     );
+    let programs = remains::Programs::of(host.store.as_ref(), &host.home);
+    if json {
+        output::document(&Document::new().with("programs", programs.document()));
+    } else {
+        for line in programs.lines() {
+            output::say(&line);
+        }
+    }
     if progress.left {
         return Ok(Completion::Reported(CliError::Other(Shown::said(
             "uninstall left some things as they were, and said which",
@@ -183,7 +176,6 @@ async fn take_out(
     remover: Remover,
     host: &Host<'_>,
     lives: &[sessions::Live],
-    progress: Progress,
     account: &mut Account,
 ) -> Result<Option<Completion>> {
     match remover {
@@ -263,25 +255,6 @@ async fn take_out(
             if host.arguments.purge {
                 purge_folders(host, account)?;
             }
-        }
-        Remover::Store => {
-            let Some(store) = &host.store else {
-                return Ok(None);
-            };
-            let installed = kr_ipc::install::this_process()
-                .ok()
-                .and_then(kr_ipc::install::Running::store)
-                .is_some();
-            if installed {
-                // This program holds its own release, so it is replaced by a copy outside the
-                // store, which removes the store and says the rest. This returns only on failure.
-                return Err(store::replace_with_a_copy(
-                    store,
-                    progress.left,
-                    progress.purged,
-                ));
-            }
-            store::remove_store(store, account)?;
         }
     }
     Ok(None)
@@ -497,12 +470,6 @@ fn found(host: &Host<'_>) -> Vec<(Remover, Shown)> {
                 "the terminal profiles that {} records",
                 Shown::root(profiles.path())
             ),
-        ));
-    }
-    if let Some(store) = &host.store {
-        found.push((
-            Remover::Store,
-            shown!("the release store {}", Shown::root(store.root())),
         ));
     }
     found
