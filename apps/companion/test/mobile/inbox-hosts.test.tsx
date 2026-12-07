@@ -610,6 +610,8 @@ describe('the inbox of a phone paired with two hosts', () => {
         ...read,
         row: {
           ...read.row,
+          // A later visit of native code: a read that is not newer than the one held is not taken.
+          read_serial: 8,
           result: inboxOf([
             ...held,
             item({
