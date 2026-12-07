@@ -239,6 +239,8 @@ describe('the sessions place of a phone', () => {
       inbox_epoch: 3
     }
     act(() => {
+      controls.setHostInUse({ kind: 'paired', reference: STUDIO.reference, name: 'studio' })
+      controls.setPairing({ hosts: [STUDIO, LAPTOP] })
       controls.setInboxHosts([inbox])
       controls.setOtherHosts([other])
     })
@@ -353,6 +355,14 @@ describe('the sessions place of a phone', () => {
     controls.setHostInUse({ kind: 'paired', reference: STUDIO.reference, name: 'studio' })
     controls.setPairing({ hosts: [STUDIO, LAPTOP] })
     controls.setInboxHosts([inboxOf([{ session_id: '8a7b6c50-22bb-4c3d-8e4f-000000000931', display_number: '9' }])])
+    // The connection holds the laptop as one of the others, under the epoch its inbox was read under.
+    const laptop: OtherHost = {
+      reference: LAPTOP.reference,
+      name: 'laptop',
+      contact: { state: 'in_contact' },
+      inbox_epoch: 1
+    }
+    controls.setOtherHosts([laptop])
     const gate = deferred()
     const used: string[] = []
     const opened: string[] = []
