@@ -801,19 +801,21 @@ test.describe('at the largest text size on a screen 320 points wide', () => {
   // half times the base size and stops there: grown without a bound, the gutters of the screen and the
   // insets of a row take nearly two thirds of the screen, and the words of the row break inside
   // themselves.
+  // The last part is what the address adds so that the tab has a card: the computers place draws a
+  // card for each computer this phone is paired with.
   const CARDS = [
-    ['the attention inbox', 'attention', '.nu-card'],
-    ['the session list', 'sessions', '.m-row'],
-    ['the hosts', 'hosts', '.m-row'],
-    ['the account', 'account', '.ms-row']
+    ['the attention inbox', 'attention', '.nu-card', ''],
+    ['the session list', 'sessions', '.m-row', ''],
+    ['the hosts', 'hosts', '.pl-card-main', '&paired=studio'],
+    ['the account', 'account', '.ms-row', '']
   ] as const
 
   for (const surface of ['ios', 'android'] as const) {
-    for (const [name, tab, card] of CARDS) {
+    for (const [name, tab, card, paired] of CARDS) {
       test(`keeps more than half of the screen for the text of a card on ${name} on ${surface}`, async ({ page }) => {
         await withSystemTextScale(page, LARGEST)
         await page.setViewportSize({ width: 320, height: 720 })
-        await page.goto(`/harness.html?surface=${surface}&tab=${tab}`)
+        await page.goto(`/harness.html?surface=${surface}&tab=${tab}${paired}`)
         await expect(page.locator(card).first()).toBeVisible()
         const column = await page.locator(card).first().evaluate((each) => {
           const style = getComputedStyle(each)
@@ -840,8 +842,8 @@ test.describe('at the largest text size on a screen 320 points wide', () => {
         await withSystemTextScale(page, ratio)
         await page.setViewportSize({ width: 320, height: 720 })
         const found: Record<string, { gutter: number; inset: number }> = {}
-        for (const [, tab, card] of CARDS) {
-          await page.goto(`/harness.html?surface=ios&tab=${tab}`)
+        for (const [, tab, card, paired] of CARDS) {
+          await page.goto(`/harness.html?surface=ios&tab=${tab}${paired}`)
           await expect(page.locator(card).first()).toBeVisible()
           found[tab] = await page.evaluate((selector) => {
             const inline = (element: Element | null): number =>
