@@ -22,10 +22,14 @@ use kr_ipc::testing::TempHost;
 /// How long one command of a case may run before the case fails and ends it.
 const BOUND: Duration = Duration::from_secs(90);
 
-/// The two tools the stand-ins use, linked into the folder that is a `kr`'s whole search path, each
+/// The three tools the stand-ins use, linked into the folder that is a `kr`'s whole search path, each
 /// by its full path. Beside the three stand-ins they are everything a case can reach by name: no
 /// program of the machine's own service manager or login manager is.
-const LINKED: [(&str, &str); 2] = [("awk", "/usr/bin/awk"), ("tr", "/usr/bin/tr")];
+const LINKED: [(&str, &str); 3] = [
+    ("awk", "/usr/bin/awk"),
+    ("rm", "/usr/bin/rm"),
+    ("tr", "/usr/bin/tr"),
+];
 
 /// The stand-in for `systemctl --user`: it records the call and answers what a user manager that
 /// loads the unit kr wrote would.
@@ -75,13 +79,17 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 case "$1" in
-  show-user) read -r value < "@LINGER@"; echo "$value"; exit 0 ;;
+  show-user)
+    case "$*" in *--property=Name*) echo kruser; exit 0 ;; esac
+    read -r value < "@LINGER@"; echo "$value"; exit 0 ;;
   enable-linger)
     if [ -f "@REFUSE@" ]; then echo "Interactive authentication required." >&2; exit 1; fi
-    echo yes > "@LINGER@"; exit 0 ;;
+    echo yes > "@LINGER@"; : > "@LOGIND@/kruser"
+    if [ -f "@HALF@" ]; then exit 1; fi
+    exit 0 ;;
   disable-linger)
     if [ -f "@REFUSE@" ]; then exit 1; fi
-    echo no > "@LINGER@"; exit 0 ;;
+    echo no > "@LINGER@"; rm -f "@LOGIND@/kruser"; exit 0 ;;
   *) exit 1 ;;
 esac
 "#;
@@ -99,6 +107,10 @@ struct World {
     units: PathBuf,
     linger: PathBuf,
     refuse: PathBuf,
+    // Where the stand-in login manager keeps the file it makes for the user who lingers.
+    logind: PathBuf,
+    // The presence of this file makes an enable that is carried out end with a failure.
+    half: PathBuf,
     home: PathBuf,
     // Last, so that it is dropped after every field that names a place inside it.
     host: TempHost,
@@ -118,10 +130,13 @@ impl World {
             units: root.join("home/.config/systemd/user"),
             linger: root.join("linger-setting"),
             refuse: root.join("linger-refused"),
+            logind: root.join("logind"),
+            half: root.join("linger-half-done"),
             home: root.join("home"),
             host,
         };
         fs::create_dir_all(&world.tools).expect("the tools folder");
+        fs::create_dir_all(&world.logind).expect("the login manager's folder");
         fs::create_dir_all(&world.home).expect("the home folder");
         // Owner only, whatever the umask: the check of who can write a unit's folders reads it.
         fs::set_permissions(&world.home, fs::Permissions::from_mode(0o700)).expect("a mode");
@@ -135,7 +150,9 @@ impl World {
                 .replace("@CALLS@", &world.calls.display().to_string())
                 .replace("@UNITS@", &world.units.display().to_string())
                 .replace("@LINGER@", &world.linger.display().to_string())
-                .replace("@REFUSE@", &world.refuse.display().to_string());
+                .replace("@REFUSE@", &world.refuse.display().to_string())
+                .replace("@LOGIND@", &world.logind.display().to_string())
+                .replace("@HALF@", &world.half.display().to_string());
             let file = world.tools.join(name);
             fs::write(&file, text).expect("a stand-in");
             fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).expect("a mode");
@@ -147,7 +164,7 @@ impl World {
     }
 
     /// Whether the folder that is a `kr`'s whole search path holds the three stand-ins and the
-    /// links to the two tools they use, each link to the tool's full path, and nothing else.
+    /// links to the three tools they use, each link to the tool's full path, and nothing else.
     fn tools_are_exactly_the_stand_ins_and_the_links(&self) -> bool {
         let mut found: Vec<(String, Option<PathBuf>)> = fs::read_dir(&self.tools)
             .expect("the tools")
@@ -189,7 +206,7 @@ impl World {
         // else: no program of the machine's own service manager is in reach.
         assert!(
             self.tools_are_exactly_the_stand_ins_and_the_links(),
-            "the search path holds the three stand-ins and the two links and nothing else"
+            "the search path holds the three stand-ins and the three links and nothing else"
         );
         let mut command = Command::new(program);
         command
@@ -201,6 +218,7 @@ impl World {
             // case's own tree: the build host's temporary folders stand under a folder that every
             // account can write, and a program outside the tree is not looked at.
             .env("KR_TESTING_WRITERS_TOP", self.host.root())
+            .env("KR_TESTING_LOGIN_FOLDER", &self.logind)
             .env("TMPDIR", std::env::var_os("TMPDIR").expect("TMPDIR is set"))
             .env(
                 kr_ipc::paths::RUNTIME_DIR_VARIABLE,
@@ -705,8 +723,173 @@ fn disable_turns_off_only_what_this_command_turned_on() {
 
 #[test]
 fn lingering_is_for_the_own_user_and_never_for_root() {
-    assert!(kr_cli::linger::refusal(0).is_some());
-    assert!(kr_cli::linger::refusal(1000).is_none());
+    let world = World::new();
+    for flag in ["--enable", "--disable"] {
+        let done = world.kr(
+            &["host", "linger", flag],
+            &[("KR_TESTING_ACCOUNT_NUMBER", "0")],
+        );
+        assert!(
+            !done.success && done.said.contains("never as root"),
+            "the command refuses root at its entry: {}",
+            done.said
+        );
+    }
+    assert!(world.calls().is_empty(), "no outside tool was started");
+    assert!(!world.marker().exists(), "nothing was recorded");
+    assert_eq!(
+        fs::read_to_string(&world.linger).expect("a setting").trim(),
+        "no"
+    );
+}
+
+/// What the case's stand-in login manager holds of the user's lingering.
+fn setting(world: &World) -> String {
+    fs::read_to_string(&world.linger)
+        .expect("a setting")
+        .trim()
+        .to_owned()
+}
+
+#[test]
+fn disable_leaves_lingering_that_was_turned_off_and_on_again_since() {
+    let world = World::new();
+    let on = world.kr(&["host", "linger", "--enable"], &[]);
+    assert!(on.success, "{}", on.said);
+    let status = world.kr(&["host", "linger", "--json"], &[]);
+    let compact = |text: &str| text.replace([' ', '\n'], "");
+    assert!(
+        compact(&status.said).contains("\"recorded\":true"),
+        "{}",
+        status.said
+    );
+    // The person turns lingering off and on again for a need of their own: the login manager's
+    // file is another one. The new file is made before the old one goes, so it is another file.
+    let file = world.logind.join("kruser");
+    let replacement = world.logind.join("kruser.new");
+    fs::write(&replacement, "").expect("another file");
+    fs::rename(&replacement, &file).expect("the file is replaced");
+    let changed = world.kr(&["host", "linger", "--json"], &[]);
+    assert!(
+        compact(&changed.said).contains("\"recorded\":false"),
+        "the status no longer says that this command turned it on: {}",
+        changed.said
+    );
+    let off = world.kr(&["host", "linger", "--disable"], &[]);
+    assert_eq!(
+        setting(&world),
+        "yes",
+        "lingering that is not this command's stays on: {}",
+        off.said
+    );
+    assert!(off.success, "{}", off.said);
+    assert_eq!(world.called("loginctl disable-linger"), 0);
+    assert!(!world.marker().exists(), "the record is taken away");
+    assert!(
+        off.said.contains("no longer this command's"),
+        "{}",
+        off.said
+    );
+}
+
+#[test]
+fn disable_changes_nothing_where_lingering_is_off_or_the_file_cannot_be_read() {
+    // Lingering turned off by hand: the record goes, and nothing is changed.
+    let world = World::new();
+    assert!(world.kr(&["host", "linger", "--enable"], &[]).success);
+    fs::write(&world.linger, "no\n").expect("the setting");
+    let done = world.kr(&["host", "linger", "--disable"], &[]);
+    assert!(done.success, "{}", done.said);
+    assert_eq!(world.called("loginctl disable-linger"), 0);
+    assert!(!world.marker().exists());
+    // The login manager's file cannot be read: nothing is changed and the record stays.
+    let world = World::new();
+    assert!(world.kr(&["host", "linger", "--enable"], &[]).success);
+    fs::remove_file(world.logind.join("kruser")).expect("the file goes");
+    let done = world.kr(&["host", "linger", "--disable"], &[]);
+    assert_eq!(setting(&world), "yes", "{}", done.said);
+    assert_eq!(world.called("loginctl disable-linger"), 0);
+    assert!(world.marker().exists(), "the record stays");
+}
+
+#[test]
+fn a_record_that_cannot_be_removed_is_reported() {
+    if uid() == 0 {
+        kr_ipc::testing::stand_down("the superuser can remove what a mode forbids");
+        return;
+    }
+    let world = World::new();
+    assert!(world.kr(&["host", "linger", "--enable"], &[]).success);
+    fs::write(&world.linger, "no\n").expect("the setting");
+    let state = world.host.paths().state_root().to_path_buf();
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o500)).expect("a mode");
+    let done = world.kr(&["host", "linger", "--disable"], &[]);
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).expect("a mode");
+    assert!(
+        !done.success && done.said.contains("could not be removed"),
+        "a record that stays is reported: {}",
+        done.said
+    );
+}
+
+#[test]
+fn an_unknown_setting_changes_nothing_and_is_not_an_administrators_refusal() {
+    let world = World::new();
+    fs::write(&world.linger, "maybe\n").expect("an answer that is neither yes nor no");
+    let done = world.kr(&["host", "linger", "--enable"], &[]);
+    assert_eq!(
+        world.called("loginctl enable-linger"),
+        0,
+        "an unknown value changes nothing: {:?}",
+        world.calls()
+    );
+    assert!(!done.success, "{}", done.said);
+    assert!(
+        done.said.contains("did not say whether it is on")
+            && !done.said.contains("Ask an administrator"),
+        "{}",
+        done.said
+    );
+    assert!(!world.marker().exists());
+}
+
+#[test]
+fn an_enable_that_was_carried_out_but_ended_with_a_failure_is_read_again_and_recorded() {
+    let world = World::new();
+    fs::write(&world.half, "").expect("the half-done enable");
+    let done = world.kr(&["host", "linger", "--enable"], &[]);
+    assert!(done.success, "{}", done.said);
+    assert_eq!(setting(&world), "yes");
+    assert!(
+        world.marker().exists(),
+        "lingering that is on and was made by this command has its record"
+    );
+}
+
+#[test]
+fn lingering_is_turned_off_again_where_its_record_cannot_be_made() {
+    if uid() == 0 {
+        kr_ipc::testing::stand_down("the superuser can write where a mode forbids");
+        return;
+    }
+    let world = World::new();
+    let state = world.host.paths().state_root().to_path_buf();
+    fs::create_dir_all(&state).expect("the state folder");
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o500)).expect("a mode");
+    let done = world.kr(&["host", "linger", "--enable"], &[]);
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).expect("a mode");
+    assert_eq!(
+        setting(&world),
+        "no",
+        "lingering is not left on with no record: {}",
+        done.said
+    );
+    assert!(
+        !done.success && done.said.contains("turned off again"),
+        "{}",
+        done.said
+    );
+    assert_eq!(world.called("loginctl disable-linger"), 1);
 }
 
 /// A `kr` in `folder`: a link to this build's own, or a copy where the two are on different file
