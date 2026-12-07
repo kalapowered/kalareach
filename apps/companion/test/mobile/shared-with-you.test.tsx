@@ -345,7 +345,7 @@ describe('an invitation at the head of the inbox (KR-REQ-18.13)', () => {
       expect(screen.queryByTestId('sheet')).toBeNull()
     })
     // The person moves on to another control of the screen.
-    const elsewhere = screen.getByRole('button', { name: 'Failed' })
+    const elsewhere = screen.getByRole('button', { name: 'All' })
     elsewhere.focus()
     expect(document.activeElement).toBe(elsewhere)
 
