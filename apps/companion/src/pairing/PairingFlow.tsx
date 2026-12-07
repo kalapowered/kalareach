@@ -196,6 +196,17 @@ export interface PairingModel {
   /** The one line that says what native code is doing while it works. */
   readonly workingLine: string
   readonly stopControl: StopControl
+  /** What a stop says while it runs, and when it has not answered in time; empty when none runs. */
+  readonly stopWords: string
+  /** The id of the line that says it, which `stopControl` points at while a stop runs. */
+  readonly stopLineId: string
+  /**
+   * The form that changes the service codes go through, while it is open; null otherwise. It is
+   * the column's own form, with the column's own handlers.
+   */
+  readonly serviceForm: ReactNode
+  /** Closes the service form without changing the service. */
+  readonly closeServiceForm: () => void
   /** Whether a scanner, a picker or the pasteboard is being asked now. */
   readonly taking: boolean
   /** The kind of failure that bringing an invitation in ended with, and where it was brought from. */
@@ -547,6 +558,50 @@ export function PairingFlow({
     })
   }
 
+  // The form that changes the service codes go through, drawn by the column and by the screens that
+  // `drawn` puts in its place.
+  const serviceForm = changing ? (
+    <form
+      className="form-field"
+      onSubmit={(event) => {
+        event.preventDefault()
+        port
+          .pairingSetOrigin(draftOrigin)
+          .then((origin) => {
+            setChanging(false)
+            say(
+              `Codes now go through ${origin.host}.`,
+              'success',
+              undefined,
+              `Codes now go through ${spokenAddress(origin.host)}.`
+            )
+          })
+          .catch((error: unknown) => {
+            say(failureMessage(error), 'danger')
+          })
+      }}
+    >
+      <label htmlFor="pairing-service">Pairing service</label>
+      <input
+        id="pairing-service"
+        data-testid="service-input"
+        value={draftOrigin}
+        autoCapitalize="off"
+        autoCorrect="off"
+        spellCheck={false}
+        onChange={(event) => {
+          setDraftOrigin(event.target.value)
+        }}
+      />
+      <p className="form-hint">An https address, like <TechnicalWord text="https://reach.kala.to" />.</p>
+      <div className="row">
+        <Button type="submit" tone="primary" data-testid="save-service">
+          Use this service
+        </Button>
+      </div>
+    </form>
+  ) : null
+
   if (view === null) {
     // The records could not be read, or opened at all: the words are native code's own, and say
     // what does not work, why, and what to do. They stay in place of the column, because there is
@@ -580,6 +635,12 @@ export function PairingFlow({
       invitationLine: view.invitation ? invitationSummary(view.invitation, thisDevice, now) : null,
       workingLine: workingLine(view.state),
       stopControl,
+      stopWords,
+      stopLineId: stopLine,
+      serviceForm,
+      closeServiceForm: () => {
+        setChanging(false)
+      },
       taking,
       intakeFailure: pasteFailure === null ? null : { kind: pasteFailure, from: failedFrom },
       codeError,
@@ -716,47 +777,7 @@ export function PairingFlow({
                 Change
               </Button>
             </div>
-            {changing ? (
-              <form
-                className="form-field"
-                onSubmit={(event) => {
-                  event.preventDefault()
-                  port
-                    .pairingSetOrigin(draftOrigin)
-                    .then((origin) => {
-                      setChanging(false)
-                      say(
-                        `Codes now go through ${origin.host}.`,
-                        'success',
-                        undefined,
-                        `Codes now go through ${spokenAddress(origin.host)}.`
-                      )
-                    })
-                    .catch((error: unknown) => {
-                      say(failureMessage(error), 'danger')
-                    })
-                }}
-              >
-                <label htmlFor="pairing-service">Pairing service</label>
-                <input
-                  id="pairing-service"
-                  data-testid="service-input"
-                  value={draftOrigin}
-                  autoCapitalize="off"
-                  autoCorrect="off"
-                  spellCheck={false}
-                  onChange={(event) => {
-                    setDraftOrigin(event.target.value)
-                  }}
-                />
-                <p className="form-hint">An https address, like <TechnicalWord text="https://reach.kala.to" />.</p>
-                <div className="row">
-                  <Button type="submit" tone="primary" data-testid="save-service">
-                    Use this service
-                  </Button>
-                </div>
-              </form>
-            ) : null}
+            {serviceForm}
             <p className="small muted" data-testid="device-name">
               {capitalised(thisDevice)} appears as “{view.device_name}”
             </p>
