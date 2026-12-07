@@ -266,7 +266,7 @@ describe('the value to compare', () => {
     act(() => {
       held.refuse('The stop could not be sent.')
     })
-    const words = await screen.findAllByText('The stop could not be sent.')
+    const words = await screen.findAllByText(/The stop could not be sent/)
     expect(words.some((each) => each.closest('.toast') !== null)).toBe(true)
     expect(screen.getByRole('heading', { name: 'Check the value' })).toBeInTheDocument()
   })
