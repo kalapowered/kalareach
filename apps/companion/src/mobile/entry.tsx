@@ -9,6 +9,7 @@
 import type { ReactNode } from 'react'
 
 import { App } from '../App'
+import { FirstRun } from './first-run/FirstRun'
 import { MobileApp, type MobileBuild } from './MobileApp'
 import { detectSurface, isMobileSurface, type Surface } from './platform'
 import { VoiceRoute } from '../voice/VoiceRoute'
@@ -26,15 +27,24 @@ export function surfaceOf(search?: string): Surface {
 /** The shell for a surface. */
 export function Shell({
   surface,
-  build
+  build,
+  firstRun = true
 }: {
   readonly surface: Surface
   readonly build?: MobileBuild
+  /**
+   * Whether a phone with no host paired shows the first launch before the application. The
+   * shipped entry always does; a test page that opens the application on a scripted host with
+   * nothing paired turns it off.
+   */
+  readonly firstRun?: boolean
 }): ReactNode {
   const isVoice =
     typeof window !== 'undefined' &&
     (new URLSearchParams(window.location.search).get('tab') === 'voice' ||
       new URLSearchParams(window.location.search).get('view') === 'voice')
   if (isVoice) return <VoiceRoute surface={surface} />
-  return isMobileSurface(surface) ? <MobileApp surface={surface} build={build} /> : <App />
+  if (!isMobileSurface(surface)) return <App />
+  const app = <MobileApp surface={surface} build={build} />
+  return firstRun ? <FirstRun>{app}</FirstRun> : app
 }

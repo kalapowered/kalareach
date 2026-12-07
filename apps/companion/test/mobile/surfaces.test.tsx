@@ -580,7 +580,22 @@ describe('one semantic interface on the desktop and the phones', () => {
     const drawn: Node[][] = []
     for (const surface of ['desktop', 'ios', 'android'] as const) {
       const person = userEvent.setup()
-      const { port } = fakeHost()
+      const { port, controls } = fakeHost()
+      // A phone with no host paired shows only pairing, so the phones here are paired.
+      controls.setPairing({
+        hosts: [
+          {
+            reference: 'studio-reference',
+            in_use: true,
+            name: 'studio',
+            mark: '3fa9-1c07-b2e4-77ab',
+            owner: false,
+            authority: 'answer questions',
+            grant_expires_at_ms: null,
+            in_contact: true
+          }
+        ]
+      })
       const { unmount } = render(
         <AppProvider port={port}>
           <Shell surface={surface} />
