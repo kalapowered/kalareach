@@ -26,13 +26,15 @@ pub enum Syntax {
 }
 
 /// The file that holds the block, and the language it is read in.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Profile {
     /// The profile file.
     pub file: PathBuf,
     /// How its lines are written.
     pub syntax: Syntax,
 }
+
+kr_client::debug_as_name!(Profile);
 
 /// What a block write came to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
