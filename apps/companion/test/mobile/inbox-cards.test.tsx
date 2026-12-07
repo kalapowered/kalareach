@@ -15,6 +15,7 @@ import { fakeHost } from '../../src/host/fake'
 import type { ConnectionState, HostContact, HostPort, HostRow } from '../../src/host/port'
 import { MobileApp } from '../../src/mobile/MobileApp'
 import { Inbox } from '../../src/mobile/views/Inbox'
+import { KeptAnswers } from '../../src/views/Questions'
 
 afterEach(() => {
   cleanup()
@@ -223,6 +224,33 @@ describe('a host that cannot be reached', () => {
     await screen.findByTestId('inbox-contact')
     expect(screen.queryByText('Nothing needs you.')).toBeNull()
   })
+
+  it('does_not_say_nothing_needs_you_under_the_banner_of_a_read_that_failed', async () => {
+    const { port } = fakeHost()
+    const empty = withItems(port, () => [])
+    const readEmpty = empty.attentionRead.bind(empty)
+    let failing = false
+    // The read fails, and the phone keeps the older list, which was empty.
+    const flaky: HostPort = {
+      ...empty,
+      attentionRead: async (params) => {
+        if (failing) throw new Error('the connection to the host was lost')
+        return readEmpty(params)
+      }
+    }
+    render(
+      <AppProvider port={flaky}>
+        <Inbox surface="ios" onOpenSession={() => undefined} />
+      </AppProvider>
+    )
+    expect(await screen.findByText('Nothing needs you.')).toBeInTheDocument()
+    failing = true
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await screen.findByText('The inbox could not be read')
+    expect(screen.queryByText('Nothing needs you.')).toBeNull()
+  })
 })
 
 describe('what the list says of a running session', () => {
@@ -308,6 +336,53 @@ describe('what the list says of a running session', () => {
 })
 
 describe('answers kept on this device', () => {
+  it('holds_the_send_of_a_kept_answer_in_its_own_row_where_no_lock_is_given', async () => {
+    // Without the lock the phone's sheet gives, the kept answers draw and act as they always did.
+    const { port, controls } = fakeHost()
+    controls.reachAsPairedDevice()
+    controls.questions.setReachable(false)
+    const held = port.questionSendKept.bind(port)
+    let open: () => void = () => undefined
+    const gate = new Promise<void>((resolve) => {
+      open = resolve
+    })
+    const sends: string[] = []
+    const gated: HostPort = {
+      ...port,
+      questionSendKept: async (which) => {
+        sends.push(which.questionId)
+        await gate
+        return held(which)
+      }
+    }
+    await port.questionAnswer(
+      {
+        session_id: '8a7b6c50-22bb-4c3d-8e4f-000000000101',
+        question_id: 'b1000000-0000-4000-8000-000000000003',
+        expected_revision: '2',
+        answer: { kind: 'input', text: 'v1.2' }
+      },
+      undefined,
+      undefined
+    )
+    controls.questions.setReachable(true)
+    render(
+      <AppProvider port={gated}>
+        <KeptAnswers />
+      </AppProvider>
+    )
+    const send = await screen.findByRole('button', { name: 'Send it now' })
+    await userEvent.click(send)
+    await waitFor(() => {
+      expect(sends).toHaveLength(1)
+    })
+    expect(send).toBeDisabled()
+    open()
+    await waitFor(() => {
+      expect(screen.queryByTestId('kept-answer')).toBeNull()
+    })
+  })
+
   it('no_answer_control_stands_in_the_place_outside_the_sheet', async () => {
     const { port, controls } = fakeHost()
     controls.reachAsPairedDevice()
@@ -337,14 +412,15 @@ describe('answers kept on this device', () => {
       controls.questions.setReachable(true)
       document.dispatchEvent(new Event('visibilitychange'))
     })
-    await waitFor(() => {
-      expect(screen.queryByTestId('kept-answers-summary')).not.toBeNull()
-    })
     const outside = (): string[] =>
       [...container.querySelectorAll('button')]
         .filter((each) => each.closest('[role="dialog"]') === null)
         .map((each) => each.textContent.trim())
-    expect(outside().filter((name) => /^(Allow|Deny|Send|Discard)/.test(name))).toEqual([])
+    // No answer control stands in the place, whenever the kept answer is drawn; and the place counts it.
+    await waitFor(() => {
+      expect(outside().filter((name) => /^(Allow|Deny|Send|Discard)/.test(name))).toEqual([])
+      expect(screen.queryByTestId('kept-answers-summary')).not.toBeNull()
+    })
     expect(container.querySelector('[data-testid="kept-answer"]')).toBeNull()
     expect(controls.questions.sent).toHaveLength(0)
 
