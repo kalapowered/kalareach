@@ -9,8 +9,9 @@
 # release itself; on macOS each program is checked against the release's signature requirement
 # before any of them runs.
 #
-# The whole body is one function that the last line calls, so a download that stops early runs
-# nothing. Run it as your own user, not as root: it writes only below your home directory.
+# The whole body is one function, and the last line is one complete brace group around the call, so
+# a download that stops at any byte runs nothing. Run it as your own user, not as root: it writes
+# only below your home directory.
 
 KR_SITE_URL='https://reach.kala.to/tester/latest.json'
 KR_RELEASE_BASE='https://github.com/kalapowered/kalareach/releases/download'
@@ -26,9 +27,15 @@ kr_install() {
         printf 'kalareach install: %s\n' "$*" >&2
         exit 1
     }
+    # Removes the folder that mktemp made, and nothing else. An archive can hold folders that forbid
+    # writing, so their entries are made writable first; where the removal fails the folder stays
+    # and its path is named.
     cleanup() {
-        if [ -n "$kr_tmp" ] && [ -d "$kr_tmp" ]; then
-            rm -rf "${kr_tmp:?}"
+        if [ -n "$kr_tmp" ] && [ -d "$kr_tmp" ] && [ ! -L "$kr_tmp" ]; then
+            chmod -R u+rwX "$kr_tmp" 2>/dev/null
+            if ! rm -rf "${kr_tmp:?}"; then
+                printf 'kalareach install: could not remove the temporary folder "%s"; it stays there.\n' "$kr_tmp" >&2
+            fi
         fi
         kr_tmp=
     }
@@ -72,24 +79,32 @@ kr_install() {
     }
     download() {
         # url, largest size in bytes, longest time in seconds; the body goes to standard output.
-        # Only https, and at most one redirect, which is itself only to https.
-        curl --proto '=https' --proto-redir '=https' --tlsv1.2 --max-redirs 1 --location --fail --silent --show-error \
+        # -q comes first, so that curl reads no configuration file of the person's: such a file can
+        # turn the certificate check off or send the body to a file. Only https, and at most one
+        # redirect, which is itself only to https.
+        curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 --max-redirs 1 --location --fail --silent --show-error \
             --connect-timeout 20 --speed-limit 1000 --speed-time 60 --max-time "$3" --max-filesize "$2" "$1"
     }
     fetch() {
-        # url, file, largest size in bytes, longest time in seconds
-        download "$1" "$3" "$4" > "$2" || refuse "cannot download $1"
+        # url, file, largest size in bytes, longest time in seconds, what it is called in a refusal.
+        # The body is cut one byte past the size, whatever the server declares: curl before 8.4.0
+        # does not stop a body that declares no length. Sets kr_size, the bytes kept.
+        : > "$kr_tmp/status"
+        { download "$1" "$3" "$4"; printf '%s\n' "$?" > "$kr_tmp/status"; } | head -c "$(($3 + 1))" > "$2"
+        IFS= read -r kr_status < "$kr_tmp/status" || kr_status=
+        kr_size=$(wc -c < "$2" | awk '{ print $1 }')
+        case $kr_size in
+            '' | *[!0-9]*) refuse "cannot read the size of $2." ;;
+        esac
+        if [ "$kr_status" = 63 ] || [ "$kr_size" -gt "$3" ]; then
+            refuse "$5 is longer than $3 bytes. Nothing was unpacked or installed."
+        fi
+        [ "$kr_status" = 0 ] || refuse "cannot download $1"
     }
 
     say "A first install trusts $KR_SITE_URL and its TLS connection."
 
     # Everything that can be refused is refused before the first download.
-    if [ "$(id -u)" = 0 ]; then
-        refuse "this installer does not run as root. Make a user for KalaReach, sign in as that user and run the install command again:
-    useradd --create-home --shell /bin/bash kalareach && passwd kalareach
-    su - kalareach"
-    fi
-
     kr_system=$(uname -s 2>/dev/null) || kr_system=
     case $kr_system in
         Darwin) kr_os=darwin ;;
@@ -104,9 +119,18 @@ kr_install() {
         arm64 | aarch64) kr_cpu=aarch64 ;;
         *) refuse "this processor (${kr_machine:-unknown}) is not supported. The host runs on x86_64 and arm64." ;;
     esac
-    if [ "$kr_os" = darwin ] && [ "$kr_cpu" = x86_64 ] && [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then
-        say "This shell runs under Rosetta on an arm64 Mac: installing the arm64 host."
-        kr_cpu=aarch64
+    if [ "$kr_os" = darwin ] && [ "$kr_cpu" = x86_64 ]; then
+        # An arm64 Mac answers hw.optional.arm64 with 1 also to a shell that runs under Rosetta; an
+        # Intel Mac has no such value. A sysctl that answers nothing at all is no answer: refuse,
+        # and never take the Intel archive by default.
+        kr_arm=$(sysctl -n hw.optional.arm64 2>/dev/null) || {
+            sysctl -n hw.ncpu >/dev/null 2>&1 || refuse "cannot tell whether this shell runs under Rosetta: sysctl gives no answer."
+            kr_arm=0
+        }
+        if [ "$kr_arm" = 1 ]; then
+            say "This shell runs under Rosetta on an arm64 Mac: installing the arm64 host."
+            kr_cpu=aarch64
+        fi
     fi
 
     if [ "$kr_os" = darwin ]; then
@@ -137,7 +161,7 @@ kr_install() {
     fi
 
     kr_missing=
-    for kr_tool in curl tar gzip awk grep head mktemp mkdir wc find rm; do
+    for kr_tool in curl tar gzip awk grep head mktemp mkdir wc find rm chmod id sh; do
         command -v "$kr_tool" >/dev/null 2>&1 || kr_missing="$kr_missing $kr_tool"
     done
     if command -v sha256sum >/dev/null 2>&1; then
@@ -153,6 +177,23 @@ kr_install() {
         [ -x "$KR_CODESIGN" ] || kr_missing="$kr_missing $KR_CODESIGN"
     fi
     [ -z "$kr_missing" ] || refuse "these programs are missing:$kr_missing. Install them and run the install command again."
+
+    # The words for root come from the system found above.
+    kr_uid=$(id -u 2>/dev/null) || kr_uid=
+    case $kr_uid in
+        '' | *[!0-9]*) refuse "cannot tell which user this is: id -u gave no number." ;;
+    esac
+    if [ "$kr_uid" = 0 ]; then
+        if [ "$kr_os" = darwin ]; then
+            refuse "this installer does not run as root. Run it again without sudo, from a terminal of your own user. A Mac user is made in System Settings, under Users & Groups."
+        fi
+        refuse "this installer does not run as root. Run it again without sudo, signed in as the user who will use KalaReach.
+    If that user does not exist yet, make it as root:
+        useradd --create-home --shell /bin/bash kalareach && passwd kalareach
+    then sign in as it with a login that gives the user a session of its own: ssh kalareach@<this host>, or machinectl shell kalareach@
+    su - is not enough: it gives no runtime folder, so the user's service could not start."
+    fi
+
     case ${HOME:-} in
         /*) [ -d "$HOME" ] && [ -w "$HOME" ] || refuse "your home directory ($HOME) is not writable." ;;
         *) refuse "HOME is not set to an absolute path." ;;
@@ -161,9 +202,12 @@ kr_install() {
     if [ "$kr_os" = darwin ]; then
         kr_store="$HOME/Library/Application Support/KalaReach/host"
     else
+        # kr takes XDG_DATA_HOME whenever it is not empty; the installer takes it the same way, and
+        # a relative value would send the two to different places.
         case ${XDG_DATA_HOME:-} in
+            '') kr_store="$HOME/.local/share/kalareach/host" ;;
             /*) kr_store="$XDG_DATA_HOME/kalareach/host" ;;
-            *) kr_store="$HOME/.local/share/kalareach/host" ;;
+            *) refuse "XDG_DATA_HOME is set to a relative path ($XDG_DATA_HOME). The installer and kr would use two different places. Set it to an absolute path, or unset it, and run the install command again." ;;
         esac
     fi
 
@@ -174,14 +218,14 @@ kr_install() {
     kr_tmp=$(mktemp -d "$kr_tmp_parent/kalareach-install.XXXXXXXXXX") || refuse "cannot make a temporary folder in $kr_tmp_parent."
 
     # The pointer: the release, and for each target the archive's address, length and SHA-256.
-    fetch "$KR_SITE_URL" "$kr_tmp/latest.json" 65536 120
+    fetch "$KR_SITE_URL" "$kr_tmp/latest.json" 65536 120 'latest.json'
     kr_pointer="$kr_tmp/latest.json"
     expect "$(json_value "$kr_pointer" '' schema)" '^1$' 'the schema'
     unquote "$(json_value "$kr_pointer" '' release)"
     kr_release=$kr_unquoted
     expect "$kr_release" '^[0-9]+\.[0-9]+\.[0-9]+\+[0-9a-f]{12}$' 'the release'
     [ "${#kr_release}" -le 64 ] || refuse "latest.json: the release is not valid."
-    expect "$(json_value "$kr_pointer" '' sequence)" '^[0-9]{1,18}$' 'the sequence'
+    expect "$(json_value "$kr_pointer" '' sequence)" '^(0|[1-9][0-9]{0,17})$' 'the sequence'
     unquote "$(json_value "$kr_pointer" "$kr_target" url)"
     kr_url=$kr_unquoted
     kr_length=$(json_value "$kr_pointer" "$kr_target" length)
@@ -200,17 +244,9 @@ kr_install() {
     [ "$kr_url" = "$kr_archive_url" ] || refuse "the archive address in latest.json is not this release's address under $KR_RELEASE_BASE."
 
     say "Installing KalaReach $kr_release for $kr_target."
-    fetch "$kr_sums_url" "$kr_tmp/SHA256SUMS" 65536 120
-    # The archive is cut at the length that latest.json gives: curl refuses a longer one by its
-    # declared size, and head ends the stream one byte past that length, whatever the server declares.
-    kr_status=
-    { download "$kr_archive_url" "$kr_limit" 3600; printf '%s\n' "$?" > "$kr_tmp/status"; } | head -c "$((kr_limit + 1))" > "$kr_tmp/$kr_asset"
-    IFS= read -r kr_status < "$kr_tmp/status" || kr_status=
-    kr_size=$(wc -c < "$kr_tmp/$kr_asset" | awk '{ print $1 }')
-    if [ "$kr_status" = 63 ] || [ "$kr_size" -gt "$kr_limit" ]; then
-        refuse "the archive is longer than latest.json says ($kr_limit bytes). Nothing was unpacked or installed."
-    fi
-    [ "$kr_status" = 0 ] || refuse "cannot download $kr_archive_url"
+    fetch "$kr_sums_url" "$kr_tmp/SHA256SUMS" 65536 120 'the checksum file'
+    # The archive is cut at the length that latest.json gives (see fetch), and must have exactly it.
+    fetch "$kr_archive_url" "$kr_tmp/$kr_asset" "$kr_limit" 3600 'the archive'
     [ "$kr_size" = "$kr_limit" ] || refuse "the archive has $kr_size bytes, and latest.json says $kr_limit."
     kr_have=$(sha256_of "$kr_tmp/$kr_asset")
     kr_listed=$(awk -v name="$kr_asset" '$2 == name { n++; hash = $1 } END { if (n == 1) print hash }' "$kr_tmp/SHA256SUMS")
@@ -221,8 +257,8 @@ kr_install() {
     # A store that exists takes the archive through its own update, which checks it against the
     # root the store already holds.
     if [ -x "$kr_store/current/bin/kr" ]; then
-        say "Handing the archive to the update of the host in $kr_store."
-        "$kr_store/current/bin/kr" host update --archive "$kr_tmp/$kr_asset" || refuse "kr host update did not finish; the host in $kr_store is as it was."
+        say "Handing the archive to the update of the host in \"$kr_store\"."
+        "$kr_store/current/bin/kr" host update --archive "$kr_tmp/$kr_asset" || refuse "kr host update did not finish. Read the message of kr above and follow the recovery words in it before you run the install command again."
         cleanup
         say "The host is updated."
         return 0
@@ -232,7 +268,11 @@ kr_install() {
     kr_tree="$kr_tmp/unpacked/$kr_top"
     mkdir "$kr_tmp/unpacked" || refuse "cannot make a folder in $kr_tmp."
     tar -xzf "$kr_tmp/$kr_asset" -C "$kr_tmp/unpacked" || refuse "cannot unpack the archive."
-    [ -f "$kr_tree/bin/kr" ] && [ -f "$kr_tree/share/update-root.json" ] && [ ! -L "$kr_tree/share/update-root.json" ] || refuse "the archive does not hold bin/kr and share/update-root.json under $kr_top."
+    # No release holds a symbolic link: one refusal of every link in the unpacked tree, before
+    # anything of the tree is read or run.
+    kr_links=$(find "$kr_tmp/unpacked" -type l -print 2>/dev/null) || refuse "cannot read the unpacked archive."
+    [ -z "$kr_links" ] || refuse "the archive holds a symbolic link. Nothing was run."
+    [ -f "$kr_tree/bin/kr" ] && [ -f "$kr_tree/share/update-root.json" ] || refuse "the archive does not hold bin/kr and share/update-root.json under $kr_top."
 
     kr_root_have=$(sha256_of "$kr_tree/share/update-root.json")
     if [ "$kr_root_have" != "$KR_ROOT_SHA256" ]; then
@@ -241,23 +281,44 @@ kr_install() {
 
     if [ "$kr_os" = darwin ]; then
         kr_requirement=$(requirement "$KR_TEAM_ID")
-        kr_programs="$kr_tmp/programs"
-        find "$kr_tree" -type f -print | while IFS= read -r kr_file; do
-            case $(file -b "$kr_file") in
-                *Mach-O*) printf '%s\n' "$kr_file" ;;
-            esac
-        done > "$kr_programs"
-        grep -Fxq "$kr_tree/bin/kr" "$kr_programs" || refuse "bin/kr is not a program of the archive."
-        while IFS= read -r kr_file; do
-            if ! "$KR_CODESIGN" --verify --strict -R "$kr_requirement" "$kr_file" >/dev/null 2>&1; then
-                refuse "${kr_file#"$kr_tree"/} does not satisfy the signature requirement of team $KR_TEAM_ID. Nothing was run."
-            fi
-        done < "$kr_programs"
+        kr_kind=$(file -b "$kr_tree/bin/kr") || refuse "cannot examine bin/kr."
+        case $kr_kind in
+            *Mach-O*) ;;
+            *) refuse "bin/kr is not a program of the archive." ;;
+        esac
+        # Every regular file of the tree goes to the checking shell as an argument of find itself, so
+        # that no name is split and no status is lost: find fails where it cannot read a folder, the
+        # shell fails where file fails, and a Mach-O file that does not satisfy the requirement
+        # fails the shell. Any failure refuses.
+        # shellcheck disable=SC2016 # the checking shell expands its own variables
+        find "$kr_tree" -type f -exec sh -c '
+            codesign=$1
+            requirement=$2
+            shift 2
+            for item do
+                kind=$(file -b "$item") || exit 1
+                case $kind in
+                    *Mach-O*)
+                        "$codesign" --verify --strict -R "$requirement" "$item" >/dev/null 2>&1 || {
+                            printf "kalareach install: %s does not satisfy the signature requirement.\n" "$item" >&2
+                            exit 1
+                        }
+                        ;;
+                esac
+            done
+        ' sh "$KR_CODESIGN" "$kr_requirement" {} + || refuse "a program of the archive does not satisfy the signature requirement of team $KR_TEAM_ID, or the check could not be made. Nothing was run."
     fi
 
-    "$kr_tree/bin/kr" host install || refuse "kr host install did not finish."
+    kr_rc=0
+    "$kr_tree/bin/kr" host install || kr_rc=$?
+    case $kr_rc in
+        0) ;;
+        126) refuse "the temporary folder ($kr_tmp_parent) does not allow programs to run from it. Set TMPDIR to a folder in your home directory (for example mkdir \"\$HOME/tmp\" and TMPDIR=\"\$HOME/tmp\") and run the install command again." ;;
+        127) refuse "the program of the archive cannot run on this system." ;;
+        *) refuse "kr host install did not finish. Read the message of kr above." ;;
+    esac
     kr_kr="$kr_store/current/bin/kr"
-    [ -x "$kr_kr" ] || refuse "the install left no program at $kr_kr."
+    [ -x "$kr_kr" ] || refuse "the install left no program at \"$kr_kr\"."
     cleanup
 
     # kr setup needs the person's terminal, which this script's input (a pipe) is not.
@@ -265,7 +326,7 @@ kr_install() {
         say "Starting kr setup."
         exec "$kr_kr" setup < /dev/tty
     fi
-    say "The host is installed. To finish, run kr setup in a terminal: $kr_kr setup"
+    say "The host is installed. To finish, run kr setup in a terminal: \"$kr_kr\" setup"
 }
 
-kr_install
+{ kr_install; }
