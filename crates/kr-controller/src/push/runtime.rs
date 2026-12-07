@@ -461,6 +461,10 @@ impl DeliveryRuntime {
     /// Once, like the transport: the store is the composition root's decision. Returns false when
     /// one was already attached.
     pub fn attach_attention(&self, attention: Arc<crate::attention::AttentionModule>) -> bool {
+        // The same store says where a push leaves whether the wait it is for still stands.
+        let standing: Arc<dyn kr_delivery::signal_limits::SignalStanding> =
+            Arc::clone(&attention) as Arc<_>;
+        self.module.attach_standing(standing);
         self.attention.set(attention).is_ok()
     }
 

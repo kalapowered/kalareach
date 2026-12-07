@@ -5,12 +5,19 @@
 //! that ends and begins again is the same session using the same allowance, so a cycle of clears
 //! and sets never starts a count over. Repeats of an item count like any other push.
 //!
+//! A push is counted where it leaves the host, at the dispatch of the delivery pass, and not where
+//! it is decided: pushes that waited in the outbox for a transport go out together, and counting
+//! them when they were decided would let them past the limits.
+//!
 //! * at most [`SHORT_LIMIT`] pushes in any [`SHORT_WINDOW_MS`] and [`HOUR_LIMIT`] in an hour, for
 //!   every push a signal causes;
 //! * a finished turn has a cap of its own, [`DONE_HOUR_LIMIT`] an hour, inside those.
 //!
 //! A window is a closed span: a push counts until it is more than the window old, so one that was
 //! made exactly five minutes ago still counts, and so does one made exactly an hour ago.
+//!
+//! Every time here is a reading of the process's own steady clock, which cannot go back: a person
+//! or a time service who moves the wall clock neither empties a window nor stretches one.
 //!
 //! The counts are kept in memory. A restart of the host forgets them, which costs at most one more
 //! allowance of pushes for each session after a restart: the phone's own burst and hourly
@@ -57,11 +64,11 @@ struct Counted {
 }
 
 impl Counted {
-    fn forget_before(&mut self, now_ms: u64) {
+    fn forget_before(&mut self, steady_ms: u64) {
         for list in [&mut self.pushes, &mut self.done] {
             while list
                 .front()
-                .is_some_and(|at| now_ms.saturating_sub(*at) > HOUR_MS)
+                .is_some_and(|at| steady_ms.saturating_sub(*at) > HOUR_MS)
             {
                 list.pop_front();
             }
@@ -76,11 +83,12 @@ pub struct SignalLimits {
 }
 
 impl SignalLimits {
-    /// Decides one push for `session` at `now_ms`, and counts it when it is allowed.
-    pub fn admit(&mut self, session: SessionId, class: Class, now_ms: u64) -> bool {
+    /// Decides one push for `session` at `steady_ms`, a reading of the process's steady clock, and
+    /// counts it when it is allowed.
+    pub fn admit(&mut self, session: SessionId, class: Class, steady_ms: u64) -> bool {
         if !self.sessions.contains_key(&session) && self.sessions.len() >= MAX_SESSIONS {
             self.sessions.retain(|_, counted| {
-                counted.forget_before(now_ms);
+                counted.forget_before(steady_ms);
                 !counted.pushes.is_empty()
             });
             if self.sessions.len() >= MAX_SESSIONS {
@@ -88,11 +96,11 @@ impl SignalLimits {
             }
         }
         let counted = self.sessions.entry(session).or_default();
-        counted.forget_before(now_ms);
+        counted.forget_before(steady_ms);
         let recent = counted
             .pushes
             .iter()
-            .filter(|at| now_ms.saturating_sub(**at) <= SHORT_WINDOW_MS)
+            .filter(|at| steady_ms.saturating_sub(**at) <= SHORT_WINDOW_MS)
             .count();
         if recent >= SHORT_LIMIT
             || counted.pushes.len() >= HOUR_LIMIT
@@ -100,12 +108,39 @@ impl SignalLimits {
         {
             return false;
         }
-        counted.pushes.push_back(now_ms);
+        counted.pushes.push_back(steady_ms);
         if class == Class::Done {
-            counted.done.push_back(now_ms);
+            counted.done.push_back(steady_ms);
         }
         true
     }
+}
+
+/// One delivery that an agent's signal caused, as the dispatch asks about it where the push is to
+/// leave.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignalPush {
+    /// The attention item the push is about.
+    pub item: String,
+    /// The session whose allowance it uses.
+    pub session: SessionId,
+    /// When the condition the push is about was first seen, in UTC milliseconds: the occurrence
+    /// of the item. A wait that ended and began again is another occurrence.
+    pub first_seen_ms: u64,
+    /// Which cap of the session it counts against besides the common ones.
+    pub class: Class,
+}
+
+/// What the attention store says about the item of a signal's push at the moment the push is to
+/// leave.
+///
+/// A push is decided when its announcement is taken and may wait in the outbox for a transport, so
+/// what is true when it was decided may not be true when it goes: the wait may have been cleared,
+/// ended with the agent's turn, answered at the terminal or closed with its session.
+pub trait SignalStanding: std::fmt::Debug + Send + Sync {
+    /// Whether the item named `item` still stands as the occurrence first seen at
+    /// `first_seen_ms`, with its pushes still going to the owner's phones.
+    fn still_waits(&self, item: &str, first_seen_ms: u64) -> bool;
 }
 
 #[cfg(test)]
