@@ -315,6 +315,44 @@ pub fn this_process() -> std::result::Result<&'static Running, &'static InstallE
         .as_ref()
 }
 
+/// What this process runs, for a program that must answer by a deadline: as [`this_process`], but a
+/// release whose manifest another program holds exclusively, as a removal or a replacement does, is
+/// refused at once and never waited for.
+///
+/// The answer is not kept, and the hold it takes lasts as long as the returned value does. A later
+/// call of [`this_process`] takes the hold again, and this process's own hold lets it take that at
+/// once.
+///
+/// # Errors
+///
+/// As [`this_process`], and [`InstallError::Replaced`] for a release that is being removed or
+/// replaced at the moment of the call.
+pub fn this_process_without_waiting() -> Result<Running> {
+    let image = image_path().map_err(InstallError::Image)?;
+    match Placed::of(&image) {
+        Some(placed) if placed.place == Place::Versions && placed.in_bin => {
+            let release = placed
+                .release_directory_name
+                .to_str()
+                .and_then(|name| ReleaseName::new(name).ok())
+                .ok_or_else(|| InstallError::Replaced {
+                    path: placed.release_directory.clone(),
+                    reason: "is not named as a release is",
+                })?;
+            let hold = hold_unread_within(&placed.store, &release, Duration::ZERO)?;
+            let manifest = read_manifest(&hold, &placed.store.manifest(&release), &release)?;
+            Ok(Running::Installed(Box::new(Installed {
+                store: placed.store,
+                release,
+                manifest,
+                _hold: hold,
+            })))
+        }
+        // A build outside a store holds nothing, and every other place is refused without a wait.
+        _ => Running::of_image(&image),
+    }
+}
+
 /// Which environment this process's measurements are taken in: a released build, which runs from a
 /// release in the install store, or any other build. A host never reports a staging environment,
 /// which is a deployment of the service and not something a host is.
