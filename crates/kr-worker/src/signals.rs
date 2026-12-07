@@ -705,7 +705,8 @@ impl Agents {
 pub trait Processes {
     /// The parent of `child`, read from the kernel and checked, or none when it cannot be said.
     fn parent(&self, child: &ProcessStartIdentity) -> Option<ProcessStartIdentity>;
-    /// Whether `process` runs a shell.
+    /// Whether `process` runs one of the system's shells: its executable resolves to a file named in
+    /// the system's list of shells, whatever the executable is called.
     fn is_shell(&self, process: &ProcessStartIdentity) -> bool;
 }
 
@@ -753,14 +754,63 @@ impl Processes for Kernel {
         let Ok(pid) = u32::try_from(process.pid.get()) else {
             return false;
         };
-        crate::questions::binding::executable_of(pid)
-            .and_then(|path| {
-                std::path::Path::new(&path)
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-            })
-            .is_some_and(|name| matches!(name.as_str(), "sh" | "bash" | "dash" | "zsh" | "ksh"))
+        crate::questions::binding::executable_path_of(pid)
+            .and_then(|path| std::fs::canonicalize(path).ok())
+            .is_some_and(|path| system_shells().contains(&path))
     }
+}
+
+/// The shells the admission trusts where the system's own list cannot be read.
+#[cfg(unix)]
+const FIXED_SHELLS: &str = "/bin/sh\n/bin/bash\n/bin/dash\n/bin/zsh\n/bin/ksh\n\
+/usr/bin/sh\n/usr/bin/bash\n/usr/bin/dash\n/usr/bin/zsh\n/usr/bin/ksh\n";
+
+/// The most that is read of the system's list of shells.
+#[cfg(unix)]
+const SHELLS_FILE_LIMIT: u64 = 16 * 1024;
+
+/// The most lines of that list that are taken as shells.
+#[cfg(unix)]
+const SHELLS_LIMIT: usize = 64;
+
+/// The files that are the system's shells: the absolute lines of `/etc/shells`, each resolved to the
+/// file it names, or the fixed list where that file cannot be read. They are read once.
+#[cfg(unix)]
+fn system_shells() -> &'static [std::path::PathBuf] {
+    static SHELLS: std::sync::OnceLock<Vec<std::path::PathBuf>> = std::sync::OnceLock::new();
+    SHELLS.get_or_init(|| {
+        let text = read_bounded(std::path::Path::new("/etc/shells"))
+            .unwrap_or_else(|| FIXED_SHELLS.to_owned());
+        shells_of(&text)
+    })
+}
+
+/// At most [`SHELLS_FILE_LIMIT`] bytes of the file at `path`, as text, or none where it cannot be
+/// read.
+#[cfg(unix)]
+fn read_bounded(path: &std::path::Path) -> Option<String> {
+    use std::io::Read as _;
+
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(SHELLS_FILE_LIMIT)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// The files that the lines of a list of shells name: a line that starts with `/`, up to
+/// [`SHELLS_LIMIT`] of them, each resolved to the file it is. A comment, a relative path and a path
+/// that cannot be resolved name none.
+#[cfg(unix)]
+fn shells_of(text: &str) -> Vec<std::path::PathBuf> {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with('/'))
+        .take(SHELLS_LIMIT)
+        .filter_map(|line| std::fs::canonicalize(line).ok())
+        .collect()
 }
 
 #[cfg(test)]
@@ -1776,10 +1826,11 @@ mod tests {
         /// What each process of a tree runs. With a depth above nought it starts the same program
         /// one level down and waits for it; at nought it prints its own process number and becomes
         /// `cat`, which holds until the case closes its input. So the process at the bottom is the
-        /// one that prints, `depth` levels below the one the case started.
+        /// one that prints, `depth` levels below the one the case started. The levels under the
+        /// first run the program that `SH` names, `sh` where it is unset.
         const TREE: &str = r#"n=$1
 if [ "$n" -le 0 ]; then echo $$; exec cat; fi
-sh -c "$TREE" _ "$((n - 1))"; true"#;
+"${SH:-sh}" -c "$TREE" _ "$((n - 1))"; true"#;
 
         /// A tree of real processes: the top one is a child of the test program, and the one at
         /// the bottom, `depth` levels below it, is the process that would run a hook.
@@ -1791,7 +1842,18 @@ sh -c "$TREE" _ "$((n - 1))"; true"#;
 
         impl Tree {
             fn start(depth: u32) -> Self {
-                let mut top = Command::new("sh")
+                Self::start_under(depth, None)
+            }
+
+            /// As [`Tree::start`], with the levels under the top one run by `shell` where it is
+            /// given.
+            fn start_under(depth: u32, shell: Option<&std::path::Path>) -> Self {
+                let mut command = Command::new("sh");
+                match shell {
+                    Some(shell) => command.env("SH", shell),
+                    None => command.env_remove("SH"),
+                };
+                let mut top = command
                     .arg("-c")
                     .arg(TREE)
                     .arg("_")
@@ -1937,6 +1999,45 @@ sh -c "$TREE" _ "$((n - 1))"; true"#;
         }
 
         #[test]
+        fn a_helper_named_for_a_shell_in_a_private_folder_gains_no_link() {
+            // The hook is three levels under the program, so it counts only through a shell link.
+            // The control runs the system's own shell at each level; the helper is a copy of that
+            // shell that carries the name `bash` in a folder of the case's own.
+            let control = Tree::start_under(3, None);
+            let control_link = Kernel
+                .parent(&control.caller())
+                .expect("the hook has a parent");
+            assert!(
+                Kernel.is_shell(&control_link),
+                "the system's own shell is a shell"
+            );
+            let rig = Rig::new();
+            assert!(
+                blocked_from(&rig, &control.caller(), Look::Program(&control.program())),
+                "a hook through the system's shells counts"
+            );
+
+            let folder = tempfile::tempdir().expect("a folder");
+            let helper = folder.path().join("bash");
+            std::fs::copy("/bin/sh", &helper).expect("a copy of the system's shell");
+            let tree = Tree::start_under(3, Some(&helper));
+            let link = Kernel
+                .parent(&tree.caller())
+                .expect("the hook has a parent");
+            assert!(
+                !Kernel.is_shell(&link),
+                "a file that only carries a shell's name is no shell"
+            );
+            let rig = Rig::new();
+            assert!(
+                !blocked_from(&rig, &tree.caller(), Look::Program(&tree.program())),
+                "a hook through the helper does not count"
+            );
+            assert!(!rig.agents.holds_records());
+            assert_eq!(rig.drain(), []);
+        }
+
+        #[test]
         fn the_end_of_the_agent_process_ends_the_record_and_its_wait() {
             let mut tree = Tree::start(1);
             let rig = Rig::new();
@@ -1994,5 +2095,39 @@ sh -c "$TREE" _ "$((n - 1))"; true"#;
         for other in ["", "node", "2.1.295", "Claude", "the deploy key rotates"] {
             assert_eq!(product_of(other), None, "{other:?}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_list_of_shells_names_the_files_of_its_absolute_lines_and_takes_a_bounded_number() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let shell = folder.path().join("a-shell");
+        std::fs::write(&shell, b"").expect("a file");
+        let link = folder.path().join("a-link");
+        std::os::unix::fs::symlink(&shell, &link).expect("a link");
+        let resolved = std::fs::canonicalize(&shell).expect("the file resolves");
+
+        // A comment, a blank line, a relative path and a path with no file name no shell; a link
+        // names the file it leads to.
+        let text = format!(
+            "# shells\n\n  {}  \nrelative/shell\n{}\n/no/such/shell\n",
+            link.display(),
+            shell.display()
+        );
+        assert_eq!(shells_of(&text), [resolved.clone(), resolved]);
+
+        let many = format!("{}\n", shell.display()).repeat(SHELLS_LIMIT + 36);
+        assert_eq!(shells_of(&many).len(), SHELLS_LIMIT);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_list_of_shells_is_read_up_to_its_limit_and_no_further() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let long = folder.path().join("long");
+        let limit = usize::try_from(SHELLS_FILE_LIMIT).expect("the limit fits");
+        std::fs::write(&long, vec![b'/'; limit * 2]).expect("a file");
+        assert_eq!(read_bounded(&long).map(|text| text.len()), Some(limit));
+        assert_eq!(read_bounded(&folder.path().join("missing")), None);
     }
 }
