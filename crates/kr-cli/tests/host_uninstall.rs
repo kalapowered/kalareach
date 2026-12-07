@@ -20,7 +20,7 @@ mod user_manager;
 
 include!("support/update_harness.rs");
 
-use kr_cli::uninstall::{Remover, refusal};
+use kr_cli::uninstall::{Remover, Target, refusal, removal_line};
 
 /// What a command said, on standard error and on standard output.
 fn text(output: &Output) -> String {
@@ -271,7 +271,7 @@ const BLOCK: &str = "# >>> kalareach: kr on the search path >>>\nexport PATH=\"/
 
 /// the removers run in the order the design gives: the sessions, the login item and
 /// the service definition while the daemon runs, lingering, the daemon, the shell entry, the search
-/// path block, the terminal profile and the store.
+/// path block and the terminal profile.
 #[test]
 fn the_removers_run_in_the_order_of_the_design() {
     let names: Vec<&str> = Remover::ORDER
@@ -290,7 +290,6 @@ fn the_removers_run_in_the_order_of_the_design() {
             "search path block",
             "terminal profile",
             "state folders",
-            "release store",
         ]
     );
 }
@@ -300,6 +299,74 @@ fn the_removers_run_in_the_order_of_the_design() {
 fn root_is_refused_before_anything_is_read() {
     assert!(refusal(true).is_some(), "root is refused");
     assert!(refusal(false).is_none(), "a user is not");
+}
+
+/// the one function that makes a removal command prints the whole line for a path that a shell
+/// reads as one word (a space and a non-ASCII letter are allowed), and none for `/`, the home
+/// folder, a parent of it, a path with `..` in it, a trailing separator, a backslash, a quote, a
+/// `$`, a link, or a path of the wrong kind. The paths are real: a refusal is not for a path
+/// that is missing.
+#[test]
+fn a_removal_command_is_printed_only_for_a_path_that_is_safe_to_name() {
+    use std::os::unix::fs::symlink;
+    let host = Host::bare();
+    let root = host.scratch("table");
+    let home = root.join("home");
+    let folder = |name: &str| {
+        let path = root.join(name);
+        std::fs::create_dir_all(&path).expect("a folder");
+        path
+    };
+    std::fs::create_dir_all(&home).expect("the home folder");
+    let plain = folder("plain");
+    let file = root.join("a file");
+    std::fs::write(&file, "x").expect("a file");
+    let link = root.join("link");
+    symlink(&plain, &link).expect("a link");
+    let line = |path: &Path, target: Target| {
+        removal_line(path, &home, target).map(|command| command.as_str().to_owned())
+    };
+    let printed = |path: &Path| Some(format!("rm -rf -- '{}'", path.display()));
+    let spaced = folder("two words");
+    let accented = folder("caf\u{e9}");
+    assert_eq!(line(&plain, Target::Folder), printed(&plain));
+    assert_eq!(line(&spaced, Target::Folder), printed(&spaced));
+    assert_eq!(line(&accented, Target::Folder), printed(&accented));
+    assert_eq!(line(&file, Target::File), printed(&file));
+    for (name, path, target) in [
+        ("the root", PathBuf::from("/"), Target::Folder),
+        ("the home folder", home.clone(), Target::Folder),
+        ("a parent of the home folder", root.clone(), Target::Folder),
+        (
+            "a file where a folder is meant",
+            file.clone(),
+            Target::Folder,
+        ),
+        (
+            "a folder where a file is meant",
+            plain.clone(),
+            Target::File,
+        ),
+        ("a link", link.clone(), Target::Folder),
+        (
+            "a path with ..",
+            plain.join("..").join("plain"),
+            Target::Folder,
+        ),
+        (
+            "a trailing separator",
+            PathBuf::from(format!("{}/", plain.display())),
+            Target::Folder,
+        ),
+        ("a backslash", folder("back\\slash"), Target::Folder),
+        ("a single quote", folder("it's"), Target::Folder),
+        ("a dollar sign", folder("$HOME"), Target::Folder),
+        ("a line break", folder("two\nlines"), Target::Folder),
+        ("a missing path", root.join("missing"), Target::Folder),
+        ("a relative path", PathBuf::from("plain"), Target::Folder),
+    ] {
+        assert_eq!(line(&path, target), None, "no command for {name}");
+    }
 }
 
 /// every `kr` a case starts has the case's own folder as its whole search path: the folder holds
@@ -353,102 +420,39 @@ fn without_yes_the_plan_is_shown_and_nothing_changes() {
     );
 }
 
-/// a full run removes the store through a copy outside it, keeps the person's data,
-/// says where it is, and leaves no copy behind; a second run finds nothing to do and says so.
+/// a full run deletes no folder: the store and its releases stay as they were, the person's data
+/// stays, and the end says where the programs stand and prints the one command that removes them.
 #[test]
-fn a_full_run_removes_the_store_by_a_copy_and_keeps_the_data() {
+fn a_full_run_deletes_no_folder_and_prints_the_command_for_the_programs() {
     let world = World::new();
     std::fs::create_dir_all(world.state_root()).expect("the state root");
     std::fs::write(world.state_root().join("pairings.keep"), "kept").expect("a data file");
+    let root = world.host.store.root().display().to_string();
     let removed = world.run(&world.installed_kr(), &["host", "uninstall", "--yes"]);
     assert!(removed.status.success(), "{}", text(&removed));
+    assert!(world.host.store.is_store(), "the store stays whole");
     assert!(
-        !world.host.store.root().exists(),
-        "the store is gone: {}",
-        text(&removed)
+        world
+            .host
+            .store
+            .release_directory(world.first.name())
+            .is_dir(),
+        "the release stays"
     );
     assert!(
         world.state_root().join("pairings.keep").is_file(),
         "the person's data stays"
     );
     assert!(
-        text(&removed).contains("Your data stays in"),
-        "{}",
+        text(&removed).contains(&format!("rm -rf -- '{root}'")),
+        "the command that removes the programs is printed: {}",
         text(&removed)
     );
     let copies = std::fs::read_dir(world.temporary())
         .expect("the temporary folder")
         .flatten()
         .count();
-    assert_eq!(copies, 0, "the copy removed its own file and folder");
-
-    let again = world.run(&World::loose_kr(), &["host", "uninstall", "--yes"]);
-    assert!(again.status.success(), "{}", text(&again));
-    assert!(
-        text(&again).contains("finds nothing to do"),
-        "{}",
-        text(&again)
-    );
-}
-
-/// a release that another process holds stays, is named, and the command fails; the
-/// other release goes. The holder is the case's own lock on the release's manifest.
-#[test]
-fn a_release_that_another_process_holds_stays_and_is_named() {
-    let world = World::new();
-    let second = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
-    world.host.put(&second);
-    let manifest = std::fs::File::open(world.host.store.manifest(second.name())).expect("opens");
-    rustix::fs::flock(&manifest, rustix::fs::FlockOperation::NonBlockingLockShared)
-        .expect("the case holds the release");
-    let removed = world.run(&world.installed_kr(), &["host", "uninstall", "--yes"]);
-    assert!(
-        !removed.status.success(),
-        "a release stays: {}",
-        text(&removed)
-    );
-    assert!(
-        text(&removed).contains(second.name().as_str()),
-        "the release that stays is named: {}",
-        text(&removed)
-    );
-    assert!(world.host.store.release_directory(second.name()).is_dir());
-    assert!(
-        !world
-            .host
-            .store
-            .release_directory(world.first.name())
-            .exists(),
-        "the release nothing held is gone"
-    );
-    assert!(world.host.store.is_store(), "the store stays whole");
-    drop(manifest);
-}
-
-/// a folder for the copy that cannot be made says so, removes nothing of the store,
-/// and a second run finishes the removal.
-#[test]
-fn a_second_run_finishes_what_a_run_that_could_not_hand_over_left() {
-    let world = World::new();
-    let mut command = world.command(&world.installed_kr(), &["host", "uninstall", "--yes"]);
-    command.env("TMPDIR", world.host.tree.root().join("no-such-folder"));
-    let first = finish_within(command.spawn().expect("starts"), Duration::from_secs(300));
-    assert!(!first.status.success(), "{}", text(&first));
-    assert!(
-        world.host.store.is_store(),
-        "the store is whole: {}",
-        text(&first)
-    );
-    assert!(
-        world
-            .host
-            .store
-            .release_directory(world.first.name())
-            .is_dir()
-    );
-    let second = world.run(&world.installed_kr(), &["host", "uninstall", "--yes"]);
-    assert!(second.status.success(), "{}", text(&second));
-    assert!(!world.host.store.root().exists(), "{}", text(&second));
+    assert_eq!(copies, 0, "no copy of the program was made");
 }
 
 /// the search path block goes and every other line of the profile stays.
@@ -683,29 +687,6 @@ fn lingering_is_offered_only_where_setup_turned_it_on_and_never_taken_without_a_
     assert!(!record.exists(), "the record is taken away with it");
 }
 
-/// What `kr host uninstall` says when the call that replaces the process fails with `error`, the
-/// path of the copy it was to start, and the temporary folder the copy was made in. The case gives
-/// the one call that replaces the process: no real refusal by a folder is made.
-fn handed_over_failing_with(
-    world: &World,
-    error: std::io::ErrorKind,
-) -> (String, PathBuf, PathBuf) {
-    let image = world.host.scratch("image").join("kr");
-    std::fs::write(&image, b"the bytes of a program").expect("a stand-in for the program");
-    let temporary = world.temporary();
-    let mut copy = None;
-    let said =
-        kr_cli::uninstall::hand_over(&world.host.store, &[], &image, &temporary, &mut |command| {
-            copy = Some(PathBuf::from(command.get_program()));
-            std::io::Error::from(error)
-        });
-    (
-        kr_client::Said::said(&said).to_string(),
-        copy.expect("the copy was to be started"),
-        temporary,
-    )
-}
-
 /// a person's data stays without `--purge` and its typed word; with both, exactly the folders that
 /// are listed go and nothing else, and the key store is said to be left alone.
 #[tokio::test(flavor = "multi_thread")]
@@ -803,46 +784,4 @@ async fn purge_deletes_exactly_the_listed_folders_and_only_on_the_typed_word() {
             .create(folder)
             .expect("a folder put back");
     }
-}
-
-/// a copy that a folder will not run is said so, the cure is named, the copy and its folder are
-/// removed, and the store is whole.
-#[test]
-fn a_copy_that_a_folder_refuses_to_run_is_said_and_the_store_stays_whole() {
-    let world = World::new();
-    let (said, copy, temporary) =
-        handed_over_failing_with(&world, std::io::ErrorKind::PermissionDenied);
-    assert!(said.contains("forbids running programs"), "{said}");
-    assert!(said.contains("TMPDIR"), "{said}");
-    assert!(!copy.exists(), "the copy is removed");
-    assert!(
-        !copy.parent().expect("the copy's folder").exists(),
-        "and so is its folder"
-    );
-    assert_eq!(
-        std::fs::read_dir(&temporary).expect("reads").count(),
-        0,
-        "nothing is left in the temporary folder"
-    );
-    assert!(world.host.store.is_store(), "the store is whole");
-    assert!(
-        world
-            .host
-            .store
-            .release_directory(world.first.name())
-            .is_dir()
-    );
-}
-
-/// a copy that fails to start for another reason names no cure that does not apply, and the
-/// store is whole.
-#[test]
-fn a_copy_that_fails_to_start_for_another_reason_names_no_wrong_cure() {
-    let world = World::new();
-    let (said, copy, _) = handed_over_failing_with(&world, std::io::ErrorKind::NotFound);
-    assert!(!said.contains("forbids running programs"), "{said}");
-    assert!(!said.contains("TMPDIR"), "{said}");
-    assert!(said.contains("second run finishes the store"), "{said}");
-    assert!(!copy.exists(), "the copy is removed");
-    assert!(world.host.store.is_store(), "the store is whole");
 }
