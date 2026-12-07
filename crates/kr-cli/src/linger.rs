@@ -174,6 +174,20 @@ pub fn refusal(uid: u32) -> Option<Shown> {
     })
 }
 
+/// Why a command that sets up `what` for the user `uid` does not run, where it does not: such a
+/// setting is the user's own, and root is refused before the command selects an environment, takes
+/// a lock or writes anything.
+#[must_use]
+pub fn own_user_only(what: &'static str, uid: u32) -> Option<Shown> {
+    (uid == 0).then(|| {
+        shown!(
+            "{} is set for your own user, never as root: run this again as the user the host \
+             belongs to",
+            what
+        )
+    })
+}
+
 /// Runs `kr host linger`.
 ///
 /// # Errors

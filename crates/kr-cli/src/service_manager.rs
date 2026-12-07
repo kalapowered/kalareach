@@ -416,7 +416,7 @@ pub fn boot_report(environment: &EnvironmentPaths) -> Option<crate::output::Docu
         return None;
     }
     let keys = Keys::of(environment);
-    let refusal = boot_refusal(kr_ipc::paths::current_uid(), true, keys);
+    let refusal = boot_refusal(crate::linger::account_number(), true, keys);
     Some(
         crate::output::Document::new()
             .with("keys", keys.word())
@@ -1105,7 +1105,7 @@ pub fn install(
     permit.require(&WRITTEN)?;
     if boot
         && let Some(why) = boot_refusal(
-            kr_ipc::paths::current_uid(),
+            crate::linger::account_number(),
             cfg!(target_os = "linux"),
             Keys::of(environment),
         )
