@@ -5237,7 +5237,10 @@ test.describe("the phone's inbox and tab count at a person's own text size", () 
         page
       }) => {
         await onPhone(page, surface, seen)
+        // The inbox opens on what waits; "All" adds every other kind, so every kind is measured.
+        await page.getByRole('button', { name: 'All', exact: true }).click()
         await page.locator('.m-row').first().waitFor()
+        await page.locator('.nu-card, .nu-line').first().waitFor()
         const placed = await page.evaluate(() => {
           const main = document.querySelector<HTMLElement>('.m-main')
           if (main === null) throw new Error('the shell has no main area')
@@ -5245,7 +5248,7 @@ test.describe("the phone's inbox and tab count at a person's own text size", () 
           const frame = main.getBoundingClientRect()
           const left = frame.left + parseFloat(style.paddingLeft)
           const right = frame.right - parseFloat(style.paddingRight)
-          const rows = Array.from(document.querySelectorAll<HTMLElement>('.m-row')).map((row) => {
+          const rows = Array.from(document.querySelectorAll<HTMLElement>('.m-row, .nu-card, .nu-line')).map((row) => {
             const box = row.getBoundingClientRect()
             return { left: box.left, right: box.right }
           })
