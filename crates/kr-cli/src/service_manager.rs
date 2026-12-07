@@ -280,6 +280,95 @@ impl Definition {
 /// The text the boot choice adds to the end of a unit: fixed words and nothing else.
 pub const BOOT_SECTION: &str = "\n[Install]\nWantedBy=default.target\n";
 
+/// The file in an environment's state directory that records the link the enable of the boot
+/// choice made, beside the definition's record. Its own file, so that the definition's record keeps
+/// its form.
+#[cfg(target_os = "linux")]
+pub const LINK_RECORD_FILE: &str = "controller-service-link.json";
+
+/// The version of the link's record.
+#[cfg(target_os = "linux")]
+const LINK_RECORD_VERSION: u32 = 1;
+
+/// The folder beside a unit's file that holds the link which an enable of [`BOOT_SECTION`] makes:
+/// the install section's one fixed target is `default.target`, so there is one link and one place.
+#[cfg(target_os = "linux")]
+const WANTS_FOLDER: &str = "default.target.wants";
+
+/// The one link that the enable of the boot choice made: where it is and which unit file it
+/// names. It counts only while it fits the definition's record, and only that link is ever removed
+/// by it; a link the enable did not make, or one that was there before, is nobody's to remove but
+/// the person's.
+#[cfg(target_os = "linux")]
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LinkRecord {
+    version: u32,
+    unit: PathBuf,
+    link: PathBuf,
+}
+
+#[cfg(target_os = "linux")]
+impl LinkRecord {
+    fn path(environment: &EnvironmentPaths) -> PathBuf {
+        environment.state_dir().join(LINK_RECORD_FILE)
+    }
+
+    /// What the file holds, where it is there and is one this release wrote.
+    fn read(environment: &EnvironmentPaths) -> Option<Self> {
+        let bytes = kr_ipc::paths::read_owner_only_file(&Self::path(environment), READ_LIMIT)
+            .ok()
+            .flatten()?;
+        serde_json::from_slice::<Self>(&bytes)
+            .ok()
+            .filter(|record| record.version == LINK_RECORD_VERSION)
+    }
+
+    fn write(environment: &EnvironmentPaths, unit: &Path, link: &Path) -> Result<()> {
+        let record = Self {
+            version: LINK_RECORD_VERSION,
+            unit: unit.to_path_buf(),
+            link: link.to_path_buf(),
+        };
+        let contents = serde_json::to_vec_pretty(&record).map_err(|error| {
+            CliError::Other(shown!(
+                "the record of the enable's link could not be written: {}",
+                Shown::json(&error)
+            ))
+        })?;
+        kr_ipc::paths::write_owner_only_file(&Self::path(environment), &contents)
+            .map_err(CliError::Ipc)
+    }
+
+    fn delete(environment: &EnvironmentPaths) -> Result<()> {
+        let path = Self::path(environment);
+        match std::fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(CliError::Ipc(kr_ipc::IpcError::io("remove", &path, error))),
+        }
+    }
+
+    /// Whether the record fits the definition's record: it names the unit file that record names
+    /// now, and its path still is a link to that file.
+    fn fits(&self, record: &Record) -> bool {
+        self.unit == record.path && points_at(&self.link, &record.path)
+    }
+}
+
+/// Where the enable of the unit at `unit` makes its link.
+#[cfg(target_os = "linux")]
+fn link_for(unit: &Path) -> Option<PathBuf> {
+    Some(unit.parent()?.join(WANTS_FOLDER).join(unit.file_name()?))
+}
+
+/// Whether `link` is a link that points at the file `unit`.
+#[cfg(target_os = "linux")]
+fn points_at(link: &Path, unit: &Path) -> bool {
+    std::fs::symlink_metadata(link).is_ok_and(|metadata| metadata.file_type().is_symlink())
+        && std::fs::read_link(link).is_ok_and(|target| target == unit || same_file(&target, unit))
+}
+
 /// What the store's record says about where this host keeps its keys, as the boot choice reads it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Keys {
@@ -1057,6 +1146,8 @@ pub fn install(
         )));
     }
     let place = Place::Derived(&expected.path);
+    // What taking back an earlier enable has to say.
+    let mut link_notes: Vec<Shown> = Vec::new();
     let before = state(&expected.path, record.as_ref(), &expected);
     let refused =
         |state: State| {
@@ -1081,7 +1172,7 @@ pub fn install(
             // An enable the old unit made is taken back while that unit still stands, when the
             // new one does not carry the choice.
             if record.boots() && !expected.boots() {
-                disable_boot(record)?;
+                link_notes.extend(disable_boot(environment, record)?.unwrap_or_default());
             }
             // The file is moved aside and checked once it is out of the way, so a file changed
             // since it was read above goes back rather than being replaced.
@@ -1114,7 +1205,7 @@ pub fn install(
         }
         (State::Outdated, None) => return Err(refused(State::Foreign)),
     }
-    let mut notes = Vec::new();
+    let mut notes: Vec<Line> = told(link_notes).collect();
     // The job the earlier definition was loaded as, in a domain this one is not loaded into, is
     // left to its domain; the person is told what it is doing.
     if let Some(record) = &record
@@ -1126,7 +1217,21 @@ pub fn install(
     notes.extend(platform::take(&expected)?);
     #[cfg(target_os = "linux")]
     if expected.boots() {
-        platform::enable(&expected).map_err(CliError::HostUnavailable)?;
+        // The link this enable makes is the one thing kr takes back: it is recorded only where it
+        // is new and points at this unit's file, whatever the enable came to. One that was there
+        // before, or points elsewhere, is not kr's.
+        let link = link_for(&expected.path);
+        let existed = link
+            .as_deref()
+            .is_some_and(|link| std::fs::symlink_metadata(link).is_ok());
+        let enabled = platform::enable(&expected);
+        if let Some(link) = link
+            && !existed
+            && points_at(&link, &expected.path)
+        {
+            LinkRecord::write(environment, &expected.path, &link)?;
+        }
+        enabled.map_err(CliError::HostUnavailable)?;
         notes.extend(told(vec![Shown::said(
             "the unit is enabled: the user's service manager starts the daemon when that manager \
              starts, at boot where lingering is on (kr host linger shows it) and at login otherwise",
@@ -1136,27 +1241,63 @@ pub fn install(
 }
 
 /// Takes back the enable that the boot choice made, while the unit's file is still exactly what kr
-/// wrote: the manager reads the file's install section to know what to take back. Says whether it
-/// did. A record without the choice, and a file changed since, are none of its business, and the
-/// enable stays as it is.
+/// wrote: it removes the one link that the enable made, by the link's own record. Gives what a
+/// person should know where it did, and none where it did not. A record without the choice, and a
+/// file changed since, are none of its business, and the enable stays as it is.
 ///
 /// # Errors
 ///
-/// Returns [`CliError::HostUnavailable`] when the manager did not take the enable back, with the
-/// file and the record left as they were so that the command can be run again.
-fn disable_boot(record: &Record) -> Result<bool> {
+/// Returns [`CliError::HostUnavailable`] when the link could not be removed or the manager not
+/// told, with the file and the record left as they were so that the command can be run again.
+fn disable_boot(environment: &EnvironmentPaths, record: &Record) -> Result<Option<Vec<Shown>>> {
     if !record.boots() || !moved_is(&record.path, &record.contents) {
-        return Ok(false);
+        return Ok(None);
     }
     #[cfg(target_os = "linux")]
     {
-        platform::disable(record).map_err(CliError::HostUnavailable)?;
-        Ok(true)
+        take_back_link(environment, record)
+            .map(Some)
+            .map_err(CliError::HostUnavailable)
     }
     #[cfg(not(target_os = "linux"))]
     {
-        Ok(false)
+        let _ = environment;
+        Ok(None)
     }
+}
+
+/// Removes the one link the enable made, where the link's record fits the definition's record, and
+/// has the manager read its units again. The manager's own `disable` is never asked: it removes
+/// every link of the unit, also one that someone else added. A record that does not fit removes
+/// nothing, and is deleted, with a sentence that says what was found.
+#[cfg(target_os = "linux")]
+fn take_back_link(
+    environment: &EnvironmentPaths,
+    record: &Record,
+) -> std::result::Result<Vec<Shown>, Shown> {
+    let Some(recorded) = LinkRecord::read(environment) else {
+        return Ok(Vec::new());
+    };
+    let failed = |error: CliError| shown!("{}", error);
+    if !recorded.fits(record) {
+        LinkRecord::delete(environment).map_err(failed)?;
+        return Ok(vec![shown!(
+            "the record of the enable's link did not fit the unit {} (it names another unit file, \
+             or its path is no link to this one), so nothing was removed by it and the record is \
+             deleted",
+            record.target_said()
+        )]);
+    }
+    std::fs::remove_file(&recorded.link).map_err(|error| {
+        shown!(
+            "the link {} could not be removed: {}",
+            Shown::root(&recorded.link),
+            Shown::io(&error)
+        )
+    })?;
+    platform::reread()?;
+    LinkRecord::delete(environment).map_err(failed)?;
+    Ok(Vec::new())
 }
 
 /// Publishes a definition where none is, and never over one that appeared meanwhile.
@@ -1196,6 +1337,9 @@ pub struct Removal {
 /// Returns [`CliError::Usage`] when the record cannot be read, and what failed while removing.
 pub fn remove(environment: &EnvironmentPaths, _held: &Lock) -> Result<Removal> {
     let Some(record) = Record::read(environment).map_err(CliError::Usage)? else {
+        #[cfg(target_os = "linux")]
+        return forget_link_without_unit(environment);
+        #[cfg(not(target_os = "linux"))]
         return Ok(Removal::default());
     };
     // Said whole where it is the file this installation writes the definition to, which is where
@@ -1205,12 +1349,14 @@ pub fn remove(environment: &EnvironmentPaths, _held: &Lock) -> Result<Removal> {
     let mut removal = Removal::default();
     // The enable of the boot choice is taken back first, while the unit's file still stands.
     #[cfg(target_os = "linux")]
-    if !disable_boot(&record)? && record.boots() {
-        removal.notes.extend(told(vec![shown!(
+    match disable_boot(environment, &record)? {
+        Some(taken) => removal.notes.extend(told(taken)),
+        None if record.boots() => removal.notes.extend(told(vec![shown!(
             "the unit {} was changed after kr wrote it, so its enable is left as it is: \
              systemctl --user disable takes it back",
             record.target_said()
-        )]));
+        )])),
+        None => {}
     }
     let changed =
         Shown::said("it was changed after kr wrote it, so it is no longer kr's to remove");
@@ -1235,6 +1381,21 @@ pub fn remove(environment: &EnvironmentPaths, _held: &Lock) -> Result<Removal> {
         .map_err(|error| CliError::Ipc(kr_ipc::IpcError::io("remove", &record_file, error)))?;
     removal.removed.push(record_file);
     removal.notes.extend(told(platform::forget(&record)));
+    Ok(removal)
+}
+
+/// What removing does where there is no record of a unit: a record of a link with no record of the
+/// unit names nothing that kr may remove, so it is deleted, with a sentence that says so.
+#[cfg(target_os = "linux")]
+fn forget_link_without_unit(environment: &EnvironmentPaths) -> Result<Removal> {
+    let mut removal = Removal::default();
+    if LinkRecord::read(environment).is_some() {
+        LinkRecord::delete(environment)?;
+        removal.notes.extend(told(vec![Shown::said(
+            "a record of an enable's link was found with no record of the unit, so nothing was \
+             removed by it and the record is deleted",
+        )]));
+    }
     Ok(removal)
 }
 
@@ -2876,14 +3037,11 @@ mod platform {
         .map(|_| ())
     }
 
-    /// Takes back the enable [`enable`] made. The unit's file is still in its place, which is how
-    /// the manager finds what to take back.
-    pub(super) fn disable(record: &Record) -> std::result::Result<(), Shown> {
-        succeeded(
-            &["disable", &record.target()],
-            &shown!("systemctl --user disable {}", record.target_said()),
-        )
-        .map(|_| ())
+    /// Has the user manager read its units again, after the link [`enable`] made was removed. The
+    /// manager's own `disable` is never asked: it removes every link of the unit, also one that
+    /// someone else added.
+    pub(super) fn reread() -> std::result::Result<(), Shown> {
+        reload()
     }
 
     /// What the user manager still holds of a definition kr is removing, told rather than changed:
