@@ -4,8 +4,9 @@
  * gives the written address, in both engines the page runs in, and not "reach dot kala dot to"
  * beside it.
  *
- * KR-REQ-11.48: the phone's Computers screen says which service pairing codes go through, and the
- * Sync service page of its Advanced settings says which service syncs this device.
+ * KR-REQ-11.48: the phone's Computers screen says which service pairing codes go through when it is
+ * one of the person's own, and the Sync service page of its Advanced settings says which service
+ * syncs this device.
  */
 
 import { expect, test, type Page } from '@playwright/test'
@@ -17,14 +18,32 @@ async function openAdvancedPage(page: Page, row: string): Promise<void> {
   await page.getByTestId(row).click()
 }
 
-for (const [screen, tab, address, holder, sentence, open] of [
-  ['Computers', 'hosts', 'pairing-service', 'p', 'Codes go through reach.kala.to', undefined],
+/** Sets the pairing service to one of the person's own, which the Computers screen then names. */
+async function usePairingServiceOfOwn(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    window.krTestHost?.setPairing({
+      origin: { origin: 'https://pair.example.org', host: 'pair.example.org', is_default: false }
+    })
+  })
+}
+
+for (const [screen, tab, address, holder, sentence, spoken, open] of [
+  [
+    'Computers',
+    'hosts',
+    'pairing-service',
+    'p',
+    'Codes go through pair.example.org',
+    'pair dot example dot org',
+    usePairingServiceOfOwn
+  ],
   [
     'Sync service page',
     'attention',
     'sync-service-address',
     '.ms-row-value',
     'reach.kala.to',
+    'reach dot kala dot to',
     (page: Page) => openAdvancedPage(page, 'settings-advanced-sync')
   ]
 ] as const) {
@@ -33,7 +52,7 @@ for (const [screen, tab, address, holder, sentence, open] of [
       await page.setViewportSize({ width: 390, height: 844 })
       await page.goto(`/harness.html?surface=ios&tab=${tab}`)
       await expect(page.locator('.m-shell')).toBeVisible()
-      await open?.(page)
+      await open(page)
       const written = page.getByTestId(address)
       await expect(written).toBeVisible()
       // The selection a drag across the whole sentence makes, as the browser would copy it.
@@ -49,7 +68,7 @@ for (const [screen, tab, address, holder, sentence, open] of [
         return { copied: selection.toString().trim(), all: paragraph.textContent ?? '' }
       }, holder)
       // The words for a screen reader are in the sentence, so that a copy without them is the rule's doing.
-      expect(seen.all, 'the sentence holds the address as words').toContain('reach dot kala dot to')
+      expect(seen.all, 'the sentence holds the address as words').toContain(spoken)
       expect(seen.copied).toBe(sentence)
     })
   })
