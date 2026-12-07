@@ -89,7 +89,6 @@ pub enum Command {
     #[command(hide = true)]
     Restore(RestoreArguments),
     /// Commands that agents run inside their sessions.
-    #[command(hide = true)]
     Agent(AgentArguments),
     /// Wait for a command in a session to finish, and say how it ended.
     #[command(hide = true)]
