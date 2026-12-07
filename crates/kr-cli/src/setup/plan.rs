@@ -503,7 +503,10 @@ fn prepare_directory(state_root: &Path) -> Result<Option<Shown>, Shown> {
             why
         )
     };
-    let metadata = match std::fs::symlink_metadata(state_root) {
+    // The path's own last name is judged: a name that ends in a separator would lead through a link
+    // to its target, and hide the link.
+    let own_name: PathBuf = state_root.components().collect();
+    let metadata = match std::fs::symlink_metadata(&own_name) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             kr_ipc::paths::create_dir_all_owner_only(state_root).map_err(|error| {
                 shown!(
