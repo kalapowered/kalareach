@@ -280,7 +280,7 @@ async fn the_commands_install_report_and_remove_the_skill_at_both_scopes() {
     let installed_project = setup.skill(&[&["install"][..], &in_project[..]].concat());
     // The copy of `kr` this test runs is not a release of an install store, so no hook line can
     // name it for good: the install writes no hook element and says so in words about the hooks,
-    // which is why the user-scope installation is not finished. Codex has no hook yet.
+    // which is why the user-scope installation is not finished. A project scope has no hook.
     assert_eq!(installed_user["install"]["finished"], false);
     let hook_notes = installed_user["install"]["unresolved"]
         .as_array()
