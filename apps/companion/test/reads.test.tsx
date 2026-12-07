@@ -548,7 +548,7 @@ describe("the phone's lists show their newest read", () => {
     await answer(held, 1)
     await answer(held, 0)
     expect(titles()).toEqual(['studio · macOS'])
-    expect(screen.queryByText('The hosts could not be read')).toBeNull()
+    expect(screen.queryByText('The computers could not be read')).toBeNull()
   })
 
   it('keeps the newer failure over an older host list that answers after it', async () => {
@@ -563,12 +563,12 @@ describe("the phone's lists show their newest read", () => {
     await made(held, 2)
 
     await answer(held, 1)
-    expect(screen.getByText('The hosts could not be read')).toBeInTheDocument()
+    expect(screen.getByText('The computers could not be read')).toBeInTheDocument()
     await answer(held, 0)
-    expect(screen.getByText('The hosts could not be read')).toBeInTheDocument()
+    expect(screen.getByText('The computers could not be read')).toBeInTheDocument()
     expect(titles()).toEqual([])
     // A read that failed is not a read still under way.
-    expect(screen.queryByText('Reading the hosts…')).toBeNull()
+    expect(screen.queryByText('Reading the computers…')).toBeNull()
   })
 
   it('takes nothing in from a host list that answers after the list has gone', async () => {
