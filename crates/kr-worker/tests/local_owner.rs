@@ -4094,24 +4094,10 @@ fn host_event_kinds_after_a_failed_command(wired: &Wired) -> Vec<String> {
     }
 }
 
-/// A caller the worker finds outside the session is refused the signal by name, and nothing is
-/// recorded or journaled for it. The control: the same call from a process the broker places
-/// inside the session is taken (and ignored, since that process is not the foreground program or
-/// its child), so the refusal is the binding's and not the request's.
+/// Makes the broker take the test program's own process for an application it found running in
+/// the session, so that a signal from it is a call from inside the session.
 #[cfg(unix)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_signal_from_a_caller_outside_the_session_is_refused_and_changes_nothing() {
-    let wired = wired("sleep 120").await;
-    let params = a_wait(&wired);
-
-    let answer = send_a_signal(&wired, &params).await;
-    assert!(
-        answer.is_err(),
-        "a caller outside the session is refused, not taken: {answer:?}"
-    );
-    let refused = answer.expect_err("refused");
-    assert_eq!(refused.code, ErrorCode::NotInKrSession, "{refused:?}");
-
+fn adopt_the_test_process(wired: &Wired) {
     let profile = kr_protocol::broker::LaunchProfile {
         profile_id: kr_protocol::ids::LaunchProfileId::new("lp-signal-caller").expect("valid"),
         environment_id: wired.environment_id,
@@ -4138,6 +4124,27 @@ async fn a_signal_from_a_caller_outside_the_session_is_refused_and_changes_nothi
             None,
         )
         .expect("the broker takes this process for an application it found running");
+}
+
+/// A caller the worker finds outside the session is refused the signal by name, and nothing is
+/// recorded or journaled for it. The control: the same call from a process the broker places
+/// inside the session is taken (and ignored, since that process is not the foreground program or
+/// its child), so the refusal is the binding's and not the request's.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_signal_from_a_caller_outside_the_session_is_refused_and_changes_nothing() {
+    let wired = wired("sleep 120").await;
+    let params = a_wait(&wired);
+
+    let answer = send_a_signal(&wired, &params).await;
+    assert!(
+        answer.is_err(),
+        "a caller outside the session is refused, not taken: {answer:?}"
+    );
+    let refused = answer.expect_err("refused");
+    assert_eq!(refused.code, ErrorCode::NotInKrSession, "{refused:?}");
+
+    adopt_the_test_process(&wired);
     let taken = send_a_signal(&wired, &params)
         .await
         .expect("a caller inside the session is taken");
@@ -4153,6 +4160,77 @@ async fn a_signal_from_a_caller_outside_the_session_is_refused_and_changes_nothi
             .iter()
             .any(|kind| kind == kr_worker::journal::AGENT_SIGNAL),
         "no signal row was journaled: {kinds:?}"
+    );
+    wired.close();
+}
+
+/// The call of a signal is kept in the worker's database as the action's intent. The intent holds
+/// the call's conversation digest and no byte of the wait's key, and a malformed call is refused
+/// before anything of it is kept.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_stored_intent_of_a_signal_holds_its_conversation_digest_and_no_byte_of_its_key() {
+    /// A digest whose 32 bytes are all different, so that no byte pattern of one is a part of another.
+    fn digest_from(first: u8) -> [u8; 32] {
+        std::array::from_fn(|place| first + u8::try_from(place).expect("a small place"))
+    }
+    /// Whether `blob` holds `digest` as its raw bytes or as lower-case or upper-case hexadecimal text.
+    fn holds(blob: &[u8], digest: &[u8; 32]) -> bool {
+        let lower: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+        let upper = lower.to_uppercase();
+        [digest.as_slice(), lower.as_bytes(), upper.as_bytes()]
+            .iter()
+            .any(|form| blob.windows(form.len()).any(|window| window == *form))
+    }
+
+    let wired = wired("sleep 120").await;
+    adopt_the_test_process(&wired);
+    let (source, key, refused_source) = (digest_from(0x10), digest_from(0x40), digest_from(0x70));
+
+    let mut call = a_wait(&wired);
+    call.source = Digest256::from_bytes(source);
+    call.key = Nullable::some(Digest256::from_bytes(key));
+    send_a_signal(&wired, &call)
+        .await
+        .expect("a caller inside the session is taken");
+
+    // A blocked call with no key is malformed: it is refused, and its digest is kept nowhere.
+    let mut malformed = a_wait(&wired);
+    malformed.source = Digest256::from_bytes(refused_source);
+    malformed.key = Nullable::null();
+    let refused = send_a_signal(&wired, &malformed).await;
+    assert!(
+        refused.is_err(),
+        "a malformed signal is refused: {refused:?}"
+    );
+
+    let store =
+        rusqlite::Connection::open(wired._temp.environment().journal_database(wired.session_id))
+            .expect("the session's journal");
+    let intents: Vec<Vec<u8>> = store
+        .prepare("SELECT intent FROM receipts WHERE method = ?1")
+        .expect("the receipts are read")
+        .query_map(["agent.signal.set"], |row| row.get::<_, Vec<u8>>(0))
+        .expect("the intents are read")
+        .map(|intent| intent.expect("an intent"))
+        .take(8)
+        .collect();
+    assert_eq!(
+        intents.len(),
+        1,
+        "the call that was taken is kept, the one that was refused is not"
+    );
+    assert!(
+        holds(&intents[0], &source),
+        "the conversation digest is kept, and this search finds a digest in the form it is kept in"
+    );
+    assert!(
+        !holds(&intents[0], &key),
+        "no byte of the wait's key is kept"
+    );
+    assert!(
+        !holds(&intents[0], &refused_source),
+        "a refused call leaves nothing of its text"
     );
     wired.close();
 }
