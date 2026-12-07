@@ -1,0 +1,79 @@
+# The tester update
+
+A host from a tester build updates with one command, `kr host update`, and hears that a newer
+release exists from one line after a command. This page says where the host looks, what it checks
+and what it never takes on trust. The update's own steps, and the signed manifest they check, are
+the ones [Updating a host](updates.md) describes.
+
+## The pointer
+
+A tester release publishes one small file, `latest.json`, beside the install script. It names the
+newest release, its sequence, and for each target the address, the length and the SHA-256 of the
+archive. The file is a hint with no signature: it can hide a newer release, and it cannot make a
+host take code that the release keys did not sign.
+
+Only a tester build holds the address of the pointer. A tester cut sets the variable
+`KR_TESTER_POINTER_ADDRESS` in its build environment to `https://reach.kala.to/tester/latest.json`.
+Every other build holds none: it reads nothing, prints no notice, and `kr doctor` says that the
+build holds no update pointer.
+
+The reader is strict. It refuses a file longer than 65,536 bytes, a member that is not `schema`,
+`release`, `sequence` or `targets`, a release name that is not `<version>+<twelve hexadecimal
+digits>`, a target that is missing, repeated or out of its place, a length outside 1 to
+1,073,741,824 bytes, a digest that is not 64 lower-case hexadecimal digits, and an archive address
+that is not exactly the one the release has under the fixed base,
+`https://github.com/kalapowered/kalareach/releases/download`.
+
+## `kr host update`
+
+With no `--archive`, and no `updates.source` in the configuration document, a tester build reads
+the pointer. A document that names a channel keeps reading that channel, and an automatic update
+takes only a channel.
+
+1. The pointer names a release that is not above the current one: the command says that the host is
+   current, asks for no archive and changes nothing. A pointer cannot take a host back.
+2. Otherwise the host downloads the archive for its own target. The address is `https` and under
+   the fixed base. The download follows exactly one redirect, to any `https` host, because the
+   digest and the signed manifest vouch for the bytes and not for the host that serves them. It
+   keeps the limits of the update channel's reads: the time of the whole download and the silence
+   inside it, the free space, and the proxy that the configuration document names.
+3. The download stops at the length that the pointer gives. An archive that is longer is cut where
+   it passes that length and refused, and nothing of it is unpacked. One that is shorter is refused
+   too.
+4. The archive's SHA-256 is compared with the pointer's before anything is unpacked.
+5. The archive goes through the steps of `kr host update --archive`, which check the signed
+   manifest against the update root this host holds, every file, the system and the programs.
+6. Once the manifest is verified, its release, sequence and target must be the ones the pointer
+   named, or the update is refused before the store admits anything.
+
+`kr host update --check` takes the same steps as far as the check and installs nothing.
+
+## The daily notice
+
+After a command that a person ran at a terminal, a tester build reads the pointer at most once a
+day, in the command's own process and for at most two seconds, and prints one line when the pointer
+names a release above the one that runs:
+
+```text
+A newer KalaReach host is out (0.2.0+0123456789ab). Run: kr host update
+```
+
+The read happens only when both standard output and standard error are terminals, and never with
+`--json`, for a protocol command, or after `kr host update`. A failed read is not tried again until
+the next day. The notice's record is a file in the `update-notice` folder of the host's state
+directory, and no update decision reads it.
+
+The read tells the site two things: the network address the request comes from, and the time of the
+request. It sends a fixed `User-Agent`, `kalareach-update`, with no version and no other
+identifier. Nothing is read before the person was told: `kr setup` says so, and a host that was
+installed without setup prints the same words on its first run and reads nothing in that run.
+
+Two things stop every read:
+
+- `updates.check` set to `off` in the configuration document, which reads `daily` when it is
+  absent. `kr host update --policy` leaves it as it is.
+- `KR_NO_UPDATE_CHECK` set in the environment to anything but nothing or `0`.
+
+`kr doctor` has one line, `update-check`, with the state of the read: no pointer in the build, the
+read turned off by the value or the variable, the person not yet told, or the last read and
+whether it named a newer release. The line asks no one.
