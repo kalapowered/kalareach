@@ -69,10 +69,13 @@ pub enum Command {
     /// Inspect or change this host's own settings.
     Host(HostArguments),
     /// Set this host up after its first install: one guided run that checks the system, puts `kr`
-    /// on the search path, sets up the shell, chooses how the host starts, joins the network and
-    /// offers to connect the agents it finds. Each step can be skipped, and a second run says what
-    /// is already done. `--json` is a form of output, not a dry run: it needs `--yes`, then does
-    /// the steps whose default answer is yes and prints one document.
+    /// on the search path, sets up the shell, chooses how the host starts, joins the network,
+    /// starts the host's daemon, offers to have the host start by itself when you sign in or when
+    /// the system starts (and on Linux to turn lingering on for that), offers to keep a laptop
+    /// awake, and offers to connect the agents it finds. Each of those offers has its own question,
+    /// and its answer is no unless you say yes. Each step can be skipped, and a second run says
+    /// what is already done. `--json` is a form of output, not a dry run: it needs `--yes`, then
+    /// does the steps whose default answer is yes and prints one document.
     Setup(SetupArguments),
     /// Set up the managed shell integration, or report what it is.
     Shell(ShellArguments),
@@ -1676,13 +1679,16 @@ pub enum HostCommand {
 /// `kr setup`.
 #[derive(Args)]
 pub struct SetupArguments {
-    /// Skip one step: `check`, `path`, `shell`, `startup`, `network`, `login`, `start`, `agents`,
-    /// `terminal` or `pair`. May be given more than once.
+    /// Skip one step: `check`, `path`, `shell`, `startup`, `network`, `login`, `start`, `boot`,
+    /// `linger`, `power`, `agents`, `terminal` or `pair`. May be given more than once.
     #[arg(long = "skip", value_name = "STEP")]
     pub skip: Vec<String>,
     /// Ask nothing: take the default answer to every question, and stop before the step that needs
-    /// a person at the keyboard. The global `--json` needs it: `--json` alone is refused, and
-    /// `--json --yes` does the steps and prints one document.
+    /// a person at the keyboard. A yes covers the path, the shell, the standalone start, the
+    /// network, the start of the daemon now and the agents. It never covers the login item, the
+    /// boot start, lingering, the stay-awake setting or the terminal profiles: each of those needs
+    /// its own yes. The global `--json` needs it: `--json` alone is refused, and `--json --yes`
+    /// does the steps and prints one document.
     #[arg(long)]
     pub yes: bool,
 }
