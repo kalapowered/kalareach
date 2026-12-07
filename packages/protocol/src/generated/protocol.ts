@@ -213,7 +213,7 @@ export type ActorId = string
 /**
  * What changed in an agent's record, as the host journals it.
  */
-export type AgentSignalChange = 'working' | 'waiting' | 'done' | 'idle' | 'ended'
+export type AgentSignalChange = 'working' | 'waiting' | 'done' | 'idle' | 'ended' | 'attended'
 /**
  * The agents whose hooks the host takes a signal from, and the products it names in its own
  * words.
@@ -6070,7 +6070,7 @@ export interface AgentSignalNotice {
   /**
    * What changed.
    */
-  change: 'working' | 'waiting' | 'done' | 'idle' | 'ended'
+  change: 'working' | 'waiting' | 'done' | 'idle' | 'ended' | 'attended'
   process: ProcessStartIdentity
   /**
    * The product the worker's name for the foreground program belongs to, where the host's own
@@ -6082,6 +6082,18 @@ export interface AgentSignalNotice {
    * A 32-byte SHA-256 digest. On the wire it is a CBOR byte string; in JSON it is unpadded base64url.
    */
   source: string
+  /**
+   * Whether a terminal attachment that can give input was open when the change was recorded.
+   * A wait that begins with one open is pushed only after a grace, and a finished turn is
+   * pushed only when no such terminal has had input lately. Absent from the wire when false.
+   */
+  terminal?: boolean
+  /**
+   * Whether a person's local input reached the session within the last
+   * [`TYPED_WINDOW_MS`] milliseconds when the change was recorded. Absent from the wire when
+   * false.
+   */
+  typed?: boolean
 }
 /**
  * The foreground program the record is keyed by, with its start identity.
