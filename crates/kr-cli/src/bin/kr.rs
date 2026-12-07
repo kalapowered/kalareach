@@ -84,6 +84,18 @@ fn command() -> ExitCode {
     if json || protocol_asked_for() {
         output::claim_for_a_document_or_protocol();
     }
+    // Root is refused for `kr host uninstall` before anything else: before the release is
+    // inspected, before the security library starts and before any path is discovered.
+    #[cfg(unix)]
+    if let Some(why) = kr_cli::uninstall::refusal_at_the_start() {
+        let failure = CliError::Usage(why);
+        if json {
+            output::document(&report::failure(&failure));
+        } else {
+            report::failed(&failure);
+        }
+        return ExitCode::from(failure.exit_code());
+    }
     // Before anything a release could matter to: a command of an installed release holds that
     // release for as long as it runs, and does not run at all once the release is being removed.
     if let Err(error) = kr_ipc::install::this_process() {

@@ -12,7 +12,7 @@ use kr_shell_integration::host::startup::{EntryRecord, HomeLayout};
 use kr_shell_integration::host::terminal_profile::record::ProfileRecord;
 
 use super::sessions::{Live, Others};
-use super::{Remover, path_block, refusal, remains, sessions};
+use super::{Remover, path_block, records, remains, sessions};
 use crate::cli::{
     LoginItemCommand, TerminalProfileArguments, TerminalProfileCommand, TerminalProfileRemove,
     UninstallArguments,
@@ -107,11 +107,6 @@ fn this_store() -> Option<Store> {
     own.or_else(|| Store::default_root().map(Store::at).filter(Store::is_store))
 }
 
-/// Whether this process runs as root.
-fn running_as_root() -> bool {
-    rustix::process::geteuid().is_root()
-}
-
 /// Says the command's own last line, and ends the run with a failure where something stays.
 fn finish(json: bool, result: &'static str, line: &Shown, failed: bool) -> Completion {
     if json {
@@ -140,10 +135,7 @@ pub(super) async fn remove_host(
     arguments: &UninstallArguments,
     json: bool,
 ) -> Result<Completion> {
-    // Before anything is read, looked for or removed.
-    if let Some(why) = refusal(running_as_root()) {
-        return Err(CliError::Usage(why));
-    }
+    // Root was refused before this, at the start of the program.
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .filter(|home| home.is_absolute() && home.parent().is_some())
@@ -256,8 +248,9 @@ async fn take_out(
                 }
             }
         }
-        Remover::LoginItem => {
-            match login_item::run(host.paths, &LoginItemCommand::Remove, host.json) {
+        Remover::LoginItem => match records::login_item(host.paths, &host.home) {
+            Err(why) => account.refused(why),
+            Ok(()) => match login_item::run(host.paths, &LoginItemCommand::Remove, host.json) {
                 Ok(Completion::Done) => {}
                 Ok(_) => account.refused(Shown::said(
                     "the login item stays, as said above. Run this again, or run: kr host \
@@ -267,16 +260,19 @@ async fn take_out(
                     &error,
                     "The login item stays. Run this again, or run: kr host login-item remove",
                 ),
+            },
+        },
+        Remover::ServiceDefinition => match records::service_definition(host.paths, &host.home) {
+            Err(why) => account.refused(why),
+            Ok(()) => {
+                if let Err(error) = service_definition(host, account) {
+                    account.failed(
+                        &error,
+                        "The service definition stays. Run this again when the cause is gone.",
+                    );
+                }
             }
-        }
-        Remover::ServiceDefinition => {
-            if let Err(error) = service_definition(host, account) {
-                account.failed(
-                    &error,
-                    "The service definition stays. Run this again when the cause is gone.",
-                );
-            }
-        }
+        },
         Remover::Lingering => {
             if let Err(error) = lingering(host, account) {
                 account.failed(
@@ -286,14 +282,17 @@ async fn take_out(
             }
         }
         Remover::Daemon => return stop_daemon(host, account).await,
-        Remover::ShellEntry => {
-            if let Err(error) = shell_entry(host, account) {
-                account.failed(
-                    &error,
-                    "The shell entry stays. Run this again, or run: kr shell remove",
-                );
+        Remover::ShellEntry => match records::shell_entries(host.paths, &host.home) {
+            Err(why) => account.refused(why),
+            Ok(()) => {
+                if let Err(error) = shell_entry(host, account) {
+                    account.failed(
+                        &error,
+                        "The shell entry stays. Run this again, or run: kr shell remove",
+                    );
+                }
             }
-        }
+        },
         Remover::PathBlock => match path_block::take_out(host.paths.state_root(), &host.home) {
             path_block::Taken::Nothing => {}
             path_block::Taken::Out(file) => {
@@ -304,6 +303,10 @@ async fn take_out(
             }
         },
         Remover::TerminalProfile => {
+            if let Err(why) = records::terminal_profiles(host.paths, &host.home) {
+                account.refused(why);
+                return Flow::Go;
+            }
             let arguments = TerminalProfileArguments {
                 command: TerminalProfileCommand::Remove(TerminalProfileRemove {
                     terminal: None,
