@@ -759,6 +759,65 @@ fn a_waiting_agent_raises_an_urgent_item_and_its_settle_ends_that_item_alone() {
         .expect("a settle of an item nobody raised is no fault");
 }
 
+/// A wait that stands when its session closes ends with it, as an approval does, though no settle
+/// row ever came: the worker of a session that was killed writes none. What had been decided to
+/// announce is not left to be taken, nothing more of the session is read, and another session's
+/// wait stands.
+#[test]
+fn a_waiting_agent_ends_with_its_session_when_no_settle_row_ever_came() {
+    let waiting = |in_session: u8, sequence: u64| {
+        SourceEvent::new(
+            EventCursor::in_session(session(in_session), AttentionSource::HostEvents, sequence),
+            TimestampMs::new(NOON + sequence * 1_000),
+            EventKind::AgentWaiting {
+                session_id: session(in_session),
+                pid: 41,
+                start_value: 9,
+                source: "aa".to_owned(),
+                product: "Claude Code".to_owned(),
+            },
+        )
+    };
+    let mut attention = engine();
+    for in_session in [1, 2] {
+        attention
+            .apply(&waiting(in_session, 1), reading(1_000))
+            .expect("the store records the decision");
+    }
+    assert_eq!(whole_inbox(&attention).len(), 2, "a wait in each session");
+
+    let outcomes = attention
+        .finalise(session(1), reading(2_000))
+        .expect("the store records the end");
+    let ended = outcomes
+        .iter()
+        .filter(|outcome| matches!(outcome, Outcome::Ended { .. }))
+        .count();
+    assert_eq!(ended, 1, "the wait of the closed session ends with it");
+    let left = whole_inbox(&attention);
+    assert_eq!(left.len(), 1, "the other session's wait stands");
+    assert_eq!(left[0].session_id.0, Some(session(2)));
+    let to_take = attention
+        .take_announcements(&|_| true)
+        .expect("the announcements");
+    assert!(
+        to_take
+            .iter()
+            .all(|announcement| announcement.session_id != Some(session(1))),
+        "nothing of the closed session is left to push"
+    );
+    assert_eq!(to_take.len(), 1, "the other session's push is still owed");
+
+    let late = attention
+        .apply(&waiting(1, 2), reading(3_000))
+        .expect("the store records the decision");
+    assert!(
+        late.is_empty(),
+        "a later row of a closed session changes nothing"
+    );
+    assert_eq!(whole_inbox(&attention).len(), 1);
+}
+
 #[test]
 fn a_command_that_succeeded_raises_nothing() {
     let mut attention = engine();
