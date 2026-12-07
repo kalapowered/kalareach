@@ -950,11 +950,13 @@ impl Engine {
 
     /// Ends the live conditions of a session that has closed.
     ///
-    /// A pending approval, a pending question and its reminder leave the inbox as
-    /// [`Outcome::Ended`]: a closed session's request can no longer be answered, and the closure is
-    /// a fact the host holds rather than something read from a gap. Nothing about how the request
-    /// would have been answered is inferred. A request ends when the session it names has ended, and
-    /// when the session whose records it came from has, because no answer can arrive from either.
+    /// A pending approval, a pending question and its reminder, and an agent that waits, leave the
+    /// inbox as [`Outcome::Ended`]: a closed session's request can no longer be answered, and the
+    /// closure is a fact the host holds rather than something read from a gap. Nothing about how
+    /// the request would have been answered is inferred. A request ends when the session it names
+    /// has ended, and when the session whose records it came from has, because no answer can
+    /// arrive from either. A wait ends here whether or not its worker wrote a last row, since a
+    /// worker that was killed writes none.
     /// Review work, failed commands, notices and gaps stay: completed work awaiting review outlives
     /// the session that produced it. Records of the session that arrive afterwards change nothing.
     /// Ending a session twice changes nothing the second time.
@@ -970,6 +972,7 @@ impl Engine {
                         AttentionRule::PendingApproval
                             | AttentionRule::PendingInput
                             | AttentionRule::InputIdleReminder
+                            | AttentionRule::AgentWaiting
                     )
             })
             .map(|item| item.key.clone())
