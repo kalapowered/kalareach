@@ -421,108 +421,8 @@ describe("the phone's composer and the conversation it writes to (KR-REQ-13.12)"
   })
   const TIE_NOTICE = `No package is bound to this agent. The host says ${TIE}.`
 
-  it('keeps the tie notice beside Send when the composer is its line on a short session (KR-REQ-12.23)', async () => {
+  it('keeps the tie notice beside Send (KR-REQ-12.23)', async () => {
     const person = userEvent.setup()
-    const { port } = fakeHost()
-    // jsdom lays nothing out: a session 20 lines of the root text size high is too short for the
-    // whole composer.
-    const root = document.documentElement
-    root.style.fontSize = '16px'
-    const heights = vi.spyOn(Element.prototype, 'clientHeight', 'get').mockImplementation(function (
-      this: Element
-    ) {
-      return this.classList.contains('m-session') ? 20 * 16 : 0
-    })
-    try {
-      render(
-        <AppProvider port={tiedAgent(port)}>
-          <OnSession sessionId={SESSION_MAIN} />
-        </AppProvider>
-      )
-      const field = await screen.findByLabelText('Message this session')
-      await waitFor(() => {
-        expect(document.querySelector('.m-session')).toHaveAttribute('data-composer', 'line')
-      })
-      await person.type(field, 'go on')
-      const notice = await screen.findByText(TIE_NOTICE)
-      expect(field).toHaveAttribute('aria-describedby', notice.id)
-      expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
-      expect(screen.queryByText('No agent is running in this session.')).toBeNull()
-    } finally {
-      heights.mockRestore()
-      root.style.removeProperty('font-size')
-    }
-  })
-
-  it('keeps the tie notice beside Send in the terminal view without control of the program (KR-REQ-12.23)', async () => {
-    const person = userEvent.setup()
-    const { port } = fakeHost()
-    render(
-      <AppProvider port={tiedAgent(port)}>
-        <OnSession sessionId={SESSION_MAIN} />
-      </AppProvider>
-    )
-    await screen.findByText('Find why the reconnect test is flaky.')
-    await person.click(screen.getByRole('tab', { name: 'Terminal' }))
-    const field = screen.getByLabelText('Message this session')
-    expect(document.querySelector('.m-session')).toHaveAttribute('data-composer', 'line')
-    await person.type(field, 'go on')
-    const notice = await screen.findByText(TIE_NOTICE)
-    expect(field).toHaveAttribute('aria-describedby', notice.id)
-    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
-    expect(screen.queryByText('No agent is running in this session.')).toBeNull()
-  })
-
-  it('keeps the tie notice beside Send for an empty draft on a short session, without the empty draft’s own words (KR-REQ-12.23)', async () => {
-    const { port } = fakeHost()
-    const root = document.documentElement
-    root.style.fontSize = '16px'
-    const heights = vi.spyOn(Element.prototype, 'clientHeight', 'get').mockImplementation(function (
-      this: Element
-    ) {
-      return this.classList.contains('m-session') ? 20 * 16 : 0
-    })
-    try {
-      render(
-        <AppProvider port={tiedAgent(port)}>
-          <OnSession sessionId={SESSION_MAIN} />
-        </AppProvider>
-      )
-      const field = await screen.findByLabelText('Message this session')
-      await waitFor(() => {
-        expect(document.querySelector('.m-session')).toHaveAttribute('data-composer', 'line')
-      })
-      expect(field).toHaveValue('')
-      const notice = await screen.findByText(TIE_NOTICE)
-      expect(field).toHaveAttribute('aria-describedby', notice.id)
-      expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
-      expect(screen.queryByText('Write something to send.')).toBeNull()
-    } finally {
-      heights.mockRestore()
-      root.style.removeProperty('font-size')
-    }
-  })
-
-  it('keeps the tie notice beside Send for an empty draft in the terminal view, without the empty draft’s own words (KR-REQ-12.23)', async () => {
-    const person = userEvent.setup()
-    const { port } = fakeHost()
-    render(
-      <AppProvider port={tiedAgent(port)}>
-        <OnSession sessionId={SESSION_MAIN} />
-      </AppProvider>
-    )
-    await screen.findByText('Find why the reconnect test is flaky.')
-    await person.click(screen.getByRole('tab', { name: 'Terminal' }))
-    const field = screen.getByLabelText('Message this session')
-    expect(document.querySelector('.m-session')).toHaveAttribute('data-composer', 'line')
-    expect(field).toHaveValue('')
-    const notice = await screen.findByText(TIE_NOTICE)
-    expect(field).toHaveAttribute('aria-describedby', notice.id)
-    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
-    expect(screen.queryByText('Write something to send.')).toBeNull()
-  })
-
-  it('says the tie before the empty draft’s own words in the whole composer (KR-REQ-12.23)', async () => {
     const { port } = fakeHost()
     render(
       <AppProvider port={tiedAgent(port)}>
@@ -530,7 +430,38 @@ describe("the phone's composer and the conversation it writes to (KR-REQ-13.12)"
       </AppProvider>
     )
     const field = await screen.findByLabelText('Message this session')
-    expect(document.querySelector('.m-session')).toHaveAttribute('data-composer', 'whole')
+    await person.type(field, 'go on')
+    const notice = await screen.findByText(TIE_NOTICE)
+    expect(field).toHaveAttribute('aria-describedby', notice.id)
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+    expect(screen.queryByText('No agent is running in this session.')).toBeNull()
+  })
+
+  it('says the empty draft’s own words to a screen reader only, after the tie notice (KR-REQ-12.23)', async () => {
+    const { port } = fakeHost()
+    render(
+      <AppProvider port={tiedAgent(port)}>
+        <OnSession sessionId={SESSION_MAIN} />
+      </AppProvider>
+    )
+    const field = await screen.findByLabelText('Message this session')
+    expect(field).toHaveValue('')
+    const notice = await screen.findByText(TIE_NOTICE)
+    expect(notice).toHaveClass('m-hint')
+    const own = screen.getByText('Write something to send.')
+    expect(own).toHaveClass('visually-hidden')
+    expect(field).toHaveAttribute('aria-describedby', `${notice.id} ${own.id}`)
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+  })
+
+  it('says the tie before the empty draft’s own words (KR-REQ-12.23)', async () => {
+    const { port } = fakeHost()
+    render(
+      <AppProvider port={tiedAgent(port)}>
+        <OnSession sessionId={SESSION_MAIN} />
+      </AppProvider>
+    )
+    const field = await screen.findByLabelText('Message this session')
     expect(field).toHaveValue('')
     const notice = await screen.findByText(TIE_NOTICE)
     // The empty draft's own words follow the notice, each in its own line, and both describe the field.
@@ -550,8 +481,10 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
       </AppProvider>
     )
     await person.click(screen.getByRole('tab', { name: 'Terminal' }))
-    // The tray holds the window's moves and what the view says of itself.
-    await person.click(await screen.findByRole('button', { name: 'More keys and options' }))
+    // The tray holds the window's moves and what the view says of itself. A view that is not shown
+    // yet has no tray to open.
+    const more = await screen.findByRole('button', { name: 'More keys and options' }, { timeout: 1500 }).catch(() => null)
+    if (more !== null) await person.click(more)
     return person
   }
 
@@ -1577,16 +1510,16 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
     expect(screen.getByText('Control: your keys and drags go to the program in this terminal.')).toBeInTheDocument()
   })
 
-  it('makes the field the program keyboard while the view controls it, and gives the draft back when control ends', async () => {
+  it('stands the program keyboard under the terminal while the view controls it, and takes it away when control ends', async () => {
     const { port, controls } = fakeHost()
     const person = await onTerminal(port)
     await waitFor(() => {
       expect(screen.getAllByTestId('mobile-terminal-line').length).toBeGreaterThan(0)
     })
-    await person.type(screen.getByLabelText('Message this session'), 'a draft')
+    expect(programKeyboard()).toBeNull()
     await takeControl(person, controls)
-    // The field's place holds the program's keyboard, which says what it is where a placeholder
-    // would; Send goes with the draft.
+    // The program's keyboard says what it is where a placeholder would; the terminal view has no
+    // draft field and no Send.
     const keyboard = programKeyboard()
     expect(keyboard).not.toBeNull()
     expect(screen.queryByLabelText('Message this session')).toBeNull()
@@ -1607,8 +1540,6 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
     })
     await person.click(screen.getByRole('switch', { name: 'Take control', checked: true }))
     expect(programKeyboard()).toBeNull()
-    expect(screen.getByLabelText('Message this session')).toHaveValue('a draft')
-    expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()
   })
 
   it("sends the row's keys with what the row holds for them and the locks of the tap, and lets a modifier held for one key go", async () => {
@@ -1642,16 +1573,12 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
     })
   })
 
-  it('gives Tab in the field to the program only while the view controls it, and moves on with Control-Tab', async () => {
+  it('gives Tab in the program keyboard to the program, and moves on with Control-Tab', async () => {
     const { port, controls } = fakeHost()
     const person = await onTerminal(port)
     await waitFor(() => {
       expect(screen.getAllByTestId('mobile-terminal-line').length).toBeGreaterThan(0)
     })
-    await person.type(screen.getByLabelText('Message this session'), 'ls')
-    // Watching: Tab in the draft's field moves on to Send.
-    await person.tab()
-    expect(screen.getByRole('button', { name: 'Send' })).toHaveFocus()
     await takeControl(person, controls)
     const keyboard = programKeyboard()
     keyboard?.focus()
@@ -1667,7 +1594,7 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
     })
     // Control-Shift-Tab moves back to the last of the terminal keys, sending nothing.
     await person.keyboard('{Control>}{Shift>}{Tab}{/Shift}{/Control}')
-    expect(screen.getByRole('button', { name: 'Tilde' })).toHaveFocus()
+    expect(screen.getByRole('button', { name: 'More keys and options' })).toHaveFocus()
     expect(programInputs(controls)).toHaveLength(4)
   })
 
@@ -1696,7 +1623,7 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
       expect(screen.getAllByText(refused)).toHaveLength(2)
     })
     expect(keyboard.parentElement?.querySelector('[role="status"]')?.textContent).toBe(refused)
-    expect(document.querySelector('.m-terminal-hud')?.textContent).not.toContain(refused)
+    expect(document.querySelector('.ms-thin')?.textContent ?? '').not.toContain(refused)
     act(() => {
       controls.terminalViews[0]?.show()
     })

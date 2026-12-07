@@ -106,7 +106,7 @@ for (const size of SIZES) {
       await expect(banner).toBeVisible()
       await expect(banner).toContainText('This share ended')
       await expect(page.getByText('Find why the reconnect test is flaky.')).toBeVisible()
-      await expect(page.getByRole('button', { name: 'Send' })).toBeDisabled()
+      await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeDisabled()
       await expect(page.getByTestId('standing-status')).toContainText('This share ended')
 
       const across = await page.evaluate(() => ({
@@ -257,7 +257,7 @@ test.describe('where the focus goes', () => {
   test('moves to the banner when the control it was on is turned off', async ({ page }) => {
     await openSession(page, 1, shareOf())
     await page.getByLabel('Message this session').fill('hello')
-    const send = page.getByRole('button', { name: 'Send' })
+    const send = page.getByRole('button', { name: 'Send', exact: true })
     await send.focus()
     await expect(send).toBeFocused()
     await say(page, { state: 'ended', reason: 'revoked' })

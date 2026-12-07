@@ -19,7 +19,7 @@ const SESSION = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 async function openSession(page: Page, surface: 'ios' | 'android', width = 390): Promise<void> {
   await page.setViewportSize({ width, height: 844 })
   await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
-  await expect(page.getByRole('group', { name: 'Add an attachment' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Attach a photo or file' })).toBeVisible()
 }
 
 /** The system's text size as the page is given it: a multiple of the default, set before the page loads. */
