@@ -1702,8 +1702,10 @@ pub struct UninstallArguments {
     /// End the live sessions first. Without it, live sessions stop the removal.
     #[arg(long)]
     pub end_sessions: bool,
-    /// Also delete the state and runtime directories and the host's platform-store items. The
-    /// host's pairings and keys go with them.
+    /// Also delete the state and runtime folders of each environment, which the command lists by
+    /// path before you type the word `purge`. The host's pairings and the keys it keeps in a
+    /// folder go with them. The system's key store is not touched: the command says what may stay
+    /// in it and how to remove it.
     #[arg(long)]
     pub purge: bool,
     /// The release store a copy of this program removes after the first run has handed over to
