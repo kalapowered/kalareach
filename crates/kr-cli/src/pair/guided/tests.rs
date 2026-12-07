@@ -24,6 +24,7 @@ enum Call {
     Confirm(InvitationId),
     Withdraw(InvitationId, bool),
     Forget(InvitationId),
+    Reconnect,
     Ask,
     Tell(String),
 }
@@ -262,6 +263,10 @@ impl Steps for Recorded {
             self.left_paired = true;
         }
         Ok(self.renewals.pop_front().unwrap_or(false))
+    }
+
+    fn reconnect(&mut self) {
+        self.calls.push(Call::Reconnect);
     }
 
     fn tell(&mut self, line: &Line) -> Result<()> {
@@ -520,6 +525,79 @@ async fn a_value_typed_wrong_four_times_denies_the_device() {
     assert_eq!(exit_of(&ended), Some(10), "{:?}", host.calls);
     assert!(host.said().contains("is denied"), "{:?}", host.calls);
     assert!(!host.calls.contains(&Call::Ask), "{:?}", host.calls);
+    // The words before the denial say what the run does; the denial is said after the host's answer.
+    let doing = host.calls.iter().position(
+        |call| matches!(call, Call::Tell(words) if words.contains("ending the invitation")),
+    );
+    let denying = host
+        .calls
+        .iter()
+        .position(|call| matches!(call, Call::Withdraw(_, true)));
+    let said = host
+        .calls
+        .iter()
+        .position(|call| matches!(call, Call::Tell(words) if words.contains("is denied")));
+    assert!(
+        doing.is_some() && doing < denying && denying < said,
+        "the denial is said after the host answered: {:?}",
+        host.calls
+    );
+}
+
+/// A value that the host did not take while the device still waits (the two minutes of a value ran
+/// out while it was typed) is asked for again, with words that name the cause, inside the same
+/// limit of typings. The device is not withdrawn, and the host is read on a new connection.
+#[tokio::test]
+async fn a_value_typed_late_is_asked_for_again_and_the_device_is_not_withdrawn() {
+    let mut host = recorded(
+        vec![Standing::Waiting(Vec::new()), Standing::Waiting(Vec::new())],
+        vec![true],
+    );
+    host.typed.extend([Typed::Refused, Typed::Right]);
+    let ended = drive(&mut host).await;
+    assert!(
+        !host
+            .calls
+            .iter()
+            .any(|call| matches!(call, Call::Withdraw(..))),
+        "a device that still waits was withdrawn: {:?}",
+        host.calls
+    );
+    assert_eq!(host.confirms().len(), 2, "{:?}", host.calls);
+    assert_eq!(exit_of(&ended), None, "{:?}", host.calls);
+    assert!(host.said().contains("two minutes"), "{:?}", host.calls);
+    let reads_on_a_new_connection = host
+        .calls
+        .iter()
+        .skip_while(|call| !matches!(call, Call::Confirm(_)))
+        .take_while(|call| !matches!(call, Call::Status(_)))
+        .filter(|call| **call == Call::Reconnect)
+        .count();
+    assert_eq!(
+        reads_on_a_new_connection, 1,
+        "the status read after a failed confirmation opens a new connection: {:?}",
+        host.calls
+    );
+}
+
+/// A value that the host cannot take at each of four typings, while the device waits, ends as four
+/// wrong values do: the device is denied, and the pairing ends cancelled.
+#[tokio::test]
+async fn a_value_the_host_never_takes_denies_the_device_after_four_typings() {
+    let mut host = recorded(
+        (0..5).map(|_| Standing::Waiting(Vec::new())).collect(),
+        vec![true],
+    );
+    host.typed.extend([
+        Typed::Refused,
+        Typed::Refused,
+        Typed::Refused,
+        Typed::Refused,
+    ]);
+    let ended = drive(&mut host).await;
+    assert_eq!(host.confirms().len(), 4, "{:?}", host.calls);
+    assert_eq!(host.denials(), 1, "{:?}", host.calls);
+    assert_eq!(exit_of(&ended), Some(10), "{:?}", host.calls);
 }
 
 /// An invitation is noted before it is shown, so that none is on a screen that a later run cannot

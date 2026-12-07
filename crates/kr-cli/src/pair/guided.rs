@@ -201,6 +201,8 @@ trait Steps {
     fn clear_note(&mut self, invitation_id: InvitationId);
     /// Says why a new invitation is on offer and asks whether to make it.
     fn renew(&mut self, because: &'static str) -> Result<bool>;
+    /// Lets go of the connection to the host, so that the next read opens a new one.
+    fn reconnect(&mut self);
     /// Says one line to the person.
     fn tell(&mut self, line: &Line) -> Result<()>;
     /// Waits for one poll.
@@ -370,45 +372,67 @@ async fn wait_for(
     }
 }
 
-/// Takes the person's confirmation of the device, again after a value that did not match, up to
-/// [`RETYPES`] times, and then denies the device. When the confirmation fails or its answer is
-/// lost, the host is asked once how the invitation stands: that is the result, not the failure.
+/// Takes the person's confirmation of the device, again after a value that did not match or that
+/// the host did not take while the device still waits, up to [`RETYPES`] times, and then denies the
+/// device. When the confirmation fails or its answer is lost, the host is asked once, on a new
+/// connection, how the invitation stands: that is the result, not the failure, and only a device
+/// that no longer waits is withdrawn.
 async fn confirm_device(steps: &mut impl Steps, invitation_id: InvitationId) -> Result<Left> {
     let mut retyped = 0;
     loop {
-        match steps.confirm(invitation_id).await {
+        let cause = match steps.confirm(invitation_id).await {
             Ok(Confirmed::Paired) => return Ok(Left::Approved),
-            Ok(Confirmed::WrongValue) => {
-                if retyped == RETYPES {
-                    steps.tell(&stdout_line!(
-                        "That is not the value that the new device shows. The device is denied."
-                    ))?;
-                    return withdrawn(steps, invitation_id, true, "the device was denied").await;
-                }
-                retyped += 1;
-                steps.tell(&stdout_line!(
-                    "That is not the value that the new device shows. Look at the device, and type \
-                     the value that it shows."
-                ))?;
-            }
+            Ok(Confirmed::WrongValue) => NOT_THE_VALUE,
             Err(failure) => {
+                // The connection stood idle while the person typed, and a host that started again
+                // in between answers on a new one.
+                steps.reconnect();
                 let standing = read_after(steps, invitation_id, failure).await?;
-                return match left_by(standing) {
-                    Some(left) => Ok(left),
-                    None => {
-                        withdrawn(
-                            steps,
-                            invitation_id,
-                            false,
-                            "the host did not take the confirmation",
-                        )
-                        .await
-                    }
-                };
+                if !matches!(standing, Standing::Waiting(_)) {
+                    return match left_by(standing) {
+                        Some(left) => Ok(left),
+                        None => {
+                            withdrawn(
+                                steps,
+                                invitation_id,
+                                false,
+                                "the host did not take the confirmation",
+                            )
+                            .await
+                        }
+                    };
+                }
+                // The device still waits: the value was typed too late, or could not be taken.
+                // A device that waits is not withdrawn; the value is asked for again.
+                VALUE_NOT_TAKEN
             }
+        };
+        if retyped == RETYPES {
+            steps.tell(&stdout_line!(
+                "{} Four values were tried, so this run is ending the invitation.",
+                cause
+            ))?;
+            let left = withdrawn(steps, invitation_id, true, "the device was denied").await?;
+            if matches!(left, Left::Cancelled(PairingConsumedReason::Denied)) {
+                let _ = steps.tell(&stdout_line!("The device is denied."));
+            }
+            return Ok(left);
         }
+        retyped += 1;
+        steps.tell(&stdout_line!(
+            "{} Look at the new device, and type the value that it shows now.",
+            cause
+        ))?;
     }
 }
+
+/// What is said of a value that is not the one the host sees.
+const NOT_THE_VALUE: &str = "That is not the value that the new device shows.";
+
+/// What is said when the host did not take a value and the device still waits: the time that a
+/// value is good for ended while it was typed, or it could not be taken.
+const VALUE_NOT_TAKEN: &str = "The host did not take that value, and the new device still waits: \
+                               a value is good for two minutes.";
 
 /// Withdraws an invitation, or with `deny` denies the device that answered it, and says how it
 /// stands. The host's answer to the withdrawal is that: a cancellation is what this run did, and a
@@ -740,6 +764,10 @@ impl Steps for Live<'_> {
             typed.trim().to_ascii_lowercase().as_str(),
             "y" | "yes"
         ))
+    }
+
+    fn reconnect(&mut self) {
+        self.client = None;
     }
 
     fn tell(&mut self, line: &Line) -> Result<()> {
