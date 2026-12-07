@@ -25,7 +25,9 @@ use std::sync::{Mutex, PoisonError};
 
 use kr_protocol::identity::ProcessStartIdentity;
 use kr_protocol::scalars::{Digest256, Nullable};
-use kr_protocol::signal::{AgentSignalChange, AgentSignalNotice, AgentSignalState, SignalAgent};
+use kr_protocol::signal::{
+    AgentSignalChange, AgentSignalNotice, AgentSignalState, SignalAgent, TYPED_WINDOW_MS,
+};
 
 /// How long a record lives at the most, from its first signal.
 pub const RECORD_LIFE_MS: u64 = 24 * 60 * 60 * 1_000;
@@ -67,6 +69,25 @@ struct Record {
     waits: BTreeMap<Digest256, u32>,
     began_ms: u64,
     journaled_ms: u64,
+    /// Whether local input has reached the session since the wait that stands now began.
+    attended: bool,
+}
+
+/// How many records a session holds at once. A program in the session that invents conversations
+/// cannot make the worker hold more than this.
+pub const MAX_RECORDS: usize = 16;
+
+/// How many distinct waits one record counts at once.
+pub const MAX_WAITS: usize = 64;
+
+/// What the worker read of the session when it recorded a change: facts of its own, never a word
+/// of the caller.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Facts {
+    /// A terminal attachment that can give input was open.
+    pub terminal: bool,
+    /// Local input reached the session within [`TYPED_WINDOW_MS`].
+    pub typed: bool,
 }
 
 /// A record's identity: the foreground program and the conversation.
@@ -78,27 +99,57 @@ pub struct Signals {
     records: Mutex<BTreeMap<RecordKey, Record>>,
 }
 
+/// One admitted signal.
+#[derive(Clone, Copy, Debug)]
+pub struct Signal<'a> {
+    /// The foreground program the signal counted under.
+    pub process: &'a ProcessStartIdentity,
+    /// The product the program's name belongs to, in the host's own table.
+    pub product: Option<SignalAgent>,
+    /// The digest of the conversation.
+    pub source: Digest256,
+    /// The state the hook said.
+    pub state: AgentSignalState,
+    /// The wait's digest, for `blocked` and `clear`.
+    pub key: Option<Digest256>,
+    /// What the worker read of the session.
+    pub facts: Facts,
+}
+
+/// Where one signal came from and what the worker read of the session when it arrived.
+#[derive(Clone, Copy, Debug)]
+pub struct Arrival<'a> {
+    /// The process that called, as the kernel names it.
+    pub caller: &'a ProcessStartIdentity,
+    /// The session's foreground program now, when it can be named.
+    pub program: Option<&'a ProcessStartIdentity>,
+    /// The product the foreground program's name belongs to, in the host's own table.
+    pub product: Option<SignalAgent>,
+    /// Whether a terminal attachment that can give input is open.
+    pub terminal: bool,
+}
+
 impl Signals {
     /// Applies one admitted signal and returns the changes to journal, oldest first.
-    ///
-    /// `process` is the foreground program the signal counted under and `product` the product its
-    /// name belongs to. `key` is the wait's digest for `blocked` and `clear`.
     #[must_use]
-    pub fn apply(
-        &self,
-        now_ms: u64,
-        process: &ProcessStartIdentity,
-        product: Option<SignalAgent>,
-        source: Digest256,
-        state: AgentSignalState,
-        key: Option<Digest256>,
-    ) -> Vec<AgentSignalNotice> {
+    pub fn apply(&self, now_ms: u64, signal: Signal<'_>) -> Vec<AgentSignalNotice> {
+        let Signal {
+            process,
+            product,
+            source,
+            state,
+            key,
+            facts,
+        } = signal;
         let mut records = self.lock();
         let record_key = (process.clone(), source);
         // An idle notice or a clear heals a record that exists; neither starts one.
         if matches!(state, AgentSignalState::Idle | AgentSignalState::Clear)
             && !records.contains_key(&record_key)
         {
+            return Vec::new();
+        }
+        if records.len() >= MAX_RECORDS && !records.contains_key(&record_key) {
             return Vec::new();
         }
         let record = records.entry(record_key).or_insert_with(|| Record {
@@ -108,6 +159,7 @@ impl Signals {
             began_ms: now_ms,
             // Older than any renewal bound, so the first signal is journaled whatever it is.
             journaled_ms: 0,
+            attended: false,
         });
         record.product = product;
         let was_waiting = !record.waits.is_empty();
@@ -127,11 +179,14 @@ impl Signals {
                 }
             }
             AgentSignalState::Blocked => {
-                if let Some(key) = key {
+                if let Some(key) = key
+                    && (record.waits.len() < MAX_WAITS || record.waits.contains_key(&key))
+                {
                     let count = record.waits.entry(key).or_insert(0);
                     *count = count.saturating_add(1);
                 }
                 if !was_waiting && !record.waits.is_empty() {
+                    record.attended = false;
                     change = Some(AgentSignalChange::Waiting);
                 }
             }
@@ -181,8 +236,47 @@ impl Signals {
                 source,
                 change,
                 product: Nullable(record.product),
+                terminal: facts.terminal,
+                typed: facts.typed,
             })
             .collect()
+    }
+
+    /// Takes one local input to the session, and returns the changes to journal: one `Attended`
+    /// for each record whose wait stands and has not yet been attended since it began.
+    #[must_use]
+    pub fn attend(&self) -> Vec<AgentSignalNotice> {
+        let mut records = self.lock();
+        records
+            .iter_mut()
+            .filter(|(_, record)| !record.waits.is_empty() && !record.attended)
+            .map(|((process, source), record)| {
+                record.attended = true;
+                AgentSignalNotice {
+                    process: process.clone(),
+                    source: *source,
+                    change: AgentSignalChange::Attended,
+                    product: Nullable(record.product),
+                    terminal: false,
+                    typed: false,
+                }
+            })
+            .collect()
+    }
+
+    /// Whether a wait stands that local input has not yet attended, which is the only state in
+    /// which local input changes anything here.
+    #[must_use]
+    pub fn awaits_attention(&self) -> bool {
+        self.lock()
+            .values()
+            .any(|record| !record.waits.is_empty() && !record.attended)
+    }
+
+    /// Whether any record is held.
+    #[must_use]
+    pub fn holds_records(&self) -> bool {
+        !self.lock().is_empty()
     }
 
     /// Ends every record whose program is not the session's foreground program now, and every
@@ -211,6 +305,8 @@ impl Signals {
                     source: key.1,
                     change: AgentSignalChange::Ended,
                     product: Nullable(record.product),
+                    terminal: false,
+                    typed: false,
                 })
             })
             .collect()
@@ -230,6 +326,8 @@ impl Signals {
                 source,
                 change: AgentSignalChange::Ended,
                 product: Nullable(record.product),
+                terminal: false,
+                typed: false,
             })
             .into_iter()
             .collect()
@@ -254,6 +352,126 @@ impl Signals {
     fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<RecordKey, Record>> {
         // Every change is made whole under the lock, so a panic elsewhere leaves nothing half done.
         self.records.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// The agents of one session: their records, the queue their changes are journaled through, and
+/// what the worker has read of local input.
+///
+/// Three places change the records and every one of them journals what changed: a signal that
+/// counted, the look at the foreground program that ends a record, and a person's local input that
+/// attends a wait. The queue's lock is the last any of them takes.
+#[derive(Debug)]
+pub struct Agents {
+    signals: Signals,
+    notices: std::sync::Arc<crate::notices::SessionNotices>,
+    clock: crate::production::OrderClock,
+    /// When local input last reached the session, in milliseconds of wall time, or none.
+    last_input_ms: std::sync::atomic::AtomicU64,
+}
+
+impl Agents {
+    /// Builds the agents of a session whose journal takes its notices from `notices`.
+    #[must_use]
+    pub fn new(
+        notices: std::sync::Arc<crate::notices::SessionNotices>,
+        clock: crate::production::OrderClock,
+    ) -> Self {
+        Self {
+            signals: Signals::default(),
+            notices,
+            clock,
+            last_input_ms: std::sync::atomic::AtomicU64::new(0),
+        }
+    }
+
+    /// Takes one signal from `caller`, and says whether it counted.
+    ///
+    /// Records whose program no longer holds the foreground end first. The signal then counts only
+    /// when the process that started the hook, through at most one shell, is `program`, the
+    /// session's foreground program, or a direct child of it ([`counts`]); any other signal
+    /// changes no record, journals nothing and raises nothing. `terminal` says whether a terminal
+    /// attachment that can give input is open.
+    pub fn signal(
+        &self,
+        now_ms: u64,
+        processes: &impl Processes,
+        arrival: Arrival<'_>,
+        params: &kr_protocol::signal::AgentSignalSetParams,
+    ) -> bool {
+        self.sweep(now_ms, arrival.program);
+        let Some(program) = arrival
+            .program
+            .filter(|program| counts(processes, arrival.caller, program))
+        else {
+            return false;
+        };
+        let facts = Facts {
+            terminal: arrival.terminal,
+            typed: self.typed_at(now_ms),
+        };
+        let notices = self.signals.apply(
+            now_ms,
+            Signal {
+                process: program,
+                product: arrival.product,
+                source: params.source,
+                state: params.state,
+                key: params.key.0,
+                facts,
+            },
+        );
+        self.write(notices);
+        true
+    }
+
+    /// Ends the records whose program no longer holds the foreground, at one look at it, and
+    /// journals each end. Returns whether any record ended.
+    pub fn sweep(&self, now_ms: u64, foreground: Option<&ProcessStartIdentity>) -> bool {
+        let ended = self.signals.sweep(now_ms, foreground);
+        let any = !ended.is_empty();
+        self.write(ended);
+        any
+    }
+
+    /// Takes one local input to the session. It is remembered for the finished-turn rule, and
+    /// where a wait stands that no input has attended since it began, journaled once.
+    pub fn local_input(&self, now_ms: u64) {
+        self.last_input_ms
+            .store(now_ms.max(1), std::sync::atomic::Ordering::Relaxed);
+        if self.signals.awaits_attention() {
+            let attended = self.signals.attend();
+            self.write(attended);
+        }
+    }
+
+    /// What the held records say the application is doing.
+    #[must_use]
+    pub fn evidence(&self) -> Option<Evidence> {
+        self.signals.evidence()
+    }
+
+    /// Whether any record is held.
+    #[must_use]
+    pub fn holds_records(&self) -> bool {
+        self.signals.holds_records()
+    }
+
+    fn typed_at(&self, now_ms: u64) -> bool {
+        let last = self
+            .last_input_ms
+            .load(std::sync::atomic::Ordering::Relaxed);
+        last != 0 && now_ms.saturating_sub(last) <= TYPED_WINDOW_MS
+    }
+
+    fn write(&self, notices: Vec<AgentSignalNotice>) {
+        for notice in notices {
+            let stamp = Some(self.clock.stamp());
+            self.notices.push(
+                kr_protocol::attention::SessionEventNotice::AgentSignal(notice),
+                stamp,
+            );
+        }
     }
 }
 
@@ -346,11 +564,14 @@ mod tests {
         signals
             .apply(
                 at,
-                &process(100),
-                Some(SignalAgent::ClaudeCode),
-                digest(source),
-                state,
-                key.map(digest),
+                Signal {
+                    process: &process(100),
+                    product: Some(SignalAgent::ClaudeCode),
+                    source: digest(source),
+                    state,
+                    key: key.map(digest),
+                    facts: Facts::default(),
+                },
             )
             .iter()
             .map(|notice| notice.change)
@@ -579,6 +800,300 @@ mod tests {
             1,
             "no foreground program ends every record"
         );
+    }
+
+    #[test]
+    fn local_input_attends_a_standing_wait_once_and_a_later_wait_again() {
+        let signals = Signals::default();
+        assert!(signals.attend().is_empty(), "no record, nothing to attend");
+        let _ = apply(&signals, AT, 1, AgentSignalState::Working, None);
+        assert!(!signals.awaits_attention(), "work is not a wait");
+        let _ = apply(&signals, AT + 1, 1, AgentSignalState::Blocked, Some(7));
+        assert!(signals.awaits_attention());
+        let attended = signals.attend();
+        assert_eq!(attended.len(), 1);
+        assert_eq!(attended[0].change, AgentSignalChange::Attended);
+        assert!(!signals.awaits_attention(), "the wait is attended once");
+        assert!(signals.attend().is_empty());
+        let _ = apply(&signals, AT + 2, 1, AgentSignalState::Clear, Some(7));
+        let _ = apply(&signals, AT + 3, 1, AgentSignalState::Blocked, Some(8));
+        assert_eq!(
+            signals.attend().len(),
+            1,
+            "a wait that begins later is not attended by input that came before it"
+        );
+    }
+
+    #[test]
+    fn the_facts_the_worker_read_ride_on_the_change_they_belong_to() {
+        let signals = Signals::default();
+        let facts = Facts {
+            terminal: true,
+            typed: true,
+        };
+        let notices = signals.apply(
+            AT,
+            Signal {
+                process: &process(100),
+                product: None,
+                source: digest(1),
+                state: AgentSignalState::Blocked,
+                key: Some(digest(7)),
+                facts,
+            },
+        );
+        assert_eq!(notices.len(), 1);
+        assert!(notices[0].terminal && notices[0].typed);
+        let ended = signals.sweep(AT + 1, None);
+        assert!(
+            !ended[0].terminal && !ended[0].typed,
+            "an end carries no fact of the terminal"
+        );
+    }
+
+    #[test]
+    fn a_program_that_invents_conversations_and_waits_fills_no_more_than_the_bounds() {
+        let signals = Signals::default();
+        for source in 0..=u8::try_from(MAX_RECORDS * 2).expect("a small count") {
+            let _ = apply(&signals, AT, source, AgentSignalState::Working, None);
+        }
+        assert_eq!(signals.lock().len(), MAX_RECORDS);
+        for key in 0..=u8::try_from(MAX_WAITS * 2).expect("a small count") {
+            let _ = apply(&signals, AT, 0, AgentSignalState::Blocked, Some(key));
+        }
+        let held = signals.lock();
+        let record = held.values().find(|record| !record.waits.is_empty());
+        assert_eq!(record.map(|record| record.waits.len()), Some(MAX_WAITS));
+    }
+
+    /// Cases that run real processes: children of the test program only, started and ended by the
+    /// case through its own handles. Nothing here signals a process it did not start.
+    #[cfg(unix)]
+    mod real_processes {
+        use std::io::BufRead as _;
+        use std::process::{Child, ChildStdin, Command, Stdio};
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+
+        use kr_protocol::attention::SessionEventNotice;
+        use kr_protocol::ids::{BootEpoch, SessionId};
+        use kr_protocol::signal::AgentSignalSetParams;
+
+        use super::*;
+        use crate::notices::SessionNotices;
+
+        /// What each process of a tree runs. With a depth above nought it starts the same program
+        /// one level down and waits for it; at nought it prints its own process number and becomes
+        /// `cat`, which holds until the case closes its input. So the process at the bottom is the
+        /// one that prints, `depth` levels below the one the case started.
+        const TREE: &str = r#"n=$1
+if [ "$n" -le 0 ]; then echo $$; exec cat; fi
+sh -c "$TREE" _ "$((n - 1))"; true"#;
+
+        /// A tree of real processes: the top one is a child of the test program, and the one at
+        /// the bottom, `depth` levels below it, is the process that would run a hook.
+        struct Tree {
+            top: Child,
+            input: Option<ChildStdin>,
+            hook: u32,
+        }
+
+        impl Tree {
+            fn start(depth: u32) -> Self {
+                let mut top = Command::new("sh")
+                    .arg("-c")
+                    .arg(TREE)
+                    .arg("_")
+                    .arg(depth.to_string())
+                    .env("TREE", TREE)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .expect("a shell starts");
+                let input = top.stdin.take();
+                let output = top.stdout.take().expect("the output is piped");
+                let mut tree = Self {
+                    top,
+                    input,
+                    hook: 0,
+                };
+                let (told, heard) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let mut line = String::new();
+                    let _ = std::io::BufReader::new(output).read_line(&mut line);
+                    let _ = told.send(line);
+                });
+                let line = heard
+                    .recv_timeout(Duration::from_secs(30))
+                    .expect("the process at the bottom names itself");
+                tree.hook = line.trim().parse().expect("a process number");
+                tree
+            }
+
+            fn identity(pid: u32) -> ProcessStartIdentity {
+                kr_ipc::identity::process_start_identity(pid).expect("the process is running")
+            }
+
+            /// The process the case started.
+            fn program(&self) -> ProcessStartIdentity {
+                Self::identity(self.top.id())
+            }
+
+            /// The process at the bottom.
+            fn caller(&self) -> ProcessStartIdentity {
+                Self::identity(self.hook)
+            }
+
+            /// Ends the tree through its own input, and waits for the top process to be gone.
+            fn end(&mut self) {
+                drop(self.input.take());
+                let began = Instant::now();
+                while self
+                    .top
+                    .try_wait()
+                    .expect("the top process is the case's own")
+                    .is_none()
+                {
+                    if began.elapsed() > Duration::from_secs(20) {
+                        let _ = self.top.kill();
+                        let _ = self.top.wait();
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+        }
+
+        impl Drop for Tree {
+            fn drop(&mut self) {
+                self.end();
+            }
+        }
+
+        fn agents() -> (Agents, Arc<SessionNotices>) {
+            let notices = Arc::new(SessionNotices::default());
+            let clock = crate::production::OrderClock::new(
+                Arc::new(kr_ipc::clock::SystemSharedClock),
+                BootEpoch::new(7),
+            );
+            (Agents::new(Arc::clone(&notices), clock), notices)
+        }
+
+        fn params(state: AgentSignalState, key: Option<u8>) -> AgentSignalSetParams {
+            AgentSignalSetParams {
+                session_id: SessionId::new(kr_protocol::scalars::Uuid::from_bytes([3; 16])),
+                agent: SignalAgent::ClaudeCode,
+                state,
+                source: digest(1),
+                key: Nullable(key.map(digest)),
+            }
+        }
+
+        /// What the journal's queue holds, oldest first, and empties it. The count is bounded.
+        fn journaled(notices: &SessionNotices) -> Vec<AgentSignalChange> {
+            let mut changes = Vec::new();
+            for _ in 0..16 {
+                let Some((SessionEventNotice::AgentSignal(notice), _)) = notices.front() else {
+                    break;
+                };
+                changes.push(notice.change);
+                notices.taken();
+            }
+            changes
+        }
+
+        fn blocked_from(
+            agents: &Agents,
+            caller: &ProcessStartIdentity,
+            program: Option<&ProcessStartIdentity>,
+        ) -> bool {
+            agents.signal(
+                AT,
+                &Kernel,
+                Arrival {
+                    caller,
+                    program,
+                    product: None,
+                    terminal: false,
+                },
+                &params(AgentSignalState::Blocked, Some(7)),
+            )
+        }
+
+        #[test]
+        fn only_a_caller_under_the_records_program_changes_it() {
+            // The hook's process is the program's own child, a child of a shell that is the
+            // program's child, or the child of a shell that is a child of the program's child.
+            for depth in 1..=3 {
+                let tree = Tree::start(depth);
+                let (agents, notices) = agents();
+                assert!(
+                    blocked_from(&agents, &tree.caller(), Some(&tree.program())),
+                    "a hook {depth} levels under the program counts"
+                );
+                assert_eq!(agents.evidence(), Some(Evidence::Blocked), "depth {depth}");
+                assert_eq!(
+                    journaled(&notices),
+                    [AgentSignalChange::Waiting],
+                    "depth {depth}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_deeper_or_outside_chain_changes_no_record_and_raises_nothing() {
+            for depth in [4, 5] {
+                let tree = Tree::start(depth);
+                let (agents, notices) = agents();
+                assert!(
+                    !blocked_from(&agents, &tree.caller(), Some(&tree.program())),
+                    "a hook {depth} levels under the program does not count"
+                );
+                assert!(!agents.holds_records(), "depth {depth}");
+                assert_eq!(agents.evidence(), None, "depth {depth}");
+                assert_eq!(journaled(&notices), [], "no notice at depth {depth}");
+            }
+            // A process of another tree, with the same shape, is outside the program altogether.
+            let inside = Tree::start(1);
+            let outside = Tree::start(1);
+            let (agents, notices) = agents();
+            assert!(!blocked_from(
+                &agents,
+                &outside.caller(),
+                Some(&inside.program())
+            ));
+            // And with no foreground program to count under, nothing counts.
+            assert!(!blocked_from(&agents, &inside.caller(), None));
+            assert!(!agents.holds_records());
+            assert_eq!(journaled(&notices), []);
+        }
+
+        #[test]
+        fn the_end_of_the_agent_process_ends_the_record_and_its_wait() {
+            let mut tree = Tree::start(1);
+            let (agents, notices) = agents();
+            let program = tree.program();
+            assert!(blocked_from(&agents, &tree.caller(), Some(&program)));
+            assert_eq!(agents.evidence(), Some(Evidence::Blocked));
+            let pid = tree.top.id();
+            tree.end();
+            assert!(
+                kr_ipc::identity::process_start_identity(pid).is_err(),
+                "the agent's process has ended"
+            );
+            // The shell holds the terminal again, which is what the look at the foreground finds.
+            assert!(
+                agents.sweep(AT + 1, None),
+                "the record ended with no new signal"
+            );
+            assert_eq!(agents.evidence(), None);
+            assert!(!agents.holds_records());
+            assert_eq!(
+                journaled(&notices),
+                [AgentSignalChange::Waiting, AgentSignalChange::Ended]
+            );
+        }
     }
 
     #[test]
