@@ -203,7 +203,8 @@ describe('the inbox of a phone paired with two hosts', () => {
     // The row says which host and which of its sessions, and the tab counts what waits on the person
     // on every host.
     expect(within(decision).getByText('Session 7')).toBeInTheDocument()
-    expect(within(decision).getByText('laptop')).toBeInTheDocument()
+    expect(decision).toHaveTextContent('laptop')
+    expect(decision.getAttribute('aria-label') ?? '').toContain('laptop · Session 7')
     expect(rowsOf('studio')[0]).toHaveTextContent(/studio/)
   })
 
@@ -511,6 +512,9 @@ describe('the inbox of a phone paired with two hosts', () => {
         <MobileApp surface="ios" storage={null} />
       </AppProvider>
     )
+    act(() => {
+      screen.getByRole('button', { name: 'All' }).click()
+    })
     await act(async () => {
       await Promise.resolve()
     })
@@ -534,6 +538,9 @@ describe('the inbox of a phone paired with two hosts', () => {
         <MobileApp surface="ios" storage={null} />
       </AppProvider>
     )
+    act(() => {
+      screen.getByRole('button', { name: 'All' }).click()
+    })
     await waitFor(() => {
       expect(rowsOf('laptop')).toHaveLength(2)
     })
