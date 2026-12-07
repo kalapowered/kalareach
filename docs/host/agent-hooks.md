@@ -3,14 +3,15 @@
 `kr skill install` adds one element to Claude Code's user settings file for each event in the table
 below. Each element runs `kr agent hook` when the agent reaches that event, so that the host learns
 that an agent waits, works or has finished. `kr skill remove` takes them out again, and
-`kr skill status` reports each one. This page says exactly what is written, when this host refuses
-to write it, and what the elements let the person's own account do.
+`kr skill status` reports each one. This page says exactly what is written, what a removal gives
+back and what it leaves, when this host writes nothing, and what the elements let the person's own
+account do.
 
 ## What is written
 
 The file is `~/.claude/settings.json`, at user scope only. A project's settings file is shared with
 other people, so this host never writes a path of this machine into one. No other agent gets an
-element, and a system that is not a Unix one gets none.
+element in this release (Codex is not hooked yet), and a system that is not a Unix one gets none.
 
 The elements sit under `hooks.<Event>`, each as one element of that event's array:
 
@@ -18,68 +19,119 @@ The elements sit under `hooks.<Event>`, each as one element of that event's arra
 {"hooks":[{"command":"/bin/sh -c \"'/path/to/kr' agent hook claude-code >/dev/null 2>&1; echo '{}' 2>/dev/null; exit 0\"","timeout":5,"type":"command"}]}
 ```
 
-| Event | Time limit |
-| --- | --- |
-| `PermissionRequest`, `PermissionDenied` | 5 seconds |
-| `PostToolUse`, `PostToolUseFailure` | 5 seconds |
-| `Elicitation`, `ElicitationResult` | 5 seconds |
-| `UserPromptSubmit`, `Stop`, `StopFailure`, `Interrupt` | 5 seconds |
-| `Notification` | 5 seconds |
-| `SessionEnd` | 1 second |
+| Event | Time limit | Seen to fire in a live run |
+| --- | --- | --- |
+| `PermissionRequest` | 5 seconds | yes |
+| `PostToolUse`, `UserPromptSubmit`, `Stop`, `Interrupt` | 5 seconds | yes |
+| `PermissionDenied`, `PostToolUseFailure`, `StopFailure` | 5 seconds | not driven yet |
+| `Elicitation`, `ElicitationResult` | 5 seconds | not driven yet |
+| `SessionEnd` | 1 second | yes |
 
-The line is fixed. It runs the absolute stable path of `kr` (the path through the store's
-`current`, which an update keeps valid) through the absolute shell `/bin/sh`, and it takes no word
-from the environment. It sends the program's output and error stream to `/dev/null`, prints the
-fixed text `{}` itself and ends with `exit 0`, whatever the program did: a program that is missing,
-one that is an older release that does not know the subcommand (after a rollback), and one that
-exits with any code or prints anything. An agent reads what a hook prints as context at a
-prompt's submit, and as an answer at a permission request, an elicitation and the end of a turn, so
-the line never lets the program speak: the agent sees `{}` and status 0, and never reads a failure
-or a word of this host as a request to allow, deny, answer or hold what it was doing. If the shell
-itself is ended by a signal, the status is the agent's own matter. The line lives in the person's
-own file, so it is a stable interface: a later release that changes it replaces its own older
-elements as described below, and nothing else.
+The table holds exactly the events that the hook command maps to a state. A notice is not one, so no
+hook runs for it. The five events marked "not driven yet" are ones the agent lists and that no run
+has made fire; they stay in the table so that a person's agent that does fire them reaches the host.
 
-Where this host has no absolute path for `kr`, or the path holds a character that a shell reads as
-more than itself (anything but letters, digits and `/ . _ + @ -` and the space), it writes no
-element. It never writes the bare name `kr`.
+### The line
+
+The line is fixed. It runs the absolute stable path of `kr` (`<store>/current/bin/kr`, the path
+through the store's `current`, which an update keeps valid) through the absolute shell `/bin/sh`,
+and it takes no word from the environment. It sends the program's output and error stream to
+`/dev/null`, prints the fixed text `{}` itself and ends with `exit 0`, whatever the program did: a
+program that is missing, one that is an older release that does not know the subcommand (after a
+rollback), and one that exits with any code or prints anything.
+
+The line prints a fixed text because an agent reads what a hook prints. At a prompt's submit it
+takes plain output as context for the model; at a permission request, an elicitation and the end of
+a turn it takes a JSON object as an answer, which can allow, deny, answer or hold what the agent was
+doing. The line never lets the program speak, so the agent reads `{}` and status 0 and nothing else.
+If the shell itself is ended by a signal, the status is the agent's own matter.
+
+The line lives in the person's own file, so it is a stable interface: a later release that changes
+it replaces its own older elements as described below, and nothing else.
+
+### The path
+
+This host writes elements only for a path that an installed release's store accepts as the stable
+path of `kr`. A build that runs outside a store writes none, and says so. Before it writes, it
+checks that the program, and every folder above it up to the person's home or the root, can be
+written by the person alone: no group or other write bit, and no owner but the person or the
+superuser. The line runs inside every tool call of the person's agent, so a program that another
+account could replace is not named. The path holds only letters, digits and `/ . _ + @ -` and the
+space, so a shell reads each character as itself.
 
 ## What stays as it is
 
-The settings file is the person's. Installing and removing keep every other hook, matcher and time
-limit, the file's formatting, and its access mode, byte for byte. An element is added at the end of
-its event's array, with the separation the array's last element has. A file this host creates is
-readable by its owner only. Removing the last element this host added also removes the array, the
-`hooks` object and, for a file this host created, the file, so an installation followed by a
-removal gives back the first bytes.
+The settings file is the person's. An installation or a removal reads the file once and makes every
+edit on that text. It keeps every other hook, matcher and time limit, the file's formatting and its
+access mode, byte for byte. An element is added at the end of its event's array, with the
+separation the array's last element has. A file this host creates is readable by its owner only.
+
+Just before it replaces the file, this host reads the file again through a handle that refuses a
+link and compares it with the text it edited, and the file's identity, owner and access mode too.
+If the agent or the person saved the file in between, nothing is written: this host reads and plans
+again, three times at most, and then writes nothing and says so. A file that this host made is
+deleted only when its bytes are still exactly what was read and nothing but the host's own elements
+was in it.
+
+## What a removal gives back
+
+A removal takes out each recorded element that is still there once and unchanged, the last one
+written first. It also takes out an event's array and the `hooks` object when the installation made
+them and they are empty afterwards. An array or a `hooks` object that was already there stays, empty
+or not, because it is the person's. An installation followed by a removal gives back the first bytes
+of a file whose `hooks` object and arrays this host made; where they were already there, the removal
+leaves them in the state the person had them.
+
+A removal checks every recorded event before it writes: if an event's value is not an array, if its
+element has changed, or if more than one element equals the recorded one, nothing is removed for
+that event, the others are removed, and the removal names each element that stays with its reason.
+`kr skill status` lists the removal in the order the removal uses.
+
+A host uninstall does not run this removal yet. It leaves the elements, and until the uninstall part
+runs it each line ends with status 0 at its event.
 
 ## Finding its own elements again
 
 An agent rewrites its settings file, so this host does not look elements up by position or by the
 command text. The record of an installation holds, for each element, the digest of its canonical
-value (the element read as JSON, keys sorted, spacing ignored). The record also holds whether
-the element made its array or the `hooks` object, so a removal takes only what the installation
-added.
+value (the element read as JSON, keys sorted, spacing ignored). The record also holds how many
+members the element made (its array, the `hooks` object); that count is kept apart from the order of
+the elements and is the larger of the old count and the new one while the `hooks` object stands, so
+that an array the person emptied or deleted and this host added back still goes with the removal.
 
 - A complete installation answers "already installed" only when every recorded digest equals the
-  one this release would write.
+  one this release would write, and no hook gap is open.
 - A later release finds an older element by its recorded digest and replaces it in place. This is
   the version step of the elements: it replaces nothing that is not recorded.
-- A removal takes only elements that are recorded and unchanged. An element that was edited stays,
-  and the removal names it with the reason.
+- An element of an event that this release no longer hooks is taken out by the next installation
+  when it is unchanged, and named when the person changed it. `kr skill status` reports it until
+  then.
+- Before it plans, an installation resolves what an installation that stopped left: a note whose
+  element stands in the file is adopted with the members it made; a note whose element does not is
+  dropped. A stop between the write and the record therefore never leaves a second element.
 
-## What this host refuses
+## When this host writes nothing
 
-Each refusal comes before anything is written, with words, and leaves the file and the rest of the
-agent's tree as they were:
+Every refusal of the hook layer stops the hooks alone. The skill's files and the server entry are
+written as on a computer where no hook is asked for. No hook element is written, changed or removed;
+the reason stands in the install's `unresolved` list and in the status, in words about the hooks:
+what was not written, why, and that the phone then hears nothing of this agent's waits. A status
+never reads complete without the hooks.
 
-- the settings file is a link;
-- the file cannot be read, or carries an access control list this host does not evaluate;
-- the file is not a JSON document this host can edit exactly (invalid JSON, a name repeated in an
-  object, or a `hooks` member that holds something other than an object of arrays);
-- an element of any event runs `kr agent hook` and this host did not write it. An element that
-  reads exactly like the ones this host would write, in a tree whose record does not name them,
-  counts as one it did not write.
+- the settings file is a link, is not a regular file, is larger than 4 MiB or cannot be read;
+- the file starts with a byte order mark, or carries an access control list or another owner that a
+  replacement would not carry;
+- the file is not a JSON document this host can edit exactly (invalid JSON, a comment, a name
+  repeated in an object, or a `hooks` member that holds something other than an object of arrays);
+- an element of any event runs `kr agent hook` and this host did not write it. An element that reads
+  exactly like the ones this host would write, in a tree whose record does not name them, counts as
+  one it did not write. An element that this host wrote and the person changed is named as that;
+- more than one element of an event equals an element this host wrote (this host never picks);
+- the path of `kr` is not an absolute stable path, or another account could replace it;
+- the file changed under this host on each of three tries.
+
+A removal follows the same rule: it removes the rest, removes each recorded unchanged element and
+names each element that stays.
 
 ## What the elements let an account do
 
