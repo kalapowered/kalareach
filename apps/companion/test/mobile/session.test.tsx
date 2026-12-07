@@ -483,7 +483,9 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
     )
     await person.click(screen.getByRole('tab', { name: 'Terminal' }))
     // The tray holds the window's moves and what the view says of itself. A view that is not shown
-    // yet has no tray to open.
+    // yet has no tray to open: its first words are waited for, as long as a loaded machine needs, so
+    // a key pressed next does not land on the tab that was pressed (an arrow key moves the view).
+    await screen.findAllByTestId('mobile-terminal-line', {}, { timeout: 8000 }).catch(() => null)
     const more = await screen.findByRole('button', { name: 'More keys and options' }, { timeout: 1500 }).catch(() => null)
     if (more !== null) await person.click(more)
     return person
