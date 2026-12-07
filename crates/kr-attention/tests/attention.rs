@@ -566,6 +566,128 @@ fn every_rule_in_the_set_is_raised_by_the_typed_event_it_covers() {
     assert_eq!(seen, expected, "every rule in the set was exercised");
 }
 
+/// The event of an agent that begins to wait, from a worker's record of its hook's signal.
+fn agent_waiting(sequence: u64, at_ms: u64) -> SourceEvent {
+    event(
+        AttentionSource::HostEvents,
+        sequence,
+        at_ms,
+        EventKind::AgentWaiting {
+            session_id: session(1),
+            pid: 41,
+            start_value: 9,
+            source: "aa".to_owned(),
+            product: "Claude Code".to_owned(),
+        },
+    )
+}
+
+/// A prompt that nobody answers is announced when it is raised and twice more at the rule's
+/// interval, and the third repeat does not come however long the prompt stands.
+#[test]
+fn the_third_repeat_of_a_waiting_agent_does_not_come() {
+    let mut attention = engine();
+    let first = attention
+        .apply(&agent_waiting(1, 1_000), reading(0))
+        .expect("the store records the decision");
+    let mut announced = notified(&first).len();
+    // The count of ticks is bound: a program that announced for ever fails the assertion below.
+    for step in 1..=12 {
+        let outcomes = attention
+            .tick_all(reading(step * REMINDER_INTERVAL_MS))
+            .expect("the store records the decision");
+        announced += notified(&outcomes).len();
+    }
+    assert_eq!(
+        announced,
+        1 + usize::try_from(kr_protocol::attention_rule::AGENT_WAITING_REPEATS)
+            .expect("a small count"),
+        "the first announcement and two repeats, and no more"
+    );
+    assert_eq!(whole_inbox(&attention).len(), 1, "the item still stands");
+}
+
+/// A person's local input ends the pushes of a wait that stands: what is waiting to be taken and
+/// every repeat after it go to the terminal's holder, and the item stays in the inbox.
+#[test]
+fn local_input_ends_the_pushes_of_a_wait_that_stands() {
+    let mut attention = engine();
+    attention
+        .apply(&agent_waiting(1, 1_000), reading(0))
+        .expect("the store records the decision");
+    attention
+        .apply(
+            &event(
+                AttentionSource::HostEvents,
+                2,
+                2_000,
+                EventKind::AgentAttended {
+                    session_id: session(1),
+                    pid: 41,
+                    start_value: 9,
+                    source: "aa".to_owned(),
+                },
+            ),
+            reading(1_000),
+        )
+        .expect("the store records the decision");
+    let taken = attention
+        .take_announcements(&|_| true)
+        .expect("the store is this owner's");
+    assert_eq!(taken.len(), 1);
+    assert_eq!(taken[0].routing, AttentionRouting::LeaseHolder);
+    assert!(taken[0].is_agent_signal());
+    deliver(&mut attention);
+    attention
+        .tick_all(reading(REMINDER_INTERVAL_MS))
+        .expect("the store records the decision");
+    let repeated = attention
+        .take_announcements(&|_| true)
+        .expect("the store is this owner's");
+    assert!(
+        repeated
+            .iter()
+            .all(|one| one.routing == AttentionRouting::LeaseHolder),
+        "a repeat after the input is not for a phone"
+    );
+    assert_eq!(whole_inbox(&attention).len(), 1, "the wait stands");
+}
+
+/// A finished turn that an agent's signal raised is the review rule's item, worded by the host,
+/// and it is pushed unless a person is typing at an attached terminal.
+#[test]
+fn a_finished_turn_is_not_pushed_while_a_person_types_at_an_attached_terminal() {
+    for (at_terminal, expected) in [
+        (false, AttentionRouting::OwnerPolicy),
+        (true, AttentionRouting::LeaseHolder),
+    ] {
+        let mut attention = engine();
+        attention
+            .apply(
+                &event(
+                    AttentionSource::HostEvents,
+                    1,
+                    1_000,
+                    EventKind::AgentDone {
+                        session_id: session(1),
+                        turn_id: kr_protocol::ids::AgentTurnId::new("signal-1").expect("an id"),
+                        version: 1,
+                        at_terminal,
+                    },
+                ),
+                reading(0),
+            )
+            .expect("the store records the decision");
+        let taken = attention
+            .take_announcements(&|_| true)
+            .expect("the store is this owner's");
+        assert_eq!(taken.len(), 1, "at_terminal {at_terminal}");
+        assert_eq!(taken[0].rule, AttentionRule::ReviewReady);
+        assert!(taken[0].is_agent_signal());
+        assert_eq!(taken[0].routing, expected, "at_terminal {at_terminal}");
+    }
+}
+
 /// An agent that begins to wait raises one urgent item named by the host's own words, a second
 /// conversation of the same program raises another, and a settle ends only the item it names.
 #[test]
