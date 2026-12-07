@@ -4,9 +4,9 @@
  * An approval's answer can come back as received, accepted or dispatching, or lost with the action's
  * identity: the host has it, or may have it, and its record says later whether it was applied or
  * refused. The lock of such an answer reads that record through the application's own receipt
- * reads, at their pace, on the same call that a conversation uses and with nothing of a
- * conversation's own handling: a refusal frees the request to be answered again, and an applied
- * answer reads as taken.
+ * reads, on the same call that a conversation uses: the record is read at their pace, noted as it
+ * was read, and read again at once when the host asks. A refusal frees the request to be answered
+ * again, and an applied answer reads as taken.
  */
 
 import type { ReactNode } from 'react'
