@@ -69,6 +69,17 @@ interface Waiting {
   readonly instance: AgentInstanceSummary | null
 }
 
+/**
+ * The phone's sheet answers one request. The sheet chooses it and keeps it while the list is read
+ * again, so a request that arrives never changes what the buttons answer.
+ */
+export interface PinnedRequest {
+  /** The request that is drawn. Null: none is chosen yet, and nothing is drawn. */
+  readonly id: string | null
+  /** The open requests after each read, in the order the host listed them. */
+  readonly onListed: (ids: readonly string[]) => void
+}
+
 /** The request the agent sent, as text a person can read, and how much of it is not shown. */
 function sourceText(encoded: string): { readonly text: string; readonly more: number } {
   let text: string
@@ -117,11 +128,14 @@ export function ApprovalOffer({
 export function ApprovalRequests({
   sessionId,
   onAnswered,
-  openTerminal
+  openTerminal,
+  pin
 }: {
   readonly sessionId: string
   /** Called once an answer has been taken, so what listed the request can read again. */
   readonly onAnswered?: () => void
+  /** Given, the phone's layout: one request, set out for a sheet. Without it every request is drawn. */
+  readonly pin?: PinnedRequest
   /**
    * Given, a request that cannot be answered here gets the notice that says where to answer it,
    * which a conversation draws once above its requests and the inbox draws on the card; this takes
@@ -319,8 +333,18 @@ export function ApprovalRequests({
 
   const refusal = failure?.visit === visit ? failure.words : null
   const shown = waiting?.visit === visit ? waiting : null
-  const requests = shown?.requests ?? null
   const now = shown?.atMs ?? 0
+  // The sheet is told which requests the last read listed, and draws only the one it chose.
+  const onListed = pin?.onListed
+  useEffect(() => {
+    if (onListed !== undefined && shown !== null) {
+      onListed(shown.requests.map((each) => each.resource.resource_id))
+    }
+  }, [shown, onListed])
+  const requests =
+    pin === undefined
+      ? (shown?.requests ?? null)
+      : (shown?.requests.filter((each) => each.resource.resource_id === pin.id) ?? null)
 
   if (refusal !== null) {
     return (
@@ -332,7 +356,7 @@ export function ApprovalRequests({
       />
     )
   }
-  const held = shown?.held ?? []
+  const held = pin === undefined ? (shown?.held ?? []) : []
   if (requests === null || (requests.length === 0 && held.length === 0)) return null
 
   return (
@@ -394,34 +418,47 @@ export function ApprovalRequests({
         const decoding = inspection.decoding
         const source = sourceText(decoding.source_bytes)
         const busy = answering === resource.resource_id
+        const readBy = (
+          <>
+            Read by <TechnicalWord text={decoding.plugin_id} /> from{' '}
+            <TechnicalWord text={decoding.publisher_id} />
+          </>
+        )
+        const sent = (
+          <>
+            <pre className="code-block" data-testid="approval-source">
+              {source.text}
+            </pre>
+            {source.more > 0 ? <p className="small faint">And {source.more} more characters.</p> : null}
+            <p className="small faint">
+              <TechnicalWord text={decoding.method} /> · request{' '}
+              <TechnicalWord text={decoding.upstream_request_id} />. The summary above is what the
+              decoder made of this; the host does not prove it read it correctly.
+            </p>
+          </>
+        )
         return (
           <article
-            className="approval"
+            className={pin === undefined ? 'approval' : 'approval approval-sheet'}
             key={resource.resource_id}
             data-resource={resource.resource_id}
             data-testid="approval"
           >
-            <p className="eyebrow">Waiting for you</p>
+            {pin === undefined ? <p className="eyebrow">Waiting for you</p> : null}
             <h3>{decoding.projection.summary}</h3>
-            <p className="small muted">
-              Read by <TechnicalWord text={decoding.plugin_id} /> from{' '}
-              <TechnicalWord text={decoding.publisher_id} /> · asked{' '}
-              {describeElapsed(now - Number(resource.recorded_at))} ago
-            </p>
-            <details className="approval-source">
-              <summary>What the agent sent</summary>
-              <pre className="code-block" data-testid="approval-source">
-                {source.text}
-              </pre>
-              {source.more > 0 ? (
-                <p className="small faint">And {source.more} more characters.</p>
-              ) : null}
-              <p className="small faint">
-                <TechnicalWord text={decoding.method} /> · request{' '}
-                <TechnicalWord text={decoding.upstream_request_id} />. The summary above is
-                what the decoder made of this; the host does not prove it read it correctly.
-              </p>
-            </details>
+            {pin === undefined ? (
+              <>
+                <p className="small muted">
+                  {readBy} · asked {describeElapsed(now - Number(resource.recorded_at))} ago
+                </p>
+                <details className="approval-source">
+                  <summary>What the agent sent</summary>
+                  {sent}
+                </details>
+              </>
+            ) : (
+              <p className="small muted">Asked {describeElapsed(now - Number(resource.recorded_at))} ago</p>
+            )}
             <p className="small faint" data-testid="approval-authority">
               What you allow, the agent does with its own permissions on this computer.
             </p>
@@ -447,6 +484,14 @@ export function ApprovalRequests({
                 {offer.reason}
               </p>
             ) : null}
+            {pin === undefined ? null : (
+              <details className="approval-source approval-details">
+                <summary>Details</summary>
+                <p className="small muted">{readBy}</p>
+                <p className="small muted">What the agent sent</p>
+                {sent}
+              </details>
+            )}
           </article>
         )
       })}
