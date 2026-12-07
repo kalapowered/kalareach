@@ -430,6 +430,14 @@ struct OnTerminal {
     _master: Box<dyn portable_pty::MasterPty + Send>,
 }
 
+/// The command this case started is ended with the case, whatever the case's outcome: it is the
+/// case's own child, and nothing else is signalled.
+impl Drop for OnTerminal {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+    }
+}
+
 impl OnTerminal {
     /// Waits for the command to end, and returns whether it succeeded and what it printed.
     fn finish(self) -> (bool, String) {
@@ -726,11 +734,11 @@ async fn the_guided_pairing_is_not_started_without_a_terminal() {
     let host = Host::start().await;
     let output = host.kr(&["pair", "--direct"]);
     let said = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(host.pending_confirmations().await, 0, "{said}");
     assert_eq!(output.status.code(), Some(6), "{said}");
     for subcommand in ["kr pair invite", "kr pair status", "kr pair confirm"] {
         assert!(said.contains(subcommand), "{subcommand} is named: {said}");
     }
-    assert_eq!(host.pending_confirmations().await, 0, "{said}");
 }
 
 /// The guided pairing has no `--json` form: it refuses as a usage mistake and asks nothing of the
@@ -760,17 +768,17 @@ async fn the_guided_pairing_is_not_started_inside_a_session() {
             &[(variable, "00000000-0000-4000-8000-000000000001")],
         );
         let (code, printed) = terminal.finish_with_code();
-        assert_eq!(code, 8, "{printed}");
-        assert!(printed.contains(&format!("{variable} is set")), "{printed}");
-        assert!(
-            !printed.contains("Type pair"),
-            "nothing was asked: {printed}"
-        );
         assert_eq!(
             host.pending_confirmations().await,
             0,
             "nothing reached the host: {printed}"
         );
+        assert!(
+            !printed.contains("Type pair"),
+            "nothing was asked: {printed}"
+        );
+        assert_eq!(code, 8, "{printed}");
+        assert!(printed.contains(&format!("{variable} is set")), "{printed}");
     }
 }
 
@@ -786,9 +794,10 @@ async fn the_guided_pairing_issues_the_owner_invitation_and_ends_cancelled_when_
         .expect("Type pair to issue the invitation", "kr asks the person");
     terminal.writer.write_all(b"pair\r").expect("typed");
     terminal.writer.flush().expect("flushed");
-    terminal
-        .output
-        .expect("kr pair confirm ", "kr issues the invitation");
+    terminal.output.expect(
+        "Scan this QR code with the new device",
+        "kr issues the invitation",
+    );
     let guided = invitation_in(&terminal.output.text());
     let guided_status = host.kr_json(&["pair", "status", &guided, "--json"]);
     assert!(
@@ -825,6 +834,10 @@ async fn the_guided_pairing_issues_the_owner_invitation_and_ends_cancelled_when_
         !printed.contains("Make a new invitation"),
         "a withdrawn invitation is not offered again: {printed}"
     );
+    assert!(
+        !printed.contains("kr pair confirm") && !printed.contains("--origin"),
+        "the run approves by itself, so it prints no command to approve by hand: {printed}"
+    );
 
     // The invitation the subcommand issues is the same one: what the host holds of it is the same.
     let mut plain = host.on_terminal(&["pair", "invite", "--owner", "--direct"], &[]);
@@ -848,12 +861,83 @@ async fn the_guided_pairing_issues_the_owner_invitation_and_ends_cancelled_when_
     }
 }
 
-/// The invitation a `kr pair` run printed, as the word after `kr pair confirm `.
+/// The invitation a `kr pair` run printed, as the word between `Invitation ` and `, open`.
 fn invitation_in(printed: &str) -> String {
     printed
-        .split("kr pair confirm ")
-        .nth(1)
-        .and_then(|rest| rest.split_whitespace().next())
+        .split("Invitation ")
+        .skip(1)
+        .find_map(|rest| rest.split_once(", open"))
+        .map(|(invitation, _)| invitation.trim().to_owned())
         .expect("the invitation's identity")
-        .to_owned()
+}
+
+/// One guided pairing runs at a time in an environment. A second `kr pair` refuses before it asks
+/// anything: it says that another run works here and names that run's invitation. The first run's
+/// invitation stays open, its note stays, and the first run ends only when its own invitation is
+/// withdrawn, from the case's own handle.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_second_guided_pairing_is_refused_while_the_first_runs() {
+    let host = Host::start().await;
+    let mut first = host.on_terminal(&["pair", "--direct"], &[]);
+    first
+        .output
+        .expect("Type pair to issue the invitation", "kr asks the person");
+    first.writer.write_all(b"pair\r").expect("typed");
+    first.writer.flush().expect("flushed");
+    first.output.expect(
+        "Scan this QR code with the new device",
+        "kr issues the invitation",
+    );
+    let invitation = invitation_in(&first.output.text());
+
+    let second = host.on_terminal(&["pair", "--direct"], &[]);
+    // The second run either refuses or, with no lock, finds the first run's invitation and asks
+    // whether to end it: nothing is typed to it, and the wait here ends by itself.
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(60)
+        && !second.output.text().contains("another kr pair")
+        && !second.output.text().contains("Make a new invitation")
+    {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let said = second.output.text();
+    assert!(
+        said.contains("another kr pair is running here, with invitation"),
+        "the second run is refused: {said}"
+    );
+    assert!(
+        said.contains(&invitation),
+        "the refusal names the first run's invitation {invitation}: {said}"
+    );
+    let status = host.kr_json(&["pair", "status", &invitation, "--json"]);
+    assert!(
+        status["status"]["open"].is_object(),
+        "the first run's invitation stands: {status}"
+    );
+    let note = host
+        .temp
+        .environment()
+        .runtime_dir()
+        .join("guided-pairing-invitation");
+    assert_eq!(
+        std::fs::read_to_string(&note)
+            .map(|text| text.trim().to_owned())
+            .ok(),
+        Some(invitation.clone()),
+        "the first run's note stands"
+    );
+    let (code, printed) = second.finish_with_code();
+    assert_eq!(code, 8, "{printed}");
+    assert!(
+        !printed.contains("Type pair"),
+        "nothing was asked: {printed}"
+    );
+
+    let cancelled = host.kr_json(&["pair", "cancel", &invitation, "--json"]);
+    assert_eq!(
+        cancelled["status"]["consumed"]["reason"], "cancelled",
+        "{cancelled}"
+    );
+    let (code, printed) = first.finish_with_code();
+    assert_eq!(code, 10, "{printed}");
 }

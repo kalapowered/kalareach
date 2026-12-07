@@ -1,0 +1,693 @@
+//! The guided pairing's cases against a recording stand-in for the host and the person: no process,
+//! no socket, and no file but the case's own temporary folder.
+
+use std::collections::VecDeque;
+
+use kr_crypto::keys::DeviceKeys;
+use kr_protocol::error::ProtocolError;
+use kr_protocol::grant::{EnvironmentSelector, GrantExpiry, HistoryScope, SessionSelector};
+use kr_protocol::ids::AttemptId;
+use kr_protocol::invitation::{InviteGrantKind, InviteModeKind, PairCandidateView, PairOwnerView};
+use kr_protocol::pairing::{DeviceName, DevicePlatform, ProposedGrant};
+use kr_protocol::scalars::{CanonicalSet, Nullable, TimestampMs, Uuid};
+
+use super::*;
+
+/// One thing the pairing did at the host or at the person.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Call {
+    Issue(InvitationId),
+    Note(InvitationId),
+    ShowInvitation(InvitationId),
+    Status(InvitationId),
+    Show,
+    Confirm(InvitationId),
+    Withdraw(InvitationId, bool),
+    Forget(InvitationId),
+    Ask,
+    Tell(String),
+}
+
+/// What the person's typing comes to at the host.
+enum Typed {
+    /// The right value: the host pairs the device.
+    Right,
+    /// A value that is not the one the host sees.
+    Wrong,
+    /// The host refuses the confirmation.
+    Refused,
+    /// The host pairs the device and its answer is lost.
+    Lost,
+}
+
+/// The host and the person, played by one stand-in that keeps what reached it. An invitation's
+/// five minutes are not waited for: the clock moves by one poll at each pause.
+struct Recorded {
+    calls: Vec<Call>,
+    /// What the host says of each invitation, in the order it is read. Open when it runs out.
+    script: VecDeque<Standing>,
+    /// What each typing comes to. The right value when it runs out.
+    typed: VecDeque<Typed>,
+    /// The invitations the host holds open.
+    live: Vec<InvitationId>,
+    /// The invitation an earlier run left open, which the host holds open.
+    left_open: Option<InvitationId>,
+    /// The invitation the run has noted for a later run.
+    noted: Option<InvitationId>,
+    /// The invitations issued, in order.
+    issued: Vec<InvitationId>,
+    /// Whether an invitation was open when another was issued.
+    issued_while_one_was_live: bool,
+    /// The invitation a device waits at now.
+    waiting: Option<InvitationId>,
+    /// A confirmation that reached the host while no device waited at its invitation.
+    confirmed_with_no_device: bool,
+    /// What the person answers each time asked for a new invitation.
+    renewals: VecDeque<bool>,
+    now: u64,
+    pauses: usize,
+}
+
+fn recorded(script: Vec<Standing>, renewals: Vec<bool>) -> Recorded {
+    Recorded {
+        calls: Vec::new(),
+        script: script.into(),
+        typed: VecDeque::new(),
+        live: Vec::new(),
+        left_open: None,
+        noted: None,
+        issued: Vec::new(),
+        issued_while_one_was_live: false,
+        waiting: None,
+        confirmed_with_no_device: false,
+        renewals: renewals.into(),
+        now: 0,
+        pauses: 0,
+    }
+}
+
+impl Recorded {
+    fn confirms(&self) -> Vec<InvitationId> {
+        self.calls
+            .iter()
+            .filter_map(|call| match call {
+                Call::Confirm(invitation) => Some(*invitation),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn issuing(&self) -> usize {
+        self.calls
+            .iter()
+            .filter(|call| matches!(call, Call::Issue(_)))
+            .count()
+    }
+
+    /// How many times the device was denied.
+    fn denials(&self) -> usize {
+        self.calls
+            .iter()
+            .filter(|call| matches!(call, Call::Withdraw(_, true)))
+            .count()
+    }
+
+    /// What was said to the person, in one text.
+    fn said(&self) -> String {
+        self.calls
+            .iter()
+            .filter_map(|call| match call {
+                Call::Tell(words) => Some(words.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
+
+/// The exit code of a pairing's end, and none when it paired.
+fn exit_of(ended: &Result<()>) -> Option<u8> {
+    ended.as_ref().err().map(CliError::exit_code)
+}
+
+impl Steps for Recorded {
+    async fn issue(&mut self) -> Result<(InvitationId, u64)> {
+        let invitation = InvitationId::new(kr_ipc::new_uuid());
+        self.issued_while_one_was_live |= !self.live.is_empty();
+        self.live.push(invitation);
+        self.issued.push(invitation);
+        self.calls.push(Call::Issue(invitation));
+        Ok((invitation, self.now + 300_000))
+    }
+
+    fn show_invitation(&mut self, invitation_id: InvitationId) -> Result<()> {
+        self.calls.push(Call::ShowInvitation(invitation_id));
+        Ok(())
+    }
+
+    async fn status(&mut self, invitation_id: InvitationId) -> Result<Standing> {
+        self.calls.push(Call::Status(invitation_id));
+        let standing = self.script.pop_front().unwrap_or(Standing::Open);
+        match &standing {
+            Standing::Waiting(_) => self.waiting = Some(invitation_id),
+            Standing::Ended(_) | Standing::Paired => {
+                self.live.retain(|held| *held != invitation_id);
+            }
+            Standing::Open => {}
+        }
+        Ok(standing)
+    }
+
+    fn show_device(&mut self, _lines: &[Line]) -> Result<()> {
+        self.calls.push(Call::Show);
+        Ok(())
+    }
+
+    async fn confirm(&mut self, invitation_id: InvitationId) -> Result<Confirmed> {
+        self.calls.push(Call::Confirm(invitation_id));
+        if self.waiting != Some(invitation_id) {
+            self.confirmed_with_no_device = true;
+            return Err(CliError::Other(shown!("no device waits")));
+        }
+        match self.typed.pop_front().unwrap_or(Typed::Right) {
+            Typed::Right => {
+                self.live.retain(|held| *held != invitation_id);
+                Ok(Confirmed::Paired)
+            }
+            Typed::Wrong => Ok(Confirmed::WrongValue),
+            Typed::Refused => Err(CliError::Refused(ProtocolError::new(
+                ErrorCode::PermissionDenied,
+                "the invitation ended",
+            ))),
+            Typed::Lost => {
+                self.live.retain(|held| *held != invitation_id);
+                Err(CliError::Unfinished {
+                    code: ErrorCode::OutcomeUnknown,
+                    message: Shown::said("the answer was lost"),
+                })
+            }
+        }
+    }
+
+    async fn withdraw(&mut self, invitation_id: InvitationId, deny: bool) -> Result<Standing> {
+        self.calls.push(Call::Withdraw(invitation_id, deny));
+        self.live.retain(|held| *held != invitation_id);
+        Ok(Standing::Ended(if deny {
+            PairingConsumedReason::Denied
+        } else {
+            PairingConsumedReason::Cancelled
+        }))
+    }
+
+    async fn earlier(&mut self) -> Result<Option<InvitationId>> {
+        Ok(self.left_open)
+    }
+
+    fn note(&mut self, invitation_id: InvitationId) -> Result<()> {
+        self.calls.push(Call::Note(invitation_id));
+        self.noted = Some(invitation_id);
+        Ok(())
+    }
+
+    fn forget(&mut self, invitation_id: InvitationId) {
+        self.calls.push(Call::Forget(invitation_id));
+        if self.noted == Some(invitation_id) {
+            self.noted = None;
+        }
+    }
+
+    fn renew(&mut self, _because: &'static str) -> Result<bool> {
+        self.calls.push(Call::Ask);
+        Ok(self.renewals.pop_front().unwrap_or(false))
+    }
+
+    fn tell(&mut self, line: &Line) -> Result<()> {
+        self.calls.push(Call::Tell(line.text().to_owned()));
+        Ok(())
+    }
+
+    async fn pause(&mut self) {
+        self.pauses += 1;
+        assert!(self.pauses < 1_000, "the pairing waits without end");
+        self.now += 1_000;
+    }
+
+    fn now_ms(&self) -> u64 {
+        self.now
+    }
+}
+
+/// A device that waits is confirmed once, for the invitation it answered, after it was shown.
+#[tokio::test]
+async fn a_device_that_waits_is_confirmed_once_for_its_invitation() {
+    let mut host = recorded(
+        vec![
+            Standing::Open,
+            Standing::Open,
+            Standing::Waiting(Vec::new()),
+        ],
+        vec![],
+    );
+    let ended = drive(&mut host).await;
+    // What was confirmed is judged before how the pairing ended: a confirmation that reaches the
+    // host while only the first answer is in, and no device waits, is the fault itself.
+    assert!(
+        !host.confirmed_with_no_device,
+        "a confirmation reached the host while no device waited: {:?}",
+        host.calls
+    );
+    assert_eq!(host.confirms(), host.issued, "{:?}", host.calls);
+    let shown = host.calls.iter().position(|call| *call == Call::Show);
+    let confirmed = host
+        .calls
+        .iter()
+        .position(|call| matches!(call, Call::Confirm(_)));
+    assert!(
+        shown.is_some() && shown < confirmed,
+        "the device was shown before it was confirmed: {:?}",
+        host.calls
+    );
+    assert_eq!(exit_of(&ended), None, "{:?}", host.calls);
+}
+
+/// An invitation that expired is never confirmed, and when the person does not ask for a new one
+/// the pairing ends with the code of a pairing that was not renewed.
+#[tokio::test]
+async fn an_expired_invitation_is_not_confirmed() {
+    let mut host = recorded(
+        vec![
+            Standing::Open,
+            Standing::Ended(PairingConsumedReason::Expired),
+        ],
+        vec![false],
+    );
+    let ended = drive(&mut host).await;
+    assert!(host.confirms().is_empty(), "{:?}", host.calls);
+    assert!(!host.confirmed_with_no_device, "{:?}", host.calls);
+    assert_eq!(exit_of(&ended), Some(11), "{:?}", host.calls);
+    assert_eq!(host.issuing(), 1, "{:?}", host.calls);
+}
+
+/// A new invitation is confirmed by its own identifier, never by the one that expired.
+#[tokio::test]
+async fn a_renewed_invitation_is_confirmed_by_its_own_identifier() {
+    let mut host = recorded(
+        vec![
+            Standing::Ended(PairingConsumedReason::Expired),
+            Standing::Open,
+            Standing::Waiting(Vec::new()),
+        ],
+        vec![true],
+    );
+    let ended = drive(&mut host).await;
+    let second: Vec<InvitationId> = host.issued.iter().skip(1).copied().collect();
+    assert_eq!(host.confirms(), second, "{:?}", host.calls);
+    assert!(!host.confirmed_with_no_device, "{:?}", host.calls);
+    assert_eq!(host.issued.len(), 2, "{:?}", host.calls);
+    let asked = host.calls.iter().position(|call| *call == Call::Ask);
+    let reissued = host
+        .calls
+        .iter()
+        .position(|call| matches!(call, Call::Issue(_)) && *call != Call::Issue(host.issued[0]));
+    assert!(
+        asked.is_some() && asked < reissued,
+        "the person was asked before the new invitation: {:?}",
+        host.calls
+    );
+    assert_eq!(exit_of(&ended), None, "{:?}", host.calls);
+}
+
+/// A new invitation is issued only after the old one has ended: one the host still holds open
+/// past its expiry is withdrawn first.
+#[tokio::test]
+async fn a_new_invitation_waits_for_the_old_one_to_end() {
+    // The host never says that the first invitation ended: it stays open past its expiry.
+    let mut host = recorded(vec![], vec![true, false]);
+    let ended = drive(&mut host).await;
+    assert!(
+        !host.issued_while_one_was_live,
+        "an invitation was open when the next was issued: {:?}",
+        host.calls
+    );
+    assert_eq!(host.issued.len(), 2, "{:?}", host.calls);
+    let withdrawn = host
+        .calls
+        .iter()
+        .position(|call| matches!(call, Call::Withdraw(_, false)));
+    let reissued = host
+        .calls
+        .iter()
+        .rposition(|call| matches!(call, Call::Issue(_)));
+    assert!(
+        withdrawn.is_some() && withdrawn < reissued,
+        "{:?}",
+        host.calls
+    );
+    assert!(host.confirms().is_empty(), "{:?}", host.calls);
+    assert_eq!(exit_of(&ended), Some(11), "{:?}", host.calls);
+}
+
+/// An invitation that was withdrawn and a device that was denied each end the pairing with the
+/// cancelled code, with nothing confirmed and no new invitation offered.
+#[tokio::test]
+async fn a_withdrawn_pairing_ends_cancelled() {
+    for reason in [
+        PairingConsumedReason::Cancelled,
+        PairingConsumedReason::Denied,
+    ] {
+        let mut host = recorded(vec![Standing::Ended(reason)], vec![true]);
+        let ended = drive(&mut host).await;
+        assert_eq!(exit_of(&ended), Some(10), "{:?}", host.calls);
+        assert!(host.confirms().is_empty(), "{:?}", host.calls);
+        assert!(!host.calls.contains(&Call::Ask), "{:?}", host.calls);
+        assert_eq!(host.issuing(), 1, "{:?}", host.calls);
+    }
+}
+
+/// A run after one that was ended from the keyboard finds the invitation that one left open, asks,
+/// and ends it before it issues its own: there are never two open, and the earlier one is never
+/// confirmed.
+#[tokio::test]
+async fn an_invitation_an_earlier_run_left_open_is_ended_before_a_new_one_is_issued() {
+    let left = InvitationId::new(kr_ipc::new_uuid());
+    let mut host = recorded(vec![Standing::Waiting(Vec::new())], vec![true]);
+    host.left_open = Some(left);
+    host.live.push(left);
+    let ended = drive(&mut host).await;
+    assert!(!host.issued_while_one_was_live, "{:?}", host.calls);
+    assert!(!host.confirms().contains(&left), "{:?}", host.calls);
+    let asked = host.calls.iter().position(|call| *call == Call::Ask);
+    let withdrawn = host
+        .calls
+        .iter()
+        .position(|call| *call == Call::Withdraw(left, false));
+    let issued = host
+        .calls
+        .iter()
+        .position(|call| matches!(call, Call::Issue(_)));
+    assert!(
+        asked.is_some() && withdrawn.is_some() && asked < withdrawn && withdrawn < issued,
+        "{:?}",
+        host.calls
+    );
+    assert_eq!(host.issued.len(), 1, "{:?}", host.calls);
+    assert_eq!(host.confirms(), host.issued, "{:?}", host.calls);
+    assert_eq!(host.noted, None, "the ended invitation is not noted");
+    assert_eq!(exit_of(&ended), None, "{:?}", host.calls);
+}
+
+/// When the person does not want the earlier invitation ended, nothing is issued or confirmed, the
+/// earlier one stays as it was, and the run ends with the code of a pairing not renewed.
+#[tokio::test]
+async fn an_invitation_an_earlier_run_left_open_stays_when_the_person_declines() {
+    let left = InvitationId::new(kr_ipc::new_uuid());
+    let mut host = recorded(vec![Standing::Waiting(Vec::new())], vec![false]);
+    host.left_open = Some(left);
+    host.live.push(left);
+    let ended = drive(&mut host).await;
+    assert_eq!(host.live, vec![left], "{:?}", host.calls);
+    assert_eq!(host.issuing(), 0, "{:?}", host.calls);
+    assert!(host.confirms().is_empty(), "{:?}", host.calls);
+    assert_eq!(exit_of(&ended), Some(11), "{:?}", host.calls);
+}
+
+/// A device that is denied while it waits, from another terminal, ends the pairing with the
+/// cancelled code: the confirmation is refused, the host is read once, and the pairing is neither
+/// reported as a failure of the host nor offered again.
+#[tokio::test]
+async fn a_device_denied_while_it_waits_ends_cancelled() {
+    let mut host = recorded(
+        vec![
+            Standing::Waiting(Vec::new()),
+            Standing::Ended(PairingConsumedReason::Denied),
+        ],
+        vec![true],
+    );
+    host.typed.push_back(Typed::Refused);
+    let ended = drive(&mut host).await;
+    assert_eq!(exit_of(&ended), Some(10), "{:?}", host.calls);
+    let reads_after = host
+        .calls
+        .iter()
+        .skip_while(|call| !matches!(call, Call::Confirm(_)))
+        .filter(|call| matches!(call, Call::Status(_)))
+        .count();
+    assert_eq!(reads_after, 1, "{:?}", host.calls);
+    assert!(!host.calls.contains(&Call::Ask), "{:?}", host.calls);
+    assert_eq!(host.issuing(), 1, "{:?}", host.calls);
+}
+
+/// A confirmation whose answer is lost, on a host that paired the device, ends the pairing with 0
+/// and says in one line that the device is paired.
+#[tokio::test]
+async fn a_lost_confirmation_on_a_host_that_paired_ends_paired() {
+    let mut host = recorded(
+        vec![Standing::Waiting(Vec::new()), Standing::Paired],
+        vec![true],
+    );
+    host.typed.push_back(Typed::Lost);
+    let ended = drive(&mut host).await;
+    assert_eq!(exit_of(&ended), None, "{:?}", host.calls);
+    assert!(
+        host.said().contains("paired the device"),
+        "{:?}",
+        host.calls
+    );
+    let reads_after = host
+        .calls
+        .iter()
+        .skip_while(|call| !matches!(call, Call::Confirm(_)))
+        .filter(|call| matches!(call, Call::Status(_)))
+        .count();
+    assert_eq!(reads_after, 1, "{:?}", host.calls);
+    assert!(!host.calls.contains(&Call::Ask), "{:?}", host.calls);
+    assert_eq!(host.noted, None, "{:?}", host.calls);
+}
+
+/// A value typed wrong four times is asked for again three times, and then the device is denied,
+/// said so, and the pairing ends with the cancelled code.
+#[tokio::test]
+async fn a_value_typed_wrong_four_times_denies_the_device() {
+    let mut host = recorded(vec![Standing::Waiting(Vec::new())], vec![true]);
+    host.typed
+        .extend([Typed::Wrong, Typed::Wrong, Typed::Wrong, Typed::Wrong]);
+    let ended = drive(&mut host).await;
+    assert_eq!(host.denials(), 1, "{:?}", host.calls);
+    assert_eq!(host.confirms().len(), 4, "{:?}", host.calls);
+    assert_eq!(exit_of(&ended), Some(10), "{:?}", host.calls);
+    assert!(host.said().contains("is denied"), "{:?}", host.calls);
+    assert!(!host.calls.contains(&Call::Ask), "{:?}", host.calls);
+}
+
+/// An invitation is noted before it is shown, so that none is on a screen that a later run cannot
+/// find.
+#[tokio::test]
+async fn an_invitation_is_noted_before_it_is_shown() {
+    let mut host = recorded(vec![Standing::Paired], vec![]);
+    let ended = drive(&mut host).await;
+    let noted = host
+        .calls
+        .iter()
+        .position(|call| matches!(call, Call::Note(_)));
+    let shown = host
+        .calls
+        .iter()
+        .position(|call| matches!(call, Call::ShowInvitation(_)));
+    assert!(
+        noted.is_some() && noted < shown,
+        "the note came before the display: {:?}",
+        host.calls
+    );
+    assert_eq!(exit_of(&ended), None, "{:?}", host.calls);
+}
+
+/// The host's five forms of a status are read as the pairing needs them: a locked invitation is
+/// still open, a committed one is paired, and a consumed one keeps its reason.
+#[test]
+fn the_five_forms_of_a_status_are_read_as_the_pairing_needs() {
+    let invitation_id = InvitationId::new(kr_ipc::new_uuid());
+    let expires_at_ms = TimestampMs::new(1_764_000_300_000);
+    let of = |status| {
+        standing(
+            invitation_id,
+            &PairStatusResult {
+                status,
+                owner: Nullable::null(),
+            },
+        )
+    };
+    let attempt_id = AttemptId::new(Uuid::from_bytes([3; 16]));
+    assert!(
+        matches!(
+            of(PairStatus::Committed {
+                device_id: kr_protocol::ids::DeviceId::new(Uuid::from_bytes([4; 16])),
+                grant_id: kr_protocol::ids::GrantId::new(Uuid::from_bytes([5; 16])),
+            }),
+            Standing::Paired
+        ),
+        "a committed status is a pairing"
+    );
+    assert!(
+        matches!(
+            of(PairStatus::Locked {
+                attempt_id,
+                expires_at_ms
+            }),
+            Standing::Open
+        ),
+        "a locked invitation is still open"
+    );
+    assert!(
+        matches!(
+            of(PairStatus::Open {
+                remaining_confirmations: 3,
+                expires_at_ms
+            }),
+            Standing::Open
+        ),
+        "an open invitation is open"
+    );
+    for reason in [
+        PairingConsumedReason::Cancelled,
+        PairingConsumedReason::Denied,
+        PairingConsumedReason::Expired,
+    ] {
+        assert!(
+            matches!(of(PairStatus::Consumed { reason }), Standing::Ended(kept) if kept == reason),
+            "a consumed invitation keeps its reason {reason:?}"
+        );
+    }
+    assert!(
+        matches!(
+            of(PairStatus::AwaitingApproval {
+                attempt_id,
+                verification_value: "f3c146fd".to_owned(),
+                expires_at_ms
+            }),
+            Standing::Waiting(_)
+        ),
+        "an invitation that awaits approval has a device that waits"
+    );
+}
+
+/// What the host answers for an invitation that a device waits at, with the device named.
+fn waiting_status(value: &str, name: &str) -> PairStatusResult {
+    let candidate = PairCandidateView {
+        device_name: DeviceName::new(name).expect("a name"),
+        platform: DevicePlatform::Android,
+        keys: DeviceKeys::generate().expect("keys").public_keys(),
+        verification_value: value.to_owned(),
+    };
+    PairStatusResult {
+        status: PairStatus::AwaitingApproval {
+            attempt_id: AttemptId::new(Uuid::from_bytes([3; 16])),
+            verification_value: value.to_owned(),
+            expires_at_ms: TimestampMs::new(1_764_000_300_000),
+        },
+        owner: Nullable::some(PairOwnerView {
+            mode: InviteModeKind::Direct,
+            rendezvous_origin: Nullable::null(),
+            remaining_confirmations: 3,
+            grant_kind: InviteGrantKind::PersonalOwner,
+            proposed_grant: ProposedGrant {
+                parent_grant_id: Nullable::null(),
+                environment_selector: EnvironmentSelector::Any,
+                session_selector: SessionSelector::Any,
+                actions: CanonicalSet::new(),
+                history: HistoryScope {
+                    lower_bound_ms: Nullable::null(),
+                    include_live_screen: true,
+                    named_questions: CanonicalSet::new(),
+                    named_approvals: CanonicalSet::new(),
+                },
+                expiry: GrantExpiry::Never,
+                organisation: Nullable::null(),
+            },
+            candidate: Nullable::some(candidate),
+            approval: Nullable::null(),
+            event: Nullable::null(),
+        }),
+    }
+}
+
+/// The guided form names the device that waits and shows none of the verification value: the person
+/// types the value that the new device shows, and a value copied from the terminal approves nothing
+/// that was looked at.
+#[test]
+fn the_device_that_waits_is_named_and_its_value_is_not_shown() {
+    let invitation_id = InvitationId::new(kr_ipc::new_uuid());
+    let value = "f3c146fd";
+    let lines = device_lines(invitation_id, &waiting_status(value, "Kitchen Pixel"));
+    let shown = lines
+        .iter()
+        .map(|line| line.text().to_owned())
+        .collect::<Vec<_>>()
+        .join("\n");
+    // Compared as `same_value` compares: ignoring case, spaces and hyphens.
+    let normal: String = shown
+        .chars()
+        .filter(|character| !character.is_whitespace() && *character != '-')
+        .flat_map(char::to_lowercase)
+        .collect();
+    assert!(
+        !normal.contains(value),
+        "the verification value stands in what the person is shown: {shown}"
+    );
+    assert!(
+        shown.contains("Kitchen Pixel"),
+        "the device is named: {shown}"
+    );
+}
+
+/// Only the host's code for an unknown invitation says that nothing is open. Any other refusal, and
+/// a read that failed, leave the state unknown, which is an error and not a guess.
+#[test]
+fn only_an_unknown_invitation_means_that_nothing_is_open() {
+    let left = InvitationId::new(kr_ipc::new_uuid());
+    let refusal = |code| CliError::Refused(ProtocolError::new(code, "no"));
+    assert!(
+        still_open(left, Err(refusal(ErrorCode::PermissionDenied))).is_err(),
+        "a refusal that is not the unknown invitation's is an unknown state"
+    );
+    assert!(
+        still_open(left, Err(CliError::Other(Shown::said("down")))).is_err(),
+        "a read that failed is an unknown state"
+    );
+    assert!(
+        matches!(
+            still_open(left, Err(refusal(ErrorCode::InvalidArgument))),
+            Ok(None)
+        ),
+        "the host does not know the invitation"
+    );
+    assert!(matches!(
+        still_open(left, Ok(Standing::Open)),
+        Ok(Some(held)) if held == left
+    ));
+    assert!(matches!(
+        still_open(left, Ok(Standing::Ended(PairingConsumedReason::Expired))),
+        Ok(None)
+    ));
+}
+
+/// A run removes the note only when it names its own invitation: a note that names another one is
+/// left for the run it belongs to.
+#[test]
+fn a_note_is_removed_only_when_it_names_the_invitation() {
+    let directory = tempfile::tempdir().expect("a folder of the case's own");
+    let ours = InvitationId::new(kr_ipc::new_uuid());
+    let theirs = InvitationId::new(kr_ipc::new_uuid());
+    write_note(directory.path(), theirs).expect("the note is written");
+    remove_note_of(directory.path(), ours);
+    assert_eq!(
+        read_note(directory.path()).ok().flatten(),
+        Some(theirs),
+        "a note that names another invitation stands"
+    );
+    remove_note_of(directory.path(), theirs);
+    assert_eq!(
+        read_note(directory.path()).ok().flatten(),
+        None,
+        "a note that names the invitation is removed"
+    );
+}
