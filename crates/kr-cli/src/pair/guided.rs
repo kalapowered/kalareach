@@ -515,9 +515,16 @@ mod tests {
             ],
             vec![],
         );
-        drive(&mut host).await.expect("paired");
+        let ended = drive(&mut host).await;
+        // What was confirmed is judged before how the pairing ended: a confirmation that reaches the
+        // host while only the first answer is in, and no device waits, is the fault itself.
+        assert!(
+            !host.confirmed_with_no_device,
+            "a confirmation reached the host while no device waited: {:?}",
+            host.calls
+        );
         assert_eq!(host.confirms(), host.issued, "{:?}", host.calls);
-        assert!(!host.confirmed_with_no_device, "{:?}", host.calls);
+        ended.expect("paired");
         assert!(
             position(&host, &Call::Show) < position(&host, &Call::Confirm(host.issued[0])),
             "{:?}",
