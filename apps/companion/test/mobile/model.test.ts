@@ -578,10 +578,10 @@ describe('the raw terminal on a touch screen (KR-REQ-13.18, 13.17)', () => {
       'Control: your keys and drags go to the program in this terminal.'
     )
     expect(describeMode(controlling, 'unreported')).toBe(
-      'Control: your keys go to the program, which is not using the wheel. Look around to scroll.'
+      'Control: your keys go to the program, which is not using the wheel. Turn control off to scroll.'
     )
     expect(describeMode(controlling, 'unwritable')).toBe(
-      'Control: your keys go to the program, which asks for the wheel in a form this view cannot send. Look around to scroll.'
+      'Control: your keys go to the program, which asks for the wheel in a form this view cannot send. Turn control off to scroll.'
     )
     expect(describeMode(controlling, null)).toBe('Control: your keys go to the program in this terminal.')
     const lost = 'Control ended: another view took it, or the program changed how it reads keys.'

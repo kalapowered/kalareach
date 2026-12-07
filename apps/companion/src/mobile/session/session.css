@@ -1,0 +1,415 @@
+/*
+ * The session screen's own controls: the notices, the composer's attach control and Send, and what
+ * stands under the terminal. Tokens only; a token the new look may add comes with a fallback.
+ * Every transition is between 120 and 200 ms, and with reduced motion each one is a cross-fade.
+ */
+
+/* ---- The notices ----------------------------------------------------------------------------- */
+
+/*
+ * At most one notice shows, in one line; the control beside it shows the rest, each in full. A notice
+ * that is not shown is only out of sight: it is still in the page and its words were announced.
+ */
+.ms-banners {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  column-gap: var(--gap-2);
+}
+
+.ms-banners-list {
+  display: grid;
+  gap: var(--gap-1);
+  min-inline-size: 0;
+}
+
+.ms-banners:not([data-open]) .ms-banners-list > :nth-child(n + 2) {
+  display: none;
+}
+
+.ms-banners:not([data-open]) .ms-banners-list .banner {
+  flex-wrap: nowrap;
+}
+
+.ms-banners:not([data-open]) .ms-banners-list .banner > .spacer {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ms-banners-toggle {
+  min-block-size: var(--target);
+  padding-inline: var(--gap-2);
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-size: var(--text-caption, 0.8125rem);
+  white-space: nowrap;
+}
+
+.ms-banners-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  border-radius: var(--radius-control, 12px);
+}
+
+/* ---- The composer ---------------------------------------------------------------------------- */
+
+/*
+ * Under the terminal the composer is the dock, which is as tall as it is and never scrolls: the
+ * terminal has all the rest. The tray opens over the terminal's foot, so it must not be clipped.
+ */
+.m-session[data-pane='terminal'] > .m-composer.ms-composer {
+  display: block;
+  overflow: visible;
+  scroll-snap-type: none;
+  min-block-size: 0;
+}
+
+.ms-composer-line {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--gap-2);
+  position: relative;
+}
+
+.ms-composer-line > textarea {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+}
+
+.ms-program {
+  position: relative;
+}
+
+/* ---- Attach ---------------------------------------------------------------------------------- */
+
+.ms-attach {
+  position: relative;
+  flex: none;
+}
+
+.ms-attach-button,
+.ms-send-more {
+  display: inline-grid;
+  place-items: center;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--muted);
+  transition:
+    background-color 120ms var(--ease-out),
+    transform 120ms var(--ease-out);
+}
+
+.ms-attach-button:active:not(:disabled),
+.ms-send-more:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.ms-attach-button:disabled {
+  color: var(--faint);
+}
+
+.ms-attach-button:focus-visible,
+.ms-send-more:focus-visible,
+.ms-key:focus-visible,
+.ms-send-item:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.ms-attach-panel,
+.ms-send-panel,
+.ms-tray {
+  z-index: 3;
+  padding: var(--gap-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card, 16px);
+  background: var(--raised, var(--surface));
+  box-shadow: var(--shadow-sheet, var(--shadow));
+  animation: ms-rise 160ms var(--ease-out);
+}
+
+.ms-attach-panel {
+  position: absolute;
+  inset-inline-start: 0;
+  inset-block-end: calc(100% + var(--gap-2));
+  min-inline-size: 13rem;
+}
+
+.ms-attach-panel[hidden] {
+  display: none;
+}
+
+.ms-attach-panel .m-composer-actions {
+  display: grid;
+  gap: var(--gap-1);
+}
+
+/* ---- Send ------------------------------------------------------------------------------------ */
+
+.ms-send {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--gap-1);
+}
+
+/* A long press on Send opens its panel: the system's own answers to a long press stay off it. */
+.ms-send-button,
+.ms-stop {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+  touch-action: manipulation;
+  border-radius: 999px;
+  padding-inline: var(--gap-4);
+  font-weight: 600;
+}
+
+.ms-stop {
+  border-color: var(--danger-line);
+  color: var(--danger);
+}
+
+.ms-send-panel {
+  position: absolute;
+  inset-inline-end: 0;
+  inset-block-end: calc(100% + var(--gap-2));
+  display: grid;
+  gap: var(--gap-1);
+  min-inline-size: 15rem;
+}
+
+.ms-send-item {
+  display: grid;
+  gap: 2px;
+  padding: var(--gap-2) var(--gap-3);
+  border: 0;
+  border-radius: var(--radius-control, 12px);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: start;
+}
+
+.ms-send-item:active:not(:disabled) {
+  background: var(--subtle);
+}
+
+.ms-send-item:disabled {
+  color: var(--faint);
+}
+
+.ms-send-item-name {
+  font-weight: 600;
+}
+
+.ms-send-item-what {
+  font-size: var(--text-caption, 0.8125rem);
+  color: var(--muted);
+}
+
+/* What became of the newest action: one small line. */
+.ms-state {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--gap-2);
+  margin: 0;
+  font-size: var(--text-caption, 0.8125rem);
+  color: var(--muted);
+}
+
+.ms-state[data-state='applied'] {
+  color: var(--success);
+}
+
+/* ---- Under the terminal ---------------------------------------------------------------------- */
+
+.ms-dock {
+  position: relative;
+  display: grid;
+  gap: var(--gap-2);
+  padding-block-start: var(--gap-2);
+}
+
+/* While a software keyboard covers part of the session, the keys and the switch keep their place. */
+.m-session[data-keyboard] .ms-thin {
+  display: none;
+}
+
+.ms-thin {
+  margin: 0;
+  overflow: hidden;
+  font-size: var(--text-caption, 0.8125rem);
+  color: var(--muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ms-thin:empty {
+  display: none;
+}
+
+.ms-control {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-3);
+  min-block-size: var(--target);
+}
+
+.ms-control-words {
+  display: grid;
+  flex: 1 1 auto;
+  min-inline-size: 0;
+}
+
+.ms-control-label {
+  font-size: var(--text-body, 1rem);
+  font-weight: 600;
+  color: var(--text);
+}
+
+.ms-control-reason {
+  overflow: hidden;
+  font-size: var(--text-caption, 0.8125rem);
+  color: var(--muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ms-control-reason:empty {
+  display: none;
+}
+
+.ms-switch {
+  flex: none;
+}
+
+.ms-keys {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(var(--target), 1fr);
+  gap: 2px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.ms-keys::-webkit-scrollbar {
+  display: none;
+}
+
+.ms-key {
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control, 12px);
+  background: var(--surface);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: var(--text-caption, 0.8125rem);
+  transition:
+    background-color 120ms var(--ease-out),
+    transform 120ms var(--ease-out);
+}
+
+.ms-key:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.ms-key:disabled {
+  color: var(--faint);
+}
+
+.ms-key[data-latch='once'] {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.ms-key[data-latch='locked'] {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.ms-key[aria-expanded='true'] {
+  background: var(--subtle);
+}
+
+.ms-tray {
+  position: absolute;
+  inset-inline: 0;
+  inset-block-end: 100%;
+  display: grid;
+  gap: var(--gap-2);
+  max-block-size: 60dvh;
+  margin-block-end: var(--gap-1);
+  overflow-y: auto;
+}
+
+.ms-tray-body {
+  display: grid;
+  gap: var(--gap-2);
+  font-size: var(--text-caption, 0.8125rem);
+  color: var(--muted);
+}
+
+.ms-tray-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--gap-2);
+}
+
+.ms-tray-status p {
+  margin: 0;
+  line-height: 1.4;
+}
+
+@keyframes ms-rise {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ms-attach-panel,
+  .ms-send-panel,
+  .ms-tray {
+    animation-name: ms-fade;
+  }
+
+  .ms-attach-button,
+  .ms-send-more,
+  .ms-key {
+    transition-property: background-color;
+  }
+
+  .ms-attach-button:active:not(:disabled),
+  .ms-send-more:active:not(:disabled),
+  .ms-key:active:not(:disabled) {
+    transform: none;
+  }
+
+  @keyframes ms-fade {
+    from {
+      opacity: 0;
+    }
+
+    to {
+      opacity: 1;
+    }
+  }
+}
