@@ -29,8 +29,12 @@ export interface Spring {
   readonly response: number
 }
 
-/** The default for a surface: no overshoot, and quick. */
-export const SHEET_SPRING: Spring = { damping: 1, response: 0.35 }
+/**
+ * The default for a surface: no overshoot, and quick. A critically damped spring is 95 per cent of
+ * the way to its target after about three quarters of its response, so a sheet has risen in about
+ * 200 ms, the longest anything in the interface moves.
+ */
+export const SHEET_SPRING: Spring = { damping: 1, response: 0.26 }
 
 /**
  * Projects where a flick would come to rest.
