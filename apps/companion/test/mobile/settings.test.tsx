@@ -1,9 +1,9 @@
 /**
- * The phone's settings, opened over a live session (KR-REQ-13.09).
+ * The phone's settings, opened from every screen (KR-REQ-13.09).
  *
  * Settings are not a destination: a person changing how the application looks has not left what
- * they were doing. They open over the session as a sheet, the session stays behind them with its
- * draft, and closing them, by any route, is back in the session and nowhere else.
+ * they were doing. They open over the screen as a sheet, a session stays behind them with its
+ * draft, and closing them, by any route, is back where the person was and nowhere else.
  */
 
 import { describe, expect, it } from 'vitest'
@@ -60,14 +60,15 @@ describe('settings without leaving a live session', () => {
   })
 
   for (const surface of SURFACES) {
-    it(`says what it is and offers the appearance, over the session, on ${surface}`, async () => {
+    it(`offers the appearance and Advanced, closed, over the session, on ${surface}`, async () => {
       const { person } = start(surface)
       await inSession(person)
       const field = screen.getByLabelText<HTMLTextAreaElement>('Message this session')
       await person.type(field, 'a draft the sheet must not take')
       await person.click(screen.getByRole('button', { name: 'Settings' }))
       const sheet = await screen.findByRole('dialog', { name: 'Settings' })
-      expect(sheet).toHaveTextContent('The session behind this keeps running.')
+      expect(within(sheet).getByRole('button', { name: 'Advanced' })).toHaveAttribute('aria-expanded', 'false')
+      expect(within(sheet).queryByRole('button', { name: 'Sync service' })).toBeNull()
       const chooser = within(sheet).getByRole('group', { name: 'Appearance' })
       expect(within(chooser).getAllByRole('radio').map((radio) => radio.parentElement?.textContent)).toEqual([
         'Light',
@@ -187,19 +188,38 @@ describe('settings without leaving a live session', () => {
     }
   })
 
-  it('leaves every other destination as it was: no settings on the lists, the inbox, the hosts or the account', async () => {
+  it('puts the settings control on every place, and three places on the bar', async () => {
     for (const surface of SURFACES) {
       const { person } = start(surface)
-      for (const destination of [/^Attention/, /^Sessions/, /^Hosts/, /^Account/]) {
+      for (const destination of [/^Needs you/, /^Sessions/, /^Computers/]) {
         await person.click(await screen.findByRole('button', { name: destination }))
-        expect(screen.queryByRole('button', { name: 'Settings' }), `${surface} ${String(destination)}`).toBeNull()
+        await person.click(screen.getByRole('button', { name: 'Settings' }))
+        const sheet = await screen.findByRole('dialog', { name: 'Settings' })
+        await person.click(within(sheet).getByRole('button', { name: 'Close settings' }))
+        await waitFor(() => {
+          expect(screen.queryByRole('dialog', { name: 'Settings' }), `${surface} ${String(destination)}`).toBeNull()
+        })
       }
       expect(
         Array.from(screen.getByRole('navigation', { name: 'Sections' }).querySelectorAll('.m-tab-label')).map(
           (label) => label.textContent
         )
-      ).toEqual(['Attention', 'Sessions', 'Hosts', 'Account'])
+      ).toEqual(['Needs you', 'Sessions', 'Computers'])
       cleanup()
     }
+  })
+
+  it('closes on the system back from a place that holds no session, and stays on that place', async () => {
+    const { person } = start('android')
+    await person.click(await screen.findByRole('button', { name: /^Computers/ }))
+    await person.click(screen.getByRole('button', { name: 'Settings' }))
+    await screen.findByRole('dialog', { name: 'Settings' })
+    act(() => {
+      window.history.back()
+    })
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: 'Settings' })).toBeNull()
+    })
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Computers')
   })
 })
