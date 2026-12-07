@@ -38,9 +38,9 @@ export function describeMode(control: TerminalControl, wheel: TerminalWheel | nu
         case 'reaches':
           return 'Control: your keys and drags go to the program in this terminal.'
         case 'unreported':
-          return 'Control: your keys go to the program, which is not using the wheel. Look around to scroll.'
+          return 'Control: your keys go to the program, which is not using the wheel. Turn control off to scroll.'
         case 'unwritable':
-          return 'Control: your keys go to the program, which asks for the wheel in a form this view cannot send. Look around to scroll.'
+          return 'Control: your keys go to the program, which asks for the wheel in a form this view cannot send. Turn control off to scroll.'
       }
   }
 }
