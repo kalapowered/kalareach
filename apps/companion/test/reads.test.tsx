@@ -18,10 +18,21 @@ import type { EnvironmentListResult, SessionListResult } from '@kalareach/protoc
 import { App } from '../src/App'
 import { AppProvider, type Place } from '../src/app/state'
 import { fakeHost, type HeldReads } from '../src/host/fake'
-import type { HostPort } from '../src/host/port'
+import type { HostPort, HostRow } from '../src/host/port'
 import { MobileHosts, MobileSessions } from '../src/mobile/views/Places'
 
 const SESSION_MAIN = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
+/** The one computer this phone is paired with, and the one in use. */
+const STUDIO: HostRow = {
+  reference: 'studio-reference',
+  in_use: true,
+  name: 'studio',
+  mark: '3fa9-1c07-b2e4-77ab',
+  owner: false,
+  authority: 'answer questions',
+  grant_expires_at_ms: null,
+  in_contact: true
+}
 const CHANGE_SET = 'c3c3c3c3-0000-4000-8000-000000000001'
 
 function open(port: HostPort, initialPlace: Place): void {
@@ -374,9 +385,21 @@ describe("the phone's lists show their newest read", () => {
     }
   }
 
-  /** The titles of the rows the list shows, in order. */
+  /** The numbers of the session rows the list shows, in order. */
   const titles = () =>
-    Array.from(document.querySelectorAll('.m-row-title'), (title) => title.textContent)
+    Array.from(
+      document.querySelectorAll('[data-session] [data-testid="session-number"]'),
+      (number) => number.textContent
+    )
+
+  /** The name the host in use gives its environment, as its card's details say it. */
+  const labels = () =>
+    Array.from(document.querySelectorAll('[data-testid="host-label"]'), (label) => label.textContent)
+
+  /** Opens the details of the computer's card, once the card is drawn. */
+  async function openDetails(): Promise<void> {
+    await userEvent.click(await screen.findByTestId('computer-details-toggle'))
+  }
 
   /**
    * A value that records whether anything read it. A promise asks what it settles with for `then`
@@ -516,28 +539,32 @@ describe("the phone's lists show their newest read", () => {
     await waitFor(() => {
       expect(titles()).toEqual(['Session 1', 'Session 2', 'Session 3'])
     })
-    expect(screen.getByText('Claude Code · Live · 2 views attached')).toBeInTheDocument()
+    expect(screen.getByText('Claude Code · 2 views attached')).toBeInTheDocument()
   })
 
   it('keeps the newer host list when two reads answer in reverse order', async () => {
     const { port, controls } = fakeHost()
+    controls.setPairing({ hosts: [STUDIO] })
     const held = controls.hold('environmentList')
     const { rerender } = render(hostsThrough(labelled(port, 'studio before')))
+    await openDetails()
     await made(held, 1)
     rerender(hostsThrough(labelled(port, 'studio after')))
     await made(held, 2)
 
     await answer(held, 1)
-    expect(titles()).toEqual(['studio after'])
+    expect(labels()).toEqual(['studio after'])
     await answer(held, 0)
-    expect(titles()).toEqual(['studio after'])
+    expect(labels()).toEqual(['studio after'])
   })
 
   it('shows no failure of an older host read that answers after the newer list', async () => {
     const { port, controls } = fakeHost()
+    controls.setPairing({ hosts: [STUDIO] })
     const held = controls.hold('environmentList')
     controls.setConnected(false)
     const { rerender } = render(hostsThrough(port))
+    await openDetails()
     await made(held, 1)
     act(() => {
       controls.setConnected(true)
@@ -547,14 +574,16 @@ describe("the phone's lists show their newest read", () => {
 
     await answer(held, 1)
     await answer(held, 0)
-    expect(titles()).toEqual(['studio · macOS'])
+    expect(labels()).toEqual(['studio · macOS'])
     expect(screen.queryByText('The computers could not be read')).toBeNull()
   })
 
   it('keeps the newer failure over an older host list that answers after it', async () => {
     const { port, controls } = fakeHost()
+    controls.setPairing({ hosts: [STUDIO] })
     const held = controls.hold('environmentList')
     const { rerender } = render(hostsThrough(port))
+    await openDetails()
     await made(held, 1)
     act(() => {
       controls.setConnected(false)
@@ -566,7 +595,7 @@ describe("the phone's lists show their newest read", () => {
     expect(screen.getByText('The computers could not be read')).toBeInTheDocument()
     await answer(held, 0)
     expect(screen.getByText('The computers could not be read')).toBeInTheDocument()
-    expect(titles()).toEqual([])
+    expect(labels()).toEqual([])
     // A read that failed is not a read still under way.
     expect(screen.queryByText('Reading the computers…')).toBeNull()
   })
@@ -604,11 +633,13 @@ describe("the phone's lists show their newest read", () => {
   })
 
   it('shows the hosts it read when nothing overtook the read', async () => {
-    const { port } = fakeHost()
+    const { port, controls } = fakeHost()
+    controls.setPairing({ hosts: [STUDIO] })
     render(hostsThrough(port))
+    await openDetails()
     await waitFor(() => {
-      expect(titles()).toEqual(['studio · macOS'])
+      expect(labels()).toEqual(['studio · macOS'])
     })
-    expect(screen.getByText('3 live sessions')).toBeInTheDocument()
+    expect(screen.getByText('macOS · 3 sessions · In use')).toBeInTheDocument()
   })
 })
