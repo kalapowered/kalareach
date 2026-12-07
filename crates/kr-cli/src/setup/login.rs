@@ -1,0 +1,233 @@
+//! The steps that make the host start by itself and keep a laptop awake: the login item, the boot
+//! start, lingering and the stay-awake choice.
+//!
+//! Each step reads what is already done through a command of this program, asks with the answer
+//! no for a bare return (and so under `--yes`), and changes something only through one command with
+//! one fixed argument list. Which questions show depends on the machine ([`super::start::Machine`]);
+//! no refusal rests on it, since each command refuses root and a keyring host itself.
+
+use kr_client::shown;
+use kr_client::shown::Shown;
+use serde::Deserialize;
+
+use super::plan::{Outcome, Plan, Step};
+use super::steps::{Call, Host, Surface, act, goes_ahead};
+
+/// The `login-item status` answer.
+#[derive(Deserialize)]
+struct LoginDocument {
+    state: Option<String>,
+}
+
+/// The `host startup` answer: the boot choice and where the host keeps its keys.
+#[derive(Deserialize)]
+struct StartupDocument {
+    startup: Option<StartupBody>,
+}
+
+#[derive(Deserialize)]
+struct StartupBody {
+    boot_start: Option<BootInfo>,
+    definition: Option<DefinitionInfo>,
+}
+
+#[derive(Deserialize)]
+struct BootInfo {
+    keys: String,
+}
+
+#[derive(Deserialize)]
+struct DefinitionInfo {
+    #[serde(default)]
+    boot: bool,
+}
+
+/// The `host linger` answer.
+#[derive(Deserialize)]
+struct LingerDocument {
+    linger: Option<String>,
+}
+
+/// The `host power` answer.
+#[derive(Deserialize)]
+struct PowerDocument {
+    power: Option<PowerBody>,
+}
+
+#[derive(Deserialize)]
+struct PowerBody {
+    setting: Option<String>,
+}
+
+/// What `kr host startup --json` says of the boot choice, where it can be read.
+struct Boot {
+    keys: Option<String>,
+    chosen: bool,
+}
+
+fn read_boot(surface: &dyn Surface) -> Option<Boot> {
+    let ran = surface.invoke(&Call::StartupShow);
+    if !ran.ok {
+        return None;
+    }
+    let body = serde_json::from_slice::<StartupDocument>(&ran.output)
+        .ok()?
+        .startup?;
+    Some(Boot {
+        keys: body.boot_start.map(|info| info.keys),
+        chosen: body.definition.is_some_and(|definition| definition.boot),
+    })
+}
+
+/// Installs the login item, on macOS and on a Linux desktop.
+pub(super) fn login_item(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
+    if !(host.macos || host.machine.desktop) {
+        surface.say(&Shown::said(
+            "   no desktop session here, so there is no login item; on a Linux server the boot \
+             start below starts the host at boot",
+        ));
+        return Outcome::NotNeeded;
+    }
+    let ran = surface.invoke(&Call::LoginItemStatus);
+    let installed = ran.ok
+        && serde_json::from_slice::<LoginDocument>(&ran.output)
+            .is_ok_and(|document| document.state.as_deref() == Some("installed"));
+    if installed {
+        surface.say(&Shown::said("   the login item is already installed"));
+        return Outcome::AlreadyDone;
+    }
+    if host.macos {
+        surface.say(&Shown::said(
+            "   A Mac host serves only while someone is signed in to it.",
+        ));
+    }
+    let question = Shown::said("   Start the host when you sign in?");
+    if !goes_ahead(Step::Login, plan, surface, &question) {
+        return Outcome::Declined;
+    }
+    act(surface, &Call::LoginItemInstall)
+}
+
+/// Starts the host at boot on Linux, where the first start recorded the owner-only directory.
+pub(super) fn boot_start(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
+    if host.macos {
+        surface.say(&Shown::said(
+            "   macOS has no start at boot: the login item starts the host when you sign in",
+        ));
+        return Outcome::NotNeeded;
+    }
+    let Some(boot) = read_boot(surface) else {
+        return Outcome::Pending(Shown::said(
+            "the host's start could not be read; run `kr host startup` to see it, then `kr setup` again",
+        ));
+    };
+    if boot.chosen {
+        surface.say(&Shown::said("   the boot start is already chosen"));
+        return Outcome::AlreadyDone;
+    }
+    match boot.keys.as_deref() {
+        Some("directory") => {}
+        Some("keyring") => {
+            surface.say(&Shown::said(
+                "   This host keeps its keys in the system's keyring, which opens only while you are \
+                 signed in, so it cannot start at boot.",
+            ));
+            return Outcome::NotNeeded;
+        }
+        Some("not_chosen") => {
+            return Outcome::Pending(Shown::said(
+                "the host's first start left no record of where it keeps its keys; start the \
+                 host (`kr host restart`), then run `kr setup` again",
+            ));
+        }
+        _ => {
+            return Outcome::Pending(Shown::said(
+                "the record of where the host keeps its keys could not be read, so no boot start \
+                 is offered; `kr host startup` shows what is wrong",
+            ));
+        }
+    }
+    let question = Shown::said(
+        "   Start the host when the system starts? (This has your service manager start the \
+         daemon, in place of `kr new`.)",
+    );
+    if !goes_ahead(Step::Boot, plan, surface, &question) {
+        return Outcome::Declined;
+    }
+    act(surface, &Call::StartupBoot)
+}
+
+/// Turns lingering on after a boot start, where it is off.
+pub(super) fn lingering(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
+    if host.macos || !read_boot(surface).is_some_and(|boot| boot.chosen) {
+        surface.say(&Shown::said(
+            "   lingering matters only with the boot start, which is not chosen",
+        ));
+        return Outcome::NotNeeded;
+    }
+    let ran = surface.invoke(&Call::LingerStatus);
+    let on = ran.ok
+        && serde_json::from_slice::<LingerDocument>(&ran.output)
+            .is_ok_and(|document| document.linger.as_deref() == Some("on"));
+    if on {
+        surface.say(&Shown::said("   lingering is already on"));
+        return Outcome::AlreadyDone;
+    }
+    surface.say(&Shown::said(
+        "   Without lingering the boot start runs at your next sign-in, not at boot.",
+    ));
+    let question = Shown::said("   Turn lingering on for your user?");
+    if !goes_ahead(Step::Linger, plan, surface, &question) {
+        return Outcome::Declined;
+    }
+    if surface.invoke(&Call::LingerEnable).ok {
+        Outcome::Done
+    } else {
+        Outcome::Pending(shown!(
+            "the system refused: ask an administrator to run `sudo loginctl enable-linger {}`, \
+             then run `kr setup` again",
+            host.machine.uid
+        ))
+    }
+}
+
+/// Asks about staying awake on a computer with a battery, after the daemon runs.
+pub(super) fn keep_awake(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
+    if !host.machine.battery {
+        surface.say(&Shown::said("   this computer has no battery"));
+        return Outcome::NotNeeded;
+    }
+    let ran = surface.invoke(&Call::PowerShow);
+    if !ran.ok {
+        return Outcome::Pending(Shown::said(
+            "the host's daemon did not answer; run `kr host power --set mains_only` or \
+             `kr host power --set battery_too` when it runs",
+        ));
+    }
+    let setting = serde_json::from_slice::<PowerDocument>(&ran.output)
+        .ok()
+        .and_then(|document| document.power)
+        .and_then(|power| power.setting);
+    if setting.as_deref().is_some_and(|setting| setting != "off") {
+        surface.say(&Shown::said("   the power setting is already chosen"));
+        return Outcome::AlreadyDone;
+    }
+    let question = Shown::said(
+        "   Keep this computer awake while an agent works, when it runs on mains power?",
+    );
+    if !goes_ahead(Step::Power, plan, surface, &question) {
+        return Outcome::Declined;
+    }
+    let also_battery = surface.confirm(
+        &Shown::said("   Also while it runs on its battery?"),
+        Step::Power.default_yes(),
+    );
+    act(
+        surface,
+        if also_battery {
+            &Call::PowerBattery
+        } else {
+            &Call::PowerMains
+        },
+    )
+}
