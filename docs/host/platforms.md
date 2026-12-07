@@ -113,17 +113,35 @@ outlives the graphical login, and how long after the last session is launchd's o
 for a headless session. On Linux the user manager that started it runs while you have any session
 and, with lingering enabled, from boot, and the daemon runs with it.
 
-Either way the job starts only when a command asks for it, never at login, so after a reboot or a
-logout that ended it, nothing runs until the next `kr new`. A daemon that ends takes no session with
+Either way the job starts only when a command asks for it, never at login, unless the boot choice
+below is made on Linux. So after a reboot or a logout that ended it, nothing runs until the next
+`kr new`, or, with the boot choice, until the user's service manager starts. A daemon that ends takes no session with
 it: every worker is a job of its own. A daemon the standalone start ran is in whatever login context
 the command that started it was in, and on Linux, started by a command of a session, it moves out
 of that session's service into a scope of its own where the user's service manager answers.
 
+### Starting the daemon at boot on Linux
+
+`kr host startup --set service --boot` writes the same definition as `--set service` with one more
+section, `[Install]` with `WantedBy=default.target`, and asks the user's service manager to enable
+the unit. The unit's text has fixed words only, and the daemon is named by its stable path. The
+choice is refused for root, and where the host's first start recorded the system's keyring as its
+key store (a keyring opens only while someone is signed in) or recorded nothing yet. The record of
+the service definition holds the unit's exact text, so `kr host startup --clear` finds the install
+section there and takes the enable back first, only while the unit file is still what `kr` wrote.
+`kr host startup --set service` without `--boot` takes it back the same way before it writes the
+plain unit. The unit starts when the user's service manager does: at boot where lingering is
+enabled, and otherwise at your next login.
+
 ### Enabling persistence on Linux
 
-Lingering is the user's own setting and KalaReach never enables it. Installing the host does not
-enable it, creating a session does not enable it, and neither does the power setting below. To turn
-it on:
+Lingering is the user's own setting. Installing the host does not enable it, creating a session does
+not enable it, and neither does the power setting below. `kr host linger --enable` turns it on for
+your own user without `sudo`: it reads the setting first, does nothing where it is already on, runs
+`loginctl enable-linger` for your user number, and records a change from off to on that it made in
+the file `host-linger` in the state root. Where the system refuses it changes nothing and prints the
+command for an administrator. `kr host linger --disable` turns it off only where that record says the
+command turned it on. `kr setup` asks about it after a boot start. To turn it on yourself:
 
 ```sh
 loginctl enable-linger "$USER"
