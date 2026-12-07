@@ -238,7 +238,7 @@
         {
           "member": "updates",
           "level": 10,
-          "digest": "636b52ecfba59feb2a5a9fe53b5099dcbe537507678380fc68144d062bbecde2"
+          "digest": "913e9168911d2b31b2e441ecc30df30a8a2aadbae140db3d40806f1fb82fe171"
         }
       ],
       "promise": {
@@ -253,7 +253,7 @@
         "members:push": "b5f746ace495d8a3dc1bda8038540a0faec4642aaa5ec1a50bbc8cf7462064b2",
         "members:relay": "cf6fc76989ed3b4348f192408cecc951d9b16c236c9e26a12b51e37b83bff85c",
         "members:shell": "a246983594903f26b6ea824e86e371083a5ee8c803ec7e66358bcafd89de7de0",
-        "members:updates": "d0f5f2c26f3b692fd0ab5c9c0e64710d7dc2e0f02c1dcaa9d6f95f7f4e761a27",
+        "members:updates": "71264598060b214ba8d29b57a1dbbd39489bceae312b41dccb8c794270361e46",
         "near_miss": 2,
         "owned": "a8d90e6bc43e38358e403e8758f830491316f453b0c9d8b7bb2630c434d3d069"
       }
