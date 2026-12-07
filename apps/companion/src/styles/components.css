@@ -486,7 +486,16 @@ main .sheet * {
   row-gap: 8px;
   padding: 3px;
   border: 1px solid var(--line);
-  border-radius: 7px;
+  border-radius: var(--radius-control);
+  background: var(--subtle);
+}
+
+/* In dark the frame sinks below the page and the chosen tab rises above it. */
+:root[data-theme='dark'] .segmented {
+  background: var(--bg);
+}
+
+:root[data-theme='dark'] .segmented button[aria-selected='true'] {
   background: var(--subtle);
 }
 
@@ -499,9 +508,9 @@ main .sheet * {
   min-width: max(30px, calc(var(--target) - 6px));
   padding: 6px 11px;
   border: 1px solid transparent;
-  border-radius: 5px;
+  border-radius: calc(var(--radius-control) - 3px);
   background: transparent;
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
   color: var(--muted);
   transition:
     background-color var(--state) ease,
@@ -520,7 +529,7 @@ main .sheet * {
 }
 
 .segmented button[aria-selected='true'] {
-  background: var(--surface);
+  background: var(--raised);
   color: var(--text);
   border-color: var(--line);
   box-shadow: 0 1px 2px var(--shadow-inset);
@@ -544,8 +553,8 @@ main .sheet * {
   align-items: center;
   gap: 7px;
   border: 1px solid transparent;
-  border-radius: 6px;
-  padding: 6px 11px;
+  border-radius: var(--radius-pill);
+  padding: 6px 12px;
   background: transparent;
   color: var(--muted);
   font-size: 0.75rem;
@@ -558,9 +567,9 @@ main .sheet * {
 }
 
 .filter[aria-pressed='true'] {
-  background: var(--surface);
-  border-color: var(--line);
-  color: var(--text);
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+  color: var(--accent);
   font-weight: 500;
 }
 
@@ -569,13 +578,13 @@ main .sheet * {
   position: relative;
   display: inline-flex;
   align-items: center;
-  width: 34px;
-  height: 20px;
-  min-width: 34px;
-  min-height: 20px;
-  padding: 2px;
+  width: 52px;
+  height: 32px;
+  min-width: 52px;
+  min-height: 32px;
+  padding: 3px;
   border: 1px solid var(--control-line);
-  border-radius: 20px;
+  border-radius: var(--radius-pill);
   background: var(--subtle);
   transition:
     background-color var(--state) ease,
@@ -583,14 +592,14 @@ main .sheet * {
 }
 
 /*
- * The switch stays 34 px wide and is pressable at the platform's minimum. The press area is placed
- * against the switch's padding box, which is 32 by 18 px inside its border, so a press anywhere
- * across a target centred on the switch lands on it.
+ * The switch is 52 px wide and 32 px high and is pressable at the platform's minimum. The press
+ * area is placed against the switch's padding box, which is 50 by 30 px inside its border, so a press
+ * anywhere across a target centred on the switch lands on it; it never reaches in from an edge.
  */
 .switch-control::after {
   content: '';
   position: absolute;
-  inset: calc((18px - var(--target)) / 2) calc((32px - var(--target)) / 2);
+  inset: min(0px, calc((30px - var(--target)) / 2)) min(0px, calc((50px - var(--target)) / 2));
 }
 
 /* A switch that cannot be changed now stays on the keyboard's path, so it can be found and read. */
@@ -605,8 +614,8 @@ main .sheet * {
 }
 
 .switch-thumb {
-  width: 14px;
-  height: 14px;
+  width: 24px;
+  height: 24px;
   background: var(--raised);
   border-radius: 50%;
   transform: translateX(0);
@@ -614,7 +623,7 @@ main .sheet * {
 }
 
 .switch-control[aria-checked='true'] .switch-thumb {
-  transform: translateX(14px);
+  transform: translateX(20px);
   background: var(--on-accent);
 }
 
@@ -625,7 +634,7 @@ main .sheet * {
   align-items: center;
   gap: 8px;
   border: 1px solid var(--line);
-  border-radius: 7px;
+  border-radius: var(--radius-control);
   padding: 8px 10px;
   min-height: var(--target);
   background: var(--surface);
