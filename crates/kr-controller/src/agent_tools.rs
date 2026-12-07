@@ -4363,7 +4363,8 @@ mod tests {
         installer.install(&params).expect("installs");
 
         // What a crash between writing the entry and recording it leaves: the entry is in the
-        // document, and the record only says it may be.
+        // document, and the record only says it may be. Codex's hook elements are entries too, so
+        // the one that is interrupted is picked by what it is: the server entry.
         let path = installer.record_path(&params);
         let mut record =
             read_record(&std::fs::read_to_string(&path).expect("the record")).expect("reads");
@@ -4373,6 +4374,7 @@ mod tests {
             .iter()
             .position(|operation| {
                 matches!(operation, ChangeOperation::AddConfigurationEntry { .. })
+                    && !hooks::is_hook_operation(operation)
             })
             .expect("an entry was written");
         record.pending = vec![record.manifest.operations.remove(written)];
@@ -4400,8 +4402,8 @@ mod tests {
                 .any(|operation| matches!(
                     operation,
                     ChangeOperation::AddConfigurationEntry { .. }
-                )),
-            "the entry is owned again"
+                ) && !hooks::is_hook_operation(operation)),
+            "the server entry is owned again"
         );
     }
 
