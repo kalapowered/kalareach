@@ -21,6 +21,34 @@ describe('the locks of answers on their way', () => {
     expect(second).not.toBe(first)
   })
 
+  it('ignores_a_late_record_of_an_earlier_action_for_a_request_that_was_locked_again', () => {
+    const book = new LockBook()
+    // What the follower does with a record's final word: only a lock that waits on that action moves.
+    const word = (action: string, how: 'refused' | 'taken'): void => {
+      if (!book.follows('approval', 'studio', 'r1', action)) return
+      if (how === 'refused') book.refused('approval', 'studio', 'r1')
+      else book.settled('approval', 'studio', 'r1', 'taken')
+    }
+    const first = book.lock('approval', 'studio', 's1', 'r1')
+    book.follow('approval', 'studio', 'r1', 'a1', first)
+    word('a1', 'refused')
+    expect(book.stateOf('approval', 'studio', 'r1')).toBe('refused')
+
+    // The request is answered again, under an action of its own.
+    const second = book.lock('approval', 'studio', 's1', 'r1')
+    book.follow('approval', 'studio', 'r1', 'a2', second)
+    // A late read of the first action's record says refused, and then applied: neither is the second
+    // press's word.
+    word('a1', 'refused')
+    expect(book.stateOf('approval', 'studio', 'r1')).toBe('sending')
+    word('a1', 'taken')
+    expect(book.stateOf('approval', 'studio', 'r1')).toBe('sending')
+    expect(book.has('approval', 'studio', 'r1')).toBe(true)
+    // The second action's own record still moves it.
+    word('a2', 'refused')
+    expect(book.stateOf('approval', 'studio', 'r1')).toBe('refused')
+  })
+
   it('frees_no_lock_for_a_list_of_kept_answers_that_is_partial', () => {
     const asked = [{ session: 's1', id: 'q1', attempt: 1 }]
     // Some entries could not be read: what the list lacks may be among them.
