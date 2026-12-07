@@ -55,7 +55,7 @@ jobs:
   wait-for-core-ci:
     name: wait for the landing run
     runs-on: ubuntu-24.04
-    timeout-minutes: 360
+    timeout-minutes: 358
     permissions:
       actions: read
       contents: read

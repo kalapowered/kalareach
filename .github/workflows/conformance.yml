@@ -43,14 +43,19 @@ jobs:
   # while a landing run (core-ci) is in progress, for at most 340 minutes, and the macOS parts wait
   # for this job. A run started by hand does not wait. The macOS parts run whatever this job came
   # to, so a fault in the wait never costs a night's report. The steps' limits (5, 5 and 345) and
-  # the 3 minutes for the set-up and clean-up add up to 358 of the job's 360, the most GitHub allows.
+  # the 3 minutes for the set-up and clean-up add up to the job's 358, under the 360 at which
+  # GitHub ends a hosted job.
   wait-for-core-ci:
     name: wait for the landing run
     runs-on: ubuntu-24.04
-    timeout-minutes: 360
+    timeout-minutes: 358
     permissions:
       actions: read
       contents: read
+    # Nothing in this job builds; every job of this workflow holds the two settings all the same.
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
       - name: Check out
         timeout-minutes: 5
