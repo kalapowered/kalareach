@@ -131,7 +131,8 @@ the service definition holds the unit's exact text, so `kr host startup --clear`
 section there and takes the enable back first, only while the unit file is still what `kr` wrote.
 `kr host startup --set service` without `--boot` takes it back the same way before it writes the
 plain unit. The unit starts when the user's service manager does: at boot where lingering is
-enabled, and otherwise at your next login.
+enabled, and otherwise at your next login. The boot choice is for Linux alone: macOS starts the host
+at login through the login item, and Windows refuses the choice.
 
 ### Enabling persistence on Linux
 
