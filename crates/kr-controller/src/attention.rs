@@ -99,7 +99,6 @@ use crate::service::LeaseAsked;
 
 mod change_sets;
 pub mod order;
-pub(crate) mod signal_leases;
 
 /// What one answer of a method in this group is.
 pub type Answer<T> = std::result::Result<T, ProtocolError>;
@@ -852,9 +851,6 @@ pub struct AttentionModule {
     /// session and the moment the worker recorded each, for as long as the first push of one may
     /// still be held back ([`AGENT_PUSH_GRACE_MS`]).
     graced: std::sync::Mutex<BTreeSet<(SessionId, u64)>>,
-    /// What the journal's rows say each agent's record is doing and since when, which the sleep
-    /// rule reads its leases from.
-    leases: std::sync::Mutex<signal_leases::SignalLeases>,
     /// Wakes the maintenance loop when a timer may have moved.
     wake: Arc<tokio::sync::Notify>,
     /// The clock the leases of released session text are held to: the machine's continuous clock,
@@ -1027,7 +1023,6 @@ impl AttentionModule {
             clock_owed: AtomicBool::new(false),
             origins: std::sync::Mutex::new(Origins::default()),
             graced: std::sync::Mutex::new(BTreeSet::new()),
-            leases: std::sync::Mutex::new(signal_leases::SignalLeases::default()),
             wake: Arc::new(tokio::sync::Notify::new()),
             release_clock: Arc::new(kr_ipc::clock::SystemSharedClock),
             automation_pass: std::sync::Mutex::new(()),
@@ -1283,7 +1278,7 @@ impl AttentionModule {
 
     /// Takes what a page's signal rows say: the waits that began while a terminal was attached,
     /// which the first push waits out ([`AGENT_PUSH_GRACE_MS`]) and which are forgotten once the
-    /// grace has run out, and the times each record's sleep lease is counted from.
+    /// grace has run out.
     fn note_signal_rows(&self, session_id: SessionId, page: &AttentionSourcePage) {
         let now_ms = self.reading().wall_ms.get();
         let mut graced = self
@@ -1291,17 +1286,12 @@ impl AttentionModule {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         graced.retain(|(_, at_ms)| now_ms.saturating_sub(*at_ms) <= AGENT_PUSH_GRACE_MS);
-        let mut leases = self
-            .leases
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         for record in &page.host_events.records {
             let Some(kr_protocol::attention::SessionEventNotice::AgentSignal(signal)) =
                 record.session_event.as_ref()
             else {
                 continue;
             };
-            leases.note(session_id, signal, record.recorded_at_ms.get());
             if signal.change == kr_protocol::signal::AgentSignalChange::Waiting
                 && signal.terminal
                 && now_ms.saturating_sub(record.recorded_at_ms.get()) <= AGENT_PUSH_GRACE_MS
@@ -1309,21 +1299,6 @@ impl AttentionModule {
                 graced.insert((session_id, record.recorded_at_ms.get()));
             }
         }
-    }
-
-    /// What each session with an agent's record still holds of its sleep lease at `now_ms`. The
-    /// records of a session that is not in `live` are forgotten first.
-    pub(crate) fn signal_leases(
-        &self,
-        now_ms: u64,
-        live: &BTreeSet<SessionId>,
-    ) -> BTreeMap<SessionId, signal_leases::Lease> {
-        let mut leases = self
-            .leases
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        leases.retain_sessions(live);
-        leases.at(now_ms)
     }
 
     /// Whether an announcement is still inside its grace: a waiting agent whose wait began with a
@@ -9239,51 +9214,6 @@ pub(crate) mod tests {
             ),
             "the control: a row of a known product names it"
         );
-    }
-
-    /// The sleep setting the owner chose reads back as chosen after an agent's rows have put its
-    /// lease through each state: held, lapsed and gone with its session. A lease only counts or
-    /// stops counting; it writes no setting.
-    #[test]
-    fn a_signal_changes_no_power_policy() {
-        use kr_protocol::desktop::SleepInhibitionSetting;
-        for chosen in [
-            SleepInhibitionSetting::Off,
-            SleepInhibitionSetting::MainsOnly,
-            SleepInhibitionSetting::BatteryToo,
-        ] {
-            let temp = kr_ipc::testing::TempHost::create();
-            let paths = temp.environment();
-            crate::desktop::power::write(&paths, chosen).expect("the owner chooses a setting");
-            assert_eq!(crate::desktop::power::read(&paths), chosen, "{chosen:?}");
-            let clock = TestClock::new();
-            let module = module_on(&temp, &platform(true), Some(&clock));
-            let session_id = SessionId::new(kr_ipc::new_uuid());
-            let live = BTreeSet::from([session_id]);
-
-            module.note_signal_rows(session_id, &waiting_page(session_id, CLOCK_START, true));
-            let held = module.signal_leases(CLOCK_START, &live);
-            assert!(
-                held[&session_id].waiting,
-                "{chosen:?}: the wait's lease holds"
-            );
-            assert_eq!(crate::desktop::power::read(&paths), chosen, "held");
-
-            let later = module.signal_leases(CLOCK_START + 3 * 60 * 60 * 1_000, &live);
-            assert!(
-                !later[&session_id].waiting && !later[&session_id].work,
-                "{chosen:?}: three hours on, the lease has lapsed"
-            );
-            assert_eq!(crate::desktop::power::read(&paths), chosen, "lapsed");
-
-            assert!(
-                module
-                    .signal_leases(CLOCK_START, &BTreeSet::new())
-                    .is_empty(),
-                "{chosen:?}: the session's records go with it"
-            );
-            assert_eq!(crate::desktop::power::read(&paths), chosen, "gone");
-        }
     }
 
     /// A wait that began with a terminal attached is not offered for a push until its grace has
