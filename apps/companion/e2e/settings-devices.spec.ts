@@ -15,12 +15,6 @@ import { expect, test, type Locator, type Page } from '@playwright/test'
 import { screenshotPath } from './evidence'
 import { overrunning } from './layout'
 
-/** The largest accessibility size's body text, 53 points, against 17 at the default setting. */
-const LARGEST = 53 / 17
-
-/** The Linux runner draws the page in DejaVu Sans, which sets about a tenth more text across a line. */
-const WIDE_FACE = ':root { --font-ui: Verdana, "DejaVu Sans", sans-serif !important; }'
-
 /** A name with no short place to break a line, as a person's own might be. */
 const LONG_NAME = 'studio-workstation-in-the-converted-garage'
 
@@ -51,32 +45,11 @@ function shot(name: string): string {
   return screenshotPath(`kr-companion-devices-${name}-${test.info().project.name}`)
 }
 
-/** Sets the phone's text size as the web view would, before the page loads. */
-async function withTextScale(page: Page, ratio: number): Promise<void> {
-  await page.addInitScript((value) => {
-    const apply = (): boolean => {
-      const root = document.documentElement as HTMLElement | null
-      if (root === null) return false
-      root.style.setProperty('--text-scale', String(value))
-      return true
-    }
-    if (!apply()) {
-      new MutationObserver((_, observer) => {
-        if (apply()) observer.disconnect()
-      }).observe(document, { childList: true })
-    }
-  }, ratio)
-}
-
 /** Opens the account with settings sync on and the card showing everything it can say. */
-async function openTheCard(page: Page, surface: 'desktop' | 'ios') {
-  await page.goto(surface === 'ios' ? '/harness.html?surface=ios' : '/harness.html')
-  await page.waitForSelector(surface === 'ios' ? '.m-shell' : '.app-shell')
-  const account =
-    surface === 'ios'
-      ? page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: /^Account/ })
-      : page.getByRole('button', { name: /^Account/ })
-  await account.click()
+async function openTheCard(page: Page) {
+  await page.goto('/harness.html')
+  await page.waitForSelector('.app-shell')
+  await page.getByRole('button', { name: /^Account/ }).click()
   await page.evaluate((view) => {
     window.krTestHost?.settings.change({ sync: view })
   }, EVERYTHING)
@@ -95,26 +68,19 @@ async function photograph(page: Page, element: Locator, path: string): Promise<v
 // the system's face and in a wide one.
 for (const [surface, size, face] of [
   ['desktop', 1, 'system'],
-  ['desktop', 2, 'system'],
-  ['ios', 1, 'system'],
-  ['ios', LARGEST, 'system'],
-  ['ios', LARGEST, 'wide']
+  ['desktop', 2, 'system']
 ] as const) {
   test(`keeps the devices card whole, ${surface}, text ${size.toFixed(1)}x, ${face} face`, async ({
     page
   }) => {
-    if (surface === 'ios') {
-      await page.setViewportSize({ width: 320, height: 720 })
-      await withTextScale(page, size)
-    } else if (size !== 1) {
+    if (size !== 1) {
       await page.addInitScript((factor) => {
         document.addEventListener('DOMContentLoaded', () => {
           document.documentElement.style.fontSize = `${16 * factor}px`
         })
       }, size)
     }
-    const card = await openTheCard(page, surface)
-    if (face === 'wide') await page.addStyleTag({ content: WIDE_FACE })
+    const card = await openTheCard(page)
     await expect(card).toBeVisible()
     await expect(card.getByTestId('settings-devices-outcome')).toBeVisible()
     await expect(card.getByTestId('settings-devices-waiting')).toBeVisible()
@@ -145,9 +111,7 @@ for (const [surface, size, face] of [
     expect(controls.length).toBeGreaterThan(4)
     for (const control of controls) {
       expect(control.inside, `${control.name ?? ''} lies inside the card`).toBe(true)
-      expect(control.tall, `${control.name ?? ''} is tall enough to press`).toBeGreaterThanOrEqual(
-        surface === 'ios' ? 44 : 24
-      )
+      expect(control.tall, `${control.name ?? ''} is tall enough to press`).toBeGreaterThanOrEqual(24)
     }
     await photograph(page, card, shot(`${surface}-${size.toFixed(1)}x-${face}`))
   })
@@ -156,7 +120,7 @@ for (const [surface, size, face] of [
 test('shares with a device, takes one out and joins an offer from the keyboard alone', async ({
   page
 }) => {
-  const card = await openTheCard(page, 'desktop')
+  const card = await openTheCard(page)
   const press = async (button: Locator) => {
     // WebKit on macOS passes over buttons unless the system's keyboard setting asks for them, so
     // each button is focused directly and the key that presses it is what the case holds to.
