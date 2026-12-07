@@ -100,6 +100,16 @@ pub(crate) fn typed_value_was_wrong(error: &CliError) -> bool {
     )
 }
 
+/// Refuses a typed verification value that is not the one this host sees, with the refusal that
+/// [`typed_value_was_wrong`] reads.
+fn check_typed_value(typed: &str, host_value: &str) -> Result<()> {
+    if same_value(typed, host_value) {
+        Ok(())
+    } else {
+        Err(not_confirmed(WRONG_VALUE))
+    }
+}
+
 /// The most of one typed line the command reads.
 const MAX_TYPED_LINE: u64 = 256;
 
@@ -527,9 +537,7 @@ impl Ceremony<'_> {
                 let typed = terminal.ask(&stdout_line!(
                     "Type the verification value the new device shows: "
                 ))?;
-                if !same_value(&typed, &candidate.verification_value) {
-                    return Err(not_confirmed(WRONG_VALUE));
-                }
+                check_typed_value(&typed, &candidate.verification_value)?;
             }
             Self::EstablishClock { reading_ms } => {
                 terminal.say(&stdout_line!(
@@ -1462,6 +1470,29 @@ mod tests {
     use kr_protocol::invitation::QrText;
     use kr_protocol::pairing::{CodeQrPayload, OwnerConfirmationRequest, QrPayload, ShortCode};
     use kr_protocol::scalars::{TimestampMs, Uuid};
+
+    /// The refusal that a typed value which is not the host's makes is the one the guided pairing
+    /// reads as a wrong value: if its words or its code change, a wrong value would be read as a
+    /// failure of the host, and the pairing would withdraw an invitation that is still good. A
+    /// right value, in any case and with spaces or hyphens, makes none; no other refusal of the
+    /// ceremony is read as a wrong value.
+    #[test]
+    fn the_refusal_of_a_wrong_value_is_the_one_the_guided_pairing_reads() {
+        let wrong = check_typed_value("0000", "f3c146fd");
+        assert!(
+            matches!(&wrong, Err(error) if typed_value_was_wrong(error)),
+            "a value that is not the host's is not read as a wrong value"
+        );
+        let empty = check_typed_value("", "f3c146fd");
+        assert!(
+            matches!(&empty, Err(error) if typed_value_was_wrong(error)),
+            "an empty line is read as a wrong value"
+        );
+        assert!(check_typed_value("F3C1-46FD", "f3c146fd").is_ok());
+        assert!(!typed_value_was_wrong(&not_confirmed(
+            "the invitation was not issued"
+        )));
+    }
 
     fn arguments(owner: bool, guest: Option<u64>) -> PairInviteArguments {
         PairInviteArguments {
