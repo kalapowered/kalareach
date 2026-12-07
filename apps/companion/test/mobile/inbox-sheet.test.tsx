@@ -1060,11 +1060,12 @@ describe('the locks of the sheet', () => {
     await waitFor(() => {
       expect(screen.queryByTestId('needs-you-locked')?.textContent ?? null).toBe(KEPT_HERE)
     })
-    // The place that the line names stands on the screen under that name.
+    // The place that the line names stands on the screen under that name: its own text holds it.
     await waitFor(() => {
       expect(document.querySelector('[data-testid="kept-answers-summary"]')).not.toBeNull()
     })
-    expect((document.body.textContent ?? '').includes('Answers kept on this device')).toBe(true)
+    const summary = document.querySelector('[data-testid="kept-answers-summary"]')
+    expect(summary?.textContent?.includes('Answers kept on this device') ?? false).toBe(true)
   })
 
   it('keeps_a_question_locked_as_taken_after_its_kept_answer_is_sent_until_a_read_drops_it', async () => {
