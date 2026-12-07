@@ -7,23 +7,36 @@
 #   scripts/wait-for-core-ci.sh               wait, then go on (always exits 0 once it has begun)
 #   scripts/wait-for-core-ci.sh --self-test   check the script's own decisions
 #
-# Only a run started by the schedule waits: a person who starts a run by hand wants it now. The
-# script reads the repository's runs of the workflow with `gh api` and the job's own token, which
-# needs `actions: read` and nothing more; it never cancels, reruns or changes anything. It prints
-# why it waits, goes on when no run is in progress, and goes on at its bound (340 minutes, under
-# the 360 at which GitHub ends a hosted job) whatever is still running. A read of the runs that
-# fails five times in a row also goes on: a schedule is never held up by a fault in the wait.
-# When the script waited or went on without a clean answer, it adds one line to the job's summary.
+# Only a run started by the schedule waits: a person who starts a run by hand wants it now. What
+# it waits for is a landing run: a core-ci run started by a push (core-ci runs on pushes to main
+# alone) or by hand. A run of a pull request never holds the night: the repository is public, and a
+# third party's pull requests start runs of their own. A manual run holds, and so does one with its
+# macOS jobs turned off, because the list of runs does not carry a run's inputs; such a run ends
+# in hours, and a night's run that waits for it is late and not lost.
+#
+# The script asks the API for the runs of each status that is not finished (in progress, queued,
+# waiting, pending, requested) and each landing event, one read for each pair, with the job's own
+# token (`actions: read` and nothing more). It asks by status and not for the newest runs, so a
+# landing run is found under any number of newer runs. One run is enough to wait. It never cancels,
+# reruns or changes anything. Each read runs under a time limit of its own (60 seconds), so a read
+# that stalls cannot hold the script past its bound, and each sleep is cut to the time that is
+# left. It prints why it waits, goes on when no run is in progress, and goes on at its bound (340
+# minutes, under the 360 at which GitHub ends a hosted job) whatever is still running. A read that
+# fails five times in a row also goes on: a schedule is never held up by a fault in the wait. When
+# the script waited or went on without a clean answer, it adds one line to the job's summary.
 #
 # Settings, all optional:
 #   KR_WAIT_EVENT          what started the run (the workflow passes `github.event_name`)
 #   KR_WAIT_WORKFLOW       the workflow file to watch (core-ci.yml)
 #   KR_WAIT_MAX_SECONDS    the bound (20400)
-#   KR_WAIT_POLL_SECONDS   the time between two reads (60)
+#   KR_WAIT_POLL_SECONDS   the time between two rounds of reads (60)
+#   KR_WAIT_READ_SECONDS   the time limit of one read (60)
 #   KR_WAIT_MAX_FAILURES   failed reads in a row before it goes on (5)
 #
-# The self-test starts nothing but this bash: it replaces `gh` and `sleep` with functions of its
-# own, makes no file and reads none, and calls no network.
+# The self-test starts nothing but this bash: it replaces `gh`, `timeout` and `sleep` with
+# functions of its own and `elapsed` with a clock that the sleeps advance. It makes no file, reads
+# none and calls no network. Its two cases of a stalled read wait one or two seconds in a loop of
+# bash itself.
 
 set -uo pipefail
 
@@ -31,14 +44,20 @@ log=""
 quiet=""
 runs=""
 read_error=""
-waited=0
 summary_text=""
 repository=""
 workflow=""
 own_run=""
 max_wait=0
 poll=1
+read_limit=60
 max_failures=1
+started=0
+
+# The statuses of a run that is not finished, the likeliest first, and the events that start a
+# landing run.
+statuses="in_progress queued waiting pending requested"
+events="push workflow_dispatch"
 
 say() {
   log+="$*"$'\n'
@@ -52,24 +71,56 @@ should_wait() {
   [ "$1" = schedule ]
 }
 
-# Sets `runs` to one line for each run of the workflow that is not finished, other than the run
-# that asks: "<id> <status> <event> <branch> <created>". Returns 1 when the runs cannot be read.
+# The seconds since the wait began.
+elapsed() {
+  printf '%s' "$((SECONDS - started))"
+}
+
+# Sets `runs` to the first landing run of the workflow that is not finished, other than the run
+# that asks, as "<id> <status> <event> <branch> <created>", or to nothing when there is none.
+# Returns 1 when the runs cannot be read, and sets `read_error`. Each read has the time limit
+# `read_limit`, cut to the time left before the bound, and no read starts after the bound.
 read_runs() {
-  local text status=0 line
-  text="$(gh api "repos/${repository}/actions/workflows/${workflow}/runs?per_page=50" \
-    --jq '.workflow_runs[] | select(.status != "completed") | "\(.id) \(.status) \(.event) \(.head_branch) \(.created_at)"' \
-    2> /dev/null)" || status=$?
-  if [ "$status" -ne 0 ]; then
-    read_error="gh api ended with status $status"
-    return 1
-  fi
+  local status_name event_name text rc left limit line id event
   runs=""
-  while IFS= read -r line; do
-    if [ -z "$line" ] || [ "${line%% *}" = "$own_run" ]; then
-      continue
-    fi
-    runs+="$line"$'\n'
-  done <<< "$text"
+  for status_name in $statuses; do
+    for event_name in $events; do
+      left=$((max_wait - $(elapsed)))
+      if [ "$left" -le 0 ]; then
+        read_error="the bound was reached before the reads were done"
+        return 1
+      fi
+      limit=$read_limit
+      if [ "$left" -lt "$limit" ]; then
+        limit=$left
+      fi
+      rc=0
+      text="$(timeout "$limit" gh api \
+        "repos/${repository}/actions/workflows/${workflow}/runs?status=${status_name}&event=${event_name}&per_page=20" \
+        --jq '.workflow_runs[] | "\(.id) \(.status) \(.event) \(.head_branch) \(.created_at)"' \
+        2> /dev/null)" || rc=$?
+      if [ "$rc" -eq 124 ]; then
+        read_error="a read took more than $limit seconds"
+        return 1
+      fi
+      if [ "$rc" -ne 0 ]; then
+        read_error="gh api ended with status $rc"
+        return 1
+      fi
+      while IFS= read -r line; do
+        if [ -z "$line" ]; then
+          continue
+        fi
+        read -r id _ event _ <<< "$line"
+        # The read asked for one event; the check stands as a second guard against a pull request.
+        if [ "$id" = "$own_run" ] || { [ "$event" != push ] && [ "$event" != workflow_dispatch ]; }; then
+          continue
+        fi
+        runs="$line"
+        return 0
+      done <<< "$text"
+    done
+  done
   return 0
 }
 
@@ -78,51 +129,49 @@ minutes() {
   printf '%s minutes' "$(($1 / 60))"
 }
 
-# The first run of `runs` as "<id> (<event> on <branch>, <status>)", and how many more there are.
+# The run in `runs` as "<workflow> <id> (<event> on <branch>, <status>)".
 describe_runs() {
-  local first id status event branch _ count=0 line
-  first="${runs%%$'\n'*}"
-  read -r id status event branch _ <<< "$first"
-  while IFS= read -r line; do
-    if [ -n "$line" ]; then
-      count=$((count + 1))
-    fi
-  done <<< "$runs"
+  local id status event branch _
+  read -r id status event branch _ <<< "$runs"
   printf '%s %s (%s on %s, %s)' "$workflow" "$id" "$event" "$branch" "$status"
-  if [ "$count" -gt 1 ]; then
-    printf ' and %s more' "$((count - 1))"
-  fi
 }
 
-# Waits until no run of the workflow is in progress, the bound is reached or the reads fail. Sets
-# `summary_text` (empty when there was nothing to say) and `waited`. Always returns 0.
+# Waits until no landing run is in progress, the bound is reached or the reads fail. Sets
+# `summary_text` (empty when there was nothing to say). Always returns 0.
 wait_for_core_ci() {
-  local failures=0 polls=0 started=$SECONDS seen="" now
-  waited=0
+  local failures=0 polls=0 seen="" last_ok="" left pause
+  started=$SECONDS
   summary_text=""
   while :; do
+    if [ "$(elapsed)" -ge "$max_wait" ]; then
+      say "the bound of $(minutes "$max_wait") is reached: going on"
+      if [ "$last_ok" = 1 ]; then
+        summary_text="The scheduled run waited $(minutes "$(elapsed)") for ${seen}, which was still in progress at the bound of $(minutes "$max_wait"), and went on."
+      elif [ "$last_ok" = 0 ]; then
+        summary_text="The scheduled run could not read the $workflow runs ($read_error) and went on at the bound of $(minutes "$max_wait")."
+      else
+        summary_text="The scheduled run reached the bound of $(minutes "$max_wait") before its first read and went on."
+      fi
+      return 0
+    fi
     if read_runs; then
       failures=0
+      last_ok=1
       if [ -z "$runs" ]; then
         if [ -z "$seen" ]; then
           say "no $workflow run is in progress: going on"
         else
-          say "no $workflow run is in progress any more after $(minutes "$waited"): going on"
-          summary_text="The scheduled run waited $(minutes "$waited") for ${seen} to end, then went on."
+          say "no $workflow run is in progress any more after $(minutes "$(elapsed)"): going on"
+          summary_text="The scheduled run waited $(minutes "$(elapsed)") for ${seen} to end, then went on."
         fi
         return 0
       fi
-      now="$(describe_runs)"
-      seen="$now"
+      seen="$(describe_runs)"
       if [ "$polls" -eq 0 ] || [ $((polls % 10)) -eq 0 ]; then
-        say "waiting for $now; waited $(minutes "$waited") of $(minutes "$max_wait")"
-      fi
-      if [ "$waited" -ge "$max_wait" ] || [ $((SECONDS - started)) -ge "$max_wait" ]; then
-        say "the bound of $(minutes "$max_wait") is reached with $now still in progress: going on"
-        summary_text="The scheduled run waited $(minutes "$waited") for ${seen}, which was still in progress at the bound of $(minutes "$max_wait"), and went on."
-        return 0
+        say "waiting for $seen; waited $(minutes "$(elapsed)") of $(minutes "$max_wait")"
       fi
     else
+      last_ok=0
       failures=$((failures + 1))
       say "could not read the $workflow runs ($read_error): try $failures of $max_failures"
       if [ "$failures" -ge "$max_failures" ]; then
@@ -130,24 +179,28 @@ wait_for_core_ci() {
         summary_text="The scheduled run could not read the $workflow runs ($read_error) in $max_failures tries and went on without waiting."
         return 0
       fi
-      if [ "$waited" -ge "$max_wait" ] || [ $((SECONDS - started)) -ge "$max_wait" ]; then
-        say "the bound of $(minutes "$max_wait") is reached: going on"
-        summary_text="The scheduled run could not read the $workflow runs ($read_error) and went on at the bound of $(minutes "$max_wait")."
-        return 0
-      fi
     fi
-    sleep "$poll"
-    waited=$((waited + poll))
+    left=$((max_wait - $(elapsed)))
+    pause=$poll
+    if [ "$left" -lt "$pause" ]; then
+      pause=$left
+    fi
+    if [ "$pause" -gt 0 ]; then
+      sleep "$pause"
+    fi
     polls=$((polls + 1))
   done
 }
 
 self_test() {
-  local failed=0 sleeps=0 scenario="" own_run="777"
+  local failed=0 scenario="" own_run="777" real_clock=0 expected_limit="" honor_event=1
+  local fake_extra=0 slept="" gone_id="" gone_at=999999 fail_until=0
+  local -a fake_runs=()
   quiet=1
   repository="owner/repository"
   workflow="core-ci.yml"
   poll=60
+  read_limit=60
   max_wait=600
   max_failures=5
   expect() {
@@ -158,66 +211,184 @@ self_test() {
       printf 'ok: %s\n' "$1"
     fi
   }
+  # The clock: the real seconds in the cases that stall a read, and the sleeps' own seconds in the
+  # others, so that a night's bound passes in no time.
+  elapsed() {
+    if [ "$real_clock" = 1 ]; then
+      printf '%s' "$((SECONDS - started + fake_extra))"
+    else
+      printf '%s' "$fake_extra"
+    fi
+  }
+  sleep() {
+    slept+=" $1"
+    fake_extra=$((fake_extra + $1))
+  }
+  # The stand-in for `timeout` refuses a limit other than the one the case expects (status 97), and
+  # a stalled read waits its limit in a loop of bash itself and then ends with status 124.
+  timeout() {
+    local limit="$1" end
+    if [ -n "$expected_limit" ] && [ "$limit" != "$expected_limit" ]; then
+      return 97
+    fi
+    if [ "$scenario" = stall ]; then
+      end=$((SECONDS + limit))
+      while [ "$SECONDS" -lt "$end" ]; do :; done
+      return 124
+    fi
+    shift
+    "$@"
+  }
   # The stand-in for `gh` answers only the one read-only form the script uses: `api <path> --jq
-  # <filter>`, the path being a workflow's runs. Any other call fails, and so fails the case.
+  # <filter>`, the path being a workflow's runs read by a status. It answers as the API does: the
+  # runs of that status (and of that event, when the read names one; `honor_event` 0 makes it
+  # ignore the event, as a server that did not know it would), the newest first, one page of
+  # `per_page`. A read with no status, and any other call, fails the case.
+  # shellcheck disable=SC2329
   gh() {
+    local query field want_status="" want_event="" per_page="" line id st ev printed=0
+    local -a fields
     if [ "$#" -ne 4 ] || [ "$1" != api ] || [ "$3" != --jq ]; then
       return 64
     fi
     case "$2" in
-      repos/owner/repository/actions/workflows/core-ci.yml/runs\?per_page=50) ;;
+      repos/owner/repository/actions/workflows/core-ci.yml/runs\?*) query="${2#*\?}" ;;
       *) return 65 ;;
     esac
-    case "$scenario" in
-      none) ;;
-      until300) if [ "$waited" -lt 300 ]; then printf '%s\n' "4001 in_progress push main 2026-01-01T00:00:00Z"; fi ;;
-      always) printf '%s\n' "4001 in_progress push main 2026-01-01T00:00:00Z" "4002 queued workflow_dispatch proof/x 2026-01-01T00:00:01Z" ;;
-      own) printf '%s\n' "777 in_progress schedule main 2026-01-01T00:00:00Z" ;;
-      fail) return 1 ;;
-      flaky) if [ "$waited" -lt 120 ]; then return 1; fi ;;
-    esac
-    return 0
+    IFS='&' read -r -a fields <<< "$query"
+    for field in "${fields[@]}"; do
+      case "$field" in
+        status=*) want_status="${field#status=}" ;;
+        event=*) want_event="${field#event=}" ;;
+        per_page=*) per_page="${field#per_page=}" ;;
+      esac
+    done
+    if [ -z "$want_status" ] || [ -z "$per_page" ]; then
+      return 66
+    fi
+    if [ "$(elapsed)" -lt "$fail_until" ]; then
+      return 1
+    fi
+    for line in ${fake_runs[@]+"${fake_runs[@]}"}; do
+      read -r id st ev _ <<< "$line"
+      if [ "$st" != "$want_status" ]; then
+        continue
+      fi
+      if [ "$honor_event" = 1 ] && [ -n "$want_event" ] && [ "$ev" != "$want_event" ]; then
+        continue
+      fi
+      if [ "$id" = "$gone_id" ] && [ "$(elapsed)" -ge "$gone_at" ]; then
+        continue
+      fi
+      if [ "$printed" -ge "$per_page" ]; then
+        break
+      fi
+      printf '%s\n' "$line"
+      printed=$((printed + 1))
+    done
   }
-  sleep() {
-    sleeps=$((sleeps + 1))
+  # The number of words in a list of sleeps.
+  words() {
+    # shellcheck disable=SC2086
+    set -- $1
+    echo "$#"
   }
+  run_case() {
+    fake_extra=0
+    slept=""
+    wait_for_core_ci
+  }
+  landing="4001 in_progress push main 2026-01-01T00:00:00Z"
 
-  scenario=none sleeps=0
-  wait_for_core_ci
-  expect "no run: no wait" "0" "$sleeps"
+  scenario=none expected_limit=60 fake_runs=()
+  run_case
+  expect "no run: no wait" "0" "$(words "$slept")"
   expect "no run: no summary line" "" "$summary_text"
 
-  scenario=until300 sleeps=0
-  wait_for_core_ci
-  expect "a run that ends after 300 seconds: five waits" "5" "$sleeps"
-  expect "a run that ends: the summary says how long" \
+  scenario=until300 fake_runs=("$landing") gone_id=4001 gone_at=300
+  run_case
+  expect "a landing run that ends after 300 seconds: five waits" " 60 60 60 60 60" "$slept"
+  expect "a landing run that ends: the summary says how long" \
     "The scheduled run waited 5 minutes for core-ci.yml 4001 (push on main, in_progress) to end, then went on." "$summary_text"
 
-  scenario=always sleeps=0
-  wait_for_core_ci
-  expect "a run that never ends: waits to the bound" "10" "$sleeps"
-  expect "a run that never ends: the summary names the bound and the second run" \
-    "The scheduled run waited 10 minutes for core-ci.yml 4001 (push on main, in_progress) and 1 more, which was still in progress at the bound of 10 minutes, and went on." "$summary_text"
+  scenario=always gone_id="" fake_runs=("$landing" "4002 queued workflow_dispatch main 2026-01-01T00:00:01Z")
+  run_case
+  expect "a landing run that never ends: ten waits to the bound" "10" "$(words "$slept")"
+  expect "a landing run that never ends: the summary names the bound" \
+    "The scheduled run waited 10 minutes for core-ci.yml 4001 (push on main, in_progress), which was still in progress at the bound of 10 minutes, and went on." "$summary_text"
 
-  scenario=own sleeps=0
-  wait_for_core_ci
-  expect "the run that asks is never a reason to wait" "0" "$sleeps"
+  fake_runs=("4002 queued workflow_dispatch main 2026-01-01T00:00:01Z")
+  max_wait=120
+  run_case
+  expect "a queued manual run holds" " 60 60" "$slept"
 
-  scenario=fail sleeps=0
-  wait_for_core_ci
-  expect "a read that always fails: four waits, then it goes on" "4" "$sleeps"
+  fake_runs=("$landing")
+  max_wait=90 expected_limit=""
+  run_case
+  expect "each sleep is cut to the time that is left" " 60 30" "$slept"
+  max_wait=600 expected_limit=60
+
+  fake_runs=("777 in_progress push main 2026-01-01T00:00:00Z")
+  run_case
+  expect "the run that asks is never a reason to wait" "" "$slept"
+
+  fake_runs=("9001 in_progress pull_request feature 2026-01-01T00:00:00Z" "9002 queued pull_request feature 2026-01-01T00:00:00Z")
+  run_case
+  expect "a pull request run in progress or queued does not hold" "" "$slept"
+  honor_event=0
+  run_case
+  expect "a pull request run does not hold when the server ignores the event" "" "$slept"
+  honor_event=1
+
+  # A landing run with sixty newer runs of pull requests in progress and sixty newer finished
+  # runs above it: the newest fifty runs hold none of it, and a read by status finds it.
+  fake_runs=()
+  local number=0
+  while [ "$number" -lt 60 ]; do
+    fake_runs+=("$((9100 + number)) in_progress pull_request feature 2026-01-02T00:00:00Z")
+    number=$((number + 1))
+  done
+  number=0
+  while [ "$number" -lt 60 ]; do
+    fake_runs+=("$((9200 + number)) completed push main 2026-01-02T00:00:00Z")
+    number=$((number + 1))
+  done
+  fake_runs+=("$landing")
+  gone_id=4001 gone_at=120
+  run_case
+  expect "a landing run under many newer runs holds" " 60 60" "$slept"
+  gone_id="" gone_at=999999
+
+  fake_runs=("$landing")
+  fail_until=999999
+  run_case
+  expect "a read that always fails: four waits, then it goes on" " 60 60 60 60" "$slept"
   expect "a read that always fails: the summary says so" \
     "The scheduled run could not read the core-ci.yml runs (gh api ended with status 1) in 5 tries and went on without waiting." "$summary_text"
 
-  scenario=flaky sleeps=0
-  wait_for_core_ci
-  expect "two failed reads, then a clean one: two waits, no summary line" "2:" "$sleeps:$summary_text"
+  fake_runs=()
+  fail_until=120
+  run_case
+  expect "two failed reads, then a clean one: two waits, no summary line" " 60 60:" "$slept:$summary_text"
+  fail_until=0
+
+  # The cases of a stalled read run on the real clock and wait one or two seconds.
+  fake_runs=("$landing")
+  scenario=stall real_clock=1 poll=1 read_limit=2 max_wait=1 max_failures=100 expected_limit=1
+  run_case
+  expect "a read is cut to the time left, and a stalled read ends at the bound" \
+    "The scheduled run could not read the core-ci.yml runs (a read took more than 1 seconds) and went on at the bound of 0 minutes." "$summary_text"
+  expect "a stalled read does not carry the script past its bound" "yes" "$([ "$(elapsed)" -le $((max_wait + 1)) ] && echo yes || echo no)"
+  scenario=stall real_clock=1 poll=1 read_limit=1 max_wait=100 max_failures=2 expected_limit=1
+  run_case
+  expect "two stalled reads in a row: the script goes on and says so" \
+    "The scheduled run could not read the core-ci.yml runs (a read took more than 1 seconds) in 2 tries and went on without waiting." "$summary_text"
 
   expect "a scheduled run waits" "yes" "$(should_wait schedule && echo yes || echo no)"
   expect "a run started by hand does not wait" "no" "$(should_wait workflow_dispatch && echo yes || echo no)"
   expect "a run started by a push does not wait" "no" "$(should_wait push && echo yes || echo no)"
 
-  unset -f gh sleep expect
+  unset -f gh sleep timeout expect
   if [ "$failed" -ne 0 ]; then
     echo "wait-for-core-ci self-test: FAILED"
     return 1
@@ -242,24 +413,29 @@ main() {
   workflow="${KR_WAIT_WORKFLOW:-core-ci.yml}"
   max_wait="${KR_WAIT_MAX_SECONDS:-20400}"
   poll="${KR_WAIT_POLL_SECONDS:-60}"
+  read_limit="${KR_WAIT_READ_SECONDS:-60}"
   max_failures="${KR_WAIT_MAX_FAILURES:-5}"
   own_run="${GITHUB_RUN_ID:-none}"
   local value
-  for value in "$max_wait" "$poll" "$max_failures"; do
+  for value in "$max_wait" "$poll" "$read_limit" "$max_failures"; do
     case "$value" in
       '' | *[!0-9]*)
-        echo "the settings KR_WAIT_MAX_SECONDS, KR_WAIT_POLL_SECONDS and KR_WAIT_MAX_FAILURES must be whole numbers" >&2
+        echo "the settings KR_WAIT_MAX_SECONDS, KR_WAIT_POLL_SECONDS, KR_WAIT_READ_SECONDS and KR_WAIT_MAX_FAILURES must be whole numbers" >&2
         return 2
         ;;
     esac
   done
-  if [ "$poll" -lt 1 ] || [ "$max_failures" -lt 1 ] || [ -z "$repository" ]; then
-    echo "KR_WAIT_POLL_SECONDS and KR_WAIT_MAX_FAILURES must be at least 1, and GITHUB_REPOSITORY must be set" >&2
+  if [ "$poll" -lt 1 ] || [ "$read_limit" -lt 1 ] || [ "$max_failures" -lt 1 ] || [ -z "$repository" ]; then
+    echo "KR_WAIT_POLL_SECONDS, KR_WAIT_READ_SECONDS and KR_WAIT_MAX_FAILURES must be at least 1, and GITHUB_REPOSITORY must be set" >&2
     return 2
   fi
   if ! should_wait "$event"; then
     say "this run was started by '${event:-nothing}', not by the schedule: it does not wait"
     return 0
+  fi
+  if ! command -v timeout > /dev/null; then
+    echo "the wait needs the timeout command to limit each read" >&2
+    return 2
   fi
   wait_for_core_ci
   if [ -n "$summary_text" ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
