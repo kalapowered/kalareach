@@ -1119,7 +1119,7 @@ fn the_daily_read_is_explained_before_any_step_runs() {
                 .position(|event| matches!(event, Event::Said(line) if line.contains(needle)))
                 .unwrap_or_else(|| panic!("{needle} is never said"))
         };
-        let address = words("the address the read comes from and the time of the request");
+        let address = words("the address the read comes from, the time of the request");
         let stop = words("updates.check");
         assert!(words("KR_NO_UPDATE_CHECK=1") == stop);
         let first_step = words("1. ");
