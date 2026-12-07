@@ -254,7 +254,9 @@ const WRITE_ROOM: Duration = Duration::from_millis(20);
 /// Three threads end the command. The thread of the deadline ends the process at the deadline and
 /// writes nothing, so nothing that can block holds it. The writer is the only thread that writes:
 /// it writes when the work is over, or [`WRITE_ROOM`] before the deadline when the work is not, and
-/// then ends the process. The work's thread waits for the end that the other two bring.
+/// then ends the process. The work has a thread of its own, which no runtime drives: a line that
+/// reaches the parser comes here from inside the command's runtime, and a runtime cannot be started
+/// on a thread that drives one. The caller's thread waits for the end that the others bring.
 fn take_over(named: Option<HookAgent>) -> ! {
     let deadline = Instant::now() + DEADLINE;
     let (hand_over, answer) = mpsc::channel::<Ending>();
@@ -266,10 +268,29 @@ fn take_over(named: Option<HookAgent>) -> ! {
     }
     // A panic says nothing anywhere: the one answer is all that the agent gets.
     std::panic::set_hook(Box::new(|_| {}));
-    let _ = hand_over.send(ending_after(|| work(named, deadline)));
+    if !start_work(named, deadline, hand_over.clone()) {
+        let _ = hand_over.send(NEUTRAL);
+    }
     loop {
         std::thread::park();
     }
+}
+
+/// Starts the thread that does the work, and says whether it started. The thread hands the ending
+/// of the work to the writer. Its stack is the size of a main thread's on the systems that `kr`
+/// runs on, so the work has the room it would have there.
+fn start_work(
+    named: Option<HookAgent>,
+    deadline: Instant,
+    hand_over: mpsc::Sender<Ending>,
+) -> bool {
+    std::thread::Builder::new()
+        .name("hook-work".to_owned())
+        .stack_size(8 * 1024 * 1024)
+        .spawn(move || {
+            let _ = hand_over.send(ending_after(|| work(named, deadline)));
+        })
+        .is_ok()
 }
 
 /// Runs `body` and gives the ending of the command, whether `body` returns or panics.
