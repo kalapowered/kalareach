@@ -60,6 +60,8 @@ struct Recorded {
     commit_while_asked: bool,
     /// Whether a withdrawal fails: the host is not reached, and nothing changes there.
     withdraw_fails: bool,
+    /// Whether the note of an invitation cannot be written.
+    note_fails: bool,
     /// The invitation the run has noted for a later run.
     noted: Option<InvitationId>,
     /// The invitations issued, in order.
@@ -86,6 +88,7 @@ fn recorded(script: Vec<Standing>, renewals: Vec<bool>) -> Recorded {
         left_paired: false,
         commit_while_asked: false,
         withdraw_fails: false,
+        note_fails: false,
         noted: None,
         issued: Vec::new(),
         issued_while_one_was_live: false,
@@ -245,6 +248,9 @@ impl Steps for Recorded {
 
     fn note(&mut self, invitation_id: InvitationId) -> Result<()> {
         self.calls.push(Call::Note(invitation_id));
+        if self.note_fails {
+            return Err(CliError::Other(shown!("the note could not be written")));
+        }
         self.noted = Some(invitation_id);
         Ok(())
     }
@@ -1001,5 +1007,153 @@ fn only_a_committed_pairing_holds_its_result() {
     assert!(
         crate::report::committed_result_is_held(),
         "a committed pairing holds its result"
+    );
+}
+
+/// Where the state of an invitation is not known, or an invitation stands, the words send the
+/// person to the command that ends it and to a new pairing, never to a command that shows the
+/// verification value: a value copied from `kr pair status` into `kr pair confirm` approves a device
+/// that nobody looked at.
+#[tokio::test]
+async fn no_words_of_the_guided_form_send_a_person_to_the_command_that_shows_the_value() {
+    let left = InvitationId::new(kr_ipc::new_uuid());
+    let mut all: Vec<(&str, String)> = Vec::new();
+    for (label, read) in [
+        ("a host that cannot be read", Err(())),
+        ("an invitation that still stands", Ok(Standing::Open)),
+    ] {
+        let (_, _, ended) = recovery_with_a_failed_withdrawal(read).await;
+        all.push((
+            label,
+            ended
+                .err()
+                .map(|error| error.said().to_string())
+                .unwrap_or_default(),
+        ));
+    }
+    let unknown = earlier_of(left, Err(CliError::Other(Shown::said("down"))));
+    all.push((
+        "a note whose invitation cannot be read",
+        unknown
+            .err()
+            .map(|error| error.said().to_string())
+            .unwrap_or_default(),
+    ));
+    for (label, words) in &all {
+        assert!(
+            !words.contains("kr pair status") && !words.contains("kr pair confirm"),
+            "{label}: the words name a command that shows the value: {words}"
+        );
+        assert!(
+            words.contains("kr pair cancel") && words.contains("start a new kr pair"),
+            "{label}: the words name the end and a new pairing: {words}"
+        );
+    }
+    // The words for an invitation that no note names name the command that ends it, too.
+    let mut unnoted = recorded(vec![], vec![]);
+    unnoted.note_fails = true;
+    unnoted.withdraw_fails = true;
+    let ended = drive(&mut unnoted).await;
+    let refused = after_refused_issue(CliError::Refused(ProtocolError::new(
+        ErrorCode::InvalidArgument,
+        "this host is already offering an invitation; cancel it before issuing another",
+    )));
+    for (label, words) in [
+        (
+            "an invitation that no note names",
+            ended
+                .err()
+                .map(|error| error.said().to_string())
+                .unwrap_or_default(),
+        ),
+        ("a refused issue", refused.said().to_string()),
+    ] {
+        assert!(
+            !words.contains("kr pair status") && !words.contains("kr pair confirm"),
+            "{label}: the words name a command that shows the value: {words}"
+        );
+        assert!(
+            words.contains("kr pair cancel"),
+            "{label}: the words name the end: {words}"
+        );
+    }
+}
+
+/// An invitation whose note cannot be written is withdrawn before it is shown, and the run says so:
+/// no invitation stands that a later run cannot find.
+#[tokio::test]
+async fn an_invitation_whose_note_cannot_be_written_is_withdrawn_and_said_so() {
+    let mut host = recorded(vec![], vec![]);
+    host.note_fails = true;
+    let ended = drive(&mut host).await;
+    assert!(
+        host.live.is_empty(),
+        "an invitation stands: {:?}",
+        host.calls
+    );
+    assert_eq!(exit_of(&ended), Some(1), "{:?}", host.calls);
+    assert!(
+        !host
+            .calls
+            .iter()
+            .any(|call| matches!(call, Call::ShowInvitation(_))),
+        "an invitation with no note was shown: {:?}",
+        host.calls
+    );
+    let words = ended
+        .err()
+        .map(|error| error.said().to_string())
+        .unwrap_or_default();
+    assert!(words.contains("was withdrawn"), "{words}");
+}
+
+/// A note that cannot be written and a withdrawal that fails leave an open invitation that no note
+/// names: the words name it, say that it ends by itself, and name the command that ends it now.
+#[tokio::test]
+async fn an_invitation_with_no_note_and_no_withdrawal_is_named_in_the_words() {
+    let mut host = recorded(vec![], vec![]);
+    host.note_fails = true;
+    host.withdraw_fails = true;
+    let ended = drive(&mut host).await;
+    let words = ended
+        .err()
+        .map(|error| error.said().to_string())
+        .unwrap_or_default();
+    let named = host
+        .issued
+        .first()
+        .map(|invitation| format!("kr pair cancel {invitation}"))
+        .unwrap_or_default();
+    assert!(
+        words.contains(&named) && !named.is_empty(),
+        "the words name the open invitation: {words}"
+    );
+    assert!(words.contains("five minutes"), "{words}");
+}
+
+/// The host's refusal to issue while it already offers an invitation says that an earlier run may
+/// have left it, that it ends by itself, and the command that ends it now; the code, and so the exit
+/// status, is the host's own. A refusal for another reason is not touched.
+#[test]
+fn a_refused_issue_because_an_invitation_stands_says_what_may_have_happened() {
+    let stands = after_refused_issue(CliError::Refused(ProtocolError::new(
+        ErrorCode::InvalidArgument,
+        "this host is already offering an invitation; cancel it before issuing another",
+    )));
+    assert_eq!(stands.exit_code(), 8, "{}", stands.said());
+    let words = stands.said().to_string();
+    assert!(
+        words.contains("left it open")
+            && words.contains("five minutes")
+            && words.contains("kr pair cancel"),
+        "{words}"
+    );
+    let other = after_refused_issue(CliError::Refused(ProtocolError::new(
+        ErrorCode::PermissionDenied,
+        "no",
+    )));
+    assert!(
+        matches!(&other, CliError::Refused(error) if error.message == "no"),
+        "a refusal for another reason is not touched"
     );
 }
