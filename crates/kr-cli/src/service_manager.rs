@@ -2516,7 +2516,8 @@ mod platform {
              UMask=0077\n\
              StandardOutput=append:{}\n\
              StandardError=append:{}\n\
-             Restart=no\n",
+             Restart=no\n\
+             KillMode=process\n",
             command.join(" "),
             setting(working_directory),
             setting(log),
