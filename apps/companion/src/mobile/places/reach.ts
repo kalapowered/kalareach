@@ -1,0 +1,123 @@
+/**
+ * Reading a place's list again while it shows, and how old what it says may be.
+ *
+ * A list is read as soon as its place shows, again every few seconds while the place stays on
+ * screen, and at once when the application comes to the front (the phone's own helper for a read on
+ * a cadence does the last two). Each read is kept with the connection it was read under, and the
+ * answer of a read made for an earlier computer is dropped. A state that an agent is working or
+ * waits is a claim about now, so it is drawn only from a read that is still young.
+ */
+
+import { useEffect, useState } from 'react'
+
+import { readOnCadence } from '../../app/cadence'
+import { failureCode, failureMessage } from '../../host/port'
+import { ATTENTION_READ_CADENCE_MS } from '../../model/attention'
+import { ask } from '../model/call'
+
+/** A state is drawn only from a read at most this old, in milliseconds. */
+export const FRESH_FOR_MS = 15_000
+
+/**
+ * The connection a list is read under, as one value: whether a host is reached, which computer it
+ * is, and which environment. Two computers are two values, so what one listed is never taken for
+ * what the other listed, not even for the moment between the pairing's change and the connection's.
+ */
+export function connectionKey(
+  connected: boolean | null | undefined,
+  environmentId: string | null | undefined,
+  reference: string | null
+): string {
+  return connected === true ? `host:${reference ?? ''}:${environmentId ?? ''}` : String(connected)
+}
+
+/** The newest read of a list under the connection there is. */
+export interface Read<T> {
+  /** What the newest answer listed, or null before one has come for this connection. */
+  readonly value: T | null
+  /** When that answer came, by this device's clock. */
+  readonly readAt: number | null
+  /** Why the newest read failed, where it did. */
+  readonly failure: { readonly message: string; readonly refused: boolean } | null
+}
+
+interface Held<T> {
+  readonly at: string
+  readonly value: T
+  readonly readAt: number
+}
+
+interface Problem {
+  readonly at: string
+  readonly message: string
+  readonly refused: boolean
+}
+
+/**
+ * Reads `read` while `enabled`, again each cadence and when the page is shown, and keeps the newest
+ * answer under `key`, which names the connection the read is made on. A new key starts afresh: what
+ * an earlier key read is not shown, and its late answer changes nothing.
+ */
+export function useRead<T>(key: string, enabled: boolean, read: () => Promise<T>): Read<T> {
+  const [held, setHeld] = useState<Held<T> | null>(null)
+  const [problem, setProblem] = useState<Problem | null>(null)
+
+  useEffect(() => {
+    if (!enabled) return undefined
+    let live = true
+    const cadence = readOnCadence(
+      () =>
+        ask(read).then(
+          (answer) => {
+            if (!live) return
+            setHeld({ at: key, value: answer, readAt: Date.now() })
+            setProblem(null)
+          },
+          (failure: unknown) => {
+            if (!live) return
+            setProblem({
+              at: key,
+              message: failureMessage(failure),
+              refused: failureCode(failure) === 'PERMISSION_DENIED'
+            })
+          }
+        ),
+      ATTENTION_READ_CADENCE_MS
+    )
+    cadence.now()
+    return () => {
+      live = false
+      cadence.stop()
+    }
+  }, [key, enabled, read])
+
+  const current = held !== null && held.at === key ? held : null
+  const failure = problem !== null && problem.at === key ? problem : null
+  return {
+    value: current?.value ?? null,
+    readAt: current?.readAt ?? null,
+    failure: failure === null ? null : { message: failure.message, refused: failure.refused }
+  }
+}
+
+/**
+ * Whether a read made at `readAt` may still be taken for how things are: true until it is
+ * `FRESH_FOR_MS` old, and false from then on, with no read of a later time needed to say so.
+ */
+export function useFresh(readAt: number | null): boolean {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (readAt === null) return undefined
+    const left = readAt + FRESH_FOR_MS - Date.now()
+    const timer = setTimeout(
+      () => {
+        setNow(Date.now())
+      },
+      Math.max(left, 0) + 1
+    )
+    return () => {
+      clearTimeout(timer)
+    }
+  }, [readAt])
+  return readAt !== null && now - readAt <= FRESH_FOR_MS
+}

@@ -305,7 +305,7 @@ describe('creating a session (KR-REQ-07.21)', () => {
     await port.sessionCreate(stockCreation('/Users/rs/work/notes'), {})
     render(
       <AppProvider port={port}>
-        <MobileSessions surface="ios" onOpen={() => undefined} />
+        <MobileSessions surface="ios" onOpen={() => undefined} onOpenComputers={() => undefined} />
       </AppProvider>
     )
     const rows = await screen.findAllByRole('button', { name: /Session/ })

@@ -161,7 +161,9 @@
 
 .pl-second,
 .pl-activity,
-.pl-meta {
+.pl-meta,
+.pl-reaching,
+.pl-read-note {
   color: var(--muted);
   font-size: var(--text-caption, 0.8125rem);
   line-height: 1.45;
@@ -170,6 +172,25 @@
 
 .pl-meta {
   color: var(--faint);
+}
+
+/* The words that a computer is being reached, in place of a status: calm, and not a failure. */
+.pl-reaching {
+  display: block;
+}
+
+/* The one line that says when a list was read: it sits where the heading's margin puts it. */
+.pl-read-note {
+  margin: 0 var(--gap-1);
+}
+
+/* The first group of a computer's mark, beside its name where two computers share one. */
+.pl-mark {
+  color: var(--faint);
+  font-size: var(--text-caption, 0.8125rem);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
 }
 
 /* On its own line: a line that is out of date is read apart from the text it is about. */
