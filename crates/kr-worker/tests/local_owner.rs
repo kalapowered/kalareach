@@ -4252,7 +4252,18 @@ fn a_caller_that_ended_before_it_was_read_is_undetermined_and_refused() {
     let pid = child.id();
     let admitted = kr_ipc::identity::process_start_identity(pid).expect("the child is running");
     child.kill().expect("the case ends its own child");
-    child.wait().expect("the case collects its own child");
+    let began = std::time::Instant::now();
+    while child
+        .try_wait()
+        .expect("the case reads its own child")
+        .is_none()
+    {
+        assert!(
+            began.elapsed() < std::time::Duration::from_secs(30),
+            "the case's own child ends after it is killed"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
 
     let boundary = kr_worker::questions::SessionBoundary {
         boundary: kr_worker::ownership::OwnershipBoundary::TerminalGroup {
