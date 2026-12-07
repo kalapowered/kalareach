@@ -34,6 +34,13 @@ struct StartupBody {
 #[derive(Deserialize)]
 struct BootInfo {
     keys: String,
+    /// Whether a user service manager answers here; taken as yes where the command does not say.
+    #[serde(default = "answers")]
+    manager: bool,
+}
+
+fn answers() -> bool {
+    true
 }
 
 #[derive(Deserialize)]
@@ -66,6 +73,8 @@ struct PowerBody {
 /// What `kr host startup --json` says of the boot choice, where it can be read.
 struct Boot {
     keys: Option<String>,
+    /// Whether a user service manager answers, where the answer was read.
+    manager: bool,
     /// The record has the choice.
     chosen: bool,
     /// The manager, asked now, says the unit is enabled.
@@ -81,6 +90,7 @@ fn read_boot(surface: &dyn Surface) -> Option<Boot> {
         .ok()?
         .startup?;
     Some(Boot {
+        manager: body.boot_start.as_ref().is_none_or(|info| info.manager),
         keys: body.boot_start.map(|info| info.keys),
         chosen: body
             .definition
@@ -139,6 +149,15 @@ pub(super) fn boot_start(host: &Host, plan: &Plan, surface: &dyn Surface) -> Out
             "   the boot start is already chosen and enabled",
         ));
         return Outcome::AlreadyDone;
+    }
+    if !boot.manager {
+        // Nothing to ask, and nothing the person can do here: the boot start is a unit of the
+        // user's service manager, which does not answer.
+        surface.say(&Shown::said(
+            "   No user service manager answers on this computer (a container, or a system \
+             without systemd), so there is no boot start to set up; nothing to do",
+        ));
+        return Outcome::NotNeeded;
     }
     if boot.chosen {
         // The record has the choice and the manager does not say the unit is enabled: an enable
