@@ -265,6 +265,13 @@
   gap: var(--gap-3);
 }
 
+/* What the agent said around its question keeps its line breaks and its spaces. A space that ends a
+   wrapped line wraps with the text: it does not hang past the box's edge, so every line of the text
+   lies inside its box and the sheet's body is the one thing that scrolls. */
+.nu-sheet .question-context {
+  white-space: break-spaces;
+}
+
 .nu-sheet textarea {
   inline-size: 100%;
   min-inline-size: 0;
