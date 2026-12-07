@@ -1272,6 +1272,25 @@ mod running {
         assert_eq!(stood.taken.load(Ordering::SeqCst), 1);
     }
 
+    /// A command line that the early entry takes ends the same way and sends the call, as the line
+    /// that reaches the parser does: the work runs on a thread of its own on both paths.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_command_line_that_the_early_entry_takes_sends_the_call_and_ends_the_same_way() {
+        let temp = TempHost::create();
+        let stood = stand(&temp, &Worker::Closes);
+        let session = stood.session.to_string();
+        let ran = Run::of(&temp, request()).in_session(&session).go().await;
+        assert!(
+            ran.quiet(),
+            "printed {:?}, said {:?}, status {:?}, finished {}",
+            ran.printed,
+            ran.errors,
+            ran.status,
+            ran.finished
+        );
+        assert_eq!(stood.taken.load(Ordering::SeqCst), 1);
+    }
+
     /// A line that holds a request for help is a person's question: the parser prints the usage,
     /// the command ends with status 0, and nothing is sent. The same line without the request is
     /// an agent's call and ends with the empty object after it sends the call.
