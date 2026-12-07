@@ -43,6 +43,12 @@ const SESSION = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 /** The largest accessibility size's body text, 53 points, against 17 at the default setting. */
 const LARGEST = 53 / 17
 
+/** Opens the composer's attach control, as a person does, and presses Files, which opens the system's file chooser. */
+async function chooseFiles(page: Page): Promise<void> {
+  await page.getByRole('button', { name: 'Attach a photo or file' }).click()
+  await page.getByRole('button', { name: 'Files', exact: true }).click()
+}
+
 /** The ratio the system gives the page, set before it loads, as a phone that already had it opens it. */
 async function withSystemTextScale(page: Page, ratio: number): Promise<void> {
   await page.addInitScript((value) => {
@@ -1023,7 +1029,7 @@ test.describe('a passing message', () => {
       await page.setViewportSize({ width: 320, height: 720 })
       await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
       const opened = page.waitForEvent('filechooser')
-      await page.getByRole('button', { name: 'Files', exact: true }).click()
+      await chooseFiles(page)
       await (await opened).setFiles(FILE)
       const toast = page.locator('.toast')
       await expect(toast).toContainText('a-long-name-for-a-file')
@@ -1071,7 +1077,7 @@ test.describe('a passing message', () => {
       await expect(page.locator('.m-shell')).toBeVisible()
       await page.clock.install()
       const opened = page.waitForEvent('filechooser')
-      await page.getByRole('button', { name: 'Files', exact: true }).click()
+      await chooseFiles(page)
       await (await opened).setFiles(FILE)
       const toast = page.locator('.toast')
       await expect(toast).toContainText('a-long-name-for-a-file')
@@ -1094,7 +1100,7 @@ test.describe('a passing message', () => {
       await page.setViewportSize({ width: 320, height: 720 })
       await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
       const opened = page.waitForEvent('filechooser')
-      await page.getByRole('button', { name: 'Files', exact: true }).click()
+      await chooseFiles(page)
       await (await opened).setFiles({ name: 'notes.png', mimeType: 'image/png', buffer: Buffer.from('a picked file') })
       const toast = page.locator('.toast')
       await expect(toast).toContainText('notes.png')
@@ -1263,7 +1269,7 @@ test.describe('a passing message on the phone, above the bar and the keyboard', 
           await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
           await expect(page.locator('.m-tabbar')).toBeVisible()
           const opened = page.waitForEvent('filechooser')
-          await page.getByRole('button', { name: 'Files', exact: true }).click()
+          await chooseFiles(page)
           await (await opened).setFiles({ name: 'notes.png', mimeType: 'image/png', buffer: Buffer.from('a picked file') })
           const toast = page.locator('.toast')
           await expect(toast).toContainText('notes.png')
@@ -1386,7 +1392,7 @@ test.describe('a passing message on a short phone with a keyboard up', () => {
       await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
       await expect(page.locator('.m-tabbar')).toBeVisible()
       const opened = page.waitForEvent('filechooser')
-      await page.getByRole('button', { name: 'Files', exact: true }).click()
+      await chooseFiles(page)
       await (await opened).setFiles({ name: 'notes.png', mimeType: 'image/png', buffer: Buffer.from('a picked file') })
       const toast = page.locator('.toast')
       await expect(toast).toContainText('notes.png')
@@ -1746,7 +1752,7 @@ test.describe('a passing message and reduced motion', () => {
       await page.goto(`/harness.html?surface=ios&session=${SESSION}`)
       await expect(page.locator('.m-tabbar')).toBeVisible()
       const opened = page.waitForEvent('filechooser')
-      await page.getByRole('button', { name: 'Files', exact: true }).click()
+      await chooseFiles(page)
       await (await opened).setFiles({ name: 'notes.png', mimeType: 'image/png', buffer: Buffer.from('a picked file') })
       await expect(page.locator('.toast')).toContainText('notes.png')
       await expect.poll(async () => (await travel(page)).includes('opacity'), 'the message fades in').toBe(true)
