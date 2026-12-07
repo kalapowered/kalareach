@@ -18,6 +18,7 @@ crates/kr-cli/src/question.rs | connection_went | Frame | 1 | macro | pattern | 
 crates/kr-cli/src/question.rs | connection_went | PeerClosed | 1 | macro | pattern | - | -   # a matches! on the failure; no value is made
 crates/kr-cli/src/question.rs | connection_went | Socket | 1 | macro | pattern | - | -   # a matches! on the failure; no value is made
 crates/kr-cli/src/question.rs | connection_went | TruncatedFrame | 1 | macro | pattern | - | -   # a matches! on the failure; no value is made
+crates/kr-cli/src/service_manager.rs | LinkRecord::delete | Io | 1 | own | own | - | agrees
 crates/kr-cli/src/service_manager.rs | install | Io | 1 | own | own | - | agrees
 crates/kr-cli/src/service_manager.rs | remove | Io | 2 | own | own | - | agrees
 crates/kr-cli/src/share.rs | ask_again | UnexpectedMessage | 2 | arrived | reply | - | agrees
