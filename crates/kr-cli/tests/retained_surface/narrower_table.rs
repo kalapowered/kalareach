@@ -1033,7 +1033,7 @@ pub const NARROWER: &[Narrower] = &[
                 krate: "kr_cli",
                 name: "invite",
                 kinds: &[SightKind::Target],
-                now: "34fda5bd3898aa20f214d2122b2be276b8a79663cfce16dd5bcbdfa6ecca89f5",
+                now: "36d8d7e196dcb6caa254cd3f14a8a52e4248c923bc97dad08dc3329fc69ae338",
                 why: "Builds or carries the request of a `kr` command for sessions, grants, shares, pairing, transfers or a bridge; no text of `kr_cli` names one of the six, and none sets an application instance.",
             },
             Account {
