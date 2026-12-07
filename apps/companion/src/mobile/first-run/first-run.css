@@ -31,7 +31,8 @@
   flex-direction: column;
   gap: var(--gap-4);
   min-inline-size: 0;
-  animation: first-run-in 200ms var(--ease-out) both;
+  animation: first-run-in var(--surface-in) var(--ease-out);
+  animation-fill-mode: both;
 }
 
 .first-run-page[data-center='true'] .first-run-body {
@@ -133,7 +134,7 @@
   border-radius: var(--radius-control, 12px);
   font-size: 1.0625rem;
   font-weight: 600;
-  transition: transform var(--press, 120ms) var(--ease-out);
+  transition: transform var(--press) var(--ease-out);
 }
 
 .first-run-actions .btn:active {
