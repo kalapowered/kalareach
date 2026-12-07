@@ -456,6 +456,7 @@ fn a_short_form_names_its_command_and_the_families_have_none() {
     }
     let Parsed::Pair(PairArguments {
         command: Some(PairCommand::Status(status)),
+        ..
     }) = parse(&["p", "status", UUID]).expect("parses").command
     else {
         panic!("kr p status is kr pair status");
