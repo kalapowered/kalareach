@@ -100,6 +100,11 @@
       "result": "AgentMutationResult"
     },
     {
+      "name": "agent.signal.set",
+      "params": "AgentSignalSetParams",
+      "result": "AgentSignalSetResult"
+    },
+    {
       "name": "agent.snapshot",
       "params": "AgentSnapshotParams",
       "result": "AgentSnapshotResult"
@@ -270,6 +275,8 @@
     "AgentMutationResult",
     "AgentPromptParams",
     "AgentResourceEvent",
+    "AgentSignalSetParams",
+    "AgentSignalSetResult",
     "AgentSnapshotParams",
     "AgentSnapshotResult",
     "AgentSteerParams",

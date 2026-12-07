@@ -187,6 +187,7 @@ pub mod session;
 pub mod session_external;
 pub mod session_processes;
 pub mod sharing;
+pub mod signal;
 pub mod skill;
 pub mod sync;
 pub mod test_report;
