@@ -12595,6 +12595,17 @@ async fn no_file_of_a_state_root_goes_unnamed() {
         .expect("a kept answer");
     std::fs::write(kept.join(format!("{question}.send")), b"a record of sends")
         .expect("the record of its sends");
+    // What the daily notice leaves once setup has told the person and a read has been reserved: the
+    // mark, which the notice's own function writes, the record of the last read and the lock that
+    // keeps two commands from asking for the same day.
+    kr_cli::update_notice::mark_told(host.tree.paths()).expect("the mark that setup writes");
+    let notice = root.join("update-notice");
+    std::fs::write(
+        notice.join("last.json"),
+        br#"{"asked":1000,"release":null,"sequence":null}"#,
+    )
+    .expect("the record of the last read");
+    std::fs::write(notice.join("last.lock"), b"").expect("the lock of the day's read");
     let unnamed = stored_formats::unnamed(&root, &table, &named);
     assert!(unnamed.is_empty(), "named by nothing: {unnamed:?}");
 
