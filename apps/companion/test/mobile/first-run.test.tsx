@@ -14,6 +14,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { AppProvider } from '../../src/app/state'
 import { fakeHost, type FakeHostControls } from '../../src/host/fake'
 import type { AttemptState, HostRow, PairingView, PushView } from '../../src/host/port'
+import { Shell } from '../../src/mobile/entry'
 import { FirstRun } from '../../src/mobile/first-run/FirstRun'
 import { actionLabel, failureSentence, failureWords } from '../../src/pairing/words'
 
@@ -121,6 +122,22 @@ describe('a phone with no host paired', () => {
     attempt(controls, { hosts: [] })
     expect(await screen.findByRole('heading', { name: 'Pair your computer' })).toBeInTheDocument()
     expect(screen.queryByTestId('the-application')).toBeNull()
+  })
+})
+
+describe('the product entry', () => {
+  it('shows only pairing on a phone with no host paired', async () => {
+    const { port } = fakeHost()
+    const { container } = render(
+      <AppProvider port={port}>
+        <Shell surface="ios" />
+      </AppProvider>
+    )
+    await waitFor(() => {
+      expect(screen.queryByRole('heading', { name: 'Pair your computer' })).toBeInTheDocument()
+    })
+    expect(container.querySelector('.m-shell')).toBeNull()
+    expect(screen.queryByRole('button', { name: /^Sessions/ })).toBeNull()
   })
 })
 
