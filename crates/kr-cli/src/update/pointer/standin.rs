@@ -1,0 +1,137 @@
+//! A server on a loopback address that stands in for the site that serves the pointer, for the
+//! cases of this crate. It records the path of every request, answers a path with a body or says
+//! nothing at all, and ends with the case that started it.
+
+use std::io::{Read as _, Write as _};
+use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// How long a connection is held for a request that is never answered, at most.
+const SILENCE: Duration = Duration::from_secs(12);
+
+/// How the server answers a path.
+#[derive(Clone)]
+pub(crate) enum Reply {
+    /// Answers with this body.
+    Body(Vec<u8>),
+    /// Reads the request and says nothing, until the case ends or the silence is over.
+    Silent,
+}
+
+pub(crate) struct Standin {
+    port: u16,
+    asked: Arc<Mutex<Vec<String>>>,
+    replies: Arc<Mutex<Vec<(String, Reply)>>>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Standin {
+    /// Starts the server on a loopback port of its own.
+    pub(crate) fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback listener");
+        let port = listener.local_addr().expect("an address").port();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let replies = Arc::new(Mutex::new(Vec::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (seen, known, stopped) = (Arc::clone(&asked), Arc::clone(&replies), Arc::clone(&stop));
+        std::thread::spawn(move || {
+            for connection in listener.incoming() {
+                if stopped.load(Ordering::SeqCst) {
+                    break;
+                }
+                let Ok(connection) = connection else {
+                    continue;
+                };
+                let (seen, known, stopped) =
+                    (Arc::clone(&seen), Arc::clone(&known), Arc::clone(&stopped));
+                std::thread::spawn(move || answer(connection, &seen, &known, &stopped));
+            }
+        });
+        Self {
+            port,
+            asked,
+            replies,
+            stop,
+        }
+    }
+
+    /// The address of `path` on this server.
+    pub(crate) fn address(&self, path: &str) -> String {
+        format!("http://127.0.0.1:{}{path}", self.port)
+    }
+
+    /// Answers `path` with `reply`.
+    pub(crate) fn reply(&self, path: &str, reply: Reply) {
+        let mut replies = self.replies.lock().expect("a lock");
+        replies.retain(|(named, _)| named != path);
+        replies.push((path.to_owned(), reply));
+    }
+
+    /// Every path the server was asked for.
+    pub(crate) fn requests(&self) -> Vec<String> {
+        self.asked.lock().expect("a lock").clone()
+    }
+}
+
+impl Drop for Standin {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        // Wakes the accepting thread, which then ends and closes the port.
+        let _ = TcpStream::connect(("127.0.0.1", self.port));
+    }
+}
+
+/// Reads one request's first line and answers it.
+fn answer(
+    mut connection: TcpStream,
+    asked: &Mutex<Vec<String>>,
+    replies: &Mutex<Vec<(String, Reply)>>,
+    stop: &AtomicBool,
+) {
+    let _ = connection.set_read_timeout(Some(Duration::from_secs(5)));
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") && head.len() < 8192 {
+        match connection.read(&mut byte) {
+            Ok(1) => head.push(byte[0]),
+            _ => return,
+        }
+    }
+    let line = String::from_utf8_lossy(&head);
+    let path = line
+        .lines()
+        .next()
+        .and_then(|first| first.split_whitespace().nth(1))
+        .unwrap_or("")
+        .to_owned();
+    asked.lock().expect("a lock").push(path.clone());
+    let reply = replies
+        .lock()
+        .expect("a lock")
+        .iter()
+        .find(|(named, _)| *named == path)
+        .map(|(_, reply)| reply.clone());
+    match reply {
+        Some(Reply::Body(body)) => {
+            let _ = write!(
+                connection,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = connection.write_all(&body);
+        }
+        Some(Reply::Silent) => {
+            let started = Instant::now();
+            while !stop.load(Ordering::SeqCst) && started.elapsed() < SILENCE {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+        None => {
+            let _ = connection.write_all(
+                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+        }
+    }
+}
