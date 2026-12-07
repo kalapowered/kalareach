@@ -7,8 +7,11 @@
  * Every transition is between 120 and 200 ms.
  */
 
+/* Every grid below has one column that is never wider than its box: a track sized to its widest
+   unbroken word would run past the screen at the largest text size. */
 .pl-place {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--gap-4);
 }
 
@@ -22,14 +25,17 @@
   align-items: center;
   flex: none;
   gap: 0.4em;
-  padding: 0.2rem 0.7rem;
+  /* The pill's own spacing is in the bars' unit, so it stops growing with the text at one and a half
+     times the base size, and its words may break where the line is narrower than they are. */
+  max-inline-size: 100%;
+  padding: calc(var(--chrome-unit) * 0.2) calc(var(--chrome-unit) * 0.7);
   border-radius: 999px;
   background: var(--pl-bg);
   color: var(--pl-text);
   font-size: var(--text-caption, 0.8125rem);
   font-weight: 600;
   line-height: 1.3;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .pl-dot {
@@ -77,6 +83,7 @@
 
 .pl-group {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--gap-2);
 }
 
@@ -100,8 +107,9 @@
   display: grid;
   flex: none;
   place-items: center;
-  inline-size: 2.5rem;
-  block-size: 2.5rem;
+  /* Forty points at the base size, and forty at every larger one: the words take the room. */
+  inline-size: min(2.5rem, 40px);
+  block-size: min(2.5rem, 40px);
   border-radius: var(--radius-control, 12px);
   background: var(--subtle);
   color: var(--muted);
@@ -122,6 +130,7 @@
 
 .pl-body {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   flex: 1 1 0;
   gap: 0.15rem;
   min-inline-size: 0;
@@ -315,6 +324,7 @@
 
 .pl-details {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--gap-2);
   padding: var(--gap-3) var(--gap-4) var(--gap-4);
   border-top: 1px solid var(--line);
@@ -330,6 +340,7 @@
 
 .pl-ask {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--gap-3);
 }
 
