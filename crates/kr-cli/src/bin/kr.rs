@@ -212,6 +212,18 @@ fn installs_by_hand(command: &Command) -> bool {
     )
 }
 
+/// Whether `command` removes the host: a `kr` that a package manager put on the search path runs
+/// it as itself, with its release admitted nowhere and nothing handed over to the store's copy.
+#[cfg(unix)]
+fn removes_the_host(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Host(kr_cli::cli::HostArguments {
+            command: HostCommand::Uninstall(_),
+        })
+    )
+}
+
 /// Starts the security library, once, before any command runs: a copy that cannot start it does not
 /// run, and says so.
 fn start_library() -> Result<()> {
@@ -245,6 +257,7 @@ async fn run(cli: Cli) -> Result<Completion> {
     if let Some((tree, installer)) = unadmitted
         && !recovers_from_the_prefix(&cli.command)
         && !installs_by_hand(&cli.command)
+        && !removes_the_host(&cli.command)
     {
         match kr_cli::update::admit::admit(&tree, installer).await? {}
     }
