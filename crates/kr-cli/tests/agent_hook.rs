@@ -5,7 +5,8 @@
 //! that run the command start a copy of `kr` on the internal disk against a host tree of their own,
 //! with a worker that the case itself holds, and nothing outside that tree is read or written.
 
-use kr_cli::agent_hook::{EVENTS, NEUTRAL, ending_after, signal_for};
+use kr_cli::agent_hook::{EVENTS, Entry, NEUTRAL, ending_after, signal_for};
+use kr_cli::cli::HookAgent;
 use kr_protocol::ids::SessionId;
 use kr_protocol::scalars::Uuid;
 use kr_protocol::signal::{AgentSignalSetParams, AgentSignalState, SignalAgent};
@@ -393,6 +394,15 @@ fn a_panic_in_the_work_gives_the_neutral_ending() {
     let returned = ending_after(|| {});
     assert_eq!(returned.status, ending.status);
     assert_eq!(returned.text, ending.text);
+}
+
+/// Only the early entry starts the security library: a line that reached the parser found it
+/// started, and a second start is refused in a test build, which leaves the call unsent.
+#[test]
+fn only_the_early_entry_starts_the_security_library() {
+    assert!(Entry::Early.starts_the_library());
+    assert!(!Entry::Parsed(HookAgent::ClaudeCode).starts_the_library());
+    assert!(!Entry::Parsed(HookAgent::Codex).starts_the_library());
 }
 
 #[cfg(unix)]
