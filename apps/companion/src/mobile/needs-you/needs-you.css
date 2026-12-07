@@ -437,6 +437,11 @@
   background: var(--raised);
 }
 
+/* The chosen answer's mark is drawn in the look's strong colour, the one the main button has. */
+.nu-sheet .question-choice input {
+  accent-color: var(--primary);
+}
+
 .nu-ended,
 .nu-nothing {
   display: grid;
