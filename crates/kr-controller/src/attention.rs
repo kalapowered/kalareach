@@ -848,9 +848,11 @@ pub struct AttentionModule {
     clock_owed: AtomicBool,
     origins: std::sync::Mutex<Origins>,
     /// The waits of agents that began while a terminal that can give input was attached, as the
-    /// session and the moment the worker recorded each, for as long as the first push of one may
-    /// still be held back ([`AGENT_PUSH_GRACE_MS`]).
-    graced: std::sync::Mutex<BTreeSet<(SessionId, u64)>>,
+    /// session and the moment the worker recorded each, with the reading of the machine's
+    /// continuous clock at which the hold on the first push of that wait ends
+    /// ([`AGENT_PUSH_GRACE_MS`]). The hold is measured on that clock, which cannot go back, and
+    /// not on the wall clock.
+    graced: std::sync::Mutex<BTreeMap<(SessionId, u64), u64>>,
     /// Wakes the maintenance loop when a timer may have moved.
     wake: Arc<tokio::sync::Notify>,
     /// The clock the leases of released session text are held to: the machine's continuous clock,
@@ -1022,7 +1024,7 @@ impl AttentionModule {
             boot,
             clock_owed: AtomicBool::new(false),
             origins: std::sync::Mutex::new(Origins::default()),
-            graced: std::sync::Mutex::new(BTreeSet::new()),
+            graced: std::sync::Mutex::new(BTreeMap::new()),
             wake: Arc::new(tokio::sync::Notify::new()),
             release_clock: Arc::new(kr_ipc::clock::SystemSharedClock),
             automation_pass: std::sync::Mutex::new(()),
@@ -1278,45 +1280,51 @@ impl AttentionModule {
 
     /// Takes what a page's signal rows say: the waits that began while a terminal was attached,
     /// which the first push waits out ([`AGENT_PUSH_GRACE_MS`]) and which are forgotten once the
-    /// grace has run out.
+    /// grace has run out. The wall clock says how much of the grace a row has used up when the page
+    /// is read, once; the hold then ends at a reading of the continuous clock, which a moved wall
+    /// clock does not change.
     fn note_signal_rows(&self, session_id: SessionId, page: &AttentionSourcePage) {
-        let now_ms = self.reading().wall_ms.get();
+        let wall_ms = self.reading().wall_ms.get();
+        let steady_ms = self.release_ms();
         let mut graced = self
             .graced
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        graced.retain(|(_, at_ms)| now_ms.saturating_sub(*at_ms) <= AGENT_PUSH_GRACE_MS);
+        graced.retain(|_, until_ms| steady_ms < *until_ms);
         for record in &page.host_events.records {
             let Some(kr_protocol::attention::SessionEventNotice::AgentSignal(signal)) =
                 record.session_event.as_ref()
             else {
                 continue;
             };
+            let used = wall_ms.saturating_sub(record.recorded_at_ms.get());
             if signal.change == kr_protocol::signal::AgentSignalChange::Waiting
                 && signal.terminal
-                && now_ms.saturating_sub(record.recorded_at_ms.get()) <= AGENT_PUSH_GRACE_MS
+                && used < AGENT_PUSH_GRACE_MS
             {
-                graced.insert((session_id, record.recorded_at_ms.get()));
+                graced.insert(
+                    (session_id, record.recorded_at_ms.get()),
+                    steady_ms.saturating_add(AGENT_PUSH_GRACE_MS - used),
+                );
             }
         }
     }
 
     /// Whether an announcement is still inside its grace: a waiting agent whose wait began with a
-    /// terminal attached, announced less than [`AGENT_PUSH_GRACE_MS`] after the worker recorded it.
-    fn held_for_grace(&self, item: &kr_attention::engine::Item, now_ms: u64) -> bool {
+    /// terminal attached, announced less than [`AGENT_PUSH_GRACE_MS`] after the worker recorded it,
+    /// on the continuous clock's reading `steady_ms`.
+    fn held_for_grace(&self, item: &kr_attention::engine::Item, steady_ms: u64) -> bool {
         if item.rule != kr_protocol::attention::AttentionRule::AgentWaiting {
             return false;
         }
         let Some(session_id) = item.session() else {
             return false;
         };
-        let began = item.last_seen_ms.get();
-        now_ms.saturating_sub(began) < AGENT_PUSH_GRACE_MS
-            && self
-                .graced
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .contains(&(session_id, began))
+        self.graced
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&(session_id, item.last_seen_ms.get()))
+            .is_some_and(|until_ms| steady_ms < *until_ms)
     }
 
     // ----- Reads ---------------------------------------------------------------------------
@@ -1539,13 +1547,13 @@ impl AttentionModule {
         // A waiting agent's first push waits out its grace while a terminal is attached: what is
         // held back is offered again, so the push goes when the grace has run out unless local
         // input has ended its pushes by then.
-        let now_ms = self.reading().wall_ms.get();
+        let steady_ms = self.release_ms();
         let offer = |item: &kr_attention::engine::Item| {
             item.origin
                 .session()
                 .is_none_or(|session_id| !held_by_origin.contains(&session_id))
                 && named_by(item).is_none_or(|session_id| !held_by_name.contains(&session_id))
-                && !self.held_for_grace(item, now_ms)
+                && !self.held_for_grace(item, steady_ms)
         };
         Ok(consume(&mut store, &offer))
     }
@@ -9217,13 +9225,24 @@ pub(crate) mod tests {
     }
 
     /// A wait that began with a terminal attached is not offered for a push until its grace has
-    /// run out, to the millisecond of the controller's own clock: held at 19 seconds, offered at
-    /// 20. The control: a wait that began with no terminal attached is offered at once.
+    /// run out, to the millisecond of the machine's continuous clock: held at 19 seconds, offered at
+    /// 20, and the wall clock going back while it runs changes neither. The control: a wait that
+    /// began with no terminal attached is offered at once.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_wait_that_began_at_a_terminal_is_offered_when_its_grace_has_run_out() {
         let temp = kr_ipc::testing::TempHost::create();
         let clock = TestClock::new();
-        let module = module_on(&temp, &platform(true), Some(&clock));
+        let steady = kr_ipc::clock::ManualSharedClock::new();
+        let module = Arc::new(
+            AttentionModule::open_over(
+                &temp.environment(),
+                &kr_ipc::identity::boot_identity().expect("a boot identity"),
+                Arc::new(platform(true)),
+            )
+            .expect("the store opens")
+            .on_clock(Arc::new(steady.clone())),
+        );
+        module.attach_clock(Arc::clone(&clock) as Arc<dyn HostClock>);
         let at_a_terminal = SessionId::new(kr_ipc::new_uuid());
         let alone = SessionId::new(kr_ipc::new_uuid());
         let _near = linked(&temp, 1, &module, at_a_terminal).await;
@@ -9251,8 +9270,12 @@ pub(crate) mod tests {
         );
         module.note_signal_rows(alone, &waiting_page(alone, CLOCK_START, false));
 
+        let mut passed = 0;
         for (after_ms, held) in [(0, true), (19_000, true), (19_999, true), (20_000, false)] {
-            clock.set_wall(CLOCK_START + after_ms);
+            // The wall clock goes back as the grace runs; the continuous clock goes forward.
+            clock.set_wall(CLOCK_START - after_ms);
+            steady.advance(Duration::from_millis(after_ms - passed));
+            passed = after_ms;
             let offered = offered_by_session(&module);
             assert_eq!(offered.len(), 2, "both waits stand, at +{after_ms} ms");
             assert_eq!(
