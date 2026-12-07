@@ -1,10 +1,12 @@
 /**
  * Follows the answers that the host holds and has not finished with.
  *
- * An approval's answer can come back as received, accepted or dispatching: the host has it, and its
- * record says later whether it was applied or refused. The lock of such an answer reads that record
- * through the application's own receipt reads, so a refusal frees the request to be answered again
- * and an applied answer stops saying that it is on its way.
+ * An approval's answer can come back as received, accepted or dispatching, or lost with the action's
+ * identity: the host has it, or may have it, and its record says later whether it was applied or
+ * refused. The lock of such an answer reads that record through the application's own receipt
+ * reads, at their pace, on the same call that a conversation uses and with nothing of a
+ * conversation's own handling: a refusal frees the request to be answered again, and an applied
+ * answer reads as taken.
  */
 
 import type { ReactNode } from 'react'
@@ -45,10 +47,11 @@ function FollowSession({
     onReceipt: (localId, receipt) => {
       const lock = locks.find((each) => submissionOf(each).localId === localId)
       if (lock === undefined || !book.follows(lock.kind, lock.where, lock.id, receipt.action_id)) return
+      // Only a final word changes the lock: a record that says nothing yet, or that the host cannot
+      // establish, proves nothing, and the answer can still arrive.
       const outcome = sendOutcomeOf(stateOfReceipt(receipt))
-      if (outcome === 'refused') book.unlock(lock.kind, lock.where, lock.id)
+      if (outcome === 'refused') book.refused(lock.kind, lock.where, lock.id)
       else if (outcome === 'taken') book.settled(lock.kind, lock.where, lock.id, 'taken')
-      else if (outcome === 'unknown') book.settled(lock.kind, lock.where, lock.id, 'unsure')
     }
   })
   return null
