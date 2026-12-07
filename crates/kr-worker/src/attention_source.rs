@@ -86,6 +86,9 @@ fn session_event(event: &HostEvent) -> Option<(kr_protocol::attention::SessionEv
                 exit_status: U64::new(first.parse().ok()?),
             }
         }
+        crate::journal::AGENT_SIGNAL => kr_protocol::attention::SessionEventNotice::AgentSignal(
+            serde_json::from_str(first).ok()?,
+        ),
         _ => return None,
     };
     Some((notice, words))

@@ -992,6 +992,14 @@ methods! {
     confirmation: None, idempotency: ACTION,
     doc: "Raise an alert from a verified originating application.";
 
+    AgentSignalSet = "agent.signal.set", QuestionSource,
+    effect: Write, ingress: [LocalIpc], rights: [basis(LocalCallerToken)], selectors: [Session],
+    history: NotApplicable, capability: NO_CAPABILITY, freshness: ActionWindow,
+    confirmation: None, idempotency: ACTION,
+    doc: "An agent's hook says the agent works, waits or is done. A hint from a program of the \
+          session, never proof of a prompt and never an approval; it carries no text of the \
+          caller.";
+
     // ----- Question user interface ----------------------------------------------------------
     QuestionRead = "question.read", QuestionUserInterface,
     effect: Read, ingress: [LocalIpc, PairedDevice], rights: [req(SessionView)],
@@ -2228,7 +2236,7 @@ mod tests {
             .unwrap_or_else(|| panic!("{name} is not in the registry"))
     }
 
-    /// A local caller's use of a method is held to the owner's lease, except the nine methods of a
+    /// A local caller's use of a method is held to the owner's lease, except the ten methods of a
     /// session's own tooling (two of which also require ownership of the resource they name), what
     /// recovers the host, and what only ends access. Stated as outcomes and not as the predicate.
     #[test]
@@ -2238,6 +2246,7 @@ mod tests {
             Method::QuestionReadOwn,
             Method::QuestionCancelOwn,
             Method::AlertCreate,
+            Method::AgentSignalSet,
             Method::RootEditorEnter,
             Method::RootEditorLeave,
             Method::RootEditorFence,

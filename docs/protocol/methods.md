@@ -122,6 +122,7 @@ document.
 | `question.read_own` | read | `local_ipc` | Read the questions this source created. | [Agent contact: The caller token](../contact/README.md) |
 | `question.cancel_own` | write | `local_ipc` | Cancel a question this source created. | [Agent contact: Cancellation](../contact/README.md) |
 | `alert.create` | write | `local_ipc` | Raise an alert from a verified originating application. | [Method reference: Alerts](method-reference.md) |
+| `agent.signal.set` | write | `local_ipc` | An agent's hook says the agent works, waits or is done. A hint from a program of the session, never proof of a prompt and never an approval; it carries no text of the caller. | [Method reference: Agent signals](method-reference.md) |
 
 ## Question user interface
 

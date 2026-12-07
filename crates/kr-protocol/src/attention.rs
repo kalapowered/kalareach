@@ -193,6 +193,8 @@ wire_enum! {
             "The host cannot read some of a session's action results, so it cannot say whether any of them is unknown.";
         AutomationNotice => "attention.automation_notice",
             "A workflow's notice node settled and asks to tell the person. Trusted, because the host observed the node settle; the summary is words the workflow's author wrote.";
+        AgentWaiting => "attention.agent_waiting",
+            "An agent in a session waits for the person, as the host's own record of the agent's hook signal says. Trusted and urgent, and a hint: it is never an approval, and the person answers the agent's own prompt in the terminal.";
     }
 }
 
@@ -1132,6 +1134,9 @@ pub enum SessionEventNotice {
         /// The status the command exited with.
         exit_status: U64,
     },
+    /// An agent's record changed, as its hook told the host. The change carries no text of the
+    /// caller.
+    AgentSignal(crate::signal::AgentSignalNotice),
 }
 
 /// A plugin binding's revocation state, as the session's worker records it.
@@ -1393,8 +1398,8 @@ mod tests {
         // add, the one that tells the owner a host's authority feed was removed, the one a later
         // release raises for an action whose upstream result is unknown, the one it raises when
         // it cannot read some of a session's action results, and the one a workflow's notice node
-        // raises when it settles.
-        assert_eq!(AttentionRule::ALL.len(), 13);
+        // raises when it settles, and the one that tells the person an agent in a session waits.
+        assert_eq!(AttentionRule::ALL.len(), 14);
     }
 
     #[test]
@@ -1403,27 +1408,29 @@ mod tests {
             "attention.receipt_uncertain",
             "attention.receipts_gap",
             "attention.automation_notice",
+            "attention.agent_waiting",
         ] {
             assert!(
                 AttentionRule::from_wire(word).is_some(),
                 "{word} is a rule word"
             );
         }
-        let last_three: Vec<&str> = AttentionRule::ALL
+        let last_four: Vec<&str> = AttentionRule::ALL
             .iter()
             .rev()
-            .take(3)
+            .take(4)
             .rev()
             .map(|rule| rule.as_str())
             .collect();
         assert_eq!(
-            last_three,
+            last_four,
             [
                 "attention.receipt_uncertain",
                 "attention.receipts_gap",
-                "attention.automation_notice"
+                "attention.automation_notice",
+                "attention.agent_waiting"
             ],
-            "the receipt words come after the words an earlier release wrote, and the automation notice after them, in that order"
+            "the receipt words come after the words an earlier release wrote, the automation notice after them, and the waiting agent last, in that order"
         );
     }
 
