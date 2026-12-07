@@ -809,7 +809,9 @@ describe('an invitation that arrives while the inbox is open (KR-REQ-18.13)', ()
 })
 
 describe('the Attention tab counts the invitations that wait for the phone (KR-REQ-18.13)', () => {
-  const attention = (): Promise<HTMLElement> => screen.findByRole('button', { name: /^Needs you/ })
+  // The inbox has a view of its own named "Needs you", so the tab is found on the bar.
+  const attention = async (): Promise<HTMLElement> =>
+    within(await screen.findByRole('navigation', { name: 'Sections' })).findByRole('button', { name: /^Needs you/ })
 
   it('counts each invitation the phone is offered, and says so to a screen reader', async () => {
     start({
