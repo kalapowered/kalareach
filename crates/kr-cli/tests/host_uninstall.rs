@@ -1,0 +1,362 @@
+//! `kr host uninstall`: what it removes, what it keeps and what it refuses.
+//!
+//! Every case works in a host tree of its own, whose home folder, state root and store lie inside
+//! the case's own temporary folder. The `kr` a case runs has that tree for its whole world, and a
+//! search path that holds nothing but the case's own stand-ins where a case needs any. No case
+//! reaches the machine's own service manager, login manager or files, and no case signals or ends
+//! a process: a program that a case starts ends by itself.
+
+#![cfg(unix)]
+#![allow(dead_code, unused_imports)]
+
+mod stored_formats;
+mod support;
+#[path = "../../kr-controller/tests/teardown/mod.rs"]
+mod teardown;
+#[cfg(target_os = "linux")]
+#[path = "support/user_manager.rs"]
+mod user_manager;
+
+include!("support/update_harness.rs");
+
+use kr_cli::uninstall::{Remover, refusal};
+
+/// What a command said, on standard error and on standard output.
+fn text(output: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stderr),
+        String::from_utf8_lossy(&output.stdout)
+    )
+}
+
+/// A host tree whose store holds one release that is current, and the home folder a `kr` of it
+/// is given.
+struct World {
+    host: Host,
+    home: PathBuf,
+    first: Assembled,
+}
+
+impl World {
+    fn new() -> Self {
+        let host = Host::create();
+        let first = Assembled::at_this_level("0.1.0+aaaaaaaaaaaa", 1);
+        host.put(&first);
+        host.switch(first.name());
+        let home = StartedEnvironment::within(host.tree.root())
+            .home()
+            .to_path_buf();
+        Self { host, home, first }
+    }
+
+    /// The program of the release that is current, which holds its own release as it runs.
+    fn installed_kr(&self) -> PathBuf {
+        self.host.program(self.first.name(), Program::Kr)
+    }
+
+    /// The program this workspace built, which is no release of any store.
+    fn loose_kr() -> PathBuf {
+        PathBuf::from(env!("CARGO_BIN_EXE_kr"))
+    }
+
+    fn state_root(&self) -> PathBuf {
+        self.host.tree.paths().state_root().to_path_buf()
+    }
+
+    /// A temporary folder of the case's own, which the copy of a program is made in.
+    fn temporary(&self) -> PathBuf {
+        self.host.scratch("temporary")
+    }
+
+    /// Runs `program` with `arguments` as the case's person, in the case's own temporary folder.
+    fn run(&self, program: &Path, arguments: &[&str]) -> Output {
+        let mut command = self.host.command(program, arguments);
+        command
+            .env("TMPDIR", self.temporary())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let child = command.spawn().expect("the program starts");
+        finish_within(child, Duration::from_secs(300))
+    }
+
+    /// Writes the record that setup keeps, naming `profile` as the file that holds the search path
+    /// block.
+    fn setup_record_names(&self, profile: &Path) {
+        std::fs::create_dir_all(self.state_root()).expect("the state root");
+        let record = format!(
+            "{{\"version\":1,\"steps\":{{}},\"path_file\":{}}}",
+            serde_json::to_string(&profile.display().to_string()).expect("a path as text")
+        );
+        std::fs::write(self.state_root().join("setup.json"), record).expect("the record");
+    }
+}
+
+/// The block that setup appends, written the way `kr setup` writes it.
+const BLOCK: &str = "# >>> kalareach: kr on the search path >>>\nexport PATH=\"/somewhere/bin:$PATH\"\n# <<< kalareach: kr on the search path <<<\n";
+
+/// the removers run in the order the design gives: the sessions, the login item and
+/// the service definition while the daemon runs, lingering, the daemon, the shell entry, the search
+/// path block, the terminal profile and the store.
+#[test]
+fn the_removers_run_in_the_order_of_the_design() {
+    let names: Vec<&str> = Remover::ORDER
+        .iter()
+        .map(|remover| remover.name())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "sessions",
+            "login item",
+            "service definition",
+            "lingering",
+            "control daemon",
+            "shell entry",
+            "search path block",
+            "terminal profile",
+            "release store",
+        ]
+    );
+}
+
+/// root is refused, and a user is not.
+#[test]
+fn root_is_refused_before_anything_is_read() {
+    assert!(refusal(true).is_some(), "root is refused");
+    assert!(refusal(false).is_none(), "a user is not");
+}
+
+/// without `--yes` the plan is shown and nothing changes.
+#[test]
+fn without_yes_the_plan_is_shown_and_nothing_changes() {
+    let world = World::new();
+    let shown = world.run(&world.installed_kr(), &["host", "uninstall"]);
+    assert!(shown.status.success(), "{}", text(&shown));
+    assert!(
+        text(&shown).contains("This is the plan"),
+        "{}",
+        text(&shown)
+    );
+    assert!(world.host.store.is_store(), "the store is as it was");
+    assert!(
+        world
+            .host
+            .store
+            .release_directory(world.first.name())
+            .is_dir()
+    );
+}
+
+/// a full run removes the store through a copy outside it, keeps the person's data,
+/// says where it is, and leaves no copy behind; a second run finds nothing to do and says so.
+#[test]
+fn a_full_run_removes_the_store_by_a_copy_and_keeps_the_data() {
+    let world = World::new();
+    std::fs::create_dir_all(world.state_root()).expect("the state root");
+    std::fs::write(world.state_root().join("pairings.keep"), "kept").expect("a data file");
+    let removed = world.run(&world.installed_kr(), &["host", "uninstall", "--yes"]);
+    assert!(removed.status.success(), "{}", text(&removed));
+    assert!(
+        !world.host.store.root().exists(),
+        "the store is gone: {}",
+        text(&removed)
+    );
+    assert!(
+        world.state_root().join("pairings.keep").is_file(),
+        "the person's data stays"
+    );
+    assert!(
+        text(&removed).contains("Your data stays in"),
+        "{}",
+        text(&removed)
+    );
+    let copies = std::fs::read_dir(world.temporary())
+        .expect("the temporary folder")
+        .flatten()
+        .count();
+    assert_eq!(copies, 0, "the copy removed its own file and folder");
+
+    let again = world.run(&World::loose_kr(), &["host", "uninstall", "--yes"]);
+    assert!(again.status.success(), "{}", text(&again));
+    assert!(
+        text(&again).contains("finds nothing to do"),
+        "{}",
+        text(&again)
+    );
+}
+
+/// a release that another process holds stays, is named, and the command fails; the
+/// other release goes. The holder is the case's own lock on the release's manifest.
+#[test]
+fn a_release_that_another_process_holds_stays_and_is_named() {
+    let world = World::new();
+    let second = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
+    world.host.put(&second);
+    let manifest = std::fs::File::open(world.host.store.manifest(second.name())).expect("opens");
+    rustix::fs::flock(&manifest, rustix::fs::FlockOperation::NonBlockingLockShared)
+        .expect("the case holds the release");
+    let removed = world.run(&world.installed_kr(), &["host", "uninstall", "--yes"]);
+    assert!(
+        !removed.status.success(),
+        "a release stays: {}",
+        text(&removed)
+    );
+    assert!(
+        text(&removed).contains(second.name().as_str()),
+        "the release that stays is named: {}",
+        text(&removed)
+    );
+    assert!(world.host.store.release_directory(second.name()).is_dir());
+    assert!(
+        !world
+            .host
+            .store
+            .release_directory(world.first.name())
+            .exists(),
+        "the release nothing held is gone"
+    );
+    assert!(world.host.store.is_store(), "the store stays whole");
+    drop(manifest);
+}
+
+/// a folder for the copy that cannot be made says so, removes nothing of the store,
+/// and a second run finishes the removal.
+#[test]
+fn a_second_run_finishes_what_a_run_that_could_not_hand_over_left() {
+    let world = World::new();
+    let mut command = world
+        .host
+        .command(&world.installed_kr(), &["host", "uninstall", "--yes"]);
+    command
+        .env("TMPDIR", world.host.tree.root().join("no-such-folder"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let first = finish_within(command.spawn().expect("starts"), Duration::from_secs(300));
+    assert!(!first.status.success(), "{}", text(&first));
+    assert!(
+        world.host.store.is_store(),
+        "the store is whole: {}",
+        text(&first)
+    );
+    assert!(
+        world
+            .host
+            .store
+            .release_directory(world.first.name())
+            .is_dir()
+    );
+    let second = world.run(&world.installed_kr(), &["host", "uninstall", "--yes"]);
+    assert!(second.status.success(), "{}", text(&second));
+    assert!(!world.host.store.root().exists(), "{}", text(&second));
+}
+
+/// the search path block goes and every other line of the profile stays.
+#[test]
+fn the_search_path_block_goes_and_every_other_line_stays() {
+    let world = World::new();
+    let profile = world.home.join(".profile");
+    let others = "alias ll='ls -l'\nexport EDITOR=vi\n";
+    std::fs::write(&profile, format!("{others}\n{BLOCK}")).expect("the profile");
+    world.setup_record_names(&profile);
+    let removed = world.run(&World::loose_kr(), &["host", "uninstall", "--yes"]);
+    assert!(removed.status.success(), "{}", text(&removed));
+    assert_eq!(std::fs::read_to_string(&profile).expect("reads"), others);
+}
+
+/// Control: a profile that is a link out of the home folder, and a recorded file
+/// outside it, are left as they are, said, and the command fails.
+#[test]
+fn a_profile_that_leads_out_of_the_home_folder_is_left_as_it_is() {
+    let world = World::new();
+    let outside = world.host.scratch("outside").join("real-profile");
+    std::fs::write(&outside, format!("export A=1\n\n{BLOCK}")).expect("a file outside");
+    let link = world.home.join(".profile");
+    std::os::unix::fs::symlink(&outside, &link).expect("a link");
+    world.setup_record_names(&link);
+    let refused = world.run(&World::loose_kr(), &["host", "uninstall", "--yes"]);
+    assert!(!refused.status.success(), "{}", text(&refused));
+    assert_eq!(
+        std::fs::read_to_string(&outside).expect("reads"),
+        format!("export A=1\n\n{BLOCK}"),
+        "the file the link leads to is as it was"
+    );
+    assert!(text(&refused).contains("real-profile") || text(&refused).contains(".profile"));
+    // A record that names a file outside the home folder outright.
+    world.setup_record_names(&outside);
+    let named = world.run(&World::loose_kr(), &["host", "uninstall", "--yes"]);
+    assert!(!named.status.success(), "{}", text(&named));
+    assert_eq!(
+        std::fs::read_to_string(&outside).expect("reads"),
+        format!("export A=1\n\n{BLOCK}")
+    );
+}
+
+/// a session list that cannot be read stops the command before anything is removed.
+#[test]
+fn an_unreadable_session_inventory_stops_the_removal() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let world = World::new();
+    let profile = world.home.join(".profile");
+    std::fs::write(&profile, BLOCK).expect("the profile");
+    world.setup_record_names(&profile);
+    let paths = world.host.tree.paths();
+    let id = paths
+        .open_environment_id()
+        .expect("an environment identity");
+    let descriptors = paths.environment(id).descriptors_dir();
+    std::fs::create_dir_all(&descriptors).expect("the descriptors folder");
+    std::fs::set_permissions(&descriptors, std::fs::Permissions::from_mode(0o000)).expect("a mode");
+    let stopped = world.run(&world.installed_kr(), &["host", "uninstall", "--yes"]);
+    // Put the folder back, so that the case's own tree can be removed.
+    std::fs::set_permissions(&descriptors, std::fs::Permissions::from_mode(0o700)).expect("a mode");
+    assert!(!stopped.status.success(), "{}", text(&stopped));
+    assert!(
+        text(&stopped).contains("could not be listed"),
+        "{}",
+        text(&stopped)
+    );
+    assert_eq!(
+        std::fs::read_to_string(&profile).expect("reads"),
+        BLOCK,
+        "nothing was removed"
+    );
+    assert!(world.host.store.is_store(), "the store is whole");
+}
+
+/// a `kr` that a package manager put on the search path runs the command as itself,
+/// admits no release and hands nothing over.
+#[test]
+fn a_package_managers_kr_runs_uninstall_as_itself() {
+    let host = Host::bare();
+    let home = StartedEnvironment::within(host.tree.root())
+        .home()
+        .to_path_buf();
+    let release = Assembled::at_this_level("0.1.0+aaaaaaaaaaaa", 1);
+    let tree = host
+        .scratch("Cellar")
+        .join("kalareach")
+        .join(release.name().as_str())
+        .join("libexec");
+    release.write(&tree);
+    start_each_once(&tree);
+    let mut command = host.command(
+        &tree.join("bin").join(Program::Kr.file_name()),
+        &["host", "uninstall"],
+    );
+    command
+        .env("HOME", &home)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let shown = finish_within(command.spawn().expect("starts"), Duration::from_secs(300));
+    assert!(shown.status.success(), "{}", text(&shown));
+    assert!(
+        text(&shown).contains("This is the plan"),
+        "{}",
+        text(&shown)
+    );
+    assert!(!host.store.is_store(), "nothing was admitted");
+}
