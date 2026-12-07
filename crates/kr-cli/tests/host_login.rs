@@ -91,6 +91,8 @@ done
 case "$1" in
   show-user)
     case "$*" in *--property=Name*) echo kruser; exit 0 ;; esac
+    # A program that this one starts and that keeps the answer's pipe open until the case ends.
+    if [ -p "@GATE@" ]; then ( read -r _ < "@GATE@" ) & fi
     read -r value < "@LINGER@"; echo "$value"; exit 0 ;;
   enable-linger)
     if [ -f "@REFUSE@" ]; then echo "Interactive authentication required." >&2; exit 1; fi
@@ -162,7 +164,8 @@ impl World {
                 .replace("@LINGER@", &world.linger.display().to_string())
                 .replace("@REFUSE@", &world.refuse.display().to_string())
                 .replace("@LOGIND@", &world.logind.display().to_string())
-                .replace("@HALF@", &world.half.display().to_string());
+                .replace("@HALF@", &world.half.display().to_string())
+                .replace("@GATE@", &world.gate().display().to_string());
             let file = world.tools.join(name);
             fs::write(&file, text).expect("a stand-in");
             fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).expect("a mode");
@@ -313,6 +316,11 @@ impl World {
 
     fn secrets(&self) -> PathBuf {
         self.host.environment().secrets_dir()
+    }
+
+    /// The named pipe that a program started by the stand-in `loginctl` waits on, where it is there.
+    fn gate(&self) -> PathBuf {
+        self.host.root().join("gate")
     }
 
     fn marker(&self) -> PathBuf {
@@ -1027,6 +1035,42 @@ fn setting(world: &World) -> String {
         .expect("a setting")
         .trim()
         .to_owned()
+}
+
+/// Lets go of a program that waits on the named pipe, when the case ends.
+struct Release(PathBuf);
+
+impl Drop for Release {
+    fn drop(&mut self) {
+        use std::io::Write as _;
+
+        // Read and write at once: opening a pipe that way does not wait for a partner.
+        if let Ok(mut pipe) = fs::OpenOptions::new().read(true).write(true).open(&self.0) {
+            let _ = pipe.write_all(b"\n");
+        }
+    }
+}
+
+#[test]
+fn a_program_that_keeps_the_pipe_open_does_not_hold_the_command() {
+    let world = World::new();
+    let made = Command::new("/usr/bin/mkfifo")
+        .arg(world.gate())
+        .status()
+        .expect("a named pipe");
+    assert!(made.success(), "a named pipe is made");
+    let _release = Release(world.gate());
+    // The stand-in starts a program that keeps the answer's pipe open until the case ends. A
+    // command that waited for the pipe's end would not return within the case's own bound.
+    let done = world.kr(&["host", "linger", "--json"], &[]);
+    assert!(done.success, "the command returned: {}", done.said);
+    assert!(
+        done.said
+            .replace([' ', '\n'], "")
+            .contains("\"linger\":\"off\""),
+        "the answer was read: {}",
+        done.said
+    );
 }
 
 #[test]
