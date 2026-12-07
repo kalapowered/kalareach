@@ -203,6 +203,10 @@ async function openPhoneCard(page: Page, width: number, height: number, ratio: n
   await page.setViewportSize({ width, height })
   await page.goto('/harness.html?surface=ios')
   await page.waitForSelector('.m-shell')
+  // The drafts switch is offered only once settings sync is on.
+  await page.evaluate(() => {
+    window.krTestHost?.settings.change({ sync: { state: 'on', kept_at: 'reach.kala.to' } })
+  })
   await page.getByRole('button', { name: 'Settings' }).click()
   await page.getByTestId('settings-advanced').click()
   await page.getByTestId('settings-advanced-settings-sync').click()
