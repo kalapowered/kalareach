@@ -124,6 +124,10 @@ const LOCK_WAIT: Duration = Duration::from_secs(60);
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 const MANAGER_BOUND: Duration = Duration::from_secs(10);
 
+/// The most of what a manager's command prints, on each stream, that is kept.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+const OUTPUT_LIMIT: usize = 256 * 1024;
+
 /// What a person does to have the definition written again, or written for the first time.
 pub const SETUP_ACTION: &str = "run kr host startup --set service";
 
@@ -1728,9 +1732,11 @@ fn run_within(
             }
         }
     };
-    let joined = |reader: Option<std::thread::JoinHandle<Vec<u8>>>| {
+    // The command ended on its own; a program it started may still hold a pipe, so a reader is
+    // waited for a short time only.
+    let joined = |reader: Option<crate::child_output::Collected>| {
         reader
-            .and_then(|reader| reader.join().ok())
+            .map(|reader| reader.finish(crate::child_output::GRACE))
             .unwrap_or_default()
     };
     Ok(std::process::Output {
@@ -1740,18 +1746,12 @@ fn run_within(
     })
 }
 
-/// Reads a pipe to its end on a thread of its own.
+/// Reads a pipe on a thread of its own, keeping at most [`OUTPUT_LIMIT`] bytes of it.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn aside(
-    mut pipe: impl std::io::Read + Send + 'static,
-) -> std::io::Result<std::thread::JoinHandle<Vec<u8>>> {
-    std::thread::Builder::new()
-        .name("service manager answer".to_owned())
-        .spawn(move || {
-            let mut bytes = Vec::new();
-            let _ = pipe.read_to_end(&mut bytes);
-            bytes
-        })
+    pipe: impl std::io::Read + Send + 'static,
+) -> std::io::Result<crate::child_output::Collected> {
+    crate::child_output::collect(pipe, OUTPUT_LIMIT, "service manager answer")
 }
 
 /// What a command that answered with a failure is said to have done: how it ended. What it printed
