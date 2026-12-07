@@ -40,6 +40,38 @@ function shot(name: string, scheme: string): string {
   return screenshotPath(`kr-phone-places-${name}-${scheme}-${test.info().project.name}`)
 }
 
+/** Presses the way back from an Advanced page; where the press cannot land it says what stands in the way. */
+async function pressBack(page: Page, title: string): Promise<void> {
+  try {
+    await page.getByTestId('settings-back').click({ timeout: 8_000 })
+  } catch {
+    const facts = await page.evaluate(async () => {
+      const button = document.querySelector<HTMLElement>('[data-testid="settings-back"]')
+      const sheet = document.querySelector<HTMLElement>('[data-testid="sheet"]')
+      const boxes: string[] = []
+      for (let frame = 0; frame < 6; frame += 1) {
+        await new Promise((done) => requestAnimationFrame(() => done(null)))
+        const box = button?.getBoundingClientRect()
+        boxes.push(
+          box === undefined
+            ? 'none'
+            : `${box.left.toFixed(1)},${box.top.toFixed(1)} ${box.width.toFixed(1)}x${box.height.toFixed(1)}`
+        )
+      }
+      const box = button?.getBoundingClientRect()
+      const covering = box === undefined ? null : document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+      return {
+        boxes,
+        covering: covering === null ? null : `${covering.tagName} ${covering.getAttribute('data-testid') ?? ''} ${covering.className}`,
+        presentation: sheet?.getAttribute('data-presentation') ?? null,
+        open: sheet?.getAttribute('data-open') ?? null,
+        animations: document.getAnimations().map((each) => each.playState).slice(0, 8)
+      }
+    })
+    throw new Error(`the way back from ${title} took no press: ${JSON.stringify(facts)}`)
+  }
+}
+
 /** Waits until a sheet that was asked to close is gone. */
 async function closed(page: Page): Promise<void> {
   await expect(page.getByRole('dialog')).toHaveCount(0, { timeout: PRESENTATION_DEADLINE })
@@ -89,7 +121,7 @@ for (const scheme of ['light', 'dark'] as const) {
       await expect(opened).toHaveAttribute('data-presentation', 'here', { timeout: PRESENTATION_DEADLINE })
       await expect(opened.getByTestId(row.body)).toBeVisible()
       await page.screenshot({ path: shot(`page-${row.page}`, scheme) })
-      await page.getByTestId('settings-back').click()
+      await pressBack(page, row.title)
       await expect(page.getByRole('dialog', { name: 'Settings' })).toBeVisible()
     }
 
