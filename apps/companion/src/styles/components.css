@@ -513,6 +513,7 @@ main .sheet * {
   font-size: 0.75rem;
   color: var(--muted);
   transition:
+    transform var(--press) var(--ease-out),
     background-color var(--state) ease,
     color var(--state) ease,
     border-color var(--state) ease;
@@ -561,9 +562,16 @@ main .sheet * {
   overflow-wrap: anywhere;
   text-align: start;
   transition:
+    transform var(--press) var(--ease-out),
     background-color var(--state) ease,
     color var(--state) ease,
     border-color var(--state) ease;
+}
+
+/* A press shows at once: the control gives way under the finger on pointer-down. */
+.segmented button:active,
+.filter:active {
+  transform: scale(0.97);
 }
 
 .filter[aria-pressed='true'] {
@@ -587,8 +595,13 @@ main .sheet * {
   border-radius: var(--radius-pill);
   background: var(--subtle);
   transition:
+    transform var(--press) var(--ease-out),
     background-color var(--state) ease,
     border-color var(--state) ease;
+}
+
+.switch-control:not([aria-disabled='true']):active {
+  transform: scale(0.97);
 }
 
 /*
