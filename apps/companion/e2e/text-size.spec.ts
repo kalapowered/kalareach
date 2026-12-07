@@ -396,7 +396,7 @@ test.describe('at the largest text size on a screen 320 points wide', () => {
         // long a press takes: a page that stalls for a few seconds still answers it.
         const scope = open !== null && name.startsWith('the settings') ? page.getByRole('dialog') : page.locator('body')
         const controls = scope.locator(
-          'button:visible:not([disabled]), a[href]:visible, textarea:visible:not([disabled]), input:visible:not([disabled]), [role="tab"]:visible'
+          'button:visible:not([disabled]):not([aria-disabled="true"]), a[href]:visible, textarea:visible:not([disabled]), input:visible:not([disabled]), [role="tab"]:visible'
         )
         const count = await controls.count()
         expect(count, 'controls found on the screen').toBeGreaterThan(0)
