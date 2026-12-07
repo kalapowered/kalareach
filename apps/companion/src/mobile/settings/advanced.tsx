@@ -296,16 +296,19 @@ function SettingsSyncPage({ surface }: { readonly surface: Surface }): ReactNode
               <span className="ms-row-value">{sync.state === 'on' ? 'On' : 'Starting'}</span>
             )}
           </ControlRow>
-          <ControlRow surface={surface} title="Drafts" testId="drafts-sync">
-            <Switch
-              checked={sync.drafts.enabled}
-              label="Drafts"
-              disabled={busy}
-              onChange={(next) => {
-                step(() => port.settingsDraftsSet(next))
-              }}
-            />
-          </ControlRow>
+          {/* Drafts are kept in settings sync's collection, so the host takes the switch only once sync is on. */}
+          {sync.state === 'on' ? (
+            <ControlRow surface={surface} title="Drafts" testId="drafts-sync">
+              <Switch
+                checked={sync.drafts.enabled}
+                label="Drafts"
+                disabled={busy}
+                onChange={(next) => {
+                  step(() => port.settingsDraftsSet(next))
+                }}
+              />
+            </ControlRow>
+          ) : null}
         </Group>
       )}
       {failed === null ? null : (
