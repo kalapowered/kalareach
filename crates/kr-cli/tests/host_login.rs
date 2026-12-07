@@ -263,7 +263,9 @@ struct Done {
     said: String,
 }
 
-/// A daemon that a case started in its own host, ended by the host's own stop command.
+/// A daemon that a case started in its own host, ended by the host's own stop command. Where that
+/// stop fails, the end of a run in a process namespace of its own ends the daemon, and no signal of
+/// the case reaches a process outside the case's own host.
 struct Daemon<'a> {
     world: &'a World,
 }
