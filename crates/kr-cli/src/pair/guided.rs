@@ -26,7 +26,7 @@ use kr_ipc::client::LocalClient;
 use kr_ipc::paths::HostPaths;
 use kr_protocol::error::ErrorCode;
 use kr_protocol::ids::{BuildId, InvitationId};
-use kr_protocol::invitation::PairInviteResult;
+use kr_protocol::invitation::{PairCandidateView, PairInviteResult};
 use kr_protocol::pairing::{PairStatus, PairingConsumedReason};
 use kr_protocol::preauth::PairStatusResult;
 
@@ -143,6 +143,26 @@ enum Left {
     Ended(&'static str),
 }
 
+/// What the note of an earlier run leads to, from what the host says of the invitation it names.
+enum Earlier {
+    /// Nothing stands: there is no note, or the host says the invitation ended without a pairing or
+    /// does not know it.
+    Nothing,
+    /// The invitation is still open, or a device waits at it.
+    Open(InvitationId),
+    /// The host paired a device with the invitation, which no run said. The line names the device
+    /// when the host says which.
+    Paired(InvitationId, Option<Line>),
+}
+
+/// What follows the end of an invitation.
+enum After {
+    /// The run is over: a device is paired.
+    Over,
+    /// The pairing is not over: a new invitation is offered, for the reason said.
+    Offer(&'static str),
+}
+
 /// What the guided pairing asks of the host and of the person, one step at a time. Each step of the
 /// pairing is the call that the plain subcommand of the same name makes.
 trait Steps {
@@ -160,8 +180,8 @@ trait Steps {
     /// `kr pair cancel`, or with `deny` the same with `--deny`: withdraws an invitation, and
     /// returns how the host says it stands.
     async fn withdraw(&mut self, invitation_id: InvitationId, deny: bool) -> Result<Standing>;
-    /// The invitation that an earlier run left open, when the note names one the host holds open.
-    async fn earlier(&mut self) -> Result<Option<InvitationId>>;
+    /// What the invitation that an earlier run noted stands at, read from the host.
+    async fn earlier(&mut self) -> Result<Earlier>;
     /// Notes the invitation this run works on, for a later run to find.
     fn note(&mut self, invitation_id: InvitationId) -> Result<()>;
     /// Removes the note when it names this invitation. It never fails: what the host said of the
@@ -179,18 +199,22 @@ trait Steps {
 
 /// Runs the pairing to its end: `Ok` only after a pairing the host committed.
 async fn drive(steps: &mut impl Steps) -> Result<()> {
-    if let Some(left) = steps.earlier().await? {
-        if !steps.renew("an earlier run left an invitation open, and a new one cancels it")? {
-            return Err(CliError::PairingNotRenewed(shown!(
-                "the earlier invitation {} stays open, and nothing was paired",
-                left
-            )));
-        }
-        let ended = withdrawn(steps, left, false, "the earlier invitation was withdrawn").await?;
-        steps.clear_note(left);
-        if matches!(ended, Left::Paired) {
-            say_paired(steps, left);
+    match steps.earlier().await? {
+        Earlier::Nothing => {}
+        Earlier::Paired(left, device) => {
+            steps.clear_note(left);
+            say_earlier_paired(steps, left, device);
             return Ok(());
+        }
+        Earlier::Open(left) => {
+            if !steps.renew("an earlier run left an invitation open, and a new one cancels it")? {
+                return declined(steps, left).await;
+            }
+            let ended =
+                withdrawn(steps, left, false, "the earlier invitation was withdrawn").await?;
+            if let After::Over = after(steps, left, ended)? {
+                return Ok(());
+            }
         }
     }
     loop {
@@ -198,38 +222,86 @@ async fn drive(steps: &mut impl Steps) -> Result<()> {
         // The note is written before the invitation is shown, so that no invitation is on a screen
         // that a later run cannot find.
         if let Err(error) = steps.note(invitation_id) {
-            let _ = steps.withdraw(invitation_id, false).await;
-            return Err(error);
+            return Err(unnoted(steps, invitation_id, error).await);
         }
         steps.show_invitation(invitation_id)?;
-        let because = match wait_for(steps, invitation_id, expires_at_ms).await? {
-            Left::Approved => {
-                steps.clear_note(invitation_id);
-                return Ok(());
+        let left = wait_for(steps, invitation_id, expires_at_ms).await?;
+        match after(steps, invitation_id, left)? {
+            After::Over => return Ok(()),
+            After::Offer(because) => {
+                if !steps.renew(because)? {
+                    return Err(CliError::PairingNotRenewed(shown!(
+                        "{}, and nothing was paired",
+                        because
+                    )));
+                }
             }
-            Left::Paired => {
-                say_paired(steps, invitation_id);
-                steps.clear_note(invitation_id);
-                return Ok(());
-            }
-            Left::Cancelled(reason) => {
-                steps.clear_note(invitation_id);
-                return Err(CliError::PairingCancelled(shown!(
-                    "{}, and nothing was paired",
-                    ended_because(reason)
-                )));
-            }
-            Left::Ended(because) => {
-                steps.clear_note(invitation_id);
-                because
-            }
-        };
-        if !steps.renew(because)? {
-            return Err(CliError::PairingNotRenewed(shown!(
-                "{}, and nothing was paired",
-                because
-            )));
         }
+    }
+}
+
+/// What the run does once an invitation has ended, and the note of it is of no use any more.
+fn after(steps: &mut impl Steps, invitation_id: InvitationId, left: Left) -> Result<After> {
+    steps.clear_note(invitation_id);
+    match left {
+        Left::Approved => Ok(After::Over),
+        Left::Paired => {
+            say_paired(steps, invitation_id);
+            Ok(After::Over)
+        }
+        Left::Cancelled(reason) => Err(CliError::PairingCancelled(shown!(
+            "{}, and nothing was paired",
+            ended_because(reason)
+        ))),
+        Left::Ended(because) => Ok(After::Offer(because)),
+    }
+}
+
+/// The person did not want an earlier invitation ended. The host is read again before the run ends:
+/// that invitation may have been committed, or have ended, while the person was asked.
+async fn declined(steps: &mut impl Steps, left: InvitationId) -> Result<()> {
+    match steps.earlier().await? {
+        Earlier::Paired(paired, device) => {
+            steps.clear_note(paired);
+            say_earlier_paired(steps, paired, device);
+            Ok(())
+        }
+        Earlier::Open(_) => Err(CliError::PairingNotRenewed(shown!(
+            "the earlier invitation {} stays open, and nothing was paired",
+            left
+        ))),
+        Earlier::Nothing => {
+            steps.clear_note(left);
+            Err(CliError::PairingNotRenewed(shown!(
+                "the earlier invitation {} ended, and nothing was paired",
+                left
+            )))
+        }
+    }
+}
+
+/// An invitation was issued and its note could not be written, so no later run can find it. It is
+/// withdrawn, and what the host says of that is said: an invitation that may still stand is named,
+/// and it ends by itself.
+async fn unnoted(steps: &mut impl Steps, invitation_id: InvitationId, error: CliError) -> CliError {
+    let withdrawn = matches!(
+        steps.withdraw(invitation_id, false).await,
+        Ok(Standing::Ended(_))
+    );
+    if withdrawn {
+        CliError::Other(shown!(
+            "the note of invitation {} could not be made ({}), so the invitation was withdrawn",
+            invitation_id,
+            error.said()
+        ))
+    } else {
+        CliError::Other(shown!(
+            "the note of invitation {} could not be made ({}), and the invitation may still be \
+             open: it ends by itself within five minutes, and kr pair cancel {} ends it now",
+            invitation_id,
+            error.said(),
+            invitation_id
+        ))
     }
 }
 
@@ -240,6 +312,17 @@ fn say_paired(steps: &mut impl Steps, invitation_id: InvitationId) {
         "Invitation {} paired the device.",
         invitation_id
     ));
+}
+
+/// Says that an earlier run's invitation paired a device, and which, so that nothing new is made.
+fn say_earlier_paired(steps: &mut impl Steps, invitation_id: InvitationId, device: Option<Line>) {
+    let _ = steps.tell(&stdout_line!(
+        "The earlier invitation {} paired a device, so no new invitation was made.",
+        invitation_id
+    ));
+    if let Some(device) = device {
+        let _ = steps.tell(&device);
+    }
 }
 
 /// Reads the invitation until a device waits for approval and is confirmed, or the invitation ends.
@@ -316,9 +399,13 @@ async fn confirm_device(steps: &mut impl Steps, invitation_id: InvitationId) -> 
 }
 
 /// Withdraws an invitation, or with `deny` denies the device that answered it, and says how it
-/// stands. The host's answer is that; when the withdrawal fails or its answer is lost, the host is
-/// asked once. An invitation that is still open or waiting after that is an error: a new one is
-/// issued only after the old one has ended, so there are never two open.
+/// stands. The host's answer to the withdrawal is that: a cancellation is what this run did, and a
+/// new invitation may follow. When the withdrawal fails or its answer is lost, the host is asked
+/// once, and what it says decides: a pairing it committed, a cancellation or a denial it shows, and
+/// an invitation that ended for any other reason are ends of their own, and only an invitation that
+/// ran out of time or ended without the person's doing offers a new one. An invitation that is still
+/// open or waiting after that is an error that keeps its note: a new one is issued only after the
+/// old one has ended, so there are never two open.
 async fn withdrawn(
     steps: &mut impl Steps,
     invitation_id: InvitationId,
@@ -326,20 +413,20 @@ async fn withdrawn(
     because: &'static str,
 ) -> Result<Left> {
     let standing = match steps.withdraw(invitation_id, deny).await {
+        Ok(Standing::Ended(PairingConsumedReason::Cancelled)) if !deny => {
+            return Ok(Left::Ended(because));
+        }
         Ok(standing) => standing,
         Err(failure) => read_after(steps, invitation_id, failure).await?,
     };
-    match standing {
-        Standing::Ended(PairingConsumedReason::Cancelled) if !deny => Ok(Left::Ended(because)),
-        standing => left_by(standing).ok_or_else(|| {
-            CliError::Other(shown!(
-                "invitation {} did not end, so no new one was issued: withdraw it with kr pair \
-                 cancel {}",
-                invitation_id,
-                invitation_id
-            ))
-        }),
-    }
+    left_by(standing).ok_or_else(|| {
+        CliError::Other(shown!(
+            "invitation {} still stands, and its note is kept, so no new one was issued: end it \
+             with kr pair cancel {}, and then start a new kr pair",
+            invitation_id,
+            invitation_id
+        ))
+    })
 }
 
 /// How the host says an invitation stands after a call about it failed, read once. A read that
@@ -352,8 +439,8 @@ async fn read_after(
 ) -> Result<Standing> {
     steps.status(invitation_id).await.map_err(|_| {
         CliError::Other(shown!(
-            "whether invitation {} paired the device is not known ({}): read kr pair status {} \
-             before you start another pairing",
+            "whether invitation {} paired the device is not known ({}), and its note is kept: end \
+             it with kr pair cancel {}, and then start a new kr pair",
             invitation_id,
             failure.said(),
             invitation_id
@@ -385,23 +472,47 @@ fn standing(invitation_id: InvitationId, result: &PairStatusResult) -> Standing 
     }
 }
 
-/// Whether the invitation that a note names is still open, from what the host said of it. Only the
-/// host's code for an unknown invitation says that nothing is open; any other refusal, and a read
-/// that failed, leave the state unknown, which is an error with words, and the note stays.
-fn still_open(left: InvitationId, read: Result<Standing>) -> Result<Option<InvitationId>> {
+/// What the invitation that a note names stands at, from what the host said of it. A pairing the
+/// host committed is not nothing: a device is paired. Only the host's code for an unknown
+/// invitation says that nothing is open; any other refusal, and a read that failed, leave the state
+/// unknown, which is an error with words, and the note stays.
+fn earlier_of(left: InvitationId, read: Result<PairStatusResult>) -> Result<Earlier> {
     match read {
-        Ok(Standing::Open | Standing::Waiting(_)) => Ok(Some(left)),
-        Ok(Standing::Paired | Standing::Ended(_)) => Ok(None),
-        Err(CliError::Refused(error)) if error.code == ErrorCode::InvalidArgument => Ok(None),
+        Ok(result) => Ok(match standing(left, &result) {
+            Standing::Open | Standing::Waiting(_) => Earlier::Open(left),
+            Standing::Paired => Earlier::Paired(left, device_named(&result)),
+            Standing::Ended(_) => Earlier::Nothing,
+        }),
+        Err(CliError::Refused(error)) if error.code == ErrorCode::InvalidArgument => {
+            Ok(Earlier::Nothing)
+        }
         Err(error) => Err(CliError::Other(shown!(
-            "whether invitation {} is still open is not known ({}): read kr pair status {}, and \
-             end it with kr pair cancel {} if it is",
+            "whether invitation {} is still open is not known ({}), and its note is kept: end it \
+             with kr pair cancel {}, and then start a new kr pair",
             left,
             error.said(),
-            left,
             left
         ))),
     }
+}
+
+/// The line that names the device of an invitation, when the host's answer holds it.
+fn device_named(status: &PairStatusResult) -> Option<Line> {
+    status
+        .owner
+        .0
+        .as_ref()
+        .and_then(|view| view.candidate.0.as_ref())
+        .map(device_line)
+}
+
+/// The line that names a device, by the name it gave itself.
+fn device_line(candidate: &PairCandidateView) -> Line {
+    stdout_line!(
+        "The device is {} ({}).",
+        device_name(candidate),
+        crate::shown::platform(candidate.platform)
+    )
 }
 
 /// The invitation a note names, when there is one.
@@ -530,18 +641,7 @@ fn device_lines(invitation_id: InvitationId, status: &PairStatusResult) -> Vec<L
         "A device answered invitation {}.",
         invitation_id
     )];
-    if let Some(candidate) = status
-        .owner
-        .0
-        .as_ref()
-        .and_then(|view| view.candidate.0.as_ref())
-    {
-        lines.push(stdout_line!(
-            "The device is {} ({}).",
-            device_name(candidate),
-            crate::shown::platform(candidate.platform)
-        ));
-    }
+    lines.extend(device_named(status));
     lines
 }
 
@@ -604,12 +704,12 @@ impl Steps for Live<'_> {
         Ok(standing(invitation_id, &result))
     }
 
-    async fn earlier(&mut self) -> Result<Option<InvitationId>> {
+    async fn earlier(&mut self) -> Result<Earlier> {
         let Some(left) = read_note(self.directory())? else {
-            return Ok(None);
+            return Ok(Earlier::Nothing);
         };
-        let read = self.status(left).await;
-        still_open(left, read)
+        let read = self.read(left).await;
+        earlier_of(left, read)
     }
 
     fn note(&mut self, invitation_id: InvitationId) -> Result<()> {
