@@ -436,6 +436,7 @@ struct OnTerminal {
 /// signals the number it stored. A read of its state that fails signals nothing.
 impl Drop for OnTerminal {
     fn drop(&mut self) {
+        self.output.stop();
         if !matches!(self.child.try_wait(), Ok(None)) {
             return;
         }
@@ -478,27 +479,49 @@ impl OnTerminal {
 }
 
 /// Everything a pseudo-terminal's command has written, collected as it arrives.
+///
+/// It keeps at most [`KEPT_OUTPUT`] bytes, the first ones, and reads on without keeping more so that
+/// the command is never held by a full terminal. The reader stops when the case ends the command
+/// ([`Self::stop`]) or the terminal closes.
 #[derive(Clone)]
 struct TerminalOutput {
     seen: Arc<Mutex<Vec<u8>>>,
+    stopped: Arc<std::sync::atomic::AtomicBool>,
 }
+
+/// The most that a case keeps of what its command wrote.
+const KEPT_OUTPUT: usize = 1 << 20;
 
 impl TerminalOutput {
     fn collect(mut reader: Box<dyn Read + Send>) -> Self {
+        use std::sync::atomic::Ordering;
+
         let seen = Arc::new(Mutex::new(Vec::new()));
+        let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let collected = Arc::clone(&seen);
+        let stop = Arc::clone(&stopped);
         std::thread::spawn(move || {
             let mut buffer = [0_u8; 4096];
-            while let Ok(read) = reader.read(&mut buffer) {
+            while !stop.load(Ordering::SeqCst) {
+                let Ok(read) = reader.read(&mut buffer) else {
+                    break;
+                };
                 if read == 0 {
                     break;
                 }
                 if let Ok(mut seen) = collected.lock() {
-                    seen.extend_from_slice(&buffer[..read]);
+                    let room = KEPT_OUTPUT.saturating_sub(seen.len());
+                    seen.extend_from_slice(&buffer[..read.min(room)]);
                 }
             }
         });
-        Self { seen }
+        Self { seen, stopped }
+    }
+
+    /// Ends the reader at its next read: the case no longer looks at what the command writes.
+    fn stop(&self) {
+        self.stopped
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     fn text(&self) -> String {
@@ -902,9 +925,9 @@ async fn a_second_guided_pairing_is_refused_while_the_first_runs() {
     );
     let invitation = invitation_in(&first.output.text());
 
-    let second = host.on_terminal(&["pair", "--direct"], &[]);
+    let mut second = host.on_terminal(&["pair", "--direct"], &[]);
     // The second run either refuses or, with no lock, finds the first run's invitation and asks
-    // whether to end it: nothing is typed to it, and the wait here ends by itself.
+    // whether to end it.
     let started = Instant::now();
     while started.elapsed() < Duration::from_secs(60)
         && !second.output.text().contains("another kr pair")
@@ -912,6 +935,22 @@ async fn a_second_guided_pairing_is_refused_while_the_first_runs() {
     {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+    // Whatever the second run asks, the person says yes: a run with no lock would end the first
+    // run's invitation now. A run that was refused has ended, and what is typed to it is lost.
+    let _ = second.writer.write_all(b"y\r");
+    let _ = second.writer.flush();
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(60)
+        && matches!(second.child.try_wait(), Ok(None))
+        && !second.output.text().contains("Type pair")
+    {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let status = host.kr_json(&["pair", "status", &invitation, "--json"]);
+    assert!(
+        status["status"]["open"].is_object(),
+        "the first run's invitation stands: {status}"
+    );
     let said = second.output.text();
     assert!(
         said.contains("another kr pair is running here, with invitation"),
@@ -920,11 +959,6 @@ async fn a_second_guided_pairing_is_refused_while_the_first_runs() {
     assert!(
         said.contains(&invitation),
         "the refusal names the first run's invitation {invitation}: {said}"
-    );
-    let status = host.kr_json(&["pair", "status", &invitation, "--json"]);
-    assert!(
-        status["status"]["open"].is_object(),
-        "the first run's invitation stands: {status}"
     );
     let note = host
         .temp
