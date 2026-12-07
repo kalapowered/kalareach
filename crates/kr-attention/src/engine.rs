@@ -1415,6 +1415,34 @@ impl Engine {
                 AttentionRule::AdapterFailed,
                 &Subject::adapter(origin, plugin_id),
             ),
+            // The words are the host's own: a product its table knows, or none. Nothing a caller
+            // wrote reaches them.
+            EventKind::AgentWaiting {
+                session_id,
+                pid,
+                start_value,
+                source,
+                product,
+            } => self.raise(
+                raise(
+                    AttentionRule::AgentWaiting,
+                    Subject::agent(*session_id, *pid, *start_value, source),
+                    Some(*session_id),
+                    Text::Host(clip_summary(product)),
+                    AttentionRouting::OwnerPolicy,
+                ),
+                reading,
+                mode,
+            ),
+            EventKind::AgentSettled {
+                session_id,
+                pid,
+                start_value,
+                source,
+            } => self.resolve(
+                AttentionRule::AgentWaiting,
+                &Subject::agent(*session_id, *pid, *start_value, source),
+            ),
             EventKind::HostContactLost { detail } => self.raise(
                 raise(
                     AttentionRule::HostContactLost,
