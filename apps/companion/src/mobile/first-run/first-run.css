@@ -94,11 +94,12 @@
   background: var(--accent);
 }
 
+/* The circle grows with the text, up to the size at which its mark still fills it. */
 .first-run-check {
   display: grid;
   place-items: center;
-  inline-size: 5.5rem;
-  block-size: 5.5rem;
+  inline-size: min(5.5rem, 88px);
+  block-size: min(5.5rem, 88px);
   border-radius: 50%;
   background: var(--success-soft);
   color: var(--success);
@@ -162,7 +163,8 @@
   color: var(--muted);
 }
 
-.first-run-code {
+.first-run-code,
+.first-run-service input {
   box-sizing: border-box;
   inline-size: 100%;
   min-block-size: max(var(--target), 3.5rem);
@@ -175,9 +177,55 @@
   letter-spacing: 0.08em;
 }
 
-.first-run-code:focus-visible {
+.first-run-code:focus-visible,
+.first-run-service input:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
+}
+
+/* The pairing service's own form, as the pairing column draws it. */
+.first-run-service form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-2);
+}
+
+.first-run-service label,
+.first-run-service .form-hint {
+  margin: 0;
+  font-size: 0.9375rem;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.first-run-service .row {
+  display: flex;
+}
+
+.first-run-service .btn {
+  inline-size: 100%;
+  min-block-size: max(var(--target), 3.25rem);
+  border-radius: var(--radius-control, 12px);
+  font-size: 1.0625rem;
+  font-weight: 600;
+}
+
+/* What a stop is doing, under the screen's words and above its controls. */
+.first-run-stop-line {
+  margin: 0;
+  font-size: 0.9375rem;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.first-run-stop-line[data-late='true'] {
+  color: var(--text);
+}
+
+/* A notice stays clear of the controls at the thumb: it shows at the top of the screen. */
+.first-run-page ~ .toast {
+  top: max(var(--gap-4), env(safe-area-inset-top, 0px));
+  bottom: auto;
 }
 
 .first-run-problem {
