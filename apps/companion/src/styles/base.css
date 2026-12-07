@@ -302,6 +302,8 @@ html[data-input='keyboard'] *::after {
   .icon-btn,
   .nav-item,
   .session-row,
+  .segmented button,
+  .filter,
   .switch-thumb {
     transition: none !important;
   }
@@ -309,10 +311,15 @@ html[data-input='keyboard'] *::after {
   .btn:active,
   .icon-btn:active,
   .nav-item:active,
-  .session-row:active {
+  .session-row:active,
+  .switch-control:active,
+  .segmented button:active,
+  .filter:active {
     transform: none !important;
   }
 
+  .segmented button:active:not(:disabled),
+  .filter:active:not(:disabled),
   .btn:active:not(:disabled),
   .icon-btn:active:not(:disabled),
   .nav-item:active:not(:disabled),
