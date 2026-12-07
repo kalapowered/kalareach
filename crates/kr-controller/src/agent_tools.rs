@@ -42,6 +42,8 @@ use crate::catalogue::native_bridge::json;
 use crate::error::{ControllerError, Result};
 use crate::given::Recorded;
 
+mod hooks;
+
 /// The skill instructions, compiled in.
 pub const SKILL_MD: &str = include_str!("../../../skills/kalareach-contact/SKILL.md");
 
@@ -269,6 +271,10 @@ impl Installer {
             let written = self.keep_provenance(&record, written, &configuration.path);
             self.finish(params, &mut record, written)?;
         }
+        // The hook elements of the agent's own settings, where this host writes any.
+        if let Some(document) = hooks::document_for(&self.home, params.agent, params.scope) {
+            self.install_hooks(params, &document, &mut record)?;
+        }
         // What this run could not account for. Every change it made resolved its own note, and a
         // note about a directory was dropped above, so anything still here belongs to an earlier
         // attempt and names something this installation no longer touches. It is reported, and the
@@ -350,10 +356,14 @@ impl Installer {
                 digest,
                 ..
             } => {
-                let key = entry
-                    .rsplit_once('.')
-                    .map_or(entry.as_str(), |(key, _)| key);
-                self.entry_digest_under(Path::new(path), key)? == Some(*digest)
+                if let Some((event, _)) = hooks::parse_entry(entry) {
+                    self.hook_element_present(Path::new(path), event, digest)?
+                } else {
+                    let key = entry
+                        .rsplit_once('.')
+                        .map_or(entry.as_str(), |(key, _)| key);
+                    self.entry_digest_under(Path::new(path), key)? == Some(*digest)
+                }
             }
             // A directory is claimed when this host creates it, and never afterwards.
             ChangeOperation::CreateDirectory { .. } => false,
@@ -562,7 +572,34 @@ impl Installer {
         // configuration entries first, then the directories, deepest first. Record order is the
         // order the installation wrote things, and a repair can put a directory after the files
         // inside it, which reversed would try to remove a directory that is not empty yet.
+        // The hook elements first, the last one written first: each one's count of the members it
+        // made is true only once the elements written after it are gone.
+        for operation in record.manifest.operations.iter().rev() {
+            if let ChangeOperation::AddConfigurationEntry {
+                path,
+                entry,
+                digest,
+                created_document,
+            } = operation
+                && let Some((event, _)) = hooks::parse_entry(entry)
+            {
+                match self.remove_hook_element(
+                    Path::new(path),
+                    entry,
+                    *digest,
+                    *created_document,
+                )? {
+                    Removal::Removed => removed.push(operation.clone()),
+                    Removal::Kept(reason) => {
+                        retained.push(format!("hooks.{event} in {path}: {reason}"));
+                    }
+                }
+            }
+        }
         for operation in removal_order(&record.manifest.operations) {
+            if hooks::is_hook_operation(operation) {
+                continue;
+            }
             match operation {
                 ChangeOperation::WriteFile { path, digest, .. } => {
                     let present = read_digest(Path::new(path))?;
@@ -648,6 +685,14 @@ impl Installer {
                     entry,
                     digest,
                     ..
+                } if hooks::parse_entry(entry).is_some() => {
+                    drift.extend(self.hook_drift(Path::new(path), entry, digest)?);
+                }
+                ChangeOperation::AddConfigurationEntry {
+                    path,
+                    entry,
+                    digest,
+                    ..
                 } => match self.entry_digest_under(Path::new(path), entry_key(entry))? {
                     None => drift.push(format!("{entry} is missing from {path}")),
                     Some(found) if found != *digest => {
@@ -668,6 +713,7 @@ impl Installer {
                 manifest.skill_version
             ));
         }
+        drift.extend(self.hook_gaps(manifest));
         Ok(drift)
     }
 
@@ -828,7 +874,11 @@ impl Installer {
             if let ChangeOperation::AddConfigurationEntry { path, entry, .. } = operation {
                 // Read as the removal will read it, so a document it could not edit, one that
                 // names a member twice among them, is refused here rather than half way through.
-                self.entry_digest_under(Path::new(path), entry_key(entry))?;
+                if hooks::parse_entry(entry).is_some() {
+                    self.hook_removable(Path::new(path))?;
+                } else {
+                    self.entry_digest_under(Path::new(path), entry_key(entry))?;
+                }
                 guard_access_controls(Path::new(path), CONFIGURATION_BY_HAND)?;
             }
         }
@@ -849,13 +899,14 @@ impl Installer {
     pub fn check(&self, params: &AgentToolsParams) -> Result<()> {
         let layout = self.layout(params)?;
         let recorded = self.recorded(params)?;
-        self.check_before_writing(&layout, recorded.as_ref())
+        self.check_before_writing(params, &layout, recorded.as_ref())
     }
 
     /// What an installation that `recorded` describes would not do to the agent's tree, read
     /// from the tree.
     fn check_before_writing(
         &self,
+        params: &AgentToolsParams,
         layout: &Layout,
         recorded: Option<&InstallationRecord>,
     ) -> Result<()> {
@@ -907,6 +958,9 @@ impl Installer {
             // The document's own protection, before anything is written. This host's own files
             // carry no such risk: they are its records and the package it wrote.
             guard_access_controls(&configuration.path, CONFIGURATION_BY_HAND)?;
+        }
+        if let Some(document) = hooks::document_for(&self.home, params.agent, params.scope) {
+            self.check_hooks(&document, recorded)?;
         }
         Ok(())
     }
@@ -1646,7 +1700,7 @@ impl Installer {
         if removal {
             self.removable_from(recorded).map(|_| ())
         } else {
-            self.check_before_writing(&layout, recorded.as_ref())
+            self.check_before_writing(params, &layout, recorded.as_ref())
         }
         .map_err(Declined::ByTheRequest)
     }
@@ -2492,6 +2546,16 @@ mod tests {
             installer.entry_value(Format::JsonCommandArgs, Some(AgentTarget::ClaudeCode))
         );
         assert_eq!(server["args"], json!(ENTRY_ARGS));
+        // The hook elements are entries too: one for each hooked event, in the settings file this
+        // host created.
+        let (hooked, entries): (Vec<_>, Vec<_>) = entries
+            .into_iter()
+            .partition(|(_, entry, _, _)| entry.starts_with("hooks."));
+        assert_eq!(hooked.len(), hooked_events().len());
+        for (path, _, _, created_document) in &hooked {
+            assert_eq!(path, &settings(&tree));
+            assert!(created_document);
+        }
         assert_eq!(
             entries,
             vec![(
@@ -2505,6 +2569,9 @@ mod tests {
         written
             .remove(&tree.home().join(".claude.json"))
             .expect("the configuration document");
+        written
+            .remove(&settings(&tree))
+            .expect("the settings document");
         assert_eq!(
             written, recorded,
             "the home tree holds exactly the files the manifest names, with their digests"
@@ -2705,6 +2772,447 @@ mod tests {
             .mode()
             & 0o777;
         assert_eq!(mode, 0o600, "the configuration kept its permissions");
+    }
+
+    const THEIR_STOP: &str = "{\"matcher\":\"x\",\"hooks\":[{\"type\":\"command\",\"command\":\"echo mine\",\"timeout\": 9}]}";
+
+    /// A settings file somebody keeps by hand: a hook of their own, an empty array, odd spacing,
+    /// mixed line ends and a number spelled their way.
+    const HAND_WRITTEN: &str = "{\n\t\"model\": \"opus\",\r\n   \"hooks\":{ \"Stop\" : [ {\"matcher\":\"x\",\"hooks\":[{\"type\":\"command\",\"command\":\"echo mine\",\"timeout\": 9}]} ],\n  \"PreToolUse\":[]},\n\t\"z\": 1e3 }\n";
+
+    fn claude_params() -> AgentToolsParams {
+        params(AgentTarget::ClaudeCode, InstallScope::User)
+    }
+
+    fn settings(tree: &Tree) -> PathBuf {
+        tree.home().join(".claude").join("settings.json")
+    }
+
+    fn put_settings(tree: &Tree, text: &str) {
+        std::fs::create_dir_all(tree.home().join(".claude")).expect("a directory");
+        std::fs::write(settings(tree), text).expect("writes");
+    }
+
+    /// The elements of a settings file that run `kr agent hook`, with their events.
+    fn owned(text: &str) -> Vec<(String, Value)> {
+        let document: Value = serde_json::from_str(text).expect("json");
+        let mut found = Vec::new();
+        for (event, array) in document["hooks"].as_object().into_iter().flatten() {
+            for element in array.as_array().into_iter().flatten() {
+                if element.to_string().contains("agent hook") {
+                    found.push((event.clone(), element.clone()));
+                }
+            }
+        }
+        found
+    }
+
+    fn command_for(program: &str) -> String {
+        format!("/bin/sh -c \"'{program}' agent hook claude-code 2>/dev/null || exit 0\"")
+    }
+
+    fn hooked_events() -> Vec<(&'static str, u32)> {
+        hooks::document_for(Path::new("/h"), AgentTarget::ClaudeCode, InstallScope::User)
+            .expect("Claude Code is hooked at user scope")
+            .events
+            .to_vec()
+    }
+
+    #[test]
+    fn an_installation_adds_one_element_for_each_event_and_no_other_byte_changes() {
+        let tree = Tree::create();
+        put_settings(&tree, HAND_WRITTEN);
+        let installer = tree.installer();
+        let result = installer.install(&claude_params()).expect("installs");
+        assert!(result.unresolved.is_empty(), "{:?}", result.unresolved);
+        let text = std::fs::read_to_string(settings(&tree)).expect("reads");
+        // What was there is there byte for byte, around the new elements: the person's own hook,
+        // their spacing, their line ends and their number.
+        assert!(
+            text.starts_with(
+                "{\n\t\"model\": \"opus\",\r\n   \"hooks\":{ \"Stop\" : [ {\"matcher\""
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains(THEIR_STOP),
+            "the person's own hook is kept as written"
+        );
+        assert!(
+            text.contains("\"PreToolUse\":[]"),
+            "an array no event of ours uses is kept"
+        );
+        assert!(text.ends_with("\n\t\"z\": 1e3 }\n"));
+        let found = owned(&text);
+        let table = hooked_events();
+        assert_eq!(found.len(), table.len(), "one element for each event");
+        for (event, seconds) in table {
+            let elements: Vec<&Value> = found
+                .iter()
+                .filter(|(held, _)| held == event)
+                .map(|(_, element)| element)
+                .collect();
+            assert_eq!(elements.len(), 1, "{event}");
+            let hook = &elements[0]["hooks"][0];
+            assert_eq!(hook["type"], "command");
+            assert_eq!(hook["command"], command_for("/opt/kalareach/kr"), "{event}");
+            assert_eq!(hook["timeout"], seconds, "{event}");
+            assert_eq!(seconds, if event == "SessionEnd" { 1 } else { 5 });
+        }
+        // The person's own hook stays the first of its array, and ours follows it.
+        let document: Value = serde_json::from_str(&text).expect("json");
+        assert_eq!(document["hooks"]["Stop"][0]["matcher"], "x");
+        // A removal gives the file back as it was, every byte.
+        let removed = installer.remove(&claude_params()).expect("removes");
+        assert!(
+            !removed.retained.iter().any(|line| line.contains("hooks.")),
+            "{:?}",
+            removed.retained
+        );
+        assert_eq!(
+            std::fs::read_to_string(settings(&tree)).expect("reads"),
+            HAND_WRITTEN
+        );
+    }
+
+    #[test]
+    fn an_element_that_runs_the_hook_command_and_this_host_did_not_write_is_refused() {
+        let ours = {
+            let source = Tree::create();
+            source
+                .installer()
+                .install(&claude_params())
+                .expect("installs");
+            std::fs::read_to_string(settings(&source)).expect("reads")
+        };
+        for foreign in [
+            "{\"hooks\":{\"Stop\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"/usr/local/bin/kr agent hook claude-code\"}]}]}}",
+            "{\"hooks\":{\"PreToolUse\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"'/x/kr' agent hook claude-code || true\"}]}]}}",
+            // The very elements this host would write, in a tree whose record does not name them.
+            ours.as_str(),
+        ] {
+            let tree = Tree::create();
+            put_settings(&tree, foreign);
+            let before = files_under(&tree.root);
+            let error = tree
+                .installer()
+                .install(&claude_params())
+                .expect_err("refuses");
+            assert_eq!(
+                error.to_protocol_error().code,
+                kr_protocol::error::ErrorCode::PermissionDenied
+            );
+            assert_eq!(files_under(&tree.root), before, "nothing was written");
+            assert!(!tree.home().join(".claude/skills").exists());
+        }
+    }
+
+    #[test]
+    fn a_removal_takes_only_recorded_unchanged_elements_and_names_each_that_stays() {
+        let tree = Tree::create();
+        put_settings(&tree, HAND_WRITTEN);
+        let installer = tree.installer();
+        installer.install(&claude_params()).expect("installs");
+        let document =
+            hooks::document_for(&tree.home(), AgentTarget::ClaudeCode, InstallScope::User)
+                .expect("hooked");
+        let (stop, _) = installer.hook_element(&document, 5).expect("an element");
+        let text = std::fs::read_to_string(settings(&tree)).expect("reads");
+        // Somebody edits one of ours: still a command that runs `kr agent hook`, no longer ours.
+        let edited_element = stop.replace("\"timeout\":5", "\"timeout\":6");
+        let edited = text.replacen(&stop, &edited_element, 1);
+        assert_ne!(edited, text);
+        std::fs::write(settings(&tree), &edited).expect("writes");
+        let removed = installer.remove(&claude_params()).expect("removes");
+        let stays: Vec<&String> = removed
+            .retained
+            .iter()
+            .filter(|line| line.contains("hooks."))
+            .collect();
+        assert_eq!(stays.len(), 1, "{:?}", removed.retained);
+        assert!(stays[0].contains("hooks.Stop"), "{stays:?}");
+        let after = std::fs::read_to_string(settings(&tree)).expect("reads");
+        let found = owned(&after);
+        assert_eq!(found.len(), 1, "only the edited element stays: {after}");
+        assert_eq!(found[0].0, "Stop");
+        assert_eq!(found[0].1["hooks"][0]["timeout"], 6);
+        assert!(after.contains(THEIR_STOP), "the person's own hook stays");
+    }
+
+    #[test]
+    fn the_written_command_names_the_absolute_stable_path_and_never_the_bare_name() {
+        let tree = Tree::create();
+        tree.installer()
+            .install(&claude_params())
+            .expect("installs");
+        let text = std::fs::read_to_string(settings(&tree)).expect("reads");
+        let found = owned(&text);
+        assert!(!found.is_empty());
+        for (event, element) in &found {
+            let command = element["hooks"][0]["command"].as_str().expect("a command");
+            assert_eq!(command, command_for("/opt/kalareach/kr"), "{event}");
+            assert!(
+                command.contains("'/opt/kalareach/kr' agent hook"),
+                "{event}"
+            );
+        }
+        // Where this host has no absolute path for `kr`, it writes no element.
+        let bare = Tree::create();
+        let installer = Installer::new(
+            bare.home(),
+            bare.root.join("state").join("agent-tools"),
+            "kr".to_owned(),
+        );
+        let result = installer.install(&claude_params()).expect("installs");
+        assert!(!settings(&bare).exists());
+        assert!(result.unresolved.is_empty(), "{:?}", result.unresolved);
+        assert!(
+            !result
+                .manifest
+                .operations
+                .iter()
+                .any(hooks::is_hook_operation)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_written_command_line_exits_0_whatever_the_program_does() {
+        use std::os::unix::fs::PermissionsExt as _;
+        use std::process::{Command, Stdio};
+
+        for (script, label) in [
+            ("#!/bin/sh\nexit 2\n", "exits 2"),
+            ("#!/bin/sh\nexit 64\n", "exits 64"),
+            (
+                "#!/bin/sh\necho 'unknown subcommand' >&2\nexit 2\n",
+                "an older release",
+            ),
+            ("", "no program there"),
+        ] {
+            let tree = Tree::create();
+            let program = tree.home().join("bin").join("kr");
+            if !script.is_empty() {
+                std::fs::create_dir_all(program.parent().expect("a directory")).expect("makes it");
+                std::fs::write(&program, script).expect("writes");
+                std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
+                    .expect("makes it run");
+                let control = Command::new(&program)
+                    .stdin(Stdio::null())
+                    .status()
+                    .expect("runs");
+                assert_ne!(control.code(), Some(0), "the stand-in fails: {label}");
+            }
+            let installer = Installer::new(
+                tree.home(),
+                tree.root.join("state").join("agent-tools"),
+                program.display().to_string(),
+            );
+            installer.install(&claude_params()).expect("installs");
+            let found = owned(&std::fs::read_to_string(settings(&tree)).expect("reads"));
+            assert_eq!(found.len(), hooked_events().len());
+            for (event, element) in found {
+                let command = element["hooks"][0]["command"].as_str().expect("a command");
+                // The way an agent runs a hook command: through a shell, with no input.
+                let status = Command::new("/bin/sh")
+                    .arg("-c")
+                    .arg(command)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .expect("runs");
+                assert_eq!(status.code(), Some(0), "{event}: {label}");
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_settings_file_keeps_its_access_mode() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let tree = Tree::create();
+        put_settings(&tree, HAND_WRITTEN);
+        std::fs::set_permissions(settings(&tree), std::fs::Permissions::from_mode(0o640))
+            .expect("sets it");
+        let installer = tree.installer();
+        installer.install(&claude_params()).expect("installs");
+        let mode = |tree: &Tree| {
+            std::fs::metadata(settings(tree))
+                .expect("the file")
+                .permissions()
+                .mode()
+                & 0o777
+        };
+        assert_eq!(mode(&tree), 0o640, "after the installation");
+        installer.remove(&claude_params()).expect("removes");
+        assert_eq!(mode(&tree), 0o640, "after the removal");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_an_unreadable_file_and_invalid_json_are_refused_and_left_untouched() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        // A link to a settings file.
+        let tree = Tree::create();
+        let real = tree.home().join("real-settings.json");
+        std::fs::write(&real, HAND_WRITTEN).expect("writes");
+        std::fs::create_dir_all(tree.home().join(".claude")).expect("a directory");
+        std::os::unix::fs::symlink(&real, settings(&tree)).expect("a link");
+        let before = files_under(&tree.root);
+        tree.installer()
+            .install(&claude_params())
+            .expect_err("refuses a link");
+        assert_eq!(files_under(&tree.root), before, "nothing was written");
+        assert!(
+            std::fs::symlink_metadata(settings(&tree))
+                .expect("the link")
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(std::fs::read_to_string(&real).expect("reads"), HAND_WRITTEN);
+
+        // Invalid JSON, and JSON this host cannot edit exactly.
+        for text in [
+            "{\"hooks\": ",
+            "[]",
+            "{\"hooks\": {\"Stop\": {}}}",
+            "{\"a\": 1, \"a\": 2}",
+        ] {
+            let tree = Tree::create();
+            put_settings(&tree, text);
+            tree.installer().install(&claude_params()).expect_err(text);
+            assert_eq!(
+                std::fs::read_to_string(settings(&tree)).expect("reads"),
+                text
+            );
+            assert!(!tree.home().join(".claude/skills").exists(), "{text}");
+        }
+
+        // A file this process cannot read. A process that reads it anyway (the superuser) shows
+        // nothing here, and the case ends.
+        let tree = Tree::create();
+        put_settings(&tree, HAND_WRITTEN);
+        std::fs::set_permissions(settings(&tree), std::fs::Permissions::from_mode(0o000))
+            .expect("sets it");
+        if std::fs::File::open(settings(&tree)).is_err() {
+            tree.installer()
+                .install(&claude_params())
+                .expect_err("refuses a file it cannot read");
+            assert!(!tree.home().join(".claude/skills").exists());
+        }
+        std::fs::set_permissions(settings(&tree), std::fs::Permissions::from_mode(0o600))
+            .expect("sets it back");
+    }
+
+    #[test]
+    fn a_later_release_replaces_its_own_older_elements_in_place() {
+        let tree = Tree::create();
+        put_settings(&tree, HAND_WRITTEN);
+        let records = tree.root.join("state").join("agent-tools");
+        let older = Installer::new(tree.home(), records.clone(), "/opt/old/kr".to_owned());
+        let newer = Installer::new(tree.home(), records, "/opt/new/kr".to_owned());
+        older.install(&claude_params()).expect("installs");
+        let again = older.install(&claude_params()).expect("installs");
+        assert!(again.already_installed);
+        let upgraded = newer.install(&claude_params()).expect("installs");
+        assert!(
+            !upgraded.already_installed,
+            "the record names the older form"
+        );
+        let text = std::fs::read_to_string(settings(&tree)).expect("reads");
+        assert!(
+            !text.contains("/opt/old/kr"),
+            "no element of the older release is left"
+        );
+        let found = owned(&text);
+        assert_eq!(found.len(), hooked_events().len());
+        for (event, element) in &found {
+            assert_eq!(
+                element["hooks"][0]["command"],
+                command_for("/opt/new/kr"),
+                "{event}"
+            );
+        }
+        let document: Value = serde_json::from_str(&text).expect("json");
+        assert_eq!(
+            document["hooks"]["Stop"][0]["matcher"], "x",
+            "theirs stays first"
+        );
+        assert!(
+            newer
+                .install(&claude_params())
+                .expect("installs")
+                .already_installed
+        );
+        newer.remove(&claude_params()).expect("removes");
+        assert_eq!(
+            std::fs::read_to_string(settings(&tree)).expect("reads"),
+            HAND_WRITTEN
+        );
+    }
+
+    #[test]
+    fn a_complete_installation_from_before_the_hooks_gets_them_on_the_next_one() {
+        let tree = Tree::create();
+        let records = tree.root.join("state").join("agent-tools");
+        // The earlier form: no absolute path, so no hook element, and a record that is complete.
+        let before = Installer::new(tree.home(), records.clone(), "kr".to_owned());
+        before.install(&claude_params()).expect("installs");
+        assert!(!settings(&tree).exists());
+        let now = Installer::new(tree.home(), records, "/opt/kalareach/kr".to_owned());
+        let result = now.install(&claude_params()).expect("installs");
+        assert!(
+            !result.already_installed,
+            "the hook elements are not there yet"
+        );
+        assert_eq!(
+            owned(&std::fs::read_to_string(settings(&tree)).expect("reads")).len(),
+            hooked_events().len()
+        );
+    }
+
+    #[test]
+    fn a_settings_file_this_host_creates_is_private_and_goes_with_its_last_element() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let tree = Tree::create();
+        let installer = tree.installer();
+        installer.install(&claude_params()).expect("installs");
+        let mode = std::fs::metadata(settings(&tree))
+            .expect("the file")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+        installer.remove(&claude_params()).expect("removes");
+        assert!(!settings(&tree).exists(), "the file this host made is gone");
+        assert!(
+            !tree.home().join(".claude").exists(),
+            "and so is the directory"
+        );
+    }
+
+    #[test]
+    fn no_hook_element_is_written_at_project_scope_or_for_another_agent() {
+        let tree = Tree::create();
+        let project = tree.root.join("project");
+        std::fs::create_dir_all(&project).expect("a project");
+        let installer = tree.installer();
+        installer
+            .install(&AgentToolsParams {
+                agent: AgentTarget::ClaudeCode,
+                scope: InstallScope::Project,
+                project_dir: Nullable::some(display(&project)),
+            })
+            .expect("installs");
+        installer
+            .install(&params(AgentTarget::Codex, InstallScope::User))
+            .expect("installs");
+        assert!(!settings(&tree).exists());
+        assert!(!project.join(".claude").join("settings.json").exists());
     }
 
     #[test]
