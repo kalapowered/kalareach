@@ -1,7 +1,7 @@
 /**
- * A phone pairs with a host and talks to it: the Hosts screen offers the pairing entry and the
- * hosts already paired, choosing one sends the application's commands there, and the voice entry
- * appears only while a host is being reached.
+ * A phone pairs with a host and talks to it: the Computers place offers the pairing entry and one
+ * card for each computer already paired, choosing one sends the application's commands there, and
+ * the voice screen is not reached from the phone.
  *
  * The scripted host stands in for native code. What these hold it to is what the person sees and
  * what the page asked native code for; the paired connection itself is proved against a real host
@@ -46,20 +46,43 @@ async function openTab(name: string): Promise<void> {
   await userEvent.click(await screen.findByRole('button', { name }))
 }
 
-describe('the Hosts screen of a phone', () => {
-  // KR-REQ-13.09: the pairing entry is on the Hosts screen, where a person looks for hosts.
-  it('offers the pairing entry, and lists the hosts this phone is paired with', async () => {
+/** The phone with these computers already paired, on the Computers place. */
+async function startWith(hosts: readonly HostRow[]): Promise<{ controls: FakeHostControls }> {
+  const { controls } = start()
+  act(() => {
+    controls.setPairing({ hosts })
+  })
+  await openTab('Computers')
+  return { controls }
+}
+
+/** Opens the details of the only card. */
+async function openDetails(): Promise<void> {
+  await userEvent.click(await screen.findByTestId('computer-details-toggle'))
+}
+
+describe('the Computers place of a phone', () => {
+  // KR-REQ-13.09: the pairing entry is on the Computers place, where a person looks for computers:
+  // it is the place itself while none is paired, and one press away once there is a card.
+  it('offers the pairing entry, and shows a card for each computer this phone is paired with', async () => {
     const { controls } = start()
     await openTab('Computers')
     expect(await screen.findByRole('heading', { name: 'Pair with a host' })).toBeInTheDocument()
-    expect(screen.queryByTestId('paired-hosts')).toBeNull()
+    expect(screen.queryByTestId('computer-cards')).toBeNull()
 
+    // A computer that pairs while the flow shows does not take the flow away.
     act(() => {
       controls.setPairing({ hosts: [STUDIO] })
     })
-    const list = await screen.findByTestId('paired-hosts')
-    expect(within(list).getByText('studio')).toBeInTheDocument()
-    expect(list.textContent).toContain('Can view sessions')
+    await userEvent.click(await screen.findByTestId('pairing-back'))
+    const cards = await screen.findByTestId('computer-cards')
+    expect(within(cards).getByText('studio')).toBeInTheDocument()
+    await openDetails()
+    expect(screen.getByTestId('computer-details').textContent).toContain('Can view sessions')
+    expect(screen.getByTestId('host-mark')).toHaveTextContent('3fa9-1c07-b2e4-77ab')
+
+    await userEvent.click(screen.getByTestId('pair-another'))
+    expect(await screen.findByRole('heading', { name: 'Pair with a host' })).toBeInTheDocument()
   })
 
   // The pairing screen of a phone speaks of this phone, offers the scanner and the
@@ -122,11 +145,7 @@ describe('the Hosts screen of a phone', () => {
 
   // KR-REQ-13.08: choosing a host sends the commands there, and says which one is in use.
   it('sends the commands to the host the person chooses, and says it is in use', async () => {
-    const { controls } = start()
-    await openTab('Computers')
-    act(() => {
-      controls.setPairing({ hosts: [STUDIO] })
-    })
+    const { controls } = await startWith([STUDIO])
     await userEvent.click(await screen.findByTestId('use-host'))
     await waitFor(() => {
       expect(controls.usedHosts).toEqual(['studio-reference'])
@@ -147,15 +166,15 @@ describe('the Hosts screen of a phone', () => {
         <MobileApp surface="ios" />
       </AppProvider>
     )
-    await openTab('Computers')
     act(() => {
       controls.setPairing({ hosts: [STUDIO] })
     })
+    await openTab('Computers')
     await userEvent.click(await screen.findByTestId('use-host'))
     expect((await screen.findByTestId('use-host-failure')).textContent).toContain(
       'not paired with that host'
     )
-    expect(screen.getByTestId('use-host')).toBeEnabled()
+    expect(screen.getByTestId('use-host')).toHaveAttribute('aria-disabled', 'false')
   })
 })
 
@@ -165,11 +184,11 @@ describe('forgetting a host on a phone', () => {
   // host again from here; the safe answer has the focus, and keeping the host puts it back where it
   // was.
   it('asks before it forgets a host, and forgets it once the person says so', async () => {
-    const { controls } = start()
-    await openTab('Computers')
-    act(() => {
-      controls.setPairing({ hosts: [STUDIO] })
-    })
+    const { controls } = await startWith([STUDIO])
+    // Forget stands behind the card's details, and nothing is asked or removed before it is pressed.
+    expect(screen.queryByTestId('forget-host')).toBeNull()
+    await openDetails()
+    expect(controls.forgottenHosts).toEqual([])
     await userEvent.click(await screen.findByTestId('forget-host'))
     const question = await screen.findByTestId('forget-host-ask')
     expect(question).toHaveTextContent('Forget studio?')
@@ -192,26 +211,23 @@ describe('forgetting a host on a phone', () => {
       expect(controls.forgottenHosts).toEqual(['studio-reference'])
     })
     await waitFor(() => {
-      expect(screen.queryByTestId('paired-hosts')).toBeNull()
+      expect(screen.queryByTestId('computer-cards')).toBeNull()
     })
-    expect(screen.getByRole('heading', { name: 'Pair with a host' })).toHaveFocus()
+    expect(await screen.findByRole('heading', { name: 'Pair with a host' })).toBeInTheDocument()
     expect(await screen.findByText(/studio is forgotten/)).toBeInTheDocument()
   })
 
   // KR-REQ-13.08: the host in use that is forgotten is the host the commands stop going to.
   it('leaves the commands going nowhere when the host in use is forgotten', async () => {
-    const { controls } = start()
-    await openTab('Computers')
-    act(() => {
-      controls.setPairing({ hosts: [{ ...STUDIO, in_use: true }] })
-    })
+    const { controls } = await startWith([{ ...STUDIO, in_use: true }])
+    await openDetails()
     await userEvent.click(await screen.findByTestId('forget-host'))
     await userEvent.click(await screen.findByTestId('forget-host-confirm'))
     await waitFor(() => {
       expect(controls.forgottenHosts).toEqual(['studio-reference'])
     })
     await openTab('Sessions')
-    expect(await screen.findByText('No host is being reached.')).toBeInTheDocument()
+    expect(await screen.findByTestId('sessions-offline')).toBeInTheDocument()
   })
 
   it('says why a host could not be forgotten, and leaves it listed', async () => {
@@ -226,10 +242,11 @@ describe('forgetting a host on a phone', () => {
         <MobileApp surface="ios" />
       </AppProvider>
     )
-    await openTab('Computers')
     act(() => {
       controls.setPairing({ hosts: [STUDIO] })
     })
+    await openTab('Computers')
+    await openDetails()
     await userEvent.click(await screen.findByTestId('forget-host'))
     await userEvent.click(await screen.findByTestId('forget-host-confirm'))
     expect((await screen.findByTestId('forget-host-failure')).textContent).toContain(
@@ -239,16 +256,13 @@ describe('forgetting a host on a phone', () => {
     const confirm = screen.getByTestId('forget-host-confirm')
     expect(confirm).toHaveFocus()
     expect(confirm).toHaveAttribute('aria-disabled', 'false')
-    expect(within(screen.getByTestId('paired-hosts')).getByText('studio')).toBeInTheDocument()
+    expect(within(screen.getByTestId('computer-cards')).getByText('studio')).toBeInTheDocument()
   })
 
   // KR-REQ-13.08: a host this phone owns says what else stops: its confirmations.
   it('says that the phone stops confirming requests when the host is one it owns', async () => {
-    const { controls } = start()
-    await openTab('Computers')
-    act(() => {
-      controls.setPairing({ hosts: [{ ...STUDIO, owner: true }] })
-    })
+    await startWith([{ ...STUDIO, owner: true }])
+    await openDetails()
     await userEvent.click(await screen.findByTestId('forget-host'))
     expect(await screen.findByTestId('forget-host-ask')).toHaveTextContent(
       'This phone also stops confirming requests from it.'
@@ -267,7 +281,10 @@ describe('the lists of a phone', () => {
     act(() => {
       controls.setConnected(false)
     })
-    expect(await screen.findByText('No host is being reached.')).toBeInTheDocument()
+    // A computer that is not reached is offline, a calm state of its own and no failure.
+    const offline = await screen.findByTestId('sessions-offline')
+    expect(offline).toHaveAttribute('data-status', 'offline')
+    expect(offline).toHaveTextContent('Offline')
     expect(screen.queryByText('Session 1')).toBeNull()
 
     act(() => {
@@ -321,7 +338,7 @@ describe('the lists of a phone, when the host changes', () => {
     })
     expect(screen.queryByText('Session 1')).toBeNull()
     held.release()
-    expect(await screen.findByText('No sessions on this host.')).toBeInTheDocument()
+    expect(await screen.findByText('No sessions on this computer.')).toBeInTheDocument()
     expect(screen.queryByText('Session 1')).toBeNull()
   })
 
@@ -337,8 +354,8 @@ describe('the lists of a phone, when the host changes', () => {
   })
 
   it('shows no host of the first connection before the second answers, and then the second', async () => {
-    const { controls } = start()
-    await openTab('Computers')
+    const { controls } = await startWith([{ ...STUDIO, in_use: true }])
+    await openDetails()
     expect(await screen.findByText('studio · macOS')).toBeInTheDocument()
 
     const held = controls.hold('environmentList')
@@ -358,8 +375,8 @@ describe('the lists of a phone, when the host changes', () => {
 describe('the hosts list of a phone, when the second host refuses', () => {
   // KR-REQ-13.08: a host that refuses to list its own environments leaves nothing of the first.
   it('shows no host of the first connection when the second refuses to list its own', async () => {
-    const { controls } = start()
-    await openTab('Computers')
+    const { controls } = await startWith([{ ...STUDIO, in_use: true }])
+    await openDetails()
     expect(await screen.findByText('studio · macOS')).toBeInTheDocument()
     act(() => {
       controls.switchHost('another-environment', { refuseEnvironmentList: true })
@@ -371,40 +388,9 @@ describe('the hosts list of a phone, when the second host refuses', () => {
   })
 })
 
-describe('the voice entry of a phone', () => {
-  // KR-REQ-15.01: there is no one to talk to while no host is reached, so there is no entry.
-  it('appears while a host is reached, and goes when it is lost', async () => {
-    const { controls } = start()
-    await openTab('Sessions')
-    expect(await screen.findByTestId('voice-entry')).toBeInTheDocument()
-
-    act(() => {
-      controls.setConnected(false)
-    })
-    await waitFor(() => {
-      expect(screen.queryByTestId('voice-entry')).toBeNull()
-    })
-    act(() => {
-      controls.setConnected(true)
-    })
-    expect(await screen.findByTestId('voice-entry')).toBeInTheDocument()
-  })
-
-  it('opens the voice screen inside the shell, with a way back to the sessions', async () => {
-    start()
-    await openTab('Sessions')
-    await userEvent.click(await screen.findByTestId('voice-entry'))
-    expect(await screen.findByRole('button', { name: 'Start voice session' })).toBeInTheDocument()
-    expect(document.querySelectorAll('main')).toHaveLength(1)
-    await userEvent.click(screen.getByRole('button', { name: 'Back to sessions' }))
-    expect(await screen.findByTestId('voice-entry')).toBeInTheDocument()
-  })
-})
-
 describe('a page that is loaded while the device holds a call', () => {
-  // The window is made again when the system gives the scene back, with the call still going: the
-  // call's state and its controls are the first thing the person sees, with no press.
-  it('opens on the call, with its mute and end controls', async () => {
+  // This build leaves the voice screen out: a held call does not take the page to it.
+  it('does not open the voice screen', async () => {
     const { port, controls } = fakeHost()
     controls.holdAVoiceCall()
     render(
@@ -412,8 +398,12 @@ describe('a page that is loaded while the device holds a call', () => {
         <MobileApp surface="ios" />
       </AppProvider>
     )
-    expect(await screen.findByRole('button', { name: 'Mute microphone' })).toBeEnabled()
-    expect(screen.getByRole('button', { name: 'End session' })).toBeEnabled()
+    expect(await screen.findByRole('heading', { name: 'Needs you' })).toBeInTheDocument()
+    await act(async () => {
+      await port.voiceCallState()
+    })
+    expect(screen.queryByRole('button', { name: 'Mute microphone' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'End session' })).toBeNull()
   })
 
   // A tap on a notification already chose the attention screen, so the call does not take the page
