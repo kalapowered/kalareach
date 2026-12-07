@@ -11,8 +11,9 @@
 # own folder under one temporary folder that the test removes at its end. The certificate of the
 # stand-in server reaches curl through CURL_CA_BUNDLE in the environment of a run, never through a
 # configuration file. The programs that the
-# script asks the system (id, uname, getconf, sw_vers, sysctl, file, codesign) and kr itself are
-# stand-ins on PATH; the test starts no other program than the stand-in server and the script's own
+# script asks the system (id, uname, getconf, sw_vers, sysctl, codesign) and kr itself are
+# stand-ins on PATH; od is the real one, since the script finds a Mach-O file by its first bytes. The
+# test starts no other program than the stand-in server and the script's own
 # children, and sends no signal. The signature check on macOS is the real one only on a Mac, where
 # it is run by hand on the archive of a cut.
 
@@ -45,7 +46,8 @@ all_cases="installs_fresh installs_on_mac rosetta_takes_arm64 intel_mac_takes_in
 starts_setup_with_a_terminal requirement_is_the_release_check committed_root_digest script_text page_command
 malformed_pointer wrong_archive_hash url_outside_base root_refused refused_before_download unsupported_system
 missing_prerequisite signature_failure second_program_fails_the_requirement scan_failure_refuses
-newline_name_refused unreadable_folder_refused links_in_archive_refused cut_script temp_removed
+newline_name_refused unreadable_folder_refused unreadable_program_refused fat_header_checked short_files_pass
+kr_must_be_macho missing_od_refuses links_in_archive_refused cut_script temp_removed
 readonly_dir_removed removal_failure_names_the_path root_digest_mismatch archive_longer_than_pointer pointer_cut_without_length
 checksums_cut_without_length archive_cut_without_length second_redirect_refused redirect_to_http_refused
 curlrc_ignored relative_xdg_refused failure_words"
@@ -57,7 +59,7 @@ if [ "$list" = yes ]; then
 fi
 
 shell_path=$(command -v "$shell_name") || { printf 'no shell %s\n' "$shell_name" >&2; exit 2; }
-for need in python3 openssl awk grep diff head tar gzip curl mktemp; do
+for need in python3 openssl awk grep diff head tar gzip curl mktemp od; do
     command -v "$need" >/dev/null 2>&1 || { printf 'the self-test needs %s\n' "$need" >&2; exit 2; }
 done
 real_tar=$(command -v tar)
@@ -314,6 +316,15 @@ assert_sent_below() { # fragment of the path, limit, what: the server's own coun
     [ "$sent" -lt "$2" ] || fail "the download was not cut: the server sent $sent bytes of $3"
 }
 assert_no_requests() { [ ! -s "$c/out/requests.log" ] || fail "$1: the script reached the server: $(head -3 "$c/out/requests.log")"; }
+assert_refused_at_the_key() { # what, the words that the refusal holds: nothing was asked for and nothing ran
+    reset_run
+    run_install
+    assert_rc_refused "$1"
+    assert_no_requests "$1"
+    [ ! -s "$c/out/kr.log" ] || fail "a program ran after $1"
+    assert_has "$c/out/stderr" 'sysctl' "$1: the refusal does not name sysctl"
+    assert_has "$c/out/stderr" "$2" "$1: the refusal does not hold: $2"
+}
 
 # The system that the stand-ins say they are.
 set_system() {
@@ -361,7 +372,7 @@ start_case() { # system, then "nocurl" for a system without curl
     c="$work/$case_name"
     mkdir -p "$c/home" "$c/tmp" "$c/bin" "$c/out" "$c/cwd" "$c/serve/tester" "$c/serve/blob" "$c/serve/other" "$c/stage"
     set_system "$1"
-    for tool_name in gzip awk grep head mktemp mkdir wc find rm ls tr cp ln chmod cat sh sha256sum shasum; do
+    for tool_name in gzip awk grep head mktemp mkdir wc find rm ls tr cp ln chmod cat sh sha256sum shasum od; do
         found=$(command -v "$tool_name") && ln -s "$found" "$c/bin/$tool_name"
     done
     if [ "${2:-}" != nocurl ]; then
@@ -379,18 +390,22 @@ exit 1'
 printf "%s\n" "$KR_TEST_LIBC"'
     write_stub sw_vers '[ "$1" = -productVersion ] || exit 1
 printf "%s\n" "$KR_TEST_MACOS"'
-    # An arm64 Mac answers the first query (also to a shell under Rosetta); an Intel Mac has no such
-    # value, and still answers the second; a sysctl that is broken answers neither.
+    # The processor key: a case that sets KR_TEST_ARM64 gets that value as it stands (1 on an arm64
+    # Mac, also for a shell under Rosetta). An Intel Mac has no such key: its sysctl says "unknown
+    # oid" and still answers a control query. KR_TEST_SYSCTL is ok, denied (the key fails with other
+    # words, the control answers) or broken (the key says unknown and the control fails too).
     write_stub sysctl 'case "$*" in
-    "-n hw.optional.arm64") [ "$KR_TEST_SYSCTL" = ok ] && [ -n "$KR_TEST_ARM64" ] && { printf "%s\n" "$KR_TEST_ARM64"; exit 0; } ;;
-    "-n hw.ncpu") [ "$KR_TEST_SYSCTL" = ok ] && { printf "8\n"; exit 0; } ;;
+    "-n hw.optional.arm64")
+        [ "$KR_TEST_SYSCTL" != denied ] || { echo "sysctl: cannot read hw.optional.arm64: Operation not permitted" >&2; exit 1; }
+        [ "$KR_TEST_SYSCTL" = broken ] || [ -z "$KR_TEST_ARM64" ] || { printf "%s\n" "$KR_TEST_ARM64"; exit 0; }
+        echo "sysctl: unknown oid hw.optional.arm64" >&2
+        exit 1 ;;
+    "-n hw.ncpu") [ "$KR_TEST_SYSCTL" != broken ] || exit 1; printf "8\n"; exit 0 ;;
 esac
 exit 1'
-    # A Mach-O file is any file under bin/ and any file named *.macho.
-    write_stub file '[ "$1" = -b ] || exit 1
-case "$2" in */bin/* | *.macho) echo "Mach-O 64-bit executable arm64" ;; *) echo data ;; esac'
-    # The program under bin/ passes with the status the case gives. A *.macho file has an ad hoc
-    # signature: it passes a plain verification and fails any requirement (-R).
+    # Mach-O files are told by their first bytes, by the real od. The program under bin/ passes with
+    # the status the case gives. A *.macho file has an ad hoc signature: it passes a plain
+    # verification and fails any requirement (-R).
     write_stub codesign-stub 'printf "%s\n" "$@" >> "$KR_TEST_OUT/codesign.log"
 printf -- "--\n" >> "$KR_TEST_OUT/codesign.log"
 required=no
@@ -405,7 +420,7 @@ exit "$KR_TEST_CODESIGN_RC"'
     start_server
     trap stop_server EXIT
     base="https://127.0.0.1:$port/dl"
-    P_URL='' P_SHA='' P_ROOT='' S_SHA='' P_PAD='' P_EXTRA='' P_MODES=''
+    P_URL='' P_SHA='' P_ROOT='' S_SHA='' P_PAD='' P_EXTRA='' P_MODES='' P_KR=''
     stage_count=0
     publish
     make_copy
@@ -438,15 +453,30 @@ publish() {
     stage_count=$((stage_count + 1))
     stage="$c/stage/$stage_count"
     mkdir -p "$stage/$top/bin" "$stage/$top/share"
-    cp "$work/standin-kr" "$stage/$top/bin/kr"
+    if [ "$KR_TEST_OS" = Darwin ] && [ "$P_KR" != plain ]; then
+        # On a Mac the program is a Mach-O file, which the script finds by its first four bytes: the
+        # stand-in starts with the magic number of a thin 64-bit file and a line feed. The kernel
+        # refuses it, and the shell that runs it then reads it as a script (its first line is a
+        # command that is not found, which does no harm). P_KR=plain: a program without the magic.
+        { printf '\317\372\355\376\n'; cat "$work/standin-kr"; } > "$stage/$top/bin/kr"
+    else
+        cp "$work/standin-kr" "$stage/$top/bin/kr"
+    fi
     chmod 755 "$stage/$top/bin/kr"
     printf '%s\n' "${P_ROOT:-$default_root}" > "$stage/$top/share/update-root.json"
-    # P_EXTRA: more of what an archive can hold. macho: a second Mach-O file; newline: a Mach-O file
-    # whose name holds a line feed; readonly: a folder that forbids writing; locked: a folder that
-    # nothing can read; link: a share/ that is a link to another folder of the archive.
+    # P_EXTRA: more of what an archive can hold. macho: a second Mach-O file (the magic number, then
+    # text); fat31: a fat header that names 31 slices; noread: a Mach-O file that nobody may read;
+    # short: three bytes, the start of the magic number; empty: no byte; newline: a Mach-O file whose
+    # name holds a line feed; readonly: a folder that forbids writing; locked: a folder that nothing
+    # can read; link: a share/ that is a link to another folder of the archive. The *.macho files fail
+    # the requirement where they are checked.
     for extra in $P_EXTRA; do
         case $extra in
-            macho) printf 'x\n' > "$stage/$top/share/helper.macho" ;;
+            macho) printf '\317\372\355\376x\n' > "$stage/$top/share/helper.macho" ;;
+            fat31) { printf '\312\376\272\276\000\000\000\037'; dd if=/dev/zero bs=620 count=1 2>/dev/null; } > "$stage/$top/share/fat31.macho" ;;
+            noread) printf '\317\372\355\376x\n' > "$stage/$top/share/noread.macho"; P_MODES="$P_MODES $top/share/noread.macho 000" ;;
+            short) printf '\376\355\372' > "$stage/$top/share/short.macho" ;;
+            empty) : > "$stage/$top/share/empty.macho" ;;
             newline) printf 'x\n' > "$stage/$top/share/odd
 name.macho" ;;
             newlinegood) printf 'x\n' > "$stage/$top/bin/odd
@@ -562,23 +592,35 @@ case_rosetta_takes_arm64() {
     assert_has "$c/out/requests.log" "kalareach-aarch64-apple-darwin-" "the arm64 archive was not asked for"
 }
 
-# An Intel Mac has no hw.optional.arm64 and still answers sysctl: it takes the Intel archive. A
-# sysctl that answers nothing is no answer, and the script refuses before any download.
+# Which Mac this is, when uname says x86_64. The processor key answers 1 on an arm64 Mac (a shell
+# under Rosetta: the case above), 0 on an Intel Mac, and any other value is refused. An Intel Mac
+# has no such key: a failure whose own words say that the key is unknown, while a control query
+# answers, is an Intel Mac. Every other failure, and an unknown key where no control query answers,
+# is refused with a line that names it, before any download.
 case_intel_mac_takes_intel() {
     start_case intel
     run_install
     assert_eq "$rc" 0 "the install ends with status 0"
     assert_has "$c/out/requests.log" "kalareach-x86_64-apple-darwin-" "the Intel archive was not asked for"
     assert_lacks "$c/out/stdout" 'Rosetta' "an Intel Mac was taken for a Rosetta shell"
-    set_system rosetta
-    KR_TEST_SYSCTL=broken
+    # the key answers 0
+    rm -rf "${c:?}/home/Library"
+    KR_TEST_ARM64=0
     reset_run
     run_install
-    assert_rc_refused "a sysctl that answers nothing"
-    assert_has "$c/out/stderr" 'sysctl' "the refusal does not name sysctl"
-    assert_no_requests "a sysctl that answers nothing"
-    [ ! -s "$c/out/kr.log" ] || fail "a program ran after a sysctl that answers nothing"
+    assert_eq "$rc" 0 "a processor key that answers 0 does not install the Intel archive"
+    assert_has "$c/out/requests.log" "kalareach-x86_64-apple-darwin-" "the key answers 0: the Intel archive was not asked for"
+    assert_lacks "$c/out/stdout" 'Rosetta' "the key answers 0: an Intel Mac was taken for a Rosetta shell"
+    # any other value, and every other failure, is refused
+    KR_TEST_ARM64=2
+    assert_refused_at_the_key "a processor key that answers 2" 'neither 1'
+    KR_TEST_ARM64=
+    KR_TEST_SYSCTL=denied
+    assert_refused_at_the_key "a processor key that fails with other words" 'Operation not permitted'
+    KR_TEST_SYSCTL=broken
+    assert_refused_at_the_key "an unknown key where no control query answers" 'answers no query'
 }
+
 
 case_updates_through_the_store() {
     start_case linux
@@ -667,7 +709,8 @@ case_malformed_pointer() {
     long_release=1111111111111111111111111111111111111111111111111111111.0.0+0123456789ab
     for variant in schema_two schema_float schema_text release_short release_trailing release_upper release_long \
         sequence_large sequence_negative length_zero length_text length_float length_large length_negative \
-        sha_upper sha_short url_http url_elsewhere field_twice field_missing other_indentation carriage_return too_large; do
+        sha_upper sha_short url_http url_elsewhere field_twice field_missing other_indentation carriage_return \
+        carriage_return_unread too_large; do
         case $variant in
             schema_two) pointer "$release" '' "$archive_length" "$archive_hash" 2 ;;
             schema_float) pointer "$release" '' "$archive_length" "$archive_hash" 1.0 ;;
@@ -695,6 +738,9 @@ case_malformed_pointer() {
                 edit_pointer '{ match($0, /^ */); print substr($0, 1, RLENGTH) $0 }' ;;
             carriage_return) pointer "$release" '' "$archive_length" "$archive_hash" 1
                 edit_pointer '{ printf "%s\r\n", $0 }' ;;
+            carriage_return_unread) pointer "$release" '' "$archive_length" "$archive_hash" 1
+                # one carriage return, on the opening brace, a line that the shell reader does not read
+                edit_pointer 'NR == 1 { printf "%s\r\n", $0; next } { print }' ;;
             too_large) pointer "$release" '' "$archive_length" "$archive_hash" 1
                 printf '%70000s\n' '' >> "$c/serve/tester/latest.json" ;;
         esac
@@ -949,7 +995,9 @@ case_cut_script() {
     [ -x "$c/bin/kr" ] || fail "no stand-in stands for kr"
     count=0
     while IFS= read -r cut_at; do
-        # the whole script minus its last newline is the whole script: every shorter cut is cut
+        # A cut that drops only the final line feed after the closing brace leaves the whole script,
+        # which runs whole: that is no partial run, so the first cut is one byte shorter, which drops
+        # the closing brace as well.
         [ "$cut_at" -le $((size - 2)) ] || continue
         count=$((count + 1))
         ( cd "$c/cwd" && head -c "$cut_at" "$c/install.sh" | run_env "$shell_path" > /dev/null 2>&1 )
@@ -1017,16 +1065,79 @@ exec '$real_find' \"\$@\""
     assert_has "$c/out/codesign.log" '--strict' "the scan did not reach the files"
     assert_missing "$c/out/kr.log" "a program of the archive ran after a failed scan"
     assert_tmp_empty "after a failed scan"
-    # a file that fails for any file but bin/kr refuses too
+    # an od that fails for any file but bin/kr refuses too
     rm -f "${c:?}/bin/find"
     ln -s "$real_find" "$c/bin/find"
-    write_stub file '[ "$1" = -b ] || exit 1
-case "$2" in */bin/kr) echo "Mach-O 64-bit executable arm64" ;; *) exit 1 ;; esac'
+    real_od=$(command -v od)
+    write_stub od "for last in \"\$@\"; do :; done
+case \"\$last\" in */bin/kr) exec '$real_od' \"\$@\" ;; *) exit 1 ;; esac"
     reset_run
     run_install
-    assert_rc_refused "a file that fails in the scan"
+    assert_rc_refused "an od that fails in the scan"
     assert_missing "$c/out/kr.log" "a program of the archive ran after a failed file"
     assert_tmp_empty "after a failed file"
+}
+
+# A Mach-O file that nobody may read is refused, never skipped: od fails on it, and no program of the
+# archive runs. (The real od, as a user who is not root.)
+case_unreadable_program_refused() {
+    [ "$(id -u)" != 0 ] || stop "the case needs a user that is not root: root reads every file"
+    start_case mac
+    P_EXTRA=noread
+    publish
+    run_install
+    assert_rc_refused "a Mach-O file that nobody may read"
+    assert_missing "$c/out/kr.log" "a program of the archive ran beside a file that could not be read"
+    assert_tmp_empty "after a file that could not be read"
+}
+
+# A fat header is a Mach-O file whatever the number of its slices: the check of the requirement
+# reaches a header that names 31 slices, which the words of file(1) do not call a Mach-O file.
+case_fat_header_checked() {
+    start_case mac
+    P_EXTRA=fat31
+    publish
+    run_install
+    assert_rc_refused "a fat header with 31 slices that fails the requirement"
+    assert_has "$c/out/codesign.log" "fat31.macho" "the fat header with 31 slices was not checked"
+    assert_missing "$c/out/kr.log" "a program of the archive ran after a failed signature check"
+    assert_tmp_empty "after a failed signature check"
+}
+
+# A file of fewer than four bytes is no Mach-O file: it matches nothing and refuses nothing. The
+# three bytes are the start of the magic number.
+case_short_files_pass() {
+    start_case mac
+    P_EXTRA='short empty'
+    publish
+    run_install
+    assert_eq "$rc" 0 "the install does not end with status 0 beside files of fewer than four bytes"
+    assert_lacks "$c/out/codesign.log" "short.macho" "a file of three bytes was checked"
+    assert_lacks "$c/out/codesign.log" "empty.macho" "an empty file was checked"
+    assert_has "$c/out/kr.log" 'host install|' "kr host install did not run"
+}
+
+# bin/kr must be a Mach-O file too: a program without the magic number is refused, and nothing runs.
+case_kr_must_be_macho() {
+    start_case mac
+    P_KR=plain
+    publish
+    run_install
+    assert_rc_refused "a bin/kr that is not a Mach-O file"
+    assert_has "$c/out/stderr" 'bin/kr is not a program of the archive' "the refusal does not say that bin/kr is not a program"
+    assert_missing "$c/out/kr.log" "a program of the archive ran though bin/kr is not a Mach-O file"
+    assert_tmp_empty "after a bin/kr that is not a Mach-O file"
+}
+
+# On a Mac the scan reads each file's first bytes with od; without od the script refuses at the start.
+case_missing_od_refuses() {
+    start_case mac
+    rm -f "${c:?}/bin/od"
+    run_install
+    assert_rc_refused "no od"
+    assert_has "$c/out/stderr" 'these programs are missing: od' "no od: the refusal does not name it"
+    assert_no_requests "no od"
+    assert_tmp_empty "no od"
 }
 
 # Where the removal of the temporary folder fails, the script names the folder and keeps it.
@@ -1113,12 +1224,15 @@ case_curlrc_ignored() {
     start_case linux
     printf 'insecure\noutput = "%s/out/curlrc-output"\noutput = "curlrc-relative"\n' "$c" > "$c/home/.curlrc"
     run_install
-    assert_eq "$rc" 0 "the install does not end with status 0 beside a curl configuration file"
-    [ "$(grep -c '^CALL$' "$c/out/curl.log")" -ge 3 ] || fail "fewer than three curl calls"
+    # first the claim: there is a call, every call starts with -q, and no output file appeared;
+    # then the status and the number of calls
+    [ "$(grep -c '^CALL$' "$c/out/curl.log")" -ge 1 ] || fail "no curl call was made"
     bad=$(awk '$0 == "CALL" { getline; if ($0 != "-q") n++ } END { print n + 0 }' "$c/out/curl.log")
     assert_eq "$bad" 0 "a curl call does not start with -q"
     assert_missing "$c/out/curlrc-output" "curl wrote the file that the configuration names"
     [ -z "$(ls -A "$c/cwd")" ] || fail "curl wrote into the working folder: $(ls -A "$c/cwd")"
+    assert_eq "$rc" 0 "the install does not end with status 0 beside a curl configuration file"
+    [ "$(grep -c '^CALL$' "$c/out/curl.log")" -ge 3 ] || fail "fewer than three curl calls"
     # a configuration that turns the certificate check off does not make an untrusted site trusted
     printf 'insecure\n' > "$c/home/.curlrc"
     ca_bundle=$work/tls/other.pem
@@ -1135,10 +1249,11 @@ case_relative_xdg_refused() {
     start_case linux
     xdg=relative/data
     run_install
-    assert_rc_refused "a relative XDG_DATA_HOME"
-    assert_has "$c/out/stderr" 'two different places' "the refusal does not say why"
+    # first the claim: nothing was asked for and no program ran, then the status and the words
     assert_no_requests "a relative XDG_DATA_HOME"
     assert_missing "$c/out/kr.log" "a program ran with a relative XDG_DATA_HOME"
+    assert_rc_refused "a relative XDG_DATA_HOME"
+    assert_has "$c/out/stderr" 'two different places' "the refusal does not say why"
     assert_tmp_empty "a relative XDG_DATA_HOME"
     xdg=$c/xdg
     reset_run
