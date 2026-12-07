@@ -289,6 +289,45 @@ describe('the sessions place of a phone', () => {
     expect(reads).toBeGreaterThan(1)
   })
 
+  // A read is as old as its request: a host that takes ten seconds to answer gives a list that may
+  // be taken for how things are for five seconds more, not for fifteen.
+  it('counts the age of a list from the moment it was asked for', async () => {
+    const { port } = fakeHost()
+    const first = await firstSession(port)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    let reads = 0
+    show({
+      ...port,
+      sessionList: () => {
+        reads += 1
+        // The first read is answered ten seconds after it was asked for; no later one is answered.
+        return reads === 1
+          ? new Promise<Awaited<ReturnType<HostPort['sessionList']>>>((resolve) => {
+              setTimeout(() => {
+                resolve({ sessions: [{ ...first, state: 'live', application_state: 'agent_busy' }] })
+              }, 10_000)
+            })
+          : new Promise<never>(() => undefined)
+      }
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_100)
+    })
+    expect(pillWords()).toEqual(['Working'])
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_900)
+    })
+    expect(pillWords()).toEqual(['Working'])
+
+    // Sixteen seconds after the request, six after the answer: the list is too old for a state.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000)
+    })
+    expect(pillWords()).toEqual([])
+    expect(reads).toBeGreaterThan(1)
+  })
+
   // No computer in use says so, with one way to the place where one is chosen; it does not call
   // the phone's computer "Your computer" or say that it is offline.
   it('says that no computer is in use, with one way to the Computers place', async () => {

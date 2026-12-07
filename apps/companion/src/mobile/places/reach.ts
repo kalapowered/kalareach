@@ -5,7 +5,8 @@
  * screen, and at once when the application comes to the front (the phone's own helper for a read on
  * a cadence does the last two). Each read is kept with the connection it was read under, and the
  * answer of a read made for an earlier computer is dropped. A state that an agent is working or
- * waits is a claim about now, so it is drawn only from a read that is still young.
+ * waits is a claim about now, so it is drawn only from a read that is still young. A read is as old
+ * as its request: an answer describes the host as it was when it was asked, however long it took.
  */
 
 import { useEffect, useState } from 'react'
@@ -35,7 +36,7 @@ export function connectionKey(
 export interface Read<T> {
   /** What the newest answer listed, or null before one has come for this connection. */
   readonly value: T | null
-  /** When that answer came, by this device's clock. */
+  /** When the request of that answer was made, by this device's clock. */
   readonly readAt: number | null
   /** Why the newest read failed, where it did. */
   readonly failure: { readonly message: string; readonly refused: boolean } | null
@@ -65,25 +66,24 @@ export function useRead<T>(key: string, enabled: boolean, read: () => Promise<T>
   useEffect(() => {
     if (!enabled) return undefined
     let live = true
-    const cadence = readOnCadence(
-      () =>
-        ask(read).then(
-          (answer) => {
-            if (!live) return
-            setHeld({ at: key, value: answer, readAt: Date.now() })
-            setProblem(null)
-          },
-          (failure: unknown) => {
-            if (!live) return
-            setProblem({
-              at: key,
-              message: failureMessage(failure),
-              refused: failureCode(failure) === 'PERMISSION_DENIED'
-            })
-          }
-        ),
-      ATTENTION_READ_CADENCE_MS
-    )
+    const cadence = readOnCadence(() => {
+      const askedAt = Date.now()
+      return ask(read).then(
+        (answer) => {
+          if (!live) return
+          setHeld({ at: key, value: answer, readAt: askedAt })
+          setProblem(null)
+        },
+        (failure: unknown) => {
+          if (!live) return
+          setProblem({
+            at: key,
+            message: failureMessage(failure),
+            refused: failureCode(failure) === 'PERMISSION_DENIED'
+          })
+        }
+      )
+    }, ATTENTION_READ_CADENCE_MS)
     cadence.now()
     return () => {
       live = false
@@ -101,17 +101,18 @@ export function useRead<T>(key: string, enabled: boolean, read: () => Promise<T>
 }
 
 /**
- * Whether a read made at `readAt` may still be taken for how things are: true until it is
- * `FRESH_FOR_MS` old, and false from then on, with no read of a later time needed to say so.
+ * Whether a read requested at `readAt` may still be taken for how things are: true until it is
+ * `FRESH_FOR_MS` old, and false from then on, with no read of a later time needed to say so. The
+ * age is counted at each render; the timer only makes the render that comes when the read ages out.
  */
 export function useFresh(readAt: number | null): boolean {
-  const [now, setNow] = useState(() => Date.now())
+  const [, setTurn] = useState(0)
   useEffect(() => {
     if (readAt === null) return undefined
     const left = readAt + FRESH_FOR_MS - Date.now()
     const timer = setTimeout(
       () => {
-        setNow(Date.now())
+        setTurn((turn) => turn + 1)
       },
       Math.max(left, 0) + 1
     )
@@ -119,5 +120,6 @@ export function useFresh(readAt: number | null): boolean {
       clearTimeout(timer)
     }
   }, [readAt])
-  return readAt !== null && now - readAt <= FRESH_FOR_MS
+  // eslint-disable-next-line react-hooks/purity -- a read's age is the present time's, and the timer renders again
+  return readAt !== null && Date.now() - readAt <= FRESH_FOR_MS
 }
