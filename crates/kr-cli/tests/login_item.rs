@@ -1922,7 +1922,7 @@ mod written {
         assert!(item.contains(&whole), "{item}");
         let host = help(&["host", "--help"]);
         assert!(
-            host.contains(&format!("login-item {opening} startup")),
+            host.contains(&format!("login-item {opening} linger")),
             "the host's list keeps the one line: {host}"
         );
     }
