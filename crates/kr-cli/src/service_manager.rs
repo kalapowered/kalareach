@@ -1029,6 +1029,21 @@ pub fn install(
     if boot {
         expected = expected.with_boot();
     }
+    // Before a unit is written or enabled: a program, or a folder above it or above the unit, that
+    // another account can write would get that account's own program started as this user.
+    #[cfg(target_os = "linux")]
+    {
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .filter(|home| home.is_absolute());
+        crate::writers::refuse_unit(
+            Path::new(&expected.program),
+            &expected.path,
+            home.as_deref(),
+            kr_ipc::paths::current_uid(),
+        )
+        .map_err(CliError::Usage)?;
+    }
     let record = Record::read(environment).map_err(CliError::Usage)?;
     if let Some(record) = &record
         && record.path != expected.path
@@ -1054,7 +1069,9 @@ pub fn install(
         (State::Matches | State::Unrecorded, _) => {}
         (State::Missing, _) => {
             if let Some(parent) = expected.path.parent() {
-                std::fs::create_dir_all(parent).map_err(|error| {
+                // Made for this user alone, so that the folders this command makes pass the
+                // check of who can write them when it runs again.
+                kr_ipc::paths::create_dir_all_owner_only(parent).map_err(|error| {
                     CliError::Ipc(kr_ipc::IpcError::io("create", parent, error))
                 })?;
             }
