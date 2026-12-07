@@ -9,7 +9,7 @@
 
 import type { SessionListResult } from '@kalareach/protocol'
 
-import type { HostContact, HostRow } from '../../host/port'
+import { failureMessage, type HostContact, type HostRow } from '../../host/port'
 import { describeElapsed } from '../../model/attention'
 import { clockTime } from '../../pairing/words'
 
@@ -24,6 +24,7 @@ export type StatusKind =
   | 'closing'
   | 'closed'
   | 'connected'
+  | 'refused'
   | 'offline'
 
 /** One status: its words and its kind. */
@@ -74,25 +75,75 @@ export function offlineWords(contact: HostContact | null | undefined, nowMs: num
 }
 
 /**
- * How a computer stands, from what this phone holds: the connection's contact with it, whether the
- * paired-host list says it is in contact, and whether the connection to the computer in use is up.
- * A computer that nothing has been heard of has no state, and no word is drawn for it.
+ * How a computer stands, from what this phone holds of it.
+ *
+ * `live` says that the connection is to this very computer, and only then are the connection's
+ * facts its own: a connection to another computer says nothing of it. Offline is said only where a
+ * loss of contact is known, never for a connection that is still being made; a computer that
+ * answered and refused is Refused, never Connected; and a computer that nothing has been heard of
+ * has no state, so no word is drawn for it.
  */
 export function computerState(input: {
-  readonly inUse: boolean
+  readonly live: boolean
   readonly connected: boolean | null | undefined
-  readonly inContact: boolean | null
   readonly contact: HostContact | null | undefined
+  readonly row: Pick<HostRow, 'in_contact' | 'refusal'> | null
   readonly nowMs: number
 }): Status | null {
-  if (input.contact?.state === 'out_of_contact') {
-    return { kind: 'offline', words: offlineWords(input.contact, input.nowMs) }
+  const { contact, row } = input
+  if (contact?.state === 'out_of_contact') {
+    return { kind: 'offline', words: offlineWords(contact, input.nowMs) }
   }
-  if (input.inUse && input.connected === true) return { kind: 'connected', words: 'Connected' }
-  if (input.inUse && input.connected === false) return { kind: 'offline', words: 'Offline' }
-  if (input.inContact === true) return { kind: 'connected', words: 'Connected' }
-  if (input.inContact === false) return { kind: 'offline', words: 'Offline' }
+  if (contact?.state === 'refused') return { kind: 'refused', words: 'Refused' }
+  if (input.live) {
+    return contact?.state === 'in_contact' || input.connected === true
+      ? { kind: 'connected', words: 'Connected' }
+      : null
+  }
+  // A computer the connection is not to: the pairing list says what native code last saw of it.
+  if (row?.refusal !== undefined) return { kind: 'refused', words: 'Refused' }
+  if (row?.in_contact === false) return { kind: 'offline', words: 'Offline' }
+  if (row?.in_contact === true) return { kind: 'connected', words: 'Connected' }
   return null
+}
+
+/** The host's own words for a refusal, where one is held of a computer; null when it said none. */
+export function refusalLine(
+  contact: HostContact | null | undefined,
+  row: Pick<HostRow, 'refusal'> | null
+): string | null {
+  if (contact?.state === 'refused') return failureMessage(contact.refusal)
+  return row?.refusal ?? null
+}
+
+/**
+ * Whether this phone is still reaching a computer: the connection is to it, no session is up, and
+ * nothing has ended the try. That is no loss and no refusal, and no pill says either.
+ */
+export function stillReaching(
+  live: boolean,
+  connected: boolean | null | undefined,
+  contact: HostContact | null | undefined
+): boolean {
+  return live && connected !== true && (contact === null || contact === undefined || contact.state === 'unknown')
+}
+
+/**
+ * The first group of a computer's mark, where another paired computer has the same name, so that two
+ * computers with one name are told apart where the name stands; null where the name is its own.
+ */
+export function markNote(
+  host: Pick<HostRow, 'name' | 'mark'>,
+  paired: readonly Pick<HostRow, 'name' | 'mark'>[]
+): string | null {
+  const name = host.name.trim().toLowerCase()
+  const same = paired.filter((each) => each.name.trim().toLowerCase() === name)
+  return same.length > 1 ? (host.mark.split('-')[0] ?? null) : null
+}
+
+/** When the list was read, in the one quiet line that says so. */
+export function listReadWords(ageMs: number): string {
+  return `The list was read ${describeElapsed(ageMs)} ago.`
 }
 
 /** What a computer's operating system is called, as a person says it. */
