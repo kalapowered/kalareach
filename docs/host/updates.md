@@ -293,7 +293,8 @@ kr host update --automatic                   # what a scheduler of your own runs
 With no `--archive`, `kr host update` reads the update channel that `updates.source` in the
 default environment's configuration document names, and updates to the newest release the channel
 signs for this system, with every check an archive gets. A document with no `updates.source` has no
-channel: the command says so and names `--archive`. The channel is a folder of The Update
+channel: the command says so and names `--archive`, except in a tester build, which reads the
+pointer that [The tester update](tester-update.md) describes. The channel is a folder of The Update
 Framework's signed metadata (`metadata/`) and the releases it lists (`targets/`), served over
 `https`, or over `http` on this machine. This host reads it with the root it already holds, so a
 channel can offer a release only if the keys of that root signed it.
