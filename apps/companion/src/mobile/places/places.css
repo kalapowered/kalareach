@@ -1,0 +1,372 @@
+/*
+ * The sessions place and the computers place.
+ *
+ * Colour comes from the status tokens where the look gives them, and from the present tokens where
+ * it does not. A state is never told by its colour alone: every status has its words. An offline
+ * computer is a calm grey with a hollow dot and is never drawn in the colours of a failure.
+ * Every transition is between 120 and 200 ms.
+ */
+
+.pl-place {
+  display: grid;
+  gap: var(--gap-4);
+}
+
+/* ---- Status -------------------------------------------------------------------------------- */
+
+.pl-status {
+  --pl-bg: var(--subtle);
+  --pl-text: var(--muted);
+  --pl-dot: var(--control-line);
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 0.4em;
+  padding: 0.2rem 0.7rem;
+  border-radius: 999px;
+  background: var(--pl-bg);
+  color: var(--pl-text);
+  font-size: var(--text-caption, 0.8125rem);
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.pl-dot {
+  inline-size: 0.5em;
+  block-size: 0.5em;
+  border-radius: 50%;
+  background: var(--pl-dot);
+}
+
+.pl-status[data-status='needs'] {
+  --pl-bg: var(--status-needs-bg, var(--warning-soft));
+  --pl-text: var(--status-needs-text, var(--warning));
+  --pl-dot: var(--status-needs-dot, var(--danger));
+}
+
+.pl-status[data-status='working'],
+.pl-status[data-status='connected'] {
+  --pl-bg: var(--status-working-bg, var(--success-soft));
+  --pl-text: var(--status-working-text, var(--success));
+  --pl-dot: var(--status-working-dot, var(--success));
+}
+
+.pl-status[data-status='live'] {
+  --pl-dot: var(--success);
+}
+
+.pl-status[data-status='closed'] {
+  --pl-text: var(--faint);
+}
+
+.pl-status[data-status='offline'] {
+  --pl-bg: var(--status-offline-bg, var(--subtle));
+  --pl-text: var(--status-offline-text, var(--faint));
+  --pl-dot: var(--status-offline-dot, var(--control-line));
+}
+
+/* Hollow: nothing is claimed beyond the words. */
+.pl-status[data-status='closed'] .pl-dot,
+.pl-status[data-status='offline'] .pl-dot {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--pl-dot);
+}
+
+/* ---- Headings, tiles and the lines of a row ------------------------------------------------ */
+
+.pl-group {
+  display: grid;
+  gap: var(--gap-2);
+}
+
+.pl-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--gap-2);
+  margin: var(--gap-2) var(--gap-1) 0;
+  font-size: var(--text-body, 1.0625rem);
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.pl-heading-name {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.pl-tile {
+  display: grid;
+  flex: none;
+  place-items: center;
+  inline-size: 2.5rem;
+  block-size: 2.5rem;
+  border-radius: var(--radius-control, 12px);
+  background: var(--subtle);
+  color: var(--muted);
+}
+
+[data-status='needs'] > .pl-tile,
+[data-status='working'] > .pl-tile,
+[data-status='live'] > .pl-tile,
+[data-status='connected'] .pl-tile {
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+[data-status='needs'] > .pl-tile {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
+.pl-body {
+  display: grid;
+  flex: 1 1 0;
+  gap: 0.15rem;
+  min-inline-size: 0;
+}
+
+.pl-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--gap-1) var(--gap-2);
+}
+
+.pl-title {
+  flex: 1 1 10ch;
+  min-inline-size: 0;
+  font-size: var(--text-body, 1.0625rem);
+  font-weight: 600;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.pl-label {
+  color: var(--muted);
+  font-size: var(--text-caption, 0.8125rem);
+  font-weight: 600;
+}
+
+.pl-second,
+.pl-activity,
+.pl-meta {
+  color: var(--muted);
+  font-size: var(--text-caption, 0.8125rem);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.pl-meta {
+  color: var(--faint);
+}
+
+/* On its own line: a line that is out of date is read apart from the text it is about. */
+.pl-note {
+  display: block;
+  color: var(--faint);
+}
+
+/* ---- Session rows -------------------------------------------------------------------------- */
+
+.pl-list {
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card, 16px);
+  background: var(--raised);
+  list-style: none;
+}
+
+.pl-list > li + li {
+  border-top: 1px solid var(--line);
+}
+
+/* The row is the phone's own row, so the place it holds in a list is kept; what it draws is here. */
+.m-row.pl-row {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--gap-3);
+  padding: var(--gap-3) var(--gap-4);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  transition: background-color var(--press) var(--ease-out);
+}
+
+.m-row.pl-row:active {
+  background: var(--subtle);
+  transform: none;
+}
+
+.m-row.pl-row:focus-visible {
+  outline-offset: -2px;
+}
+
+/* Out of contact: muted, and the same row otherwise. */
+.pl-row[data-status='offline'] .pl-title {
+  color: var(--muted);
+}
+
+.pl-row[data-status='offline'] .pl-tile {
+  opacity: 0.7;
+}
+
+.pl-offline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gap-2);
+  padding: var(--gap-4);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card, 16px);
+  background: var(--raised);
+}
+
+.pl-offline-title {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-body, 1.0625rem);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+/* ---- Computer cards ------------------------------------------------------------------------ */
+
+.pl-cards {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--gap-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.pl-card {
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card, 16px);
+  background: var(--raised);
+}
+
+.pl-card[data-status='offline'] .pl-title {
+  color: var(--muted);
+}
+
+.pl-card[data-status='offline'] .pl-tile {
+  opacity: 0.7;
+}
+
+.pl-card-top {
+  display: flex;
+  align-items: stretch;
+}
+
+.pl-card-main {
+  display: flex;
+  flex: 1 1 0;
+  align-items: flex-start;
+  gap: var(--gap-3);
+  min-inline-size: 0;
+  padding: var(--gap-3) var(--gap-2) var(--gap-3) var(--gap-4);
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+}
+
+.pl-card-press {
+  cursor: pointer;
+  transition: background-color var(--press) var(--ease-out);
+  -webkit-tap-highlight-color: transparent;
+}
+
+.pl-card-press:active {
+  background: var(--subtle);
+}
+
+.pl-more {
+  display: grid;
+  flex: none;
+  place-items: center;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition: background-color var(--press) var(--ease-out);
+  -webkit-tap-highlight-color: transparent;
+}
+
+.pl-more:active {
+  background: var(--subtle);
+}
+
+.pl-card-main:focus-visible,
+.pl-more:focus-visible,
+.pl-link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.pl-details {
+  display: grid;
+  gap: var(--gap-2);
+  padding: var(--gap-3) var(--gap-4) var(--gap-4);
+  border-top: 1px solid var(--line);
+}
+
+.pl-fact {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.9375rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.pl-ask {
+  display: grid;
+  gap: var(--gap-3);
+}
+
+.pl-ask-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--gap-2);
+}
+
+.pl-pair .btn {
+  inline-size: 100%;
+  border-radius: var(--radius-control, 12px);
+}
+
+/* ---- A quiet row: the voice entry and the kept drafts ------------------------------------- */
+
+.pl-link {
+  inline-size: 100%;
+  padding: var(--gap-2) var(--gap-4);
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-weight: 600;
+  text-align: start;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.pl-link:active {
+  opacity: 0.6;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .m-row.pl-row,
+  .pl-card-press,
+  .pl-more {
+    transition: none;
+  }
+}

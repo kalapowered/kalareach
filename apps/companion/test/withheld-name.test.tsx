@@ -9,6 +9,7 @@
 
 import { describe, expect, it } from 'vitest'
 import { render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 
 import type { EnvironmentListResult } from '@kalareach/protocol'
 
@@ -63,6 +64,34 @@ function asOwnerNamed(name: string): HostPort {
 }
 
 /** The line that says what an environment runs on and as whom. */
+/** The same host with one paired computer in use, which is where a phone says its system. */
+function withAComputerInUse(port: HostPort): HostPort {
+  return {
+    ...port,
+    pairingView: async () => ({
+      ...(await port.pairingView()),
+      hosts: [
+        {
+          reference: 'studio-reference',
+          in_use: true,
+          name: 'studio',
+          mark: '3fa9-1c07-b2e4-77ab',
+          owner: false,
+          authority: 'view sessions',
+          grant_expires_at_ms: null,
+          in_contact: null
+        }
+      ]
+    })
+  }
+}
+
+/** The line of a computer's details that names its system and account, on a phone. */
+async function phoneEnvironmentLine(): Promise<string> {
+  await userEvent.click(await screen.findByTestId('computer-details-toggle'))
+  return environmentLine()
+}
+
 async function environmentLine(): Promise<string> {
   const line = await screen.findByText(/^macos · aarch64 · /)
   return line.textContent ?? ''
@@ -82,11 +111,11 @@ describe('an account name the host withholds (KR-REQ-23.25)', () => {
 
   it('is said to be withheld on a phone, and the host record is not shown', async () => {
     render(
-      <AppProvider port={asPairedDevice()}>
+      <AppProvider port={withAComputerInUse(asPairedDevice())}>
         <MobileHosts surface="ios" />
       </AppProvider>
     )
-    const line = await environmentLine()
+    const line = await phoneEnvironmentLine()
     expect(line).toBe('macos · aarch64 · account name withheld')
     expect(line).not.toContain('bytes')
   })
@@ -146,11 +175,11 @@ describe("the owner's own reading (KR-REQ-23.25)", () => {
 
   it('shows the account name in full on a phone', async () => {
     render(
-      <AppProvider port={asOwner()}>
+      <AppProvider port={withAComputerInUse(asOwner())}>
         <MobileHosts surface="android" />
       </AppProvider>
     )
-    expect(await environmentLine()).toBe('macos · aarch64 · rs')
+    expect(await phoneEnvironmentLine()).toBe('macos · aarch64 · rs')
   })
 
   it("shows an owner's account as it came, even one called by the record's text", async () => {

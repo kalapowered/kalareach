@@ -440,12 +440,8 @@ describe("the phone's session list shows each session's description", () => {
     )
     await waitFor(() => {
       expect(
-        [...document.querySelectorAll('.m-row-detail')].map((row) => row.textContent)
-      ).toEqual([
-        'Claude Code · Live · 2 views attached',
-        'Codex · Live · 1 view attached',
-        'Live · 0 views attached'
-      ])
+        [...document.querySelectorAll('.pl-meta')].map((row) => row.textContent)
+      ).toEqual(['Claude Code · 2 views attached', 'Codex · 1 view attached', '0 views attached'])
     })
   })
 
@@ -474,12 +470,8 @@ describe("the phone's session list shows each session's description", () => {
     )
     await waitFor(() => {
       expect(
-        [...document.querySelectorAll('.m-row-detail')].map((each) => each.textContent)
-      ).toEqual([
-        'Claude Code · Live · 2 views attached',
-        'Shell · Live · 2 views attached',
-        'Live · 2 views attached'
-      ])
+        [...document.querySelectorAll('.pl-meta')].map((each) => each.textContent)
+      ).toEqual(['Claude Code · 2 views attached', 'Shell · 2 views attached', '2 views attached'])
     })
   })
 })

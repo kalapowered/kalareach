@@ -684,7 +684,7 @@ describe('a guest, whose pairing holds no view of any session (KR-REQ-25.28)', (
 
     const shared = await screen.findByTestId('shared-with-you')
     expect(within(shared).getByText('Session 3 · Studio')).toBeInTheDocument()
-    expect(await screen.findByRole('heading', { name: 'On this host' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'On this computer' })).toBeInTheDocument()
     expect(screen.getByText('Session 1')).toBeInTheDocument()
     expect(screen.queryByText('Nothing is shared with this phone.')).toBeNull()
   })
@@ -716,7 +716,7 @@ describe('a guest, whose pairing holds no view of any session (KR-REQ-25.28)', (
     expect(await screen.findByText('The sessions could not be read')).toBeInTheDocument()
     expect(screen.queryByText('Nothing is shared with this phone.')).toBeNull()
     // The host told this device nothing of its sessions, so the screen does not say there are none.
-    expect(screen.queryByText('No sessions on this host.')).toBeNull()
+    expect(screen.queryByText('No sessions on this computer.')).toBeNull()
   })
 })
 
@@ -778,7 +778,7 @@ describe('a host that does not know the read (KR-REQ-18.13)', () => {
     // With nothing shared to list, a guest's refusal stays the failure it was before shares existed.
     expect(await screen.findByText('The sessions could not be read')).toBeInTheDocument()
     expect(screen.queryByText('Nothing is shared with this phone.')).toBeNull()
-    expect(screen.queryByText('No sessions on this host.')).toBeNull()
+    expect(screen.queryByText('No sessions on this computer.')).toBeNull()
   })
 })
 
