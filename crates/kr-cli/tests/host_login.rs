@@ -1284,7 +1284,9 @@ fn a_program_in_a_folder_that_others_can_write_gets_no_unit_and_no_enable() {
     fs::create_dir_all(&bin).expect("a folder for a kr");
     let kr = kr_in(&bin);
     fs::set_permissions(&bin, fs::Permissions::from_mode(0o777)).expect("a mode");
-    let refused = world.kr_at(&kr, &["host", "startup", "--set", "service", "--boot"], &[]);
+    // The plain service start: the check is the same for the unit that starts at boot, but this
+    // host has not made its first start, so the boot choice would be refused for its keys first.
+    let refused = world.kr_at(&kr, &["host", "startup", "--set", "service"], &[]);
     assert!(
         !refused.success && refused.said.contains("can be written by any account"),
         "a program that another account can replace is refused: {}",
