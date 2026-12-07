@@ -41,7 +41,7 @@ fn unreadable(environment: EnvironmentId, why: &Shown) -> CliError {
 }
 
 /// Every environment whose state this host's store records, and this host's own.
-fn environments(
+pub(super) fn environments(
     paths: &HostPaths,
     store: Option<&Store>,
 ) -> Result<Vec<(EnvironmentId, EnvironmentPaths)>> {
