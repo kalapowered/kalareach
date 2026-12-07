@@ -21,6 +21,11 @@ invitation is issued, and the verification value before the device is approved. 
 the controlling terminal, not from standard input. On a host that has an owner, an owner device
 confirms each step, and the run waits for it, as the plain commands do.
 
+A run that was ended from the keyboard leaves its invitation open until its five minutes pass. The
+next run finds it, says so, and asks whether to end it and make a new one; it never leaves two
+open, and it never approves an invitation that it did not issue itself. A run notes its invitation
+in the host's runtime folder, which a host restart empties, as it ends every open invitation.
+
 When an invitation ends without a pairing because its time ran out, the run says so and asks
 whether to make a new one. A new invitation is issued only after the old one has ended: an
 invitation the host still holds open past its time is withdrawn first. The old invitation's
