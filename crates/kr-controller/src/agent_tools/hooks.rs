@@ -47,19 +47,29 @@ use crate::catalogue::native_bridge::json;
 /// The events whose hook this host installs for Claude Code, each with the time limit, in seconds,
 /// that its element carries: the session's end is cut at 1 second and every other event at 5.
 ///
-/// This is the one place that names the hooked events. Codex gets a table of its own.
+/// This is the one place that names the hooked events, and it holds exactly the events that the
+/// hook command maps to a state: a notice is not one, so no hook runs for it. Codex gets a table
+/// of its own.
+///
+/// A live run of the agent drove `PermissionRequest`, `PostToolUse`, `UserPromptSubmit`, `Stop`,
+/// `Interrupt` and `SessionEnd`. The five marked `not driven` are events the agent lists but that
+/// no run has made fire yet.
 const CLAUDE_CODE_EVENTS: &[(&str, u32)] = &[
     ("PermissionRequest", 5),
+    // Not driven.
     ("PermissionDenied", 5),
     ("PostToolUse", 5),
+    // Not driven.
     ("PostToolUseFailure", 5),
+    // Not driven.
     ("Elicitation", 5),
+    // Not driven.
     ("ElicitationResult", 5),
     ("UserPromptSubmit", 5),
     ("Stop", 5),
     ("Interrupt", 5),
+    // Not driven.
     ("StopFailure", 5),
-    ("Notification", 5),
     ("SessionEnd", 1),
 ];
 
