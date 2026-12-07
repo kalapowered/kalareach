@@ -110,6 +110,16 @@ pub enum Admission {
         /// What the host records for the notification that opened it.
         suppression: PushSuppression,
     },
+    /// Send nothing and open no update, because an agent's signal went past the half of the
+    /// allowance it may use and no update window is open to join.
+    ///
+    /// A signal never opens an update: an update leaves without a token, so a signal that could
+    /// open one would take more than its half. The request is still recorded, and the pending work
+    /// is still on the host.
+    Withheld {
+        /// Which allowance was short.
+        reason: PushSuppressionReason,
+    },
 }
 
 impl Budget {
@@ -197,8 +207,8 @@ impl Budget {
     /// A signal may use at most half of each bucket: it is admitted only while, after its own
     /// token, each bucket still holds at least half its capacity, so that an approval or a question
     /// always finds the other half. A signal the reserve refuses spends nothing, where an
-    /// over-limit approval or question is charged, and takes the collapse path every refused
-    /// notification takes.
+    /// over-limit approval or question is charged. It may join an update window that is already
+    /// open, and it never opens one: the answer is never [`Admission::OpenUpdate`].
     pub fn admit_signal(
         &mut self,
         now_ms: u64,
@@ -240,6 +250,9 @@ impl Budget {
             return Admission::Collapse {
                 suppression: self.suppression(update, reason),
             };
+        }
+        if reserve == Reserve::Half {
+            return Admission::Withheld { reason };
         }
         let update = fresh_update();
         self.collapse_into = Some(update);
@@ -340,7 +353,12 @@ mod tests {
         let half = (FREE_PUSH_BURST / 2) as usize;
         let mut sent = 0;
         for _ in 0..(FREE_PUSH_BURST * 2) {
-            if budget.admit_signal(0, || update(1)) == Admission::Send {
+            let decision = budget.admit_signal(0, || update(1));
+            assert!(
+                matches!(decision, Admission::Send | Admission::Withheld { .. }),
+                "a signal never opens an update and none was open to join: {decision:?}"
+            );
+            if decision == Admission::Send {
                 sent += 1;
             }
         }
@@ -357,6 +375,43 @@ mod tests {
                 "an approval or a question still has push {index} of its half"
             );
         }
+    }
+
+    /// A signal the reserve refuses may join an update that an approval or a question opened, and
+    /// it never opens one: an update leaves with no token, so one a signal opened would be a push
+    /// past the signals' half.
+    #[test]
+    fn a_refused_signal_joins_an_open_update_and_opens_none() {
+        // With no update open: signals send up to their half, and the first one past it is
+        // withheld and opens nothing, as is the next one. The count of tries is bound.
+        let mut budget = Budget::fresh(0);
+        let mut withheld = 0;
+        for _ in 0..=(FREE_PUSH_BURST * 2) {
+            let decision = budget.admit_signal(0, || update(1));
+            assert!(
+                !matches!(decision, Admission::OpenUpdate { .. }),
+                "a signal opens no update: {decision:?}"
+            );
+            if matches!(decision, Admission::Withheld { .. }) {
+                withheld += 1;
+            }
+        }
+        assert!(withheld >= 2, "the signals past their half are withheld");
+        // With an update open that an approval opened: a refused signal joins it.
+        let mut budget = Budget::fresh(0);
+        let mut opened = None;
+        for _ in 0..=(FREE_PUSH_BURST * 2) {
+            if let Admission::OpenUpdate { update: id, .. } = budget.admit(0, || update(7)) {
+                opened = Some(id);
+                break;
+            }
+        }
+        assert_eq!(opened, Some(update(7)), "approvals past the burst open it");
+        let joined = budget.admit_signal(1_000, || update(8));
+        assert!(
+            matches!(joined, Admission::Collapse { .. }),
+            "a signal joins the window that is open: {joined:?}"
+        );
     }
 
     #[test]

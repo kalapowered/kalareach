@@ -1511,9 +1511,22 @@ impl Producer {
 
         let (identifier, suppression) = match decision {
             Admission::Send => (notification_id, None),
-            Admission::Collapse { suppression } => {
+            Admission::Collapse { .. } | Admission::Withheld { .. } => {
                 // Nothing is sent, and the request is still retained: section 16's *the host
-                // retains every request and reports suppression locally* is this row.
+                // retains every request and reports suppression locally* is this row. A withheld
+                // signal has no update to name, so its row carries no suppression and says why.
+                let (suppression, detail) = match decision {
+                    Admission::Collapse { suppression } => (
+                        Some(suppression),
+                        "the destination is over this host's own rate policy, so this \
+                         collapsed into an attention update",
+                    ),
+                    _ => (
+                        None,
+                        "an agent's signal is past the half of the allowance that signals \
+                         may use, so nothing was sent and no attention update was opened",
+                    ),
+                };
                 return Ok(Some((
                     DeliveryRecord {
                         notification_id,
@@ -1528,12 +1541,8 @@ impl Producer {
                         expires_at_ms: notice.expires_at_ms,
                         admitted_at_ms: TimestampMs::new(now_ms),
                         attempts: 0,
-                        suppression: Some(suppression),
-                        detail: Some(
-                            "the destination is over this host's own rate policy, so this \
-                             collapsed into an attention update"
-                                .to_owned(),
-                        ),
+                        suppression,
+                        detail: Some(detail.to_owned()),
                         dispatched: false,
                     },
                     Some(budget.stored()),
@@ -4017,13 +4026,23 @@ mod tests {
 
     /// A waiting agent raised with the host's table's product name, as the worker's record gives it.
     fn raise_agent_waiting(attention: &mut Attention, sequence: u64, wall_ms: u64) {
+        raise_agent_waiting_in(attention, session(1), sequence, wall_ms);
+    }
+
+    /// The same, in one named session.
+    fn raise_agent_waiting_in(
+        attention: &mut Attention,
+        in_session: SessionId,
+        sequence: u64,
+        wall_ms: u64,
+    ) {
         attention
             .apply(
                 &SourceEvent::new(
-                    EventCursor::in_session(session(1), AttentionSource::HostEvents, sequence),
+                    EventCursor::in_session(in_session, AttentionSource::HostEvents, sequence),
                     TimestampMs::new(wall_ms),
                     EventKind::AgentWaiting {
-                        session_id: session(1),
+                        session_id: in_session,
                         pid: 41,
                         start_value: 9,
                         source: "aa".to_owned(),
@@ -4194,6 +4213,89 @@ mod tests {
             for name in planted {
                 assert!(!notice.contains(name), "{program}: {name:?} in {notice}");
             }
+        }
+    }
+
+    /// Agents' signals may take half of a phone's burst allowance and no more, however many
+    /// sessions signal, and every push that leaves counts: a send and an attention update alike.
+    /// An approval finds the other half whole.
+    #[test]
+    fn signals_of_many_sessions_leave_a_phone_no_more_than_their_half_of_its_burst() {
+        let half = usize::try_from(kr_protocol::push::FREE_PUSH_BURST / 2).expect("a small burst");
+        let mut producer = producer();
+        let phones = two_phones(&mut producer);
+        let mut attention = store();
+        let view = PrivacyView {
+            generation: 0,
+            private: false,
+        };
+        // One wait for each of a bounded number of sessions, all at one moment: past the half.
+        let sessions = u8::try_from(2 * half + 2).expect("a few sessions");
+        for byte in 1..=sessions {
+            raise_agent_waiting_in(&mut attention, session(byte), 1, NOON);
+        }
+        producer
+            .take_from_attention(
+                &mut attention,
+                &|_| true,
+                &Everything(BTreeSet::new()),
+                SCOPE,
+                view,
+                NOON,
+            )
+            .expect("a take");
+        // What leaves for a phone is a row with a request to send, whatever kind of push it is.
+        let leaving = |producer: &Producer, phone: &DestinationRecord, alert: PushAlert| {
+            producer
+                .journal()
+                .deliveries()
+                .expect("a read")
+                .iter()
+                .filter(|delivery| delivery.destination_id == phone.id)
+                .filter_map(|delivery| delivery.content.as_deref())
+                .filter(|content| {
+                    let request: PushDeliveryRequest =
+                        serde_json::from_slice(content).expect("a push request");
+                    request.hints.alert == alert
+                })
+                .count()
+        };
+        for phone in &phones {
+            let waits = leaving(&producer, phone, PushAlert::SessionNeedsAttention);
+            let updates = leaving(&producer, phone, PushAlert::AttentionUpdate);
+            assert_eq!(
+                waits + updates,
+                half,
+                "the pushes that leave for {} are the signals' half, an update included",
+                phone.id
+            );
+        }
+        // Approvals keep their half: each one leaves as itself and none is collapsed.
+        for number in 1..=half {
+            raise_approval(
+                &mut attention,
+                u64::try_from(number).expect("a small number"),
+                NOON,
+                &format!("req-{number}"),
+            );
+        }
+        producer
+            .take_from_attention(
+                &mut attention,
+                &|_| true,
+                &Everything(BTreeSet::new()),
+                SCOPE,
+                view,
+                NOON,
+            )
+            .expect("a take");
+        for phone in &phones {
+            assert_eq!(
+                leaving(&producer, phone, PushAlert::ApprovalWaiting),
+                half,
+                "every approval finds its place on {}",
+                phone.id
+            );
         }
     }
 
