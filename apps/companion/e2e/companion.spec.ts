@@ -2229,6 +2229,8 @@ test.describe("the phone's room for its terminal", () => {
         const field = page.getByLabel('Message this session')
         const send = page.getByRole('button', { name: 'Send', exact: true })
         const reason = page.locator('.m-composer .m-hint', { hasText: 'no confirmed outcome yet' })
+        // With the field empty and a turn running, Stop takes Send's place: a word brings Send back.
+        await field.fill('keep going')
         await expect(send).toBeDisabled()
         await expect(field).toHaveAttribute('aria-describedby', (await reason.getAttribute('id')) ?? 'no reason')
         // Down to the composer, as a person scrolls: the composer's own scroll stays where it starts.
@@ -3065,6 +3067,8 @@ test.describe("moving a raw view's window", () => {
       if (element !== null) getSelection()?.selectAllChildren(element)
     })
     await drag(page, terminal, 60)
+    // Where the window lies is told in the tray, behind the key row's last control.
+    await page.getByRole('button', { name: 'More keys and options' }).click()
     await expect(page.getByTestId('terminal-position')).toContainText('Showing the history')
     expect(await page.evaluate(() => (window as unknown as { started: unknown }).started)).toEqual({
       selections: 0,
@@ -3123,12 +3127,17 @@ test.describe("moving a raw view's window", () => {
       await page.getByRole('tab', { name: 'Terminal' }).click()
       const terminal = page.getByTestId('mobile-terminal')
       await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
-      // View mode, where a view opens: the drag moves the window.
+      // View mode, where a view opens: the tray says that the drag moves the window, and the drag does.
+      const more = page.getByRole('button', { name: 'More keys and options' })
+      await more.click()
       await expect(
         page.getByText('View: drag to move around the session, pinch to make the text larger or smaller.')
       ).toBeVisible()
+      await page.keyboard.press('Escape')
       await drag(page, terminal, 60)
+      await more.click()
       await expect(page.getByTestId('terminal-position')).toContainText('Showing the history')
+      await page.keyboard.press('Escape')
       await expect(terminal).toContainText('$ echo earlier')
       await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
       await page.screenshot({ path: shotFor(`terminal-pan-08.75-phone-320-${theme}`), fullPage: true })
