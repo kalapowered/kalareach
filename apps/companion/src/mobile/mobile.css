@@ -108,6 +108,10 @@
   font-size: var(--text-small);
 }
 
+:root:is([data-surface='ios'], [data-surface='android']) :is(.segmented button, .filter) {
+  font-size: var(--text-body);
+}
+
 /* ---- Chrome ---------------------------------------------------------------------------------- */
 
 /*
