@@ -16,7 +16,8 @@
 //! the descriptor that the session published, and the one connection and the call share a bound of
 //! half a second. The command never searches for a session.
 
-use std::io::{Read as _, Write as _};
+use std::collections::BTreeMap;
+use std::io::Read as _;
 use std::time::Duration;
 
 use kr_ipc::paths::{EnvironmentPaths, HostPaths};
@@ -28,7 +29,6 @@ use kr_protocol::signal::{
 };
 use kr_protocol::worker::WorkerDescriptor;
 use serde::Deserialize;
-use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
 use crate::bind::{self, Bound};
@@ -196,7 +196,7 @@ struct Input {
     #[serde(default, deserialize_with = "text")]
     tool_name: Option<String>,
     #[serde(default)]
-    tool_input: Option<Value>,
+    tool_input: Option<Json>,
     #[serde(default, deserialize_with = "text")]
     elicitation_id: Option<String>,
     #[serde(default, deserialize_with = "text")]
@@ -282,9 +282,7 @@ const fn signal_agent(agent: HookAgent) -> SignalAgent {
 
 /// Prints the empty object that tells an agent the hook has no opinion.
 fn say_nothing() {
-    let mut out = std::io::stdout().lock();
-    let _ = out.write_all(b"{}\n");
-    let _ = out.flush();
+    crate::output::document(&crate::output::Document::new());
 }
 
 /// Reads the agent's input, up to [`INPUT_LIMIT`] bytes and for [`INPUT_BOUND`].
@@ -378,7 +376,7 @@ fn key_digest(agent: SignalAgent, wait: Wait, input: &Input) -> Digest256 {
             );
             absorb(
                 &mut hasher,
-                input.tool_input.as_ref().unwrap_or(&Value::Null),
+                input.tool_input.as_ref().unwrap_or(&Json::Null),
             );
         }
         Wait::Elicitation => {
@@ -395,40 +393,62 @@ fn key_digest(agent: SignalAgent, wait: Wait, input: &Input) -> Digest256 {
 
 /// Adds one field to a digest, with its length first, so that two fields never run together.
 fn put(hasher: &mut Sha256, bytes: &[u8]) {
-    hasher.update(u64::try_from(bytes.len()).unwrap_or(u64::MAX).to_be_bytes());
+    count(hasher, bytes.len());
     hasher.update(bytes);
 }
 
-/// Adds a JSON value to a digest in one form whatever the order of its object members.
-fn absorb(hasher: &mut Sha256, value: &Value) {
+/// A JSON value of an agent's input, read to be digested. The members of an object stand in the
+/// order of their names, so the order in which an agent wrote them changes nothing.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Json {
+    Null,
+    Flag(bool),
+    Whole(i64),
+    Large(u64),
+    Real(f64),
+    Text(String),
+    List(Vec<Json>),
+    Members(BTreeMap<String, Json>),
+}
+
+/// Adds how many there are of something to a digest.
+fn count(hasher: &mut Sha256, number: usize) {
+    hasher.update(u64::try_from(number).unwrap_or(u64::MAX).to_be_bytes());
+}
+
+/// Adds a JSON value to a digest, each kind of value under a mark of its own.
+fn absorb(hasher: &mut Sha256, value: &Json) {
     match value {
-        Value::Null => hasher.update([0]),
-        Value::Bool(flag) => hasher.update([1, u8::from(*flag)]),
-        Value::Number(number) => {
+        Json::Null => hasher.update([0]),
+        Json::Flag(flag) => hasher.update([1, u8::from(*flag)]),
+        Json::Whole(number) => {
             hasher.update([2]);
-            put(hasher, number.to_string().as_bytes());
+            hasher.update(number.to_be_bytes());
         }
-        Value::String(text) => {
+        Json::Large(number) => {
             hasher.update([3]);
+            hasher.update(number.to_be_bytes());
+        }
+        Json::Real(number) => {
+            hasher.update([4]);
+            hasher.update(number.to_bits().to_be_bytes());
+        }
+        Json::Text(text) => {
+            hasher.update([5]);
             put(hasher, text.as_bytes());
         }
-        Value::Array(items) => {
-            hasher.update([4]);
-            hasher.update(u64::try_from(items.len()).unwrap_or(u64::MAX).to_be_bytes());
+        Json::List(items) => {
+            hasher.update([6]);
+            count(hasher, items.len());
             for item in items {
                 absorb(hasher, item);
             }
         }
-        Value::Object(members) => {
-            hasher.update([5]);
-            hasher.update(
-                u64::try_from(members.len())
-                    .unwrap_or(u64::MAX)
-                    .to_be_bytes(),
-            );
-            let mut ordered: Vec<_> = members.iter().collect();
-            ordered.sort_by(|left, right| left.0.cmp(right.0));
-            for (name, member) in ordered {
+        Json::Members(members) => {
+            hasher.update([7]);
+            count(hasher, members.len());
+            for (name, member) in members {
                 put(hasher, name.as_bytes());
                 absorb(hasher, member);
             }
