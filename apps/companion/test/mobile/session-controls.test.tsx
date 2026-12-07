@@ -79,6 +79,13 @@ function longPress(send: HTMLElement): void {
   vi.useRealTimers()
 }
 
+/** Lets a submission that a press started reach the host's port: it awaits the draft's claim first. */
+async function settle(): Promise<void> {
+  await act(async () => {
+    await new Promise<void>((done) => setTimeout(done, 0))
+  })
+}
+
 describe("the phone's Send", () => {
   it('sends the text once on a tap, and a long press opens the panel and sends nothing', async () => {
     const submitted: string[] = []
@@ -93,9 +100,10 @@ describe("the phone's Send", () => {
     const send = screen.getByRole('button', { name: 'Send' })
 
     longPress(send)
+    await settle()
+    expect(submitted).toEqual([])
     expect(screen.getByRole('button', { name: 'Steer' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Queue' })).toBeInTheDocument()
-    expect(submitted).toEqual([])
 
     // A tap after it is a tap: the long press left nothing behind to swallow it.
     await person.click(send)
@@ -146,8 +154,8 @@ describe("the phone's Stop", () => {
     await open(undefined, (host) => {
       host.controls.records.endTurn(SESSION_MAIN)
     })
+    expect(screen.queryAllByTestId('composer-interrupt').length).toBe(0)
     expect(screen.getByRole('button', { name: 'Send' })).toBeInTheDocument()
-    expect(screen.queryByTestId('composer-interrupt')).toBeNull()
     expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull()
   })
 
@@ -172,7 +180,7 @@ describe("the phone's terminal control switch", () => {
     })
     await onTerminal(person)
     const control = screen.getByRole('switch', { name: 'Take control' })
-    expect(control).toHaveAttribute('aria-checked', 'false')
+    expect(control.getAttribute('aria-checked')).toBe('false')
     expect(control).not.toHaveAttribute('aria-busy')
 
     await person.click(control)
@@ -180,7 +188,7 @@ describe("the phone's terminal control switch", () => {
     await waitFor(() => {
       expect(control).toHaveAttribute('aria-busy', 'true')
     })
-    expect(control).toHaveAttribute('aria-checked', 'false')
+    expect(control.getAttribute('aria-checked')).toBe('false')
 
     act(() => {
       host.controls.terminalViews[0]?.grantControl()
@@ -316,6 +324,8 @@ describe('the keys of the row, on their own', () => {
     const { taps } = dock(true)
     const keys = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-key]'))
     expect(keys.length).toBeGreaterThan(ROW_KEYS.length)
+    // The state of both rows as a value first: no key of the row or of the tray is enabled.
+    expect(keys.filter((key) => !key.disabled).map((key) => key.dataset.key)).toEqual([])
     for (const key of keys) {
       expect(key).toBeDisabled()
       await person.click(key)
