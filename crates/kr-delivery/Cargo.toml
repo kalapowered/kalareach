@@ -38,6 +38,8 @@ uuid.workspace = true
 [dev-dependencies]
 # The test that stands the store in the interval its previous holder is letting go of its index.
 kr-flush = { workspace = true, features = ["testing"] }
+# The worker's own rows, which one case of the producer builds with the worker's table.
+kr-worker = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
 
 [lints]
