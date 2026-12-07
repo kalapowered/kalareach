@@ -910,6 +910,34 @@ pub fn write_prompt(writer: &mut impl std::io::Write, prompt: &Line) -> std::io:
     write!(writer, "{}", prompt.text)
 }
 
+/// Writes `text` on a copy of standard output's descriptor, and does nothing when the copy cannot
+/// be made or the write fails.
+///
+/// The copy is a file of its own: the library's lock of standard output is not taken, no buffer
+/// stands between the text and the descriptor, and the descriptor's flags, which belong to whoever
+/// started the command and to whatever shares the stream, stay as they are. A write that blocks, on
+/// a pipe that nobody reads or a terminal that is stopped, holds its caller and nothing else; the
+/// caller sees to its own end. A write that fails is no error: a reader that closed its end wants
+/// nothing. The call an agent makes into a session writes its one answer here, because it must end
+/// by a deadline whatever its output does.
+pub fn write_through_a_copy(text: &[u8]) {
+    use std::io::Write as _;
+
+    #[cfg(unix)]
+    let copy = {
+        use std::os::fd::AsFd as _;
+        std::io::stdout().as_fd().try_clone_to_owned()
+    };
+    #[cfg(windows)]
+    let copy = {
+        use std::os::windows::io::AsHandle as _;
+        std::io::stdout().as_handle().try_clone_to_owned()
+    };
+    if let Ok(copy) = copy {
+        let _ = std::fs::File::from(copy).write_all(text);
+    }
+}
+
 /// Writes one machine-readable document on standard output.
 pub fn document(document: &Document) {
     write_stdout(format_args!(
