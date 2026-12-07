@@ -286,6 +286,17 @@ fn recorded(world: &World) -> Option<StoreKind> {
     recorded_store_kind(&world.secrets()).expect("a readable record")
 }
 
+/// Whether this machine's first start kept the host's keys in the owner-only directory. Where it
+/// chose a keyring (a desktop with a keyring service), the cases that need the directory say that
+/// they stand down: the boot choice is refused there, as the keyring case shows.
+fn chose_the_directory(world: &World) -> bool {
+    if recorded(world) == Some(StoreKind::FileFallback) {
+        return true;
+    }
+    kr_ipc::testing::stand_down("this machine's first start keeps the keys in a keyring");
+    false
+}
+
 #[test]
 fn a_plain_service_start_has_no_install_section_and_enables_nothing() {
     let world = World::new();
@@ -381,7 +392,7 @@ fn a_host_whose_first_start_chose_the_directory_gets_the_install_section_and_one
 fn the_unit_holds_only_fixed_words_and_the_programs_stable_path() {
     let world = World::new();
     let _daemon = world.first_start();
-    if recorded(&world) != Some(StoreKind::FileFallback) {
+    if !chose_the_directory(&world) {
         return;
     }
     let plain = world.kr(&["host", "startup", "--set", "service"], &[]);
@@ -452,7 +463,7 @@ fn the_boot_choice_goes_only_with_the_service_start() {
 fn clear_takes_the_enable_back_while_the_unit_stands() {
     let world = World::new();
     let _daemon = world.first_start();
-    if recorded(&world) != Some(StoreKind::FileFallback) {
+    if !chose_the_directory(&world) {
         return;
     }
     let boot = world.kr(&["host", "startup", "--set", "service", "--boot"], &[]);
@@ -487,7 +498,7 @@ fn clear_disables_only_what_the_record_holds() {
     // enable stays as it is.
     let world = World::new();
     let _daemon = world.first_start();
-    if recorded(&world) != Some(StoreKind::FileFallback) {
+    if !chose_the_directory(&world) {
         return;
     }
     let boot = world.kr(&["host", "startup", "--set", "service", "--boot"], &[]);
@@ -508,7 +519,7 @@ fn clear_disables_only_what_the_record_holds() {
 fn a_plain_choice_over_a_boot_unit_takes_the_enable_back_first() {
     let world = World::new();
     let _daemon = world.first_start();
-    if recorded(&world) != Some(StoreKind::FileFallback) {
+    if !chose_the_directory(&world) {
         return;
     }
     let boot = world.kr(&["host", "startup", "--set", "service", "--boot"], &[]);
