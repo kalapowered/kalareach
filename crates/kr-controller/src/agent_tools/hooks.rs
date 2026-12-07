@@ -1,7 +1,8 @@
 //! The hook elements an agent's settings carry, so that the host learns that an agent waits.
 //!
-//! An agent runs a command at its own events. This host adds ONE element for each event of
-//! `CLAUDE_CODE_EVENTS` to the person's settings file, and each element runs `kr agent hook`
+//! An agent runs a command at its own events. This host adds ONE element for each event of the
+//! agent's table (`CLAUDE_CODE_EVENTS`, `CODEX_EVENTS`) to the person's settings file for that
+//! agent (`settings.json` of Claude Code, `hooks.json` of Codex), and each element runs `kr agent hook`
 //! through one fixed shell line (`COMMAND_FORM`). The line names the absolute stable path of `kr`,
 //! discards what the program prints, prints the fixed text `{}` and exits 0, whatever the program
 //! did and also where it is not there or is an older release that does not know the subcommand,
@@ -73,6 +74,24 @@ const CLAUDE_CODE_EVENTS: &[(&str, u32)] = &[
     ("SessionEnd", 1),
 ];
 
+/// The events whose hook this host installs for Codex, each with its time limit in seconds. A live
+/// run of the agent drove all five. Codex sends no notice and no session end.
+const CODEX_EVENTS: &[(&str, u32)] = &[
+    ("PermissionRequest", 5),
+    ("PostToolUse", 5),
+    ("UserPromptSubmit", 5),
+    ("Stop", 5),
+    ("Interrupt", 5),
+];
+
+/// What the person does after an installation wrote or changed Codex's hook elements: Codex runs a
+/// new or changed hook only after the person trusts it. It is a thing to do and not a gap of the
+/// installation: the trust is Codex's own record, and this host does not read it.
+const CODEX_TRUST: &str = "Codex runs new or changed hooks only after you trust them: start \
+                           Codex once and choose 'Trust all and continue' (or review them first) at \
+                           'Hooks need review'; a later change of the hook line asks for that trust \
+                           again";
+
 /// The line each element runs, with the absolute path of `kr` and the agent's word filled in.
 ///
 /// An absolute shell path, the absolute stable path of `kr`, no word taken from the environment.
@@ -126,6 +145,12 @@ pub(super) fn document_for(
             path: under(home, &[".claude", "settings.json"]),
             events: CLAUDE_CODE_EVENTS,
             agent: "claude-code",
+        }),
+        // Codex keeps its user configuration, and so its hooks, in `~/.codex`.
+        (AgentTarget::Codex, InstallScope::User) => Some(HookDocument {
+            path: under(home, &[".codex", "hooks.json"]),
+            events: CODEX_EVENTS,
+            agent: "codex",
         }),
         _ => None,
     }
@@ -934,7 +959,11 @@ impl Installer {
                 }
                 retire(record, path, &plan.retired);
                 self.write(params, record)?;
-                return Ok(plan.lines);
+                let mut lines = plan.lines;
+                if document.agent == "codex" && !plan.written.is_empty() {
+                    lines.push(CODEX_TRUST.to_owned());
+                }
+                return Ok(lines);
             }
         }
         record.pending.retain(|note| !is_hook_note(note, path));
