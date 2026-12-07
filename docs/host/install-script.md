@@ -27,11 +27,14 @@ script catches a damaged or swapped archive. It does not protect against a hosti
    archive.
 3. It builds the address of the archive and of `SHA256SUMS` from a GitHub base that is fixed in the
    script, and refuses an archive address in `latest.json` that is not the one it built.
-4. It downloads with `curl --proto '=https' --tlsv1.2`, follows at most three redirects and only to
-   `https`, and bounds every download by size and time.
-5. It compares the hashes, then, where a store already exists, hands the archive to that store's
-   `kr host update --archive`. Otherwise it unpacks the archive, compares the root file, checks
-   signatures on macOS, and runs `bin/kr host install`.
+4. It downloads with `curl --proto '=https' --tlsv1.2`. A download follows at most one redirect,
+   only to `https`, to any host: the hashes and the signed manifest vouch for the bytes, not the host
+   that serves them. Every download is bounded by size and time.
+5. It cuts the archive's download at the length that `latest.json` gives and refuses a longer
+   archive, whatever the server declares, before anything is unpacked. It compares the hashes, then,
+   where a store already exists, hands the archive to that store's `kr host update --archive`.
+   Otherwise it unpacks the archive, compares the root file, checks signatures on macOS, and runs
+   `bin/kr host install`.
 6. It deletes its temporary folder, also after a failure. It starts `kr setup` only where a terminal
    is there (a probe of `/dev/tty`); with no terminal it says `run kr setup in a terminal`.
 
