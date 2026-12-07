@@ -261,6 +261,7 @@ export function PairingFlow({
   notifications,
   focusTheField = true,
   device = 'computer',
+  showBuiltInService = true,
   drawn
 }: {
   readonly chooseHost?: (reference: string) => Promise<void>
@@ -275,6 +276,12 @@ export function PairingFlow({
   readonly focusTheField?: boolean
   /** What the person calls the device the application runs on, in the words that name it. */
   readonly device?: 'phone' | 'computer'
+  /**
+   * Whether the row that names the service codes go through is drawn while the built-in service is in
+   * use and its form is closed. A service of the person's own is always named, and so is the built-in
+   * one while its form is open: a phone leaves the row out, since the setting lives in Advanced.
+   */
+  readonly showBuiltInService?: boolean
   /**
    * What to draw in place of the column. The state, the checks and the calls to native code stay
    * here; what is drawn reads what to show and the handlers to call with `usePairingModel`.
@@ -666,6 +673,9 @@ export function PairingFlow({
     return <PairingModelContext.Provider value={model}>{drawn}</PairingModelContext.Provider>
   }
 
+  // The row stays while the form is open, so that the form's own Change control can close it again.
+  const namesService = showBuiltInService || !view.origin.is_default || changing
+
   return (
     <div className="pairing-column">
       <p className="visually-hidden" role="status" aria-live="polite">
@@ -763,22 +773,29 @@ export function PairingFlow({
             ) : null}
           </form>
           <div className="pairing-settings">
-            <div className="divided-row">
-              <p className="small">
-                Codes go through <ServiceAddress host={view.origin.host} testId="pairing-service" />
-              </p>
-              <Button
-                tone="quiet"
-                data-testid="change-service"
-                aria-expanded={changing}
-                onClick={() => {
-                  setDraftOrigin(view.origin.origin)
-                  setChanging((open) => !open)
-                }}
-              >
-                Change
-              </Button>
-            </div>
+            {namesService ? (
+              <div className="divided-row">
+                <p className="small">
+                  Codes go through <ServiceAddress host={view.origin.host} testId="pairing-service" />
+                </p>
+                <Button
+                  tone="quiet"
+                  data-testid="change-service"
+                  aria-expanded={changing}
+                  onClick={() => {
+                    setDraftOrigin(view.origin.origin)
+                    setChanging((open) => !open)
+                    // Closing the form takes the row with it when the built-in service is in use, and
+                    // focus stays on the screen instead of falling with the control.
+                    if (changing && !showBuiltInService && view.origin.is_default) {
+                      heading.current?.focus()
+                    }
+                  }}
+                >
+                  Change
+                </Button>
+              </div>
+            ) : null}
             {serviceForm}
             <p className="small muted" data-testid="device-name">
               {capitalised(thisDevice)} appears as “{view.device_name}”
