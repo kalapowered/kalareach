@@ -1,6 +1,6 @@
 //! The search path block that `kr setup` wrote into a profile file, and its removal.
 //!
-//! The block is found by its two marked lines in the one file that setup's record names. Only
+//! The block is found by its two marked lines in each file that setup's record names. Only
 //! those lines go; every other line of the file stays as it is, and so does the file. A profile
 //! that is not inside the home folder, or a link that leads out of it, is not touched.
 
@@ -12,24 +12,24 @@ use kr_client::shown;
 use kr_client::shown::Shown;
 
 use crate::setup::path;
-use crate::setup::plan::Record;
+use crate::setup::plan::{Loaded, Record};
 
-/// What looking at the profile file found.
+/// What looking at the profile files found.
 pub(super) enum Look {
     /// Setup recorded no profile file, so there is no block to look for.
     NoRecord,
-    /// The record could not be read as setup wrote it.
+    /// The record could not be read as setup wrote it, or is of a newer format.
     UnreadableRecord,
-    /// The recorded file, and what it holds.
-    File(PathBuf, Held),
+    /// Each recorded file, and what it holds.
+    Files(Vec<(PathBuf, Held)>),
 }
 
 /// What the recorded profile file holds.
 pub(super) enum Held {
     /// The file is not there, or holds no whole block.
     Nothing,
-    /// The file holds the block, and may be changed: its resolved path and its text.
-    Block(PathBuf, String),
+    /// The file holds the block, and may be changed: its resolved path and its bytes.
+    Block(PathBuf, Vec<u8>),
     /// The file holds the block, or may, and is not changed, for this reason.
     Refused(Shown),
 }
@@ -44,19 +44,23 @@ pub(super) enum Taken {
     Stays(PathBuf, Shown),
 }
 
-/// Looks at the profile file that setup's record names, without changing anything.
+/// Looks at the profile files that setup's record names, without changing anything.
 pub(super) fn look(state_root: &Path, home: &Path) -> Look {
-    let record = Record::read(state_root);
-    let Some(file) = record.path_file else {
-        let present = state_root.join(Record::FILE).exists();
-        return if present && record.version == 0 {
-            Look::UnreadableRecord
-        } else {
-            Look::NoRecord
-        };
-    };
-    let held = held_by(&file, home);
-    Look::File(file, held)
+    match Record::read(state_root) {
+        Loaded::Absent => Look::NoRecord,
+        Loaded::Newer(_) | Loaded::Damaged(_) => Look::UnreadableRecord,
+        Loaded::Found(record) if record.path_files.is_empty() => Look::NoRecord,
+        Loaded::Found(record) => Look::Files(
+            record
+                .path_files
+                .into_iter()
+                .map(|file| {
+                    let held = held_by(&file, home);
+                    (file, held)
+                })
+                .collect(),
+        ),
+    }
 }
 
 /// What `file` holds, and whether it may be changed. Every refusal is made here, before a byte is
@@ -102,55 +106,78 @@ fn held_by(file: &Path, home: &Path) -> Held {
             Shown::root(file)
         ));
     };
-    let Ok(text) = String::from_utf8(bytes) else {
+    if std::str::from_utf8(&bytes).is_err() {
         return Held::Refused(shown!(
             "{} is not text, so it is left as it is",
             Shown::root(file)
         ));
-    };
-    if path::holds(&text) {
-        Held::Block(resolved, text)
-    } else {
-        Held::Nothing
     }
+    match path::holds(&bytes, file) {
+        Ok(true) => Held::Block(resolved, bytes),
+        Ok(false) => Held::Nothing,
+        Err(why) => Held::Refused(why),
+    }
+}
+
+/// The block as the file holds it: from the opening mark's line to the end of the closing mark's
+/// line, with the line feed that ends it. Empty where the marks are not both there.
+fn marked_block(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    let Some(start) = text.find(path::BEGIN) else {
+        return String::new();
+    };
+    let Some(close) = text[start..].find(path::END) else {
+        return String::new();
+    };
+    let mut end = start + close + path::END.len();
+    if text[end..].starts_with('\n') {
+        end += 1;
+    }
+    text[start..end].to_owned()
 }
 
 /// Takes the block out of the profile file, and nothing else, where the file may be changed.
 ///
 /// The file is written whole beside itself and moved over the old one, with its mode, so a failure
 /// leaves the profile as it was.
-pub(super) fn take_out(state_root: &Path, home: &Path) -> Taken {
-    let (file, held) = match look(state_root, home) {
-        Look::NoRecord => return Taken::Nothing,
+pub(super) fn take_out(state_root: &Path, home: &Path) -> Vec<Taken> {
+    let files = match look(state_root, home) {
+        Look::NoRecord => return Vec::new(),
         Look::UnreadableRecord => {
-            return Taken::Stays(
+            return vec![Taken::Stays(
                 state_root.join(Record::FILE),
                 Shown::said(
                     "the setup record could not be read, so the profile file that holds the \
                      search path block is not known",
                 ),
-            );
+            )];
         }
-        Look::File(file, held) => (file, held),
+        Look::Files(files) => files,
     };
-    match held {
-        Held::Nothing => Taken::Nothing,
-        Held::Refused(why) => Taken::Stays(file, why),
-        Held::Block(resolved, text) => {
-            let changed = path::without_block(&text);
-            if changed == text {
-                return Taken::Nothing;
+    files
+        .into_iter()
+        .map(|(file, held)| match held {
+            Held::Nothing => Taken::Nothing,
+            Held::Refused(why) => Taken::Stays(file, why),
+            Held::Block(resolved, bytes) => {
+                let changed = match path::without_block(&bytes, &marked_block(&bytes)) {
+                    Ok(changed) => changed,
+                    Err(why) => return Taken::Stays(file, why),
+                };
+                if changed == bytes {
+                    return Taken::Nothing;
+                }
+                match replace(&resolved, &changed) {
+                    Ok(()) => Taken::Out(file),
+                    Err(why) => Taken::Stays(file, why),
+                }
             }
-            match replace(&resolved, &changed) {
-                Ok(()) => Taken::Out(file),
-                Err(why) => Taken::Stays(file, why),
-            }
-        }
-    }
+        })
+        .collect()
 }
 
-/// Writes `text` to a new file beside `target`, with its mode, and moves it over `target`.
-fn replace(target: &Path, text: &str) -> Result<(), Shown> {
+/// Writes `bytes` to a new file beside `target`, with its mode, and moves it over `target`.
+fn replace(target: &Path, bytes: &[u8]) -> Result<(), Shown> {
     let failed = |error: &std::io::Error| {
         shown!(
             "{} could not be changed, and is as it was: {}",
@@ -169,7 +196,7 @@ fn replace(target: &Path, text: &str) -> Result<(), Shown> {
         .mode(metadata.permissions().mode() & 0o777)
         .open(&beside)
         .and_then(|mut file| {
-            file.write_all(text.as_bytes())?;
+            file.write_all(bytes)?;
             file.sync_all()
         })
         .and_then(|()| std::fs::rename(&beside, target));
