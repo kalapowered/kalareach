@@ -4356,8 +4356,9 @@ mod tests {
 
     #[test]
     fn a_record_from_a_newer_build_is_refused_rather_than_migrated() {
+        let newer = InstallationRecord::VERSION + 1;
         let text = serde_json::json!({
-            "version": 2,
+            "version": newer,
             "state": "installed",
             "manifest": manifest_value(),
             "pending": [],
@@ -4366,7 +4367,36 @@ mod tests {
 
         let error = read_record(&text).expect_err("refuses");
 
-        assert!(error.contains("version 2"), "{error}");
+        assert!(error.contains(&format!("version {newer}")), "{error}");
+    }
+
+    /// A release from before the hook elements reads an entry under `hooks.` as a server entry and
+    /// refuses a record of any version but 0 and 1, so the record of this release has to say 2; and
+    /// this release still reads what that one wrote.
+    #[test]
+    fn a_record_of_the_version_before_the_hook_elements_is_read_and_this_release_writes_the_next() {
+        assert_eq!(
+            InstallationRecord::BEFORE_HOOKS + 1,
+            InstallationRecord::VERSION
+        );
+        for version in [
+            InstallationRecord::BEFORE_HOOKS,
+            InstallationRecord::VERSION,
+        ] {
+            let text = serde_json::json!({
+                "version": version,
+                "state": "installed",
+                "manifest": manifest_value(),
+                "pending": [],
+            })
+            .to_string();
+            let record = read_record(&text).expect("reads it");
+            assert!(
+                record.is_complete(),
+                "version {version} finished, and still says so"
+            );
+            assert_eq!(record.version, InstallationRecord::VERSION);
+        }
     }
 
     #[test]
