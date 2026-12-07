@@ -620,6 +620,8 @@ export function Inbox({
                   <AgentWaitingCard
                     facts={facts}
                     minTarget={target}
+                    // Under the chip 'Needs you' every card needs the person: the pill says nothing there.
+                    pill={chosen === 'all'}
                     onOpenTerminal={
                       canOpen
                         ? () => {
