@@ -367,11 +367,46 @@ mod tests {
             "the subject names its own form, not another's: {}",
             notice.as_str()
         );
-        assert_eq!(Form::ALL.len(), 13);
+        // The thirteen forms before the waiting agent's, and the agent's own.
+        assert_eq!(Form::ALL.len(), 14);
         // The node's part can hold anything, and what comes after the run is still only it.
         let holding = Subject::workflow_notice(run, "a|b");
         assert_ne!(holding, notice);
         assert_ne!(holding, Subject::workflow_notice(other, "a|b"));
         assert_ne!(holding, Subject::approval(session(1), &"a|b"));
+    }
+
+    /// The subject of an agent that waits for the person is a form of its own: the session, the
+    /// foreground program's process identifier and start value, and the digest of the conversation
+    /// as the free part. Two conversations of one program are two conditions, and so is a program
+    /// that starts again under the same identifier.
+    #[test]
+    fn a_waiting_agent_subject_is_its_own_form() {
+        let one = session(1);
+        let agent = Subject::agent(one, 41, 9, "aa");
+        assert!(
+            agent.as_str().starts_with("agent|"),
+            "the subject names its own form, not another's: {}",
+            agent.as_str()
+        );
+        assert!(Form::ALL.contains(&Form::Agent));
+        assert_eq!(agent, Subject::agent(one, 41, 9, "aa"));
+        assert_ne!(
+            agent,
+            Subject::agent(one, 41, 9, "ab"),
+            "another conversation"
+        );
+        assert_ne!(agent, Subject::agent(one, 41, 10, "aa"), "started again");
+        assert_ne!(agent, Subject::agent(one, 42, 9, "aa"), "another program");
+        assert_ne!(
+            agent,
+            Subject::agent(session(2), 41, 9, "aa"),
+            "another session"
+        );
+        // The conversation's part is the last, so whatever it holds is still only it.
+        let holding = Subject::agent(one, 41, 9, "aa|1");
+        assert_ne!(holding, agent);
+        assert_ne!(holding, Subject::agent(one, 41, 91, "aa"));
+        assert_ne!(holding, Subject::approval(one, &"aa|1"));
     }
 }
