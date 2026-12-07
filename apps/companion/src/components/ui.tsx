@@ -60,16 +60,19 @@ type ButtonTone = 'default' | 'primary' | 'sage' | 'danger' | 'quiet'
 
 interface ButtonProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'className'> {
   readonly tone?: ButtonTone
+  /** `large` is the 54 px button of a screen's one decision; a secondary beside it takes the same height. */
+  readonly size?: 'default' | 'large'
   readonly children: ReactNode
   /** The button element, for a caller that moves focus to it. */
   readonly ref?: Ref<HTMLButtonElement>
 }
 
 /** A button. */
-export function Button({ tone = 'default', children, ...rest }: ButtonProps): ReactNode {
+export function Button({ tone = 'default', size = 'default', children, ...rest }: ButtonProps): ReactNode {
   const toneClass = tone === 'default' ? '' : ` btn-${tone}`
+  const sizeClass = size === 'large' ? ' btn-large' : ''
   return (
-    <button type="button" className={`btn${toneClass}`} {...rest}>
+    <button type="button" className={`btn${toneClass}${sizeClass}`} {...rest}>
       {children}
     </button>
   )
@@ -338,17 +341,25 @@ export function TwoPressButton({
 
 /* ---- Small pieces ---------------------------------------------------------------------------- */
 
-/** A status chip. */
+export type BadgeStatus = 'needs' | 'working' | 'done' | 'failed' | 'offline'
+
+/**
+ * A status pill of one word or two, with a dot. A `status` takes the pill's colours from the status
+ * tokens and wins over the `tone`; offline has a hollow dot and the colours of a quiet grey, so it
+ * never reads as failed.
+ */
 export function Badge({
   tone = 'neutral',
+  status,
   children,
   ...rest
 }: {
   readonly tone?: 'neutral' | 'success' | 'warning' | 'danger' | 'accent'
+  readonly status?: BadgeStatus
   readonly children: ReactNode
 } & Omit<HTMLAttributes<HTMLSpanElement>, 'className'>): ReactNode {
   return (
-    <span className={`badge ${tone}`} {...rest}>
+    <span className={status === undefined ? `badge ${tone}` : `badge status-${status}`} {...rest}>
       {children}
     </span>
   )

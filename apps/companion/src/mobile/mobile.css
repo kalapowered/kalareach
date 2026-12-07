@@ -79,7 +79,33 @@
   background: var(--bg);
   color: var(--text);
   font-family: var(--font-ui);
+  /* Body text is 17 px at the base size and follows the system's text size, as the root does. */
+  font-size: var(--text-body);
+  line-height: 1.45;
   overflow: hidden;
+}
+
+/*
+ * The shared controls on a phone. A button is as tall as a target, and the one filled button of a
+ * screen is 54 px; the type is the body's, and every control keeps its target in both dimensions.
+ */
+:root:is([data-surface='ios'], [data-surface='android']) :is(.btn, .icon-btn, .text-link) {
+  min-height: var(--target);
+  min-width: var(--target);
+}
+
+:root:is([data-surface='ios'], [data-surface='android']) .btn {
+  padding-inline: var(--gap-4);
+  font-size: var(--text-body);
+  line-height: 1.3;
+}
+
+:root:is([data-surface='ios'], [data-surface='android']) :is(.btn-primary, .btn-large) {
+  min-height: max(54px, var(--target));
+}
+
+:root:is([data-surface='ios'], [data-surface='android']) .badge {
+  font-size: var(--text-small);
 }
 
 /* ---- Chrome ---------------------------------------------------------------------------------- */
@@ -95,6 +121,12 @@
   backdrop-filter: blur(20px) saturate(180%);
   position: relative;
   z-index: 2;
+}
+
+/* Android's web view pays for a live blur on every frame of a scroll: its bars are solid. */
+:root[data-surface='android'] :is(.m-topbar, .m-tabbar) {
+  background: var(--bg);
+  backdrop-filter: none;
 }
 
 .m-topbar {
