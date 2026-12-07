@@ -5,10 +5,13 @@
 //! more than two seconds, and prints one line when it names a release above the one that runs.
 //! The record of the last read is a file that nothing decides an update by.
 //!
-//! No read happens before the person was told what it does. Setup tells them; on a host that was
-//! installed without setup the first run prints the same words and reads nothing in that run. The
-//! configuration value `updates.check` set to `off`, and the variable `KR_NO_UPDATE_CHECK`, each
-//! stop every read. A build that holds no address of the pointer reads nothing and prints nothing.
+//! No read happens before the person was told what it does, and only setup tells them: it prints
+//! the words of [`telling`] and then writes the mark with [`mark_told`]. The notice itself never
+//! tells and never writes the mark, so a host that was installed without setup reads nothing and
+//! prints nothing. The configuration value `updates.check` set to `off`, and the variable
+//! `KR_NO_UPDATE_CHECK`, each stop the daily read; `kr host update` reads the pointer when a person
+//! runs it, whatever either says. A build that holds no address of the pointer reads nothing and
+//! prints nothing.
 
 use std::ffi::OsString;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -25,7 +28,8 @@ use crate::update::pointer::{self, Locations};
 /// The configuration key that turns the daily read off.
 pub const CHECK_KEY: &str = "updates.check";
 
-/// The environment variable that stops every read, when it is set to anything but nothing or `0`.
+/// The environment variable that stops the daily read, when it is set to anything but nothing or
+/// `0`.
 pub const CHECK_VARIABLE: &str = "KR_NO_UPDATE_CHECK";
 
 /// How long a read may take, from the start of the notice to its end.
@@ -60,9 +64,9 @@ pub(crate) struct Last {
 
 kr_client::debug_as_name!(Last);
 
-/// What the person is told before the first read: what it is, what it tells the site, and the two
-/// ways to stop it. A build that holds no address of the pointer reads nothing and has nothing to
-/// tell.
+/// What setup tells the person before the first read: what it is, what it tells the site, and the
+/// two ways to stop it. A build that holds no address of the pointer reads nothing and has nothing
+/// to tell. This is the one text of the words; the notice never prints it.
 #[must_use]
 pub fn telling() -> Option<Vec<Shown>> {
     pointer::locations()?;
@@ -89,7 +93,8 @@ fn words() -> Vec<Shown> {
     ]
 }
 
-/// Records that the person was told, so that the first read may follow.
+/// Records that the person was told, so that the first read may follow. Setup calls it once its
+/// words were written with a checked write, and nothing else does.
 ///
 /// # Errors
 ///
@@ -195,9 +200,9 @@ pub fn show() {
     }
 }
 
-/// The lines the notice prints: the words that tell what the read does, on the first run, or the
-/// one line that says a newer release is out. The read, when one is due, is made here, in this
-/// process, and ends within the limit counted from `started`.
+/// The lines the notice prints: the one line that says a newer release is out, or none. Nothing is
+/// read or printed before the mark that setup writes stands. The read, when one is due, is made
+/// here, in this process, and ends within the limit counted from `started`.
 fn after(
     paths: &HostPaths,
     locations: &Locations,
@@ -220,10 +225,10 @@ fn after(
     {
         return Vec::new();
     }
+    // Only setup tells the person, and it writes the mark after its words were written. Until the
+    // mark stands the notice reads nothing and prints nothing.
     if !was_told(paths) {
-        // A record that cannot be written means the words come again, and nothing is read.
-        let _ = mark_told(paths);
-        return words();
+        return Vec::new();
     }
     let kept = last_read(paths);
     let due = kept
@@ -388,9 +393,9 @@ mod tests {
         (lines.len(), standin.requests().len())
     }
 
-    /// KR-REQ-26.09: no read happens before the person was told. The first run says what the read
-    /// does and what it tells the site, records that, and asks the site for nothing; the run after
-    /// it reads.
+    /// KR-REQ-26.09: no read happens before the person was told, and only setup tells. With no mark
+    /// a run at a terminal that nothing else stops asks the site for nothing, prints nothing and
+    /// writes no mark; the same run with the mark reads.
     #[test]
     fn nothing_is_read_before_the_person_was_told() {
         let standin = Standin::start();
@@ -404,13 +409,16 @@ mod tests {
             Instant::now(),
             &|| Some(1),
         );
-        assert!(!first.is_empty(), "the first run tells");
-        assert!(
-            standin.requests().is_empty(),
+        assert_eq!(first.len(), 0, "the notice does not tell");
+        assert_eq!(
+            standin.requests().len(),
+            0,
             "no read before the person was told: {:?}",
             standin.requests()
         );
+        assert!(!was_told(&paths), "the notice writes no mark");
 
+        told(&paths);
         let second = after(
             &paths,
             &places,

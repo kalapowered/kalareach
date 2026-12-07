@@ -65,8 +65,9 @@ directory, and no update decision reads it.
 
 The read tells the site two things: the network address the request comes from, and the time of the
 request. It sends a fixed `User-Agent`, `kalareach-update`, with no version and no other
-identifier. Nothing is read before the person was told: `kr setup` says so, and a host that was
-installed without setup prints the same words on its first run and reads nothing in that run.
+identifier. Nothing is read before the person was told, and only `kr setup` tells them: it prints
+these words and then records that it did. A host that was installed without setup has no such
+record, so `kr` reads nothing there and prints no notice.
 
 Two things stop every read:
 
