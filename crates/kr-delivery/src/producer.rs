@@ -566,9 +566,6 @@ enum Dropped {
     /// Nothing recorded the privacy state it was decided under, and it was decided at or before the
     /// moment privacy mode was last turned off, so it may have been decided while the mode was on.
     BeforeTheLift,
-    /// An agent's signal that its session has already pushed as often as the limits allow. The
-    /// item stays in the inbox; only the push is not sent.
-    Limited,
 }
 
 impl Dropped {
@@ -863,8 +860,9 @@ pub struct Producer {
     preview_key: kr_crypto::keys::NotificationPreviewKeyPair,
     mailbox_key: kr_crypto::keys::StoredEnvelopeKeyPair,
     collapse_secret: [u8; 32],
-    /// What each session has cost a phone in pushes for agents' signals. It is kept in memory, so
-    /// a restart of the host starts the counts again: see [`crate::signal_limits`].
+    /// What each session has cost a phone in pushes for agents' signals, counted as a push leaves
+    /// ([`Producer::count_signal_push`]). It is kept in memory, so a restart of the host starts
+    /// the counts again: see [`crate::signal_limits`].
     limits: crate::signal_limits::SignalLimits,
 }
 
@@ -905,6 +903,59 @@ impl Producer {
     #[must_use]
     pub fn detail_object_of(&self, notification_id: NotificationId) -> EnvelopeId {
         preview::detail_object_id(&self.collapse_secret, notification_id)
+    }
+
+    /// What the dispatch asks about one delivery when an agent's signal caused it, or none when
+    /// none did, or when the journal holds no notice of it to say.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DeliveryError::JournalUnavailable`] when the journal cannot be read.
+    pub fn signal_push_of(
+        &self,
+        notification_id: NotificationId,
+    ) -> Result<Option<crate::signal_limits::SignalPush>> {
+        let Some(delivery) = self.journal.delivery(notification_id)? else {
+            return Ok(None);
+        };
+        let Some(bytes) = self.journal.event_notice(&delivery.event)? else {
+            return Ok(None);
+        };
+        let Ok(production) =
+            kr_cbor::from_canonical_slice::<Production>(&bytes, &kr_cbor::Limits::DEFAULT)
+        else {
+            return Ok(None);
+        };
+        let notice = production.notice;
+        let (Some(session), Some(item)) = (notice.session_id, delivery.event.announced_item())
+        else {
+            return Ok(None);
+        };
+        if !notice.is_agent_signal() {
+            return Ok(None);
+        }
+        Ok(Some(crate::signal_limits::SignalPush {
+            item: item.to_owned(),
+            session,
+            first_seen_ms: notice.audience.at_ms(),
+            class: if notice.rule == AttentionRule::ReviewReady.as_str() {
+                crate::signal_limits::Class::Done
+            } else {
+                crate::signal_limits::Class::Waiting
+            },
+        }))
+    }
+
+    /// Counts one push of an agent's signal against its session's limits, as it leaves, at
+    /// `steady_ms` of the process's steady clock. Returns false, and counts nothing, when the
+    /// session has already pushed as often as the limits allow.
+    pub fn count_signal_push(
+        &mut self,
+        session: SessionId,
+        class: crate::signal_limits::Class,
+        steady_ms: u64,
+    ) -> bool {
+        self.limits.admit(session, class, steady_ms)
     }
 
     /// Takes every announcement one attention store is offering, and settles them afterwards.
@@ -971,7 +1022,7 @@ impl Producer {
             return Ok(Taken::default());
         }
         let lifted_at_ms = self.journal.lifted_at_ms()?;
-        let mut fates: Vec<Fate> = {
+        let fates: Vec<Fate> = {
             let engine = attention
                 .engine()
                 .map_err(|error| DeliveryError::Source(error.to_string()))?;
@@ -980,24 +1031,6 @@ impl Producer {
                 .map(|announcement| Fate::of(engine, announcement, privacy, lifted_at_ms, now_ms))
                 .collect()
         };
-        // What an agent's signals may cost a phone is limited for each session, whatever the
-        // item: a wait that ends and begins again is the same session using the same allowance.
-        // A push that is over a limit leaves the item in the inbox and sends nothing.
-        for (announcement, fate) in announcements.iter().zip(fates.iter_mut()) {
-            if let Some(session) = announcement.session_id
-                && announcement.is_agent_signal()
-                && matches!(fate, Fate::Produce(_) | Fate::Alert(_))
-            {
-                let class = if announcement.rule == AttentionRule::ReviewReady {
-                    crate::signal_limits::Class::Done
-                } else {
-                    crate::signal_limits::Class::Waiting
-                };
-                if !self.limits.admit(session, class, now_ms) {
-                    *fate = Fate::Drop(Dropped::Limited);
-                }
-            }
-        }
         let mut taken = Taken::default();
         let mut settled = Vec::with_capacity(announcements.len());
         let mut cursor = self
@@ -4054,25 +4087,6 @@ mod tests {
             .expect("the store records the wait");
     }
 
-    /// The end of the same wait, as the worker's record gives it.
-    fn settle_agent(attention: &mut Attention, sequence: u64, wall_ms: u64) {
-        attention
-            .apply(
-                &SourceEvent::new(
-                    EventCursor::in_session(session(1), AttentionSource::HostEvents, sequence),
-                    TimestampMs::new(wall_ms),
-                    EventKind::AgentSettled {
-                        session_id: session(1),
-                        pid: 41,
-                        start_value: 9,
-                        source: "aa".to_owned(),
-                    },
-                ),
-                reading(0, wall_ms),
-            )
-            .expect("the store records the end");
-    }
-
     /// With privacy mode on, a waiting agent is the generic alert and nothing else: no preview, no
     /// product's name and no title, and the collapse group names no session.
     #[test]
@@ -4299,40 +4313,56 @@ mod tests {
         }
     }
 
-    /// A session's pushes for a waiting agent are limited for the session and not for the item: a
-    /// wait that ends and begins again is the same session using the same allowance, so a cycle
-    /// of sets and clears never starts the count over.
+    /// What the dispatch asks about a delivery: one that a waiting agent caused says which item and
+    /// which occurrence it is for and which session's allowance it uses, and an approval's says
+    /// nothing, so the dispatch holds it to no signal's rule.
     #[test]
-    fn a_sessions_limits_hold_across_clear_and_set_cycles() {
+    fn a_delivery_that_a_waiting_agent_caused_says_what_it_is_for_and_an_approval_does_not() {
         let mut producer = producer();
         let _phones = two_phones(&mut producer);
         let mut attention = store();
-        let mut admitted = 0;
-        // The cycles are bounded, and each one is a new wait a minute after the last.
-        for cycle in 0..6_u64 {
-            let at = NOON + cycle * 60_000;
-            raise_agent_waiting(&mut attention, 2 * cycle + 1, at);
-            let taken = producer
-                .take_from_attention(
-                    &mut attention,
-                    &|_| true,
-                    &Everything(BTreeSet::new()),
-                    SCOPE,
-                    PrivacyView {
-                        generation: 0,
-                        private: false,
-                    },
-                    at,
-                )
-                .expect("a take");
-            admitted += taken.taken - taken.dropped;
-            settle_agent(&mut attention, 2 * cycle + 2, at + 1_000);
-        }
+        raise_agent_waiting(&mut attention, 1, NOON);
+        raise_approval(&mut attention, 1, NOON, "req-1");
+        producer
+            .take_from_attention(
+                &mut attention,
+                &|_| true,
+                &Everything(BTreeSet::new()),
+                SCOPE,
+                PrivacyView {
+                    generation: 0,
+                    private: false,
+                },
+                NOON,
+            )
+            .expect("a take");
+        let deliveries = producer.journal().deliveries().expect("a read");
         assert_eq!(
-            admitted,
-            crate::signal_limits::SHORT_LIMIT,
-            "six waits in six minutes cost the session three pushes and no more"
+            deliveries.len(),
+            4,
+            "the wait and the approval, for each phone"
         );
+        let (mut waits, mut others) = (0, 0);
+        for delivery in &deliveries {
+            let asked = producer
+                .signal_push_of(delivery.notification_id)
+                .expect("a read");
+            match asked {
+                Some(push) => {
+                    waits += 1;
+                    assert_eq!(push.session, session(1));
+                    assert_eq!(push.class, crate::signal_limits::Class::Waiting);
+                    assert_eq!(
+                        push.first_seen_ms, NOON,
+                        "the occurrence it was decided for"
+                    );
+                    assert!(!push.item.is_empty(), "the item that must still stand");
+                }
+                None => others += 1,
+            }
+        }
+        assert_eq!(waits, 2, "the wait, once for each phone");
+        assert_eq!(others, 2, "the approval is no signal's push");
     }
 
     /// While privacy mode is on, a pending approval still owes an alert, with no preview and a

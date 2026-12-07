@@ -200,6 +200,15 @@ impl EventKey {
         }
     }
 
+    /// The attention item an announcement's key names, or none for a key of another kind.
+    #[must_use]
+    pub fn announced_item(&self) -> Option<&str> {
+        if self.identity.starts_with("pairing|") {
+            return None;
+        }
+        self.identity.splitn(3, '/').nth(2)
+    }
+
     /// Names one completed pairing, by the invitation the device paired through and the device it
     /// created.
     ///
@@ -1908,6 +1917,24 @@ impl DeliveryJournal {
         generation
             .map(as_u64)
             .ok_or_else(|| DeliveryError::NoUnderlyingEvent(event.stored()))
+    }
+
+    /// Returns the encoded notice one taken event holds, or none when the event has none: it was
+    /// taken with nothing to produce, or privacy mode took its notice back.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DeliveryError::JournalUnavailable`] when the read fails.
+    pub fn event_notice(&self, event: &EventKey) -> Result<Option<Vec<u8>>> {
+        let notice: Option<Option<Vec<u8>>> = self
+            .connection
+            .query_row(
+                "SELECT notice FROM delivery_events WHERE event_key = ?1",
+                params![event.stored()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(notice.flatten().filter(|bytes| !bytes.is_empty()))
     }
 
     /// Returns how many events this journal took and has produced nothing from.

@@ -955,6 +955,28 @@ impl std::fmt::Debug for AttentionModule {
     }
 }
 
+/// Where a push that an agent's signal caused is to leave, the store says whether its item still
+/// stands: raised and not ended, as the same occurrence the push was decided for, and routed to the
+/// owner's phones. An item that was cleared, settled, attended at a terminal or ended with its
+/// session, or one that began again since, calls for no push. A store that cannot be read says no.
+impl kr_delivery::signal_limits::SignalStanding for AttentionModule {
+    fn still_waits(&self, item: &str, first_seen_ms: u64) -> bool {
+        let Ok(store) = self.store() else {
+            return false;
+        };
+        let Ok(engine) = store.engine() else {
+            return false;
+        };
+        engine.items().any(|held| {
+            held.key.as_str() == item
+                && held.routing == kr_protocol::attention::AttentionRouting::OwnerPolicy
+                && engine
+                    .dated(held)
+                    .is_some_and(|dated| dated.get() == first_seen_ms)
+        })
+    }
+}
+
 /// The session a pending question or approval names, when it is not the one it was raised from.
 ///
 /// A session's ending ends these by the session they name as well as by the origin they came
