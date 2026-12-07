@@ -116,12 +116,14 @@ pub(super) fn said(lives: &[Live]) -> Vec<Shown> {
 /// Fails when a session is still live when the wait ends, or when the sessions can no longer be
 /// read.
 pub(super) async fn end(paths: &HostPaths, store: Option<&Store>, lives: &[Live]) -> Result<()> {
-    let program = std::env::current_exe().map_err(|error| {
-        CliError::Other(shown!(
-            "the sessions cannot be closed: this program could not be found: {}",
-            Shown::io(&error)
-        ))
-    })?;
+    let program = kr_ipc::install::this_process()
+        .map_err(|error| {
+            CliError::Other(shown!(
+                "the sessions cannot be closed: this program could not be found: {}",
+                crate::update::said(error)
+            ))
+        })?
+        .own(kr_ipc::install::Program::Kr);
     for live in lives {
         for display in &live.displays {
             let mut close = tokio::process::Command::new(&program);
