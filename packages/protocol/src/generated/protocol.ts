@@ -6128,7 +6128,8 @@ export interface AgentSignalSetParams {
   /**
    * For `blocked` and `clear` and for no other state: a digest of the vendor's invocation
    * identity where the hook's input gives one, and otherwise of the tool's name and input. The
-   * host keeps the digest and none of what it covers.
+   * host keeps the digest and none of what it covers. The worker holds it in its memory only: it
+   * is not journaled and not sent to a client.
    */
   key: Digest256 | null
   /**
