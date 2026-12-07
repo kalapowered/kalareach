@@ -4017,6 +4017,7 @@ async fn a_caller_the_worker_finds_inside_the_session_is_refused_a_program_outsi
 // ---------------------------------------------------------------------------------------------
 
 /// The signal that a hook in the session would send: the agent waits on one call.
+#[cfg(unix)]
 fn a_wait(wired: &Wired) -> kr_protocol::signal::AgentSignalSetParams {
     kr_protocol::signal::AgentSignalSetParams {
         session_id: wired.session_id,
@@ -4028,6 +4029,7 @@ fn a_wait(wired: &Wired) -> kr_protocol::signal::AgentSignalSetParams {
 }
 
 /// Sends `params` as the signal method on a window's connection, and returns the worker's answer.
+#[cfg(unix)]
 async fn send_a_signal(
     wired: &Wired,
     params: &kr_protocol::signal::AgentSignalSetParams,
@@ -4051,6 +4053,7 @@ async fn send_a_signal(
 /// The kinds of the host events the session's journal holds once a failed command's row stands in
 /// it. The worker queues its notices in order, so a notice queued before the command is in the
 /// journal when the command's row is, and a kind that is absent was never queued.
+#[cfg(unix)]
 fn host_event_kinds_after_a_failed_command(wired: &Wired) -> Vec<String> {
     wired
         .runtime
