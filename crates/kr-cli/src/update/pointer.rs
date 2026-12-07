@@ -136,11 +136,13 @@ const NO_CLIENT: Refused =
     Refused("this host could not set up the client that reads the update pointer");
 
 /// Where the pointer is read and where the archives it names are said to be.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Locations {
     pointer: reqwest::Url,
     base: String,
 }
+
+kr_client::debug_as_name!(Locations);
 
 impl Locations {
     /// Takes `address` and `base` as the places to read from: `https`, with no user information,
@@ -199,20 +201,24 @@ pub(crate) fn locations() -> Option<Locations> {
 }
 
 /// One archive that the pointer names.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct Entry {
     url: reqwest::Url,
     length: u64,
     sha256: [u8; 32],
 }
 
+kr_client::debug_as_name!(Entry);
+
 /// A pointer that passed the reader: the newest release, and the archive of each target.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Pointer {
     release: ReleaseName,
     sequence: u64,
     entries: Vec<(String, Entry)>,
 }
+
+kr_client::debug_as_name!(Pointer);
 
 impl Pointer {
     /// The release the pointer names.
