@@ -24,6 +24,7 @@ The host and what runs on it:
 | [host/README.md](host/README.md) | The control daemon and the workers: directories, configuration, supervision, the terminal, input and size, action windows, journals, closure, recovery, grants and revocation, and the services the daemon hosts |
 | [host/platforms.md](host/platforms.md) | Desktops, logout, reboot and sleep on each platform |
 | [host/remove.md](host/remove.md) | Remove KalaReach from a computer: the commands that take out the host's entries, in order, and the folders and keys to remove by hand |
+| [host/restore.md](host/restore.md) | What the host records so that a restore can start sessions again, and what it does not record |
 | [terminal/README.md](terminal/README.md) | The terminal engine: the `kr-vt/1` profile, the sequence class table, the byte policy, the canonical grid, the query broker, snapshots and probes |
 | [shell-integration/README.md](shell-integration/README.md) | The root-editor contract a managed shell package implements |
 | [shell-integration/host.md](shell-integration/host.md) | The worker's side of that contract |

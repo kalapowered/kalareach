@@ -1,0 +1,64 @@
+# What the host records for a restore
+
+A restart ends every session. A restore starts new sessions in the folders where the old ones
+started. This page says what the host keeps so that it can, and what it does not keep. The
+restore itself is a separate feature and is not described here.
+
+## The list
+
+The host keeps one small file, `restore`, in the environment's state directory. It lists the
+sessions that a shell started, in the order they were made. A session on a workflow's node is not
+listed, and neither is a session of a host that runs as the superuser: that host writes no list.
+
+Each entry holds the session's identity, its place in the order, the folder it started in, when it
+closed (once it has), and where the entry stands: listed, offered, restored or dismissed. It holds
+nothing else. It holds no command line, no environment, no shell, no terminal output and no
+conversation of an agent. How a session was launched is read from the host's record of its create
+when a restore needs it, so a changed list cannot change how a session is started.
+
+A session leaves the list in one of three ways:
+
+- At once, when a person or a client asked it to close.
+- Ten minutes after any other close (the shell ended, the worker crashed, the desktop was lost, a
+  signal). The host removes it then only if it was running at that moment, so a crash weeks
+  before a restart is not offered, and a shell that ends in a shutdown's last minutes is.
+- Seven days after it was offered.
+
+At the first start of the host in a new boot, after it has recorded the earlier boot's closures,
+the sessions on the list that no longer live become the offer. A second start in the same boot
+offers nothing new. An offered entry stays until it is marked restored or dismissed, and goes after
+seven days either way.
+
+## The folder
+
+For each session the host saves the folder's real path, the identity of the volume it is on, and
+the folder's number on that volume. The volume's identity is its UUID on macOS and the UUID of its
+file system on Linux. The device number is not saved: the kernel can number a volume differently
+after a restart.
+
+A part of the identity that the host cannot read in a short time is left out, and the entry says so.
+A check of that entry then answers "cannot check". The read never holds up the creation of the
+session.
+
+Comparing an entry with the folder as it is now gives one of five answers:
+
+| Answer | Meaning |
+| --- | --- |
+| the same | The path holds the folder that was saved. |
+| not there yet | The folder's volume is not mounted, or the session needs a desktop and the host has none. |
+| gone | The volume is mounted and the path is not there. |
+| replaced | The path holds another folder. |
+| cannot check | A part of the identity is unknown, or the answer did not come in time. |
+
+A set of checks runs under one time limit. A folder on a mount that has stopped answering holds one
+thread until the mount answers; the number of such threads is bounded, and a check that cannot get
+one answers "cannot check".
+
+## Where it is kept, and privacy mode
+
+The file is owner-only and replaced durably. The host reads it with the owner-checked reader and
+refuses a file that another account can read or write, a field it does not know, an over-long file
+and a path it does not keep. In each case the host starts with an empty list and says why.
+
+Privacy mode does not remove the folders. The host lists them among what it keeps, because a
+session's summary keeps the same folder.
