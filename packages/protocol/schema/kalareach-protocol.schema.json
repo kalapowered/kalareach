@@ -2243,6 +2243,11 @@
           "const": "ended",
           "description": "The record ended: its agent process ended or left the foreground, the conversation's end\nwas signalled, or the record's own time ran out.",
           "type": "string"
+        },
+        {
+          "const": "attended",
+          "description": "A person's local input reached the session while a wait of the record stood. Journaled once\nfor each wait that begins, so a person who is typing at the terminal is not paged about a\nprompt that they are looking at. The wait stands: only its pushes end.",
+          "type": "string"
         }
       ]
     },
@@ -2272,6 +2277,14 @@
         "source": {
           "$ref": "#/$defs/Digest256",
           "description": "The digest of the conversation the record is keyed by."
+        },
+        "terminal": {
+          "description": "Whether a terminal attachment that can give input was open when the change was recorded.\nA wait that begins with one open is pushed only after a grace, and a finished turn is\npushed only when no such terminal has had input lately. Absent from the wire when false.",
+          "type": "boolean"
+        },
+        "typed": {
+          "description": "Whether a person's local input reached the session within the last\n[`TYPED_WINDOW_MS`] milliseconds when the change was recorded. Absent from the wire when\nfalse.",
+          "type": "boolean"
         }
       },
       "required": [
