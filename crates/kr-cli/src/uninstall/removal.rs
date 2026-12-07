@@ -1,8 +1,8 @@
 //! What each remover does, in the order `Remover::ORDER` gives, and what is said of each.
 
+use std::io::{BufRead as _, IsTerminal as _};
 use std::path::PathBuf;
-use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use kr_client::shown;
 use kr_client::shown::Shown;
@@ -11,7 +11,8 @@ use kr_ipc::paths::HostPaths;
 use kr_shell_integration::host::startup::{EntryRecord, HomeLayout};
 use kr_shell_integration::host::terminal_profile::record::ProfileRecord;
 
-use super::{Remover, path_block, purge, refusal, remains, sessions};
+use super::sessions::{Live, Others};
+use super::{Remover, path_block, refusal, remains, sessions};
 use crate::cli::{
     LoginItemCommand, TerminalProfileArguments, TerminalProfileCommand, TerminalProfileRemove,
     UninstallArguments,
@@ -33,32 +34,31 @@ struct Host<'a> {
     home: PathBuf,
     /// The release store of this host, where there is one.
     store: Option<Store>,
+    /// The other environments that the store records, which uninstall leaves alone.
+    others: Others,
 }
 
 /// What one remover took out and what it left, said by name.
 #[derive(Default)]
-pub(super) struct Account {
+struct Account {
     removed: Vec<Shown>,
     stays: Vec<Shown>,
     notes: Vec<Line>,
     /// Whether something was refused or could not be done, so that the command ends as a failure.
-    pub(super) problem: bool,
-    /// Whether the state and runtime folders were deleted on the typed word.
-    pub(super) purged: bool,
+    problem: bool,
 }
 
-/// What the steps before the one that runs have come to.
-#[derive(Clone, Copy, Default)]
-struct Progress {
-    /// Whether an earlier step left something as it was.
-    left: bool,
-    /// Whether the state and runtime folders were deleted.
-    purged: bool,
+/// Whether the run goes on after a step.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Flow {
+    Go,
+    Stop,
 }
 
 impl Account {
-    /// Says what the remover did: as lines to a person, or as one document under `--json`.
-    pub(super) fn say(&mut self, remover: Remover, json: bool) {
+    /// Says what the remover did, at once: as lines to a person, or as one document under
+    /// `--json`.
+    fn say(&mut self, remover: Remover, json: bool) {
         let notes = std::mem::take(&mut self.notes);
         if json {
             output::document(
@@ -79,17 +79,22 @@ impl Account {
         }
     }
 
-    pub(super) fn removed(&mut self, what: Shown) {
+    fn removed(&mut self, what: Shown) {
         self.removed.push(what);
     }
 
-    pub(super) fn stays(&mut self, what: Shown) {
+    fn stays(&mut self, what: Shown) {
         self.stays.push(what);
     }
 
-    pub(super) fn refused(&mut self, what: Shown) {
+    fn refused(&mut self, what: Shown) {
         self.problem = true;
         self.stays.push(what);
+    }
+
+    /// A step that could not be done: what the command said, and the way to do it later.
+    fn failed(&mut self, error: &CliError, cure: &'static str) {
+        self.refused(shown!("{}. {}", kr_client::Said::said(error), cure));
     }
 }
 
@@ -107,7 +112,29 @@ fn running_as_root() -> bool {
     rustix::process::geteuid().is_root()
 }
 
-/// Removes what this host added, in the order of [`Remover::ORDER`].
+/// Says the command's own last line, and ends the run with a failure where something stays.
+fn finish(json: bool, result: &'static str, line: &Shown, failed: bool) -> Completion {
+    if json {
+        output::document(
+            &Document::new()
+                .with("step", "end")
+                .with("result", result)
+                .with("line", line.clone()),
+        );
+    } else {
+        output::say(line);
+    }
+    if failed {
+        Completion::Reported(CliError::Other(Shown::said(
+            "uninstall left some things as they were, and said which",
+        )))
+    } else {
+        Completion::Done
+    }
+}
+
+/// Takes this host's entries out of the system, in the order of [`Remover::ORDER`], and says what
+/// stays. It deletes no folder.
 pub(super) async fn remove_host(
     paths: &HostPaths,
     arguments: &UninstallArguments,
@@ -119,120 +146,163 @@ pub(super) async fn remove_host(
     }
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
-        .filter(|home| home.is_absolute())
+        .filter(|home| home.is_absolute() && home.parent().is_some())
         .ok_or_else(|| {
             CliError::Usage(Shown::said(
-                "uninstall cannot find your home folder: HOME is not set to an absolute path",
+                "uninstall cannot find your home folder: HOME is not set to an absolute path \
+                 other than /",
             ))
         })?;
+    let store = this_store();
+    // What cannot be read stops the command here, before anything is removed.
+    let others = sessions::others(paths, store.as_ref())?;
+    let live = sessions::live(paths)?;
     let host = Host {
         paths,
         arguments,
         json,
         home,
-        store: this_store(),
+        store,
+        others,
     };
-    // The sessions are read first, and an inventory that cannot be read stops everything.
-    let lives = sessions::live(host.paths, host.store.as_ref()).await?;
     if !arguments.yes {
-        show_plan(&host, &lives);
+        show_plan(&host, live.as_ref());
         return Ok(Completion::Done);
     }
+    // The stop refuses inside a session: ask that before any step has removed something.
+    crate::bind::require_outside_to_end_a_daemon(
+        &crate::build_id(),
+        "kr host uninstall",
+        "No session was ended and nothing was removed.",
+    )
+    .await?;
     let found = found(&host);
-    let mut progress = Progress::default();
-    for remover in Remover::ORDER {
+    let mut left = false;
+    for (index, remover) in Remover::ORDER.into_iter().enumerate() {
         let mut account = Account::default();
-        if let Some(completion) = take_out(remover, &host, &lives, &mut account).await? {
-            return Ok(completion);
-        }
+        let flow = take_out(remover, &host, live.as_ref(), &mut account).await;
         account.say(remover, json);
-        progress.left |= account.problem;
-        progress.purged |= account.purged;
-    }
-    say_what_stays(
-        paths,
-        arguments,
-        progress.purged,
-        found.is_empty() && lives.is_empty(),
-    );
-    let programs = remains::Programs::of(host.store.as_ref(), &host.home);
-    if json {
-        output::document(&Document::new().with("programs", programs.document()));
-    } else {
-        for line in programs.lines() {
-            output::say(&line);
+        left |= account.problem;
+        if flow == Flow::Stop {
+            let line = shown!(
+                "Stopped after step {} ({}): nothing after it was done. Run this command again \
+                 when the cause is gone: the programs stay, so a second run is always possible.",
+                index + 1,
+                remover.name()
+            );
+            return Ok(finish(json, "stopped", &line, true));
         }
     }
-    if progress.left {
-        return Ok(Completion::Reported(CliError::Other(Shown::said(
-            "uninstall left some things as they were, and said which",
-        ))));
-    }
-    Ok(Completion::Done)
+    remains::report(
+        json,
+        &remains::Programs::of(host.store.as_ref(), &host.home),
+        &remains::Data::of(paths, &host.others, &host.home),
+    );
+    let (result, line) = if left {
+        (
+            "stays",
+            Shown::said(
+                "Done, with what is marked Stays above left as it was. Nothing was deleted. Run \
+                 this command again when you have cured it: the programs stay, so it can always \
+                 run again.",
+            ),
+        )
+    } else if found.is_empty() && live.is_none() {
+        (
+            "done",
+            Shown::said(
+                "Done: this host had no entries left to remove. Nothing was deleted. This command \
+                 can run again at any time.",
+            ),
+        )
+    } else {
+        (
+            "done",
+            Shown::said(
+                "Done: this host's entries are removed and its daemon is stopped. Nothing was \
+                 deleted. This command can run again at any time.",
+            ),
+        )
+    };
+    Ok(finish(json, result, &line, left))
 }
 
-/// Does what one remover does. Where it returns a completion, the command ends with it.
+/// Does what one remover does. A step that cannot be done is a line that says what stays and how
+/// to do it later, and the run goes on with the steps that do not depend on it; where one does,
+/// the run stops.
 async fn take_out(
     remover: Remover,
     host: &Host<'_>,
-    lives: &[sessions::Live],
+    live: Option<&Live>,
     account: &mut Account,
-) -> Result<Option<Completion>> {
+) -> Flow {
     match remover {
         Remover::Sessions => {
-            if lives.is_empty() {
-                return Ok(None);
-            }
+            let Some(live) = live else {
+                return Flow::Go;
+            };
             if !host.arguments.end_sessions {
-                let mut said = sessions::said(lives);
-                said.push(Shown::said(
-                    "Nothing was removed. Close them, or run this again with --end-sessions.",
+                account.refused(shown!(
+                    "{} Nothing was removed. Close them, or run this again with --end-sessions.",
+                    sessions::said(live)
                 ));
-                return Err(CliError::Usage(join(&said)));
+                return Flow::Stop;
             }
-            sessions::end(host.paths, host.store.as_ref(), lives).await?;
-            account.removed(Shown::said("the live sessions are closed"));
-        }
-        Remover::LoginItem => {
-            return Ok(stopped(login_item::run(
-                host.paths,
-                &LoginItemCommand::Remove,
-                host.json,
-            )?));
-        }
-        Remover::ServiceDefinition => service_definition(host, account)?,
-        Remover::Lingering => lingering(host, account)?,
-        Remover::Daemon => {
-            if let Some(completion) = stopped(host_stop::run(host.paths, host.json).await?) {
-                return Ok(Some(completion));
-            }
-            // What the stop leaves to read: no session of any environment of this store is live.
-            let lives = sessions::live(host.paths, host.store.as_ref()).await?;
-            if !lives.is_empty() {
-                return Err(CliError::Other(shown!(
-                    "the control daemon is stopped, and sessions still run, so nothing more was \
-                     removed: {}",
-                    join(&sessions::said(&lives))
-                )));
-            }
-            account.removed(Shown::said(
-                "no control daemon runs, and no session of this store is live",
-            ));
-        }
-        Remover::ShellEntry => shell_entry(host, account)?,
-        Remover::PathBlock => {
-            for taken in path_block::take_out(host.paths.state_root(), &host.home) {
-                match taken {
-                    path_block::Taken::Nothing => {}
-                    path_block::Taken::Out(file) => {
-                        account.removed(shown!("the search path block in {}", Shown::root(&file)));
-                    }
-                    path_block::Taken::Stays(file, why) => {
-                        account.refused(shown!("{}: {}", Shown::root(&file), why));
-                    }
+            match sessions::end(host.paths, live).await {
+                Ok(()) => account.removed(Shown::said("the live sessions are closed")),
+                Err(error) => {
+                    account.refused(shown!("{}", kr_client::Said::said(&error)));
+                    return Flow::Stop;
                 }
             }
         }
+        Remover::LoginItem => {
+            match login_item::run(host.paths, &LoginItemCommand::Remove, host.json) {
+                Ok(Completion::Done) => {}
+                Ok(_) => account.refused(Shown::said(
+                    "the login item stays, as said above. Run this again, or run: kr host \
+                     login-item remove",
+                )),
+                Err(error) => account.failed(
+                    &error,
+                    "The login item stays. Run this again, or run: kr host login-item remove",
+                ),
+            }
+        }
+        Remover::ServiceDefinition => {
+            if let Err(error) = service_definition(host, account) {
+                account.failed(
+                    &error,
+                    "The service definition stays. Run this again when the cause is gone.",
+                );
+            }
+        }
+        Remover::Lingering => {
+            if let Err(error) = lingering(host, account) {
+                account.failed(
+                    &error,
+                    "Lingering stays on. To turn it off later, run: kr host linger --disable",
+                );
+            }
+        }
+        Remover::Daemon => return stop_daemon(host, account).await,
+        Remover::ShellEntry => {
+            if let Err(error) = shell_entry(host, account) {
+                account.failed(
+                    &error,
+                    "The shell entry stays. Run this again, or run: kr shell remove",
+                );
+            }
+        }
+        Remover::PathBlock => match path_block::take_out(host.paths.state_root(), &host.home) {
+            path_block::Taken::Nothing => {}
+            path_block::Taken::Out(file) => {
+                account.removed(shown!("the search path block in {}", Shown::root(&file)));
+            }
+            path_block::Taken::Stays(file, why) => {
+                account.refused(shown!("{}: {}", Shown::root(&file), why));
+            }
+        },
         Remover::TerminalProfile => {
             let arguments = TerminalProfileArguments {
                 command: TerminalProfileCommand::Remove(TerminalProfileRemove {
@@ -243,40 +313,55 @@ async fn take_out(
             match terminal_profile::run(host.paths, &arguments, host.json) {
                 Ok(Completion::Done) => {}
                 Ok(_) => account.refused(Shown::said(
-                    "a terminal profile could not be taken out, as said above",
+                    "a terminal profile could not be taken out, as said above. Run this again \
+                     when that terminal program is closed",
                 )),
-                Err(error) => account.refused(shown!(
-                    "the terminal profiles could not be looked at: {}",
-                    kr_client::Said::said(&error)
-                )),
-            }
-        }
-        Remover::StateFolders => {
-            if host.arguments.purge {
-                purge_folders(host, account)?;
+                Err(error) => account.failed(
+                    &error,
+                    "The terminal profiles stay. Run this again, or run: kr host terminal-profile \
+                     remove",
+                ),
             }
         }
     }
-    Ok(None)
+    Flow::Go
 }
 
-/// A completion that ends the command, or nothing where the step was done.
-fn stopped(completion: Completion) -> Option<Completion> {
-    match completion {
-        Completion::Done => None,
-        other => Some(other),
+/// Stops the control daemon through the stop command, and reads the sessions again: none may run.
+async fn stop_daemon(host: &Host<'_>, account: &mut Account) -> Flow {
+    match host_stop::run(host.paths, host.json).await {
+        Ok(Completion::Done) => {}
+        Ok(_) => {
+            account.refused(Shown::said(
+                "the control daemon could not be stopped, as said above, so nothing more was \
+                 removed",
+            ));
+            return Flow::Stop;
+        }
+        Err(error) => {
+            account.failed(&error, "Nothing more was removed.");
+            return Flow::Stop;
+        }
     }
-}
-
-/// One text from several sentences.
-fn join(said: &[Shown]) -> Shown {
-    let mut words = said.iter();
-    let Some(first) = words.next() else {
-        return Shown::said("nothing");
-    };
-    words.fold(first.clone(), |text, next| {
-        shown!("{} {}", text, next.clone())
-    })
+    // What the stop leaves to read: no session of this environment is live.
+    match sessions::live(host.paths) {
+        Ok(None) => account.removed(Shown::said(
+            "no control daemon runs, and no session of this environment is live",
+        )),
+        Ok(Some(live)) => {
+            account.refused(shown!(
+                "the control daemon is stopped, and sessions still run, so nothing more was \
+                 removed: {}",
+                sessions::said(&live)
+            ));
+            return Flow::Stop;
+        }
+        Err(error) => {
+            account.failed(&error, "Nothing more was removed.");
+            return Flow::Stop;
+        }
+    }
+    Flow::Go
 }
 
 /// Takes the service definition and its boot start out by the service record.
@@ -309,7 +394,7 @@ fn lingering(host: &Host<'_>, account: &mut Account) -> Result<()> {
         "Setup turned lingering on for your account, so the daemon could start at boot. Turn it \
          off now?",
     );
-    if answered_yes(&question) {
+    if answered_yes(&question, host.json) {
         let change = linger::disable(host.paths, rustix::process::getuid().as_raw())?;
         account.removed(shown!("lingering is {}", change.setting.word()));
     } else {
@@ -320,54 +405,49 @@ fn lingering(host: &Host<'_>, account: &mut Account) -> Result<()> {
     Ok(())
 }
 
-/// Asks one question and waits for one line, for at most [`OFFER_BOUND`]. No answer is no.
-fn answered_yes(question: &Shown) -> bool {
+/// Asks one question and takes one line from a terminal, for at most [`OFFER_BOUND`]. Nothing is
+/// asked under `--json` or where input is not a terminal, and no answer is no.
+fn answered_yes(question: &Shown, json: bool) -> bool {
+    let stdin = std::io::stdin();
+    if json || !stdin.is_terminal() {
+        return false;
+    }
+    // What was typed before the question is not its answer.
+    let _ = rustix::termios::tcflush(&stdin, rustix::termios::QueueSelector::IFlush);
     output::say(&shown!("{} [y/N]", question.clone()));
     matches!(
-        typed()
-            .as_deref()
+        line_within(OFFER_BOUND)
             .map(|line| line.trim().to_ascii_lowercase())
             .as_deref(),
         Some("y" | "yes")
     )
 }
 
-/// Waits for one line on standard input, for at most [`OFFER_BOUND`]. No line is none.
-fn typed() -> Option<String> {
-    let (sender, receiver) = mpsc::channel();
-    std::thread::spawn(move || {
-        let mut line = String::new();
-        let read = std::io::stdin().read_line(&mut line);
-        // A closed receiver means the wait ended first, and nobody needs the line.
-        let _ = sender.send(read.ok().map(|_| line));
-    });
-    receiver.recv_timeout(OFFER_BOUND).ok().flatten()
-}
-
-/// Lists the folders that `--purge` deletes, says what it leaves in the system's key store, and
-/// deletes the folders only when the person types the word.
-fn purge_folders(host: &Host<'_>, account: &mut Account) -> Result<()> {
-    let environments = sessions::environments(host.paths, host.store.as_ref())?;
-    let folders = purge::listed(&environments);
-    for line in purge::offer(&folders) {
-        output::say(&line);
+/// Waits for one line on a terminal's standard input, for at most `bound`, and reads it. No thread
+/// is left behind: the wait is a poll, and the read starts only where a line is there.
+fn line_within(bound: Duration) -> Option<String> {
+    let stdin = std::io::stdin();
+    let deadline = Instant::now() + bound;
+    loop {
+        let left = deadline.checked_duration_since(Instant::now())?;
+        let timeout = rustix::event::Timespec {
+            tv_sec: i64::try_from(left.as_secs()).unwrap_or(i64::MAX),
+            tv_nsec: i64::from(left.subsec_nanos()),
+        };
+        let mut waiting = [rustix::event::PollFd::new(
+            &stdin,
+            rustix::event::PollFlags::IN,
+        )];
+        match rustix::event::poll(&mut waiting, Some(&timeout)) {
+            Ok(0) => return None,
+            Ok(_) => break,
+            Err(rustix::io::Errno::INTR) => {}
+            Err(_) => return None,
+        }
     }
-    if folders.is_empty() {
-        return Ok(());
-    }
-    output::say(&shown!(
-        "Type the word {} to delete these folders. Anything else keeps them:",
-        purge::WORD
-    ));
-    let typed = typed();
-    if typed.as_deref().map(str::trim) != Some(purge::WORD) {
-        account.stays(Shown::said(
-            "the word was not typed, so no folder was deleted",
-        ));
-        return Ok(());
-    }
-    purge::delete(&folders, account);
-    Ok(())
+    let mut line = String::new();
+    stdin.lock().read_line(&mut line).ok()?;
+    Some(line)
 }
 
 /// Takes the shell entries out by the record that `kr shell install` keeps.
@@ -476,50 +556,41 @@ fn found(host: &Host<'_>) -> Vec<(Remover, Shown)> {
 }
 
 /// Shows what uninstall would do, and changes nothing.
-fn show_plan(host: &Host<'_>, lives: &[sessions::Live]) {
+fn show_plan(host: &Host<'_>, live: Option<&Live>) {
     let found = found(host);
     let mut lines: Vec<Shown> = Vec::new();
     for remover in Remover::ORDER {
-        let line = match remover {
-            Remover::Sessions if lives.is_empty() => {
-                shown!("{}: none is live", remover.name())
-            }
-            Remover::Sessions => shown!(
+        let line = match (remover, live) {
+            (Remover::Sessions, None) => shown!("{}: none is live", remover.name()),
+            (Remover::Sessions, Some(live)) => shown!(
                 "{}: {}; {}",
                 remover.name(),
-                join(&sessions::said(lives)),
+                sessions::said(live),
                 if host.arguments.end_sessions {
                     "they would be closed"
                 } else {
                     "uninstall would stop here unless you give --end-sessions"
                 }
             ),
-            Remover::Daemon => shown!(
-                "{}: it would be stopped, and no session of this store may still run",
+            (Remover::Daemon, _) => shown!(
+                "{}: it would be stopped, and no session of this environment may still run",
                 remover.name()
             ),
-            Remover::StateFolders if host.arguments.purge => shown!(
-                "{}: {}",
-                remover.name(),
-                join(&purge::offer(
-                    &sessions::environments(host.paths, host.store.as_ref())
-                        .map(|environments| purge::listed(&environments))
-                        .unwrap_or_default()
-                ))
-            ),
-            Remover::StateFolders => shown!(
-                "{}: they stay, and so does your data in them; give --purge to delete them",
-                remover.name()
-            ),
-            other => match found.iter().find(|(named, _)| *named == other) {
+            _ => match found.iter().find(|(named, _)| *named == remover) {
                 Some((_, what)) => shown!("{}: {}", remover.name(), what.clone()),
                 None => shown!("{}: nothing is recorded", remover.name()),
             },
         };
         lines.push(line);
     }
+    let remains = remains::plan(&host.others);
     if host.json {
-        output::document(&Document::new().with("plan", lines).with("changed", false));
+        output::document(
+            &Document::new()
+                .with("plan", lines)
+                .with("remains", remains)
+                .with("changed", false),
+        );
         return;
     }
     output::say(&Shown::said(
@@ -528,34 +599,7 @@ fn show_plan(host: &Host<'_>, lives: &[sessions::Live]) {
     for (number, line) in lines.into_iter().enumerate() {
         output::say(&shown!("{}. {}", number + 1, line));
     }
-    say_what_stays(host.paths, host.arguments, false, false);
-}
-
-/// Says where the person's data stays, and that nothing was left to remove where that is so. Where
-/// the state folders were deleted, says that instead, and what stays in the system's key store.
-fn say_what_stays(
-    paths: &HostPaths,
-    arguments: &UninstallArguments,
-    purged: bool,
-    nothing_left: bool,
-) {
-    if nothing_left && arguments.yes {
-        output::say(&Shown::said(
-            "Nothing of KalaReach's is left to remove: the second run finds nothing to do.",
-        ));
+    for line in remains {
+        output::say(&line);
     }
-    if purged {
-        output::say(&Shown::said(
-            "The state and runtime folders listed above were deleted.",
-        ));
-        for line in purge::key_store() {
-            output::say(&line);
-        }
-        return;
-    }
-    output::say(&shown!(
-        "Your data stays in {} (pairings, keys and records of your sessions). Run this with \
-         --purge to delete it.",
-        Shown::root(paths.state_root())
-    ));
 }
