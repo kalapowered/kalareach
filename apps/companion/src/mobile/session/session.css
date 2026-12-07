@@ -141,7 +141,7 @@
 
 /* Under the conversation the row below the pane starts a little under the gap, so a touch in the gap is on nothing. */
 .m-session[data-pane='semantic'] > .m-composer.ms-composer {
-  padding-block-start: var(--gap-1);
+  padding-block-start: calc(var(--gap-1) - 1px);
 }
 
 /*
