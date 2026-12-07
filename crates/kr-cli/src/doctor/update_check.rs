@@ -73,28 +73,51 @@ pub fn check() -> DoctorCheck {
             UPDATE_CHECK,
             TITLE,
             DoctorStatus::Warning,
-            Sentence::new()
-                .stated("the update pointer, last asked for at second ")
-                .number(last.asked)
-                .stated(" since 1970, names a release above the one that runs"),
+            asked(last.asked, Found::Newer),
             Some("run kr host update"),
         );
     }
-    let said = if last.release.is_some() {
-        " since 1970, and none is newer"
+    let found = if last.release.is_some() {
+        Found::NothingNewer
     } else {
-        " since 1970, and has given no answer yet"
+        Found::NoAnswer
     };
     DoctorCheck::new(
         UPDATE_CHECK,
         TITLE,
         DoctorStatus::Ok,
-        Sentence::new()
-            .stated("kr reads the update pointer once a day; it was last asked for at second ")
-            .number(last.asked)
-            .stated(said),
+        asked(last.asked, found),
         None,
     )
+}
+
+/// What the last ask of the update pointer found.
+#[derive(Clone, Copy)]
+enum Found {
+    /// A release that `kr host update` would take.
+    Newer,
+    /// An answer that names no such release.
+    NothingNewer,
+    /// No answer yet.
+    NoAnswer,
+}
+
+/// The line about the last ask: the second it was made at, counted from 1970, and what it found.
+fn asked(second: u64, found: Found) -> Sentence {
+    match found {
+        Found::Newer => Sentence::new()
+            .stated("the update pointer, last asked for at second ")
+            .number(second)
+            .stated(" since 1970, names a release above the one that runs"),
+        Found::NothingNewer => Sentence::new()
+            .stated("kr reads the update pointer once a day; it was last asked for at second ")
+            .number(second)
+            .stated(" since 1970, and none is newer"),
+        Found::NoAnswer => Sentence::new()
+            .stated("kr reads the update pointer once a day; it was last asked for at second ")
+            .number(second)
+            .stated(" since 1970, and has given no answer yet"),
+    }
 }
 
 /// The check of a read that something turned off.
@@ -118,4 +141,27 @@ fn unread() -> DoctorCheck {
             .stated("this host's state directory is not known, so the last read is not either"),
         None,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Found, asked};
+
+    /// KR-REQ-26.09: the line about the last ask gives the second of the ask as a plain number
+    /// and says what the ask found.
+    #[test]
+    fn the_line_about_the_last_ask_names_the_second_and_what_it_found() {
+        assert_eq!(
+            asked(86_400, Found::Newer).render(),
+            "the update pointer, last asked for at second 86400 since 1970, names a release above the one that runs"
+        );
+        assert_eq!(
+            asked(86_400, Found::NothingNewer).render(),
+            "kr reads the update pointer once a day; it was last asked for at second 86400 since 1970, and none is newer"
+        );
+        assert_eq!(
+            asked(86_400, Found::NoAnswer).render(),
+            "kr reads the update pointer once a day; it was last asked for at second 86400 since 1970, and has given no answer yet"
+        );
+    }
 }
