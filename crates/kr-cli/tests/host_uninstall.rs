@@ -357,6 +357,49 @@ impl World {
         );
         std::fs::write(self.state_root().join("setup.json"), record).expect("the record");
     }
+
+    /// Publishes the descriptor of a worker whose process is the case's own, which runs, with
+    /// nothing listening at its endpoint.
+    fn publish_silent_worker(&self) {
+        use kr_protocol::ids::{SessionEpoch, SessionId};
+        use kr_protocol::session::DisplayNumber;
+        let paths = self.host.tree.paths();
+        let id = paths
+            .open_environment_id()
+            .expect("an environment identity");
+        let environment = paths.environment(id);
+        std::fs::create_dir_all(environment.descriptors_dir()).expect("the descriptors folder");
+        let session_id = SessionId::new(kr_ipc::new_uuid());
+        let display = DisplayNumber::new(1);
+        let boot = kr_ipc::identity::boot_identity().expect("a boot identity");
+        let process =
+            kr_ipc::identity::current_process_start_identity().expect("a process identity");
+        let identity = kr_ipc::verify::WorkerIdentity::generate(
+            session_id,
+            SessionEpoch::V1,
+            boot.clone(),
+            process.clone(),
+            kr_protocol::hello::PROTOCOL_VERSION,
+        )
+        .expect("a worker identity");
+        let descriptor = kr_protocol::worker::WorkerDescriptor {
+            session_id,
+            session_epoch: SessionEpoch::V1,
+            environment_id: id,
+            display_number: display,
+            boot_identity: boot,
+            process_start_identity: process,
+            protocol_version: kr_protocol::hello::PROTOCOL_VERSION,
+            endpoint: environment
+                .worker_endpoint(display)
+                .expect("an endpoint")
+                .as_text(),
+            worker_public_key: *identity.public_key(),
+            worker_profile: kr_protocol::identity::WorkerProfile::HeadlessUser,
+            published_at_ms: kr_protocol::scalars::TimestampMs::new(0),
+        };
+        kr_ipc::descriptor::publish(&environment, &descriptor).expect("publishes the descriptor");
+    }
 }
 
 /// The block that setup appends, written the way `kr setup` writes it.
@@ -450,16 +493,17 @@ fn root_is_refused_before_anything_is_made_where_the_account_maps_to_root() {
             "--yes",
         ],
     );
+    assert_eq!(
+        listing(world.host.tree.root()),
+        before,
+        "nothing was made before the refusal: {}",
+        text(&refused)
+    );
     assert!(!refused.status.success(), "{}", text(&refused));
     assert!(
         text(&refused).contains("does not run as root"),
         "{}",
         text(&refused)
-    );
-    assert_eq!(
-        listing(world.host.tree.root()),
-        before,
-        "nothing was made before the refusal"
     );
 }
 
@@ -467,44 +511,8 @@ fn root_is_refused_before_anything_is_made_where_the_account_maps_to_root() {
 /// which runs, and nothing listens at its endpoint. The command stops before it removes anything.
 #[test]
 fn a_worker_that_runs_and_does_not_answer_is_live() {
-    use kr_protocol::ids::{SessionEpoch, SessionId};
-    use kr_protocol::session::DisplayNumber;
     let world = World::new();
-    let paths = world.host.tree.paths();
-    let id = paths
-        .open_environment_id()
-        .expect("an environment identity");
-    let environment = paths.environment(id);
-    std::fs::create_dir_all(environment.descriptors_dir()).expect("the descriptors folder");
-    let session_id = SessionId::new(kr_ipc::new_uuid());
-    let display = DisplayNumber::new(1);
-    let boot = kr_ipc::identity::boot_identity().expect("a boot identity");
-    let process = kr_ipc::identity::current_process_start_identity().expect("a process identity");
-    let identity = kr_ipc::verify::WorkerIdentity::generate(
-        session_id,
-        SessionEpoch::V1,
-        boot.clone(),
-        process.clone(),
-        kr_protocol::hello::PROTOCOL_VERSION,
-    )
-    .expect("a worker identity");
-    let descriptor = kr_protocol::worker::WorkerDescriptor {
-        session_id,
-        session_epoch: SessionEpoch::V1,
-        environment_id: id,
-        display_number: display,
-        boot_identity: boot,
-        process_start_identity: process,
-        protocol_version: kr_protocol::hello::PROTOCOL_VERSION,
-        endpoint: environment
-            .worker_endpoint(display)
-            .expect("an endpoint")
-            .as_text(),
-        worker_public_key: *identity.public_key(),
-        worker_profile: kr_protocol::identity::WorkerProfile::HeadlessUser,
-        published_at_ms: kr_protocol::scalars::TimestampMs::new(0),
-    };
-    kr_ipc::descriptor::publish(&environment, &descriptor).expect("publishes the descriptor");
+    world.publish_silent_worker();
     let refused = world.run(&world.installed_kr(), &["host", "uninstall", "--yes"]);
     assert!(!refused.status.success(), "{}", text(&refused));
     assert!(
@@ -513,6 +521,69 @@ fn a_worker_that_runs_and_does_not_answer_is_live() {
         text(&refused)
     );
     assert!(world.host.store.is_store(), "the store is whole");
+}
+
+/// What a `kr close` that never answers does: it says where it started, then it is the program
+/// that waits for two minutes, so it holds nothing else. The text of `@STARTED@` is the file that
+/// holds its process number.
+#[cfg(target_os = "linux")]
+const HANGING_CLOSE: &str = "#!/bin/sh\necho $$ > \"@STARTED@\"\nexec /bin/sleep 120\n";
+
+/// Whether the process `pid` is no longer running: it is gone from the process table, or it has
+/// ended and only waits to be collected by a parent that has gone.
+#[cfg(target_os = "linux")]
+fn has_stopped_running(pid: u32) -> bool {
+    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Err(_) => true,
+        Ok(stat) => stat
+            .rsplit(')')
+            .next()
+            .is_some_and(|rest| rest.trim_start().starts_with('Z')),
+    }
+}
+
+/// a `kr close` that never answers does not hold the command for longer than its bound: the
+/// command ends it, says that the sessions are still live and stops, and the program it started is
+/// no longer running when the command has ended. The program under test is a copy of `kr` that lies
+/// beside a stand-in named `kr`, which it takes for its own release's `kr close`. Only the build
+/// host runs this case, since the process table is read from `/proc`.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_close_that_never_answers_is_ended_at_its_bound() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let world = World::new();
+    world.publish_silent_worker();
+    let folder = world.host.scratch("hanging-close");
+    let started = folder.join("started");
+    let program = folder.join("kr-under-test");
+    std::fs::copy(World::loose_kr(), &program).expect("a copy of kr");
+    let stand_in = folder.join("kr");
+    std::fs::write(
+        &stand_in,
+        HANGING_CLOSE.replace("@STARTED@", &started.display().to_string()),
+    )
+    .expect("the stand-in for kr close");
+    std::fs::set_permissions(&stand_in, std::fs::Permissions::from_mode(0o755)).expect("a mode");
+    let ended = world.run(&program, &["host", "uninstall", "--yes", "--end-sessions"]);
+    assert!(!ended.status.success(), "{}", text(&ended));
+    assert!(
+        text(&ended).contains("did not end within"),
+        "the sessions are still live and the command says so: {}",
+        text(&ended)
+    );
+    let pid: u32 = std::fs::read_to_string(&started)
+        .expect("the stand-in for kr close was started")
+        .trim()
+        .parse()
+        .expect("a process number");
+    let limit = Instant::now() + Duration::from_secs(10);
+    while !has_stopped_running(pid) {
+        assert!(
+            Instant::now() < limit,
+            "the close that never answers still runs as process {pid}"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 /// another environment that the store records is named and left alone: its folders and data stay,
@@ -603,6 +674,128 @@ fn a_record_that_names_a_target_outside_the_account_is_not_handed_to_its_remover
         "the target outside is as it was"
     );
     assert!(login.is_file() && service.is_file(), "the records stay");
+}
+
+/// A path as the records of the shell entries and of the terminal profiles keep it: its own bytes
+/// in hexadecimal.
+fn recorded_path(path: &Path) -> String {
+    use std::os::unix::ffi::OsStrExt as _;
+    path.as_os_str()
+        .as_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// the record of the shell entries is handed to the remover only where every file it names is in
+/// the home folder: an entry in a file outside it stays where it is, the run says why and ends
+/// with failure, and the same record naming a file inside the home folder is handed on.
+#[test]
+fn a_shell_entry_record_that_names_a_file_outside_the_home_is_not_handed_to_its_remover() {
+    use kr_shell_integration::host::startup::{
+        ENTRY_RECORD_NAME, ENTRY_RECORD_VERSION, MARKER_BEGIN, MARKER_END,
+    };
+    let world = World::new();
+    std::fs::create_dir_all(world.state_root()).expect("the state root");
+    let entry = format!("export KEEP=1\n{MARKER_BEGIN}\nsource /somewhere\n{MARKER_END}\n");
+    let record_naming = |file: &Path| {
+        let record = serde_json::json!({
+            "version": ENTRY_RECORD_VERSION,
+            "entries": [{ "shell": "zsh", "path": recorded_path(file) }],
+        });
+        kr_ipc::paths::write_owner_only_file(
+            &world.state_root().join(ENTRY_RECORD_NAME),
+            record.to_string().as_bytes(),
+        )
+        .expect("the record of the shell entries");
+    };
+    let outside = world.host.scratch("outside").join("startup-file");
+    std::fs::write(&outside, &entry).expect("a startup file outside the home");
+    record_naming(&outside);
+    let refused = world.run(&World::loose_kr(), &["host", "uninstall", "--yes"]);
+    assert!(!refused.status.success(), "{}", text(&refused));
+    assert!(
+        text(&refused).contains("the record of the shell entries"),
+        "{}",
+        text(&refused)
+    );
+    assert_eq!(
+        std::fs::read_to_string(&outside).expect("reads"),
+        entry,
+        "the file outside the home is as it was"
+    );
+    let inside = world.home.join("startup-file");
+    std::fs::write(&inside, &entry).expect("a startup file in the home");
+    record_naming(&inside);
+    let handed_on = world.run(&World::loose_kr(), &["host", "uninstall", "--yes"]);
+    assert!(
+        !text(&handed_on).contains("the record of the shell entries"),
+        "{}",
+        text(&handed_on)
+    );
+    let left = std::fs::read_to_string(&inside).expect("reads");
+    assert!(
+        left.contains("export KEEP=1") && !left.contains(MARKER_BEGIN),
+        "the entry is taken out of the file in the home and the rest of it stays: {left}"
+    );
+}
+
+/// the record of the terminal profiles is handed to the remover only where the file it names is in
+/// the home folder: a profile file outside it stays where it is and the run says why and ends with
+/// failure; a record that names a file inside the home folder is handed on.
+#[test]
+fn a_terminal_profile_record_that_names_a_file_outside_the_home_is_not_handed_to_its_remover() {
+    use kr_shell_integration::host::terminal_profile::ProfileTerminal;
+    use kr_shell_integration::host::terminal_profile::record::{
+        FileWrote, PROFILE_RECORD_NAME, PROFILE_RECORD_VERSION,
+    };
+    let world = World::new();
+    std::fs::create_dir_all(world.state_root()).expect("the state root");
+    let terminal = if cfg!(target_os = "macos") {
+        ProfileTerminal::Iterm2
+    } else {
+        ProfileTerminal::Konsole
+    };
+    let profile = "a profile that kr wrote\n";
+    let record_naming = |file: &Path| {
+        let record = serde_json::json!({
+            "version": PROFILE_RECORD_VERSION,
+            "profiles": [{
+                "terminal": terminal,
+                "command": ["kr"],
+                "wrote": { "file": FileWrote::intending(file, profile, &[]) },
+            }],
+        });
+        kr_ipc::paths::write_owner_only_file(
+            &world.state_root().join(PROFILE_RECORD_NAME),
+            record.to_string().as_bytes(),
+        )
+        .expect("the record of the terminal profiles");
+    };
+    let outside = world.host.scratch("outside").join("profile-file");
+    std::fs::write(&outside, profile).expect("a profile file outside the home");
+    record_naming(&outside);
+    let refused = world.run(&World::loose_kr(), &["host", "uninstall", "--yes"]);
+    assert!(!refused.status.success(), "{}", text(&refused));
+    assert!(
+        text(&refused).contains("the record of the terminal profiles"),
+        "{}",
+        text(&refused)
+    );
+    assert_eq!(
+        std::fs::read_to_string(&outside).expect("reads"),
+        profile,
+        "the file outside the home is as it was"
+    );
+    let inside = world.home.join("profile-file");
+    std::fs::write(&inside, profile).expect("a profile file in the home");
+    record_naming(&inside);
+    let handed_on = world.run(&World::loose_kr(), &["host", "uninstall", "--yes"]);
+    assert!(
+        !text(&handed_on).contains("the record of the terminal profiles"),
+        "{}",
+        text(&handed_on)
+    );
 }
 
 /// the one function that makes a removal command prints the whole line for a path that a shell
