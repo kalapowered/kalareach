@@ -94,13 +94,14 @@ exit 1
 
 /// One temporary host, the folder that is a `kr`'s whole search path, and what the stand-ins keep.
 struct World {
-    host: TempHost,
     tools: PathBuf,
     calls: PathBuf,
     units: PathBuf,
     linger: PathBuf,
     refuse: PathBuf,
     home: PathBuf,
+    // Last, so that it is dropped after every field that names a place inside it.
+    host: TempHost,
 }
 
 impl World {
