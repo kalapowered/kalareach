@@ -11,7 +11,7 @@ use kr_ipc::paths::HostPaths;
 use kr_shell_integration::host::startup::{EntryRecord, HomeLayout};
 use kr_shell_integration::host::terminal_profile::record::ProfileRecord;
 
-use super::{Remover, path_block, refusal, sessions, store};
+use super::{Remover, path_block, purge, refusal, sessions, store};
 use crate::cli::{
     LoginItemCommand, TerminalProfileArguments, TerminalProfileCommand, TerminalProfileRemove,
     UninstallArguments,
@@ -43,6 +43,17 @@ pub(super) struct Account {
     notes: Vec<Line>,
     /// Whether something was refused or could not be done, so that the command ends as a failure.
     pub(super) problem: bool,
+    /// Whether the state and runtime folders were deleted on the typed word.
+    pub(super) purged: bool,
+}
+
+/// What the steps before the one that runs have come to.
+#[derive(Clone, Copy, Default)]
+struct Progress {
+    /// Whether an earlier step left something as it was.
+    left: bool,
+    /// Whether the state and runtime folders were deleted.
+    purged: bool,
 }
 
 impl Account {
@@ -111,7 +122,8 @@ pub(super) async fn remove_host(
         let mut account = Account::default();
         store::finish(root, &mut account)?;
         account.say(Remover::Store, json);
-        say_what_stays(paths, arguments, false);
+        // The first run hands `--purge` over only where it deleted the folders.
+        say_what_stays(paths, arguments, arguments.purge, false);
         return Ok(if account.problem || arguments.finish_left {
             Completion::Reported(CliError::Other(Shown::said(
                 "uninstall left some things as they were, and said which",
@@ -119,11 +131,6 @@ pub(super) async fn remove_host(
         } else {
             Completion::Done
         });
-    }
-    if arguments.purge {
-        return Err(CliError::Usage(Shown::said(
-            "--purge is not carried out by this build: your data stays where it is",
-        )));
     }
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
@@ -147,17 +154,23 @@ pub(super) async fn remove_host(
         return Ok(Completion::Done);
     }
     let found = found(&host);
-    let mut problem = false;
+    let mut progress = Progress::default();
     for remover in Remover::ORDER {
         let mut account = Account::default();
-        if let Some(completion) = take_out(remover, &host, &lives, problem, &mut account).await? {
+        if let Some(completion) = take_out(remover, &host, &lives, progress, &mut account).await? {
             return Ok(completion);
         }
         account.say(remover, json);
-        problem |= account.problem;
+        progress.left |= account.problem;
+        progress.purged |= account.purged;
     }
-    say_what_stays(paths, arguments, found.is_empty() && lives.is_empty());
-    if problem {
+    say_what_stays(
+        paths,
+        arguments,
+        progress.purged,
+        found.is_empty() && lives.is_empty(),
+    );
+    if progress.left {
         return Ok(Completion::Reported(CliError::Other(Shown::said(
             "uninstall left some things as they were, and said which",
         ))));
@@ -170,7 +183,7 @@ async fn take_out(
     remover: Remover,
     host: &Host<'_>,
     lives: &[sessions::Live],
-    left_things: bool,
+    progress: Progress,
     account: &mut Account,
 ) -> Result<Option<Completion>> {
     match remover {
@@ -242,6 +255,11 @@ async fn take_out(
                 )),
             }
         }
+        Remover::StateFolders => {
+            if host.arguments.purge {
+                purge_folders(host, account)?;
+            }
+        }
         Remover::Store => {
             let Some(store) = &host.store else {
                 return Ok(None);
@@ -253,7 +271,11 @@ async fn take_out(
             if installed {
                 // This program holds its own release, so it is replaced by a copy outside the
                 // store, which removes the store and says the rest. This returns only on failure.
-                return Err(store::replace_with_a_copy(store, left_things));
+                return Err(store::replace_with_a_copy(
+                    store,
+                    progress.left,
+                    progress.purged,
+                ));
             }
             store::remove_store(store, account)?;
         }
@@ -324,6 +346,17 @@ fn lingering(host: &Host<'_>, account: &mut Account) -> Result<()> {
 /// Asks one question and waits for one line, for at most [`OFFER_BOUND`]. No answer is no.
 fn answered_yes(question: &Shown) -> bool {
     output::say(&shown!("{} [y/N]", question.clone()));
+    matches!(
+        typed()
+            .as_deref()
+            .map(|line| line.trim().to_ascii_lowercase())
+            .as_deref(),
+        Some("y" | "yes")
+    )
+}
+
+/// Waits for one line on standard input, for at most [`OFFER_BOUND`]. No line is none.
+fn typed() -> Option<String> {
     let (sender, receiver) = mpsc::channel();
     std::thread::spawn(move || {
         let mut line = String::new();
@@ -331,10 +364,33 @@ fn answered_yes(question: &Shown) -> bool {
         // A closed receiver means the wait ended first, and nobody needs the line.
         let _ = sender.send(read.ok().map(|_| line));
     });
-    matches!(
-        receiver.recv_timeout(OFFER_BOUND),
-        Ok(Some(line)) if matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes")
-    )
+    receiver.recv_timeout(OFFER_BOUND).ok().flatten()
+}
+
+/// Lists the folders that `--purge` deletes, says what it leaves in the system's key store, and
+/// deletes the folders only when the person types the word.
+fn purge_folders(host: &Host<'_>, account: &mut Account) -> Result<()> {
+    let environments = sessions::environments(host.paths, host.store.as_ref())?;
+    let folders = purge::listed(&environments);
+    for line in purge::offer(&folders) {
+        output::say(&line);
+    }
+    if folders.is_empty() {
+        return Ok(());
+    }
+    output::say(&shown!(
+        "Type the word {} to delete these folders. Anything else keeps them:",
+        purge::WORD
+    ));
+    let typed = typed();
+    if typed.as_deref().map(str::trim) != Some(purge::WORD) {
+        account.stays(Shown::said(
+            "the word was not typed, so no folder was deleted",
+        ));
+        return Ok(());
+    }
+    purge::delete(&folders, account);
+    Ok(())
 }
 
 /// Takes the shell entries out by the record that `kr shell install` keeps.
@@ -469,6 +525,19 @@ fn show_plan(host: &Host<'_>, lives: &[sessions::Live]) {
                 "{}: it would be stopped, and no session of this store may still run",
                 remover.name()
             ),
+            Remover::StateFolders if host.arguments.purge => shown!(
+                "{}: {}",
+                remover.name(),
+                join(&purge::offer(
+                    &sessions::environments(host.paths, host.store.as_ref())
+                        .map(|environments| purge::listed(&environments))
+                        .unwrap_or_default()
+                ))
+            ),
+            Remover::StateFolders => shown!(
+                "{}: they stay, and so does your data in them; give --purge to delete them",
+                remover.name()
+            ),
             other => match found.iter().find(|(named, _)| *named == other) {
                 Some((_, what)) => shown!("{}: {}", remover.name(), what.clone()),
                 None => shown!("{}: nothing is recorded", remover.name()),
@@ -486,15 +555,30 @@ fn show_plan(host: &Host<'_>, lives: &[sessions::Live]) {
     for (number, line) in lines.into_iter().enumerate() {
         output::say(&shown!("{}. {}", number + 1, line));
     }
-    say_what_stays(host.paths, host.arguments, false);
+    say_what_stays(host.paths, host.arguments, false, false);
 }
 
-/// Says where the person's data stays, and that nothing was left to remove where that is so.
-fn say_what_stays(paths: &HostPaths, arguments: &UninstallArguments, nothing_left: bool) {
+/// Says where the person's data stays, and that nothing was left to remove where that is so. Where
+/// the state folders were deleted, says that instead, and what stays in the system's key store.
+fn say_what_stays(
+    paths: &HostPaths,
+    arguments: &UninstallArguments,
+    purged: bool,
+    nothing_left: bool,
+) {
     if nothing_left && arguments.yes {
         output::say(&Shown::said(
             "Nothing of KalaReach's is left to remove: the second run finds nothing to do.",
         ));
+    }
+    if purged {
+        output::say(&Shown::said(
+            "The state and runtime folders listed above were deleted.",
+        ));
+        for line in purge::key_store() {
+            output::say(&line);
+        }
+        return;
     }
     output::say(&shown!(
         "Your data stays in {} (pairings, keys and records of your sessions). Run this with \

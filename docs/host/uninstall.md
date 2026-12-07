@@ -28,7 +28,8 @@ you ask for it to go. Without `--yes` it shows its plan and changes nothing.
 | 6 | The shell entries | By the record `kr shell install` keeps: `kr shell remove`. |
 | 7 | The search path block | The two marked lines setup wrote, in the one profile file setup's record names. The file's other lines stay, and so does the file. |
 | 8 | The terminal profiles | By their record: `kr host terminal-profile remove`. |
-| 9 | The release store | See below. |
+| 9 | The state folders | Only with `--purge` and the typed word: see below. |
+| 10 | The release store | See below. |
 
 The agents' hook entries join the list between step 1 and step 2: they are removed while the daemon
 still runs.
@@ -50,10 +51,23 @@ your home folder, set `TMPDIR` to it, and run the command again: the second run 
 A `kr` that a package manager put on the search path runs the command as itself. It holds no release
 of the store, so it takes the store's locks and removes the releases without a copy.
 
-## What stays
+## What stays, and `--purge`
 
 Your data stays: the state directory with your pairings, your keys and the records of your
 sessions. The command says where it is. Any other file stays, and the command names it.
+
+`--purge` deletes the data. After the steps before it, the command lists the state folder and the
+runtime folder of each environment that uses the store, each by its exact path, and asks you to type
+the word `purge`. Any other answer, or none, keeps the folders. With the word, exactly the listed
+folders go, with everything in them, and nothing else: a file in the state root that no listed
+folder holds stays, and so does the folder of an environment that the host does not serve. Keys that
+the host keeps in a folder of its own are in the state folder and go with it.
+
+`--purge` does not touch the system's key store, because that store cannot list its items. Key items
+of the host may remain in it under the service name `KalaReach`. The command says so before the word
+and again at the end. On macOS, open Keychain Access, search for `KalaReach` and delete the items
+under that name. On Linux, open your keyring application, search for `KalaReach` and delete the
+items under that name.
 
 A second run finds nothing to do and says so. A first run that was cut short after the shell
 entries, and before the store, is finished by the second run.
