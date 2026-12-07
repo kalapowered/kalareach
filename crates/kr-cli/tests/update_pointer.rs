@@ -1,0 +1,595 @@
+//! `kr host update` with no archive and no update channel: the host reads the pointer that a tester
+//! release publishes, downloads the archive it names, and hands that archive to the update's own
+//! steps, which check the signed manifest.
+//!
+//! The host is assembled as the update suite assembles it: a store with one release current, whose
+//! own `kr` runs. The pointer and the archives come from a server on a loopback address of the
+//! case's own, which records every request. The address the programs read, and the base the archive
+//! addresses are made under, are named in two variables that a debug build reads and a release build
+//! does not; each case checks first that both name its own server.
+//!
+//! The pointer is a hint outside any signature: these cases show that it can hide an update and
+//! cannot make a host take code the release keys did not sign, or go back to an older release.
+
+// The host and the releases come from the update suite's harness, which this file uses a part of.
+#![allow(dead_code, unused_imports)]
+#![cfg(not(windows))]
+
+mod stored_formats;
+mod support;
+#[path = "../../kr-controller/tests/teardown/mod.rs"]
+mod teardown;
+
+include!("support/update_harness.rs");
+
+use std::io::Read as _;
+use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+/// The most the server holds a request open for, in case a program never reads or ends.
+const BOUND: Duration = Duration::from_secs(30);
+
+/// What the server does with one path.
+#[derive(Clone)]
+enum Route {
+    /// Sends this body whole.
+    Body(Vec<u8>),
+    /// Sends this body and then `extra` zero bytes, with no length declared, as a server does that
+    /// keeps going.
+    BodyAndMore(Vec<u8>, u64),
+    /// Answers with a redirect to this address.
+    Redirect(String),
+}
+
+/// A server on loopback for the pointer and the archives, that records what it was asked for.
+struct PointerServer {
+    port: u16,
+    asked: Arc<Mutex<Vec<String>>>,
+    routes: Arc<Mutex<Vec<(String, Route)>>>,
+    sent: Arc<AtomicU64>,
+    stop: Arc<AtomicBool>,
+}
+
+impl PointerServer {
+    fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback listener");
+        let port = listener.local_addr().expect("an address").port();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let routes = Arc::new(Mutex::new(Vec::new()));
+        let sent = Arc::new(AtomicU64::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (seen, known, counted, stopped) = (
+            Arc::clone(&asked),
+            Arc::clone(&routes),
+            Arc::clone(&sent),
+            Arc::clone(&stop),
+        );
+        std::thread::spawn(move || {
+            for connection in listener.incoming() {
+                if stopped.load(Ordering::SeqCst) {
+                    break;
+                }
+                let Ok(connection) = connection else {
+                    continue;
+                };
+                let (seen, known, counted) =
+                    (Arc::clone(&seen), Arc::clone(&known), Arc::clone(&counted));
+                std::thread::spawn(move || serve(connection, &seen, &known, &counted));
+            }
+        });
+        Self {
+            port,
+            asked,
+            routes,
+            sent,
+            stop,
+        }
+    }
+
+    /// The address of `path` on this server.
+    fn address(&self, path: &str) -> String {
+        format!("http://127.0.0.1:{}{path}", self.port)
+    }
+
+    fn route(&self, path: &str, route: Route) {
+        self.routes
+            .lock()
+            .expect("a lock")
+            .push((path.to_owned(), route));
+    }
+
+    /// Every path the server was asked for, in order.
+    fn requests(&self) -> Vec<String> {
+        self.asked.lock().expect("a lock").clone()
+    }
+
+    /// How many bytes the server wrote to the answers of the paths that send more than they say.
+    fn sent_beyond_the_body(&self) -> u64 {
+        self.sent.load(Ordering::SeqCst)
+    }
+
+    /// The variables that point a debug build's `kr` at this server, after proving that both name
+    /// it and no other address: a case that cannot show that stops before its first request.
+    fn variables(&self) -> [(&'static str, std::ffi::OsString); 2] {
+        let address = self.address("/tester/latest.json");
+        let base = self.address("/releases");
+        assert!(address.starts_with("http://127.0.0.1:"), "{address}");
+        assert!(base.starts_with("http://127.0.0.1:"), "{base}");
+        [
+            ("KR_UPDATE_POINTER_ADDRESS", address.into()),
+            ("KR_UPDATE_POINTER_BASE", base.into()),
+        ]
+    }
+}
+
+impl Drop for PointerServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        // Wakes the accepting thread, which then ends and closes the port.
+        let _ = TcpStream::connect(("127.0.0.1", self.port));
+    }
+}
+
+/// Reads one request's first line and answers it.
+fn serve(
+    mut connection: TcpStream,
+    asked: &Mutex<Vec<String>>,
+    routes: &Mutex<Vec<(String, Route)>>,
+    sent: &AtomicU64,
+) {
+    use std::io::Write as _;
+
+    let _ = connection.set_read_timeout(Some(Duration::from_secs(10)));
+    let _ = connection.set_write_timeout(Some(Duration::from_secs(10)));
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") && head.len() < 8192 {
+        match connection.read(&mut byte) {
+            Ok(1) => head.push(byte[0]),
+            _ => return,
+        }
+    }
+    let line = String::from_utf8_lossy(&head).into_owned();
+    let path = line
+        .lines()
+        .next()
+        .and_then(|first| first.split_whitespace().nth(1))
+        .unwrap_or("")
+        .to_owned();
+    asked.lock().expect("a lock").push(path.clone());
+    let route = routes
+        .lock()
+        .expect("a lock")
+        .iter()
+        .find(|(named, _)| *named == path)
+        .map(|(_, route)| route.clone());
+    match route {
+        Some(Route::Body(body)) => {
+            let _ = write!(
+                connection,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = connection.write_all(&body);
+        }
+        Some(Route::BodyAndMore(body, extra)) => {
+            let _ = write!(connection, "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n");
+            if connection.write_all(&body).is_err() {
+                return;
+            }
+            let chunk = [0u8; 64 * 1024];
+            let started = Instant::now();
+            let mut left = extra;
+            while left > 0 && started.elapsed() < BOUND {
+                let size = usize::try_from(left.min(chunk.len() as u64)).expect("a size");
+                if connection.write_all(&chunk[..size]).is_err() {
+                    break;
+                }
+                sent.fetch_add(size as u64, Ordering::SeqCst);
+                left -= size as u64;
+            }
+        }
+        Some(Route::Redirect(to)) => {
+            let _ = write!(
+                connection,
+                "HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+        }
+        None => {
+            let _ = connection.write_all(
+                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+        }
+    }
+}
+
+/// The release the host starts with.
+fn first() -> Assembled {
+    Assembled::at_this_level("0.1.0+aaaaaaaaaaaa", 1)
+}
+
+/// The release the pointer names.
+fn second() -> Assembled {
+    Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2)
+}
+
+/// A host whose current release is `first`.
+fn installed() -> Host {
+    let host = Host::bare();
+    host.install(&first());
+    host
+}
+
+/// What an archive is, as the pointer says it: its length and its SHA-256.
+struct Packed {
+    bytes: Vec<u8>,
+    length: u64,
+    digest: String,
+}
+
+/// `release` packed as an archive in the host's own scratch folder, read back.
+fn packed(host: &Host, release: &Assembled) -> Packed {
+    let file = host.scratch("archives").join(format!(
+        "{}.tar.gz",
+        release.name().as_str().replace('+', "-")
+    ));
+    release.archive(&file);
+    let bytes = std::fs::read(&file).expect("the archive");
+    Packed {
+        length: bytes.len() as u64,
+        digest: hex_of(&file_digest(&file)),
+        bytes,
+    }
+}
+
+/// The path of the archive of `release` for this system, under the base the server names.
+fn archive_path(release: &str) -> String {
+    let tag = release.replace('+', "%2B");
+    format!(
+        "/releases/host/v{tag}/kalareach-{}-{tag}.tar.gz",
+        this_target()
+    )
+}
+
+/// The pointer for `release` at `sequence`, as a release cut writes it, with the address of each
+/// archive made under `base`.
+fn pointer(base: &str, release: &str, sequence: u64, length: u64, digest: &str) -> String {
+    let tag = release.replace('+', "%2B");
+    let entries: Vec<String> = [
+        "aarch64-apple-darwin",
+        "x86_64-apple-darwin",
+        "aarch64-unknown-linux-gnu",
+        "x86_64-unknown-linux-gnu",
+    ]
+    .iter()
+    .map(|target| {
+        format!(
+            "    \"{target}\": {{\n      \"url\": \"{base}/host/v{tag}/kalareach-{target}-{tag}.tar.gz\",\n      \"length\": {length},\n      \"sha256\": \"{digest}\"\n    }}"
+        )
+    })
+    .collect();
+    format!(
+        "{{\n  \"schema\": 1,\n  \"release\": \"{release}\",\n  \"sequence\": {sequence},\n  \"targets\": {{\n{}\n  }}\n}}\n",
+        entries.join(",\n")
+    )
+}
+
+/// `kr host update` with no archive, as a person runs it, reading the pointer at `variables`.
+fn update(host: &Host, variables: &[(&str, std::ffi::OsString)]) -> (Output, Value) {
+    let set: Vec<(&str, &std::ffi::OsStr)> = variables
+        .iter()
+        .map(|(name, value)| (*name, value.as_os_str()))
+        .collect();
+    host.kr_json_with(&set, &["host", "update", "--json"])
+}
+
+fn words(output: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+
+/// Asserts that a refused update left the host as it was: `current` still current, and `refused`
+/// nowhere in the store, with nothing left in the staging area.
+fn assert_not_admitted(host: &Host, current: &Assembled, refused: &Assembled) {
+    assert_eq!(
+        host.store.current().expect("reads"),
+        Some(current.name().clone()),
+        "the current release is as it was"
+    );
+    assert!(
+        !host.store.release_directory(refused.name()).exists(),
+        "the refused release was not admitted into the store"
+    );
+    let left: Vec<_> = std::fs::read_dir(host.store.staging())
+        .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
+        .unwrap_or_default();
+    assert!(left.is_empty(), "the staging area holds {left:?}");
+}
+
+/// A host, a server that serves the pointer for `second` and its archive, and what they say.
+fn offered(sequence: u64, release: &str) -> (Host, PointerServer, Packed) {
+    let host = installed();
+    let archive = packed(&host, &second());
+    let server = PointerServer::start();
+    let text = pointer(
+        &server.address("/releases"),
+        release,
+        sequence,
+        archive.length,
+        &archive.digest,
+    );
+    server.route("/tester/latest.json", Route::Body(text.into_bytes()));
+    server.route(
+        &archive_path(second().name().as_str()),
+        Route::Body(archive.bytes.clone()),
+    );
+    (host, server, archive)
+}
+
+/// KR-REQ-26.09: with no archive and no update channel, the host reads the pointer, downloads the
+/// archive it names, checks the signed manifest as an archive named by hand is checked, and takes
+/// the release.
+#[test]
+fn a_newer_release_that_the_pointer_names_is_downloaded_and_installed() {
+    let (host, server, _archive) = offered(2, second().name().as_str());
+    let (output, said) = update(&host, &server.variables());
+    assert!(output.status.success(), "{said} {}", words(&output));
+    assert_eq!(said["target"], second().name().as_str(), "{said}");
+    assert_eq!(
+        host.store.current().expect("reads"),
+        Some(second().name().clone())
+    );
+    assert_eq!(
+        server.requests(),
+        vec![
+            "/tester/latest.json".to_owned(),
+            archive_path(second().name().as_str())
+        ]
+    );
+}
+
+/// KR-REQ-26.09: an archive whose SHA-256 is not the pointer's stops before the hand-over: the
+/// archive was downloaded, nothing of it was unpacked, and the store is as it was.
+#[test]
+fn a_wrong_sha256_stops_before_the_hand_over() {
+    let host = installed();
+    let archive = packed(&host, &second());
+    let server = PointerServer::start();
+    let wrong = format!("{}0", &archive.digest[..63]);
+    assert_ne!(wrong, archive.digest);
+    server.route(
+        "/tester/latest.json",
+        Route::Body(
+            pointer(
+                &server.address("/releases"),
+                second().name().as_str(),
+                2,
+                archive.length,
+                &wrong,
+            )
+            .into_bytes(),
+        ),
+    );
+    server.route(
+        &archive_path(second().name().as_str()),
+        Route::Body(archive.bytes),
+    );
+    let (output, said) = update(&host, &server.variables());
+    assert!(!output.status.success(), "{said} {}", words(&output));
+    assert!(
+        server
+            .requests()
+            .contains(&archive_path(second().name().as_str())),
+        "the archive was downloaded"
+    );
+    assert_not_admitted(&host, &first(), &second());
+}
+
+/// KR-REQ-26.09: an archive longer than the pointer says is cut where it passes that length and
+/// refused: the server that keeps sending is left behind, and nothing is unpacked.
+#[test]
+fn a_longer_archive_than_the_pointer_says_is_cut_and_refused() {
+    let host = installed();
+    let archive = packed(&host, &second());
+    let server = PointerServer::start();
+    server.route(
+        "/tester/latest.json",
+        Route::Body(
+            pointer(
+                &server.address("/releases"),
+                second().name().as_str(),
+                2,
+                archive.length,
+                &archive.digest,
+            )
+            .into_bytes(),
+        ),
+    );
+    let more = 64 * 1024 * 1024;
+    server.route(
+        &archive_path(second().name().as_str()),
+        Route::BodyAndMore(archive.bytes, more),
+    );
+    let (output, said) = update(&host, &server.variables());
+    assert!(!output.status.success(), "{said} {}", words(&output));
+    assert!(
+        words(&output).contains("longer than the pointer says"),
+        "{}",
+        words(&output)
+    );
+    assert!(
+        server.sent_beyond_the_body() < more / 2,
+        "the server was left behind after {} of {more} bytes",
+        server.sent_beyond_the_body()
+    );
+    assert_not_admitted(&host, &first(), &second());
+}
+
+/// KR-REQ-26.09: an archive address that is not the one the release has under the fixed base is
+/// refused, and the address is never asked for.
+#[test]
+fn an_archive_address_outside_the_fixed_base_is_refused() {
+    let host = installed();
+    let archive = packed(&host, &second());
+    let server = PointerServer::start();
+    server.route(
+        "/tester/latest.json",
+        Route::Body(
+            pointer(
+                &server.address("/elsewhere"),
+                second().name().as_str(),
+                2,
+                archive.length,
+                &archive.digest,
+            )
+            .into_bytes(),
+        ),
+    );
+    let outside = archive_path(second().name().as_str()).replacen("/releases/", "/elsewhere/", 1);
+    server.route(&outside, Route::Body(archive.bytes));
+    let (output, said) = update(&host, &server.variables());
+    assert!(!output.status.success(), "{said} {}", words(&output));
+    assert_eq!(
+        server.requests(),
+        vec!["/tester/latest.json".to_owned()],
+        "only the pointer was asked for"
+    );
+    assert_not_admitted(&host, &first(), &second());
+}
+
+/// KR-REQ-26.09: an archive's download that is redirected to an `http` address is refused, and the
+/// address it was sent to is never asked for.
+#[test]
+fn a_redirect_to_http_is_refused() {
+    let host = installed();
+    let archive = packed(&host, &second());
+    let server = PointerServer::start();
+    server.route(
+        "/tester/latest.json",
+        Route::Body(
+            pointer(
+                &server.address("/releases"),
+                second().name().as_str(),
+                2,
+                archive.length,
+                &archive.digest,
+            )
+            .into_bytes(),
+        ),
+    );
+    server.route(
+        &archive_path(second().name().as_str()),
+        Route::Redirect(server.address("/objects/archive.tar.gz")),
+    );
+    server.route("/objects/archive.tar.gz", Route::Body(archive.bytes));
+    let (output, said) = update(&host, &server.variables());
+    assert!(!output.status.success(), "{said} {}", words(&output));
+    assert!(
+        !server
+            .requests()
+            .contains(&"/objects/archive.tar.gz".to_owned()),
+        "the redirect to http was not followed: {:?}",
+        server.requests()
+    );
+    assert_not_admitted(&host, &first(), &second());
+}
+
+/// KR-REQ-26.09: the manifest of the archive that was downloaded is held to the pointer's release.
+/// An archive of one release under the name of another is refused after the signed manifest was
+/// checked, and nothing of it is admitted.
+#[test]
+fn a_manifest_that_names_another_release_than_the_pointer_is_refused() {
+    let (host, server, archive) = offered(3, "0.3.0+cccccccccccc");
+    server.route(
+        &archive_path("0.3.0+cccccccccccc"),
+        Route::Body(archive.bytes),
+    );
+    let (output, said) = update(&host, &server.variables());
+    assert!(!output.status.success(), "{said} {}", words(&output));
+    assert!(
+        server
+            .requests()
+            .contains(&archive_path("0.3.0+cccccccccccc")),
+        "the archive was downloaded"
+    );
+    assert_not_admitted(&host, &first(), &second());
+}
+
+/// KR-REQ-26.09: the same for the sequence: a pointer that says a larger sequence than the archive's
+/// manifest is refused.
+#[test]
+fn a_manifest_that_names_another_sequence_than_the_pointer_is_refused() {
+    let (host, server, _archive) = offered(9, second().name().as_str());
+    let (output, said) = update(&host, &server.variables());
+    assert!(!output.status.success(), "{said} {}", words(&output));
+    assert!(
+        server
+            .requests()
+            .contains(&archive_path(second().name().as_str())),
+        "the archive was downloaded"
+    );
+    assert_not_admitted(&host, &first(), &second());
+}
+
+/// KR-REQ-26.09: a pointer that names an older release than the current one cannot roll a host
+/// back: the update finds nothing newer, asks for no archive and changes nothing.
+#[test]
+fn a_pointer_that_names_an_older_release_changes_nothing() {
+    let host = Host::bare();
+    host.install(&second());
+    let archive = packed(&host, &first());
+    let server = PointerServer::start();
+    server.route(
+        "/tester/latest.json",
+        Route::Body(
+            pointer(
+                &server.address("/releases"),
+                first().name().as_str(),
+                1,
+                archive.length,
+                &archive.digest,
+            )
+            .into_bytes(),
+        ),
+    );
+    server.route(
+        &archive_path(first().name().as_str()),
+        Route::Body(archive.bytes),
+    );
+    let (output, said) = update(&host, &server.variables());
+    assert!(output.status.success(), "{said} {}", words(&output));
+    assert_eq!(
+        host.store.current().expect("reads"),
+        Some(second().name().clone()),
+        "the host was not rolled back"
+    );
+    assert_eq!(
+        server.requests(),
+        vec!["/tester/latest.json".to_owned()],
+        "no archive was asked for"
+    );
+}
+
+/// KR-REQ-26.09: a build that holds no address of the pointer reads nothing: with the base named
+/// and no address, the update has no source, says so, and the server is never asked.
+#[test]
+fn a_build_with_no_address_reads_nothing() {
+    let host = installed();
+    let server = PointerServer::start();
+    let base = server.address("/releases");
+    assert!(base.starts_with("http://127.0.0.1:"), "{base}");
+    let (output, said) = update(&host, &[("KR_UPDATE_POINTER_BASE", base.into())]);
+    assert!(!output.status.success(), "{said} {}", words(&output));
+    assert!(
+        server.requests().is_empty(),
+        "nothing was read: {:?}",
+        server.requests()
+    );
+    assert_eq!(
+        host.store.current().expect("reads"),
+        Some(first().name().clone())
+    );
+}

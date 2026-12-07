@@ -59,6 +59,7 @@ pub mod channel;
 pub(crate) mod formats;
 pub(crate) mod handover;
 pub(crate) mod inventory;
+pub(crate) mod pointer;
 pub mod policy;
 pub mod release;
 
@@ -1355,10 +1356,16 @@ async fn run(
     mode: Mode,
     settings: &dyn PlatformSettings,
 ) -> Result<Updated> {
-    // Without an archive, the release comes from the channel the configuration document names.
-    let channel = match archive {
-        Some(_) => None,
-        None => Some(channel::named(paths, settings)?),
+    // Without an archive, the release comes from the channel the configuration document names, or,
+    // where it names none and this build holds the address of the tester pointer, from the pointer.
+    // An automatic update takes only a channel.
+    let pointer = match (archive, mode) {
+        (None, Mode::Explicit) => pointer::chosen(paths, settings)?,
+        _ => None,
+    };
+    let channel = match (archive, &pointer) {
+        (None, None) => Some(channel::named(paths, settings)?),
+        _ => None,
     };
     let update_lock = store
         .try_lock_update()
@@ -1408,27 +1415,14 @@ async fn run(
     // What an earlier read of the channel left behind is removed first: the update lock is held,
     // and a read of the channel is the one thing that makes such a directory under it.
     let mut left_over = Vec::new();
-    if channel.is_some() {
+    if channel.is_some() || pointer.is_some() {
         left_over.extend(channel::leftovers(store));
     }
     let cycle = store
         .staging()
         .join(format!("{cycle_id}{}", channel::CYCLE_ENDING));
-    let staged = match &channel {
-        None => match archive {
-            Some(archive) => stage_archive(
-                store,
-                &update_lock,
-                &trusted,
-                &current_manifest,
-                archive,
-                &staging,
-                (check, held_to.as_ref(), None),
-            ),
-            None => unreachable!("an update without an archive has a channel"),
-        }
-        .map(|target| Staged::Release(Box::new(target))),
-        Some(channel) => {
+    let staged = match (&channel, &pointer, archive) {
+        (Some(channel), _, _) => {
             stage_from_channel(
                 store,
                 &update_lock,
@@ -1440,6 +1434,27 @@ async fn run(
             )
             .await
         }
+        (None, Some(pointer), _) => {
+            pointer::stage(
+                pointer,
+                (store, &update_lock),
+                (&trusted, &current_manifest),
+                (&cycle, &staging),
+                (check, held_to.as_ref()),
+            )
+            .await
+        }
+        (None, None, Some(archive)) => stage_archive(
+            store,
+            &update_lock,
+            &trusted,
+            &current_manifest,
+            archive,
+            &staging,
+            (check, held_to.as_ref(), None),
+        )
+        .map(|target| Staged::Release(Box::new(target))),
+        (None, None, None) => unreachable!("an update without an archive has a channel"),
     };
     left_over.push(cycle);
     left_over.push(staging.clone());
@@ -1964,14 +1979,16 @@ fn stage_archive(
     current: &kr_protocol::update::ReleaseManifest,
     archive: &std::path::Path,
     staging: &std::path::Path,
-    (check, automatic, listed): (bool, Option<&AutomaticHold>, Option<&channel::Listed>),
+    (check, automatic, agrees): (bool, Option<&AutomaticHold>, Option<&ManifestCheck<'_>>),
 ) -> Result<kr_protocol::update::ReleaseManifest> {
     kr_ipc::paths::create_private_tree(store.root(), staging)?;
     let (staged, written) = release::unpack(archive, staging)?;
     let document = release::manifest_document(&staged)?;
     let manifest = trusted.verify(&document)?;
-    if let Some(listed) = listed {
-        listed.agrees_with(&manifest)?;
+    // What named the archive, a channel's entry or the pointer, is held to what the signed manifest
+    // says, before anything of the archive is used.
+    if let Some(agrees) = agrees {
+        agrees(&manifest)?;
     }
     release::check_files(&manifest, &written)?;
     // The release's own root, now that its digest is known to be the listed one: it is this
@@ -2010,6 +2027,10 @@ fn stage_archive(
     Ok(manifest)
 }
 
+/// What an archive's manifest is held to once it is verified: that it is the release that named the
+/// archive said it is.
+type ManifestCheck<'a> = dyn Fn(&kr_protocol::update::ReleaseManifest) -> Result<()> + 'a;
+
 /// What reading the channel for a release came to.
 enum Staged {
     /// The release to go on with: staged and checked, or the current release's own manifest where
@@ -2042,7 +2063,11 @@ async fn stage_from_channel(
             current,
             &archive,
             staging,
-            (held.0, held.1, Some(&listed)),
+            (
+                held.0,
+                held.1,
+                Some(&|manifest| listed.agrees_with(manifest)),
+            ),
         )
         .map(|target| Staged::Release(Box::new(target))),
         // An automatic run is the one that holds a release to the hold.
