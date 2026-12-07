@@ -24,8 +24,8 @@
   background: linear-gradient(180deg, var(--status-needs-bg, var(--warning-soft)), var(--raised) 70%);
   color: var(--text);
   transition:
-    transform 160ms var(--ease-out),
-    background-color 160ms var(--ease-out);
+    transform var(--state) var(--ease-out),
+    background-color var(--state) var(--ease-out);
 }
 
 .nu-card:has(.nu-review:active) {
@@ -107,7 +107,7 @@
   font: inherit;
   text-align: start;
   cursor: pointer;
-  transition: transform 160ms var(--ease-out);
+  transition: transform var(--state) var(--ease-out);
   -webkit-tap-highlight-color: transparent;
 }
 
@@ -183,7 +183,7 @@
   font: inherit;
   text-align: start;
   cursor: pointer;
-  transition: transform 160ms var(--ease-out);
+  transition: transform var(--state) var(--ease-out);
   -webkit-tap-highlight-color: transparent;
 }
 
