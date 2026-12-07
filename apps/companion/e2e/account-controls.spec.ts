@@ -179,11 +179,12 @@ function controlsUnder(page: Page, root: string): Promise<Control[]> {
       each.getAttribute('data-testid') ??
       ((each.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 40) || each.tagName)
     for (const area of document.querySelectorAll(selector)) {
-      const controls = Array.from(area.querySelectorAll('.btn')).filter(drawn)
+      // A row of the phone's account page that is pressed is a control as a button is.
+      const controls = Array.from(area.querySelectorAll('.btn, button.ms-row')).filter(drawn)
       for (const control of controls) {
         const box = boxOf(control)
         const vertical: string[] = []
-        const held = control.closest('.account-actions, .device-row, .card')
+        const held = control.closest('.account-actions, .device-row, .card, .ms-card')
         const column = held === null ? null : content(held)
         const range = document.createRange()
         range.selectNodeContents(control)
