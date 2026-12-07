@@ -22,6 +22,7 @@ import { AGENT_READ_CADENCE_MS } from '../app/agent'
 import { readOnCadence } from '../app/cadence'
 import { useLastKnownRights } from '../app/rights'
 import { useApp } from '../app/state'
+import type { PinnedRequest } from './Approvals'
 import {
   failureCode,
   failureMessage,
@@ -80,12 +81,26 @@ interface Closed {
  */
 function Asker({
   asker,
-  id
+  id,
+  compact = false
 }: {
   readonly asker: ReturnType<typeof askerOf>
   /** What the test names of this block begin with. */
   readonly id: 'question' | 'kept-answer'
+  /** One line that says who asked and what was not verified; the process and the path go elsewhere. */
+  readonly compact?: boolean
 }): ReactNode {
+  if (compact) {
+    return (
+      <p className="small muted" data-testid={`${id}-asker`}>
+        Asked by{' '}
+        <strong>
+          {asker.executable === null ? 'a program the host could not name' : <TechnicalWord text={asker.executable} />}
+        </strong>
+        {asker.label !== null ? <> · calls itself “{asker.label}” (not verified)</> : null}
+      </p>
+    )
+  }
   return (
     <>
       <p className="small muted" data-testid={`${id}-asker`}>
@@ -113,11 +128,14 @@ function Asker({
 /** The questions waiting in one session. */
 export function QuestionRequests({
   sessionId,
-  onAnswered
+  onAnswered,
+  pin
 }: {
   readonly sessionId: string
   /** Called once an answer has been taken, so what listed the question can read again. */
   readonly onAnswered?: () => void
+  /** Given, the phone's layout: one question, set out for a sheet. Without it every question is drawn. */
+  readonly pin?: PinnedRequest
 }): ReactNode {
   const { port, say, keptChanged } = useApp()
   const rights = useLastKnownRights()
@@ -362,7 +380,17 @@ export function QuestionRequests({
   // A question the worker refused an answer to has ended, whatever the last read still lists: it
   // is shown as ended, with what the person chose, and not as a question still waiting.
   const ended = Object.values(closed)
-  const waitingNow = questions.filter((each) => !(each.question_id in closed))
+  const open = questions.filter((each) => !(each.question_id in closed))
+  // The sheet is told which questions the last read listed, and draws only the one it chose.
+  const onListed = pin?.onListed
+  useEffect(() => {
+    if (onListed !== undefined && shown !== null) {
+      onListed(
+        shown.questions.filter((each) => !(each.question_id in closed)).map((each) => each.question_id)
+      )
+    }
+  }, [shown, closed, onListed])
+  const waitingNow = pin === undefined ? open : open.filter((each) => each.question_id === pin.id)
 
   if (refusal !== null && waitingNow.length === 0 && ended.length === 0) {
     return (
@@ -396,15 +424,16 @@ export function QuestionRequests({
         const idBase = `question-${question.question_id}`
         return (
           <article
-            className="question"
+            className={pin === undefined ? 'question' : 'question question-sheet'}
             key={question.question_id}
             data-question={question.question_id}
             data-kind={question.kind}
             data-testid="question"
           >
-            <p className="eyebrow">Waiting for your answer</p>
-            <Asker asker={asker} id="question" />
-            <h3 data-testid="question-text">{question.question}</h3>
+            {pin === undefined ? <p className="eyebrow">Waiting for your answer</p> : null}
+            {pin === undefined ? null : <h3 data-testid="question-text">{question.question}</h3>}
+            <Asker asker={asker} id="question" compact={pin !== undefined} />
+            {pin === undefined ? <h3 data-testid="question-text">{question.question}</h3> : null}
             {question.context.length > 0 ? (
               <p className="small muted question-context" data-testid="question-context">
                 {question.context}
@@ -504,6 +533,19 @@ export function QuestionRequests({
                 Send answer
               </CommitButton>
             </div>
+            {pin === undefined ? null : (
+              <details className="question-details">
+                <summary>Details</summary>
+                <p className="small muted" data-testid="question-asker-process">
+                  {asker.process}
+                </p>
+                {asker.path !== null ? (
+                  <p className="small faint question-path" data-testid="question-asker-path">
+                    <TechnicalWord text={asker.path} />
+                  </p>
+                ) : null}
+              </details>
+            )}
           </article>
         )
       })}
