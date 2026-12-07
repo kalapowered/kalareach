@@ -169,6 +169,11 @@ pub(super) async fn end(paths: &HostPaths, live: &Live) -> Result<()> {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
+            // The one place this command ends a process, and only its own child: it is ended
+            // through the handle of the `kr close` that this function started and still holds,
+            // never by a number from a file or a table, and the handle is dropped, so the child is
+            // collected, at the bound above. Its case runs on the build host only, with a stand-in
+            // `kr close` that hangs, and no row mutates this line or the wait around it.
             .kill_on_drop(true);
         // The answer is read from the sessions themselves below, not from the exit status.
         if let Ok(mut child) = close.spawn() {
