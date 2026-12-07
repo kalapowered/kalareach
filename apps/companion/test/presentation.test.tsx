@@ -139,7 +139,7 @@ describe('the desktop raw view says how the host presents it, and why (KR-REQ-08
 })
 
 describe("the phone's raw view says the same (KR-REQ-08.02)", () => {
-  /** Opens the phone on the main session's terminal. */
+  /** Opens the phone on the main session's terminal, with the tray that says how it is shown. */
   async function openTerminal(port: HostPort): Promise<ReturnType<typeof userEvent.setup>> {
     const person = userEvent.setup()
     window.history.replaceState(null, '', `/?session=${SESSION_MAIN}`)
@@ -153,6 +153,7 @@ describe("the phone's raw view says the same (KR-REQ-08.02)", () => {
       window.history.replaceState(null, '', '/')
     }
     await person.click(await screen.findByRole('tab', { name: 'Terminal' }))
+    await person.click(await screen.findByRole('button', { name: 'More keys and options' }))
     return person
   }
 
