@@ -1753,13 +1753,13 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
   })
 
   it('pays the focus owed once the mode button can take it, unless the person put it on another control first', async () => {
-    // The bar that holds the mode button is hidden while a software keyboard is up: here, while
-    // `hidden` holds, nothing in the bar is shown.
+    // The dock that holds the control switch is hidden while a software keyboard is up: here, while
+    // `hidden` holds, nothing in the dock is shown.
     let hidden = true
     Object.defineProperty(HTMLElement.prototype, 'checkVisibility', {
       configurable: true,
       value(this: HTMLElement) {
-        return !(hidden && this.closest('.m-terminal-hud') !== null)
+        return !(hidden && this.closest('.ms-dock') !== null)
       }
     })
     try {
@@ -1781,9 +1781,9 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
         expect(screen.getByRole('switch', { name: 'Take control', checked: false }), String(elsewhere)).not.toHaveFocus()
         if (elsewhere) {
           // Put on another control and let go again, with no commit between.
-          const draft = screen.getByLabelText('Message this session')
-          draft.focus()
-          draft.blur()
+          const elsewhereControl = screen.getByRole('tab', { name: 'Conversation' })
+          elsewhereControl.focus()
+          elsewhereControl.blur()
         }
         hidden = false
         // A new screen commits with no change of the focus, and finds the mode button shown.

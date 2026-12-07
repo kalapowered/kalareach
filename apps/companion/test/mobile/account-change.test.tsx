@@ -82,7 +82,7 @@ describe('a file being read when the account changes', () => {
     const person = userEvent.setup({ applyAccept: false })
     await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
     await person.click(await screen.findByRole('button', { name: /Session 1/ }))
-    await screen.findByRole('group', { name: 'Add an attachment' })
+    await screen.findByRole('group', { name: 'Add an attachment', hidden: true })
     // The window has read the account once: what follows is a change.
     await waitFor(() => {
       expect(status).toHaveBeenCalled()
@@ -95,7 +95,7 @@ describe('a file being read when the account changes', () => {
     })
     const reading = vi.spyOn(File.prototype, 'arrayBuffer').mockImplementation(() => read.then(() => new ArrayBuffer(12)))
     try {
-      const group = screen.getByRole('group', { name: 'Add an attachment' })
+      const group = screen.getByRole('group', { name: 'Add an attachment', hidden: true })
       const input = [...(group.parentElement?.querySelectorAll<HTMLInputElement>('input[type="file"]') ?? [])].find(
         (each) => each.getAttribute('accept') === '*/*'
       )
@@ -149,12 +149,12 @@ describe('files picked on the phone, when the account changes before their turn'
     const person = userEvent.setup({ applyAccept: false })
     await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
     await person.click(await screen.findByRole('button', { name: /Session 1/ }))
-    await screen.findByRole('group', { name: 'Add an attachment' })
+    await screen.findByRole('group', { name: 'Add an attachment', hidden: true })
     await waitFor(() => {
       expect(status).toHaveBeenCalled()
     })
     await Promise.all(status.mock.results.map((result) => result.value as Promise<unknown>))
-    const group = screen.getByRole('group', { name: 'Add an attachment' })
+    const group = screen.getByRole('group', { name: 'Add an attachment', hidden: true })
     const input = [...(group.parentElement?.querySelectorAll<HTMLInputElement>('input[type="file"]') ?? [])].find(
       (each) => each.getAttribute('accept') === '*/*'
     )
@@ -929,7 +929,7 @@ describe('the host the window was last connected to, as the phone follows the co
     const person = userEvent.setup({ applyAccept: false })
     await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
     await person.click(await screen.findByRole('button', { name: /Session 1/ }))
-    await screen.findByRole('group', { name: 'Add an attachment' })
+    await screen.findByRole('group', { name: 'Add an attachment', hidden: true })
     await waitFor(() => {
       expect(status).toHaveBeenCalled()
     })
