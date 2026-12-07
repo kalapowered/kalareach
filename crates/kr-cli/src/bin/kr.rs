@@ -1115,6 +1115,17 @@ async fn run(cli: Cli) -> Result<Completion> {
                 kr_cli::desktop_checks::run(&paths, &checks, cli.json).await
             }
             HostCommand::Power(power) => {
+                // A change of the setting is the user's own, never root's: refused before the
+                // environment is selected, a lock is taken or anything is written.
+                #[cfg(unix)]
+                if power.set.is_some()
+                    && let Some(why) = kr_cli::linger::own_user_only(
+                        "the power setting",
+                        kr_cli::linger::account_number(),
+                    )
+                {
+                    return Err(CliError::Usage(why));
+                }
                 let environment = kr_cli::resolve::select(&paths, None)?;
                 // Changing the setting is one validated edit of this user's own host
                 // configuration, applied as a new revision of the same document every other
