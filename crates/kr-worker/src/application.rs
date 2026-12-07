@@ -752,6 +752,8 @@ pub struct Following {
     /// another image, as a script does when it execs its own interpreter on another script, so a
     /// reading serves the looks that find the same leader, image, arguments and command.
     ran: Option<(Ran, bool)>,
+    /// The agents whose records end when their program no longer holds the terminal.
+    agents: Arc<crate::signals::Agents>,
 }
 
 /// What a reading of whether a leader runs a command was made of.
@@ -769,17 +771,43 @@ struct Ran {
 impl Following {
     /// Follows what holds `producer`'s session's terminal.
     #[must_use]
-    pub const fn new(producer: Arc<Producer>) -> Self {
+    pub const fn new(producer: Arc<Producer>, agents: Arc<crate::signals::Agents>) -> Self {
         Self {
             producer,
             previous: None,
             ran: None,
+            agents,
+        }
+    }
+
+    /// Ends the agents' records whose program does not hold the terminal at this look, without a
+    /// new signal. A record the look cannot place is left as it is: a program whose identity
+    /// cannot be read now has not been shown to have left. The work is one identity read and the
+    /// session's few records ([`crate::signals::MAX_RECORDS`]).
+    fn sweep_signals(&self, foreground: Option<&crate::broker::adoption::Foreground>) {
+        if !self.agents.holds_records() {
+            return;
+        }
+        let program = match foreground {
+            None => None,
+            Some(foreground) => {
+                let Some(identity) = leader_of(foreground)
+                    .and_then(|leader| kr_ipc::identity::process_start_identity(leader).ok())
+                else {
+                    return;
+                };
+                Some(identity)
+            }
+        };
+        if self.agents.sweep(kr_ipc::now_ms().get(), program.as_ref()) {
+            self.producer.observe_signals(self.agents.evidence());
         }
     }
 
     /// Takes one look: `None` when the root shell holds the terminal, and what the watch read when
     /// a program does.
     pub fn look(&mut self, foreground: Option<&crate::broker::adoption::Foreground>) {
+        self.sweep_signals(foreground);
         let Some(foreground) = foreground else {
             self.previous = None;
             self.producer.observe_holder(Holder::Shell);

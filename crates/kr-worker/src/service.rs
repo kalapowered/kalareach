@@ -494,7 +494,7 @@ pub struct WorkerService {
     /// terminal and what its agents are waiting for.
     application: Arc<crate::application::Producer>,
     /// What the agents of this session have told it, through their hooks, that they are doing.
-    signals: crate::signals::Signals,
+    agents: Arc<crate::signals::Agents>,
     /// The wall clock the application's approvals are measured against, which a test can move.
     #[cfg(feature = "testing")]
     deadline_clock: crate::application::DeadlineClock,
@@ -1370,7 +1370,7 @@ impl WorkerService {
                 config.environment_id,
             )
             .with_views(Arc::downgrade(&self.runtime))
-            .following(Arc::clone(&self.application)),
+            .following(Arc::clone(&self.application), Arc::clone(&self.agents)),
         );
         let backends = crate::broker::commands::CommandBackends::new(
             Arc::clone(&self.broker),
@@ -1487,6 +1487,10 @@ impl WorkerService {
         // its clearance, a turn that ends, and a command that fails.
         broker.set_order_clock(order_clock.clone());
         runtime.session().set_order_clock(order_clock.clone());
+        let agents = Arc::new(crate::signals::Agents::new(
+            runtime.session().notices(),
+            order_clock.clone(),
+        ));
         let time = Arc::clone(runtime.session().time());
         let gate = Arc::new(crate::local_gate::LocalGate::open(
             Arc::clone(&shared_clock),
@@ -1569,7 +1573,7 @@ impl WorkerService {
             attention_reader: Mutex::new(None),
             journal_changes,
             application,
-            signals: crate::signals::Signals::default(),
+            agents,
             #[cfg(feature = "testing")]
             deadline_clock,
             #[cfg(feature = "testing")]
@@ -12729,35 +12733,29 @@ impl WorkerService {
             .as_ref()
             .and_then(crate::application::leader_of)
             .and_then(|leader| kr_ipc::identity::process_start_identity(leader).ok());
-        let mut notices = self.signals.sweep(now_ms, program.as_ref());
-        let counted = program.as_ref().is_some_and(|program| {
-            crate::signals::counts(&crate::signals::Kernel, caller, program)
+        let product = self
+            .application
+            .application()
+            .name
+            .as_deref()
+            .and_then(crate::signals::product_of);
+        // What the worker reads of its own session: a terminal that can give input is open.
+        let terminal = session.attachments().iter().any(|attachment| {
+            attachment.mode == kr_protocol::attachment::AttachMode::Terminal
+                && attachment.granted.contains(&AttachmentCapability::Input)
         });
-        if let (true, Some(program)) = (counted, program.as_ref()) {
-            let product = self
-                .application
-                .application()
-                .name
-                .as_deref()
-                .and_then(crate::signals::product_of);
-            notices.extend(self.signals.apply(
-                now_ms,
-                program,
+        let counted = self.agents.signal(
+            now_ms,
+            &crate::signals::Kernel,
+            crate::signals::Arrival {
+                caller,
+                program: program.as_ref(),
                 product,
-                params.source,
-                params.state,
-                params.key.0,
-            ));
-        }
-        let queue = session.notices();
-        for notice in notices {
-            let stamp = Some(self.order_clock.stamp());
-            queue.push(
-                kr_protocol::attention::SessionEventNotice::AgentSignal(notice),
-                stamp,
-            );
-        }
-        self.application.observe_signals(self.signals.evidence());
+                terminal,
+            },
+            params,
+        );
+        self.application.observe_signals(self.agents.evidence());
         if counted {
             AgentSignalOutcome::Applied
         } else {
@@ -12961,6 +12959,11 @@ impl WorkerService {
             }
             (result, opened_the_gate || owes || input.replies_waiting())
         };
+        // A person's own input, from the local owner: it is read after the input domain is let go,
+        // so a keystroke never waits for the record's lock while it holds the domain.
+        if result.is_ok() && caller.is_local_owner() {
+            self.agents.local_input(kr_ipc::now_ms().get());
+        }
         #[cfg(feature = "testing")]
         self.acceptance_stall.stand();
         if pump {
