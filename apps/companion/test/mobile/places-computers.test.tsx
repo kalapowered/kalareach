@@ -56,11 +56,13 @@ describe('the computers place of a phone', () => {
       </AppProvider>
     )
     const cards = await screen.findByTestId('computer-cards')
+    // The words arrive with the read of the other computers; the card's state is checked on its
+    // own value as soon as they stand.
     await waitFor(() => {
-      expect(cards).toHaveTextContent('Offline for 18 minutes')
+      expect(cards.textContent).toContain('Offline for 18 minutes')
     })
     const card = [...cards.querySelectorAll('li')].find((each) => each.textContent?.includes('laptop'))
-    expect(card).toHaveAttribute('data-status', 'offline')
+    expect(card?.getAttribute('data-status')).toBe('offline')
     // Nothing on the page is drawn as a failure: not the card, not its pill, not a line of words.
     expect(document.querySelector('[data-status="failed"]')).toBeNull()
     expect(document.querySelector('.danger-text, .btn-danger')).toBeNull()
