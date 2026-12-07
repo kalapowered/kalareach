@@ -4194,8 +4194,11 @@ fn a_caller_that_ended_before_it_was_read_is_undetermined_and_refused() {
         ),
         "a caller that is gone is undetermined, not outside and not inside: {bound:?}"
     );
-    let refused = bound
-        .source()
-        .expect_err("an undetermined caller is refused");
+    let answer = bound.source();
+    assert!(
+        answer.is_err(),
+        "an undetermined caller is refused, not taken as bound: {answer:?}"
+    );
+    let refused = answer.expect_err("refused");
     assert_eq!(refused.code(), ErrorCode::ResourceUnavailable);
 }
