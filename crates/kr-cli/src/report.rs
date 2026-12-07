@@ -127,7 +127,9 @@ fn error_stream() -> impl std::io::Write {
 /// command says what it could not write on the other stream, where it still can: standard output's
 /// failure on standard error, and standard error's as a line on standard output. A command that had
 /// already failed ends with its own failure; one that had not ends with the failure for the stream,
-/// because it could not give the person what it had to say.
+/// because it could not give the person what it had to say. The one exception is a pairing the host
+/// committed ([`hold_committed_result`]): its status is that answer, and the failure to write is
+/// said on the other stream beside it.
 ///
 /// Standard output that belongs to a `--json` document or to a protocol's frames
 /// ([`output::claim_for_a_document_or_protocol`]) takes no line of text: a reader of it would be
@@ -150,11 +152,42 @@ pub fn ending(ended: std::process::ExitCode) -> std::process::ExitCode {
     } else {
         return ended;
     };
-    if ended == std::process::ExitCode::SUCCESS {
+    status_after_unwritten(
+        ended,
+        &unwritten,
+        RESULT_COMMITTED.load(std::sync::atomic::Ordering::SeqCst),
+    )
+}
+
+/// The status a command ends with after a stream refused what it wrote: its own failure, else the
+/// failure for the stream, else, when `committed` says its result is the host's committed answer,
+/// success. A program that runs the command reads the status as that answer.
+fn status_after_unwritten(
+    ended: std::process::ExitCode,
+    unwritten: &CliError,
+    committed: bool,
+) -> std::process::ExitCode {
+    if ended == std::process::ExitCode::SUCCESS && !committed {
         std::process::ExitCode::from(unwritten.exit_code())
     } else {
         ended
     }
+}
+
+/// Whether the command's result is a pairing the host committed.
+static RESULT_COMMITTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Says that the command's result is a pairing the host committed, so that a stream that could not
+/// be written to does not change the status that result ends with. The proof is made in one place,
+/// where the pairing is known to be committed.
+pub(crate) fn hold_committed_result(_committed: &crate::pair::guided::Committed) {
+    RESULT_COMMITTED.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Whether [`hold_committed_result`] has been called.
+#[cfg(test)]
+pub(crate) fn committed_result_is_held() -> bool {
+    RESULT_COMMITTED.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 /// Prints the preview of a content export on standard error, and flushes it.
@@ -1133,6 +1166,29 @@ mod tests {
     };
     use crate::shown::local_moment;
     use crate::shown::marker::MARKER;
+
+    /// A stream that could not be written to changes the status of a command that succeeded to the
+    /// failure for the stream, except for a pairing the host committed, whose status is that answer.
+    #[test]
+    fn a_failed_write_does_not_change_a_committed_result() {
+        let unwritten = CliError::Terminal(Shown::said("standard output could not be written"));
+        assert_eq!(
+            status_after_unwritten(std::process::ExitCode::SUCCESS, &unwritten, true),
+            std::process::ExitCode::SUCCESS,
+            "a committed pairing ends 0"
+        );
+        assert_eq!(
+            status_after_unwritten(std::process::ExitCode::SUCCESS, &unwritten, false),
+            std::process::ExitCode::from(unwritten.exit_code()),
+            "a command that did not commit ends with the failure for the stream"
+        );
+        assert_eq!(unwritten.exit_code(), 6);
+        assert_eq!(
+            status_after_unwritten(std::process::ExitCode::from(10), &unwritten, true),
+            std::process::ExitCode::from(10),
+            "a command that failed keeps its own failure"
+        );
+    }
 
     #[test]
     fn a_failure_carries_its_code_and_exit_status() {

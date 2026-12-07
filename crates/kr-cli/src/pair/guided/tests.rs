@@ -903,3 +903,25 @@ fn a_note_is_removed_only_when_it_names_the_invitation() {
         "a note that names the invitation is removed"
     );
 }
+
+/// Only a pairing the host committed holds its result through the end of the command; a pairing
+/// that ended otherwise holds nothing, so a line that could not be written still changes such a
+/// run's status. Nothing but [`completed`] makes the proof that holds it.
+#[test]
+fn only_a_committed_pairing_holds_its_result() {
+    assert!(
+        !crate::report::committed_result_is_held(),
+        "nothing holds a result before a pairing ends"
+    );
+    let cancelled = completed(Err(CliError::PairingCancelled(Shown::said("withdrawn"))));
+    assert!(cancelled.is_err(), "a cancelled pairing is an error");
+    assert!(
+        !crate::report::committed_result_is_held(),
+        "a pairing that did not commit holds nothing"
+    );
+    assert!(matches!(completed(Ok(())), Ok(Completion::Done)));
+    assert!(
+        crate::report::committed_result_is_held(),
+        "a committed pairing holds its result"
+    );
+}
