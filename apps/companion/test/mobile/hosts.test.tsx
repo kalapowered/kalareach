@@ -50,7 +50,7 @@ describe('the Hosts screen of a phone', () => {
   // KR-REQ-13.09: the pairing entry is on the Hosts screen, where a person looks for hosts.
   it('offers the pairing entry, and lists the hosts this phone is paired with', async () => {
     const { controls } = start()
-    await openTab('Hosts')
+    await openTab('Computers')
     expect(await screen.findByRole('heading', { name: 'Pair with a host' })).toBeInTheDocument()
     expect(screen.queryByTestId('paired-hosts')).toBeNull()
 
@@ -66,7 +66,7 @@ describe('the Hosts screen of a phone', () => {
   // picker the device reports, and gives the pairing column its sources.
   it('speaks of this phone and offers the scanner the device reports', async () => {
     const { controls } = start()
-    await openTab('Hosts')
+    await openTab('Computers')
     await screen.findByRole('heading', { name: 'Pair with a host' })
     expect(screen.queryByTestId('scan-code')).toBeNull()
     act(() => {
@@ -94,7 +94,7 @@ describe('the Hosts screen of a phone', () => {
   // for as long as the value shows, and lets it sleep again when the value goes.
   it('keeps the screen on while the value shows and lets it sleep when it goes', async () => {
     const { controls } = start()
-    await openTab('Hosts')
+    await openTab('Computers')
     await screen.findByRole('heading', { name: 'Pair with a host' })
     expect(controls.keptAwake.on).toBe(false)
     act(() => {
@@ -123,7 +123,7 @@ describe('the Hosts screen of a phone', () => {
   // KR-REQ-13.08: choosing a host sends the commands there, and says which one is in use.
   it('sends the commands to the host the person chooses, and says it is in use', async () => {
     const { controls } = start()
-    await openTab('Hosts')
+    await openTab('Computers')
     act(() => {
       controls.setPairing({ hosts: [STUDIO] })
     })
@@ -147,7 +147,7 @@ describe('the Hosts screen of a phone', () => {
         <MobileApp surface="ios" />
       </AppProvider>
     )
-    await openTab('Hosts')
+    await openTab('Computers')
     act(() => {
       controls.setPairing({ hosts: [STUDIO] })
     })
@@ -166,7 +166,7 @@ describe('forgetting a host on a phone', () => {
   // was.
   it('asks before it forgets a host, and forgets it once the person says so', async () => {
     const { controls } = start()
-    await openTab('Hosts')
+    await openTab('Computers')
     act(() => {
       controls.setPairing({ hosts: [STUDIO] })
     })
@@ -201,7 +201,7 @@ describe('forgetting a host on a phone', () => {
   // KR-REQ-13.08: the host in use that is forgotten is the host the commands stop going to.
   it('leaves the commands going nowhere when the host in use is forgotten', async () => {
     const { controls } = start()
-    await openTab('Hosts')
+    await openTab('Computers')
     act(() => {
       controls.setPairing({ hosts: [{ ...STUDIO, in_use: true }] })
     })
@@ -226,7 +226,7 @@ describe('forgetting a host on a phone', () => {
         <MobileApp surface="ios" />
       </AppProvider>
     )
-    await openTab('Hosts')
+    await openTab('Computers')
     act(() => {
       controls.setPairing({ hosts: [STUDIO] })
     })
@@ -245,7 +245,7 @@ describe('forgetting a host on a phone', () => {
   // KR-REQ-13.08: a host this phone owns says what else stops: its confirmations.
   it('says that the phone stops confirming requests when the host is one it owns', async () => {
     const { controls } = start()
-    await openTab('Hosts')
+    await openTab('Computers')
     act(() => {
       controls.setPairing({ hosts: [{ ...STUDIO, owner: true }] })
     })
@@ -338,7 +338,7 @@ describe('the lists of a phone, when the host changes', () => {
 
   it('shows no host of the first connection before the second answers, and then the second', async () => {
     const { controls } = start()
-    await openTab('Hosts')
+    await openTab('Computers')
     expect(await screen.findByText('studio · macOS')).toBeInTheDocument()
 
     const held = controls.hold('environmentList')
@@ -359,7 +359,7 @@ describe('the hosts list of a phone, when the second host refuses', () => {
   // KR-REQ-13.08: a host that refuses to list its own environments leaves nothing of the first.
   it('shows no host of the first connection when the second refuses to list its own', async () => {
     const { controls } = start()
-    await openTab('Hosts')
+    await openTab('Computers')
     expect(await screen.findByText('studio · macOS')).toBeInTheDocument()
     act(() => {
       controls.switchHost('another-environment', { refuseEnvironmentList: true })
@@ -449,23 +449,23 @@ describe('a page that is loaded while the device holds a call', () => {
         <MobileApp surface="ios" />
       </AppProvider>
     )
-    await openTab('Hosts')
-    expect(await screen.findByRole('heading', { name: 'Hosts' })).toBeInTheDocument()
+    await openTab('Computers')
+    expect(await screen.findByRole('heading', { name: 'Computers' })).toBeInTheDocument()
     await act(async () => {
       answer()
       await late
     })
     expect(screen.queryByRole('button', { name: 'Mute microphone' })).toBeNull()
-    expect(screen.getByRole('heading', { name: 'Hosts' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Computers' })).toBeInTheDocument()
   })
 })
 
 describe('the pairing entry on a phone', () => {
   // KR-REQ-13.04: opening the Hosts tab raises no keyboard. The code field is there to be tapped,
   // and the screen is a place among four, not a form the person came to fill.
-  it('does not take focus when the Hosts tab opens', async () => {
+  it('does not take focus when the Computers tab opens', async () => {
     start()
-    await openTab('Hosts')
+    await openTab('Computers')
     const field = await screen.findByLabelText('Pairing code')
     expect(document.activeElement).not.toBe(field)
   })
