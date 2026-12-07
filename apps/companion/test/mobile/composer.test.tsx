@@ -310,7 +310,8 @@ describe("the phone's Steer (KR-REQ-13.12)", () => {
   it('is off until something is written to steer with', async () => {
     const person = userEvent.setup()
     await open()
-    expect(await reach('Steer')).toBeDisabled()
+    // With nothing written there is nothing to steer with: Stop stands where Send would, and no panel opens.
+    expect(screen.queryByRole('button', { name: 'More ways to send' })).toBeNull()
     await person.type(screen.getByLabelText('Message this session'), 'x')
     expect((await reach('Steer'))).toBeEnabled()
   })
@@ -365,7 +366,7 @@ describe("the phone's Interrupt (KR-REQ-13.12)", () => {
     const field = screen.getByLabelText('Message this session')
     await person.type(field, 'half a thought')
 
-    await person.click(await screen.findByRole('button', { name: INTERRUPT }))
+    await person.click(await reach(INTERRUPT))
 
     await waitFor(() => {
       expect(interrupted).toHaveLength(1)
@@ -377,29 +378,29 @@ describe("the phone's Interrupt (KR-REQ-13.12)", () => {
 
   it('is offered with nothing written, and not while no turn runs', async () => {
     await open()
-    expect(await screen.findByRole('button', { name: INTERRUPT })).toBeEnabled()
+    expect(await reach(INTERRUPT)).toBeEnabled()
     cleanup()
 
     await open(undefined, (host) => {
       host.controls.records.endTurn(SESSION_MAIN)
     })
-    expect(screen.queryByRole('button', { name: INTERRUPT })).toBeNull()
+    expect(await reachOrNull(INTERRUPT)).toBeNull()
   })
 
   it('is not offered where the agent has not said it can cancel, or the device was not granted it', async () => {
     await open(undefined, (host) => {
       host.controls.records.withoutCapability(SESSION_MAIN, 'agent.cancel')
     })
-    expect(screen.queryByRole('button', { name: INTERRUPT })).toBeNull()
+    expect(await reachOrNull(INTERRUPT)).toBeNull()
     cleanup()
 
     const host = await open()
-    await screen.findByRole('button', { name: INTERRUPT })
+    await reach(INTERRUPT)
     act(() => {
       host.controls.setRights(EVERY_RIGHT.filter((right) => right !== 'agent.cancel'))
     })
-    await waitFor(() => {
-      expect(screen.queryByRole('button', { name: INTERRUPT })).toBeNull()
+    await waitFor(async () => {
+      expect(await reachOrNull(INTERRUPT)).toBeNull()
     })
   })
 
@@ -415,14 +416,14 @@ describe("the phone's Interrupt (KR-REQ-13.12)", () => {
       expect(held.count).toBe(1)
     })
     expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
-    expect(screen.getByRole('button', { name: INTERRUPT })).toBeEnabled()
+    expect(await reach(INTERRUPT)).toBeEnabled()
     held.release()
 
     host.controls.leaveNextSendUnconfirmed()
     await person.type(field, 'and the linter')
     await person.click(screen.getByRole('button', { name: 'Send' }))
     await screen.findByTestId('composer-send-anyway')
-    expect(screen.getByRole('button', { name: INTERRUPT })).toBeEnabled()
+    expect(await reach(INTERRUPT)).toBeEnabled()
   })
 
   it('is sent once while it is on its way, however often it is pressed', async () => {
@@ -440,7 +441,7 @@ describe("the phone's Interrupt (KR-REQ-13.12)", () => {
         })
       }
     }))
-    const button = await screen.findByRole('button', { name: INTERRUPT })
+    const button = await reach(INTERRUPT)
 
     await person.click(button)
     await person.click(button)

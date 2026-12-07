@@ -141,6 +141,27 @@ async function expectTouchTarget(control: Locator, target: number): Promise<void
 }
 
 /** Whether every one of `controls` stands whole in what a person sees, none scrolled to, all at once. */
+/** A control whose press area is larger than its box: a press at the edge of a target centred on it lands on it. */
+async function expectPressable(page: Page, control: Locator, target: number): Promise<void> {
+  const box = await control.boundingBox()
+  expect(box, 'the control has a box').not.toBeNull()
+  const x = (box?.x ?? 0) + (box?.width ?? 0) / 2
+  const y = (box?.y ?? 0) + (box?.height ?? 0) / 2
+  const reach = target / 2 - 1
+  for (const [dx, dy] of [
+    [reach, 0],
+    [-reach, 0],
+    [0, reach],
+    [0, -reach]
+  ] as const) {
+    const hit = await page.evaluate(
+      ([px, py]) => document.elementFromPoint(px, py)?.closest('[role="switch"]')?.id ?? null,
+      [x + dx, y + dy] as const
+    )
+    expect(hit, `what a press ${dx}, ${dy} from the centre lands on`).toBe(await control.getAttribute('id'))
+  }
+}
+
 async function expectInView(page: Page, controls: readonly Locator[], covered = 0): Promise<void> {
   for (const control of controls) await expect(control).toBeVisible()
   const lacking = await hiddenOf(page, controls, covered)
@@ -295,7 +316,7 @@ for (const phone of PHONES) {
     }) => {
       const field = page.getByLabel('Message this session')
       await field.fill('use the other file')
-      const send = page.getByRole('button', { name: 'Send' })
+      const send = page.getByRole('button', { name: 'Send', exact: true })
       const more = page.getByRole('button', { name: 'More ways to send' })
       const attach = page.getByRole('button', { name: 'Attach a photo or file' })
       for (const control of [attach, send, more]) {
@@ -347,7 +368,7 @@ for (const phone of PHONES) {
       const keys = page.getByRole('group', { name: 'Terminal keys' })
       await expect(page.getByLabel('Message this session')).toHaveCount(0)
       await expectInView(page, [control, keys])
-      await expectTouchTarget(control, phone.target)
+      await expectPressable(page, control, phone.target)
       for (const key of ['Escape', 'Tab']) await expectTouchTarget(keys.getByRole('button', { name: key }), phone.target)
       await expectTouchTarget(keys.getByRole('button', { name: 'More keys and options' }), phone.target)
       // The terminal takes what the dock leaves of the screen.
@@ -394,12 +415,12 @@ for (const phone of PHONES) {
     })
 
     test('stops the running turn with Send gone from the empty field, after which Send is back', async ({ page }) => {
-      await expect(page.getByRole('button', { name: 'Send' })).toHaveCount(0)
+      await expect(page.getByRole('button', { name: 'Send', exact: true })).toHaveCount(0)
       await expectTouchTarget(page.getByTestId('composer-interrupt'), phone.target)
       await page.getByTestId('composer-interrupt').click()
       await expect(page.locator('.m-composer').getByText('Applied')).toBeVisible()
       await expect(page.getByTestId('composer-interrupt')).toBeHidden()
-      await expect(page.getByRole('button', { name: 'Send' })).toBeVisible()
+      await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeVisible()
       await expect(page.getByRole('button', { name: 'More ways to send' })).toBeVisible()
     })
   })
