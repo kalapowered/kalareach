@@ -107,7 +107,19 @@ pub async fn run(paths: &HostPaths, policy: &str, source: Option<&str>) -> Resul
     }
 }
 
-/// Takes the whole section out of the document, so that the host updates only when told to.
+/// What the document says of the daily read of the update pointer, which a choice of policy leaves
+/// as it is.
+fn kept_check(
+    loaded: &configuration::Loaded,
+) -> Nullable<kr_protocol::hostinfo::configuration::UpdateCheck> {
+    loaded
+        .document
+        .as_ref()
+        .map_or_else(Nullable::null, |document| document.updates.check)
+}
+
+/// Takes the choice of policy and source out of the document, so that the host updates only when
+/// told to.
 fn manual(paths: &EnvironmentPaths) -> Result<Chosen> {
     let loaded = load(paths);
     configuration::editable(&loaded).map_err(|refused| refusal(&refused))?;
@@ -121,7 +133,11 @@ fn manual(paths: &EnvironmentPaths) -> Result<Chosen> {
             revision: None,
         });
     }
-    let change = Change::Updates(UpdatesSelection::default());
+    // The daily read of the update pointer is its own choice, and stays as it was.
+    let change = Change::Updates(UpdatesSelection {
+        check: kept_check(&loaded),
+        ..UpdatesSelection::default()
+    });
     validate(paths, &change)?;
     let writers = crate::barrier::hold_for_configuration(paths)?;
     let permit = crate::barrier::permit(&writers, &WRITTEN)?;
@@ -147,6 +163,7 @@ async fn automatic(paths: &EnvironmentPaths, source: &str) -> Result<Chosen> {
     let change = Change::Updates(UpdatesSelection {
         policy: Nullable::some(UpdatePolicy::Automatic),
         source: Nullable::some(source.to_owned()),
+        check: kept_check(&loaded),
     });
     // Refused before the person is asked for anything: a source that is not a channel address is
     // named, and nothing is written.
