@@ -137,10 +137,13 @@ async function atTheAccount(page: Page, form: Form, size: number) {
       }
     })
   }, SIGNED_IN)
-  const account = form.phone
-    ? page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: /^Account/ })
-    : page.getByRole('button', { name: /^Account/ })
-  await account.click()
+  if (form.phone) {
+    // The phone reaches the account page from the settings, which every screen opens.
+    await page.getByRole('button', { name: 'Settings' }).click()
+    await page.getByTestId('settings-account').click()
+  } else {
+    await page.getByRole('button', { name: /^Account/ }).click()
+  }
   return form.phone ? page.getByTestId('mobile-account') : page.getByRole('dialog', { name: 'Account' })
 }
 
@@ -521,14 +524,15 @@ async function pairBesideItsSiblings(
   )
 }
 
+// The phone's account page has no devices card, so that pair is the desktop's alone.
 const PAIRS = [
-  { name: 'the deletion step: "Send code" and "Cancel"', first: 'delete-account-send-code', second: 'delete-account-cancel', open: atTheDeletion },
-  { name: 'the devices card: "Look for my devices" and "Dismiss"', first: 'settings-devices-look', second: 'settings-devices-dismiss', open: atTheDevices }
+  { name: 'the deletion step: "Send code" and "Cancel"', forms: [PHONE, DESKTOP], first: 'delete-account-send-code', second: 'delete-account-cancel', open: atTheDeletion },
+  { name: 'the devices card: "Look for my devices" and "Dismiss"', forms: [DESKTOP], first: 'settings-devices-look', second: 'settings-devices-dismiss', open: atTheDevices }
 ] as const
 
 test.describe('A pair of buttons stands as the other choices of the product do', () => {
   for (const pair of PAIRS) {
-    for (const form of [PHONE, DESKTOP]) {
+    for (const form of pair.forms) {
       for (const size of [1, LARGEST]) {
         test(`${pair.name}, ${form.name}, text ${size === 1 ? 'ordinary' : 'largest'}`, async ({ page }) => {
           await pair.open(page, form, size)
