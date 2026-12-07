@@ -85,9 +85,10 @@ pub enum Command {
     /// enrolled.
     Bridge(BridgeArguments),
     /// Pair a device with this host. With no word after it, one guided pairing: it issues an
-    /// owner invitation, shows what the device has to compare, takes your answers and confirms,
-    /// and offers a new invitation when one runs out. The words below do each step alone: issue an
-    /// invitation, approve the device that answers it, withdraw one, or show where one has reached.
+    /// owner invitation, names the device that answers it, takes the value that the device shows
+    /// and confirms, and offers a new invitation when one runs out. The words below do each step
+    /// alone: issue an invitation, approve the device that answers it, withdraw one, or show where
+    /// one has reached.
     #[command(visible_alias = "p")]
     Pair(PairArguments),
     /// Bring back the sessions a restart ended, as new sessions in the folders where they started.
