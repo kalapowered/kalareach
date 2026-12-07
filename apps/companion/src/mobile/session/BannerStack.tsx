@@ -9,8 +9,9 @@
 
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 
-/** Whether a notice has anything to show: words, or a control. */
+/** Whether a notice has anything to show: words, or a control. A region that is only read out shows nothing. */
 function hasSomething(element: Element): boolean {
+  if (element.classList.contains('visually-hidden')) return false
   return (element.textContent ?? '').trim().length > 0 || element.querySelector('button') !== null
 }
 

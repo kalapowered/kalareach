@@ -70,15 +70,20 @@
 }
 
 /*
- * The composer is its line, with the reason sending is held back above it. It scrolls when it holds
- * more than the room it has, from its top, so the line stays in view and what is under it goes out
- * of view first. Its room is never less than the line, with the lift over a keyboard added.
+ * The composer is its line, with the reason sending is held back above it, so the room above the
+ * line is small: the list of commands takes a command and a half at most and scrolls, the half
+ * telling that there is more. The composer itself does not scroll, so what opens above its controls
+ * (the attach choices, the panel of Send) is not cut. The ring that shows the focus is drawn inside
+ * the button, which the list's own scrolling would otherwise cut at its edges.
  */
-.m-session[data-pane='semantic'] > .m-composer.ms-composer {
+.m-session[data-pane='semantic'] .m-slash-commands {
+  max-block-size: calc(var(--target) * 1.5 + var(--gap-2));
   overflow-y: auto;
   overscroll-behavior-y: contain;
-  box-sizing: content-box;
-  min-block-size: max(var(--target), calc(var(--field-size) * var(--field-leading) + 2 * var(--gap-2) + 2px));
+}
+
+.m-session[data-pane='semantic'] .m-slash-commands .btn:focus-visible {
+  outline-offset: -2px;
 }
 
 .ms-composer-line {
