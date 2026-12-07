@@ -4,7 +4,7 @@
  */
 
 import { describe, expect, it } from 'vitest'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 import { AppProvider } from '../../src/app/state'
@@ -94,17 +94,29 @@ describe('Advanced settings', () => {
     })
   })
 
-  it('turns the drafts switch on and off from Settings sync', async () => {
-    const { person } = start()
+  it('offers the drafts switch only once settings sync is on, and turns it on and off from Settings sync', async () => {
+    const { person, controls } = start()
     const sheet = await openAdvanced(person)
     await person.click(within(sheet).getByRole('button', { name: 'Settings sync' }))
     const page = await screen.findByTestId('settings-sync-page')
+    expect(await within(page).findByRole('switch', { name: 'Colour mode' })).toBeInTheDocument()
+    expect(within(page).queryByRole('switch', { name: 'Drafts' })).toBeNull()
+
+    act(() => {
+      controls.settings.change({ sync: { state: 'on', kept_at: 'reach.kala.to' } })
+    })
     const drafts = await within(page).findByRole('switch', { name: 'Drafts' })
     expect(drafts).toHaveAttribute('aria-checked', 'false')
     await person.click(drafts)
     await waitFor(() => {
       expect(within(page).getByRole('switch', { name: 'Drafts' })).toHaveAttribute('aria-checked', 'true')
     })
+    expect(controls.settings.draftsSetTo).toEqual([true])
+    await person.click(within(page).getByRole('switch', { name: 'Drafts' }))
+    await waitFor(() => {
+      expect(within(page).getByRole('switch', { name: 'Drafts' })).toHaveAttribute('aria-checked', 'false')
+    })
+    expect(controls.settings.draftsSetTo).toEqual([true, false])
   })
 
   it('warns that a saved command is typed where others can read it, and gives no other paragraph', async () => {
