@@ -4,7 +4,16 @@
  * taken, and it steps to the next request only when the person asks (KR-REQ-13.07).
  */
 
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+  type BoundFunctions,
+  type queries
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it } from 'vitest'
 
@@ -332,6 +341,11 @@ function start(port: HostPort): void {
 }
 
 /** Opens the sheet of the first approval, and gives its card. */
+/** The sheet's foot, where the answers stand. */
+function inFoot(): BoundFunctions<typeof queries> {
+  return within(screen.getByTestId('needs-you-foot'))
+}
+
 async function openApproval(port: HostPort): Promise<HTMLElement> {
   start(port)
   await userEvent.click(await screen.findByRole('button', { name: APPROVAL_CARD }))
@@ -390,7 +404,7 @@ describe('the sheet holds one request', () => {
     expect(shown[0]?.getAttribute('data-resource')).toBe(opened)
     expect(screen.queryByText(SECOND_WORDS)).toBeNull()
 
-    await userEvent.click(within(shown[0]).getByRole('button', { name: 'Allow once' }))
+    await userEvent.click(inFoot().getByRole('button', { name: 'Allow once' }))
     await waitFor(() => {
       expect(answers).toHaveLength(1)
     })
@@ -408,7 +422,7 @@ describe('the sheet holds one request', () => {
     expect(screen.getAllByTestId('question')).toHaveLength(1)
 
     await userEvent.click(within(question).getByRole('radio', { name: 'main' }))
-    await userEvent.click(within(question).getByRole('button', { name: 'Send answer' }))
+    await userEvent.click(inFoot().getByRole('button', { name: 'Send answer' }))
     await waitFor(() => {
       expect(controls.questions.sent).toHaveLength(1)
     })
@@ -419,8 +433,8 @@ describe('the sheet holds one request', () => {
   it('a_second_press_sends_nothing_while_an_answer_is_on_its_way', async () => {
     const { port, answers, hold, release } = scripted()
     hold()
-    const approval = await openApproval(port)
-    const allow = await within(approval).findByRole('button', { name: 'Allow once' })
+    await openApproval(port)
+    const allow = await inFoot().findByRole('button', { name: 'Allow once' })
     await userEvent.click(allow)
     await waitFor(() => {
       expect(answers).toHaveLength(1)
@@ -439,7 +453,7 @@ describe('the sheet holds one request', () => {
     hold()
     const question = await openQuestion(port)
     await userEvent.click(within(question).getByRole('radio', { name: 'main' }))
-    const send = within(question).getByRole('button', { name: 'Send answer' })
+    const send = inFoot().getByRole('button', { name: 'Send answer' })
     await userEvent.click(send)
     await waitFor(() => {
       expect(questionsAsked).toHaveLength(1)
@@ -454,8 +468,8 @@ describe('the sheet holds one request', () => {
   it('keeps_a_request_locked_after_the_sheet_is_closed_and_opened_and_until_a_read_drops_it', async () => {
     const { port, state, answers, answered, hold, release } = scripted()
     hold()
-    const approval = await openApproval(port)
-    await userEvent.click(await within(approval).findByRole('button', { name: 'Allow once' }))
+    await openApproval(port)
+    await userEvent.click(await inFoot().findByRole('button', { name: 'Allow once' }))
     await waitFor(() => {
       expect(answers).toHaveLength(1)
     })
@@ -464,8 +478,7 @@ describe('the sheet holds one request', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Close item' }))
     await sheetGone()
     await userEvent.click(await screen.findByRole('button', { name: APPROVAL_CARD }))
-    const again = await screen.findByTestId('approval')
-    const allow = await within(again).findByRole('button', { name: 'Allow once' })
+    const allow = await inFoot().findByRole('button', { name: 'Allow once' })
     await userEvent.click(allow)
     expect(answers).toHaveLength(1)
     expect(allow).toBeDisabled()
@@ -480,7 +493,7 @@ describe('the sheet holds one request', () => {
     await readNow()
     await userEvent.click(within(await screen.findByTestId('approval')).getByRole('button', { name: 'Allow once' }))
     expect(answers).toHaveLength(1)
-    expect(within(screen.getByTestId('approval')).getByRole('button', { name: 'Allow once' })).toBeDisabled()
+    expect(inFoot().getByRole('button', { name: 'Allow once' })).toBeDisabled()
 
     // A read that no longer lists it drops it.
     state.stale = false
@@ -502,7 +515,7 @@ describe('the sheet holds one request', () => {
     const live = screen.getByTestId('needs-you-live')
     expect(live).toBeEmptyDOMElement()
 
-    await userEvent.click(within(approval).getByRole('button', { name: 'Allow once' }))
+    await userEvent.click(inFoot().getByRole('button', { name: 'Allow once' }))
     await waitFor(() => {
       expect(answers).toEqual([opened])
     })
@@ -577,8 +590,8 @@ describe('the sheet holds one request', () => {
 
   it('says_that_a_channel_took_the_answer_and_the_host_cannot_confirm_it', async () => {
     const { port } = scripted({ channel: true })
-    const approval = await openApproval(port)
-    await userEvent.click(within(approval).getByRole('button', { name: 'Allow once' }))
+    await openApproval(port)
+    await userEvent.click(inFoot().getByRole('button', { name: 'Allow once' }))
     const line = await screen.findByTestId('approval-unconfirmed')
     expect(line).toHaveTextContent('The host cannot tell whether Claude Code took the answer to this request.')
   })
@@ -590,8 +603,11 @@ describe('the request, as the sheet draws it', () => {
     const approval = await openApproval(port)
     const readBy = within(approval).getByTestId('approval-read-by')
     const source = within(approval).getByTestId('approval-source')
-    const authority = within(approval).getByTestId('approval-authority')
-    const first = within(approval).getAllByRole('button', { name: /^Allow|^Deny/ })[0]
+    // The answers stand in the foot, after the body: a screen reader meets them after the message,
+    // and the focus follows the same order, since nothing sets a tab index of its own.
+    const foot = screen.getByTestId('needs-you-foot')
+    const authority = within(foot).getByTestId('approval-authority')
+    const first = within(foot).getAllByRole('button', { name: /^Allow|^Deny/ })[0]
     expect(readBy).toHaveTextContent(/Read by .* from .*/)
     expect(source.textContent).toContain('scripts/release.sh')
     // The source stands in the page itself, not behind a control that has to be opened.
@@ -600,8 +616,40 @@ describe('the request, as the sheet draws it', () => {
       later !== undefined && (earlier.compareDocumentPosition(later) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
     expect(follows(within(approval).getByRole('heading'), readBy)).toBe(true)
     expect(follows(readBy, source)).toBe(true)
+    expect(follows(source, foot)).toBe(true)
     expect(follows(source, authority)).toBe(true)
     expect(follows(authority, first)).toBe(true)
+    expect(document.querySelectorAll('.sheet [tabindex]:not([tabindex="-1"]):not([tabindex="0"])')).toHaveLength(0)
+  })
+
+  it('draws_every_decision_as_a_neutral_button_and_none_as_the_strong_one', async () => {
+    const { port } = scripted()
+    await openApproval(port)
+    const decisions = Array.from(
+      screen.getByTestId('needs-you-foot').querySelectorAll('.approval-decisions [data-option]')
+    )
+    const strong = decisions
+      .filter((each) => each.classList.contains('btn-primary'))
+      .map((each) => each.getAttribute('data-option'))
+    expect(strong, 'no decision takes the strong look').toEqual([])
+    expect(decisions.length, 'the decisions stand in the foot, each as a button of its own').toBeGreaterThan(1)
+  })
+
+  it('keeps_the_foot_the_same_set_of_children_before_and_after_an_answer_is_sent', async () => {
+    const { port, answers, hold, release } = scripted()
+    hold()
+    await openApproval(port)
+    const shape = (): string =>
+      Array.from(screen.getByTestId('needs-you-foot').querySelectorAll('*'))
+        .map((each) => `${each.tagName}:${each.getAttribute('data-testid') ?? each.getAttribute('data-option') ?? ''}`)
+        .join(' ')
+    const before = shape()
+    await userEvent.click(await inFoot().findByRole('button', { name: 'Allow once' }))
+    await waitFor(() => {
+      expect(answers).toHaveLength(1)
+    })
+    expect(shape(), 'the foot holds the same set of children after the answer is sent').toBe(before)
+    release()
   })
 
   it('names_the_asker_of_the_request_in_the_header_and_not_the_program_in_the_session', async () => {
@@ -698,8 +746,7 @@ describe('the locks of the sheet', () => {
     hold()
     start(port)
     await userEvent.click(await openedBy('attention.pending_approval'))
-    const approval = await screen.findByTestId('approval')
-    await userEvent.click(await within(approval).findByRole('button', { name: 'Allow once' }))
+    await userEvent.click(await inFoot().findByRole('button', { name: 'Allow once' }))
     await waitFor(() => {
       expect(answers).toHaveLength(1)
     })
@@ -713,7 +760,7 @@ describe('the locks of the sheet', () => {
     await sheetGone()
 
     await userEvent.click(await openedBy('attention.pending_approval'))
-    const allow = await within(await screen.findByTestId('approval')).findByRole('button', { name: 'Allow once' })
+    const allow = await inFoot().findByRole('button', { name: 'Allow once' })
     expect((allow as HTMLButtonElement).disabled).toBe(true)
     await userEvent.click(allow)
     expect(answers).toHaveLength(1)
@@ -727,7 +774,7 @@ describe('the locks of the sheet', () => {
     await userEvent.click(await openedBy(MAIN_QUESTION))
     const question = await screen.findByTestId('question')
     await userEvent.type(within(question).getByRole('textbox'), 'v1.2')
-    await userEvent.click(within(question).getByRole('button', { name: 'Send answer' }))
+    await userEvent.click(inFoot().getByRole('button', { name: 'Send answer' }))
     await waitFor(() => {
       expect(questionsAsked).toHaveLength(1)
     })
@@ -748,8 +795,8 @@ describe('the locks of the sheet', () => {
   it('keeps_a_request_locked_when_the_place_is_left_while_its_answer_is_on_its_way', async () => {
     const { port, answers, hold, release } = scripted()
     hold()
-    const approval = await openApproval(port)
-    await userEvent.click(await within(approval).findByRole('button', { name: 'Allow once' }))
+    await openApproval(port)
+    await userEvent.click(await inFoot().findByRole('button', { name: 'Allow once' }))
     await waitFor(() => {
       expect(answers).toHaveLength(1)
     })
@@ -765,7 +812,7 @@ describe('the locks of the sheet', () => {
     })
     await userEvent.click(onTheBar().getByRole('button', { name: /^Needs you/ }))
     await userEvent.click(await screen.findByRole('button', { name: APPROVAL_CARD }))
-    const allow = await within(await screen.findByTestId('approval')).findByRole('button', { name: 'Allow once' })
+    const allow = await inFoot().findByRole('button', { name: 'Allow once' })
     expect((allow as HTMLButtonElement).disabled).toBe(true)
     await userEvent.click(allow)
     expect(answers).toHaveLength(1)
@@ -775,8 +822,8 @@ describe('the locks of the sheet', () => {
   it('keeps_a_request_locked_when_the_host_cannot_say_what_became_of_the_answer', async () => {
     const { port, state, answers } = scripted()
     state.unknown = true
-    const approval = await openApproval(port)
-    const allow = await within(approval).findByRole('button', { name: 'Allow once' })
+    await openApproval(port)
+    const allow = await inFoot().findByRole('button', { name: 'Allow once' })
     await userEvent.click(allow)
     await waitFor(() => {
       expect(answers).toHaveLength(1)
@@ -786,7 +833,7 @@ describe('the locks of the sheet', () => {
       expect(screen.queryByTestId('needs-you-locked')?.textContent ?? null).toBe(MAY_HAVE_ARRIVED)
     })
     // The button is found again: the one pressed may have been drawn anew by the failure.
-    const again = within(screen.getByTestId('approval')).getByRole('button', { name: 'Allow once' })
+    const again = inFoot().getByRole('button', { name: 'Allow once' })
     expect((again as HTMLButtonElement).disabled).toBe(true)
     await userEvent.click(again)
     expect(answers).toHaveLength(1)
@@ -795,19 +842,17 @@ describe('the locks of the sheet', () => {
   it('says_in_one_line_that_the_answer_is_on_its_way_while_it_is', async () => {
     const { port, hold, release, answers } = scripted()
     hold()
-    const approval = await openApproval(port)
+    await openApproval(port)
     expect(screen.queryByTestId('needs-you-locked')).toBeNull()
-    await userEvent.click(await within(approval).findByRole('button', { name: 'Allow once' }))
+    await userEvent.click(await inFoot().findByRole('button', { name: 'Allow once' }))
     await waitFor(() => {
       expect(answers).toHaveLength(1)
     })
     expect(screen.getByTestId('needs-you-locked')).toHaveTextContent(ON_ITS_WAY)
-    // The line stands under the decisions, so it moves nothing above them.
+    // The line stands in the body and not in the foot, so the foot's height does not change.
     const line = screen.getByTestId('needs-you-locked')
-    expect(
-      (within(approval).getByRole('button', { name: 'Allow once' }).compareDocumentPosition(line) &
-        Node.DOCUMENT_POSITION_FOLLOWING) !== 0
-    ).toBe(true)
+    expect(screen.getByTestId('needs-you-foot').contains(line)).toBe(false)
+    expect(screen.getByTestId('needs-you-sheet').contains(line)).toBe(true)
     release()
   })
 
@@ -819,7 +864,7 @@ describe('the locks of the sheet', () => {
     act(() => {
       controls.questions.setReachable(false)
     })
-    await userEvent.click(within(question).getByRole('button', { name: 'Send answer' }))
+    await userEvent.click(inFoot().getByRole('button', { name: 'Send answer' }))
     await waitFor(() => {
       expect(document.querySelector('[data-testid="kept-answers-summary"]')).not.toBeNull()
     })
@@ -854,7 +899,7 @@ describe('the locks of the sheet', () => {
     act(() => {
       controls.questions.setReachable(false)
     })
-    await userEvent.click(within(question).getByRole('button', { name: 'Send answer' }))
+    await userEvent.click(inFoot().getByRole('button', { name: 'Send answer' }))
     await waitFor(() => {
       expect(document.querySelector('[data-testid="kept-answers-summary"]')).not.toBeNull()
     })
@@ -888,8 +933,8 @@ describe('the locks of the sheet', () => {
     const { port, state, answers, receipts, recordsRead } = scripted()
     state.holdsAnswer = true
     receipts.push('accepted', 'refused')
-    const approval = await openApproval(port)
-    await userEvent.click(await within(approval).findByRole('button', { name: 'Allow once' }))
+    await openApproval(port)
+    await userEvent.click(await inFoot().findByRole('button', { name: 'Allow once' }))
     await waitFor(() => {
       expect(answers).toHaveLength(1)
     })
@@ -903,7 +948,7 @@ describe('the locks of the sheet', () => {
     await waitFor(() => {
       expect(screen.queryByTestId('needs-you-locked')?.textContent ?? null).toBe(NOT_TAKEN)
     })
-    const allow = within(screen.getByTestId('approval')).getByRole('button', { name: 'Allow once' })
+    const allow = inFoot().getByRole('button', { name: 'Allow once' })
     expect((allow as HTMLButtonElement).disabled).toBe(false)
     await userEvent.click(allow)
     expect(answers).toHaveLength(2)
@@ -913,8 +958,8 @@ describe('the locks of the sheet', () => {
     const { port, state, answers, receipts, recordsRead } = scripted()
     state.holdsAnswer = true
     receipts.push('accepted', 'applied')
-    const approval = await openApproval(port)
-    await userEvent.click(await within(approval).findByRole('button', { name: 'Allow once' }))
+    await openApproval(port)
+    await userEvent.click(await inFoot().findByRole('button', { name: 'Allow once' }))
     await waitFor(() => {
       expect(recordsRead.length).toBeGreaterThan(0)
     })
@@ -924,7 +969,7 @@ describe('the locks of the sheet', () => {
       expect(screen.queryByTestId('needs-you-locked')?.textContent ?? null).toBe(HOST_TOOK)
     })
     // The host took it, and still lists the request until a read drops it: nothing is sent twice.
-    const allow = within(screen.getByTestId('approval')).getByRole('button', { name: 'Allow once' })
+    const allow = inFoot().getByRole('button', { name: 'Allow once' })
     expect((allow as HTMLButtonElement).disabled).toBe(true)
     await userEvent.click(allow)
     expect(answers).toHaveLength(1)
@@ -935,14 +980,14 @@ describe('the locks of the sheet', () => {
     state.questionUnknown = true
     const question = await openQuestion(port)
     await userEvent.click(within(question).getByRole('radio', { name: 'main' }))
-    await userEvent.click(within(question).getByRole('button', { name: 'Send answer' }))
+    await userEvent.click(inFoot().getByRole('button', { name: 'Send answer' }))
     await waitFor(() => {
       expect(questionsAsked).toHaveLength(1)
     })
     await waitFor(() => {
       expect(screen.queryByTestId('needs-you-locked')?.textContent ?? null).toBe(MAY_HAVE_ARRIVED)
     })
-    const send = within(screen.getByTestId('question')).getByRole('button', { name: 'Send answer' })
+    const send = inFoot().getByRole('button', { name: 'Send answer' })
     expect((send as HTMLButtonElement).disabled).toBe(true)
     await userEvent.click(send)
     expect(questionsAsked).toHaveLength(1)
@@ -951,15 +996,15 @@ describe('the locks of the sheet', () => {
   it('keeps_a_request_locked_when_the_result_of_its_answer_states_no_outcome', async () => {
     const { port, state, answers } = scripted()
     state.unknownResult = true
-    const approval = await openApproval(port)
-    await userEvent.click(await within(approval).findByRole('button', { name: 'Allow once' }))
+    await openApproval(port)
+    await userEvent.click(await inFoot().findByRole('button', { name: 'Allow once' }))
     await waitFor(() => {
       expect(answers).toHaveLength(1)
     })
     await waitFor(() => {
       expect(screen.queryByTestId('needs-you-locked')?.textContent ?? null).toBe(MAY_HAVE_ARRIVED)
     })
-    const allow = within(screen.getByTestId('approval')).getByRole('button', { name: 'Allow once' })
+    const allow = inFoot().getByRole('button', { name: 'Allow once' })
     expect((allow as HTMLButtonElement).disabled).toBe(true)
     await userEvent.click(allow)
     expect(answers).toHaveLength(1)
@@ -969,8 +1014,8 @@ describe('the locks of the sheet', () => {
     const { port, state, answers, receipts, recordsRead } = scripted()
     state.unknownResult = true
     receipts.push('unknown', 'applied')
-    const approval = await openApproval(port)
-    await userEvent.click(await within(approval).findByRole('button', { name: 'Allow once' }))
+    await openApproval(port)
+    await userEvent.click(await inFoot().findByRole('button', { name: 'Allow once' }))
     await waitFor(() => {
       expect(answers).toHaveLength(1)
     })
@@ -983,7 +1028,7 @@ describe('the locks of the sheet', () => {
     await waitFor(() => {
       expect(screen.queryByTestId('needs-you-locked')?.textContent ?? null).toBe(HOST_TOOK)
     })
-    const allow = within(screen.getByTestId('approval')).getByRole('button', { name: 'Allow once' })
+    const allow = inFoot().getByRole('button', { name: 'Allow once' })
     expect((allow as HTMLButtonElement).disabled).toBe(true)
   })
 
@@ -991,8 +1036,8 @@ describe('the locks of the sheet', () => {
     const { port, state, answers, receipts, recordsRead } = scripted()
     state.unknownResult = true
     receipts.push('unknown', 'refused')
-    const approval = await openApproval(port)
-    await userEvent.click(await within(approval).findByRole('button', { name: 'Allow once' }))
+    await openApproval(port)
+    await userEvent.click(await inFoot().findByRole('button', { name: 'Allow once' }))
     await waitFor(() => {
       expect(answers).toHaveLength(1)
     })
@@ -1004,15 +1049,15 @@ describe('the locks of the sheet', () => {
     await waitFor(() => {
       expect(screen.queryByTestId('needs-you-locked')?.textContent ?? null).toBe(NOT_TAKEN)
     })
-    const allow = within(screen.getByTestId('approval')).getByRole('button', { name: 'Allow once' })
+    const allow = inFoot().getByRole('button', { name: 'Allow once' })
     expect((allow as HTMLButtonElement).disabled).toBe(false)
   })
 
   it('says_that_the_host_took_the_answer_before_the_list_catches_up', async () => {
     const { port, state, answered } = scripted()
     state.stale = true
-    const approval = await openApproval(port)
-    await userEvent.click(await within(approval).findByRole('button', { name: 'Allow once' }))
+    await openApproval(port)
+    await userEvent.click(await inFoot().findByRole('button', { name: 'Allow once' }))
     await waitFor(() => {
       expect(answered).toHaveLength(1)
     })
@@ -1020,7 +1065,7 @@ describe('the locks of the sheet', () => {
       expect(screen.queryByTestId('needs-you-locked')?.textContent ?? null).toBe(HOST_TOOK)
     })
     // The host still lists the request: it stays locked.
-    const allow = within(screen.getByTestId('approval')).getByRole('button', { name: 'Allow once' })
+    const allow = inFoot().getByRole('button', { name: 'Allow once' })
     expect((allow as HTMLButtonElement).disabled).toBe(true)
   })
 
@@ -1035,8 +1080,7 @@ describe('the locks of the sheet', () => {
     hold()
     start(port)
     await userEvent.click(await openedBy('attention.pending_approval|~7f1e2d3c'))
-    const approval = await screen.findByTestId('approval')
-    await userEvent.click(await within(approval).findByRole('button', { name: 'Allow once' }))
+    await userEvent.click(await inFoot().findByRole('button', { name: 'Allow once' }))
     await waitFor(() => {
       expect(answers).toHaveLength(1)
     })
@@ -1058,7 +1102,7 @@ describe('the locks of the sheet', () => {
     act(() => {
       controls.questions.setReachable(false)
     })
-    await userEvent.click(within(question).getByRole('button', { name: 'Send answer' }))
+    await userEvent.click(inFoot().getByRole('button', { name: 'Send answer' }))
     await waitFor(() => {
       expect(screen.queryByTestId('needs-you-locked')?.textContent ?? null).toBe(KEPT_HERE)
     })
@@ -1077,7 +1121,7 @@ describe('the locks of the sheet', () => {
     act(() => {
       controls.questions.setReachable(false)
     })
-    await userEvent.click(within(question).getByRole('button', { name: 'Send answer' }))
+    await userEvent.click(inFoot().getByRole('button', { name: 'Send answer' }))
     await waitFor(() => {
       expect(document.querySelector('[data-testid="kept-answers-summary"]')).not.toBeNull()
     })
@@ -1143,7 +1187,7 @@ describe('the sheet of a question', () => {
     expect(screen.getAllByTestId('question')).toHaveLength(1)
     expect(screen.getByTestId('question')).toHaveAttribute('data-question', QUESTION_SELECT)
     await userEvent.click(within(question).getByRole('radio', { name: 'main' }))
-    await userEvent.click(within(question).getByRole('button', { name: 'Send answer' }))
+    await userEvent.click(inFoot().getByRole('button', { name: 'Send answer' }))
     await waitFor(() => {
       expect(controls.questions.sent).toHaveLength(1)
     })
@@ -1167,7 +1211,7 @@ describe('the sheet of a question', () => {
       'This question changed while you were answering it.'
     )
     expect(controls.questions.sent).toHaveLength(0)
-    await userEvent.click(within(screen.getByTestId('question')).getByRole('button', { name: 'Send answer' }))
+    await userEvent.click(inFoot().getByRole('button', { name: 'Send answer' }))
     await waitFor(() => {
       expect(controls.questions.sent).toHaveLength(1)
     })
@@ -1197,7 +1241,7 @@ describe('the sheet of a question', () => {
     const question = await openQuestion(port)
     await userEvent.click(within(question).getByRole('radio', { name: 'main' }))
     state.reviseOnSend = true
-    await userEvent.click(within(question).getByRole('button', { name: 'Send answer' }))
+    await userEvent.click(inFoot().getByRole('button', { name: 'Send answer' }))
     await waitFor(() => {
       expect(questionsAsked).toHaveLength(1)
     })
