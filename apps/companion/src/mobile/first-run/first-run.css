@@ -14,13 +14,16 @@
   flex-direction: column;
   justify-content: space-between;
   gap: var(--gap-5);
-  padding-block-start: max(var(--gap-6), env(safe-area-inset-top, 0px));
-  padding-block-end: max(var(--gap-5), env(safe-area-inset-bottom, 0px));
-  padding-inline-start: max(var(--gap-5), env(safe-area-inset-left, 0px));
-  padding-inline-end: max(var(--gap-5), env(safe-area-inset-right, 0px));
+  /* The page's own margins stay put as the text grows (the system's text size multiplies `rem`),
+     so that a large size gives its width to the words. */
+  padding-block-start: max(min(var(--gap-6), 32px), env(safe-area-inset-top, 0px));
+  padding-block-end: max(min(var(--gap-5), 24px), env(safe-area-inset-bottom, 0px));
+  padding-inline-start: max(min(var(--gap-5), 24px), env(safe-area-inset-left, 0px));
+  padding-inline-end: max(min(var(--gap-5), 24px), env(safe-area-inset-right, 0px));
   background: var(--bg);
   color: var(--text);
   font-family: var(--font-ui);
+  overflow-wrap: anywhere;
 }
 
 .first-run-body {
@@ -63,6 +66,7 @@
   background: var(--subtle);
   color: var(--text);
   font-family: var(--font-mono);
+  white-space: normal;
 }
 
 .first-run-note {
