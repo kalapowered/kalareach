@@ -111,13 +111,18 @@ pub struct SessionConfig {
 }
 
 /// What a session a workflow started is held to at the moment its root process is created.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct StartTerms {
     /// The root is a command the host started the session to run, which the session says from its
     /// first summary on, and which runs only in a directory that is there.
     pub root_is_command: bool,
     /// The moment on the machine's continuous clock after which the process is not created.
     pub not_after_boot_ms: Option<u64>,
+    /// The identities of the directory the root is to start in and of every directory above it,
+    /// nearest first, as the host read them, when the start is held to them: the directory is
+    /// opened, the chain of what was opened must be this one, and the root starts in what was
+    /// opened and never in another directory.
+    pub expected_start: Option<Vec<kr_transfer::ObjectIdentity>>,
 }
 
 impl StartTerms {
@@ -126,7 +131,7 @@ impl StartTerms {
     /// The directory is checked first and the clock read last, so what the check itself took is
     /// part of the time the moment is held to.
     fn admits(
-        self,
+        &self,
         command: &ShellCommand,
         directory_is_there: impl FnOnce(&std::path::Path) -> bool,
         now_boot_ms: impl FnOnce() -> u64,
@@ -905,7 +910,10 @@ impl Session {
         // terms have looked is not looked for again. On Windows the system reads the directory as
         // it creates the process, so the terms are asked again once the process exists and before
         // it runs, and a start whose moment passed in that read is ended unstarted.
-        let terms = self.start_terms;
+        let terms = std::mem::take(&mut self.start_terms);
+        if let Some(chain) = &terms.expected_start {
+            self.pty.hold_the_start_to(chain.clone());
+        }
         let admit = |directory_is_there: bool| {
             terms.admits(
                 &command,
@@ -1992,6 +2000,13 @@ impl Session {
         self.shell.as_ref().map(|shell| shell.identity().clone())
     }
 
+    /// Returns the identities of the directory the root shell started in and of every directory
+    /// above it, nearest first, when its start was held to a chain.
+    #[must_use]
+    pub fn start_chain(&self) -> Option<&[kr_transfer::ObjectIdentity]> {
+        self.shell.as_ref().and_then(RootShell::start_chain)
+    }
+
     /// Returns whether this session's terminal has been handed to a start of its root shell, for
     /// this host's own tests: false for a session whose start was refused before it began.
     #[cfg(feature = "testing")]
@@ -2555,8 +2570,9 @@ impl Session {
     ///
     /// A process is created only if the machine's continuous clock has not reached the moment the
     /// terms name and, for a command, the directory it runs in exists, both read immediately
-    /// before the process is created.
-    pub const fn start_under(&mut self, terms: StartTerms) {
+    /// before the process is created. A start that the terms hold to a chain of directory
+    /// identities is refused, with its reason, unless the directory it opens has that chain.
+    pub fn start_under(&mut self, terms: StartTerms) {
         if terms.root_is_command {
             self.root = Some(kr_protocol::session::SessionRoot::Command);
         }
@@ -6697,6 +6713,7 @@ mod tests {
         let terms = StartTerms {
             root_is_command: true,
             not_after_boot_ms: Some(100),
+            expected_start: None,
         };
         for (taken_to_the_check, admitted) in [(99, true), (100, false)] {
             let clock = std::cell::Cell::new(10_u64);

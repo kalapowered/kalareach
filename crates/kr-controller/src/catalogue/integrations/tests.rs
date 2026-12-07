@@ -957,6 +957,7 @@ fn specification(entries: Vec<CommandIntegration>) -> kr_protocol::worker::Worke
         root_command: None,
         workflow: None,
         start_not_after_boot_ms: None,
+        start_chain: None,
     }
 }
 

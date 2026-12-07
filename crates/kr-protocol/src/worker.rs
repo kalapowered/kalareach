@@ -27,6 +27,7 @@ use crate::ids::{
     AuthorityRevision, ControllerGeneration, DeviceId, EnvironmentId, GrantId, SessionEpoch,
     SessionId,
 };
+use crate::project::FilesystemIdentity;
 use crate::scalars::{
     AuthorisationKey, CanonicalSet, Nonce256, Nullable, Signature64, TimestampMs, U64, Uuid,
 };
@@ -374,6 +375,16 @@ pub struct WorkerLaunchSpec {
     /// everything else it prepares. It bounds a command and a shell a workflow node named alike.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_not_after_boot_ms: Option<U64>,
+    /// The identities of the directory the session is to start in and of every directory above
+    /// it, nearest first, as the daemon read them before it launched this worker.
+    ///
+    /// Absent from the wire when absent. A worker that is given a chain opens the directory,
+    /// reads the same chain from what it opened, and starts no root shell when the two differ,
+    /// when it cannot read its own or when the directory does not open; a worker that is given
+    /// none starts in the directory the create named and reads nothing above it. The whole list
+    /// travels and never a digest of it, so the worker compares each identity in its place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_chain: Option<Vec<FilesystemIdentity>>,
 }
 
 /// The command a session's root runs in place of an interactive shell.
@@ -486,6 +497,14 @@ pub struct WorkerReady {
     /// that starts again reads every worker it adopts as not known until that worker starts again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gateway_peer_check: Option<GatewayPeerCheck>,
+    /// The identities of the directory the root shell started in and of every directory above it,
+    /// nearest first, as the worker read them from the directory it opened before the root shell's
+    /// process existed.
+    ///
+    /// Absent from the wire when absent: a worker that was given no chain to compare reads none,
+    /// and a report without it is a start that was not held to a chain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_chain: Option<Vec<FilesystemIdentity>>,
 }
 
 /// A worker's challenge to a controller that wants to speak for a generation.
@@ -921,6 +940,7 @@ mod tests {
             dimensions: crate::session::Dimensions::new(80, 24),
             session: Box::new(a_session_summary(session_id)),
             gateway_peer_check: check,
+            start_chain: None,
         }
     }
 
@@ -982,6 +1002,201 @@ mod tests {
         );
         let read: WorkerReady = written.to_typed().expect("a report without it reads");
         assert_eq!(read.gateway_peer_check, None);
+    }
+
+    /// A start chain of `len` identities, nearest first, each of the widest numbers.
+    fn a_start_chain(len: u64) -> Vec<FilesystemIdentity> {
+        (0..len)
+            .map(|index| FilesystemIdentity {
+                device: U64::new(u64::MAX - index),
+                file_id: U64::new(u64::MAX - 2 * index),
+            })
+            .collect()
+    }
+
+    /// `value` as a writer that does not know the member `name` writes it: without that member.
+    fn without_member(value: &impl Serialize, name: &str) -> ParamsValue {
+        let CanonicalValue::Map(written) = encoded(value) else {
+            panic!("a report and a specification are maps of their members");
+        };
+        let entries: Vec<_> = written
+            .into_entries()
+            .into_iter()
+            .filter(|(key, _)| key != name)
+            .collect();
+        ParamsValue::new(CanonicalValue::Map(
+            kr_cbor::CanonicalMap::from_entries(entries).expect("the remaining members"),
+        ))
+    }
+
+    /// A ready report and a launch specification state the start chain only when there is one, as
+    /// a list of identities nearest first with each number a decimal string, and read it back as
+    /// it was written; without one the member is left out of the wire.
+    #[test]
+    fn a_start_chain_is_on_the_wire_only_when_there_is_one() {
+        let mut report = a_ready_report(None);
+        let CanonicalValue::Map(members) = encoded(&report) else {
+            panic!("a report is a map of its members");
+        };
+        assert!(
+            members.get("start_chain").is_none(),
+            "an unset member is left out"
+        );
+
+        report.start_chain = Some(a_start_chain(2));
+        assert_eq!(
+            serde_json::to_value(&report).expect("encodes")["start_chain"],
+            serde_json::json!([
+                { "device": "18446744073709551615", "file_id": "18446744073709551615" },
+                { "device": "18446744073709551614", "file_id": "18446744073709551613" },
+            ])
+        );
+        let written = ParamsValue::from_typed(&report).expect("the report encodes");
+        let read: WorkerReady = written.to_typed().expect("a report with the chain reads");
+        assert_eq!(read, report, "and it comes back as it was written");
+
+        let ordinary = specification(PrivacyLaunch {
+            generation: U64::new(0),
+            enabled: false,
+        });
+        let CanonicalValue::Map(members) = encoded(&ordinary) else {
+            panic!("a specification is a map of its members");
+        };
+        assert!(
+            members.get("start_chain").is_none(),
+            "a specification without the chain leaves the member out"
+        );
+        let chained = WorkerLaunchSpec {
+            start_chain: Some(a_start_chain(3)),
+            ..ordinary
+        };
+        let written = ParamsValue::from_typed(&chained).expect("the specification encodes");
+        let back: WorkerLaunchSpec = written.to_typed().expect("a specification with it reads");
+        assert_eq!(back, chained);
+    }
+
+    /// A worker of the release before the start chain writes a report without the member, and a
+    /// daemon of this release still reads it, with no chain. A worker of this release reads the
+    /// specification of a daemon of the release before the same way.
+    #[test]
+    fn a_report_and_a_specification_from_before_the_chain_still_read() {
+        let mut report = a_ready_report(None);
+        report.start_chain = Some(a_start_chain(3));
+        let older = without_member(&report, "start_chain");
+        let read: WorkerReady = older.to_typed().expect("an older report reads");
+        assert_eq!(read.start_chain, None, "it states no chain");
+        assert_eq!(
+            read,
+            WorkerReady {
+                start_chain: None,
+                ..report
+            },
+            "and nothing else of it changes"
+        );
+
+        let mut launch = specification(PrivacyLaunch {
+            generation: U64::new(0),
+            enabled: false,
+        });
+        launch.start_chain = Some(a_start_chain(3));
+        let older = without_member(&launch, "start_chain");
+        let read: WorkerLaunchSpec = older.to_typed().expect("an older specification reads");
+        assert_eq!(read.start_chain, None, "it carries no chain");
+        assert_eq!(
+            read,
+            WorkerLaunchSpec {
+                start_chain: None,
+                ..launch
+            },
+            "and nothing else of it changes"
+        );
+    }
+
+    /// The retained level's own reading of the member: its surface admits a ready report and a
+    /// launch specification that state no chain, and refuses the member where it is stated, so a
+    /// daemon or a worker of that level never reads a chain it cannot use. This release writes the
+    /// member only for a start that was held to one.
+    #[test]
+    fn the_retained_level_reads_no_chain_and_refuses_one() {
+        use crate::retained::{CodecError, Level, RETAINED};
+
+        let retained = Level::retained(&RETAINED[0]);
+        let mut report = a_ready_report(None);
+        retained
+            .encode_value(&report)
+            .expect("the retained level reads a report that states no chain");
+        report.start_chain = Some(a_start_chain(2));
+        let refused = retained
+            .encode_value(&report)
+            .expect_err("the retained level cannot read a report that states one");
+        assert!(
+            matches!(&refused, CodecError::NotInLevel { .. })
+                && refused.to_string().contains("start_chain"),
+            "{refused}"
+        );
+
+        let mut launch = specification(PrivacyLaunch {
+            generation: U64::new(0),
+            enabled: false,
+        });
+        retained
+            .encode_value(&launch)
+            .expect("the retained level reads a specification that carries no chain");
+        launch.start_chain = Some(a_start_chain(2));
+        let refused = retained
+            .encode_value(&launch)
+            .expect_err("the retained level cannot read a specification that carries one");
+        assert!(
+            matches!(&refused, CodecError::NotInLevel { .. })
+                && refused.to_string().contains("start_chain"),
+            "{refused}"
+        );
+    }
+
+    /// A ready report and a launch specification with the longest chain a climb makes, 257
+    /// identities of the widest numbers (the start and the most parents a climb makes), each
+    /// encode as one control frame, with the strings of the report at the longest sizes a path
+    /// has: 4,096 bytes, and 32,767 UTF-16 units written as the longest UTF-8 (three bytes each).
+    #[test]
+    fn the_longest_start_chain_fits_in_one_control_frame() {
+        use crate::frame::{FrameCodec, StreamKind};
+        use crate::limits::MAX_CONTROL_FRAME_LEN;
+
+        let codec = FrameCodec::new(StreamKind::Control);
+        let mut report = a_ready_report(None);
+        report.start_chain = Some(a_start_chain(257));
+        for text in [format!("/{}", "p".repeat(4_095)), "\u{20AC}".repeat(32_767)] {
+            report.endpoint.clone_from(&text);
+            report.shell_path.clone_from(&text);
+            report.session.shell_path.clone_from(&text);
+            report.session.cwd.clone_from(&text);
+            let frame = codec
+                .encode_message(&crate::envelope::ControlFrame::WorkerReady(report.clone()))
+                .expect("the report encodes as one control frame");
+            assert!(
+                frame.len() <= MAX_CONTROL_FRAME_LEN,
+                "{} bytes against {MAX_CONTROL_FRAME_LEN}",
+                frame.len()
+            );
+        }
+
+        let chained = WorkerLaunchSpec {
+            start_chain: report.start_chain.clone(),
+            ..specification(PrivacyLaunch {
+                generation: U64::new(0),
+                enabled: false,
+            })
+        };
+        let launch = codec
+            .encode_message(&crate::envelope::ControlFrame::LaunchSpec(Box::new(
+                chained,
+            )))
+            .expect("the specification encodes as one control frame");
+        assert!(
+            launch.len() <= MAX_CONTROL_FRAME_LEN,
+            "{} bytes against {MAX_CONTROL_FRAME_LEN}",
+            launch.len()
+        );
     }
 
     /// A member stated as null is refused for what it is, a member the decoder would write
@@ -1067,6 +1282,7 @@ mod tests {
             root_command: None,
             workflow: None,
             start_not_after_boot_ms: None,
+            start_chain: None,
         }
     }
 

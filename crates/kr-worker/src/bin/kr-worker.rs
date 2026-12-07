@@ -386,6 +386,13 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
             not_after_boot_ms: specification
                 .start_not_after_boot_ms
                 .map(kr_protocol::scalars::U64::get),
+            expected_start: specification.start_chain.as_ref().map(|chain| {
+                chain
+                    .iter()
+                    .copied()
+                    .map(kr_transfer::identity_from_wire)
+                    .collect()
+            }),
         },
         std::sync::Arc::clone(&shared_clock),
     ) {
@@ -633,6 +640,14 @@ fn ready_report(
         dimensions: session.geometry().dimensions,
         session: Box::new(session.summary()),
         gateway_peer_check,
+        // Present only when the worker held the start to a chain, and then the chain it read.
+        start_chain: session.start_chain().map(|chain| {
+            chain
+                .iter()
+                .copied()
+                .map(kr_transfer::wire_identity)
+                .collect()
+        }),
     })
 }
 
@@ -1215,6 +1230,10 @@ mod tests {
             written.get("gateway_peer_check").is_none(),
             "a report of a worker that has no check to state leaves the member out"
         );
+        assert!(
+            written.get("start_chain").is_none(),
+            "a report of a worker that held its start to no chain leaves the member out"
+        );
 
         let stated = super::ready_report(
             session_id,
@@ -1233,6 +1252,79 @@ mod tests {
             written.get("gateway_peer_check"),
             Some(&CanonicalValue::text("call_failed")),
             "the report states the class its worker's check found"
+        );
+    }
+
+    /// A worker that held its start to a chain reports the chain it read from the directory it
+    /// opened, as the wire states it and in the order it was read, and the wire's own identities
+    /// read back as the ones the session was held to.
+    #[cfg(unix)]
+    #[test]
+    fn a_ready_report_carries_the_chain_the_session_started_in() {
+        use kr_protocol::identity::{DesktopBinding, WorkerProfile};
+        use kr_protocol::ids::{SessionEpoch, SessionId};
+        use kr_protocol::session::{Dimensions, DisplayNumber, ShellMode};
+        use kr_worker::session::{Session, SessionConfig, StartTerms};
+
+        let host = kr_ipc::testing::TempHost::create();
+        let environment = host.environment();
+        let session_id = SessionId::new(kr_ipc::new_uuid());
+        let mut shell = kr_worker::testing::posix_script("exec cat");
+        shell.cwd = host.root().display().to_string();
+        let held = kr_transfer::open_start_directory(host.root()).expect("the directory opens");
+        let expected = kr_transfer::identity_chain_from(
+            kr_transfer::dir_from_descriptor(&held).expect("a copy of the handle"),
+        )
+        .expect("the chain reads");
+        let mut session = Session::open(SessionConfig {
+            session_id,
+            session_epoch: SessionEpoch::V1,
+            environment_id: host.environment_id(),
+            display_number: DisplayNumber::new(1),
+            shell,
+            shell_mode: ShellMode::NativeCompat,
+            worker_profile: WorkerProfile::HeadlessUser,
+            desktop: DesktopBinding::none(),
+            dimensions: Dimensions::new(80, 24),
+            journal_path: None,
+            spool_directory: None,
+            worker_endpoint: None,
+            send_queue_bytes: 1024 * 1024,
+            resident_bytes: 64 * 1024,
+            time: kr_worker::action::time::TimeSources::system(),
+            launch_profile: LaunchProfile::default(),
+        })
+        .expect("opens the session");
+        session.start_under(StartTerms {
+            expected_start: Some(expected.clone()),
+            ..StartTerms::default()
+        });
+        session.launch().expect("launches the shell");
+        let endpoint = environment
+            .worker_endpoint(DisplayNumber::new(1))
+            .expect("an endpoint");
+
+        let report = super::ready_report(session_id, &endpoint, &session, None).expect("a report");
+        let reported = report
+            .start_chain
+            .clone()
+            .expect("the report states the chain");
+        assert_eq!(
+            reported,
+            expected
+                .iter()
+                .copied()
+                .map(kr_transfer::wire_identity)
+                .collect::<Vec<_>>(),
+            "in the order it was read, nearest first"
+        );
+        assert_eq!(
+            reported
+                .into_iter()
+                .map(kr_transfer::identity_from_wire)
+                .collect::<Vec<_>>(),
+            expected,
+            "and the wire's identities read back as the ones the start was held to"
         );
     }
 

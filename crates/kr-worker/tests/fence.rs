@@ -11002,6 +11002,7 @@ async fn kr_req_13_11_a_session_whose_root_is_a_command_is_not_a_shell() {
         kr_worker::session::StartTerms {
             root_is_command: true,
             not_after_boot_ms: None,
+            expected_start: None,
         },
     )
     .await;

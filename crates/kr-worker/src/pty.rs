@@ -67,6 +67,9 @@ pub struct Pty {
     /// placed in a group of its own.
     #[cfg(unix)]
     session_procs: Option<std::os::fd::OwnedFd>,
+    /// The identities of the directory the root shell is to start in and of every directory above
+    /// it, nearest first, when the start is held to them.
+    expected_start: Option<Vec<kr_transfer::ObjectIdentity>>,
     /// The end the root shell is given, until it is.
     #[cfg(windows)]
     slave: Option<crate::windows::conpty::Slave>,
@@ -124,6 +127,7 @@ impl Pty {
             master: pair.master,
             slave: Some(slave),
             session_procs: None,
+            expected_start: None,
             dimensions,
         })
     }
@@ -153,6 +157,7 @@ impl Pty {
             slave: Some(slave),
             output_event,
             console_input,
+            expected_start: None,
             dimensions,
         })
     }
@@ -162,6 +167,18 @@ impl Pty {
     #[cfg(unix)]
     pub fn place_the_shell_in(&mut self, procs: std::os::fd::OwnedFd) {
         self.session_procs = Some(procs);
+    }
+
+    /// Holds the next start of the root shell to a chain: the identities of the directory it is to
+    /// start in and of every directory above it, nearest first.
+    ///
+    /// The start opens the directory it is to start in, reads the chain of what it opened and is
+    /// refused, with its reason, unless the two are the same; the shell then starts in the
+    /// directory that was opened. A directory that does not open is refused the same way and the
+    /// shell is not started in another one. A start that is given no chain is read as it always
+    /// was. Only the worker's own session sets one.
+    pub fn hold_the_start_to(&mut self, chain: Vec<kr_transfer::ObjectIdentity>) {
+        self.expected_start = Some(chain);
     }
 
     /// Returns the geometry the terminal is currently set to.
@@ -212,10 +229,34 @@ impl Pty {
         if self.slave.is_none() {
             return Err(running());
         }
+        // A start held to a chain reads no directory by its name after the open, takes no other
+        // directory in the place of the one named, and is refused before the admission, before the
+        // start lock and before any process of the session exists when what it opened is not what
+        // the chain says. A start that is held to none is read as it always was.
         #[cfg(unix)]
-        let reads = spawn::Reads::read(command);
+        let (reads, start_chain) = match &self.expected_start {
+            Some(expected) => {
+                let reads = spawn::Reads::read_held(command);
+                let chain = reads
+                    .held_to(expected)
+                    .map_err(|error| WorkerError::pty("start the root shell", error))?;
+                (reads, Some(chain))
+            }
+            None => (spawn::Reads::read(command), None),
+        };
         #[cfg(unix)]
         let named_is_there = reads.named_is_there();
+        // This system looks at the directory only as it creates the process, so a chain cannot be
+        // held to what was opened, and a start that is to be held to one does not go ahead.
+        #[cfg(windows)]
+        if self.expected_start.is_some() {
+            return Err(WorkerError::pty(
+                "start the root shell",
+                "this system cannot hold a start to the chain of the place it was expected in",
+            ));
+        }
+        #[cfg(windows)]
+        let start_chain = None;
         #[cfg(windows)]
         let named_is_there = std::path::Path::new(&command.cwd).is_dir();
         // The start lock is taken before the last check a start makes, the admission, and held
@@ -291,6 +332,7 @@ impl Pty {
             child,
             identity,
             process_group: foreground_group(self.master.as_ref()),
+            start_chain,
             #[cfg(target_os = "linux")]
             held: None,
             #[cfg(target_os = "linux")]
@@ -487,6 +529,9 @@ pub struct RootShell {
     child: Box<dyn portable_pty::Child + Send + Sync>,
     identity: ProcessStartIdentity,
     process_group: Option<i32>,
+    /// The identities of the directory the shell started in and of every directory above it,
+    /// nearest first, when the start was held to a chain and read it from what it opened.
+    start_chain: Option<Vec<kr_transfer::ObjectIdentity>>,
     /// Where each moment this shell is known to still hold its process number is left, when the
     /// session's record asked for them: the clock's reading before every call that can collect the
     /// shell's status and found it not collected before. See [`Self::leave_held_moments_in`].
@@ -515,6 +560,13 @@ impl std::fmt::Debug for RootShell {
 }
 
 impl RootShell {
+    /// Returns the identities of the directory the shell started in and of every directory above
+    /// it, nearest first, when its start was held to a chain.
+    #[must_use]
+    pub fn start_chain(&self) -> Option<&[kr_transfer::ObjectIdentity]> {
+        self.start_chain.as_deref()
+    }
+
     /// Returns the shell's process and the kernel's record of when it started.
     #[must_use]
     pub const fn identity(&self) -> &ProcessStartIdentity {
@@ -1230,6 +1282,231 @@ mod tests {
             home.join("ran-here").exists(),
             "the shell ran in the home directory"
         );
+    }
+
+    /// The chain of the directory at `path`, read as a host reads one: the directory is opened as a
+    /// start is opened and the chain is read from what was opened.
+    #[cfg(unix)]
+    fn the_chain_of(path: &std::path::Path) -> Vec<kr_transfer::ObjectIdentity> {
+        let held = kr_transfer::open_start_directory(path).expect("the directory opens");
+        kr_transfer::identity_chain_from(
+            kr_transfer::dir_from_descriptor(&held).expect("a copy of the handle"),
+        )
+        .expect("the chain reads")
+    }
+
+    /// Waits for a shell that the case started to end, for at most 30 seconds, and ends it through
+    /// its own handle when it does not end by itself.
+    #[cfg(unix)]
+    fn ends_within_its_bound(shell: &mut RootShell) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while shell.try_wait().expect("the shell can be asked").is_none() {
+            if std::time::Instant::now() >= deadline {
+                shell.force_stop().expect("ended through its own handle");
+                panic!("the shell did not end within its bound");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    /// The words a start was refused with, or none when it went ahead. A shell that a start
+    /// started is ended through its own handle.
+    #[cfg(unix)]
+    fn the_refusal_of(outcome: Result<RootShell>) -> Option<String> {
+        match outcome {
+            Err(WorkerError::Pty { detail, .. }) => Some(detail),
+            Err(other) => Some(other.to_string()),
+            Ok(mut shell) => {
+                shell.force_stop().expect("ended through its own handle");
+                None
+            }
+        }
+    }
+
+    /// A start held to the chain of its directory starts the shell in the directory it opened, and
+    /// says the chain it read. The name is taken away inside the admission and another directory
+    /// is put in its place: the shell still starts in the one that was opened, and the chain it
+    /// reports is that one's.
+    #[cfg(unix)]
+    #[test]
+    fn a_start_held_to_a_chain_starts_in_the_directory_that_was_opened() {
+        let host = kr_ipc::testing::TempHost::create();
+        let (work, moved) = (host.root().join("work"), host.root().join("moved"));
+        std::fs::create_dir(&work).expect("the directory the shell is to start in");
+        let expected = the_chain_of(&work);
+        let mut command = crate::testing::posix_script(": > ran-here");
+        command.cwd = work.display().to_string();
+        let mut pty = Pty::open(Dimensions::new(80, 24)).expect("opens");
+        pty.hold_the_start_to(expected.clone());
+        let mut shell = pty
+            .launch(&command, |named_is_there| {
+                assert!(named_is_there, "the directory is there when it is asked");
+                std::fs::rename(&work, &moved).expect("the directory goes");
+                std::fs::create_dir(&work).expect("another directory takes its name");
+                Ok(())
+            })
+            .expect("launches");
+        assert_eq!(shell.start_chain(), Some(expected.as_slice()));
+        ends_within_its_bound(&mut shell);
+        assert!(
+            moved.join("ran-here").exists(),
+            "the shell started in the directory that was opened"
+        );
+        assert!(
+            !work.join("ran-here").exists(),
+            "the shell did not start in the directory that took the name"
+        );
+    }
+
+    /// A start that is held to no chain reports none, and starts as it always did.
+    #[cfg(unix)]
+    #[test]
+    fn a_start_held_to_no_chain_reports_none() {
+        let host = kr_ipc::testing::TempHost::create();
+        let mut command = crate::testing::posix_script("exit 0");
+        command.cwd = host.root().display().to_string();
+        let mut pty = Pty::open(Dimensions::new(80, 24)).expect("opens");
+        let mut shell = pty.launch(&command, |_| Ok(())).expect("launches");
+        assert_eq!(shell.start_chain(), None);
+        ends_within_its_bound(&mut shell);
+    }
+
+    /// A directory that was replaced between the taking of the chain and the start is refused,
+    /// with a reason of its own and before the admission is asked: the chain of what was opened is
+    /// not the chain that was taken, and no shell starts.
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_replaced_after_its_chain_was_taken_is_refused() {
+        let host = kr_ipc::testing::TempHost::create();
+        let (work, old) = (host.root().join("work"), host.root().join("old"));
+        std::fs::create_dir(&work).expect("the directory the shell is to start in");
+        let expected = the_chain_of(&work);
+        std::fs::rename(&work, &old).expect("the directory goes");
+        std::fs::create_dir(&work).expect("another directory takes its name");
+        let mut command = crate::testing::posix_script(": > ran-here");
+        command.cwd = work.display().to_string();
+        let mut pty = Pty::open(Dimensions::new(80, 24)).expect("opens");
+        pty.hold_the_start_to(expected);
+        let asked = std::cell::Cell::new(false);
+        let outcome = pty.launch(&command, |_| {
+            asked.set(true);
+            Ok(())
+        });
+        let refusal = the_refusal_of(outcome);
+        assert!(refusal.is_some(), "the start went ahead");
+        let words = refusal.unwrap_or_default();
+        assert!(words.contains("changed"), "{words}");
+        assert!(!asked.get(), "the admission was not asked");
+        assert!(!pty.was_used(), "the terminal was never handed to a start");
+    }
+
+    /// The same directory under another parent is refused too: the chain holds every directory
+    /// above the start and not the start alone.
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_moved_under_another_parent_is_refused() {
+        let host = kr_ipc::testing::TempHost::create();
+        let (one, two) = (host.root().join("one"), host.root().join("two"));
+        std::fs::create_dir(&one).expect("the first parent");
+        std::fs::create_dir(&two).expect("the second parent");
+        std::fs::create_dir(one.join("work")).expect("the directory the shell is to start in");
+        let expected = the_chain_of(&one.join("work"));
+        std::fs::rename(one.join("work"), two.join("work")).expect("the directory moves");
+        let mut command = crate::testing::posix_script(": > ran-here");
+        command.cwd = two.join("work").display().to_string();
+        let mut pty = Pty::open(Dimensions::new(80, 24)).expect("opens");
+        pty.hold_the_start_to(expected);
+        let refusal = the_refusal_of(pty.launch(&command, |_| Ok(())));
+        assert!(refusal.is_some(), "the start went ahead");
+        let words = refusal.unwrap_or_default();
+        assert!(words.contains("changed"), "{words}");
+        assert!(!pty.was_used(), "the terminal was never handed to a start");
+    }
+
+    /// A directory that does not open is refused with the words that say why, and the shell is not
+    /// started in the home directory instead. The name is missing, is a file or may not be
+    /// entered. For one missing name the chain expected is the home directory's own, so that a
+    /// start that fell back to the home directory would match it and go ahead.
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_that_does_not_open_is_refused_and_the_home_directory_is_not_used() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let host = kr_ipc::testing::TempHost::create();
+        let (work, home) = (host.root().join("work"), host.root().join("home"));
+        std::fs::create_dir(&work).expect("a directory");
+        std::fs::create_dir(&home).expect("the home directory");
+        let file = host.root().join("a-file");
+        std::fs::write(&file, b"a file\n").expect("a file");
+        let closed = host.root().join("closed");
+        std::fs::create_dir(&closed).expect("a directory that is closed");
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o000))
+            .expect("takes every right away");
+        // A process that is not held by modes at all enters it anyway, and has no case here.
+        let held_by_modes = std::fs::read_dir(&closed).is_err();
+        let mut variants = vec![
+            (
+                host.root().join("not-there"),
+                the_chain_of(&work),
+                "is not there",
+            ),
+            (
+                host.root().join("not-there"),
+                the_chain_of(&home),
+                "is not there",
+            ),
+            (file, the_chain_of(&work), "is not a directory"),
+        ];
+        if held_by_modes {
+            variants.push((closed.clone(), the_chain_of(&work), "may not be entered"));
+        }
+        for (named, expected, words) in variants {
+            let mut command = crate::testing::posix_script(": > ran-here");
+            command.cwd = named.display().to_string();
+            command
+                .environment
+                .push(("HOME".to_owned(), home.display().to_string()));
+            let mut pty = Pty::open(Dimensions::new(80, 24)).expect("opens");
+            pty.hold_the_start_to(expected);
+            let refusal = the_refusal_of(pty.launch(&command, |_| Ok(())));
+            assert!(refusal.is_some(), "{named:?}: the start went ahead");
+            let refusal = refusal.unwrap_or_default();
+            assert!(
+                refusal.contains(words),
+                "{named:?} is refused with {words:?}: {refusal}"
+            );
+            assert!(
+                !pty.was_used(),
+                "{named:?}: the terminal was never handed to a start"
+            );
+        }
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o700))
+            .expect("gives the owner its rights back");
+    }
+
+    /// A directory too deep for its chain to be read up to the top is refused: a chain that
+    /// stopped short names only part of what is above the directory.
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_whose_chain_cannot_be_read_to_the_top_is_refused() {
+        let host = kr_ipc::testing::TempHost::create();
+        let work = host.root().join("work");
+        std::fs::create_dir(&work).expect("a directory");
+        let expected = the_chain_of(&work);
+        let mut deep = host.root().to_path_buf();
+        for _ in 0..=kr_transfer::MAX_CLIMB {
+            deep.push("d");
+        }
+        std::fs::create_dir_all(&deep).expect("the directories");
+        let mut command = crate::testing::posix_script(": > ran-here");
+        command.cwd = deep.display().to_string();
+        let mut pty = Pty::open(Dimensions::new(80, 24)).expect("opens");
+        pty.hold_the_start_to(expected);
+        let refusal = the_refusal_of(pty.launch(&command, |_| Ok(())));
+        assert!(refusal.is_some(), "the start went ahead");
+        let words = refusal.unwrap_or_default();
+        assert!(words.contains("could not be read"), "{words}");
+        assert!(!pty.was_used(), "the terminal was never handed to a start");
     }
 
     /// A program that cannot be run is a start that failed: it is reported when the start is

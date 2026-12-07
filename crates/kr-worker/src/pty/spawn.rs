@@ -28,6 +28,8 @@
 use std::os::fd::OwnedFd;
 use std::os::unix::process::CommandExt as _;
 
+use kr_transfer::{ChainStop, ObjectIdentity};
+
 use super::ShellCommand;
 use crate::inheriting::StartGuard;
 
@@ -40,11 +42,62 @@ pub(super) struct Reads {
     /// there, as the terminal library started a shell in one it could not find. A directory that
     /// is there and cannot be entered is not replaced: the start fails with the reason.
     opened: std::io::Result<OwnedFd>,
+    /// The identities of the opened directory and of every directory above it, nearest first, or
+    /// why they could not be read. Read only for a start that is held to a chain, and only from a
+    /// directory that opened.
+    climbed: Option<Result<Vec<ObjectIdentity>, ChainStop>>,
     /// What the child needs to find its descriptors, made here because the child cannot make it.
     room: kr_ipc::inheritance::TableRoom,
 }
 
 impl Reads {
+    /// Reads what a start held to a chain needs: the directory `command` names, opened, and the
+    /// chain of what was opened. No other directory takes the place of the named one: one that
+    /// does not open is kept with the words that say why, for the start to be refused with them.
+    /// What is above the directory is read from the descriptor that was opened and never from the
+    /// name, so a name that is changed after the open changes neither the chain nor the directory
+    /// the shell starts in.
+    pub(super) fn read_held(command: &ShellCommand) -> Self {
+        let named = std::path::Path::new(&command.cwd);
+        let opened = kr_transfer::open_start_directory(named).map_err(why_it_does_not_open);
+        let climbed = opened.as_ref().ok().map(|held| {
+            kr_transfer::dir_from_descriptor(held)
+                .map_err(|_| ChainStop::NothingOpens)
+                .and_then(kr_transfer::identity_chain_from)
+        });
+        Self {
+            named_is_there: opened.is_ok() || named.is_dir(),
+            opened,
+            climbed,
+            room: kr_ipc::inheritance::TableRoom::make(),
+        }
+    }
+
+    /// Holds what was read to the chain `expected` names, and returns the chain that was read.
+    ///
+    /// # Errors
+    ///
+    /// Returns the words of a directory that did not open, of a chain that could not be read and
+    /// of a chain that differs from the expected one. A start that is refused here starts nothing
+    /// and reads no other name.
+    pub(super) fn held_to(
+        &self,
+        expected: &[ObjectIdentity],
+    ) -> std::io::Result<Vec<ObjectIdentity>> {
+        if let Err(error) = &self.opened {
+            return Err(std::io::Error::new(error.kind(), error.to_string()));
+        }
+        match &self.climbed {
+            Some(Ok(chain)) if chain == expected => Ok(chain.clone()),
+            Some(Ok(_)) => Err(std::io::Error::other(format!(
+                "{START_PLACE} changed while the session started"
+            ))),
+            Some(Err(_)) | None => Err(std::io::Error::other(format!(
+                "{START_PLACE} could not be read while the session started"
+            ))),
+        }
+    }
+
     /// Opens the directory `command` names, or the account's home directory where there is no
     /// such directory: the `HOME` of the environment the shell is given, else the home directory
     /// the account database names, else the root.
@@ -72,6 +125,7 @@ impl Reads {
         Self {
             named_is_there,
             opened,
+            climbed: None,
             room: kr_ipc::inheritance::TableRoom::make(),
         }
     }
@@ -80,6 +134,20 @@ impl Reads {
     pub(super) const fn named_is_there(&self) -> bool {
         self.named_is_there
     }
+}
+
+/// What every refusal of a start in a directory that was expected begins with.
+const START_PLACE: &str = "the place the session was to start in";
+
+/// The error of a start directory that did not open, with words that name what is wrong with it.
+fn why_it_does_not_open(error: std::io::Error) -> std::io::Error {
+    let words = match error.kind() {
+        std::io::ErrorKind::NotFound => format!("{START_PLACE} is not there"),
+        std::io::ErrorKind::NotADirectory => format!("{START_PLACE} is not a directory"),
+        std::io::ErrorKind::PermissionDenied => format!("{START_PLACE} may not be entered"),
+        _ => format!("{START_PLACE} cannot be opened: {error}"),
+    };
+    std::io::Error::new(error.kind(), words)
 }
 
 /// Opens a directory for the one thing the start does with it, which is to enter it.

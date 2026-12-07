@@ -2395,6 +2395,7 @@ fn command_session(
     session.start_under(kr_worker::session::StartTerms {
         root_is_command: true,
         not_after_boot_ms: Some(not_after_boot_ms),
+        expected_start: None,
     });
     (session, marker)
 }
@@ -2434,6 +2435,7 @@ async fn a_shell_a_workflow_named_does_not_start_after_the_moment_it_was_accepte
         session.start_under(kr_worker::session::StartTerms {
             root_is_command: false,
             not_after_boot_ms: Some(not_after_boot_ms),
+            expected_start: None,
         });
         if starts {
             session.launch().expect("the shell starts");
@@ -2510,6 +2512,66 @@ async fn a_command_starts_in_time_in_a_directory_that_is_there() {
         "the command ran; the directory holds {:?}",
         names_in(host.root())
     );
+}
+
+/// A session whose start is held to the chain of its directory starts in that directory and says
+/// the chain it read. The control is the first half. Once the directory is replaced by another one
+/// under the same name, a session held to the chain taken before does not start: it closes with
+/// the record of a launch that failed, no process is created for it, and it leaves no mark.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_held_to_a_chain_starts_only_in_the_directory_that_has_it() {
+    let host = kr_ipc::testing::TempHost::create();
+    let (work, old) = (host.root().join("work"), host.root().join("old"));
+    std::fs::create_dir(&work).expect("the directory the session is to start in");
+    let chain_of_what_was_opened = |path: &std::path::Path| {
+        let held = kr_transfer::open_start_directory(path).expect("the directory opens");
+        kr_transfer::identity_chain_from(
+            kr_transfer::dir_from_descriptor(&held).expect("a copy of the handle"),
+        )
+        .expect("the chain reads")
+    };
+    let expected = chain_of_what_was_opened(&work);
+    let held_to = |expected: &[kr_transfer::ObjectIdentity], marker: &std::path::Path| {
+        let mut config = configuration(&host, &leaves_mark(marker));
+        config.shell.cwd = work.display().to_string();
+        let mut session = Session::open(config).expect("opens");
+        session.start_under(kr_worker::session::StartTerms {
+            expected_start: Some(expected.to_vec()),
+            ..kr_worker::session::StartTerms::default()
+        });
+        session
+    };
+
+    let first_marker = host.root().join("the-first-ran");
+    let mut session = held_to(&expected, &first_marker);
+    session.launch().expect("the shell starts");
+    assert_eq!(session.start_chain(), Some(expected.as_slice()));
+    let runtime = std::sync::Arc::new(
+        SessionRuntime::start(
+            session,
+            std::sync::Arc::new(kr_ipc::clock::SystemSharedClock),
+        )
+        .expect("starts"),
+    );
+    let record = closure_record(&runtime, "the shell ends with its session").await;
+    assert_eq!(record.reason, ClosureReason::RootExit);
+    assert!(first_marker.exists(), "the shell ran in the directory");
+
+    std::fs::rename(&work, &old).expect("the directory goes");
+    std::fs::create_dir(&work).expect("another directory takes its name");
+    let second_marker = host.root().join("the-second-ran");
+    let mut session = held_to(&expected, &second_marker);
+    let error = session.launch().expect_err("the shell does not start");
+    assert!(error.to_string().contains("changed"), "{error}");
+    assert_eq!(
+        session
+            .closure()
+            .expect("a refused start leaves its record")
+            .reason,
+        ClosureReason::RootLaunchFailed
+    );
+    assert_the_terminal_was_not_used(&session, &second_marker);
 }
 
 /// KR-REQ-07.15: silence is not a reason to close a session. A live session with no attachment, no
