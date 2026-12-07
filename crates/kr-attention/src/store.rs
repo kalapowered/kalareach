@@ -105,8 +105,7 @@ use crate::visit::{Change, Omitted, SessionLog, Visit};
 /// The schema this build writes and reads.
 ///
 /// A store written under any other version is refused rather than read, except the ones from
-/// [`OLDEST_SCHEMA_VERSION`] up, which are brought forward once as they are opened, and the one
-/// at [`READS_THROUGH_SCHEMA_VERSION`], which is read as it is found. Two things in
+/// [`OLDEST_SCHEMA_VERSION`] up, which are brought forward once as they are opened. Two things in
 /// here are derived rather than stored on their own - an item's key, and the order a review page
 /// continues by - so a row written under a different derivation would be read under a name that
 /// does not describe it, which is worse than not reading it at all. Every row also has to carry
@@ -116,32 +115,11 @@ use crate::visit::{Change, Omitted, SessionLog, Visit};
 /// Version 12 adds the authority source and the rule that tells the owner an authority feed
 /// removed the host, which a build that does not know them reads the same way. Version 13 adds the
 /// rules for an action whose upstream result is unknown and for action results the host cannot
-/// read; its tables are those of version 12.
-pub const SCHEMA_VERSION: i64 = 13;
-
-/// The schema above [`SCHEMA_VERSION`] that this build reads without writing it.
-///
-/// Version 14 is version 13's tables with one more word among the rules an item's `rule` holds,
-/// `attention.automation_notice`, which this build knows and no code of it raises. A store that
-/// records 14 is opened as it is found: nothing is brought forward, no version is written, and it
-/// is refused, with its tables and rows unchanged, unless its tables and indexes are exactly
-/// version 13's, because opening rewrites every row and would lose what a column of a later schema
-/// holds. A row of a rule this build does not know is refused whole at 14 as at 13, so a store
-/// whose item names a later release's rule is not opened by a build that lacks it. A store at 15
-/// is refused.
-///
-/// The build that writes version 14 writes exactly version 13's tables. Any other change to what
-/// version 14 holds takes version 15, which a build before the one that writes it reads ahead.
-pub const READS_THROUGH_SCHEMA_VERSION: i64 = 14;
-
-// The arm of `prepare` that opens version 14 as found compares the store with version 13's tables,
-// so the version this build reads through stays the one above the one it writes. A build that
-// writes 14, or moves either number, does not compile until it removes that arm and this assertion.
-const _: () = assert!(
-    READS_THROUGH_SCHEMA_VERSION == SCHEMA_VERSION + 1 && READS_THROUGH_SCHEMA_VERSION == 14,
-    "the arm of `prepare` that opens version 14 as found is for a build that writes 13 and reads \
-     through 14: a build that changes either number removes this assertion with the arm"
-);
+/// read; its tables are those of version 12. Version 14 adds the rule for a workflow's notice and
+/// the rule for an agent that waits for the person; its tables are those of version 13. A row of a
+/// rule that a build does not know is refused whole, so a store whose item names a later release's
+/// rule is not opened by a build that lacks it.
+pub const SCHEMA_VERSION: i64 = 14;
 
 /// The oldest schema this build brings forward rather than refusing: see `migrate_forward`.
 pub const OLDEST_SCHEMA_VERSION: i64 = 9;
@@ -578,7 +556,8 @@ fn file_control<T>(connection: &Connection, question: i32, answer: *mut T) -> Re
     })
 }
 
-/// Brings a store written under schema 9, 10, 11 or 12 forward to this build's, in one transaction.
+/// Brings a store written under schema 9, 10, 11, 12 or 13 forward to this build's, in one
+/// transaction.
 ///
 /// From schema 9, what changed is three columns on the items: the time the announcement an item
 /// last made was first decided, and the privacy generation and mode it was decided under, none of
@@ -598,6 +577,9 @@ fn file_control<T>(connection: &Connection, question: i32, answer: *mut T) -> Re
 /// From schema 12, nothing in the tables changes: no row names the rule for an action whose
 /// upstream result is unknown, or the rule for action results the host cannot read, until a later
 /// release raises an item of one.
+///
+/// From schema 13, nothing in the tables changes: no row names the rule for a workflow's notice or
+/// the rule for an agent that waits for the person until an item of one is raised.
 ///
 /// Remove the step from schema 9, with its column check, once no supported upgrade starts from a
 /// store written under schema 9; `OLDEST_SCHEMA_VERSION` then moves up to 10.
@@ -1061,81 +1043,6 @@ fn start_source(stored: &str) -> Result<ProcessStartSource> {
         "windows_process_start_seconds" => Ok(ProcessStartSource::WindowsProcessStartSeconds),
         _ => Err(unreadable("owner process start source")),
     }
-}
-
-/// A statement with its layout left out and nothing else: a run of white space is one space, and a
-/// space beside `(`, `)` or `,` is none, so a column that `ALTER TABLE` appended with white space of
-/// its own reads the same as one made with the table. A space between two words stays, so
-/// `INTEGER NOT NULL` and `INTEGERNOTNULL` are two statements, and what lies between quotes is kept
-/// exactly as written.
-///
-/// The white space left out is the five characters that start a run of white space in SQLite's
-/// tokenizer: a space, a tab, a line feed, a form feed and a carriage return, the class `CC_SPACE`
-/// in `aiClass` of `tokenize.c`, which are those of [`char::is_ascii_whitespace`]. Every other
-/// character is kept as it stands.
-///
-/// That is narrower than what SQLite passes over: it also accepts a vertical tab inside such a run
-/// (a vertical tab on its own is an illegal token), a byte-order mark (U+FEFF) where a token
-/// starts, and a comment. This step keeps each of them, so a store whose statement holds one is
-/// refused, which is the safe side: every release writes only the five characters, and version
-/// 13's statements hold no comment, quote mark, `-` or `/`. SQLite reads any other character
-/// above U+007F, a no-break space among them, as part of a name, so `INTEGER\u{a0}NOT\u{a0}NULL`
-/// is one type word and declares no constraint, which is why a Unicode space is not left out.
-fn without_layout(statement: &str) -> String {
-    let mut text = String::with_capacity(statement.len());
-    let mut quoted_until: Option<char> = None;
-    let mut space = false;
-    for character in statement.chars() {
-        if let Some(closing) = quoted_until {
-            text.push(character);
-            if character == closing {
-                quoted_until = None;
-            }
-        } else if character.is_ascii_whitespace() {
-            space = true;
-        } else {
-            let beside_a_mark =
-                matches!(character, '(' | ')' | ',') || text.ends_with(['(', ')', ',']);
-            if space && !text.is_empty() && !beside_a_mark {
-                text.push(' ');
-            }
-            space = false;
-            text.push(character);
-            quoted_until = match character {
-                '\'' => Some('\''),
-                '"' => Some('"'),
-                '`' => Some('`'),
-                '[' => Some(']'),
-                _ => None,
-            };
-        }
-    }
-    text
-}
-
-/// Every table and index one database holds, each with the statement that made it and that
-/// statement's layout left out: see [`without_layout`].
-fn definition_of(connection: &Connection) -> Result<Vec<(String, String)>> {
-    let mut statement = connection.prepare(
-        "SELECT type || ' ' || name, COALESCE(sql, '') FROM sqlite_master
-          WHERE name NOT GLOB 'sqlite_*' ORDER BY type, name",
-    )?;
-    let rows = statement.query_map([], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-    })?;
-    let mut definition = Vec::new();
-    for row in rows {
-        let (object, sql) = row?;
-        definition.push((object, without_layout(&sql)));
-    }
-    Ok(definition)
-}
-
-/// What a database made from nothing holds: the tables and indexes version 13 stands for.
-fn definition_of_version_13() -> Result<Vec<(String, String)>> {
-    let fresh = Connection::open_in_memory()?;
-    fresh.execute_batch(SCHEMA)?;
-    definition_of(&fresh)
 }
 
 fn unreadable(field: &'static str) -> Error {
@@ -1717,8 +1624,7 @@ impl Store {
     ///
     /// Returns [`Error::StoreAliased`] when the platform says more than one name reaches the file,
     /// [`Error::StoreUnavailable`] when the file cannot be opened or the schema cannot be created,
-    /// and [`Error::StoreUnreadable`] when the file records a schema this build does not know, or
-    /// one it reads through whose tables are not version 13's.
+    /// and [`Error::StoreUnreadable`] when the file records a schema this build does not know.
     pub(crate) fn open(path: impl AsRef<Path>) -> Result<Self> {
         // The resolved path, never the name that reached here: SQLite reads a name beginning
         // `file:` as a URI and `:memory:` as a database of its own, and neither is the file this
@@ -1734,8 +1640,7 @@ impl Store {
     ///
     /// Returns [`Error::StoreAliased`] when the platform says more than one name reaches the file,
     /// [`Error::StoreUnavailable`] when the file cannot be opened or the schema cannot be created,
-    /// and [`Error::StoreUnreadable`] when the file records a schema this build does not know, or
-    /// one it reads through whose tables are not version 13's.
+    /// and [`Error::StoreUnreadable`] when the file records a schema this build does not know.
     pub(crate) fn beside(path: Option<&Path>) -> Result<Self> {
         match path {
             Some(path) => Self::open(path),
@@ -1782,14 +1687,6 @@ impl Store {
             Some(version) if version == SCHEMA_VERSION => {}
             Some(version) if (OLDEST_SCHEMA_VERSION..SCHEMA_VERSION).contains(&version) => {
                 migrate_forward(&mut connection, version)?;
-            }
-            Some(version) if version == READS_THROUGH_SCHEMA_VERSION => {
-                // Read as found, before `SCHEMA` below could make a table the store lacks. What is
-                // compared is the tables themselves, not the number, which only says what the build
-                // that wrote it meant.
-                if definition_of(&connection)? != definition_of_version_13()? {
-                    return Err(unreadable("schema"));
-                }
             }
             Some(_) => return Err(unreadable("schema version")),
             None => {
@@ -2682,50 +2579,5 @@ mod a_previous_holder_that_is_letting_go {
         kr_flush::release::assert_an_open_succeeds_while_a_holder_maps_the_index(&path, || {
             Store::open(&path).map(drop)
         });
-    }
-}
-
-/// What the layout of a statement is: the white space between its marks and the runs of it between
-/// its words, never the gap between two words and never what lies between quotes.
-#[cfg(test)]
-mod the_layout_of_a_statement {
-    use super::without_layout;
-
-    #[test]
-    fn is_left_out_beside_marks_and_in_runs_and_the_gap_between_two_words_stays() {
-        assert_eq!(
-            without_layout("  CREATE TABLE  t (\n   a INTEGER NOT NULL ,\n  b TEXT\n )  "),
-            "CREATE TABLE t(a INTEGER NOT NULL,b TEXT)"
-        );
-        assert_ne!(
-            without_layout("a INTEGER NOT NULL"),
-            without_layout("a INTEGERNOTNULL"),
-            "a type word run into the constraint after it is another statement"
-        );
-    }
-
-    #[test]
-    fn is_only_the_white_space_that_sqlite_reads_as_such() {
-        assert_eq!(without_layout("a \t\n\x0c\r b"), "a b");
-        for other in ['\u{a0}', '\u{85}', '\u{2003}', '\u{3000}'] {
-            assert_ne!(
-                without_layout(&format!("a{other}b")),
-                without_layout("a b"),
-                "{other:?} is part of a name to SQLite, not a space"
-            );
-        }
-        assert_ne!(
-            without_layout("a\u{b}b"),
-            without_layout("a b"),
-            "a vertical tab on its own is an illegal token to SQLite, and is no space here"
-        );
-    }
-
-    #[test]
-    fn is_kept_exactly_between_quotes_of_each_kind() {
-        assert_eq!(
-            without_layout("DEFAULT 'a  ( ,  b'  ,  \"c  d\" , `e  f` , [g  h] ,  'it''s  here'"),
-            "DEFAULT 'a  ( ,  b',\"c  d\",`e  f`,[g  h],'it''s  here'"
-        );
     }
 }
