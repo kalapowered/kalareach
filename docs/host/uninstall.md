@@ -1,73 +1,88 @@
-# `kr host uninstall`: removing the host
+# `kr host uninstall`: taking the host out of the system
 
-`kr host uninstall` takes away what the host added, with one command, and keeps your data unless
-you ask for it to go. Without `--yes` it shows its plan and changes nothing.
+`kr host uninstall` removes this host's entries from the system and stops its daemon. It deletes no
+folder. When it ends, it lists the programs and the data that stay, and prints the commands that
+remove them: you run those. Without `--yes` it shows its plan and changes nothing.
 
 ## What it never does
 
-- It does not run as root. Run as root, it says so before it reads or removes anything.
+- It does not run as root. Run as root, it says so before it inspects the release, starts the
+  security library or looks for any path, and nothing is made.
 - It does not run on a system without a host. The host runs on macOS and on Linux.
+- It deletes no folder and no file of your data and of the programs. It prints a command for each,
+  and you run it.
 - It removes only what a record says kr wrote, and keeps what a person changed since. Each remover
   replays the record of the integration it undoes: the login item's, the service definition's, the
   shell entries', the terminal profile's and setup's.
-- It refuses a path outside the recorded installation and a link that would redirect a removal. A
-  profile file that is not inside your home folder, or leads out of it, is left as it is, and said.
-- It never turns lingering off without a yes. It offers, and only where setup's record says that
-  setup turned it on. No answer is no.
-- It ends no session unless you give `--end-sessions`.
+- It checks a record before it hands it to a remover. A login item's or a service definition's file
+  has to stand in this account's own folder for such files, with the name the product gives it; a
+  shell's startup file and a terminal profile's file have to stand inside your home folder, and a
+  home folder of `/` is refused. A record that names anything else is refused with words, that step
+  stays as it was, and the run goes on with the steps that do not depend on it.
+- It never turns lingering off without a yes, asked on a terminal. It offers, and only where
+  setup's record says that setup turned it on. Without a terminal, under `--json`, or with no
+  answer within two minutes, the answer is no. What was typed before the question is not an answer.
+- It ends no session unless you give `--end-sessions`. A session is live while its worker's process
+  runs, whether or not the worker answers. A process that cannot be read stops the command, as an
+  unreadable session list does, before anything is removed.
+- It acts on this host's own environment. Another environment that the store records is named, and
+  its daemon, sessions and entries are left alone.
 
 ## The order
 
-| Step | What it removes | How |
+| Step | What it does | How |
 | --- | --- | --- |
-| 1 | The live sessions | Only with `--end-sessions`: each is closed with `kr close`. Without it, a live session in any environment that uses the store stops the command before anything is removed. A session list that cannot be read stops it too. |
+| 1 | The live sessions | Only with `--end-sessions`: each is closed with `kr close`, under this host's own roots. Without it, a live session stops the command before anything is removed. |
 | 2 | The login item | By its record: `kr host login-item remove`. |
 | 3 | The service definition | By its record, with the boot start it carries. The service manager's own job is not asked to do anything. |
 | 4 | Lingering | Offered, never taken without a yes: `kr host linger --disable`, which acts only where the host's own record says that it turned lingering on. |
-| 5 | The control daemon | `kr host stop`. Afterwards the sessions are read again: none of any environment that uses the store may still run. |
+| 5 | The control daemon | `kr host stop`. Afterwards the sessions are read again: none may still run. |
 | 6 | The shell entries | By the record `kr shell install` keeps: `kr shell remove`. |
 | 7 | The search path block | The two marked lines setup wrote, in the one profile file setup's record names. The file's other lines stay, and so does the file. |
 | 8 | The terminal profiles | By their record: `kr host terminal-profile remove`. |
-| 9 | The state folders | Only with `--purge` and the typed word: see below. |
-| 10 | The release store | See below. |
 
-The agents' hook entries join the list between step 1 and step 2: they are removed while the daemon
-still runs.
+Each step says at once what went and what stays. A step that is refused (the terminal profile while
+that terminal program runs, a login item that the system holds) is a line that begins `Stays`, with
+what to do later, and the run goes on. The run stops after a step only where the next steps depend
+on it: the sessions, and the daemon's stop. The command ends with one line of its own: done, done
+with what stays, or stopped after step N. Because nothing is deleted, the command can run again at
+any time, and a second run removes only what is still there.
 
-## The release store
+Before step 1 the command asks the stop command's own question: inside a KalaReach session it
+refuses, and nothing has been removed.
 
-The `kr` that runs holds its own release, so it cannot take that release away. It copies its own
-program into a new folder of its own, owner only, in the temporary folder, checks the copy against
-itself by a digest, and replaces itself with the copy. The copy holds nothing of the store and reads
-nothing else. It takes the store's update, install and writers' locks anew, removes each release
-through the store's own retire call, and removes what the store keeps beside its releases, the
-store's record last. A release that another process holds stays and is named: end that process and
-run the command again. At its end the copy removes its own file and folder.
+## What stays, and the commands that remove it
 
-A folder that forbids running programs makes the copy fail to start. The command then says so,
-removes the copy, and leaves the store whole, with everything else already removed. Make a folder in
-your home folder, set `TMPDIR` to it, and run the command again: the second run finishes the store.
+The command lists, after the steps:
 
-A `kr` that a package manager put on the search path runs the command as itself. It holds no release
-of the store, so it takes the store's locks and removes the releases without a copy.
+- The programs: the release store, with `rm -rf -- '<the store's folder>'`. A `kr` outside the
+  store, such as one a package manager put on the search path, is named and is not removed: remove
+  it with that package manager.
+- Your data: each environment's state folder and runtime folder, on Linux its configuration
+  folder, and the files of the state root (the environment's identity, setup's record, the kept
+  answers, the claims' folder, the markers and the records of the shell entries and the terminal
+  profiles). Each item has one `rm -rf -- '...'` line. The data of another environment that the
+  store records is listed as its own.
+- The keys in the system's key store.
+- The agents' hook entries.
 
-## What stays, and `--purge`
+A line is printed only for a path that a shell reads as one name: its characters are letters,
+digits, `/ . _ - + @ , : =` and the plain space; it is absolute, has no `.` or `..` and no trailing
+separator; it is not `/`, not your home folder and not a parent of it; and it is a directory or a
+regular file, never a link. For any other path the command prints the path and says that you remove
+it by hand. State and runtime folders get a line only where they stand under the root that their
+own environment's records name. `--json` gives the same list as data, each item with a `command`
+that is `null` where none is printed.
 
-Your data stays: the state directory with your pairings, your keys and the records of your
-sessions. The command says where it is. Any other file stays, and the command names it.
+Without any command: the keys of this host stand in the system's key store, as items under the
+service name `KalaReach`. On macOS run `security delete-generic-password -s KalaReach`, and run it
+again until none is left; on Linux run `secret-tool clear service KalaReach`. Those commands also
+remove the items of every other installation of this account. The command does not list the items
+by name, because the key store has no call that lists them.
 
-`--purge` deletes the data. After the steps before it, the command lists the state folder and the
-runtime folder of each environment that uses the store, each by its exact path, and asks you to type
-the word `purge`. Any other answer, or none, keeps the folders. With the word, exactly the listed
-folders go, with everything in them, and nothing else: a file in the state root that no listed
-folder holds stays, and so does the folder of an environment that the host does not serve. Keys that
-the host keeps in a folder of its own are in the state folder and go with it.
-
-`--purge` does not touch the system's key store, because that store cannot list its items. Key items
-of the host may remain in it under the service name `KalaReach`. The command says so before the word
-and again at the end. On macOS, open Keychain Access, search for `KalaReach` and delete the items
-under that name. On Linux, open your keyring application, search for `KalaReach` and delete the
-items under that name.
-
-A second run finds nothing to do and says so. A first run that was cut short after the shell
-entries, and before the store, is finished by the second run.
+Other things stay too, and the command cannot print a command for them: metadata that the system
+keeps for a login item or a unit and that only the system's own tools remove; lingering, where you
+declined to turn it off (`kr host linger --disable` turns it off); and the agents' hook entries.
+This version does not remove the agents' hook entries. The KalaReach entries in your agents' own
+settings files stay, and they call a program inside the store. Remove those entries before you
+remove the programs.

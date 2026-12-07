@@ -23,7 +23,7 @@ The host and what runs on it:
 | --- | --- |
 | [host/README.md](host/README.md) | The control daemon and the workers: directories, configuration, supervision, the terminal, input and size, action windows, journals, closure, recovery, grants and revocation, and the services the daemon hosts |
 | [host/platforms.md](host/platforms.md) | Desktops, logout, reboot and sleep on each platform |
-| [host/uninstall.md](host/uninstall.md) | `kr host uninstall`: what it removes and in which order, what it keeps, and how the release store goes |
+| [host/uninstall.md](host/uninstall.md) | `kr host uninstall`: the entries it takes out and in which order, and the commands it prints that remove the programs and the data it leaves |
 | [terminal/README.md](terminal/README.md) | The terminal engine: the `kr-vt/1` profile, the sequence class table, the byte policy, the canonical grid, the query broker, snapshots and probes |
 | [shell-integration/README.md](shell-integration/README.md) | The root-editor contract a managed shell package implements |
 | [shell-integration/host.md](shell-integration/host.md) | The worker's side of that contract |
