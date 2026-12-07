@@ -3277,6 +3277,9 @@ pub mod configuration {
         /// loopback host, with no user information, query or fragment. Its `metadata/` and
         /// `targets/` folders hold the channel's signed metadata and its releases.
         pub source: Nullable<String>,
+        /// Whether this host's `kr` reads the update pointer once a day, to say that a newer
+        /// release is out. Null or absent is `daily`; `off` stops every read.
+        pub check: Nullable<UpdateCheck>,
     }
 
     impl Default for UpdatesSelection {
@@ -3285,6 +3288,7 @@ pub mod configuration {
             Self {
                 policy: Nullable::null(),
                 source: Nullable::null(),
+                check: Nullable::null(),
             }
         }
     }
@@ -3300,6 +3304,46 @@ pub mod configuration {
         #[must_use]
         pub fn source(&self) -> Option<&str> {
             self.source.as_ref().map(String::as_str)
+        }
+
+        /// Whether the daily read of the update pointer is on: it is, unless this document says
+        /// `off`.
+        #[must_use]
+        pub fn check_is_on(&self) -> bool {
+            self.check.0 != Some(UpdateCheck::Off)
+        }
+    }
+
+    /// Whether this host's `kr` reads the update pointer once a day to say that a newer release is
+    /// out.
+    #[derive(
+        Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+    )]
+    #[serde(rename_all = "snake_case")]
+    pub enum UpdateCheck {
+        /// One read a day, after a command that a person ran at a terminal.
+        Daily,
+        /// No read.
+        Off,
+    }
+
+    impl UpdateCheck {
+        /// Every value, in declaration order.
+        pub const ALL: [Self; 2] = [Self::Daily, Self::Off];
+
+        /// Returns the stable wire string.
+        #[must_use]
+        pub const fn as_str(self) -> &'static str {
+            match self {
+                Self::Daily => "daily",
+                Self::Off => "off",
+            }
+        }
+
+        /// Reads a wire string.
+        #[must_use]
+        pub fn from_wire(value: &str) -> Option<Self> {
+            Self::ALL.into_iter().find(|check| check.as_str() == value)
         }
     }
 
@@ -6058,8 +6102,15 @@ pub mod configuration {
         about: "the update channel this host reads the releases it may switch to from",
     };
 
+    /// Whether this host's `kr` reads the update pointer once a day.
+    pub const UPDATES_CHECK: Selection = Selection {
+        key: "updates.check",
+        about: "whether kr reads the update pointer once a day to say that a newer release is out; \
+                off stops every read",
+    };
+
     /// Every selection this host reads when it starts, in the order `kr doctor` prints them.
-    pub const SELECTIONS: [Selection; 20] = [
+    pub const SELECTIONS: [Selection; 21] = [
         NETWORK_ENABLED,
         NETWORK_BIND_ADDRESS,
         NETWORK_RELAY_URLS,
@@ -6080,6 +6131,7 @@ pub mod configuration {
         STARTUP_CONTROLLER,
         UPDATES_POLICY,
         UPDATES_SOURCE,
+        UPDATES_CHECK,
     ];
 
     /// The words a selection's value is reported in when it is not a location or a path: the two
@@ -6537,6 +6589,17 @@ pub mod configuration {
                 UPDATES_SOURCE,
                 document.updates.source.is_present(),
                 location(document.updates.source()),
+            ),
+            row(
+                UPDATES_CHECK,
+                document.updates.check.is_present(),
+                Declared::term(
+                    document
+                        .updates
+                        .check
+                        .0
+                        .map_or(UpdateCheck::Daily.as_str(), UpdateCheck::as_str),
+                ),
             ),
         ]
     }
@@ -7115,6 +7178,7 @@ pub mod configuration {
             || crate::desktop::SleepInhibitionSetting::from_wire(value).is_some()
             || ControllerStartup::from_wire(value).is_some()
             || UpdatePolicy::from_wire(value).is_some()
+            || UpdateCheck::from_wire(value).is_some()
             || crate::session::ShellMode::from_wire(value).is_some()
             || value.parse::<crate::rights::ActionRight>().is_ok()
     }
