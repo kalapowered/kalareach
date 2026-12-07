@@ -4489,14 +4489,12 @@ jobs:
           - name: macos-tests-1
             part: tests-1
             cache: macos-tests-1
-            fallback: macos
             minutes: 180
             packages: >-
               -p kr-changeset -p kr-controller -p kr-ipc -p kr-project -p kr-transfer
           - name: macos-tests-2
             part: tests-2
             cache: macos-tests-2
-            fallback: macos
             minutes: 190
             packages: >-
               -p kr-cli -p kr-codex-stand-in -p kr-e2e-agents -p kr-e2e-m1b -p kr-faults
@@ -4519,7 +4517,6 @@ jobs:
           - name: macos-demonstrations
             part: demonstrations
             cache: macos-tests-2
-            fallback: macos
     # Every step has a limit of its own, and the limits of the steps a leg runs add up to at least 3
     # minutes less than this one, for the set-up and clean-up that no step limit counts, so a step
     # that hangs is ended and the steps after it still report. A step that builds or runs tests, other
@@ -4674,15 +4671,10 @@ jobs:
         uses: ./.github/actions/cargo-cache-restore
         with:
           name: ${{ matrix.cache }}
-          # Only a run on main saves a cache. Main has saved `macos-tests-1` and `macos-tests-2`
-          # since the workspace's tests ran in two legs, and a run on another ref restores the
-          # newest of them; `macos-tests-3` is new, so until main's first run after the split saves
-          # it, `tests-3`, 28 of whose 34 packages come from `tests-2`, starts from
-          # `macos-tests-2`. The one job that the two legs replaced saved its debug build output as
-          # `macos`, of the same settings, and `tests-1` and `tests-2` start from that one when
-          # they find no entry of their own. A run on main restores an entry of the same week only,
-          # so the first run of a week starts every leg from nothing. Remove this line, the
-          # `fallback` keys and the input in the action, once main has saved all three entries.
+          # Only a run on main saves a cache, and a run on another ref restores the newest entry
+          # of the leg's name. `tests-3`, 28 of whose 34 packages come from `tests-2`, starts from
+          # `macos-tests-2` when it finds no entry of its own. A run on main restores an entry of
+          # the same week only, so the first run of a week starts every leg from nothing.
           fallback-name: ${{ matrix.fallback }}
 
       # The narrower reading in `kr-cli`'s retained_surface suite (`tests-2`) and the release
