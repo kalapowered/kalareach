@@ -78,11 +78,53 @@ enum Phase {
     Done,
 }
 
+/// A record queues at most one `waiting` row in any span of this length. A wait that begins inside
+/// the span has its row owed: the row is queued at the next look at the foreground or the next
+/// signal after the span, and not at all when the wait ends before then.
+pub const WAITING_ROW_SPAN_MS: u64 = 10_000;
+
+/// How many rows a record may queue in a burst for the turns it starts: the working rows that end
+/// no wait. The record is given one back each [`TURN_ROW_REFILL_MS`].
+pub const TURN_ROW_BURST: u32 = 6;
+
+/// How often a record is given back one row of its allowance for turns.
+pub const TURN_ROW_REFILL_MS: u64 = 10_000;
+
 /// One wait of a record: how many identical calls stand, and when it was set.
 #[derive(Clone, Copy, Debug)]
 struct Wait {
     count: u32,
     set_ms: u64,
+}
+
+/// A record's allowance of rows for the turns it starts.
+#[derive(Debug)]
+struct Bucket {
+    tokens: u32,
+    at_ms: u64,
+}
+
+impl Bucket {
+    /// Takes one row from the allowance at `now`, and says whether there was one.
+    fn take(&mut self, now: u64) -> bool {
+        if self.tokens < TURN_ROW_BURST {
+            let given = u32::try_from(now.saturating_sub(self.at_ms) / TURN_ROW_REFILL_MS)
+                .unwrap_or(u32::MAX);
+            self.tokens = self.tokens.saturating_add(given).min(TURN_ROW_BURST);
+            self.at_ms = self
+                .at_ms
+                .saturating_add(u64::from(given).saturating_mul(TURN_ROW_REFILL_MS));
+        }
+        if self.tokens >= TURN_ROW_BURST {
+            // A full allowance counts its refill from now, not from a time long past.
+            self.at_ms = now;
+        }
+        if self.tokens == 0 {
+            return false;
+        }
+        self.tokens -= 1;
+        true
+    }
 }
 
 #[derive(Debug)]
@@ -95,6 +137,15 @@ struct Record {
     touched_ms: u64,
     /// Whether local input has reached the session since the wait that stands now began.
     attended: bool,
+    /// Whether a `waiting` row was queued for the wait that stands. False while no wait stands,
+    /// and while the row of a wait is owed.
+    announced: bool,
+    /// When a `waiting` row was last queued for this record.
+    waiting_row_ms: Option<u64>,
+    /// What the worker read when the wait that stands began, for a row that is owed.
+    facts: Facts,
+    /// The allowance of rows for the turns this record starts.
+    bucket: Bucket,
 }
 
 /// How many records a session holds at once. A program in the session that invents conversations
@@ -159,19 +210,63 @@ pub struct Arrival<'a> {
     pub terminal: bool,
 }
 
-fn notice(
+/// One row to queue, and whether the queue may shed it when it is full. The rows that start a wait,
+/// that attend it and that start a turn may be shed; the rows that end a wait, a turn or a record
+/// never are.
+#[derive(Debug)]
+struct Row {
+    notice: AgentSignalNotice,
+    sheddable: bool,
+}
+
+fn row(
     key: &RecordKey,
     product: Option<SignalAgent>,
     change: AgentSignalChange,
     facts: Facts,
-) -> AgentSignalNotice {
-    AgentSignalNotice {
-        process: key.0.clone(),
-        source: key.1,
-        change,
-        product: Nullable(product),
-        terminal: facts.terminal,
-        typed: facts.typed,
+    sheddable: bool,
+) -> Row {
+    Row {
+        notice: AgentSignalNotice {
+            process: key.0.clone(),
+            source: key.1,
+            change,
+            product: Nullable(product),
+            terminal: facts.terminal,
+            typed: facts.typed,
+        },
+        sheddable,
+    }
+}
+
+/// Queues the `waiting` row of the wait that stands, and the `attended` row after it where local
+/// input has reached the session since the wait began, when the record's span allows it or when
+/// `force` says the row may not wait any longer.
+fn announce(key: &RecordKey, record: &mut Record, now: u64, force: bool, rows: &mut Vec<Row>) {
+    let due = force
+        || record
+            .waiting_row_ms
+            .is_none_or(|last| now.saturating_sub(last) >= WAITING_ROW_SPAN_MS);
+    if !due {
+        return;
+    }
+    record.waiting_row_ms = Some(now);
+    record.announced = true;
+    rows.push(row(
+        key,
+        record.product,
+        AgentSignalChange::Waiting,
+        record.facts,
+        true,
+    ));
+    if record.attended {
+        rows.push(row(
+            key,
+            record.product,
+            AgentSignalChange::Attended,
+            Facts::default(),
+            true,
+        ));
     }
 }
 
@@ -185,8 +280,8 @@ struct Table {
 }
 
 impl Table {
-    /// Applies one admitted signal and pushes the changes to journal, oldest first.
-    fn apply(&mut self, now: u64, signal: Signal<'_>, rows: &mut Vec<AgentSignalNotice>) {
+    /// Applies one admitted signal and pushes the rows it makes, oldest first.
+    fn apply(&mut self, now: u64, signal: Signal<'_>, rows: &mut Vec<Row>) {
         let Signal {
             process,
             product,
@@ -205,8 +300,21 @@ impl Table {
         {
             return;
         }
+        self.flush_owed(now, rows);
         if self.records.len() >= MAX_RECORDS && !self.records.contains_key(&record_key) {
-            return;
+            // The table is full. A new conversation takes the place of the record that last
+            // counted a signal longest ago among those that say `done` and hold no wait; where no
+            // record is such, the call is ignored.
+            let oldest = self
+                .records
+                .iter()
+                .filter(|(_, record)| record.phase == Phase::Done && record.waits.is_empty())
+                .min_by_key(|(_, record)| record.touched_ms)
+                .map(|(key, _)| key.clone());
+            let Some(oldest) = oldest else {
+                return;
+            };
+            self.end_record(&oldest, now, rows);
         }
         let mut created = false;
         let record = self.records.entry(record_key.clone()).or_insert_with(|| {
@@ -218,6 +326,13 @@ impl Table {
                 began_ms: now,
                 touched_ms: now,
                 attended: false,
+                announced: false,
+                waiting_row_ms: None,
+                facts: Facts::default(),
+                bucket: Bucket {
+                    tokens: TURN_ROW_BURST,
+                    at_ms: now,
+                },
             }
         });
         record.product = product;
@@ -225,15 +340,23 @@ impl Table {
         record.touched_ms = now;
         let was_waiting = !record.waits.is_empty();
         let was_phase = record.phase;
-        let mut change = None;
-        let mut leading = None;
+        // The row that follows, and whether the queue may shed it, and whether a row that ends the
+        // waits that stood comes first. Only a wait whose own row was queued has a row to end.
+        let mut change: Option<(AgentSignalChange, bool)> = None;
+        let mut leading = false;
         match state {
             AgentSignalState::Working => {
                 record.waits.clear();
                 record.phase = Phase::Working;
-                if was_waiting || was_phase != Phase::Working || created {
-                    change = Some(AgentSignalChange::Working);
+                if was_waiting && record.announced {
+                    change = Some((AgentSignalChange::Working, false));
+                } else if !was_waiting
+                    && (was_phase != Phase::Working || created)
+                    && record.bucket.take(now)
+                {
+                    change = Some((AgentSignalChange::Working, true));
                 }
+                record.announced = false;
             }
             AgentSignalState::Blocked => {
                 if let Some(key) = key
@@ -247,7 +370,9 @@ impl Table {
                 }
                 if !was_waiting && !record.waits.is_empty() {
                     record.attended = false;
-                    change = Some(AgentSignalChange::Waiting);
+                    record.announced = false;
+                    record.facts = facts;
+                    announce(&record_key, record, now, false, rows);
                 }
             }
             AgentSignalState::Clear => {
@@ -261,7 +386,10 @@ impl Table {
                 }
                 if was_waiting && record.waits.is_empty() {
                     record.phase = Phase::Working;
-                    change = Some(AgentSignalChange::Working);
+                    if record.announced {
+                        change = Some((AgentSignalChange::Working, false));
+                    }
+                    record.announced = false;
                 }
             }
             AgentSignalState::Done => {
@@ -269,12 +397,11 @@ impl Table {
                 record.phase = Phase::Done;
                 // The waits that stood end first, so the item that told the person of them ends
                 // before the turn is reported as finished.
-                if was_waiting {
-                    leading = Some(AgentSignalChange::Working);
-                }
+                leading = was_waiting && record.announced;
                 if was_waiting || was_phase != Phase::Done || created {
-                    change = Some(AgentSignalChange::Done);
+                    change = Some((AgentSignalChange::Done, false));
                 }
+                record.announced = false;
             }
             AgentSignalState::Idle => {
                 // A turn that was cut short has nothing to review. Where a wait stood it ends first,
@@ -282,38 +409,55 @@ impl Table {
                 // the record says `done` already and no wait stands, nothing changes.
                 if was_waiting || was_phase == Phase::Working {
                     record.waits.clear();
-                    if was_waiting {
-                        leading = Some(AgentSignalChange::Working);
-                    }
+                    leading = was_waiting && record.announced;
                     record.phase = Phase::Done;
-                    change = Some(AgentSignalChange::Idle);
+                    record.announced = false;
+                    change = Some((AgentSignalChange::Idle, false));
                 }
             }
         }
-        let Some(change) = change else {
+        let Some((change, sheddable)) = change else {
             return;
         };
         let product = record.product;
-        rows.extend(
-            leading
-                .into_iter()
-                .chain(Some(change))
-                .map(|change| notice(&record_key, product, change, facts)),
-        );
+        if leading {
+            rows.push(row(
+                &record_key,
+                product,
+                AgentSignalChange::Working,
+                facts,
+                false,
+            ));
+        }
+        rows.push(row(&record_key, product, change, facts, sheddable));
+    }
+
+    /// Queues the row of every wait whose row is owed and whose record's span has run out.
+    fn flush_owed(&mut self, now: u64, rows: &mut Vec<Row>) {
+        for (key, record) in &mut self.records {
+            if !record.waits.is_empty() && !record.announced {
+                announce(key, record, now, false, rows);
+            }
+        }
     }
 
     /// Takes one local input to the session: one `Attended` for each record whose wait stands and
-    /// has not yet been attended since it began.
-    fn attend(&mut self, rows: &mut Vec<AgentSignalNotice>) {
+    /// has not yet been attended since it began. A wait whose row is owed is attended too, and its
+    /// `attended` row follows its `waiting` row.
+    fn attend(&mut self, now: u64, rows: &mut Vec<Row>) {
+        self.flush_owed(now, rows);
         for (key, record) in &mut self.records {
             if !record.waits.is_empty() && !record.attended {
                 record.attended = true;
-                rows.push(notice(
-                    key,
-                    record.product,
-                    AgentSignalChange::Attended,
-                    Facts::default(),
-                ));
+                if record.announced {
+                    rows.push(row(
+                        key,
+                        record.product,
+                        AgentSignalChange::Attended,
+                        Facts::default(),
+                        true,
+                    ));
+                }
             }
         }
     }
@@ -327,7 +471,8 @@ impl Table {
 
     /// Ends every record whose program does not hold the foreground at this look, and every record
     /// that has lived 24 hours. A look that cannot read the foreground ends only the second kind.
-    fn sweep(&mut self, now: u64, look: Look<'_>, rows: &mut Vec<AgentSignalNotice>) {
+    fn sweep(&mut self, now: u64, look: Look<'_>, rows: &mut Vec<Row>) {
+        self.flush_owed(now, rows);
         let ended: Vec<RecordKey> = self
             .records
             .iter()
@@ -342,27 +487,34 @@ impl Table {
             .map(|(key, _)| key.clone())
             .collect();
         for key in ended {
-            if let Some(record) = self.records.remove(&key) {
-                rows.push(notice(
-                    &key,
-                    record.product,
-                    AgentSignalChange::Ended,
-                    Facts::default(),
-                ));
-            }
+            self.end_record(&key, now, rows);
         }
     }
 
+    /// Ends one record. A wait whose row is still owed is announced first, so that the row that
+    /// ends the record follows a row that began its wait.
+    fn end_record(&mut self, key: &RecordKey, now: u64, rows: &mut Vec<Row>) {
+        let Some(mut record) = self.records.remove(key) else {
+            return;
+        };
+        if !record.waits.is_empty() && !record.announced {
+            announce(key, &mut record, now, true, rows);
+        }
+        rows.push(row(
+            key,
+            record.product,
+            AgentSignalChange::Ended,
+            Facts::default(),
+            false,
+        ));
+    }
+
     /// Ends every record, as the session closes, and counts no signal after it.
-    fn end_all(&mut self, rows: &mut Vec<AgentSignalNotice>) {
+    fn end_all(&mut self, now: u64, rows: &mut Vec<Row>) {
         self.closed = true;
-        for (key, record) in std::mem::take(&mut self.records) {
-            rows.push(notice(
-                &key,
-                record.product,
-                AgentSignalChange::Ended,
-                Facts::default(),
-            ));
+        let keys: Vec<RecordKey> = self.records.keys().cloned().collect();
+        for key in keys {
+            self.end_record(&key, now, rows);
         }
     }
 
@@ -470,7 +622,8 @@ impl Agents {
     pub fn sweep(&self, look: Look<'_>) -> bool {
         self.change(|table, now, rows| {
             table.sweep(now, look, rows);
-            !rows.is_empty()
+            rows.iter()
+                .any(|row| row.notice.change == AgentSignalChange::Ended)
         })
     }
 
@@ -478,7 +631,7 @@ impl Agents {
     /// before it writes what is queued and its closure, so an `ended` row stands for every record
     /// that the worker held, ahead of the session's last row. A signal after it counts nothing.
     pub fn end_all(&self) {
-        self.change(|table, _now, rows| table.end_all(rows));
+        self.change(|table, now, rows| table.end_all(now, rows));
     }
 
     /// Takes one local input to the session. It is remembered for the finished-turn rule, and
@@ -488,7 +641,7 @@ impl Agents {
             self.last_input_ms
                 .store(now.max(1), std::sync::atomic::Ordering::Relaxed);
             if table.awaits_attention() {
-                table.attend(rows);
+                table.attend(now, rows);
             }
         });
     }
@@ -520,10 +673,7 @@ impl Agents {
 
     /// Makes one change: takes the lock, reads the clock, lets `change` alter the records and say
     /// which rows that made, and queues those rows before the lock is let go.
-    fn change<R>(
-        &self,
-        change: impl FnOnce(&mut Table, u64, &mut Vec<AgentSignalNotice>) -> R,
-    ) -> R {
+    fn change<R>(&self, change: impl FnOnce(&mut Table, u64, &mut Vec<Row>) -> R) -> R {
         let mut table = self.lock();
         let now = self.clock.boot_elapsed_ms();
         let mut rows = Vec::new();
@@ -536,14 +686,16 @@ impl Agents {
     /// process identity and two facts, and no words of the person's work, so no order of its
     /// decision can change what it may be shown as; and a stamp read here would be read after the
     /// notice was decided, which is the late reading a stamp must never be.
-    fn queue(&self, rows: Vec<AgentSignalNotice>) {
+    fn queue(&self, rows: Vec<Row>) {
         #[cfg(feature = "testing")]
         self.before_queue.stand();
-        for notice in rows {
-            self.notices.push(
-                kr_protocol::attention::SessionEventNotice::AgentSignal(notice),
-                None,
-            );
+        for Row { notice, sheddable } in rows {
+            let notice = kr_protocol::attention::SessionEventNotice::AgentSignal(notice);
+            if sheddable {
+                self.notices.push_sheddable(notice, None);
+            } else {
+                self.notices.push(notice, None);
+            }
         }
     }
 }
@@ -831,24 +983,29 @@ mod tests {
             [],
             "a clear of a key that is not held changes nothing"
         );
-        // A key whose count reaches nothing leaves the other key standing.
+        // A key whose count reaches nothing leaves the other key standing. The record's span for
+        // a `waiting` row has run out by now.
+        let later = AT + 2 * WAITING_ROW_SPAN_MS;
         assert_eq!(
-            rig.apply(AT + 7, 1, AgentSignalState::Blocked, Some(7)),
+            rig.apply(later, 1, AgentSignalState::Blocked, Some(7)),
             [AgentSignalChange::Waiting]
         );
-        assert_eq!(rig.apply(AT + 8, 1, AgentSignalState::Blocked, Some(8)), []);
         assert_eq!(
-            rig.apply(AT + 9, 1, AgentSignalState::Clear, Some(7)),
+            rig.apply(later + 1, 1, AgentSignalState::Blocked, Some(8)),
+            []
+        );
+        assert_eq!(
+            rig.apply(later + 2, 1, AgentSignalState::Clear, Some(7)),
             [],
             "the key 8 still stands"
         );
-        assert_eq!(rig.evidence(AT + 9), Some(Evidence::Blocked));
+        assert_eq!(rig.evidence(later + 2), Some(Evidence::Blocked));
         assert_eq!(
-            rig.apply(AT + 10, 1, AgentSignalState::Clear, Some(8)),
+            rig.apply(later + 3, 1, AgentSignalState::Clear, Some(8)),
             [AgentSignalChange::Working],
             "the last key's clear ends the wait"
         );
-        assert_eq!(rig.evidence(AT + 10), Some(Evidence::Working));
+        assert_eq!(rig.evidence(later + 3), Some(Evidence::Working));
     }
 
     #[test]
@@ -1149,7 +1306,12 @@ mod tests {
         rig.agents.local_input();
         assert_eq!(rig.drain(), []);
         let _ = rig.apply(AT + 2, 1, AgentSignalState::Clear, Some(7));
-        let _ = rig.apply(AT + 3, 1, AgentSignalState::Blocked, Some(8));
+        let _ = rig.apply(
+            AT + 2 * WAITING_ROW_SPAN_MS,
+            1,
+            AgentSignalState::Blocked,
+            Some(8),
+        );
         rig.agents.local_input();
         assert_eq!(
             rig.drain(),
@@ -1180,10 +1342,10 @@ mod tests {
                 rows,
             );
             assert_eq!(rows.len(), 1);
-            assert!(rows[0].terminal && rows[0].typed);
+            assert!(rows[0].notice.terminal && rows[0].notice.typed);
             table.sweep(now, Look::Empty, rows);
             assert!(
-                !rows[1].terminal && !rows[1].typed,
+                !rows[1].notice.terminal && !rows[1].notice.typed,
                 "an end carries no fact of the terminal"
             );
         });
@@ -1267,6 +1429,243 @@ mod tests {
                 AgentSignalChange::Attended,
                 AgentSignalChange::Ended
             ]
+        );
+    }
+
+    /// A loop of waits that begin and end writes a bounded number of rows, and the clear that ends
+    /// the last wait that was announced is never lost.
+    #[test]
+    fn a_loop_of_blocked_and_clear_writes_a_bounded_number_of_rows_and_loses_no_final_clear() {
+        let rig = Rig::new();
+        let mut written = Vec::new();
+        for _ in 0..1_000 {
+            written.extend(rig.apply(AT, 1, AgentSignalState::Blocked, Some(7)));
+            written.extend(rig.apply(AT, 1, AgentSignalState::Clear, Some(7)));
+        }
+        assert_eq!(
+            written,
+            [AgentSignalChange::Waiting, AgentSignalChange::Working],
+            "a thousand cycles in one instant write the rows of one"
+        );
+        // Once the span has run out, a wait that begins is announced, and its clear is written.
+        let later = AT + WAITING_ROW_SPAN_MS;
+        assert_eq!(
+            rig.apply(later, 1, AgentSignalState::Blocked, Some(7)),
+            [AgentSignalChange::Waiting]
+        );
+        assert_eq!(
+            rig.apply(later, 1, AgentSignalState::Clear, Some(7)),
+            [AgentSignalChange::Working],
+            "the clear that ends an announced wait is never dropped"
+        );
+        // A wait that stands at the end of the loop is announced by the next look after its span.
+        for _ in 0..1_000 {
+            assert_eq!(rig.apply(later, 1, AgentSignalState::Blocked, Some(7)), []);
+            assert_eq!(rig.apply(later, 1, AgentSignalState::Clear, Some(7)), []);
+        }
+        let _ = rig.apply(later, 1, AgentSignalState::Blocked, Some(7));
+        rig.at(later + WAITING_ROW_SPAN_MS);
+        assert!(!rig.agents.sweep(Look::Program(&process(100))));
+        assert_eq!(rig.drain(), [AgentSignalChange::Waiting]);
+        assert_eq!(
+            rig.apply(
+                later + WAITING_ROW_SPAN_MS,
+                1,
+                AgentSignalState::Clear,
+                Some(7)
+            ),
+            [AgentSignalChange::Working],
+            "the final clear is written"
+        );
+    }
+
+    /// The row of a wait that began inside the span of an earlier row is owed, never lost: it is
+    /// written at the next look or signal after the span, before the row that ends its record,
+    /// and not at all when the wait ends first.
+    #[test]
+    fn the_row_of_a_wait_that_began_inside_the_span_is_owed_and_written_before_its_records_end() {
+        let rig = Rig::new();
+        let program = process(100);
+        assert_eq!(
+            rig.apply(AT, 1, AgentSignalState::Blocked, Some(7)),
+            [AgentSignalChange::Waiting]
+        );
+        assert_eq!(
+            rig.apply(AT + 1, 1, AgentSignalState::Clear, Some(7)),
+            [AgentSignalChange::Working]
+        );
+        assert_eq!(
+            rig.apply(AT + 2, 1, AgentSignalState::Blocked, Some(8)),
+            [],
+            "the row of a wait that begins inside the span is owed"
+        );
+        assert_eq!(
+            rig.evidence(AT + 2),
+            Some(Evidence::Blocked),
+            "the session's state shows the wait at once"
+        );
+        rig.at(AT + WAITING_ROW_SPAN_MS - 1);
+        assert!(!rig.agents.sweep(Look::Program(&program)));
+        assert_eq!(rig.drain(), [], "a look inside the span writes nothing");
+        rig.at(AT + WAITING_ROW_SPAN_MS);
+        assert!(!rig.agents.sweep(Look::Program(&program)));
+        assert_eq!(
+            rig.drain(),
+            [AgentSignalChange::Waiting],
+            "the first look after the span writes the row"
+        );
+
+        // A wait that ends before its row is due writes no row at all.
+        let _ = rig.apply(
+            AT + WAITING_ROW_SPAN_MS + 1,
+            1,
+            AgentSignalState::Clear,
+            Some(8),
+        );
+        assert_eq!(
+            rig.apply(
+                AT + WAITING_ROW_SPAN_MS + 2,
+                1,
+                AgentSignalState::Blocked,
+                Some(9)
+            ),
+            []
+        );
+        assert_eq!(
+            rig.apply(
+                AT + WAITING_ROW_SPAN_MS + 3,
+                1,
+                AgentSignalState::Clear,
+                Some(9)
+            ),
+            []
+        );
+        rig.at(AT + 3 * WAITING_ROW_SPAN_MS);
+        assert!(!rig.agents.sweep(Look::Program(&program)));
+        assert_eq!(rig.drain(), [], "a look after it finds nothing owed");
+
+        // The end of a record announces a wait whose row is owed first.
+        let other = Rig::new();
+        let _ = other.apply(AT, 1, AgentSignalState::Blocked, Some(7));
+        let _ = other.apply(AT + 1, 1, AgentSignalState::Clear, Some(7));
+        assert_eq!(
+            other.apply(AT + 2, 1, AgentSignalState::Blocked, Some(8)),
+            []
+        );
+        other.agents.end_all();
+        assert_eq!(
+            other.drain(),
+            [AgentSignalChange::Waiting, AgentSignalChange::Ended],
+            "the owed row comes before the end of its record"
+        );
+    }
+
+    /// The rows that start a turn come from an allowance of a few, given back slowly; the rows
+    /// that end a turn are never held back.
+    #[test]
+    fn the_rows_that_start_turns_come_from_a_small_allowance_and_the_rows_that_end_them_do_not() {
+        let rig = Rig::new();
+        let mut written = Vec::new();
+        for _ in 0..100 {
+            written.extend(rig.apply(AT, 1, AgentSignalState::Working, None));
+            written.extend(rig.apply(AT, 1, AgentSignalState::Done, None));
+        }
+        let count = |change| written.iter().filter(|written| **written == change).count();
+        assert_eq!(
+            count(AgentSignalChange::Working),
+            usize::try_from(TURN_ROW_BURST).expect("a small count")
+        );
+        assert_eq!(
+            count(AgentSignalChange::Done),
+            100,
+            "no row that ends a turn is held back"
+        );
+        assert_eq!(
+            rig.apply(AT + TURN_ROW_REFILL_MS, 1, AgentSignalState::Working, None),
+            [AgentSignalChange::Working],
+            "one row is given back after the refill time"
+        );
+    }
+
+    /// A table that is full gives a new conversation the place of the record that says `done` and
+    /// last counted a signal longest ago, and journals the end of the record that leaves; with no
+    /// such record the call is ignored.
+    #[test]
+    fn a_full_table_gives_a_new_conversation_the_place_of_the_oldest_record_that_is_done() {
+        let rig = Rig::new();
+        for source in 0..u8::try_from(MAX_RECORDS).expect("a small count") {
+            let at = AT + u64::from(source) * 1_000;
+            let _ = rig.apply(at, source, AgentSignalState::Working, None);
+            assert_eq!(
+                rig.apply(at + 1, source, AgentSignalState::Done, None),
+                [AgentSignalChange::Done]
+            );
+        }
+        assert_eq!(rig.records(), MAX_RECORDS);
+        // The seventeenth conversation of the same agent process.
+        let newest = u8::try_from(MAX_RECORDS).expect("a small count");
+        let at = AT + u64::from(newest) * 1_000;
+        assert_eq!(
+            rig.apply(at, newest, AgentSignalState::Working, None),
+            [AgentSignalChange::Ended, AgentSignalChange::Working],
+            "the oldest record that is done leaves, and its end is journaled"
+        );
+        assert_eq!(
+            rig.apply(at + 1, newest, AgentSignalState::Done, None),
+            [AgentSignalChange::Done],
+            "the seventeenth conversation still raises its item's row"
+        );
+        assert_eq!(rig.records(), MAX_RECORDS);
+        assert!(
+            !rig.agents
+                .lock()
+                .records
+                .keys()
+                .any(|(_, source)| *source == digest(0)),
+            "the record that left is the oldest"
+        );
+
+        // A table of conversations that all work has no place to give: the call is ignored.
+        let full = Rig::new();
+        for source in 0..=u8::try_from(MAX_RECORDS).expect("a small count") {
+            let _ = full.apply(AT, source, AgentSignalState::Working, None);
+        }
+        assert_eq!(full.records(), MAX_RECORDS);
+        assert!(
+            !full
+                .agents
+                .lock()
+                .records
+                .keys()
+                .any(|(_, source)| *source == digest(u8::try_from(MAX_RECORDS).expect("small"))),
+            "a conversation that finds every place held by work is ignored"
+        );
+    }
+
+    /// A call that comes after the `idle` or the `done` of its own turn is counted; the wait it
+    /// makes stands until the next turn-level signal of its conversation or until its lease, and
+    /// the lease ends it as the session's state.
+    #[test]
+    fn a_blocked_after_the_end_of_its_turn_stands_until_the_next_turn_signal_or_its_lease() {
+        let rig = Rig::new();
+        let _ = rig.apply(AT, 1, AgentSignalState::Working, None);
+        let _ = rig.apply(AT + 1, 1, AgentSignalState::Idle, None);
+        assert_eq!(rig.evidence(AT + 1), None);
+        assert_eq!(
+            rig.apply(AT + 2, 1, AgentSignalState::Blocked, Some(7)),
+            [AgentSignalChange::Waiting],
+            "a late blocked is counted"
+        );
+        assert_eq!(rig.evidence(AT + 119 * MINUTE), Some(Evidence::Blocked));
+        assert_eq!(
+            rig.evidence(AT + 121 * MINUTE),
+            None,
+            "its lease bounds it as the session's state"
+        );
+        assert_eq!(
+            rig.apply(AT + 130 * MINUTE, 1, AgentSignalState::Working, None),
+            [AgentSignalChange::Working],
+            "the next turn-level signal of the conversation ends it"
         );
     }
 
