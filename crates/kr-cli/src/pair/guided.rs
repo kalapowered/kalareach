@@ -551,6 +551,30 @@ fn device_line(candidate: &PairCandidateView) -> Line {
     )
 }
 
+/// The host's refusal to issue an invitation while it already offers one, in words that say what
+/// may have happened and what ends it: an earlier run can have left it open with no note that names
+/// it, and no command lists it. Any other refusal passes as it is, and the code, and so the exit
+/// status, stays the host's.
+fn after_refused_issue(error: CliError) -> CliError {
+    let (CliError::Refused(refusal) | CliError::ServiceRefused { error: refusal, .. }) = &error
+    else {
+        return error;
+    };
+    if refusal.code != ErrorCode::InvalidArgument
+        || !refusal.message.contains("already offering an invitation")
+    {
+        return error;
+    }
+    CliError::refused_in_its_own_words(
+        refusal.code,
+        Shown::said(
+            "this host is already offering an invitation: an earlier run that was interrupted may \
+             have left it open, and it ends by itself within five minutes. If you have the \
+             invitation's identifier from that run, kr pair cancel <invitation> ends it now",
+        ),
+    )
+}
+
 /// The invitation a note names, when there is one.
 fn read_note(directory: &Path) -> Result<Option<InvitationId>> {
     let Some(bytes) = kr_ipc::paths::read_owner_only_file(&directory.join(NOTE_FILE), 64)? else {
@@ -683,7 +707,9 @@ fn device_lines(invitation_id: InvitationId, status: &PairStatusResult) -> Vec<L
 
 impl Steps for Live<'_> {
     async fn issue_invitation(&mut self) -> Result<(InvitationId, u64)> {
-        let invited = issue(&self.environment, &self.arguments, &self.build_id).await?;
+        let invited = issue(&self.environment, &self.arguments, &self.build_id)
+            .await
+            .map_err(after_refused_issue)?;
         let issued = (invited.invitation_id, invited.expires_at_ms.get());
         self.invited = Some(invited);
         Ok(issued)
