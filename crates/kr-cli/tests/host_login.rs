@@ -66,6 +66,9 @@ case "$verb" in
     else echo "disable saw no unit file" >> "@CALLS@"; fi
     exit 0 ;;
   daemon-reload) exit 0 ;;
+  is-enabled)
+    if [ -L "@UNITS@/default.target.wants/$1" ]; then echo enabled; exit 0; fi
+    echo disabled; exit 1 ;;
   enable)
     wants="@UNITS@/default.target.wants"
     mkdir -p "$wants"
@@ -610,6 +613,46 @@ fn clear_takes_the_enable_back_while_the_unit_stands() {
         "the manager is told to read its units again"
     );
     assert!(world.unit().is_none(), "the unit is removed afterwards");
+}
+
+#[test]
+fn the_inspection_reports_what_the_manager_says_of_the_enable_not_what_the_record_holds() {
+    let world = World::new();
+    let _daemon = world.first_start();
+    if !chose_the_directory(&world) {
+        return;
+    }
+    let boot = world.kr(&["host", "startup", "--set", "service", "--boot"], &[]);
+    assert!(boot.success, "{}", boot.said);
+    let (name, _) = world.unit().expect("the boot unit");
+    let compact = |text: &str| text.replace([' ', '\n'], "");
+    let shown = world.kr(&["host", "startup", "--json"], &[]);
+    assert!(
+        compact(&shown.said).contains("\"boot_enabled\":true"),
+        "the manager says the unit is enabled: {}",
+        shown.said
+    );
+    // An enable that failed or was ended: the record still has the choice, and the manager does
+    // not say that the unit is enabled.
+    fs::remove_file(world.units.join("default.target.wants").join(&name)).expect("no link");
+    let json = world.kr(&["host", "startup", "--json"], &[]);
+    assert!(
+        compact(&json.said).contains("\"boot_enabled\":false"),
+        "the inspection asks the manager and finds the unit not enabled: {}",
+        json.said
+    );
+    let told = world.kr(&["host", "startup"], &[]);
+    assert!(
+        told.said.contains("does not say that the unit is enabled")
+            && told.said.contains("kr host startup --set service --boot"),
+        "the words say what is true and the command that repairs it: {}",
+        told.said
+    );
+    assert!(
+        world.called("systemctl is-enabled") >= 2,
+        "{:?}",
+        world.calls()
+    );
 }
 
 #[test]
