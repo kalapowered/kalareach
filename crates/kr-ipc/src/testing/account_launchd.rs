@@ -203,7 +203,9 @@ pub fn place_fake_in(folder: &Path) -> (PathBuf, PathBuf) {
 
 /// How long the runners let a fixture run before they end it. A fixture takes seconds: this is long
 /// enough that a loaded runner never fails one for being slow, and short enough that one that does
-/// not end fails its case well inside the limit of the step that runs it.
+/// not end fails its case well inside the limit of the step that runs it. A caller whose fixture
+/// may validly take longer names a bound of its own with [`run_fixture_within`]; every other caller
+/// has this one.
 const FIXTURE_BOUND: Duration = Duration::from_secs(300);
 
 /// How long a fixture that the helper has ended is waited for. The system ends a killed process at
@@ -224,6 +226,17 @@ const POLL: Duration = Duration::from_millis(10);
 const CHUNK: usize = 16 * 1024;
 const WAITING_CHUNKS: usize = 16;
 
+/// How many chunks one look at the streams handles at most. It is half of what can wait, so that a
+/// reader that was held at a full channel finds room again after one look, and few enough that the
+/// helper's check of its deadline comes soon after, however fast a program writes.
+const BATCH: usize = WAITING_CHUNKS / 2;
+
+/// How many bytes of each stream the helper keeps for the log. A fixture's output is a few lines;
+/// a program that writes more than this is not one that a case can read, and one that writes
+/// without end must not make the helper's memory grow with it. What comes after the limit is read
+/// and dropped, so that the program is never held at a full pipe, and the log says so.
+const KEPT_LIMIT: usize = 16 * 1024 * 1024;
+
 /// What a fixture run by [`run_fixture`] did.
 #[derive(Debug)]
 pub struct FixtureRun {
@@ -233,12 +246,15 @@ pub struct FixtureRun {
     /// with success, its last line says how it ended, so that a program the system killed before it
     /// printed anything is told apart from one that printed nothing and ended. When a process that
     /// the program started still held a stream open after the program had ended, the line before
-    /// that one says that the output may be cut.
+    /// that one says that the output may be cut. A stream that gave more than the helper keeps is
+    /// cut at the limit, and a line of its own says how much was dropped.
     pub log: String,
     /// How the program ended: the exit code, or the signal that ended it. A program that did not end
     /// in time is ended by the helper, and this is what that gave; it is `None` when the program was
     /// still not collected a short time after that.
     pub status: Option<ExitStatus>,
+    /// How long the program was let run before the helper ended it.
+    pub bound: Duration,
 }
 
 /// Runs one `#[ignore]`d fixture of this test program in a child of its own, and says what it did.
@@ -251,11 +267,13 @@ pub struct FixtureRun {
 /// time, and it counts as passed only when the program reports that it ran one test and that test
 /// passed, so that a name that matches nothing is no pass.
 ///
-/// Both streams are read whole while the program runs. A program that has not ended within the
-/// helper's bound is ended through its own handle and does not pass: the last line of the log says
-/// that it did not end in time. A process that the program started and left running may hold a
-/// stream open after the program has ended; the helper then returns what it has read, and the log
-/// says that the output may be cut.
+/// Both streams are read while the program runs, and the helper keeps the first [`KEPT_LIMIT`] bytes
+/// of each: it goes on reading and drops what comes after, so that a program that writes a great
+/// deal is never held at a full pipe, and the log says how much was dropped. A program that has
+/// not ended within the helper's bound is ended through its own handle and does not pass: the last
+/// line of the log says that it did not end in time, however it writes. A process that the program
+/// started and left running may hold a stream open after the program has ended; the helper then
+/// returns what it has read, and the log says that the output may be cut.
 ///
 /// # Panics
 ///
@@ -279,6 +297,7 @@ pub fn run_fixture_with(name: &str, asked: Option<&str>, options: &[&str]) -> Fi
         options,
         &[(VARIABLE, asked.map(OsStr::new))],
         FIXTURE_BOUND,
+        KEPT_LIMIT,
     )
 }
 
@@ -294,24 +313,40 @@ pub fn run_fixture_as(
     name: &str,
     environment: &[(&str, Option<&OsStr>)],
 ) -> FixtureRun {
-    run_fixture_command(program, name, &[], environment, FIXTURE_BOUND)
+    run_fixture_command(program, name, &[], environment, FIXTURE_BOUND, KEPT_LIMIT)
 }
 
 /// [`run_fixture`] with `bound` as the time that the fixture is let run, and with [`VARIABLE`]
-/// removed. It exists for the cases of this helper itself, which need a bound that they do not wait
-/// out: every other caller runs a fixture through the runners above, whose bound is the helper's own.
+/// removed. It is for a fixture whose own steps may validly take longer than the bound that the
+/// runners above give, and for the cases of this helper itself, which need a bound that they do not
+/// wait out. A caller names the bound in its own source, so that every other caller keeps the
+/// helper's. Keep `bound` under the time after which a test run ends the case that calls this, so
+/// that the helper ends the fixture and says so first.
 ///
 /// # Panics
 ///
 /// Panics when the program cannot be started or cannot be waited for.
 #[must_use]
 pub fn run_fixture_within(name: &str, bound: Duration) -> FixtureRun {
+    run_fixture_keeping(name, bound, KEPT_LIMIT)
+}
+
+/// [`run_fixture_within`] that keeps `kept` bytes of each stream where the runners keep the helper's
+/// own limit. It exists for the cases of this helper itself, which show the cut with a program that
+/// writes a little more than a small limit rather than a great deal more than the helper's.
+///
+/// # Panics
+///
+/// Panics when the program cannot be started or cannot be waited for.
+#[must_use]
+pub fn run_fixture_keeping(name: &str, bound: Duration, kept: usize) -> FixtureRun {
     run_fixture_command(
         &std::env::current_exe().expect("this test program's path"),
         name,
         &[],
         &[(VARIABLE, None)],
         bound,
+        kept,
     )
 }
 
@@ -326,18 +361,25 @@ enum Stream {
 /// that neither can fill and hold the program while the helper looks at the other stream or at the
 /// program. The threads pass what they read through a channel that the helper empties, and a thread
 /// waits at a full channel: a program that nobody looks at cannot make the helper's memory grow past
-/// what the program wrote.
+/// what the program wrote, and the helper keeps no more than `limit` bytes of each stream whatever
+/// the program writes.
 struct Collected {
     chunks: Receiver<(Stream, Vec<u8>)>,
     stdout: Vec<u8>,
     stderr: Vec<u8>,
+    /// How many bytes of each stream are kept.
+    limit: usize,
+    /// How many bytes of the output stream and of the error stream came after the limit and were
+    /// dropped.
+    dropped: (usize, usize),
     /// Whether any stream may still give bytes.
     open: bool,
 }
 
 impl Collected {
-    /// Starts the reading of both streams of `child`, which must have them piped.
-    fn start(child: &mut Child) -> Self {
+    /// Starts the reading of both streams of `child`, which must have them piped, and keeps `limit`
+    /// bytes of each.
+    fn start(child: &mut Child, limit: usize) -> Self {
         let (readers, chunks) = sync_channel(WAITING_CHUNKS);
         forward(
             child.stdout.take().expect("the output is piped"),
@@ -353,12 +395,16 @@ impl Collected {
             chunks,
             stdout: Vec::new(),
             stderr: Vec::new(),
+            limit,
+            dropped: (0, 0),
             open: true,
         }
     }
 
-    /// Takes what the streams have given, waiting at most `wait` for the first of it. Where every
-    /// stream has closed, it only waits.
+    /// Takes what the streams have given, waiting at most `wait` for the first of it, and at most
+    /// [`BATCH`] chunks in all, so that the caller looks at its deadline between calls however fast
+    /// a program writes: a call that took every chunk it found could stay here as long as the
+    /// program wrote. Where every stream has closed, it only waits.
     fn take(&mut self, wait: Duration) {
         if !self.open {
             std::thread::sleep(wait);
@@ -367,8 +413,11 @@ impl Collected {
         match self.chunks.recv_timeout(wait) {
             Ok(first) => {
                 self.keep(first);
-                while let Ok(next) = self.chunks.try_recv() {
-                    self.keep(next);
+                for _ in 1..BATCH {
+                    match self.chunks.try_recv() {
+                        Ok(next) => self.keep(next),
+                        Err(_) => break,
+                    }
                 }
             }
             Err(RecvTimeoutError::Timeout) => {}
@@ -390,11 +439,17 @@ impl Collected {
         true
     }
 
+    /// Keeps the bytes of one chunk as far as the limit of their stream allows, and counts the rest
+    /// as dropped.
     fn keep(&mut self, (stream, bytes): (Stream, Vec<u8>)) {
-        match stream {
-            Stream::Out => self.stdout.extend(bytes),
-            Stream::Err => self.stderr.extend(bytes),
-        }
+        let (kept, dropped) = match stream {
+            Stream::Out => (&mut self.stdout, &mut self.dropped.0),
+            Stream::Err => (&mut self.stderr, &mut self.dropped.1),
+        };
+        let room = self.limit.saturating_sub(kept.len());
+        let (taken, rest) = bytes.split_at(bytes.len().min(room));
+        kept.extend_from_slice(taken);
+        *dropped += rest.len();
     }
 
     /// What was taken: the output stream, then the error stream.
@@ -462,13 +517,14 @@ fn add_line(log: &mut String, line: &str) {
 /// Runs the one `#[ignore]`d fixture `name` of the test program at `program` with `options`, and says
 /// what it did. The program is let run for `bound`, counted from its start to the end that
 /// `try_wait` shows, and is then ended. Its streams are read while it runs, and after its end until
-/// both have closed or [`OUTPUT_BOUND`] has passed.
+/// both have closed or [`OUTPUT_BOUND`] has passed; `kept` bytes of each are kept.
 fn run_fixture_command(
     program: &Path,
     name: &str,
     options: &[&str],
     environment: &[(&str, Option<&OsStr>)],
     bound: Duration,
+    kept: usize,
 ) -> FixtureRun {
     // The program names a test without its crate: `module_path!()` begins with the crate's name.
     let name = name.split_once("::").map_or(name, |(_, rest)| rest);
@@ -489,7 +545,7 @@ fn run_fixture_command(
     let mut child = command
         .spawn()
         .unwrap_or_else(|error| panic!("the fixture {name} could not be started: {error}"));
-    let mut collected = Collected::start(&mut child);
+    let mut collected = Collected::start(&mut child, kept);
     let ended = loop {
         collected.take(POLL);
         match child.try_wait() {
@@ -508,6 +564,19 @@ fn run_fixture_command(
     let passed = !late
         && status.is_some_and(|status| status.success())
         && log.contains("test result: ok. 1 passed;");
+    for (stream, dropped) in [
+        ("output", collected.dropped.0),
+        ("error output", collected.dropped.1),
+    ] {
+        if dropped > 0 {
+            add_line(
+                &mut log,
+                &format!(
+                    "the {stream} of fixture {name} was cut at {kept} bytes: {dropped} more bytes came and were dropped"
+                ),
+            );
+        }
+    }
     if cut {
         add_line(
             &mut log,
@@ -536,6 +605,7 @@ fn run_fixture_command(
         passed,
         log,
         status,
+        bound,
     }
 }
 
@@ -666,5 +736,56 @@ pub fn require_for_arguments(what: &str, arguments: &[&str]) {
 pub fn require_for_text(what: &str, command: &str) {
     if creates_in_text(command) {
         require(what);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BATCH, Collected, POLL, Stream, WAITING_CHUNKS, sync_channel};
+
+    /// The bytes of each chunk that the cases below put in a channel.
+    const SIZE: usize = 10;
+
+    /// A collection over a channel that already holds `waiting` chunks of [`SIZE`] bytes for the
+    /// output stream, and keeps `limit` bytes of each stream. The case fills the channel first, so
+    /// that what one call takes does not depend on how fast anything writes.
+    fn collected_with(waiting: usize, limit: usize) -> Collected {
+        let (readers, chunks) = sync_channel(WAITING_CHUNKS);
+        for _ in 0..waiting {
+            readers
+                .send((Stream::Out, vec![b'x'; SIZE]))
+                .expect("a channel with room for the chunk");
+        }
+        Collected {
+            chunks,
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+            limit,
+            dropped: (0, 0),
+            open: true,
+        }
+    }
+
+    /// One call of `take` handles one batch of the chunks that wait and leaves the rest for the
+    /// next call, so that the caller looks at its deadline between the two.
+    #[test]
+    fn one_call_to_take_handles_a_batch_of_the_chunks_that_wait_and_leaves_the_rest() {
+        let mut collected = collected_with(WAITING_CHUNKS, usize::MAX);
+        collected.take(POLL);
+        assert_eq!(collected.stdout.len(), BATCH * SIZE);
+        collected.take(POLL);
+        assert_eq!(collected.stdout.len(), WAITING_CHUNKS.min(2 * BATCH) * SIZE);
+    }
+
+    /// A stream keeps its first bytes up to the limit, in the middle of a chunk where the limit
+    /// falls, and counts every byte after that as dropped.
+    #[test]
+    fn a_stream_keeps_its_first_bytes_up_to_the_limit_and_counts_the_rest_as_dropped() {
+        let limit = SIZE + SIZE / 2;
+        let mut collected = collected_with(3, limit);
+        collected.take(POLL);
+        assert_eq!(collected.stdout.len(), limit);
+        assert_eq!(collected.dropped, (3 * SIZE - limit, 0));
+        assert!(collected.stderr.is_empty());
     }
 }

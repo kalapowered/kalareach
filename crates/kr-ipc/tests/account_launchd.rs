@@ -840,3 +840,178 @@ fn the_fixture_that_leaves_a_process_holding_its_streams() {
         .expect("starts sleep");
     drop(sleeper);
 }
+
+/// How the flood fixtures write: a chunk to each stream they flood, then a pause, until they have
+/// written for `FLOOD_FOR`. That is at most some hundred MiB in all, and the fixture ends by itself:
+/// a helper that does not end it, or does not read it, is shown by a case that fails, not by one
+/// that stands.
+const FLOOD_CHUNK: usize = 16 * 1024;
+const FLOOD_PAUSE: Duration = Duration::from_millis(1);
+const FLOOD_FOR: Duration = Duration::from_secs(8);
+
+/// The bound that the flood cases give a fixture, which is well under `FLOOD_FOR`, and how many
+/// bytes of each stream they let the helper keep: far under what the fixture writes within the
+/// bound.
+const FLOOD_BOUND: Duration = Duration::from_secs(2);
+const FLOOD_KEPT: usize = 256 * 1024;
+
+/// The end of a log, a few lines of it cut short, for the message of a case whose log is a great
+/// deal of one byte.
+fn end_of(log: &str) -> String {
+    log.lines()
+        .rev()
+        .take(3)
+        .map(|line| line.chars().take(300).collect::<String>())
+        .collect::<Vec<_>>()
+        .join(" | ")
+}
+
+/// Writes `FLOOD_CHUNK` bytes to each stream that is asked for, and pauses, for `how_long`.
+fn flood(output: bool, error: bool, how_long: Duration) {
+    use std::io::Write as _;
+
+    let (hashes, percents) = (vec![b'#'; FLOOD_CHUNK], vec![b'%'; FLOOD_CHUNK]);
+    let (mut out, mut err) = (std::io::stdout().lock(), std::io::stderr().lock());
+    let begun = std::time::Instant::now();
+    while begun.elapsed() < how_long {
+        if output {
+            out.write_all(&hashes).expect("writes the output stream");
+            out.flush().expect("flushes the output stream");
+        }
+        if error {
+            err.write_all(&percents).expect("writes the error stream");
+            err.flush().expect("flushes the error stream");
+        }
+        std::thread::sleep(FLOOD_PAUSE);
+    }
+}
+
+/// A fixture that writes without end, to one stream and then to both, is ended at its bound: the
+/// helper returns shortly after the bound, not when the fixture stops by itself, the run does not
+/// pass, and the log keeps the limit of each stream and says that it cut the rest.
+#[test]
+fn a_fixture_that_writes_without_end_is_ended_at_its_bound_and_only_its_limit_is_kept() {
+    use kr_ipc::testing::account_launchd::run_fixture_keeping;
+
+    for (fixture, both) in [
+        ("the_fixture_that_floods_the_output_stream", false),
+        ("the_fixture_that_floods_both_streams", true),
+    ] {
+        let begun = std::time::Instant::now();
+        let run = run_fixture_keeping(
+            &format!("{}::{fixture}", module_path!()),
+            FLOOD_BOUND,
+            FLOOD_KEPT,
+        );
+        let took = begun.elapsed();
+        let end = end_of(&run.log);
+        assert!(
+            took < FLOOD_BOUND + Duration::from_secs(3),
+            "{fixture} was not ended at its bound: it took {took:?}: {end}"
+        );
+        assert!(!run.passed, "{fixture}: {end}");
+        let last = run.log.lines().last().unwrap_or_default();
+        assert!(
+            last.contains(&format!("did not end within {FLOOD_BOUND:?}")),
+            "{fixture}: {end}"
+        );
+        // The output stream also holds the few lines that the test program itself prints first.
+        let hashes = run.log.matches('#').count();
+        assert!(
+            hashes <= FLOOD_KEPT && hashes + 256 > FLOOD_KEPT,
+            "{fixture} kept {hashes} bytes of its output: {end}"
+        );
+        let percents = run.log.matches('%').count();
+        assert_eq!(
+            percents,
+            if both { FLOOD_KEPT } else { 0 },
+            "{fixture}: {end}"
+        );
+        assert!(
+            run.log.contains(&format!(
+                "the output of fixture {fixture} was cut at {FLOOD_KEPT} bytes"
+            )),
+            "{fixture}: {end}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "run by a child of the case"]
+fn the_fixture_that_floods_the_output_stream() {
+    flood(true, false, FLOOD_FOR);
+}
+
+#[test]
+#[ignore = "run by a child of the case"]
+fn the_fixture_that_floods_both_streams() {
+    flood(true, true, FLOOD_FOR);
+}
+
+/// A fixture that writes far more than the limit to a stream and ends within its bound is not held
+/// by the helper: it goes on reading what it drops, so the program ends by itself, the run passes,
+/// and the log says that the stream was cut. The bound is the helper's own, and the case ends well
+/// inside it.
+#[test]
+fn a_fixture_that_writes_far_past_the_limit_and_ends_in_time_is_not_held_and_passes() {
+    use kr_ipc::testing::account_launchd::run_fixture_keeping;
+
+    let bound = Duration::from_secs(5);
+    let begun = std::time::Instant::now();
+    let run = run_fixture_keeping(
+        concat!(
+            module_path!(),
+            "::the_fixture_that_floods_the_error_stream_briefly"
+        ),
+        bound,
+        FLOOD_KEPT,
+    );
+    let took = begun.elapsed();
+    let end = end_of(&run.log);
+    assert!(run.passed, "it took {took:?}: {end}");
+    assert!(took < bound, "it took {took:?}: {end}");
+    assert_eq!(run.log.matches('%').count(), FLOOD_KEPT, "{end}");
+    assert!(
+        run.log.contains(&format!(
+            "the error output of fixture the_fixture_that_floods_the_error_stream_briefly was cut at {FLOOD_KEPT} bytes"
+        )),
+        "{end}"
+    );
+}
+
+#[test]
+#[ignore = "run by a child of the case"]
+fn the_fixture_that_floods_the_error_stream_briefly() {
+    flood(false, true, Duration::from_secs(1));
+}
+
+/// The runners that name no bound let a fixture run for five minutes, and the one that names a bound
+/// lets it run for that one, so that a caller whose fixture needs longer names its own bound and no
+/// other caller gets it.
+#[test]
+fn the_runners_give_a_fixture_five_minutes_and_the_runner_that_is_given_a_bound_uses_it() {
+    use kr_ipc::testing::account_launchd::{
+        run_fixture, run_fixture_as, run_fixture_with, run_fixture_within,
+    };
+
+    let fixture = concat!(module_path!(), "::the_fixture_that_ends_at_once");
+    let default = Duration::from_secs(300);
+    let program = std::env::current_exe().expect("this test program's path");
+    let runs = [
+        run_fixture(fixture, None),
+        run_fixture_with(fixture, None, &[]),
+        run_fixture_as(&program, fixture, &[]),
+    ];
+    for run in runs {
+        assert!(run.passed, "{}", run.log);
+        assert_eq!(run.bound, default);
+    }
+    let named = Duration::from_secs(7);
+    let run = run_fixture_within(fixture, named);
+    assert!(run.passed, "{}", run.log);
+    assert_eq!(run.bound, named);
+}
+
+#[test]
+#[ignore = "run by a child of the case"]
+fn the_fixture_that_ends_at_once() {}

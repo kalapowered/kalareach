@@ -5173,17 +5173,27 @@ fn kr_req_26_42_the_headless_host_is_installed_and_started_under_a_stand_in_serv
     the_headless_host_case(&host);
 }
 
+/// How long the child of the case below is let run. The child places the service installation, which
+/// is four programs that each take a copy and a first start, and then runs `kr`; every one of those
+/// steps has a bound of its own, and a slow machine can spend more than the five minutes that a
+/// runner gives a fixture by default. The bounds of the steps add up to more than a case may run,
+/// so no bound covers them all: this one is the longest that leaves the helper time to end the
+/// child and say so before the run ends the case, and a child that needs more is on a machine that
+/// cannot run the test.
+#[cfg(target_os = "macos")]
+const INSTALL_FIXTURE_BOUND: Duration = Duration::from_secs(18 * 60);
+
 /// KR-REQ-07.12: installing the service start in a run that did not ask for the account's own
 /// launchd refuses before it writes a definition, which launchd would load at the next login.
 #[test]
 #[cfg(target_os = "macos")]
 fn installing_the_service_start_in_a_run_that_did_not_ask_writes_no_definition() {
-    let child = kr_ipc::testing::account_launchd::run_fixture(
+    let child = kr_ipc::testing::account_launchd::run_fixture_within(
         concat!(
             module_path!(),
             "::the_install_fixture_for_a_run_that_did_not_ask"
         ),
-        None,
+        INSTALL_FIXTURE_BOUND,
     );
     assert!(child.passed, "a run that did not ask:\n{}", child.log);
 }
