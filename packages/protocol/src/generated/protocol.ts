@@ -211,6 +211,23 @@ export type AgentResourceContentClass =
  */
 export type ActorId = string
 /**
+ * What changed in an agent's record, as the host journals it.
+ */
+export type AgentSignalChange = 'working' | 'waiting' | 'done' | 'idle' | 'ended' | 'attended'
+/**
+ * The agents whose hooks the host takes a signal from, and the products it names in its own
+ * words.
+ */
+export type SignalAgent = 'claude-code' | 'codex'
+/**
+ * What the host did with a signal it admitted.
+ */
+export type AgentSignalOutcome = 'applied' | 'ignored'
+/**
+ * What the agent says it is doing.
+ */
+export type AgentSignalState = 'working' | 'blocked' | 'done' | 'idle' | 'clear'
+/**
  * One change an installation makes, with its inverse implied by its kind.
  */
 export type ChangeOperation =
@@ -363,6 +380,9 @@ export type SessionEventNotice =
          */
         exit_status: string
       }
+    }
+  | {
+      agent_signal: AgentSignalNotice
     }
 /**
  * A method name. A name that is not in the registry is denied.
@@ -3389,6 +3409,12 @@ export interface KalaReachProtocol {
   agent_resource_event?: AgentResourceEvent
   agent_resource_snapshot?: AgentResourceSnapshot1
   agent_resource_snapshot_continuation?: AgentResourceSnapshotContinuation
+  agent_signal_change?: AgentSignalChange
+  agent_signal_notice?: AgentSignalNotice
+  agent_signal_outcome?: AgentSignalOutcome
+  agent_signal_set_params?: AgentSignalSetParams
+  agent_signal_set_result?: AgentSignalSetResult
+  agent_signal_state?: AgentSignalState
   agent_snapshot_params?: AgentSnapshotParams
   agent_snapshot_result?: AgentSnapshotResult
   agent_steer_params?: AgentSteerParams
@@ -4015,6 +4041,7 @@ export interface KalaReachProtocol {
   shell_launch_result?: ShellLaunchResult
   shell_launch_surface_params?: ShellLaunchSurfaceParams
   shell_launch_surface_result?: ShellLaunchSurfaceResult
+  signal_agent?: SignalAgent
   signed_archive_manifest?: SignedArchiveManifest
   signed_client_bundle?: SignedClientBundle
   signed_host_bundle?: SignedHostBundle
@@ -6030,6 +6057,104 @@ export interface AgentResourceSnapshot1 {
   stream_generation: string
 }
 /**
+ * One change of an agent's record, as the attention store reads it from the session's host
+ * events.
+ *
+ * It names the agent process by its whole identity and the conversation by its digest, and says
+ * nothing of what the agent was doing: no tool, no key, no text. The store raises the urgent item
+ * of a waiting agent from a `Waiting` change and ends it from any later change of the same
+ * record, so a rebuild from the journal gives the inbox the live host had. The daemon reads the
+ * row's time for the sleep lease.
+ */
+export interface AgentSignalNotice {
+  /**
+   * What changed.
+   */
+  change: 'working' | 'waiting' | 'done' | 'idle' | 'ended' | 'attended'
+  process: ProcessStartIdentity
+  /**
+   * The product the worker's name for the foreground program belongs to, where the host's own
+   * table knows it, and null otherwise. It is the only thing the words of the item and of the
+   * push take from the program.
+   */
+  product: SignalAgent | null
+  /**
+   * A 32-byte SHA-256 digest. On the wire it is a CBOR byte string; in JSON it is unpadded base64url.
+   */
+  source: string
+  /**
+   * Whether a terminal attachment that can give input was open when the change was recorded.
+   * A wait that begins with one open is pushed only after a grace, and a finished turn is
+   * pushed only when no such terminal has had input lately. Absent from the wire when false.
+   */
+  terminal?: boolean
+  /**
+   * Whether a person's local input reached the session within the last
+   * [`TYPED_WINDOW_MS`] milliseconds when the change was recorded. Absent from the wire when
+   * false.
+   */
+  typed?: boolean
+}
+/**
+ * The foreground program the record is keyed by, with its start identity.
+ */
+export interface ProcessStartIdentity {
+  /**
+   * An unsigned 64-bit counter. On the wire it is a CBOR unsigned integer; in JSON it is a decimal string.
+   */
+  pid: string
+  /**
+   * Where the start value came from.
+   */
+  source:
+    | 'linux_proc_stat'
+    | 'macos_proc_bsd_info'
+    | 'windows_process_creation_time'
+    | 'windows_process_start_seconds'
+  /**
+   * An unsigned 64-bit counter. On the wire it is a CBOR unsigned integer; in JSON it is a decimal string.
+   */
+  start_value: string
+}
+/**
+ * Parameters of `agent.signal.set`.
+ */
+export interface AgentSignalSetParams {
+  /**
+   * The agents whose hooks the host takes a signal from, and the products it names in its own
+   * words.
+   */
+  agent: 'claude-code' | 'codex'
+  /**
+   * For `blocked` and `clear` and for no other state: a digest of the vendor's invocation
+   * identity where the hook's input gives one, and otherwise of the tool's name and input. The
+   * host keeps the digest and none of what it covers. The worker holds it in its memory only: it
+   * is not journaled and not sent to a client.
+   */
+  key: Digest256 | null
+  /**
+   * One KalaReach terminal session.
+   */
+  session_id: string
+  /**
+   * A 32-byte SHA-256 digest. On the wire it is a CBOR byte string; in JSON it is unpadded base64url.
+   */
+  source: string
+  /**
+   * What the agent says it is doing.
+   */
+  state: 'working' | 'blocked' | 'done' | 'idle' | 'clear'
+}
+/**
+ * The result of `agent.signal.set`.
+ */
+export interface AgentSignalSetResult {
+  /**
+   * What the host did.
+   */
+  outcome: 'applied' | 'ignored'
+}
+/**
  * Parameters of `agent.snapshot`.
  */
 export interface AgentSnapshotParams {
@@ -6414,7 +6539,7 @@ export interface QuestionSource {
    * less bound, and it is recorded so a reader can tell which evidence was available.
    */
   launch_channel: boolean
-  process: ProcessStartIdentity
+  process: ProcessStartIdentity1
   /**
    * True when the process is inside the session's own ownership boundary, as the kernel
    * reports it. This is what admits a source.
@@ -6424,7 +6549,7 @@ export interface QuestionSource {
 /**
  * The process the kernel reports on the other end of the socket, with its start value.
  */
-export interface ProcessStartIdentity {
+export interface ProcessStartIdentity1 {
   /**
    * An unsigned 64-bit counter. On the wire it is a CBOR unsigned integer; in JSON it is a decimal string.
    */
@@ -7292,6 +7417,7 @@ export interface AttentionItem {
     | 'attention.receipt_uncertain'
     | 'attention.receipts_gap'
     | 'attention.automation_notice'
+    | 'attention.agent_waiting'
   /**
    * The session it belongs to, when it belongs to one.
    */
@@ -9258,7 +9384,7 @@ export interface LaneLaunch {
  */
 export interface WorkerRendezvous {
   boot_identity: BootIdentity2
-  process_start_identity: ProcessStartIdentity1
+  process_start_identity: ProcessStartIdentity2
   /**
    * The reservation this worker was started for.
    */
@@ -9293,7 +9419,7 @@ export interface BootIdentity2 {
  * The worker's own process identity, which the controller compares with what the launcher
  * reported and with the connecting peer.
  */
-export interface ProcessStartIdentity1 {
+export interface ProcessStartIdentity2 {
   /**
    * An unsigned 64-bit counter. On the wire it is a CBOR unsigned integer; in JSON it is a decimal string.
    */
@@ -9656,7 +9782,7 @@ export interface WorkerReady {
    * that starts again reads every worker it adopts as not known until that worker starts again.
    */
   gateway_peer_check?: GatewayPeerCheck | null
-  root_process: ProcessStartIdentity2
+  root_process: ProcessStartIdentity3
   session: SessionSummary
   /**
    * One KalaReach terminal session.
@@ -9686,7 +9812,7 @@ export interface Dimensions3 {
 /**
  * The root shell's process identity.
  */
-export interface ProcessStartIdentity2 {
+export interface ProcessStartIdentity3 {
   /**
    * An unsigned 64-bit counter. On the wire it is a CBOR unsigned integer; in JSON it is a decimal string.
    */
@@ -9779,7 +9905,7 @@ export interface SessionSummary {
   /**
    * The root shell's process identity while the session is running.
    */
-  root_process: ProcessStartIdentity4 | null
+  root_process: ProcessStartIdentity5 | null
   /**
    * The session epoch, fixed at 1 in protocol version 1.
    */
@@ -9886,7 +10012,7 @@ export interface TerminatedProcess {
    * True when the process needed forced termination after the grace period.
    */
   forced: boolean
-  identity: ProcessStartIdentity3
+  identity: ProcessStartIdentity4
   /**
    * The executable name, for diagnostics.
    */
@@ -9895,7 +10021,7 @@ export interface TerminatedProcess {
 /**
  * The process and its start identity, so a reused identifier is not mistaken for it.
  */
-export interface ProcessStartIdentity3 {
+export interface ProcessStartIdentity4 {
   /**
    * An unsigned 64-bit counter. On the wire it is a CBOR unsigned integer; in JSON it is a decimal string.
    */
@@ -9979,7 +10105,7 @@ export interface SessionEnvironmentSources {
  * unrelated program within milliseconds of the original exiting, so the host never terminates,
  * adopts or trusts a process on its identifier alone.
  */
-export interface ProcessStartIdentity4 {
+export interface ProcessStartIdentity5 {
   /**
    * An unsigned 64-bit counter. On the wire it is a CBOR unsigned integer; in JSON it is a decimal string.
    */
@@ -10019,7 +10145,7 @@ export interface WorkerVerifyProof {
    * The endpoint the challenge arrived on.
    */
   endpoint: string
-  process_start_identity: ProcessStartIdentity5
+  process_start_identity: ProcessStartIdentity6
   protocol_version: ProtocolVersion4
   /**
    * The session epoch, fixed at 1 in protocol version 1.
@@ -10054,7 +10180,7 @@ export interface BootIdentity3 {
  * unrelated program within milliseconds of the original exiting, so the host never terminates,
  * adopts or trusts a process on its identifier alone.
  */
-export interface ProcessStartIdentity5 {
+export interface ProcessStartIdentity6 {
   /**
    * An unsigned 64-bit counter. On the wire it is a CBOR unsigned integer; in JSON it is a decimal string.
    */
@@ -17602,7 +17728,7 @@ export interface SessionSummary1 {
   /**
    * The root shell's process identity while the session is running.
    */
-  root_process: ProcessStartIdentity4 | null
+  root_process: ProcessStartIdentity5 | null
   /**
    * The session epoch, fixed at 1 in protocol version 1.
    */
@@ -21176,6 +21302,7 @@ export interface MethodEntry {
     | 'question.read_own'
     | 'question.cancel_own'
     | 'alert.create'
+    | 'agent.signal.set'
     | 'question.read'
     | 'question.answer'
     | 'question.cancel'
@@ -28201,7 +28328,7 @@ export interface QuestionSource1 {
    * less bound, and it is recorded so a reader can tell which evidence was available.
    */
   launch_channel: boolean
-  process: ProcessStartIdentity
+  process: ProcessStartIdentity1
   /**
    * True when the process is inside the session's own ownership boundary, as the kernel
    * reports it. This is what admits a source.
@@ -28685,7 +28812,7 @@ export interface QuestionSource2 {
    * less bound, and it is recorded so a reader can tell which evidence was available.
    */
   launch_channel: boolean
-  process: ProcessStartIdentity
+  process: ProcessStartIdentity1
   /**
    * True when the process is inside the session's own ownership boundary, as the kernel
    * reports it. This is what admits a source.
@@ -30107,7 +30234,7 @@ export interface RootEditorEnterParams {
    * The revision of this reader inside that prompt.
    */
   reader_revision: string
-  root_process: ProcessStartIdentity6
+  root_process: ProcessStartIdentity7
   /**
    * One KalaReach terminal session.
    */
@@ -30171,7 +30298,7 @@ export interface PendingReaderInput {
  * unrelated program within milliseconds of the original exiting, so the host never terminates,
  * adopts or trusts a process on its identifier alone.
  */
-export interface ProcessStartIdentity6 {
+export interface ProcessStartIdentity7 {
   /**
    * An unsigned 64-bit counter. On the wire it is a CBOR unsigned integer; in JSON it is a decimal string.
    */
@@ -30232,7 +30359,7 @@ export interface EditorFence {
    * The reader revision inside that prompt.
    */
   reader_revision: string
-  root_process: ProcessStartIdentity7
+  root_process: ProcessStartIdentity8
 }
 /**
  * A process and the kernel's record of when it started.
@@ -30241,7 +30368,7 @@ export interface EditorFence {
  * unrelated program within milliseconds of the original exiting, so the host never terminates,
  * adopts or trusts a process on its identifier alone.
  */
-export interface ProcessStartIdentity7 {
+export interface ProcessStartIdentity8 {
   /**
    * An unsigned 64-bit counter. On the wire it is a CBOR unsigned integer; in JSON it is a decimal string.
    */
@@ -30734,6 +30861,7 @@ export interface ServiceRequestPayload {
     | 'question.read_own'
     | 'question.cancel_own'
     | 'alert.create'
+    | 'agent.signal.set'
     | 'question.read'
     | 'question.answer'
     | 'question.cancel'
@@ -31113,7 +31241,7 @@ export interface SessionSummary2 {
   /**
    * The root shell's process identity while the session is running.
    */
-  root_process: ProcessStartIdentity4 | null
+  root_process: ProcessStartIdentity5 | null
   /**
    * The session epoch, fixed at 1 in protocol version 1.
    */
@@ -31287,7 +31415,7 @@ export interface SessionSummary3 {
   /**
    * The root shell's process identity while the session is running.
    */
-  root_process: ProcessStartIdentity4 | null
+  root_process: ProcessStartIdentity5 | null
   /**
    * The session epoch, fixed at 1 in protocol version 1.
    */
@@ -31585,7 +31713,7 @@ export interface SessionExternalStartResult {
    * The base name of its executable, at most [`MAX_EXTERNAL_NAME_BYTES`] bytes.
    */
   name: string
-  process: ProcessStartIdentity8
+  process: ProcessStartIdentity9
   /**
    * One KalaReach terminal session.
    */
@@ -31598,7 +31726,7 @@ export interface SessionExternalStartResult {
  * unrelated program within milliseconds of the original exiting, so the host never terminates,
  * adopts or trusts a process on its identifier alone.
  */
-export interface ProcessStartIdentity8 {
+export interface ProcessStartIdentity9 {
   /**
    * An unsigned 64-bit counter. On the wire it is a CBOR unsigned integer; in JSON it is a decimal string.
    */
@@ -31783,8 +31911,8 @@ export interface SessionProcess {
    * Its parent when it was read, as an identity, for a running row whose parent the platform
    * gives. Null for every other row.
    */
-  parent: ProcessStartIdentity4 | null
-  process: ProcessStartIdentity9
+  parent: ProcessStartIdentity5 | null
+  process: ProcessStartIdentity10
   /**
    * What it is to the session.
    */
@@ -31801,7 +31929,7 @@ export interface SessionProcess {
  * unrelated program within milliseconds of the original exiting, so the host never terminates,
  * adopts or trusts a process on its identifier alone.
  */
-export interface ProcessStartIdentity9 {
+export interface ProcessStartIdentity10 {
   /**
    * An unsigned 64-bit counter. On the wire it is a CBOR unsigned integer; in JSON it is a decimal string.
    */
@@ -32092,7 +32220,7 @@ export interface SessionSummary4 {
   /**
    * The root shell's process identity while the session is running.
    */
-  root_process: ProcessStartIdentity4 | null
+  root_process: ProcessStartIdentity5 | null
   /**
    * The session epoch, fixed at 1 in protocol version 1.
    */
@@ -35655,7 +35783,7 @@ export interface WorkerDescriptor {
    * One installed OS, distribution or container environment and OS user.
    */
   environment_id: string
-  process_start_identity: ProcessStartIdentity10
+  process_start_identity: ProcessStartIdentity11
   protocol_version: ProtocolVersion8
   /**
    * A UTC timestamp in milliseconds, as a decimal string in JSON.
@@ -35702,7 +35830,7 @@ export interface BootIdentity9 {
  * unrelated program within milliseconds of the original exiting, so the host never terminates,
  * adopts or trusts a process on its identifier alone.
  */
-export interface ProcessStartIdentity10 {
+export interface ProcessStartIdentity11 {
   /**
    * An unsigned 64-bit counter. On the wire it is a CBOR unsigned integer; in JSON it is a decimal string.
    */
