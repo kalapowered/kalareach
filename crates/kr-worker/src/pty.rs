@@ -1270,13 +1270,17 @@ mod tests {
             .push(("HOME".to_owned(), home.display().to_string()));
         let mut pty = Pty::open(Dimensions::new(80, 24)).expect("opens");
         let told = std::cell::Cell::new(None);
-        let mut shell = pty
-            .launch(&command, |named_is_there| {
-                told.set(Some(named_is_there));
-                Ok(())
-            })
-            .expect("launches");
-        shell.wait().expect("the shell ends");
+        let started = pty.launch(&command, |named_is_there| {
+            told.set(Some(named_is_there));
+            Ok(())
+        });
+        assert!(
+            started.is_ok(),
+            "a start held to no chain is not refused for a directory that is not there: {:?}",
+            started.as_ref().err()
+        );
+        let mut shell = started.expect("launches");
+        ends_within_its_bound(&mut shell);
         assert_eq!(told.get(), Some(false));
         assert!(
             home.join("ran-here").exists(),
