@@ -37,7 +37,8 @@ const SHORT: Record<FailureKind, string | ((context: Context) => string) | null>
   device_tries_used: 'This code has been tried five times on this phone. Ask your computer for a new one.',
   service_unreachable: "The pairing service could not be reached. Check this phone's connection.",
   service_not_pairing: 'That service does not offer pairing.',
-  no_host_answered: 'No computer answered for this code. Check the code, and that your computer is online.',
+  no_host_answered:
+    'No computer answered for this code. Check the code, and that your computer is online. A code lasts five minutes.',
   not_authenticated: 'That code did not work. Check it on your computer.',
   host_tries_used: null,
   expired: 'The invitation has expired. Ask your computer for a new one.',
@@ -53,8 +54,10 @@ const SHORT: Record<FailureKind, string | ((context: Context) => string) | null>
     spent
       ? `The pairing service is busy.${NO_LONGER_USED} Ask your computer for a new one in about ${wait}.`
       : `The pairing service is busy. Try again in about ${wait}.`,
-  relay_fault: ({ spent }) =>
-    `The pairing service could not take this pairing now. Your computer is not at fault.${spent ? NO_LONGER_USED : ''}`,
+  relay_fault: ({ spent, wait }) =>
+    spent
+      ? `The pairing service could not take this pairing now. Your computer is not at fault.${NO_LONGER_USED} Ask your computer for a new one in about ${wait}.`
+      : `The pairing service could not take this pairing now. Your computer is not at fault. Try again in about ${wait}.`,
   release_skew: ({ spent }) =>
     `This version of KalaReach is not supported by the pairing service. Update it on this phone.${spent ? NO_LONGER_USED : ''}`,
   host_mismatch: null,
@@ -68,9 +71,12 @@ const SHORT: Record<FailureKind, string | ((context: Context) => string) | null>
     reading === 'photo' ? 'That picture could not be opened.' : 'The camera could not be started.',
   store_failed: null,
   approval_unknown: null,
-  pairing_removed: null,
-  newer_pairing_started: null,
-  paired_again: null
+  pairing_removed:
+    'The pairing was removed from this phone before it finished, so this phone is not paired. Pair again to use it.',
+  newer_pairing_started:
+    'A newer pairing was started on this phone before this one finished, so this one was not saved. Finish the newer pairing, or pair again.',
+  paired_again:
+    'This phone was paired with your computer again before this pairing finished, so this one was not saved. The newer pairing is in use.'
 }
 
 /** What the first launch shows of one failure. */
