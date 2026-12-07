@@ -35,28 +35,6 @@ export function whoAsks(facts: CardFacts): string {
   return facts.agent === null ? facts.computer : `${facts.agent} · ${facts.computer}`
 }
 
-/** What the item asks, as its card says it. */
-export function requestOf(facts: CardFacts): {
-  /** The line before a command, when there is one. */
-  readonly lead: string | null
-  /** A command, for the code box. */
-  readonly command: string | null
-  /** The host's own words, when the item has no command to show. */
-  readonly words: string
-} {
-  const { item, title } = facts.entry.row
-  if (item.rule === 'attention.pending_approval' && item.summary !== null) {
-    // The host's line reads "<agent> asks to run <command>": the command is shown once, as code.
-    const asked = /^.+? asks to run (.+)$/s.exec(item.summary)
-    return {
-      lead: `${facts.agent ?? 'The agent'} wants to run`,
-      command: asked?.[1] ?? item.summary,
-      words: title
-    }
-  }
-  return { lead: null, command: null, words: title }
-}
-
 /** The facts that every card and line carries for a test or a screen reader to find it by. */
 function marks(facts: CardFacts): Record<string, string> {
   const { item, kind } = facts.entry.row
@@ -78,7 +56,6 @@ export function NeedsYouCard({
   readonly minTarget: number
   readonly onReview: () => void
 }): ReactNode {
-  const request = requestOf(facts)
   return (
     // A tap anywhere on the card is Review. The keyboard and a screen reader use the control.
     <article
@@ -94,16 +71,8 @@ export function NeedsYouCard({
         <span className="nu-wait">{describeElapsed(facts.waitingMs)}</span>
       </div>
       <p className="nu-who">{whoAsks(facts)}</p>
-      {request.command !== null ? (
-        <>
-          <p className="nu-ask">{request.lead}</p>
-          <pre className="nu-code">
-            <code>{request.command}</code>
-          </pre>
-        </>
-      ) : (
-        <p className="nu-ask">{request.words}</p>
-      )}
+      {/* The host's own words, as they arrive: what the request holds is read in the sheet. */}
+      <p className="nu-ask">{facts.entry.row.title}</p>
       <button
         type="button"
         className="btn nu-review"
@@ -128,7 +97,6 @@ export function NeedsYouLine({
   readonly minTarget: number
   readonly onReview: () => void
 }): ReactNode {
-  const request = requestOf(facts)
   return (
     <button
       type="button"
@@ -144,7 +112,7 @@ export function NeedsYouLine({
         {facts.session}
         <span className="nu-line-where"> · {facts.computer}</span>
       </span>
-      <span className="nu-line-ask">{request.command ?? request.words}</span>
+      <span className="nu-line-ask">{facts.entry.row.title}</span>
       <span className="nu-wait">{describeElapsed(facts.waitingMs)}</span>
     </button>
   )
