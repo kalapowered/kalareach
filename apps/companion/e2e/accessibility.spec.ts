@@ -371,7 +371,6 @@ async function pressPage(
 ): Promise<void> {
   if (options.scale !== undefined) await withTextScale(page, options.scale)
   await openSession(page, surface, options.width)
-  await page.getByRole('button', { name: 'Attach a photo or file' }).click()
   // A style that moves a line's words is in the page before the messages, as the harness page has its own: the page measures
   // the room of a link where its words lie when it is shown, and a case that moves them afterwards leaves the room stale.
   if (options.style !== undefined) await page.addStyleTag({ content: options.style })
@@ -630,7 +629,6 @@ const SHORT_BESIDE_CONTROL = '[i](https://example.org/short-above)\n\n![a pictur
 /** Opens the Terminal view of a session whose terminal has ended: the page offers "Attach again". */
 async function endedTerminal(page: Page, surface: 'ios' | 'android'): Promise<void> {
   await openSession(page, surface)
-  await page.getByRole('button', { name: 'Attach a photo or file' }).click()
   await page.getByRole('tab', { name: 'Terminal' }).click()
   await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
   await page.evaluate(() => {
