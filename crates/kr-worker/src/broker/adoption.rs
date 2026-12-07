@@ -294,8 +294,14 @@ impl Adoptions {
 
     /// Has the producer of the session's application follow every look this set's watch takes.
     #[must_use]
-    pub fn following(mut self, producer: Arc<crate::application::Producer>) -> Self {
-        self.following = Some(Mutex::new(crate::application::Following::new(producer)));
+    pub fn following(
+        mut self,
+        producer: Arc<crate::application::Producer>,
+        agents: Arc<crate::signals::Agents>,
+    ) -> Self {
+        self.following = Some(Mutex::new(crate::application::Following::new(
+            producer, agents,
+        )));
         self
     }
 
