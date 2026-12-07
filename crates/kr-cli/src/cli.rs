@@ -1564,6 +1564,15 @@ pub enum HostCommand {
     /// writes the file where HOME (and XDG_CONFIG_HOME on Linux) point in the shell that runs it,
     /// and the item keeps that shell's runtime and state directories.
     LoginItem(LoginItemArguments),
+    /// Show, turn on or turn off lingering for your user on Linux: the setting that keeps your
+    /// service manager, and so a daemon started at boot, running while you are signed out.
+    ///
+    /// With no option it shows the setting and whether this command turned it on. `--enable` runs
+    /// `loginctl enable-linger` for your own user, with no `sudo`, and records that it changed the
+    /// setting from off to on; where the system refuses it changes nothing and prints the command
+    /// for an administrator. `--disable` turns it off only where that record says this command
+    /// turned it on, and otherwise changes nothing. Refused for root.
+    Linger(LingerArguments),
     /// Show or choose how `kr new` starts this environment's control daemon when none is running.
     Startup(StartupArguments),
     /// Ask this installation's control daemon to stop, wait until it has ended, and say what that
@@ -1969,6 +1978,12 @@ pub struct StartupArguments {
     /// kr wrote is removed, and a daemon that is running keeps running.
     #[arg(long, conflicts_with = "set")]
     pub clear: bool,
+    /// With `--set service`: also have the user's service manager start the daemon when that
+    /// manager starts, which is at boot where lingering is on and at login otherwise. Linux only.
+    /// It is refused for root, and where the host keeps its keys in the system's keyring or has
+    /// not chosen where yet. `--clear`, or `--set service` without this, takes it back.
+    #[arg(long, requires = "set")]
+    pub boot: bool,
 }
 
 /// `kr host descriptions`.
@@ -2090,6 +2105,17 @@ pub struct LoginItemStart {
     /// refused.
     #[arg(long)]
     pub environment: String,
+}
+
+/// `kr host linger`.
+#[derive(Args)]
+pub struct LingerArguments {
+    /// Turn lingering on for your user, where it is off.
+    #[arg(long, conflicts_with = "disable")]
+    pub enable: bool,
+    /// Turn lingering off, only where this command turned it on.
+    #[arg(long)]
+    pub disable: bool,
 }
 
 /// `kr host power`.
