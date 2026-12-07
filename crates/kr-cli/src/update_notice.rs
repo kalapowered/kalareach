@@ -295,7 +295,7 @@ mod tests {
     use std::time::Instant;
 
     use kr_ipc::paths::{HostPaths, write_owner_only_file};
-    use kr_protocol::hostinfo::configuration::{ConfigurationDocument, UpdateCheck};
+    use kr_protocol::hostinfo::configuration::{ConfigurationDocument, UpdateCheck, UpdatePolicy};
     use kr_protocol::scalars::Nullable;
 
     use super::*;
@@ -452,6 +452,56 @@ mod tests {
         assert!(!variable_stops(Some(&OsString::from("0"))));
         assert!(!variable_stops(Some(&OsString::new())));
         assert!(variable_stops(Some(&OsString::from("1"))));
+    }
+
+    /// KR-REQ-26.09: a kept configuration document of version 6 whose `updates` section has no
+    /// `check` member, as every document written before the member existed, reads, and the read of
+    /// the pointer follows the default: it is made once the person was told.
+    #[test]
+    fn a_kept_document_whose_updates_section_has_no_check_member_reads_by_default() {
+        let standin = Standin::start();
+        let places = served(&standin, 5);
+        let (_temp, paths) = host(|document| {
+            document.updates.policy = Nullable::some(UpdatePolicy::Manual);
+        });
+        let environment = paths.environment(paths.open_environment_id().expect("an environment"));
+        let path = crate::doctor::configuration::document_path(&environment);
+        let mut kept: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).expect("the document"))
+                .expect("a document");
+        assert_eq!(
+            kept["version"], 6,
+            "a document of the version this release writes"
+        );
+        let updates = kept["updates"]
+            .as_object_mut()
+            .expect("the updates section");
+        updates.remove("check");
+        assert!(
+            !updates.contains_key("check"),
+            "the section is as it was before the member"
+        );
+        write_owner_only_file(&path, kept.to_string().as_bytes()).expect("the document");
+
+        let loaded = crate::doctor::configuration::load(&environment);
+        assert!(!loaded.fails_closed(), "the document reads");
+        let document = loaded.document.expect("a document");
+        assert_eq!(document.updates.policy(), Some(UpdatePolicy::Manual));
+        assert!(
+            document.updates.check_is_on(),
+            "no member is the default, which is a read once a day"
+        );
+
+        told(&paths);
+        let lines = after(
+            &paths,
+            &places,
+            &at_a_terminal(1_000),
+            Instant::now(),
+            &|| Some(1),
+        );
+        assert_eq!(standin.requests(), vec!["/tester/latest.json".to_owned()]);
+        assert_eq!(lines.len(), 1, "a newer release is out: one line");
     }
 
     /// KR-REQ-26.09: the pointer is read once a day, and the line says a release above the one that
