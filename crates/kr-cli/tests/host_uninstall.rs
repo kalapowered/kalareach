@@ -1,10 +1,11 @@
 //! `kr host uninstall`: what it removes, what it keeps and what it refuses.
 //!
 //! Every case works in a host tree of its own, whose home folder, state root and store lie inside
-//! the case's own temporary folder. The `kr` a case runs has that tree for its whole world, and a
-//! search path that holds nothing but the case's own stand-ins where a case needs any. No case
-//! reaches the machine's own service manager, login manager or files, and no case signals or ends
-//! a process: a program that a case starts ends by itself.
+//! the case's own temporary folder. The `kr` a case runs has that tree for its whole world, and one
+//! folder of the case's own as its whole search path, which holds recording stand-ins for every
+//! service manager program and nothing else. No case reaches the machine's own service manager,
+//! login manager or files, and no case signals or ends a process: a program that a case starts
+//! ends by itself.
 
 #![cfg(unix)]
 #![allow(dead_code, unused_imports)]
@@ -30,12 +31,119 @@ fn text(output: &Output) -> String {
     )
 }
 
-/// A host tree whose store holds one release that is current, and the home folder a `kr` of it
-/// is given.
+/// The stand-in for a program of a service manager or login manager that a `kr` can start by
+/// name, and for `sudo`: it records its call and refuses.
+const REFUSING: &str = r#"#!/bin/sh
+echo "@NAME@ $*" >> "@CALLS@"
+exit 1
+"#;
+
+/// The stand-in for `loginctl`: lingering is a word in a file.
+const LOGINCTL: &str = r#"#!/bin/sh
+echo "loginctl $*" >> "@CALLS@"
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --no-pager|--no-ask-password) shift ;;
+    *) break ;;
+  esac
+done
+case "$1" in
+  show-user) read -r value < "@LINGER@"; echo "$value"; exit 0 ;;
+  enable-linger) echo yes > "@LINGER@"; exit 0 ;;
+  disable-linger) echo no > "@LINGER@"; exit 0 ;;
+  *) exit 1 ;;
+esac
+"#;
+
+/// The programs the folder of a case holds: a stand-in for each program of a service manager or
+/// login manager that a `kr` can start by name, and for `sudo`. The stand-ins use only the
+/// shell's own commands, so the folder links no tool of the system.
+const STAND_INS: [&str; 4] = ["launchctl", "loginctl", "sudo", "systemctl"];
+
+/// The folder that is the whole search path of every `kr` a case starts, and what its stand-ins
+/// keep.
+struct Tools {
+    folder: PathBuf,
+    calls: PathBuf,
+    linger: PathBuf,
+}
+
+impl Tools {
+    /// Makes the folder and its stand-ins inside `root`.
+    fn made_in(root: &Path) -> Self {
+        use std::os::unix::fs::PermissionsExt as _;
+        let tools = Self {
+            folder: root.join("tools"),
+            calls: root.join("calls.log"),
+            linger: root.join("linger-setting"),
+        };
+        std::fs::create_dir_all(&tools.folder).expect("the tools folder");
+        std::fs::write(&tools.linger, "no\n").expect("the lingering setting");
+        for name in STAND_INS {
+            let template = if name == "loginctl" {
+                LOGINCTL
+            } else {
+                REFUSING
+            };
+            let text = template
+                .replace("@NAME@", name)
+                .replace("@CALLS@", &tools.calls.display().to_string())
+                .replace("@LINGER@", &tools.linger.display().to_string());
+            let file = tools.folder.join(name);
+            std::fs::write(&file, text).expect("a stand-in");
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755))
+                .expect("a mode");
+        }
+        tools
+    }
+
+    /// The names of what the folder holds, in order.
+    fn names(&self) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(&self.folder)
+            .expect("the tools folder")
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// Every call the stand-ins recorded, in order.
+    fn calls(&self) -> Vec<String> {
+        std::fs::read_to_string(&self.calls)
+            .unwrap_or_default()
+            .lines()
+            .map(|line| line.trim().to_owned())
+            .collect()
+    }
+
+    /// How many calls began with `start`.
+    fn called(&self, start: &str) -> usize {
+        self.calls()
+            .iter()
+            .filter(|line| line.starts_with(start))
+            .count()
+    }
+
+    /// Starts `program` by name with the folder as its whole search path.
+    fn call(&self, program: &str) -> std::io::Result<std::process::ExitStatus> {
+        Command::new(program)
+            .env_clear()
+            .env("PATH", &self.folder)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+    }
+}
+
+/// A host tree whose store holds one release that is current, the home folder a `kr` of it is
+/// given, and the folder that is the whole search path of every `kr` a case starts.
 struct World {
     host: Host,
     home: PathBuf,
     first: Assembled,
+    tools: Tools,
 }
 
 impl World {
@@ -47,7 +155,13 @@ impl World {
         let home = StartedEnvironment::within(host.tree.root())
             .home()
             .to_path_buf();
-        Self { host, home, first }
+        let tools = Tools::made_in(host.tree.root());
+        Self {
+            host,
+            home,
+            first,
+            tools,
+        }
     }
 
     /// The program of the release that is current, which holds its own release as it runs.
@@ -69,15 +183,25 @@ impl World {
         self.host.scratch("temporary")
     }
 
-    /// Runs `program` with `arguments` as the case's person, in the case's own temporary folder.
-    fn run(&self, program: &Path, arguments: &[&str]) -> Output {
+    /// A command that runs `program` with `arguments` as the case's person: the case's own
+    /// temporary folder, and the folder of stand-ins as the whole search path.
+    fn command(&self, program: &Path, arguments: &[&str]) -> Command {
         let mut command = self.host.command(program, arguments);
         command
+            .env("PATH", &self.tools.folder)
             .env("TMPDIR", self.temporary())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let child = command.spawn().expect("the program starts");
+        command
+    }
+
+    /// Runs `program` with `arguments` as the case's person, and ends it at five minutes.
+    fn run(&self, program: &Path, arguments: &[&str]) -> Output {
+        let child = self
+            .command(program, arguments)
+            .spawn()
+            .expect("the program starts");
         finish_within(child, Duration::from_secs(300))
     }
 
@@ -126,6 +250,36 @@ fn the_removers_run_in_the_order_of_the_design() {
 fn root_is_refused_before_anything_is_read() {
     assert!(refusal(true).is_some(), "root is refused");
     assert!(refusal(false).is_none(), "a user is not");
+}
+
+/// every `kr` a case starts has the case's own folder as its whole search path: the folder holds
+/// the stand-ins of the service manager programs and nothing else, a call of one is recorded and
+/// refused, and a program of the system is not in reach.
+#[test]
+fn a_kr_of_a_case_reaches_only_the_stand_ins_of_the_service_managers() {
+    let world = World::new();
+    assert_eq!(world.tools.names(), STAND_INS);
+    let command = world.command(&World::loose_kr(), &["host", "uninstall"]);
+    let path = command
+        .get_envs()
+        .find(|(name, _)| *name == "PATH")
+        .and_then(|(_, value)| value);
+    assert_eq!(
+        path,
+        Some(world.tools.folder.as_os_str()),
+        "the folder is the whole search path"
+    );
+    let refused = world.tools.call("systemctl").expect("a stand-in starts");
+    assert!(
+        !refused.success(),
+        "a stand-in of a service manager refuses"
+    );
+    assert_eq!(world.tools.calls(), ["systemctl"]);
+    let missing = world
+        .tools
+        .call("ls")
+        .expect_err("a program of the system is not in reach");
+    assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
 }
 
 /// without `--yes` the plan is shown and nothing changes.
@@ -226,14 +380,8 @@ fn a_release_that_another_process_holds_stays_and_is_named() {
 #[test]
 fn a_second_run_finishes_what_a_run_that_could_not_hand_over_left() {
     let world = World::new();
-    let mut command = world
-        .host
-        .command(&world.installed_kr(), &["host", "uninstall", "--yes"]);
-    command
-        .env("TMPDIR", world.host.tree.root().join("no-such-folder"))
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    let mut command = world.command(&world.installed_kr(), &["host", "uninstall", "--yes"]);
+    command.env("TMPDIR", world.host.tree.root().join("no-such-folder"));
     let first = finish_within(command.spawn().expect("starts"), Duration::from_secs(300));
     assert!(!first.status.success(), "{}", text(&first));
     assert!(
@@ -334,6 +482,7 @@ fn a_package_managers_kr_runs_uninstall_as_itself() {
     let home = StartedEnvironment::within(host.tree.root())
         .home()
         .to_path_buf();
+    let tools = Tools::made_in(host.tree.root());
     let release = Assembled::at_this_level("0.1.0+aaaaaaaaaaaa", 1);
     let tree = host
         .scratch("Cellar")
@@ -348,6 +497,7 @@ fn a_package_managers_kr_runs_uninstall_as_itself() {
     );
     command
         .env("HOME", &home)
+        .env("PATH", &tools.folder)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
