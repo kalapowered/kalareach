@@ -1652,6 +1652,11 @@ pub fn named() -> Vec<Named> {
             "host",
             "the store of releases on a platform whose default state root holds it; its record is the store install-record, and roots/<digest>.root, roots/<digest>.registered (a command's roots) and roots/<digest>.document (an environment and a path, separated by a NUL byte) are frozen forms (two values separated by a NUL byte) that a change replaces with a file of another name; installer is one line naming the package manager that put the releases there, a file of its own so that the record is as an earlier release wrote it; channel/ holds the newest signed metadata that the update channel has served this host and latest_known_time.json, the latest time the update library saw, at most 16 files of at most 1 MiB, which a later read compares itself with so that a channel that serves older metadata is refused, and which a read replaces file by file only once the channel's root has been checked against the held one; automatic-update.log holds a line for each run of the automatic update, though a line is lost when two runs overlap, is emptied once it is over 1 MiB, and is read by nothing",
         ),
+        leaf(
+            StoreScope::StateRoot,
+            "host-linger",
+            "a marker that `kr host linger --enable` turned lingering on for the user, which `kr host linger --disable` reads before it turns it off; a file with one fixed line, and a reader that finds it absent or unreadable takes it as not there",
+        ),
         content(
             StoreScope::StateRoot,
             "run",
