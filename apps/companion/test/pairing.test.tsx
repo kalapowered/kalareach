@@ -723,6 +723,14 @@ describe('pairing with a host', () => {
     }
   })
 
+  // The computer's pairing screen names the built-in service and offers to change it, as it always did.
+  it('names the built-in service and offers to change it on a computer', async () => {
+    start()
+    await screen.findByRole('heading', { name: 'Pair with a host' })
+    expect(screen.queryByTestId('pairing-service')?.textContent).toBe('reach.kala.to')
+    expect(screen.queryByTestId('change-service')).not.toBeNull()
+  })
+
   // KR-REQ-10.18: the code entry's change action changes the rendezvous origin it names, before
   // an attempt starts.
   it('changes the service codes go through', async () => {
