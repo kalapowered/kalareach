@@ -39,6 +39,9 @@ enum Answers {
     Always(bool),
     /// Yes to a question that holds one of these words, and no to every other.
     YesTo(&'static [&'static str]),
+    /// Yes to a question that holds one of these words, and the answer a bare return gives to every
+    /// other.
+    YesToThenReturns(&'static [&'static str]),
 }
 
 /// The terminal and this program's own commands, recorded. The stand-in keeps a small world of
@@ -190,6 +193,10 @@ impl Surface for Stand {
             Answers::YesTo(words) => {
                 let text = question.to_string();
                 words.iter().any(|word| text.contains(word))
+            }
+            Answers::YesToThenReturns(words) => {
+                let text = question.to_string();
+                words.iter().any(|word| text.contains(word)) || default_yes
             }
         }
     }
@@ -1252,6 +1259,31 @@ fn power_changes_only_after_a_yes_and_to_the_chosen_value() {
         false,
     );
     assert_eq!(changes, [Call::PowerBattery]);
+}
+
+#[test]
+fn a_bare_return_at_the_battery_question_keeps_the_battery_out() {
+    let world = World::new();
+    let host = linux(&world, false, true);
+    let stand =
+        Stand::new(Answers::YesToThenReturns(&["Keep this computer awake"])).holding("daemon");
+    let _ = execute(
+        &host,
+        &only(&[Step::Power], false),
+        &stand,
+        &mut Record::default(),
+    );
+    let changes: Vec<Call> = stand
+        .calls()
+        .into_iter()
+        .filter(|call| matches!(call, Call::PowerMains | Call::PowerBattery))
+        .collect();
+    assert_eq!(
+        changes,
+        [Call::PowerMains],
+        "a bare return at the battery question set the power for battery too"
+    );
+    assert_eq!(stand.questions(), 2);
 }
 
 #[test]
