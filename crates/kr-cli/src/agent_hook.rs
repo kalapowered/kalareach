@@ -25,15 +25,10 @@
 //! `kr` reaches that notice.
 
 use std::collections::BTreeMap;
-use std::io::{Read as _, Write as _};
+use std::io::Read as _;
 use std::panic::AssertUnwindSafe;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
-
-#[cfg(unix)]
-use std::os::fd::AsFd as _;
-#[cfg(windows)]
-use std::os::windows::io::AsHandle as _;
 
 use clap::ValueEnum as _;
 use kr_ipc::install::Running;
@@ -263,7 +258,7 @@ fn take_over(named: Option<HookAgent>) -> ! {
     if !(start_watchdog(deadline) && start_writer(deadline, answer)) {
         // Without the threads the command has no bound: it gives the answer at once and does
         // nothing else.
-        say(NEUTRAL.text);
+        crate::output::write_through_a_copy(NEUTRAL.text);
         std::process::exit(i32::from(NEUTRAL.status));
     }
     // A panic says nothing anywhere: the one answer is all that the agent gets.
@@ -333,24 +328,10 @@ fn start_writer(deadline: Instant, answer: mpsc::Receiver<Ending>) -> bool {
                 .saturating_duration_since(Instant::now())
                 .saturating_sub(WRITE_ROOM);
             let ending = answer.recv_timeout(wait).unwrap_or(NEUTRAL);
-            say(ending.text);
+            crate::output::write_through_a_copy(ending.text);
             std::process::exit(i32::from(ending.status));
         })
         .is_ok()
-}
-
-/// Writes `text` to the standard output through a copy of its descriptor, which is blocking as the
-/// agent left it: the flags of the open output belong to the agent and to whatever shares it, and
-/// this never changes them.
-fn say(text: &[u8]) {
-    let output = std::io::stdout();
-    #[cfg(unix)]
-    let copy = output.as_fd().try_clone_to_owned();
-    #[cfg(windows)]
-    let copy = output.as_handle().try_clone_to_owned();
-    if let Ok(copy) = copy {
-        let _ = std::fs::File::from(copy).write_all(text);
-    }
 }
 
 /// The agent that a name on the command line stands for: `agent hook <name>`, as the operating
