@@ -333,7 +333,8 @@ main .sheet * {
   flex-shrink: 0;
   border: 1px solid transparent;
   border-radius: var(--radius-control);
-  background: var(--subtle);
+  /* The quiet secondary: a fill a little lighter than the hover's, so a hover reads as a step down. */
+  background: color-mix(in srgb, var(--subtle) 65%, var(--bg));
   color: var(--text);
   padding: 8px 14px;
   font-size: 0.75rem;
@@ -1302,7 +1303,7 @@ textarea::placeholder {
      background it was never chosen against, and the contrast would collapse. A control that is
      disabled, or inert for as long as an answer is awaited, answers no pointer. */
   .btn:hover:not(:disabled):not([aria-disabled='true']) {
-    background: color-mix(in srgb, var(--subtle), var(--text) 8%);
+    background: var(--subtle);
   }
 
   .btn-sage:hover:not(:disabled):not([aria-disabled='true']) {
