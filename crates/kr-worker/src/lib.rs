@@ -110,6 +110,7 @@ pub mod runtime;
 pub mod service;
 pub mod session;
 pub mod session_group;
+pub mod signals;
 pub mod snapshot;
 pub mod testing;
 pub mod trace;
