@@ -172,6 +172,10 @@ function start(): { controls: FakeHostControls } {
       <MobileApp surface="ios" storage={null} />
     </AppProvider>
   )
+  // The inbox opens on what waits for the person; these cases are about every kind of every host.
+  act(() => {
+    screen.getByRole('button', { name: 'All' }).click()
+  })
   return { controls }
 }
 
@@ -198,8 +202,9 @@ describe('the inbox of a phone paired with two hosts', () => {
     expect(decision).toHaveTextContent('Claude asks to push the release branch')
     // The row says which host and which of its sessions, and the tab counts what waits on the person
     // on every host.
-    expect(within(decision).getByText('laptop · Session 7')).toBeInTheDocument()
-    expect(rowsOf('studio')[0]).toHaveTextContent(/studio · /)
+    expect(within(decision).getByText('Session 7')).toBeInTheDocument()
+    expect(within(decision).getByText('laptop')).toBeInTheDocument()
+    expect(rowsOf('studio')[0]).toHaveTextContent(/studio/)
   })
 
   // KR-REQ-13.01: an unreachable host is drawn as out of contact, never as failed.
@@ -222,9 +227,9 @@ describe('the inbox of a phone paired with two hosts', () => {
     // What it last held is still listed, said to be from the read before.
     expect(contact).toHaveTextContent(/was read .* ago/)
     expect(rowsOf('laptop')).toHaveLength(2)
-    // It is counted as out of contact and not among the failures.
-    expect(screen.getByRole('button', { name: /^Out of contact \(\d+\)$/ })).toBeInTheDocument()
+    // It is drawn as out of contact and never among the failures.
     expect(contact).not.toHaveAttribute('data-kind', 'failed_action')
+    expect(contact).toHaveAttribute('data-tone', 'muted')
   })
 
   // KR-REQ-13.01: a host that answers and refuses is not out of contact. It is drawn as having
@@ -234,9 +239,6 @@ describe('the inbox of a phone paired with two hosts', () => {
     await waitFor(() => {
       expect(rowsOf('laptop')).toHaveLength(2)
     })
-    // The count of hosts out of contact, as it stands while the laptop answers: the host in use
-    // lists one of its own.
-    const outBefore = screen.getByRole('button', { name: /^Out of contact \(/ }).textContent
     find(controls, [
       refusingLaptop(
         receivedFailure({
@@ -258,13 +260,12 @@ describe('the inbox of a phone paired with two hosts', () => {
     expect(refusal).not.toHaveTextContent(/No contact/)
     expect(screen.queryByTestId('inbox-contact')).toBeNull()
     expect(refusal).toHaveTextContent('may still be running')
-    // Not counted as out of contact, and not among the failures. What the host held before it
+    // Not drawn as out of contact, and not among the failures. What the host held before it
     // refused is not listed: the host decided this phone is not shown its inbox.
-    expect(screen.getByRole('button', { name: /^Out of contact \(/ }).textContent).toBe(outBefore)
     expect(refusal).not.toHaveAttribute('data-kind', 'failed_action')
     expect(rowsOf('laptop')).toHaveLength(0)
-    // It hides what the host holds under every filter, so it is told under every filter.
-    await userEvent.setup().click(screen.getByRole('button', { name: /^Waiting for you \(/ }))
+    // It hides what the host holds in every view, so it is told in every view.
+    await userEvent.setup().click(screen.getByRole('button', { name: /^Needs you/ }))
     expect(screen.getByTestId('inbox-refusal')).toBeInTheDocument()
   })
 

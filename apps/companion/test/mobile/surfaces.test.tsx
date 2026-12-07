@@ -70,6 +70,11 @@ function declaredTarget(element: HTMLElement): { inline: number; block: number }
   }
 }
 
+/** The inbox opens on what waits for the person; this shows every kind the host holds. */
+async function showAll(): Promise<void> {
+  await userEvent.click(await screen.findByRole('button', { name: 'All' }))
+}
+
 describe('the inbox is the primary mobile surface (KR-REQ-13.01, 13.02)', () => {
   it('opens on the inbox with the four kinds apart', async () => {
     start('ios')
@@ -80,6 +85,7 @@ describe('the inbox is the primary mobile surface (KR-REQ-13.01, 13.02)', () => 
         })
       ).toBeInTheDocument()
     })
+    await showAll()
     for (const kind of ['pending_decision', 'failed_action', 'awaiting_review', 'disconnected']) {
       expect(document.querySelector(`[data-kind="${kind}"]`)).not.toBeNull()
     }
@@ -169,6 +175,7 @@ describe('an inbox that holds an item whose upstream result is unknown', () => {
         <Inbox surface="ios" onOpenSession={() => undefined} />
       </AppProvider>
     )
+    await showAll()
     const row = await waitFor(() => {
       const found = document.querySelector(`[data-attention="${UNKNOWN_KEY}"]`)
       if (!found) throw new Error('no row yet')
@@ -228,6 +235,7 @@ describe('an inbox that holds an item for action results that cannot be read', (
         <Inbox surface="ios" onOpenSession={() => undefined} />
       </AppProvider>
     )
+    await showAll()
     const row = await waitFor(() => {
       const found = document.querySelector(`[data-attention="${GAP_KEY}"]`)
       if (!found) throw new Error('no row yet')
@@ -257,12 +265,12 @@ describe('touch targets and accessible names (KR-REQ-13.06, 13.19, KR-ACC-020)',
         expect(declared.inline).toBeGreaterThanOrEqual(minimum)
         expect(declared.block).toBeGreaterThanOrEqual(minimum)
       }
-      const row = await waitFor(() => {
-        const found = document.querySelector('[data-kind="pending_decision"]')
-        if (!found) throw new Error('no row yet')
+      const review = await waitFor(() => {
+        const found = document.querySelector('[data-review]')
+        if (!found) throw new Error('no card yet')
         return found as HTMLElement
       })
-      expect(declaredTarget(row).block).toBeGreaterThanOrEqual(minimum)
+      expect(declaredTarget(review).block).toBeGreaterThanOrEqual(minimum)
     })
   }
 
@@ -276,6 +284,7 @@ describe('touch targets and accessible names (KR-REQ-13.06, 13.19, KR-ACC-020)',
 
   it('reads a row as its kind, its title, where it is and what it says', async () => {
     start('ios')
+    await showAll()
     const row = await screen.findByRole('button', {
       name: /Did not finish\. pnpm build ended with status 1\. A command ended with a failure\. Session 2\./
     })
@@ -971,6 +980,7 @@ describe('the shell and the inbox read once they are listening (KR-REQ-13.02)', 
 
   /** Waits for the inbox to show what a read answered. */
   async function inboxRead(controls: FakeHostControls): Promise<void> {
+    await showAll()
     await waitFor(() => {
       expect(shows(controls, 'attention.command_failed')).toBe(true)
     })
