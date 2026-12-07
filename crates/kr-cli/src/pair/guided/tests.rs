@@ -62,6 +62,8 @@ struct Recorded {
     withdraw_fails: bool,
     /// Whether the note of an invitation cannot be written.
     note_fails: bool,
+    /// Whether the device that waits cannot be shown to the person.
+    show_fails: bool,
     /// The invitation the run has noted for a later run.
     noted: Option<InvitationId>,
     /// The invitations issued, in order.
@@ -89,6 +91,7 @@ fn recorded(script: Vec<Standing>, renewals: Vec<bool>) -> Recorded {
         commit_while_asked: false,
         withdraw_fails: false,
         note_fails: false,
+        show_fails: false,
         noted: None,
         issued: Vec::new(),
         issued_while_one_was_live: false,
@@ -176,6 +179,9 @@ impl Steps for Recorded {
 
     fn show_device(&mut self, _lines: &[Line]) -> Result<()> {
         self.calls.push(Call::Show);
+        if self.show_fails {
+            return Err(CliError::Other(shown!("the terminal could not be written")));
+        }
         Ok(())
     }
 
@@ -1178,5 +1184,41 @@ fn a_refusal_that_keeps_the_note_names_its_file_and_says_when_removing_it_is_saf
     assert!(
         words.contains("safe once kr pair cancel has run"),
         "{words}"
+    );
+}
+
+/// A device that cannot be shown to the person is never confirmed: the run ends with the failure
+/// before any confirmation, and its invitation stays open and noted for the next run.
+#[tokio::test]
+async fn a_device_that_cannot_be_shown_is_not_confirmed() {
+    let mut host = recorded(vec![Standing::Waiting(Vec::new())], vec![]);
+    host.show_fails = true;
+    let ended = drive(&mut host).await;
+    assert!(
+        host.confirms().is_empty(),
+        "a device that was not shown was confirmed: {:?}",
+        host.calls
+    );
+    assert_eq!(exit_of(&ended), Some(1), "{:?}", host.calls);
+    assert_eq!(
+        host.noted,
+        host.issued.first().copied(),
+        "the invitation stays noted: {:?}",
+        host.calls
+    );
+    assert_eq!(host.live, host.issued, "the invitation stays open");
+}
+
+/// The invitation that Ctrl-C at the value prompt leaves has a device that waits at it: a later run
+/// reads it as open, and asks, rather than as nothing open.
+#[test]
+fn a_noted_invitation_with_a_device_that_waits_is_open() {
+    let left = InvitationId::new(kr_ipc::new_uuid());
+    assert!(
+        matches!(
+            earlier_of(left, Ok(waiting_status("f3c146fd", "Kitchen Pixel"))),
+            Ok(Earlier::Open(held)) if held == left
+        ),
+        "a device waits at the invitation, so it is open"
     );
 }
