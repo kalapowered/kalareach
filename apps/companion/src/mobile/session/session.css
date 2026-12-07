@@ -60,13 +60,46 @@
 
 /*
  * Under the terminal the composer is the dock, which is as tall as it is and never scrolls: the
- * terminal has all the rest. The tray opens over the terminal's foot, so it must not be clipped.
+ * terminal has all the rest, down to its floor. Where the screen cannot hold the floor and the dock,
+ * the page scrolls rather than squeeze the dock into less room than it needs. The tray opens over
+ * the terminal's foot, so it must not be clipped.
  */
 .m-session[data-pane='terminal'] > .m-composer.ms-composer {
   display: block;
   overflow: visible;
   scroll-snap-type: none;
-  min-block-size: 0;
+  min-block-size: auto;
+}
+
+/*
+ * While a keyboard covers the session, the terminal has the room above it: the view switch takes no
+ * room (putting the keyboard away brings it back, and it shows while it holds the focus) and the dock
+ * lies against the terminal. The gaps between the rows move into the rows themselves, so a row with
+ * nothing in it takes no room.
+ */
+.m-session[data-keyboard][data-pane='terminal'] {
+  row-gap: 0;
+}
+
+.m-session[data-keyboard][data-pane='terminal'] .segmented:not(:focus-within) {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.m-session[data-keyboard][data-pane='terminal'] .ms-banners:not([data-count='0']) {
+  margin-block-end: var(--gap-3);
+}
+
+.m-session[data-keyboard][data-pane='terminal'] > .m-composer.ms-composer {
+  margin-block-start: var(--gap-3);
+}
+
+.m-session[data-keyboard][data-pane='terminal'] .ms-dock {
+  padding-block-start: 0;
 }
 
 /*
@@ -392,6 +425,13 @@
 .ms-tray-status p {
   margin: 0;
   line-height: 1.4;
+}
+
+/* What the tray tells is whole at any width and text size: a badge's words wrap inside the tray. */
+.ms-tray-status .badge {
+  max-inline-size: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 @keyframes ms-rise {
