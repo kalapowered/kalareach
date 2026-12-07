@@ -583,3 +583,34 @@ async fn looks_at_folders_hold_no_more_threads_than_the_bound() {
         "control: with the gate open a look answers"
     );
 }
+
+#[test]
+fn a_close_that_arrives_before_its_entry_is_applied_when_the_entry_is_made() {
+    let (probe, clock) = (Arc::new(FakeProbe::default()), TestClock::at(1_000));
+    let directory = tempfile::tempdir().expect("a directory");
+    let restore = Arc::new(Restore::open(
+        directory.path().join(RESTORE_FILE),
+        seams(&probe, &clock),
+    ));
+
+    // A shell that ended at once: its closure is recorded between the worker's report and the
+    // entry. One close was asked for, the other was not.
+    restore.closed(session(1), ClosureReason::CloseRequested, 500);
+    restore.closed(session(2), ClosureReason::RootExit, 600);
+    restore.created(session(1), Some("/work"));
+    restore.created(session(2), Some("/work"));
+    settled(&restore);
+
+    let listed = entries(&restore);
+    assert_eq!(
+        listed.len(),
+        1,
+        "a session closed on request is never listed"
+    );
+    assert_eq!(listed[0].session_id, session(2));
+    assert_eq!(
+        listed[0].closed_at_ms,
+        Some(600),
+        "the other waits its ten minutes"
+    );
+}

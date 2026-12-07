@@ -35,7 +35,7 @@ mod record;
 #[cfg(test)]
 mod cases;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -164,7 +164,14 @@ pub struct Restore {
 struct Inner {
     list: List,
     notice: Option<String>,
+    /// Closures that arrived before their session was on the list: a session whose shell ended
+    /// between the worker's report and the entry. The entry takes the closure when it is made.
+    early: BTreeMap<SessionId, (ClosureReason, u64)>,
 }
+
+/// How many early closures are held. A closure of a session that is never listed (a workflow
+/// node's) is held too, and the oldest goes first.
+const MOST_EARLY: usize = 256;
 
 impl Restore {
     /// Opens the list at `path`, or an empty list where there is none or it cannot be used.
@@ -196,7 +203,11 @@ impl Restore {
             clock: seams.clock,
             threads: Threads::new(seams.most_threads),
             read_bound_ms: seams.read_bound_ms,
-            inner: Mutex::new(Inner { list, notice }),
+            inner: Mutex::new(Inner {
+                list,
+                notice,
+                early: BTreeMap::new(),
+            }),
         }
     }
 
@@ -250,6 +261,10 @@ impl Restore {
             {
                 return;
             }
+            let early = inner.early.remove(&session_id);
+            if early.is_some_and(|(reason, _)| reason == ClosureReason::CloseRequested) {
+                return;
+            }
             if inner.list.entries.len() >= MAX_ENTRIES && !make_room(&mut inner.list) {
                 inner.notice = Some("the restore list is full".to_owned());
                 return;
@@ -260,7 +275,7 @@ impl Restore {
                 session_id,
                 order,
                 folder: None,
-                closed_at_ms: None,
+                closed_at_ms: early.map(|(_, closed_at_ms)| closed_at_ms),
                 state: State::Listed,
                 offered_at_ms: None,
             });
@@ -311,6 +326,10 @@ impl Restore {
             .iter()
             .position(|entry| entry.session_id == session_id && entry.state == State::Listed)
         else {
+            if inner.early.len() >= MOST_EARLY {
+                inner.early.pop_first();
+            }
+            inner.early.insert(session_id, (reason, closed_at_ms));
             return;
         };
         if reason == ClosureReason::CloseRequested {

@@ -424,6 +424,11 @@ async fn a_start_in_a_new_boot_freezes_the_list_once_and_after_the_closures() {
         closure_of(&host, with_a_worker).await.reason,
         ClosureReason::HostShutdown
     );
+    assert!(
+        after_the_closures.entries[0].closed_at_ms.is_some(),
+        "the closure was written before the freeze, so its time is on the entry"
+    );
+    assert!(after_the_closures.entries[1].closed_at_ms.is_none());
     let stopped = host.shut_down().await;
 
     // The daemon starts again in this boot, with a session this boot made on the list.
