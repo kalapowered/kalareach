@@ -14,12 +14,15 @@
 //! prints nothing.
 
 use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use kr_client::ProxyUrl;
 use kr_client::shown;
 use kr_client::shown::Shown;
+use kr_controller::service::net::platform_proxy::{PlatformSettings, System};
 use kr_ipc::paths::HostPaths;
+use kr_protocol::hostinfo::configuration::Loaded;
 use kr_protocol::update::ReleaseName;
 use serde::{Deserialize, Serialize};
 
@@ -32,7 +35,10 @@ pub const CHECK_KEY: &str = "updates.check";
 /// `0`.
 pub const CHECK_VARIABLE: &str = "KR_NO_UPDATE_CHECK";
 
-/// How long a read may take, from the start of the notice to its end.
+/// How long the notice may wait, from its start to its end: the machine's proxy settings, the
+/// client's set-up and the request all stand under this one deadline. What stands outside it is
+/// local and bounded: reading the configuration document and the record (a file of at most 4 KiB),
+/// taking the record's lock without waiting, and writing the record.
 const LIMIT: Duration = Duration::from_secs(2);
 
 /// How long a read is good for, in seconds.
@@ -46,6 +52,9 @@ const TOLD_FILE: &str = "told";
 
 /// The file that holds the last read.
 const LAST_FILE: &str = "last.json";
+
+/// The file whose lock keeps two commands from asking for the same day's read.
+const LOCK_FILE: &str = "last.lock";
 
 /// The most a file of the folder may hold.
 const FILE_LIMIT: u64 = 4096;
@@ -121,15 +130,61 @@ pub(crate) fn last_read(paths: &HostPaths) -> Option<Last> {
     serde_json::from_slice(&bytes).ok()
 }
 
-/// Remembers the last read. A record that cannot be written costs one more read the next time.
-fn remember(paths: &HostPaths, last: &Last) {
+/// The folder of the notice's files, made when it is not there.
+fn folder_of(paths: &HostPaths) -> Option<PathBuf> {
     let folder = paths.state_root().join(FOLDER);
-    let Ok(bytes) = serde_json::to_vec(last) else {
-        return;
-    };
-    if kr_ipc::paths::create_private_tree(paths.state_root(), &folder).is_ok() {
-        let _ = kr_ipc::paths::write_owner_only_file(&folder.join(LAST_FILE), &bytes);
+    kr_ipc::paths::create_private_tree(paths.state_root(), &folder).ok()?;
+    Some(folder)
+}
+
+/// Writes the record of the last read, whole and in one step, and says whether it stands.
+fn write_record(folder: &Path, last: &Last) -> bool {
+    serde_json::to_vec(last).is_ok_and(|bytes| {
+        kr_ipc::paths::write_owner_only_file(&folder.join(LAST_FILE), &bytes).is_ok()
+    })
+}
+
+/// Whether the record asks for a read: it is not there or does not read, it is a day old, or it is
+/// dated after `now`, as it is when the clock went back. A record that is dated after `now` makes
+/// one read, which writes `now` into it, and the commands after that find it fresh.
+fn is_due(kept: Option<&Last>, now: u64) -> bool {
+    kept.is_none_or(|last| last.asked > now || now - last.asked >= DAY)
+}
+
+/// Takes the day's read, when one is due, before any request is made. Returns the record as it
+/// stood, and whether this command may read.
+///
+/// The record that says `now` is written first, in one step, and under a lock that is taken
+/// without waiting and held only while the record is read again and written: of two commands at
+/// once one reserves and reads, and the other finds the lock held or the record fresh and makes no
+/// request. A record that cannot be written, or a lock that cannot be taken, means no request.
+fn reserve(paths: &HostPaths, now: u64) -> (Last, bool) {
+    let kept = last_read(paths);
+    if !is_due(kept.as_ref(), now) {
+        return (kept.unwrap_or_default(), false);
     }
+    let stood = kept.unwrap_or_default();
+    let Some(folder) = folder_of(paths) else {
+        return (stood, false);
+    };
+    let Ok(lock) = kr_ipc::paths::open_lock_file(&folder.join(LOCK_FILE)) else {
+        return (stood, false);
+    };
+    if lock.try_lock().is_err() {
+        return (stood, false);
+    }
+    // Under the lock: a command that held it before may have reserved the day already.
+    let kept = last_read(paths);
+    if !is_due(kept.as_ref(), now) {
+        return (kept.unwrap_or_default(), false);
+    }
+    let stood = kept.unwrap_or_default();
+    let reserved = Last {
+        asked: now,
+        ..stood.clone()
+    };
+    let written = write_record(&folder, &reserved);
+    (stood, written)
 }
 
 /// Whether the variable asks for no read: it is set to something, and the something is not `0`.
@@ -149,6 +204,8 @@ struct Facts {
     variable: Option<OsString>,
     /// The seconds since 1970 at this moment.
     now: u64,
+    /// Where the machine's proxy settings are read from, when the document asks for them.
+    settings: Arc<dyn PlatformSettings>,
 }
 
 impl Facts {
@@ -164,6 +221,7 @@ impl Facts {
             now: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |elapsed| elapsed.as_secs()),
+            settings: Arc::new(System),
         }
     }
 
@@ -178,10 +236,11 @@ impl Facts {
 
 /// Prints the notice, when there is one to print. Called once, after the command has ended.
 pub fn show() {
+    // The deadline starts here, before anything of the notice that can wait is made.
+    let started = Instant::now();
     let Some(locations) = pointer::locations() else {
         return;
     };
-    let started = Instant::now();
     let facts = Facts::of_this_process();
     if facts.is_silent() {
         return;
@@ -230,20 +289,15 @@ fn after(
     if !was_told(paths) {
         return Vec::new();
     }
-    let kept = last_read(paths);
-    let due = kept
-        .as_ref()
-        .is_none_or(|last| last.asked > facts.now || facts.now - last.asked >= DAY);
-    let mut last = kept.unwrap_or_default();
-    if due {
-        let proxy = crate::network::followed_proxy(
-            &kr_controller::service::net::platform_proxy::System,
-            &loaded,
+    // The day's read is reserved before the request: the record says `now` first.
+    let (mut last, reads) = reserve(paths, facts.now);
+    if reads {
+        let named = read(
+            locations,
+            loaded,
+            Arc::clone(&facts.settings),
+            started + LIMIT,
         );
-        let Ok(proxy) = proxy else {
-            return Vec::new();
-        };
-        let named = read(locations, proxy, LIMIT.saturating_sub(started.elapsed()));
         last = Last {
             asked: facts.now,
             release: named
@@ -252,7 +306,10 @@ fn after(
                 .or(last.release),
             sequence: named.map(|(_, sequence)| sequence).or(last.sequence),
         };
-        remember(paths, &last);
+        // The answer is kept when it can be: the reservation already holds the day.
+        if let Some(folder) = folder_of(paths) {
+            write_record(&folder, &last);
+        }
     }
     let named = last
         .release
@@ -269,13 +326,16 @@ fn after(
     }
 }
 
-/// Reads the pointer in this process, for no longer than `within`, and says the release and the
-/// sequence it names.
+/// Reads the pointer in this process, until `deadline` at the latest, and says the release and the
+/// sequence it names. The machine's proxy settings, the client's set-up and the request all stand
+/// under the deadline.
 fn read(
     locations: &Locations,
-    proxy: Option<ProxyUrl>,
-    within: Duration,
+    loaded: Loaded,
+    settings: Arc<dyn PlatformSettings>,
+    deadline: Instant,
 ) -> Option<(ReleaseName, u64)> {
+    let within = deadline.saturating_duration_since(Instant::now());
     if within.is_zero() {
         return None;
     }
@@ -284,11 +344,19 @@ fn read(
         .build()
         .ok()?;
     let named = runtime.block_on(async {
-        let client = pointer::pointer_client(proxy.as_ref(), (within, within)).ok()?;
-        tokio::time::timeout(within, pointer::fetch(&client, locations))
+        let work = async {
+            // The settings read blocks, so it runs on a thread of its own and is waited for here.
+            let proxy = tokio::task::spawn_blocking(move || {
+                crate::network::followed_proxy(settings.as_ref(), &loaded).ok()
+            })
+            .await
+            .ok()??;
+            let client = pointer::pointer_client(proxy.as_ref(), (within, within)).ok()?;
+            pointer::fetch(&client, locations).await.ok()
+        };
+        tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), work)
             .await
             .ok()?
-            .ok()
     });
     // A lookup that is still running is left to the end of the process, which is at hand.
     runtime.shutdown_background();
@@ -299,6 +367,7 @@ fn read(
 mod tests {
     use std::time::Instant;
 
+    use kr_controller::service::net::platform_proxy::Reading;
     use kr_ipc::paths::{HostPaths, write_owner_only_file};
     use kr_protocol::hostinfo::configuration::{ConfigurationDocument, UpdateCheck, UpdatePolicy};
     use kr_protocol::scalars::Nullable;
@@ -360,6 +429,25 @@ mod tests {
         places
     }
 
+    /// Machine settings that name no proxy.
+    struct Direct;
+
+    impl PlatformSettings for Direct {
+        fn read(&self) -> Reading {
+            Reading::NotRead
+        }
+    }
+
+    /// Machine settings whose store does not answer for four seconds.
+    struct Blocked;
+
+    impl PlatformSettings for Blocked {
+        fn read(&self) -> Reading {
+            std::thread::sleep(Duration::from_secs(4));
+            Reading::NotRead
+        }
+    }
+
     /// A run at a terminal, on `now`, that nothing stops.
     fn at_a_terminal(now: u64) -> Facts {
         Facts {
@@ -368,6 +456,7 @@ mod tests {
             is_the_update: false,
             variable: None,
             now,
+            settings: Arc::new(Direct),
         }
     }
 
@@ -585,7 +674,7 @@ mod tests {
         });
         let received = ended.recv_timeout(Duration::from_secs(8));
         let waited = started.elapsed();
-        assert!(waited < Duration::from_secs(4), "the read took {waited:?}");
+        assert!(waited < Duration::from_secs(3), "the read took {waited:?}");
         assert!(
             waited >= Duration::from_millis(1500),
             "the call came back after {waited:?}, before a read of a silent server could have ended"
@@ -600,5 +689,145 @@ mod tests {
         let last = last_read(&paths).expect("the record had been written when the call returned");
         assert_eq!(last.asked, 10_000);
         assert_eq!(last.release, None);
+    }
+
+    /// KR-REQ-26.09: the day's read is reserved before the request. A record that cannot be written
+    /// gives no request, in this command or in the next ones, and no line.
+    #[test]
+    fn a_record_that_cannot_be_written_means_no_request() {
+        let standin = Standin::start();
+        let places = served(&standin, 5);
+        let (_temp, paths) = host(|_| {});
+        told(&paths);
+        // A directory stands where the record goes, so that no record can be put there.
+        let folder = paths.state_root().join(FOLDER);
+        std::fs::create_dir_all(folder.join(LAST_FILE)).expect("a directory in the record's place");
+
+        for now in [1_000, 1_001, 1_000 + DAY + 5] {
+            let lines = after(
+                &paths,
+                &places,
+                &at_a_terminal(now),
+                Instant::now(),
+                &|| Some(1),
+            );
+            assert_eq!(lines.len(), 0, "a run at {now} said something");
+            assert_eq!(
+                standin.requests().len(),
+                0,
+                "a run at {now} made a request: {:?}",
+                standin.requests()
+            );
+        }
+    }
+
+    /// KR-REQ-26.09: of several commands that run at once, one asks for the day's read.
+    #[test]
+    fn commands_at_once_make_one_request() {
+        let standin = Standin::start();
+        let places = served(&standin, 5);
+        let (_temp, paths) = host(|_| {});
+        told(&paths);
+
+        let start = std::sync::Barrier::new(4);
+        let said: Vec<usize> = std::thread::scope(|scope| {
+            let runs: Vec<_> = (0..4)
+                .map(|_| {
+                    scope.spawn(|| {
+                        start.wait();
+                        after(
+                            &paths,
+                            &places,
+                            &at_a_terminal(10_000),
+                            Instant::now(),
+                            &|| Some(1),
+                        )
+                        .len()
+                    })
+                })
+                .collect();
+            runs.into_iter()
+                .map(|run| run.join().expect("a run"))
+                .collect()
+        });
+        assert_eq!(
+            standin.requests().len(),
+            1,
+            "four commands at once: {:?}",
+            standin.requests()
+        );
+        assert_eq!(said.len(), 4);
+        let last = last_read(&paths).expect("the record");
+        assert_eq!(last.asked, 10_000);
+        assert_eq!(last.sequence, Some(5));
+    }
+
+    /// KR-REQ-26.09: a clock that went back, so that the record is dated after the present, makes
+    /// one read, and the record then says the present time: the next command makes none.
+    #[test]
+    fn a_clock_that_went_back_makes_one_read_and_not_one_for_every_command() {
+        let standin = Standin::start();
+        let places = served(&standin, 5);
+        let (_temp, paths) = host(|_| {});
+        told(&paths);
+        let folder = folder_of(&paths).expect("the folder");
+        let ahead = Last {
+            asked: 9_000_000,
+            release: None,
+            sequence: None,
+        };
+        assert!(write_record(&folder, &ahead), "the record is written");
+
+        for now in [1_000, 1_001, 1_002] {
+            after(
+                &paths,
+                &places,
+                &at_a_terminal(now),
+                Instant::now(),
+                &|| Some(1),
+            );
+        }
+        assert_eq!(
+            standin.requests().len(),
+            1,
+            "one read for the record that is ahead: {:?}",
+            standin.requests()
+        );
+        assert_eq!(last_read(&paths).expect("the record").asked, 1_000);
+    }
+
+    /// KR-REQ-26.09: the machine's proxy settings stand under the deadline too: a store that does
+    /// not answer for four seconds costs the notice two, and no request is made.
+    #[test]
+    fn a_settings_store_that_does_not_answer_ends_at_the_deadline() {
+        let standin = Standin::start();
+        let places = served(&standin, 5);
+        let (_temp, paths) = host(|document| {
+            document.network.platform_proxy = Nullable::some(true);
+        });
+        told(&paths);
+
+        let (done, ended) = std::sync::mpsc::channel();
+        let case_paths = paths.clone();
+        let started = Instant::now();
+        std::thread::spawn(move || {
+            let mut facts = at_a_terminal(10_000);
+            facts.settings = Arc::new(Blocked);
+            let lines = after(&case_paths, &places, &facts, Instant::now(), &|| Some(1));
+            let _ = done.send(lines.len());
+        });
+        let received = ended.recv_timeout(Duration::from_secs(8));
+        let waited = started.elapsed();
+        assert!(
+            waited < Duration::from_secs(3),
+            "the notice took {waited:?}"
+        );
+        assert!(
+            waited >= Duration::from_millis(1500),
+            "the notice came back after {waited:?}, before the deadline"
+        );
+        assert_eq!(received.expect("the notice ended"), 0);
+        assert_eq!(standin.requests().len(), 0, "no request was made");
+        assert_eq!(last_read(&paths).expect("the record").asked, 10_000);
     }
 }
