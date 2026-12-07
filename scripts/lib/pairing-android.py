@@ -939,16 +939,16 @@ def a_host_that_refuses(phone: Phone, directory: Path, port: str) -> None:
         phone.shot("second-scanned-summary")
         phone.press("Pair")
         outcome = phone.wait(
-            lambda each: each == "Check this value on the host" or each.startswith("The invitation did not work"),
+            lambda each: each == "Verification value" or each.startswith("The invitation did not work"),
             "the value or a refusal",
             90,
         )
-        if outcome["label"] == "Check this value on the host":
+        if outcome["label"] == "Verification value":
             break
         opener = "Scan again"
     # Three scans that each ended in a refusal leave the screen on the refusal: it is named here, with
     # the screen, and not found out by the host's file that never comes.
-    phone.wait(lambda each: each == "Check this value on the host", "the second host's value", 90)
+    phone.wait(lambda each: each == "Verification value", "the second host's value", 90)
     wait_for_file(directory, "second-value.txt")
     host = read(directory, "second-value.txt").replace(" ", "")
     spelled = ", ".join(" ".join(group) for group in (host[:4], host[4:]))
@@ -1130,16 +1130,16 @@ def drive(adb: str, serial: str, directory: Path, shots: Path, port: str) -> Non
         phone.shot("scanned-summary")
         phone.press("Pair")
         outcome = phone.wait(
-            lambda each: each == "Check this value on the host" or each.startswith("The invitation did not work"),
+            lambda each: each == "Verification value" or each.startswith("The invitation did not work"),
             "the value or a refusal",
             90,
         )
-        if outcome["label"] == "Check this value on the host":
+        if outcome["label"] == "Verification value":
             break
         # The scanner read the picture of the changed secret that was on the wall before this one,
         # which the host refuses: a person scans again.
         opener = "Scan again"
-    phone.wait(lambda each: each == "Check this value on the host", "the value", 90)
+    phone.wait(lambda each: each == "Verification value", "the value", 90)
     wait_for_file(directory, "host-value.txt")
     host = read(directory, "host-value.txt").replace(" ", "")
     spelled = ", ".join(" ".join(group) for group in (host[:4], host[4:]))
@@ -1454,13 +1454,13 @@ def pair_by_scan(phone: Phone,directory: Path, picture: str, port: str, shot: st
         phone.shot(f"{shot}-scanned-summary")
         phone.press("Pair")
         outcome = phone.wait(
-            lambda each: each == "Check this value on the host"
+            lambda each: each == "Verification value"
             or each.startswith("The invitation did not work")
             or each == "Pairing did not finish",
             "the value or a refusal",
             90,
         )
-        if outcome["label"] == "Check this value on the host":
+        if outcome["label"] == "Verification value":
             break
         if outcome["label"] == "Pairing did not finish":
             # The camera still saw the picture of the host paired before: the phone says it is paired
@@ -1470,7 +1470,7 @@ def pair_by_scan(phone: Phone,directory: Path, picture: str, port: str, shot: st
             opener = "Scan code"
         else:
             opener = "Scan again"
-    phone.wait(lambda each: each == "Check this value on the host", "the value", 90)
+    phone.wait(lambda each: each == "Verification value", "the value", 90)
     wait_for_file(directory, value_file)
     host = read(directory, value_file).replace(" ", "")
     spelled = ", ".join(" ".join(group) for group in (host[:4], host[4:]))
