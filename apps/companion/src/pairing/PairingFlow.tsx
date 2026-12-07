@@ -635,7 +635,9 @@ export function PairingFlow({
       invitationLine: view.invitation ? invitationSummary(view.invitation, thisDevice, now) : null,
       workingLine: workingLine(view.state),
       stopControl,
-      stopWords,
+      // The screens drawn in place of the column keep the stop's words for as long as the stop has
+      // not answered: a page held for its answer has no other way to say why its control waits.
+      stopWords: stopping === null ? '' : stopping.late ? STOP_LATE_WORDS : STOPPING_WORDS,
       stopLineId: stopLine,
       serviceForm,
       closeServiceForm: () => {
