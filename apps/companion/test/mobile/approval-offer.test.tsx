@@ -126,7 +126,7 @@ describe.each(PLATFORMS)('the %s inbox sheet of an approval that cannot be answe
     start(surface, () => undefined)
     const approval = await openCard()
     await waitFor(() => {
-      expect(within(approval).getByRole('button', { name: 'Allow once' })).toBeEnabled()
+      expect(screen.getByRole('button', { name: 'Allow once' })).toBeEnabled()
     })
     expect(within(approval).queryByTestId('approval-offer')).toBeNull()
   })

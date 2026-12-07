@@ -13,6 +13,7 @@ import type { AttentionItem } from '@kalareach/protocol'
 import { AppProvider } from '../../src/app/state'
 import { fakeHost } from '../../src/host/fake'
 import type { ConnectionState, HostContact, HostPort, HostRow } from '../../src/host/port'
+import { kindOf } from '../../src/model/attention'
 import { MobileApp } from '../../src/mobile/MobileApp'
 import { Inbox } from '../../src/mobile/views/Inbox'
 import { KeptAnswers } from '../../src/views/Questions'
@@ -149,7 +150,10 @@ describe('what waits for the person is drawn as cards that answer nothing', () =
       </AppProvider>
     )
     await screen.findByTestId('needs-you-list')
-    expect(document.querySelector('[data-kind="failed_action"]')).toBeNull()
+    // A failed action needs the person, so it stands under the chip that lists what needs them.
+    const needing = document.querySelector('[data-kind="failed_action"]')
+    expect(needing).not.toBeNull()
+    expect(needing).toHaveTextContent('Did not finish')
     await userEvent.click(screen.getByRole('button', { name: 'All' }))
     const failed = document.querySelector('[data-kind="failed_action"]')
     expect(failed).not.toBeNull()
@@ -164,8 +168,9 @@ describe('a host that cannot be reached', () => {
     controls.setHostInUse({ kind: 'paired', reference: STUDIO.reference, name: 'studio' })
     controls.setInboxHosts([])
     controls.setOtherHosts([])
+    // The host holds no failed action of its own, so a failed item that stands could only be the loss.
     render(
-      <AppProvider port={port}>
+      <AppProvider port={withItems(port, (items) => items.filter((each) => kindOf(each) !== 'failed_action'))}>
         <MobileApp surface="ios" storage={null} />
       </AppProvider>
     )
@@ -404,7 +409,7 @@ describe('answers kept on this device', () => {
     act(() => {
       controls.questions.setReachable(false)
     })
-    await userEvent.click(within(question).getByRole('button', { name: 'Send answer' }))
+    await userEvent.click(within(screen.getByTestId('needs-you-foot')).getByRole('button', { name: 'Send answer' }))
     await waitFor(() => {
       expect(document.querySelector('[data-testid="kept-answers"]')).not.toBeNull()
     })
