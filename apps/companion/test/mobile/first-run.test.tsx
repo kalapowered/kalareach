@@ -418,6 +418,26 @@ describe('the host confirms', () => {
     expect(screen.queryByTestId('the-application')).toBeNull()
   })
 
+  it('goes back to the first screen when Continue ends a Paired page whose host left the list', async () => {
+    const { controls } = start()
+    await screen.findByRole('heading', { name: 'Pair your computer' })
+    attempt(controls, { state: PAIRED, hosts: [STUDIO] })
+    await screen.findByRole('button', { name: 'Continue' })
+    // The host leaves the list while native code still says paired: the page stays until Continue.
+    attempt(controls, { hosts: [] })
+    const held = controls.holdStop()
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    await act(async () => {
+      held.answer()
+      await Promise.resolve()
+    })
+    await waitFor(() => {
+      expect(screen.queryByRole('heading', { name: 'Pair your computer' })).not.toBeNull()
+    })
+    expect(screen.queryByRole('heading', { name: 'Tell me when an agent needs me' })).toBeNull()
+    expect(screen.queryByTestId('the-application')).toBeNull()
+  })
+
   it('goes on to the question when a host is held and the screen is back at its entry', async () => {
     const { controls } = start()
     await screen.findByRole('heading', { name: 'Pair your computer' })
@@ -522,6 +542,21 @@ describe('the question about notifications', () => {
     return { controls, held }
   }
 
+  /**
+   * Taps Continue, then takes the clock in hand (timers and `performance`, the clock the control
+   * reads) and lets the stop answer, so that the question shows at time 0 of that clock. The case
+   * moves the clock by hand and restores it in `finally`; nothing under it waits or finds.
+   */
+  async function askedOnAClock(): Promise<FakeHostControls> {
+    const { controls, held } = await tappedContinue()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+    await act(async () => {
+      held.answer()
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    return controls
+  }
+
   it('raises the system question on Turn on notifications, and goes on to the application once they are on', async () => {
     const controls = await pairedAndAsked()
     const turnOn = await screen.findByRole('button', { name: 'Turn on notifications' })
@@ -607,6 +642,63 @@ describe('the question about notifications', () => {
     // A press that begins after it has settled counts.
     tapAt(later)
     expect(screen.queryByTestId('the-application')).not.toBeNull()
+  })
+
+  it('takes a press on Not now only once the question has stood still for half a second', async () => {
+    try {
+      await askedOnAClock()
+      const later = screen.getByRole('button', { name: 'Not now' })
+      place(later)
+      // A complete tap that begins 300 ms, then 499 ms, after the question showed answers nothing;
+      // one at 500 ms answers.
+      act(() => {
+        vi.advanceTimersByTime(300)
+      })
+      tapAt(later)
+      expect(screen.queryByTestId('the-application')).toBeNull()
+      act(() => {
+        vi.advanceTimersByTime(199)
+      })
+      tapAt(later)
+      expect(screen.queryByTestId('the-application')).toBeNull()
+      act(() => {
+        vi.advanceTimersByTime(1)
+      })
+      tapAt(later)
+      expect(screen.queryByTestId('the-application')).not.toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('takes a press on Turn on notifications only once the question has stood still', async () => {
+    try {
+      const controls = await askedOnAClock()
+      const turnOn = screen.getByRole<HTMLButtonElement>('button', { name: 'Turn on notifications' })
+      // The control waits for where notifications stand; the clock does not move while it does.
+      for (let turns = 0; turns < 10 && turnOn.disabled; turns += 1) {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(0)
+        })
+      }
+      expect(turnOn.disabled).toBe(false)
+      place(turnOn)
+      tapAt(turnOn)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0)
+      })
+      expect(controls.pushEnabled).toEqual([])
+      act(() => {
+        vi.advanceTimersByTime(500)
+      })
+      tapAt(turnOn)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0)
+      })
+      expect(controls.pushEnabled).toEqual(['studio-reference'])
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('looks again at where notifications stand when the person comes back from the settings', async () => {
