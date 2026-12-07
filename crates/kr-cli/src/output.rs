@@ -407,23 +407,52 @@ impl Line {
     }
 }
 
-/// A name a device gave itself, with the characters that change the direction a line is read in, or
-/// hide, written out as their code points, so that a name cannot reorder what is printed after it:
-/// the embeddings, overrides and isolates of bidirectional text and the zero-width and directional
-/// marks. The wire's own rule for what a name may hold is not this one.
-fn with_direction_marks_written_out(name: &str) -> String {
+/// A name a device gave itself, with every character of the Unicode category format (Cf) and the line
+/// and paragraph separators (U+2028, U+2029) written out as their code points, so that a name cannot
+/// reorder or hide what is printed after it: the direction marks, embeddings, overrides and isolates
+/// (among them U+061C), the zero-width and invisible characters (among them U+00AD, U+180E,
+/// U+2060 to U+2064 and U+FEFF) and the tag characters. The list is that of the category in Unicode
+/// 15.0; a character that a later version adds to it is shown as it is until the list is read
+/// again. The wire's own rule for what a name may hold is not this one.
+fn with_format_characters_written_out(name: &str) -> String {
     let mut out = String::with_capacity(name.len());
     for character in name.chars() {
-        if matches!(
-            character,
-            '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
-        ) {
+        if is_format_character(character) {
             let _ = write!(out, "\\u{{{:04x}}}", u32::from(character));
         } else {
             out.push(character);
         }
     }
     out
+}
+
+/// Whether `character` is of the Unicode category format (Cf), or is the line or paragraph
+/// separator.
+const fn is_format_character(character: char) -> bool {
+    matches!(
+        character,
+        '\u{00ad}'
+            | '\u{0600}'..='\u{0605}'
+            | '\u{061c}'
+            | '\u{06dd}'
+            | '\u{070f}'
+            | '\u{0890}'..='\u{0891}'
+            | '\u{08e2}'
+            | '\u{180e}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{2028}'..='\u{202e}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{206f}'
+            | '\u{feff}'
+            | '\u{fff9}'..='\u{fffb}'
+            | '\u{110bd}'
+            | '\u{110cd}'
+            | '\u{13430}'..='\u{1343f}'
+            | '\u{1bca0}'..='\u{1bca3}'
+            | '\u{1d173}'..='\u{1d17a}'
+            | '\u{e0001}'
+            | '\u{e0020}'..='\u{e007f}'
+    )
 }
 
 /// Appends one part of a line.
@@ -433,7 +462,7 @@ fn written(text: &mut String, piece: &Piece<'_>) {
             let _ = write!(text, "{value}");
         }
         Piece::Asked(asked) if asked.request == Request::Devices => {
-            text.push_str(&with_direction_marks_written_out(&asked.text));
+            text.push_str(&with_format_characters_written_out(&asked.text));
         }
         Piece::Asked(asked) => text.push_str(&asked.text),
         Piece::Line(line) => text.push_str(&line.text),
@@ -1029,25 +1058,49 @@ mod tests {
     use crate::shown::marker::MARKER;
     use kr_client::shown;
 
-    /// A device's name that holds a mark that changes the direction a line is read in is shown with
-    /// the mark written out, so that it cannot reorder what follows it on the line; the ordinary
-    /// letters of the name are as they were.
+    /// A device's name that holds a format character (a mark that changes the direction a line is
+    /// read in, a zero-width or invisible character, a tag character) or a line or paragraph
+    /// separator is shown with it written out, so that it cannot reorder or hide what follows it on
+    /// the line; the ordinary letters of the name are as they were. One character of each group.
     #[test]
     fn a_device_name_with_a_direction_mark_is_shown_escaped() {
         use crate::stdout_line;
 
-        let name = Asked::text(Request::Devices, "Pixel \u{202e}8\u{2066} \u{200b}pro");
-        let line = stdout_line!("The device is {}.", name);
-        let shown = line.text();
-        let marks = ['\u{202e}', '\u{2066}', '\u{200b}'];
-        assert!(
-            !shown.contains(marks),
-            "a mark that changes the reading direction reaches the line: {shown:?}"
-        );
-        assert_eq!(
-            shown, "The device is Pixel \\u{202e}8\\u{2066} \\u{200b}pro.",
-            "{shown:?}"
-        );
+        // An override, an isolate, a plain direction mark, the Arabic letter mark, a zero-width
+        // space, a soft hyphen, the Mongolian separator, the word joiner, the byte order mark, a
+        // tag character, the line separator and the paragraph separator.
+        let characters = [
+            '\u{202e}',
+            '\u{2066}',
+            '\u{200e}',
+            '\u{061c}',
+            '\u{200b}',
+            '\u{00ad}',
+            '\u{180e}',
+            '\u{2060}',
+            '\u{feff}',
+            '\u{e0041}',
+            '\u{2028}',
+            '\u{2029}',
+        ];
+        for character in characters {
+            let name = Asked::text(Request::Devices, &format!("Pixel {character}8 pro"));
+            let line = stdout_line!("The device is {}.", name);
+            let shown = line.text();
+            assert!(
+                !shown.contains(character),
+                "U+{:04X} reaches the line: {shown:?}",
+                u32::from(character)
+            );
+            assert_eq!(
+                shown,
+                format!(
+                    "The device is Pixel \\u{{{:04x}}}8 pro.",
+                    u32::from(character)
+                ),
+                "{shown:?}"
+            );
+        }
     }
 
     /// A location keeps its scheme, host, port and path; an SCP-style one its host and path; a
