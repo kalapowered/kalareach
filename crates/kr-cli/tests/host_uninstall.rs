@@ -615,14 +615,21 @@ async fn live_sessions_stop_the_removal_unless_the_person_asked_to_end_them() {
         !answers_for(&world.host.tree).await,
         "the daemon was stopped"
     );
-    // The daemon asks, as it makes a session, whether a user manager exists: a read of one
-    // property, which the stand-in refuses. No other call is made.
+    // Nothing is changed, stopped or removed through a service manager. The only calls are two
+    // reads, each asked by the program that makes a session, never by the uninstall: the daemon
+    // asks whether a user manager exists, and the session's worker asks the login manager whether
+    // the account has a graphical session. Every other call fails the case.
+    let reads = [
+        "systemctl --user show --property=Version --value".to_owned(),
+        format!(
+            "loginctl show-user {} --property=Display",
+            rustix::process::getuid().as_raw()
+        ),
+    ];
     let calls = world.tools.calls();
     assert!(
-        calls
-            .iter()
-            .all(|call| call == "systemctl --user show --property=Version --value"),
-        "a service manager call besides the daemon's question: {calls:?}"
+        calls.iter().all(|call| reads.contains(call)),
+        "a service manager call that is no read of the two that are listed: {calls:?}"
     );
 }
 
@@ -701,8 +708,9 @@ fn handed_over_failing_with(
 
 /// a person's data stays without `--purge` and its typed word; with both, exactly the folders that
 /// are listed go and nothing else, and the key store is said to be left alone.
-#[test]
-fn purge_deletes_exactly_the_listed_folders_and_only_on_the_typed_word() {
+#[tokio::test(flavor = "multi_thread")]
+async fn purge_deletes_exactly_the_listed_folders_and_only_on_the_typed_word() {
+    use std::os::unix::fs::DirBuilderExt as _;
     let world = World::new();
     let paths = world.host.tree.paths();
     let id = paths
@@ -732,6 +740,12 @@ fn purge_deletes_exactly_the_listed_folders_and_only_on_the_typed_word() {
     let other = world.state_root().join("environments").join("not-served");
     std::fs::create_dir_all(&other).expect("another environment's folder");
     std::fs::write(other.join("data"), "stays").expect("its file");
+    // No daemon serves this host, and the case shows it before any folder goes: the harness's own
+    // check takes the host's lock, which lies in the state folder.
+    assert!(
+        stop_daemon_of(&world.host.tree).await,
+        "no daemon serves the host before the folders go"
+    );
 
     let plan = world.run(&World::loose_kr(), &["host", "uninstall", "--purge"]);
     assert!(plan.status.success(), "{}", text(&plan));
@@ -780,6 +794,15 @@ fn purge_deletes_exactly_the_listed_folders_and_only_on_the_typed_word() {
         "the key store is said to be left alone: {}",
         text(&typed)
     );
+    // The harness's teardown takes the host's lock, in the state folder, to establish that no
+    // daemon serves the host: put an empty folder back where it looks.
+    for folder in [&state, &runtime] {
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(folder)
+            .expect("a folder put back");
+    }
 }
 
 /// a copy that a folder will not run is said so, the cure is named, the copy and its folder are
