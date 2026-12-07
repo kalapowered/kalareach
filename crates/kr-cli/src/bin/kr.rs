@@ -29,7 +29,9 @@ use kr_protocol::session::{
 use kr_shell_integration::host::startup::HomeLayout;
 
 fn main() -> ExitCode {
-    report::ending(command())
+    let ended = report::ending(command());
+    kr_cli::update_notice::show();
+    ended
 }
 
 /// Whether the caller asked for machine-readable output, which has to be known before the arguments
@@ -821,10 +823,20 @@ async fn run(cli: Cli) -> Result<Completion> {
             Ok(Completion::Done)
         }
         Command::Question(command) => question(&paths, command, cli.json).await,
-        Command::Pair(command) => {
-            kr_cli::pair::run(&paths, command, cli.json).await?;
-            Ok(Completion::Done)
-        }
+        Command::Pair(arguments) => match arguments.command {
+            Some(command) => {
+                kr_cli::pair::run(&paths, command, cli.json).await?;
+                Ok(Completion::Done)
+            }
+            None => kr_cli::pair::guided::run(&paths, cli.json).await,
+        },
+        Command::Restore(arguments) => kr_cli::restore::run(&paths, &arguments, cli.json).await,
+        Command::Agent(arguments) => match arguments.command {
+            kr_cli::cli::AgentCommand::Hook(hook) => {
+                kr_cli::agent_hook::run(&paths, &hook, cli.json).await
+            }
+        },
+        Command::Wait(arguments) => kr_cli::wait::run(&paths, &arguments, cli.json).await,
         Command::Project(command) => {
             kr_cli::project::run(&paths, command, cli.json).await?;
             Ok(Completion::Done)

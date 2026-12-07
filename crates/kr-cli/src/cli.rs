@@ -80,10 +80,19 @@ pub enum Command {
     /// Serve this environment to a local process bridge, or manage the environments this host has
     /// enrolled.
     Bridge(BridgeArguments),
-    /// Pair a device with this host: issue an invitation, approve the device that answers it,
+    /// Pair a device with this host. With no word after it, one guided pairing: it issues an
+    /// invitation, shows what the device has to compare, takes your two answers and confirms. The
+    /// words below do each step alone: issue an invitation, approve the device that answers it,
     /// withdraw one, or show where one has reached.
-    #[command(subcommand, visible_alias = "p")]
-    Pair(PairCommand),
+    #[command(visible_alias = "p")]
+    Pair(PairArguments),
+    /// Bring back the sessions a restart ended, as new sessions in the folders where they started.
+    /// Without a session number, every one that can be brought back.
+    Restore(RestoreArguments),
+    /// Commands that agents run inside their sessions.
+    Agent(AgentArguments),
+    /// Wait for a command in a session to finish, and say how it ended.
+    Wait(WaitArguments),
     /// Manage the source repositories of an environment. Plugin repositories are `kr plugin repo`.
     #[command(subcommand)]
     Project(ProjectCommand),
@@ -1278,6 +1287,14 @@ pub struct PluginRepoPinArguments {
     pub selector: EnvironmentSelector,
 }
 
+/// `kr pair`: one guided pairing, or one operation of it.
+#[derive(Args)]
+pub struct PairArguments {
+    /// The operation to run alone. Without one, the whole pairing is guided.
+    #[command(subcommand)]
+    pub command: Option<PairCommand>,
+}
+
 /// One `kr pair` operation.
 #[derive(Subcommand)]
 pub enum PairCommand {
@@ -2294,6 +2311,61 @@ pub struct AgentToolsArguments {
     /// Speak the Model Context Protocol over this process's standard input and output.
     #[arg(long)]
     pub stdio: bool,
+}
+
+/// `kr restore`.
+#[derive(Args)]
+pub struct RestoreArguments {
+    /// The number the session had. Without it, every session that can be brought back.
+    pub session: Option<u32>,
+}
+
+/// `kr agent`.
+#[derive(Args)]
+pub struct AgentArguments {
+    /// What to run.
+    #[command(subcommand)]
+    pub command: AgentCommand,
+}
+
+/// One `kr agent` operation.
+#[derive(Subcommand)]
+pub enum AgentCommand {
+    /// Take one hook call from an agent, read from standard input.
+    Hook(AgentHookArguments),
+}
+
+/// `kr agent hook`.
+#[derive(Args)]
+pub struct AgentHookArguments {
+    /// The agent that makes the call.
+    #[arg(value_enum)]
+    pub agent: HookAgent,
+}
+
+/// An agent that calls `kr agent hook`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum HookAgent {
+    /// Claude Code.
+    ClaudeCode,
+    /// Codex.
+    Codex,
+}
+
+/// `kr wait`.
+#[derive(Args)]
+pub struct WaitArguments {
+    /// The session, by display number or identifier. Defaults to the current session.
+    pub session: Option<String>,
+    /// The environment, when a display number is ambiguous.
+    #[arg(long)]
+    pub environment: Option<String>,
+    /// Give up after this many seconds.
+    #[arg(long, value_name = "SECONDS")]
+    pub timeout: Option<u64>,
+    /// Report the last command that finished, at once, instead of waiting for one.
+    #[arg(long)]
+    pub last: bool,
 }
 
 /// How a new session is presented.
