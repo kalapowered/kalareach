@@ -407,11 +407,33 @@ impl Line {
     }
 }
 
+/// A name a device gave itself, with the characters that change the direction a line is read in, or
+/// hide, written out as their code points, so that a name cannot reorder what is printed after it:
+/// the embeddings, overrides and isolates of bidirectional text and the zero-width and directional
+/// marks. The wire's own rule for what a name may hold is not this one.
+fn with_direction_marks_written_out(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for character in name.chars() {
+        if matches!(
+            character,
+            '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+        ) {
+            let _ = write!(out, "\\u{{{:04x}}}", u32::from(character));
+        } else {
+            out.push(character);
+        }
+    }
+    out
+}
+
 /// Appends one part of a line.
 fn written(text: &mut String, piece: &Piece<'_>) {
     match piece {
         Piece::Plain(value) => {
             let _ = write!(text, "{value}");
+        }
+        Piece::Asked(asked) if asked.request == Request::Devices => {
+            text.push_str(&with_direction_marks_written_out(&asked.text));
         }
         Piece::Asked(asked) => text.push_str(&asked.text),
         Piece::Line(line) => text.push_str(&line.text),
@@ -1006,6 +1028,27 @@ mod tests {
     use super::*;
     use crate::shown::marker::MARKER;
     use kr_client::shown;
+
+    /// A device's name that holds a mark that changes the direction a line is read in is shown with
+    /// the mark written out, so that it cannot reorder what follows it on the line; the ordinary
+    /// letters of the name are as they were.
+    #[test]
+    fn a_device_name_with_a_direction_mark_is_shown_escaped() {
+        use crate::stdout_line;
+
+        let name = Asked::text(Request::Devices, "Pixel \u{202e}8\u{2066} \u{200b}pro");
+        let line = stdout_line!("The device is {}.", name);
+        let shown = line.text();
+        let marks = ['\u{202e}', '\u{2066}', '\u{200b}'];
+        assert!(
+            !shown.contains(marks),
+            "a mark that changes the reading direction reaches the line: {shown:?}"
+        );
+        assert_eq!(
+            shown, "The device is Pixel \\u{202e}8\\u{2066} \\u{200b}pro.",
+            "{shown:?}"
+        );
+    }
 
     /// A location keeps its scheme, host, port and path; an SCP-style one its host and path; a
     /// drive or a local path is a path. User information, a query and a fragment never show.
