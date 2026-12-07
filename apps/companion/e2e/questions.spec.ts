@@ -147,6 +147,13 @@ for (const surface of ['ios', 'android'] as const) {
         window.krTestHost?.questions.setReachable(false)
       })
       await send.click()
+      // The place only counts the kept answers: they are read, and sent, in a sheet of their own.
+      await expect(page.getByTestId('kept-answers-summary')).toBeVisible()
+      await page.getByRole('button', { name: 'Close item' }).click()
+      await page
+        .getByTestId('kept-answers-summary')
+        .getByRole('button', { name: 'Review' })
+        .click({ timeout: PRESENTATION_DEADLINE })
       await expect(page.getByTestId('kept-answer')).toBeVisible()
       await expect(page.getByTestId('kept-answer')).toContainText('Answers kept on this device')
       expect(await page.evaluate(() => window.krTestHost?.questions.sent.length)).toBe(0)

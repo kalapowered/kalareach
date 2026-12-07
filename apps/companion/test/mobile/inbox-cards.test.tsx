@@ -55,7 +55,9 @@ function again(items: readonly AttentionItem[], key: string): AttentionItem {
 
 describe('what waits for the person is drawn as cards that answer nothing', () => {
   it('draws_each_waiting_item_with_one_control_and_no_answer_control_in_the_list', async () => {
-    const { port } = fakeHost()
+    // A paired device is served the host's own words for an approval and no item text.
+    const { port, controls } = fakeHost()
+    controls.reachAsPairedDevice()
     render(
       <AppProvider port={port}>
         <MobileApp surface="ios" storage={null} />
@@ -70,10 +72,11 @@ describe('what waits for the person is drawn as cards that answer nothing', () =
       expect(controls[0]).toHaveAttribute('data-review')
       expect(controls[0]).toHaveTextContent('Review')
     }
-    // An approval says what it wants to run, with the command in a code box and no second copy of
-    // the host's sentence around it.
+    // An approval says what the host says of it, as it arrives; what the request holds is read in
+    // the sheet, and the card makes no claim of its own about it.
     const approval = cards.find((card) => card.getAttribute('data-rule') === 'attention.pending_approval')
-    expect(approval?.querySelector('pre code')?.textContent).toBe('scripts/release.sh --publish')
+    expect(approval?.querySelector('.nu-ask')?.textContent).toBe('An approval is waiting for you')
+    expect(approval?.querySelector('pre, code')).toBeNull()
     // Nothing in the list decides, answers or sends.
     expect(within(list).queryByRole('button', { name: /^(Allow|Deny|Send)/ })).toBeNull()
     expect(list.querySelectorAll('button:not([data-review])')).toHaveLength(0)
@@ -177,14 +180,56 @@ describe('a host that cannot be reached', () => {
     expect(contact).toHaveTextContent('may still be running')
     expect(contact.textContent?.toLowerCase()).not.toMatch(/failed|stuck|crashed|hung/)
     expect(document.querySelector('[data-kind="failed_action"]')).toBeNull()
+
+    // After the time at which the loss reaches its next level it is more urgent, and still no failure.
+    act(() => {
+      controls.tellConnection({
+        ...latest,
+        revision: latest.revision + 2,
+        connected: false,
+        contact: { ...lost, escalates_at_ms: Date.now() - 1_000 }
+      })
+    })
+    await waitFor(() => {
+      expect(screen.getByTestId('inbox-contact')).toHaveAttribute('data-level', 'urgent')
+    })
+    const urgent = screen.getByTestId('inbox-contact')
+    expect(within(urgent).getByText('Urgent')).toBeInTheDocument()
+    expect(urgent.querySelector('.badge.danger')).toBeNull()
+    expect(urgent).toHaveAttribute('data-tone', 'muted')
+  })
+
+  it('says_nothing_needs_you_only_where_no_computer_is_out_of_contact_or_refusing', async () => {
+    const { port, controls } = fakeHost()
+    controls.setPairing({ hosts: [STUDIO] })
+    controls.setHostInUse({ kind: 'paired', reference: STUDIO.reference, name: 'studio' })
+    controls.setInboxHosts([])
+    controls.setOtherHosts([])
+    render(
+      <AppProvider port={withItems(port, () => [])}>
+        <MobileApp surface="ios" storage={null} />
+      </AppProvider>
+    )
+    expect(await screen.findByText('Nothing needs you.')).toBeInTheDocument()
+    const latest: ConnectionState = await port.connectionState()
+    act(() => {
+      controls.tellConnection({
+        ...latest,
+        revision: latest.revision + 1,
+        connected: false,
+        contact: { state: 'out_of_contact', since_ms: Date.now() - 60_000, escalates_at_ms: Date.now() + 3_600_000 }
+      })
+    })
+    await screen.findByTestId('inbox-contact')
+    expect(screen.queryByText('Nothing needs you.')).toBeNull()
   })
 })
 
 describe('what the list says of a running session', () => {
-  it('shows_working_only_where_the_summary_says_an_agent_is_busy', async () => {
-    const { port } = fakeHost()
+  /** The port with every session live, and busy where `busy` says so. */
+  function summarised(port: HostPort, busy: (sessionId: string) => boolean): HostPort {
     const listed = port.sessionNumbers.bind(port)
-    const summaries: HostPort = {
+    return {
       ...port,
       sessionNumbers: async () => {
         const answered = await listed()
@@ -192,17 +237,28 @@ describe('what the list says of a running session', () => {
           key: answered.key,
           value: {
             ...answered.value,
-            sessions: answered.value.sessions.map((session, index) => ({
+            sessions: answered.value.sessions.map((session) => ({
               ...session,
               state: 'live' as const,
-              application_state: index === 0 ? ('agent_busy' as const) : ('shell_ready' as const)
+              application_state: busy(session.session_id) ? ('agent_busy' as const) : ('shell_ready' as const)
             }))
           }
         }
       }
     }
+  }
+
+  it('shows_working_only_where_the_summary_says_an_agent_is_busy', async () => {
+    const { port, controls } = fakeHost()
+    // The sessions that a card tells of are not told again as working.
+    const waits = new Set([
+      controls.records.attentionItem('attention.pending_approval').session_id,
+      controls.records.attentionItem('attention.pending_input').session_id
+    ])
+    const free = (await port.sessionNumbers()).value.sessions.find((each) => !waits.has(each.session_id))
+    expect(free).toBeDefined()
     render(
-      <AppProvider port={summaries}>
+      <AppProvider port={summarised(port, (sessionId) => sessionId === free?.session_id)}>
         <Inbox surface="ios" onOpenSession={() => undefined} />
       </AppProvider>
     )
@@ -211,5 +267,93 @@ describe('what the list says of a running session', () => {
     // One session carries the word, beside the heading that names the part.
     expect(working.querySelectorAll('.nu-pill')).toHaveLength(1)
     expect(working.querySelector('.nu-pill')).toHaveTextContent('Working')
+  })
+
+  it('does_not_tell_a_session_that_waits_as_working_nor_any_while_the_computer_is_out_of_contact', async () => {
+    const { port, controls } = fakeHost()
+    controls.setPairing({ hosts: [STUDIO] })
+    controls.setHostInUse({ kind: 'paired', reference: STUDIO.reference, name: 'studio' })
+    controls.setInboxHosts([])
+    controls.setOtherHosts([])
+    const waits = new Set([
+      controls.records.attentionItem('attention.pending_approval').session_id,
+      controls.records.attentionItem('attention.pending_input').session_id
+    ])
+    const sessions = (await port.sessionNumbers()).value.sessions
+    const free = sessions.find((each) => !waits.has(each.session_id))
+    expect(free).toBeDefined()
+    // Every session is busy by its summary: only the one that nothing waits on is told as working.
+    render(
+      <AppProvider port={summarised(port, () => true)}>
+        <MobileApp surface="ios" storage={null} />
+      </AppProvider>
+    )
+    const working = await screen.findByTestId('needs-you-working')
+    const told = [...working.querySelectorAll('[data-session]')].map((each) => each.getAttribute('data-session'))
+    expect(told).toEqual(sessions.filter((each) => !waits.has(each.session_id)).map((each) => each.session_id))
+
+    // What the computer in use was last read to say is not "working" now that it is out of contact.
+    const latest: ConnectionState = await port.connectionState()
+    act(() => {
+      controls.tellConnection({
+        ...latest,
+        revision: latest.revision + 1,
+        connected: false,
+        contact: { state: 'out_of_contact', since_ms: Date.now() - 60_000, escalates_at_ms: Date.now() + 3_600_000 }
+      })
+    })
+    await screen.findByTestId('inbox-contact')
+    expect(screen.queryByTestId('needs-you-working')).toBeNull()
+  })
+})
+
+describe('answers kept on this device', () => {
+  it('no_answer_control_stands_in_the_place_outside_the_sheet', async () => {
+    const { port, controls } = fakeHost()
+    controls.reachAsPairedDevice()
+    const { container } = render(
+      <AppProvider port={port}>
+        <MobileApp surface="ios" storage={null} />
+      </AppProvider>
+    )
+    // An answer is given while the worker cannot be reached, so it is kept on this device.
+    await userEvent.click(await screen.findByRole('button', { name: /Review\. .*A question is waiting for an answer\./ }))
+    const question = await screen.findByTestId('question')
+    await userEvent.click(within(question).getByRole('radio', { name: 'main' }))
+    act(() => {
+      controls.questions.setReachable(false)
+    })
+    await userEvent.click(within(question).getByRole('button', { name: 'Send answer' }))
+    await waitFor(() => {
+      expect(document.querySelector('[data-testid="kept-answers"]')).not.toBeNull()
+    })
+    await userEvent.click(screen.getByRole('button', { name: 'Close item' }))
+    await waitFor(() => {
+      expect(screen.queryByTestId('sheet')).toBeNull()
+    })
+
+    // Contact is back, so the kept answer can be sent. The place only counts it.
+    act(() => {
+      controls.questions.setReachable(true)
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await waitFor(() => {
+      expect(screen.queryByTestId('kept-answers-summary')).not.toBeNull()
+    })
+    const outside = (): string[] =>
+      [...container.querySelectorAll('button')]
+        .filter((each) => each.closest('[role="dialog"]') === null)
+        .map((each) => each.textContent.trim())
+    expect(outside().filter((name) => /^(Allow|Deny|Send|Discard)/.test(name))).toEqual([])
+    expect(container.querySelector('[data-testid="kept-answer"]')).toBeNull()
+    expect(controls.questions.sent).toHaveLength(0)
+
+    // The answer is sent from the sheet that Review opens.
+    await userEvent.click(screen.getByRole('button', { name: 'Review' }))
+    const dialog = await screen.findByRole('dialog')
+    await userEvent.click(await within(dialog).findByRole('button', { name: 'Send it now' }))
+    await waitFor(() => {
+      expect(controls.questions.sent).toHaveLength(1)
+    })
   })
 })
