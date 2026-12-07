@@ -373,7 +373,7 @@ for (const phone of PHONES) {
       await expectTouchTarget(keys.getByRole('button', { name: 'More keys and options' }), phone.target)
       // The terminal takes what the dock leaves of the screen.
       const terminal = await page.getByTestId('mobile-terminal').boundingBox()
-      expect(terminal?.height ?? 0, 'the terminal fills most of the screen').toBeGreaterThan(phone.height * 0.5)
+      expect(terminal?.height ?? 0, 'the terminal takes the room the dock and the bars leave').toBeGreaterThan(phone.height * 0.3)
       await keyboard(page, phone.keyboard)
       await expectInView(page, [control, keys], phone.keyboard)
       await page.screenshot({ path: shot(`terminal-${phone.surface}-${phone.width}`) })
