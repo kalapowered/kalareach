@@ -45,25 +45,31 @@
   transform: scale(0.985);
 }
 
+/* The ask and its age share a row while the ask has room of its own (twelve characters at least);
+   where the text is so large that it has not, the age stands under the ask. */
 .nu-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   justify-content: space-between;
-  gap: var(--gap-3);
+  gap: var(--gap-1) var(--gap-3);
 }
 
 .nu-title {
+  flex: 1 1 0;
   margin: 0;
-  min-inline-size: 0;
+  min-inline-size: min(100%, 12ch);
   font-size: var(--text-body, 1.0625rem);
   font-weight: 600;
   overflow-wrap: anywhere;
 }
 
 .nu-wait {
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+  max-inline-size: 100%;
   color: var(--muted);
   font-size: var(--text-caption, 0.8125rem);
+  overflow-wrap: anywhere;
 }
 
 .nu-who {
@@ -303,30 +309,57 @@
  */
 .sheet:has(.nu-sheet) {
   --nu-lift: max(0px, calc(var(--keyboard, 0px) - var(--pan, 0px)));
+  /* What is left of the screen for the sheet: the foot's share is measured against it. */
+  --nu-room: min(88vh, 88dvh, calc(100dvh - var(--nu-lift) - 3rem));
   inset-block-end: var(--nu-lift);
-  max-height: min(88vh, 88dvh, calc(100dvh - var(--nu-lift) - 3rem));
+  max-height: var(--nu-room);
+}
+
+/* The body that scrolls keeps two fingers of room above its own padding, so that the foot gives way
+   before the request does. */
+.sheet:has(.nu-sheet) > .dialog-body {
+  min-block-size: calc(2 * var(--target) + 48px);
 }
 
 /*
  * The foot: always in view at the sheet's bottom, above the safe area that the sheet keeps. The
- * answers stand first and the way to the session last. The answers may take about a third of the
- * screen and scroll inside that where the text is the largest, so that the body above them, where
- * the whole of the request is, always keeps room.
+ * answers stand first and the way to the session last. The foot takes up to half of the sheet; where
+ * its rows need more (the largest text, three answers) the foot itself scrolls inside that half, from
+ * its first row, and the body above it, where the whole of the request is, keeps its room. The foot
+ * is the scroller, so that its own box is the one that stays inside the screen.
  */
+.dialog-footer:has(> .nu-foot) {
+  display: flex;
+  flex-direction: column;
+  flex-wrap: nowrap;
+  align-items: stretch;
+  min-block-size: 0;
+  padding: 0;
+}
+
 .nu-foot {
   display: grid;
   gap: var(--gap-2);
+  box-sizing: border-box;
   inline-size: 100%;
   min-inline-size: 0;
+  min-block-size: 0;
+  max-block-size: calc(var(--nu-room) / 2);
+  padding: 17px 24px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* The safety sentence grows with the text up to one and a half times the base size and holds there,
+   as the sheet's header does: the answers under it keep the person's whole size. */
+.nu-foot .small {
+  font-size: min(0.75rem, calc(var(--chrome-unit) * 0.75));
 }
 
 .nu-foot-answers {
   display: grid;
   gap: var(--gap-3);
   min-inline-size: 0;
-  max-block-size: 36dvh;
-  overflow-y: auto;
-  overscroll-behavior: contain;
 }
 
 .nu-foot-answers:empty {
