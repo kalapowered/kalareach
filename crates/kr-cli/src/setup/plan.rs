@@ -622,3 +622,48 @@ fn sync_directory(directory: &Path) -> std::io::Result<()> {
         Ok(())
     }
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::sync::atomic::Ordering;
+
+    use super::{TEMPORARIES, write_temporary};
+
+    #[test]
+    fn a_link_at_the_next_temporary_name_is_not_followed() {
+        let dir = tempfile::tempdir().expect("a temporary folder");
+        let state = dir.path().join("state");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(&state).expect("a state folder");
+        std::fs::create_dir_all(&outside).expect("an outside folder");
+        let victim = outside.join("victim");
+        std::fs::write(&victim, "keep me").expect("a file outside");
+        // Links at the names that the code tries next: this process's number and the counter.
+        let next = TEMPORARIES.load(Ordering::Relaxed);
+        for offset in 0..4 {
+            let name = format!(
+                ".setup.json.{}.{}.partial",
+                std::process::id(),
+                next + offset
+            );
+            std::os::unix::fs::symlink(&victim, state.join(name)).expect("a link");
+        }
+        let made = write_temporary(&state, b"new record");
+        assert_eq!(
+            std::fs::read(&victim).expect("the file outside"),
+            b"keep me",
+            "nothing is written through a link"
+        );
+        let made = made.expect("a temporary file under a free name");
+        assert_eq!(
+            std::fs::read(&made).expect("the temporary file"),
+            b"new record"
+        );
+        assert!(
+            std::fs::symlink_metadata(&made)
+                .expect("metadata")
+                .file_type()
+                .is_file()
+        );
+    }
+}

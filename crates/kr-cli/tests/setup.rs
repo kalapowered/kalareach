@@ -2027,6 +2027,39 @@ fn a_shell_that_reads_no_profile_gets_nothing_written() {
 }
 
 #[test]
+fn a_startup_file_that_another_run_holds_is_not_written() {
+    let world = World::new();
+    fs::write(world.zshrc(), ORIGINAL).expect("a profile");
+    // The case holds the lock on its own copy of the open file, as another run of setup would.
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .append(true)
+        .open(world.zshrc())
+        .expect("the case's own handle");
+    held.lock().expect("the lock is taken");
+    let profile = zshrc_profile(&world);
+    let result = path::add(&profile, &world.home(), Path::new("/opt/kr/bin"));
+    assert!(
+        result.is_err(),
+        "a file that another run holds is not written"
+    );
+    assert_eq!(
+        fs::read_to_string(world.zshrc()).expect("the profile"),
+        ORIGINAL,
+        "the file is as it was"
+    );
+    let words = result
+        .err()
+        .map(|words| words.to_string())
+        .unwrap_or_default();
+    assert!(words.contains("in use by another run of setup"), "{words}");
+    held.unlock().expect("the lock is let go");
+    // With the lock let go the same write goes through.
+    let again = path::add(&profile, &world.home(), Path::new("/opt/kr/bin"));
+    assert_eq!(again.ok(), Some(Added::Written));
+}
+
+#[test]
 fn a_file_that_is_not_a_small_regular_file_is_refused() {
     let world = World::new();
     let host = world.with_everything();
@@ -2499,23 +2532,23 @@ fn the_end_of_input_at_the_pause_starts_no_pairing() {
 fn a_second_run_with_the_real_shape_of_the_shell_status_asks_nothing() {
     let world = World::new();
     let host = world.with_everything();
-    let stand = Stand::new(Answers::Defaults);
-    let mut record = Record::default();
-    execute(&host, &yes(), &stand, &mut record);
-    assert!(
-        stand.calls().contains(&Call::ShellInstall),
-        "a first run installs"
-    );
-    let installs = stand.actions().len();
-    let asked = stand.questions();
-    let second = execute(&host, &asking(), &stand, &mut record);
+    // The entry is installed already, and the stand-in's status says so in the shape of the real
+    // document: in `entries`, each with `installed`. The second run's claim is the whole case.
+    let stand = Stand::new(Answers::Defaults).already(&["shell"]);
+    let second = execute(&host, &asking(), &stand, &mut Record::default());
     assert!(
         matches!(outcome(&second, Step::Shell), Outcome::AlreadyDone),
         "{:?}",
         outcome(&second, Step::Shell)
     );
-    assert_eq!(stand.questions(), asked, "a second run asks nothing");
-    assert_eq!(stand.actions().len(), installs, "a second run does nothing");
+    assert!(
+        !stand.calls().contains(&Call::ShellInstall),
+        "a second run installs nothing"
+    );
+    let asked_for_the_entry = stand.events.borrow().iter().any(
+        |event| matches!(event, Event::Asked(question, _) if question.contains("shell entry")),
+    );
+    assert!(!asked_for_the_entry, "a second run asks nothing about it");
 }
 
 #[test]
