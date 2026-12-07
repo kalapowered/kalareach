@@ -148,10 +148,19 @@ describe('settings without leaving a live session', () => {
     await person.click(screen.getByRole('button', { name: 'Settings' }))
     const sheet = await screen.findByRole('dialog', { name: 'Settings' })
     for (const choice of ['Dark', 'Light', 'System']) {
-      // A group of radios is one stop for Tab, at the checked one: it is the last stop in the sheet.
+      // A group of radios is one stop for Tab, at the checked one. Tab round the whole sheet, forwards
+      // and back: focus never leaves it, and comes back to the radio that is checked.
+      await person.click(within(sheet).getByRole('radio', { name: choice }))
+      for (let step = 0; step < 14; step += 1) {
+        await person.tab()
+        expect(sheet.contains(document.activeElement), `${choice} forwards, step ${String(step)}`).toBe(true)
+      }
+      for (let step = 0; step < 14; step += 1) {
+        await person.tab({ shift: true })
+        expect(sheet.contains(document.activeElement), `${choice} back, step ${String(step)}`).toBe(true)
+      }
       await person.click(within(sheet).getByRole('radio', { name: choice }))
       await person.tab()
-      expect(within(sheet).getByRole('button', { name: 'Close settings' }), choice).toHaveFocus()
       await person.tab({ shift: true })
       expect(within(sheet).getByRole('radio', { name: choice }), choice).toHaveFocus()
     }

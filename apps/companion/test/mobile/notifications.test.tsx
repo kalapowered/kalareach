@@ -86,7 +86,7 @@ function startHoldingTheAnswerToPreviews(): {
 }
 
 async function openHosts(): Promise<HTMLElement> {
-  await userEvent.click(await screen.findByRole('button', { name: 'Hosts' }))
+  await userEvent.click(await screen.findByRole('button', { name: 'Computers' }))
   return screen.findByTestId('host-notifications')
 }
 
@@ -338,7 +338,7 @@ describe('the notifications of a paired host', () => {
   it('looks again each time the application comes to the front, whichever screen it is on', async () => {
     const { controls } = start()
     // The application opens on the attention screen and the person never opens Hosts.
-    await screen.findByRole('button', { name: 'Hosts' })
+    await screen.findByRole('button', { name: 'Computers' })
     await waitFor(() => {
       expect(controls.pushLooks.count).toBeGreaterThan(0)
     })
@@ -362,7 +362,7 @@ describe('the notifications of a paired host', () => {
         <MobileApp surface="ios" />
       </AppProvider>
     )
-    await userEvent.click(await screen.findByRole('button', { name: 'Hosts' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Computers' }))
     await screen.findByTestId('paired-hosts')
     expect(screen.queryByTestId('host-notifications')).toBeNull()
   })
@@ -384,9 +384,9 @@ describe('a tap on a notification', () => {
         <MobileApp surface="ios" />
       </AppProvider>
     )
-    await userEvent.click(await screen.findByRole('button', { name: 'Hosts' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Computers' }))
     await waitFor(() => {
-      expect(current()).toContain('Hosts')
+      expect(current()).toContain('Computers')
     })
     return controls
   }
@@ -398,7 +398,7 @@ describe('a tap on a notification', () => {
     controls.routeNextTapTo('attention')
     comesToTheFront()
     await waitFor(() => {
-      expect(current()).toContain('Attention')
+      expect(current()).toContain('Needs you')
     })
   })
 
@@ -410,7 +410,7 @@ describe('a tap on a notification', () => {
     await waitFor(() => {
       expect(controls.routeAsks.count).toBeGreaterThan(asked)
     })
-    expect(current()).toContain('Hosts')
+    expect(current()).toContain('Computers')
   })
 
   it('goes there once: a later look finds no tap to follow', async () => {
@@ -419,14 +419,14 @@ describe('a tap on a notification', () => {
     controls.routeNextTapTo('attention')
     comesToTheFront()
     await waitFor(() => {
-      expect(current()).toContain('Attention')
+      expect(current()).toContain('Needs you')
     })
-    await person.click(await screen.findByRole('button', { name: 'Hosts' }))
+    await person.click(await screen.findByRole('button', { name: 'Computers' }))
     const asked = controls.routeAsks.count
     comesToTheFront()
     await waitFor(() => {
       expect(controls.routeAsks.count).toBeGreaterThan(asked)
     })
-    expect(current()).toContain('Hosts')
+    expect(current()).toContain('Computers')
   })
 })
