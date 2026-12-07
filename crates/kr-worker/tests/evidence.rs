@@ -1679,6 +1679,39 @@ fn a_notification_and_the_notices_made_where_no_clock_was_set_read_no_stamp() {
     );
 }
 
+/// An agent's signal row is made with no stamp: it holds digests and a process identity and no
+/// words of the work. The journal keeps the row with neither column, replays it, and reads it as
+/// having no stamp, beside a row of the same kind that holds one.
+#[test]
+fn a_row_of_an_agents_signal_is_kept_with_no_stamp_and_read_as_having_none() {
+    let directory = tempfile::tempdir().expect("a directory on the internal disk");
+    let path = directory.path().join("journal.sqlite");
+    let mut journal = Journal::open(&path).expect("the journal opens");
+    let signal = SessionEventNotice::AgentSignal(kr_protocol::signal::AgentSignalNotice {
+        process: kr_protocol::identity::ProcessStartIdentity::new(
+            41,
+            kr_protocol::identity::ProcessStartSource::LinuxProcStat,
+            9,
+        ),
+        source: Digest256::from_bytes([1; 32]),
+        change: kr_protocol::signal::AgentSignalChange::Waiting,
+        product: Nullable(Some(kr_protocol::signal::SignalAgent::ClaudeCode)),
+        terminal: true,
+        typed: false,
+    });
+    journal
+        .record_session_event(&signal, 0, TimestampMs::new(1_000), None)
+        .expect("the signal row is recorded");
+    journal
+        .record_session_event(&signal, 0, TimestampMs::new(1_001), Some(order_stamp(55)))
+        .expect("the stamped signal row is recorded");
+    assert_eq!(
+        observed_host_stamps(journal, &path, 2),
+        host_stamps_holding(&[None, Some(55)]),
+        "the row made with no stamp reads none, and the one beside it reads its own"
+    );
+}
+
 // The stamps of the turn that ended and the command that failed, and the two writers.
 
 /// Runs `write` on a journal that is held once its statement is committed, and returns the journal
