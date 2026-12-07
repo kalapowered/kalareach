@@ -1662,6 +1662,14 @@ pub fn named() -> Vec<Named> {
             "run",
             "the runtime root on a platform whose default state root holds it; nothing in it outlives a boot",
         ),
+        Named {
+            scope: StoreScope::StateRoot,
+            name: "update-notice",
+            children: &["last.json", "last.lock", "told"],
+            opaque: false,
+            databases: false,
+            reason: "what the daily notice of a newer host release keeps, none of which decides an update: told is a marker that setup wrote after it said what the daily read does, and without it nothing is read; last.json is a cache of the last read, when it was asked for and the release and sequence the pointer named, and a record that does not read makes a read due; last.lock is the lock that keeps two commands from asking for the same day's read; empty",
+        },
         leaf(
             StoreScope::StateRoot,
             ".*.tmp",
