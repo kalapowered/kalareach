@@ -47,7 +47,7 @@ const LAST_FILE: &str = "last.json";
 const FILE_LIMIT: u64 = 4096;
 
 /// The last read of the pointer: when it was asked for, and what it said when it answered.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Last {
     /// When the pointer was last asked for, in seconds since 1970, whether it answered or not.
@@ -57,6 +57,8 @@ pub(crate) struct Last {
     /// The sequence the pointer named when it last answered.
     pub(crate) sequence: Option<u64>,
 }
+
+kr_client::debug_as_name!(Last);
 
 /// What the person is told before the first read: what it is, what it tells the site, and the two
 /// ways to stop it. A build that holds no address of the pointer reads nothing and has nothing to
