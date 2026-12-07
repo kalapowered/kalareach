@@ -143,7 +143,7 @@ impl Signals {
         } = signal;
         let mut records = self.lock();
         let record_key = (process.clone(), source);
-        // An idle notice or a clear heals a record that exists; neither starts one.
+        // An idle or a clear acts on a record that exists; neither starts one.
         if matches!(state, AgentSignalState::Idle | AgentSignalState::Clear)
             && !records.contains_key(&record_key)
         {
@@ -217,8 +217,14 @@ impl Signals {
                 }
             }
             AgentSignalState::Idle => {
-                // Only a turn the host still takes for a working one is healed, and quietly.
-                if !was_waiting && was_phase == Phase::Working {
+                // A turn that was cut short has nothing to review. Where a wait stood it ends first,
+                // as it does at `done`, so that its item ends before the record says `done`; where
+                // the record says `done` already and no wait stands, nothing changes.
+                if was_waiting || was_phase == Phase::Working {
+                    record.waits.clear();
+                    if was_waiting {
+                        leading = Some(AgentSignalChange::Working);
+                    }
                     record.phase = Phase::Done;
                     change = Some(AgentSignalChange::Idle);
                 }
@@ -735,12 +741,12 @@ mod tests {
     }
 
     #[test]
-    fn done_is_journaled_once_and_the_idle_notice_heals_only_a_working_record() {
+    fn done_is_journaled_once_and_idle_ends_only_a_working_turn_with_nothing_to_review() {
         let signals = Signals::default();
         assert_eq!(
             apply(&signals, AT, 1, AgentSignalState::Idle, None),
             [],
-            "an idle notice starts no record"
+            "an idle starts no record"
         );
         let _ = apply(&signals, AT, 1, AgentSignalState::Working, None);
         assert_eq!(
@@ -761,7 +767,59 @@ mod tests {
         assert_eq!(
             apply(&signals, AT + 5, 1, AgentSignalState::Idle, None),
             [AgentSignalChange::Idle],
-            "a lost end is healed, quietly"
+            "a turn that was cut short is ended, quietly"
+        );
+        assert_eq!(signals.evidence(), None);
+        assert_eq!(
+            apply(&signals, AT + 6, 1, AgentSignalState::Done, None),
+            [],
+            "the turn has ended already: a done after it raises no review item"
+        );
+    }
+
+    /// An idle ends the waits of its own conversation as a done does, ends the wait's item before
+    /// the record says `done`, and raises no review item; another conversation's waits stand, and
+    /// a record that says `done` already is not changed.
+    #[test]
+    fn idle_ends_the_waits_of_its_own_conversation_and_raises_no_review_item() {
+        let signals = Signals::default();
+        assert_eq!(
+            apply(&signals, AT, 1, AgentSignalState::Blocked, Some(7)),
+            [AgentSignalChange::Waiting]
+        );
+        assert_eq!(
+            apply(&signals, AT + 1, 2, AgentSignalState::Blocked, Some(7)),
+            [AgentSignalChange::Waiting]
+        );
+        assert_eq!(
+            apply(&signals, AT + 2, 3, AgentSignalState::Idle, None),
+            [],
+            "an idle of a conversation with no record starts none and changes nothing"
+        );
+        assert_eq!(signals.evidence(), Some(Evidence::Blocked));
+        assert_eq!(
+            apply(&signals, AT + 3, 1, AgentSignalState::Idle, None),
+            [AgentSignalChange::Working, AgentSignalChange::Idle],
+            "the wait ends as it does at done, and the turn is reported to no one"
+        );
+        assert_eq!(
+            signals.evidence(),
+            Some(Evidence::Blocked),
+            "the other conversation's wait stands"
+        );
+        assert_eq!(
+            apply(&signals, AT + 4, 1, AgentSignalState::Clear, Some(7)),
+            [],
+            "the wait was ended with the turn: its clear finds nothing"
+        );
+        assert_eq!(
+            apply(&signals, AT + 5, 1, AgentSignalState::Idle, None),
+            [],
+            "the record says done already"
+        );
+        assert_eq!(
+            apply(&signals, AT + 6, 2, AgentSignalState::Idle, None),
+            [AgentSignalChange::Working, AgentSignalChange::Idle]
         );
         assert_eq!(signals.evidence(), None);
     }
