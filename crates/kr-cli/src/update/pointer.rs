@@ -32,7 +32,7 @@ use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 
 use super::release::{self, ChannelRoot};
-use super::{AutomaticHold, Staged};
+use super::{AutomaticHold, Record, Staged};
 use crate::error::{CliError, Result};
 
 /// The address of the pointer, which only a build that a tester cut holds: the cut sets
@@ -529,17 +529,57 @@ pub(super) fn chosen(paths: &HostPaths, settings: &dyn PlatformSettings) -> Resu
     };
     let environment = crate::resolve::select(paths, None)?;
     let loaded = crate::doctor::configuration::load(&environment.paths);
-    // A document that cannot be used is the channel's to name, in its own words.
-    if loaded.fails_closed()
-        || loaded
-            .document
-            .as_ref()
-            .is_some_and(|document| document.updates.source().is_some())
-    {
+    if !takes_the_pointer(&loaded) {
         return Ok(None);
     }
     let proxy = crate::network::followed_proxy(settings, &loaded)?;
     Ok(Some(Chosen { locations, proxy }))
+}
+
+/// Whether a host with this configuration takes its release from the pointer when `kr host update`
+/// has no archive: the document can be used, and names no update channel. A document that cannot be
+/// used is the channel's to name, in its own words. The notice's line is held to the same gate.
+pub(crate) fn takes_the_pointer(loaded: &kr_protocol::hostinfo::configuration::Loaded) -> bool {
+    !(loaded.fails_closed()
+        || loaded
+            .document
+            .as_ref()
+            .is_some_and(|document| document.updates.source().is_some()))
+}
+
+/// Where this host stands against a release that the pointer names.
+#[derive(Clone)]
+pub(crate) struct Standing {
+    /// The sequence of the release this program runs as.
+    pub(crate) running: u64,
+    /// The sequence of the release this host rolled back from, when its last switch was a rollback.
+    pub(crate) rolled_back_from: Option<u64>,
+    /// The target this host runs on.
+    pub(crate) target: &'static str,
+}
+
+impl Standing {
+    /// Where this host stands, when it runs as a release of a store whose record can be read.
+    pub(crate) fn of_this_host() -> Option<Self> {
+        let (store, release) = super::this_release_store().ok()?;
+        let manifest = super::installed_manifest(&store, &release).ok()?;
+        let record = Record::read(&store).ok()?;
+        let rolled_back_from = super::rolled_back_from(&store, &record, &manifest).ok()?;
+        Some(Self {
+            running: manifest.sequence.get(),
+            rolled_back_from,
+            target: release::this_target(),
+        })
+    }
+
+    /// Whether `kr host update` would take a release of `sequence` from the pointer: the pointer
+    /// has an archive for this host's target, and the release is above the one that runs and above
+    /// the one this host rolled back from.
+    pub(crate) fn would_take(&self, sequence: u64) -> bool {
+        TARGETS.contains(&self.target)
+            && sequence > self.running
+            && self.rolled_back_from.is_none_or(|from| sequence > from)
+    }
 }
 
 /// Reads the pointer for a release above `current`, downloads its archive and stages it as an

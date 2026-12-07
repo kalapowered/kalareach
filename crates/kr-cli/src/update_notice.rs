@@ -26,7 +26,7 @@ use kr_protocol::hostinfo::configuration::Loaded;
 use kr_protocol::update::ReleaseName;
 use serde::{Deserialize, Serialize};
 
-use crate::update::pointer::{self, Locations};
+use crate::update::pointer::{self, Locations, Standing};
 
 /// The configuration key that turns the daily read off.
 pub const CHECK_KEY: &str = "updates.check";
@@ -198,9 +198,10 @@ struct Facts {
     at_a_terminal: bool,
     /// Whether the command's output belongs to a document or a protocol.
     claimed: bool,
-    /// Whether the command is the update itself, which says what it did.
-    is_the_update: bool,
-    /// What the variable that stops every read holds.
+    /// Whether the command says what it did itself, or is one that a program calls: the update, and
+    /// the call that an agent's hook makes.
+    own_words: bool,
+    /// What the variable that stops the daily read holds.
     variable: Option<OsString>,
     /// The seconds since 1970 at this moment.
     now: u64,
@@ -212,15 +213,37 @@ impl Facts {
     /// What this process is.
     fn of_this_process() -> Self {
         let arguments: Vec<_> = std::env::args_os().skip(1).take(2).collect();
-        Self {
-            at_a_terminal: crate::output::is_terminal() && crate::report::is_terminal(),
-            claimed: crate::output::is_claimed(),
-            is_the_update: arguments.first().is_some_and(|word| word == "host")
-                && arguments.get(1).is_some_and(|word| word == "update"),
-            variable: std::env::var_os(CHECK_VARIABLE),
-            now: SystemTime::now()
+        Self::from_parts(
+            &arguments,
+            std::env::var_os(CHECK_VARIABLE),
+            (crate::output::is_terminal(), crate::report::is_terminal()),
+            crate::output::is_claimed(),
+            SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |elapsed| elapsed.as_secs()),
+        )
+    }
+
+    /// What a run is, from what a process says of itself: its first two arguments, the variable,
+    /// whether standard output and standard error are terminals, whether a document or a protocol
+    /// claims the output, and the time.
+    fn from_parts(
+        arguments: &[OsString],
+        variable: Option<OsString>,
+        (output_is_terminal, report_is_terminal): (bool, bool),
+        claimed: bool,
+        now: u64,
+    ) -> Self {
+        let command = |first: &str, second: &str| {
+            arguments.first().is_some_and(|word| word == first)
+                && arguments.get(1).is_some_and(|word| word == second)
+        };
+        Self {
+            at_a_terminal: output_is_terminal && report_is_terminal,
+            claimed,
+            own_words: command("host", "update") || command("agent", "hook"),
+            variable,
+            now,
             settings: Arc::new(System),
         }
     }
@@ -229,7 +252,7 @@ impl Facts {
     fn is_silent(&self) -> bool {
         !self.at_a_terminal
             || self.claimed
-            || self.is_the_update
+            || self.own_words
             || variable_stops(self.variable.as_ref())
     }
 }
@@ -248,13 +271,7 @@ pub fn show() {
     let Ok(paths) = HostPaths::discover() else {
         return;
     };
-    for line in after(
-        &paths,
-        &locations,
-        &facts,
-        started,
-        &pointer::running_sequence,
-    ) {
+    for line in after(&paths, &locations, &facts, started, &Standing::of_this_host) {
         crate::report::say(&line);
     }
 }
@@ -267,7 +284,7 @@ fn after(
     locations: &Locations,
     facts: &Facts,
     started: Instant,
-    running: &dyn Fn() -> Option<u64>,
+    standing: &dyn Fn() -> Option<Standing>,
 ) -> Vec<Shown> {
     if facts.is_silent() {
         return Vec::new();
@@ -276,7 +293,9 @@ fn after(
         return Vec::new();
     };
     let loaded = crate::doctor::configuration::load(&environment.paths);
-    if loaded.fails_closed()
+    // A host whose `kr host update` does not take its release from the pointer has no use for what
+    // the pointer says: the notice neither reads nor says anything there.
+    if !pointer::takes_the_pointer(&loaded)
         || loaded
             .document
             .as_ref()
@@ -315,8 +334,8 @@ fn after(
         .release
         .as_deref()
         .and_then(|name| ReleaseName::new(name).ok());
-    match (named, last.sequence, running()) {
-        (Some(release), Some(sequence), Some(running)) if sequence > running => {
+    match (named, last.sequence, standing()) {
+        (Some(release), Some(sequence), Some(host)) if host.would_take(sequence) => {
             vec![shown!(
                 "A newer KalaReach host is out ({}). Run: kr host update",
                 crate::shown::release(&release)
@@ -429,6 +448,16 @@ mod tests {
         places
     }
 
+    /// A host that runs the release of `running` and rolled back from none, on a target that the
+    /// pointer lists.
+    fn standing(running: u64) -> Option<Standing> {
+        Some(Standing {
+            running,
+            rolled_back_from: None,
+            target: "x86_64-unknown-linux-gnu",
+        })
+    }
+
     /// Machine settings that name no proxy.
     struct Direct;
 
@@ -453,7 +482,7 @@ mod tests {
         Facts {
             at_a_terminal: true,
             claimed: false,
-            is_the_update: false,
+            own_words: false,
             variable: None,
             now,
             settings: Arc::new(Direct),
@@ -478,7 +507,7 @@ mod tests {
         let mut facts = at_a_terminal(1_000);
         change(&mut facts);
         let began = Instant::now();
-        let lines = after(&paths, &places, &facts, began, &|| Some(1));
+        let lines = after(&paths, &places, &facts, began, &|| standing(1));
         (lines.len(), standin.requests().len())
     }
 
@@ -496,7 +525,7 @@ mod tests {
             &places,
             &at_a_terminal(1_000),
             Instant::now(),
-            &|| Some(1),
+            &|| standing(1),
         );
         assert_eq!(first.len(), 0, "the notice does not tell");
         assert_eq!(
@@ -513,7 +542,7 @@ mod tests {
             &places,
             &at_a_terminal(1_001),
             Instant::now(),
-            &|| Some(1),
+            &|| standing(1),
         );
         assert_eq!(standin.requests(), vec!["/tester/latest.json".to_owned()]);
         assert_eq!(second.len(), 1, "a newer release is out: one line");
@@ -606,7 +635,7 @@ mod tests {
             &places,
             &at_a_terminal(1_000),
             Instant::now(),
-            &|| Some(1),
+            &|| standing(1),
         );
         assert_eq!(standin.requests(), vec!["/tester/latest.json".to_owned()]);
         assert_eq!(lines.len(), 1, "a newer release is out: one line");
@@ -626,7 +655,7 @@ mod tests {
             &places,
             &at_a_terminal(10_000),
             Instant::now(),
-            &|| Some(1),
+            &|| standing(1),
         );
         assert_eq!(lines.len(), 1);
         let again = after(
@@ -634,7 +663,7 @@ mod tests {
             &places,
             &at_a_terminal(10_000 + DAY - 1),
             Instant::now(),
-            &|| Some(1),
+            &|| standing(1),
         );
         assert_eq!(again.len(), 1, "the cache still says it");
         assert_eq!(standin.requests().len(), 1, "one read in a day");
@@ -643,7 +672,7 @@ mod tests {
             &places,
             &at_a_terminal(10_000 + DAY),
             Instant::now(),
-            &|| Some(5),
+            &|| standing(5),
         );
         assert!(next_day.is_empty(), "the release that runs is the newest");
         assert_eq!(standin.requests().len(), 2, "one more read a day later");
@@ -668,7 +697,7 @@ mod tests {
                 &places,
                 &at_a_terminal(10_000),
                 Instant::now(),
-                &|| Some(1),
+                &|| standing(1),
             );
             let _ = done.send(lines.len());
         });
@@ -709,7 +738,7 @@ mod tests {
                 &places,
                 &at_a_terminal(now),
                 Instant::now(),
-                &|| Some(1),
+                &|| standing(1),
             );
             assert_eq!(lines.len(), 0, "a run at {now} said something");
             assert_eq!(
@@ -740,7 +769,7 @@ mod tests {
                             &places,
                             &at_a_terminal(10_000),
                             Instant::now(),
-                            &|| Some(1),
+                            &|| standing(1),
                         )
                         .len()
                     })
@@ -784,7 +813,7 @@ mod tests {
                 &places,
                 &at_a_terminal(now),
                 Instant::now(),
-                &|| Some(1),
+                &|| standing(1),
             );
         }
         assert_eq!(
@@ -794,6 +823,111 @@ mod tests {
             standin.requests()
         );
         assert_eq!(last_read(&paths).expect("the record").asked, 1_000);
+    }
+
+    /// KR-REQ-26.09: what the notice is silent for, from what a process says of itself: the
+    /// variable, each standard stream that is not a terminal, an output that a document or a
+    /// protocol claims, the update command and the call that an agent's hook makes. A command at two
+    /// terminals with none of these is not silent.
+    #[test]
+    fn the_notice_is_silent_for_what_a_process_says_of_itself() {
+        let run =
+            |arguments: &[&str], variable: Option<&str>, terminals: (bool, bool), claimed: bool| {
+                let arguments: Vec<OsString> = arguments.iter().map(OsString::from).collect();
+                Facts::from_parts(
+                    &arguments,
+                    variable.map(OsString::from),
+                    terminals,
+                    claimed,
+                    1_000,
+                )
+            };
+        let status = ["host", "status"];
+        assert!(
+            !run(&status, None, (true, true), false).is_silent(),
+            "the control"
+        );
+        assert!(!run(&[], None, (true, true), false).is_silent());
+        assert!(!run(&["agent", "status"], None, (true, true), false).is_silent());
+        assert!(!run(&["host", "hook"], None, (true, true), false).is_silent());
+        assert!(!run(&status, Some("0"), (true, true), false).is_silent());
+        assert!(!run(&status, Some(""), (true, true), false).is_silent());
+        assert!(
+            run(&status, Some("1"), (true, true), false).is_silent(),
+            "the variable"
+        );
+        assert!(
+            run(&status, None, (false, true), false).is_silent(),
+            "standard output is not a terminal"
+        );
+        assert!(
+            run(&status, None, (true, false), false).is_silent(),
+            "standard error is not a terminal"
+        );
+        assert!(
+            run(&status, None, (true, true), true).is_silent(),
+            "a document or a protocol claims the output"
+        );
+        assert!(
+            run(&["host", "update", "--check"], None, (true, true), false).is_silent(),
+            "the update command"
+        );
+        assert!(
+            run(&["agent", "hook", "codex"], None, (true, true), false).is_silent(),
+            "the agent's hook command"
+        );
+    }
+
+    /// KR-REQ-26.09: the line comes only where `kr host update` would take the release from the
+    /// pointer: with an update channel named it does not, without an archive for this target it does
+    /// not, and it never names a release at or below the one that this host rolled back from.
+    #[test]
+    fn the_line_comes_only_where_the_update_would_take_the_release() {
+        let run = |edit: &dyn Fn(&mut ConfigurationDocument), stands: Standing| {
+            let standin = Standin::start();
+            let places = served(&standin, 5);
+            let (_temp, paths) = host(|document| edit(document));
+            told(&paths);
+            let lines = after(
+                &paths,
+                &places,
+                &at_a_terminal(1_000),
+                Instant::now(),
+                &|| Some(stands.clone()),
+            );
+            (lines.len(), standin.requests().len())
+        };
+        let plain = |running, rolled_back_from| Standing {
+            running,
+            rolled_back_from,
+            target: "x86_64-unknown-linux-gnu",
+        };
+
+        assert_eq!(run(&|_| {}, plain(1, None)), (1, 1), "the control");
+
+        let channel = |document: &mut ConfigurationDocument| {
+            document.updates.source = Nullable::some("https://channel.example/".to_owned());
+        };
+        assert_eq!(
+            run(&channel, plain(1, None)),
+            (0, 0),
+            "an update channel is named: no line, and no read"
+        );
+
+        let elsewhere = Standing {
+            running: 1,
+            rolled_back_from: None,
+            target: "x86_64-pc-windows-msvc",
+        };
+        assert_eq!(
+            run(&|_| {}, elsewhere).0,
+            0,
+            "the pointer has no archive for this target"
+        );
+
+        assert_eq!(run(&|_| {}, plain(1, Some(5))).0, 0, "at the release left");
+        assert_eq!(run(&|_| {}, plain(1, Some(6))).0, 0, "below it");
+        assert_eq!(run(&|_| {}, plain(1, Some(4))).0, 1, "above it");
     }
 
     /// KR-REQ-26.09: the machine's proxy settings stand under the deadline too: a store that does
@@ -813,7 +947,9 @@ mod tests {
         std::thread::spawn(move || {
             let mut facts = at_a_terminal(10_000);
             facts.settings = Arc::new(Blocked);
-            let lines = after(&case_paths, &places, &facts, Instant::now(), &|| Some(1));
+            let lines = after(&case_paths, &places, &facts, Instant::now(), &|| {
+                standing(1)
+            });
             let _ = done.send(lines.len());
         });
         let received = ended.recv_timeout(Duration::from_secs(8));
