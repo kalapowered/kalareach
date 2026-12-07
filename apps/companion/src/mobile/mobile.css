@@ -59,6 +59,12 @@
    */
   --field-size: 1rem;
   --field-leading: 1.45;
+  /*
+   * The type of a control: 17 px at the base size, in the bars' unit, so it grows with the text up to
+   * one and a half times the base size and holds there. A control's label that grew without bound
+   * would take the screen at the accessibility sizes, as a bar's would.
+   */
+  --text-control: calc(var(--chrome-unit) * 1.0625);
   /* The conversation's type, which the room kept for the conversation is counted in. */
   --stream-size: 0.9375rem;
   --stream-leading: 1.55;
@@ -95,9 +101,15 @@
 }
 
 :root:is([data-surface='ios'], [data-surface='android']) .btn {
-  padding-inline: var(--gap-4);
-  font-size: var(--text-body);
+  font-size: var(--text-control);
   line-height: 1.3;
+}
+
+/* The composer sits at the foot of a screen that may be short, so its buttons keep their own size. */
+:root:is([data-surface='ios'], [data-surface='android']) .m-composer .btn {
+  min-height: var(--target);
+  font-size: 0.75rem;
+  line-height: 1.4;
 }
 
 :root:is([data-surface='ios'], [data-surface='android']) :is(.btn-primary, .btn-large) {
@@ -109,7 +121,7 @@
 }
 
 :root:is([data-surface='ios'], [data-surface='android']) :is(.segmented button, .filter) {
-  font-size: var(--text-body);
+  font-size: var(--text-control);
 }
 
 /* ---- Chrome ---------------------------------------------------------------------------------- */
