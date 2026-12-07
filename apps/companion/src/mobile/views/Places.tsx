@@ -348,7 +348,7 @@ export function MobileHosts({
         }}
         notifications={notifications}
       />
-      {error ? <Banner tone="warning" title="The hosts could not be read" detail={error} /> : null}
+      {error ? <Banner tone="warning" title="The computers could not be read" detail={error} /> : null}
       {rows ? (
         <ul className="m-list">
           {rows.map((row) => (
@@ -363,10 +363,10 @@ export function MobileHosts({
         </ul>
       ) : null}
       {!rows && !error && connected === false ? (
-        <p className="m-empty">No host is being reached.</p>
+        <p className="m-empty">No computer is being reached.</p>
       ) : null}
       {!rows && !error && connected !== false ? (
-        <p className="m-empty">Reading the hosts…</p>
+        <p className="m-empty">Reading the computers…</p>
       ) : null}
     </>
   )

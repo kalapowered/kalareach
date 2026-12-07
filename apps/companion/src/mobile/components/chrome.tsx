@@ -174,7 +174,7 @@ export function TabBar({
 }
 
 /**
- * The control in the top bar that opens the settings over a session. It is the size a target is on
+ * The control in the top bar that opens the settings, on every screen. It is the size a target is on
  * this platform in both dimensions, like the back control beside it.
  */
 export function SettingsButton({
@@ -356,22 +356,6 @@ export function SettingsGlyph(): ReactNode {
       />
       <circle cx="15" cy="8" r="2.5" fill="none" stroke="currentColor" strokeWidth="1.8" />
       <circle cx="9" cy="16" r="2.5" fill="none" stroke="currentColor" strokeWidth="1.8" />
-    </svg>
-  )
-}
-
-/** A person: the account. */
-export function AccountGlyph(): ReactNode {
-  return (
-    <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false">
-      <circle cx="12" cy="9" r="3.4" fill="none" stroke="currentColor" strokeWidth="1.6" />
-      <path
-        d="M5.5 19.5a6.5 6.5 0 0 1 13 0"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.6"
-        strokeLinecap="round"
-      />
     </svg>
   )
 }
