@@ -70,11 +70,15 @@ kr_install() {
     sha256_of() {
         if [ "$kr_sha" = sha256sum ]; then sha256sum "$1"; else shasum -a 256 "$1"; fi | awk '{ print $1 }'
     }
+    download() {
+        # url, largest size in bytes, longest time in seconds; the body goes to standard output.
+        # Only https, and at most one redirect, which is itself only to https.
+        curl --proto '=https' --proto-redir '=https' --tlsv1.2 --max-redirs 1 --location --fail --silent --show-error \
+            --connect-timeout 20 --speed-limit 1000 --speed-time 60 --max-time "$3" --max-filesize "$2" "$1"
+    }
     fetch() {
         # url, file, largest size in bytes, longest time in seconds
-        curl --proto '=https' --proto-redir '=https' --tlsv1.2 --max-redirs 3 --location --fail --silent --show-error \
-            --connect-timeout 20 --speed-limit 1000 --speed-time 60 --max-time "$4" --max-filesize "$3" \
-            --output "$2" "$1" || refuse "cannot download $1"
+        download "$1" "$3" "$4" > "$2" || refuse "cannot download $1"
     }
 
     say "A first install trusts $KR_SITE_URL and its TLS connection."
@@ -133,7 +137,7 @@ kr_install() {
     fi
 
     kr_missing=
-    for kr_tool in curl tar gzip awk grep mktemp mkdir wc find rm; do
+    for kr_tool in curl tar gzip awk grep head mktemp mkdir wc find rm; do
         command -v "$kr_tool" >/dev/null 2>&1 || kr_missing="$kr_missing $kr_tool"
     done
     if command -v sha256sum >/dev/null 2>&1; then
@@ -181,8 +185,9 @@ kr_install() {
     unquote "$(json_value "$kr_pointer" "$kr_target" url)"
     kr_url=$kr_unquoted
     kr_length=$(json_value "$kr_pointer" "$kr_target" length)
-    expect "$kr_length" '^[0-9]{1,10}$' "the length for $kr_target"
-    [ "$kr_length" -gt 0 ] && [ "$kr_length" -le 1073741824 ] || refuse "latest.json: the length for $kr_target is not valid."
+    expect "$kr_length" '^[1-9][0-9]{0,9}$' "the length for $kr_target"
+    [ "$kr_length" -le 1073741824 ] || refuse "latest.json: the length for $kr_target is not valid."
+    kr_limit=$kr_length
     unquote "$(json_value "$kr_pointer" "$kr_target" sha256)"
     kr_want=$kr_unquoted
     expect "$kr_want" '^[0-9a-f]{64}$' "the SHA-256 for $kr_target"
@@ -196,9 +201,17 @@ kr_install() {
 
     say "Installing KalaReach $kr_release for $kr_target."
     fetch "$kr_sums_url" "$kr_tmp/SHA256SUMS" 65536 120
-    fetch "$kr_archive_url" "$kr_tmp/$kr_asset" "$kr_length" 3600
+    # The archive is cut at the length that latest.json gives: curl refuses a longer one by its
+    # declared size, and head ends the stream one byte past that length, whatever the server declares.
+    kr_status=
+    { download "$kr_archive_url" "$kr_limit" 3600; printf '%s\n' "$?" > "$kr_tmp/status"; } | head -c "$((kr_limit + 1))" > "$kr_tmp/$kr_asset"
+    IFS= read -r kr_status < "$kr_tmp/status" || kr_status=
     kr_size=$(wc -c < "$kr_tmp/$kr_asset" | awk '{ print $1 }')
-    [ "$kr_size" = "$kr_length" ] || refuse "the archive has $kr_size bytes, and latest.json says $kr_length."
+    if [ "$kr_status" = 63 ] || [ "$kr_size" -gt "$kr_limit" ]; then
+        refuse "the archive is longer than latest.json says ($kr_limit bytes). Nothing was unpacked or installed."
+    fi
+    [ "$kr_status" = 0 ] || refuse "cannot download $kr_archive_url"
+    [ "$kr_size" = "$kr_limit" ] || refuse "the archive has $kr_size bytes, and latest.json says $kr_limit."
     kr_have=$(sha256_of "$kr_tmp/$kr_asset")
     kr_listed=$(awk -v name="$kr_asset" '$2 == name { n++; hash = $1 } END { if (n == 1) print hash }' "$kr_tmp/SHA256SUMS")
     if [ "$kr_have" != "$kr_want" ] || [ "$kr_have" != "$kr_listed" ]; then
