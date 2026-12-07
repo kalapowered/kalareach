@@ -65,10 +65,9 @@ struct Copy {
 }
 
 impl Copy {
-    /// Makes the folder, owner only, in one call that fails where the name exists, puts a copy of
-    /// the program at `image` in it, and checks the copy against the program.
-    fn make(image: &Path, store: &Store) -> Result<Self> {
-        let temporary = std::env::temp_dir();
+    /// Makes the folder in `temporary`, owner only, in one call that fails where the name exists,
+    /// puts a copy of the program at `image` in it, and checks the copy against the program.
+    fn make(image: &Path, store: &Store, temporary: &Path) -> Result<Self> {
         if !temporary.is_absolute() {
             return Err(CliError::Other(Shown::said(
                 "the temporary folder is not an absolute path, so the copy of this program has \
@@ -142,33 +141,65 @@ impl Copy {
 
 /// Replaces this process with a copy of this program that removes the store. Returns only when
 /// that was not done, with why; the store has not changed then, and a second run finishes it.
-pub(super) fn replace_with_a_copy(store: &Store, left_things: bool) -> CliError {
+pub(super) fn replace_with_a_copy(store: &Store, left_things: bool, purged: bool) -> CliError {
     let image = match kr_ipc::install::image_path() {
         Ok(image) => image,
         Err(error) => return failed("this program's own path could not be read", &error),
     };
-    let copy = match Copy::make(&image, store) {
+    let mut told = Vec::new();
+    if left_things {
+        told.push("--finish-left");
+    }
+    if purged {
+        told.push("--purge");
+    }
+    // The one call that replaces this process, which returns only where the copy could not be
+    // started.
+    hand_over(
+        store,
+        &told,
+        &image,
+        &std::env::temp_dir(),
+        &mut |command| command.exec(),
+    )
+}
+
+/// Makes the copy of the program at `image` in a new folder inside `temporary`, and hands the
+/// removal of `store` over to it by `replace`, which is given the command that starts the copy,
+/// with the arguments in `told` added, and returns the error of a start that failed. Returns only
+/// when that was not done, with why: the copy and its folder are gone then, the store has not
+/// changed, and a second run finishes it.
+pub fn hand_over(
+    store: &Store,
+    told: &[&str],
+    image: &Path,
+    temporary: &Path,
+    replace: &mut dyn FnMut(&mut std::process::Command) -> std::io::Error,
+) -> CliError {
+    let copy = match Copy::make(image, store, temporary) {
         Ok(copy) => copy,
         Err(error) => return error,
     };
     let mut command = std::process::Command::new(&copy.program);
     command
         .args(["host", "uninstall", "--yes", "--finish-store"])
-        .arg(store.root());
-    if left_things {
-        command.arg("--finish-left");
-    }
-    // Returns only where the program could not be started.
-    let error = command.exec();
+        .arg(store.root())
+        .args(told);
+    let error = replace(&mut command);
     copy.take_away();
+    let cure = if error.kind() == std::io::ErrorKind::PermissionDenied {
+        "A folder that forbids running programs does this. Make a folder in your home folder, \
+         set TMPDIR to it (TMPDIR=$HOME/tmp, after mkdir $HOME/tmp), and run kr host uninstall \
+         --yes again: the second run finishes the store."
+    } else {
+        "Run kr host uninstall --yes again: the second run finishes the store."
+    };
     CliError::Other(shown!(
         "everything but the release store is removed, and the copy of this program could not be \
-         started from the temporary folder {}: {}. A folder that forbids running programs does \
-         this. Make a folder in your home folder, set TMPDIR to it (TMPDIR=$HOME/tmp, after \
-         mkdir $HOME/tmp), and run kr host uninstall --yes again: the second run finishes the \
-         store.",
+         started from the temporary folder {}: {}. {}",
         Shown::root(&copy.folder),
-        Shown::io(&error)
+        Shown::io(&error),
+        Shown::said(cure)
     ))
 }
 
