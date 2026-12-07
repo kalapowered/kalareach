@@ -187,7 +187,7 @@ export function PairScreens({
               model.finish(onPaired)
             }}
           >
-            Continue
+            Set up notifications
           </Button>
         }
       >
@@ -199,7 +199,7 @@ export function PairScreens({
   } else if (state.state === 'awaiting_approval') {
     screen = (
       <Page
-        title="Check the value"
+        title="Type this value on your computer"
         titleId="first-run-awaiting"
         stop={model}
         actions={
@@ -224,7 +224,7 @@ export function PairScreens({
   } else if (state.state === 'reconnecting') {
     screen = (
       <Page
-        title={state.value !== null ? 'Check the value' : 'Reaching your computer'}
+        title={state.value !== null ? 'Type this value on your computer' : 'Reaching your computer'}
         titleId="first-run-reconnecting"
         stop={model}
         actions={
@@ -391,7 +391,7 @@ function EnterCode({
           </Button>
           <div className="first-run-more">
             <Button tone="quiet" data-testid="paste-invitation" disabled={model.taking} onClick={model.paste}>
-              Paste invitation
+              Paste code
             </Button>
             {model.view.sources.photo ? (
               <Button tone="quiet" data-testid="choose-photo" disabled={model.taking} onClick={model.choosePhoto}>
@@ -505,7 +505,7 @@ function PastedScreen({ model }: { readonly model: PairingModel }): ReactNode {
   }
   return (
     <Page
-      title="Pair with this invitation?"
+      title="Pair with this code?"
       titleId="first-run-pasted"
       stop={model}
       onKeyDown={(event) => {

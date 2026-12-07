@@ -3762,7 +3762,7 @@ test.describe('pairing', () => {
 
     await page.getByLabel('Pairing code').fill('aB3x-Yz7-9Qw')
     await page.getByTestId('pair').click()
-    await expect(page.getByTestId('pairing-status')).toHaveText('Reaching the pairing service')
+    await expect(page.getByTestId('pairing-status')).toHaveText('Connecting')
     await page.evaluate(() => {
       window.krTestHost?.setPairing({
         state: {

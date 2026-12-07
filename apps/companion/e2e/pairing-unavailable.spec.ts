@@ -43,7 +43,7 @@ function shot(name: string): string {
 }
 
 async function holdsTheFailure(page: Page): Promise<void> {
-  await expect(page.getByRole('heading', { name: 'Cannot pair' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Pairing is not available' })).toBeVisible()
   const words = page.getByRole('alert').filter({ hasText: 'pairing records could not be opened' })
   await expect(words).toBeVisible()
   await expect(words).toContainText('Close KalaReach and open it again to try once more.')
@@ -54,7 +54,7 @@ async function holdsTheFailure(page: Page): Promise<void> {
 }
 
 async function holdsTheLockedNotice(page: Page): Promise<void> {
-  await expect(page.getByRole('heading', { name: 'Cannot pair' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Pairing is not available' })).toBeVisible()
   const words = page.getByRole('alert').filter({ hasText: 'because it is locked' })
   await expect(words).toBeVisible()
   await expect(words).toContainText('when you unlock it')
@@ -79,7 +79,7 @@ async function opensAtTheUnlock(page: Page): Promise<void> {
     window.krTestHost?.openPairingRecords()
   })
   await expect(page.getByLabel('Pairing code')).toBeVisible()
-  await expect(page.getByRole('heading', { name: 'Cannot pair' })).toHaveCount(0)
+  await expect(page.getByRole('heading', { name: 'Pairing is not available' })).toHaveCount(0)
   await expect(page.getByTestId('records-failure')).toHaveCount(0)
 }
 

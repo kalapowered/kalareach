@@ -388,7 +388,7 @@ final class PairingTests: DeviceTestCase {
         openHosts()
         begin("control", picture: "control")
         chooseTheNewestPicture()
-        waitToShow("Invitation from a host")
+        waitToShow("Code from a computer on your network")
         press("Pair")
         waitToShow("The invitation did not work")
         touch("control-done")
@@ -403,7 +403,7 @@ final class PairingTests: DeviceTestCase {
         openHosts()
         begin("direct", picture: "direct")
         chooseTheNewestPicture()
-        waitToShow("Invitation from a host")
+        waitToShow("Code from a computer on your network")
         screenshot("scanned-summary")
         press("Pair")
         waitToShow("Verification value")
@@ -435,7 +435,7 @@ final class PairingTests: DeviceTestCase {
         openHosts()
         waitFor("direct.png.added", timeout: 300)
         chooseTheNewestPicture()
-        waitToShow("Invitation from a host")
+        waitToShow("Code from a computer on your network")
         screenshot("scanned-summary")
         press("Pair")
         // The page spells the value out for a screen reader, one character at a time, in two groups.
@@ -471,14 +471,14 @@ final class PairingTests: DeviceTestCase {
         XCTAssertTrue(named.exists, "the alert does not name \(service)")
         alert.buttons["Cancel"].tap()
         // Cancelling leaves nothing to pair with, and the host has seen no connection.
-        eventually("the page to be back at its start") { !shows("Invitation") && !shows("Code for a host") }
+        eventually("the page to be back at its start") { !shows("Code from a computer") && !shows("Code for a computer") }
         XCTAssertEqual(read("connections.txt"), "0", "a service was contacted before the person agreed")
         say("PAIRING cancelled: no connection")
 
         chooseTheNewestPicture()
         XCTAssertTrue(alert.waitForExistence(timeout: 30), "no alert the second time")
         alert.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Use '")).firstMatch.tap()
-        waitToShow("Code for a host that uses")
+        waitToShow("Code for a computer that pairs through")
         press("Pair")
         eventually("the service to be contacted once") { read("connections.txt") == "1" }
         say("PAIRING accepted: one connection")
@@ -551,7 +551,7 @@ final class PairingTests: DeviceTestCase {
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         var asked = false
         let end = Date().addingTimeInterval(60)
-        while Date() < end, !shows("Invitation from a host") {
+        while Date() < end, !shows("Code from a computer on your network") {
             for owner in [springboard, app] {
                 let allow = owner.buttons["Allow Paste"].firstMatch
                 if allow.exists {
@@ -562,7 +562,7 @@ final class PairingTests: DeviceTestCase {
             Thread.sleep(forTimeInterval: 0.5)
         }
         say("PROMPT paste question \(asked ? "answered" : "not asked")")
-        waitToShow("Invitation from a host", timeout: 30)
+        waitToShow("Code from a computer on your network", timeout: 30)
         // Still held once the question is gone: it is pressed, and the attempt starts and ends. The
         // phone is paired with this host already, so the attempt ends before the host is asked; what
         // matters is that "Pair" was there to press.
@@ -730,7 +730,7 @@ final class PairingTests: DeviceTestCase {
         openHosts()
         begin("second", picture: "second")
         chooseTheNewestPicture()
-        waitToShow("Invitation from a host")
+        waitToShow("Code from a computer on your network")
         screenshot("second-scanned-summary")
         press("Pair")
         waitToShow("Verification value")
@@ -815,7 +815,7 @@ final class PairingTests: DeviceTestCase {
         openHosts()
         begin(phase, picture: phase)
         chooseTheNewestPicture()
-        waitToShow("Invitation from a host")
+        waitToShow("Code from a computer on your network")
         screenshot("\(shot)-scanned-summary")
         press("Pair")
         waitToShow("Verification value")
