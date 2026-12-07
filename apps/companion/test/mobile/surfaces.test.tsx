@@ -434,7 +434,7 @@ describe('the camera of the attachment picker, when the system refuses it (KR-RE
     await waitFor(() => {
       expect(controls.cameraAsked.count).toBeGreaterThan(0)
     })
-    for (const button of within(group).getAllByRole('button')) expect(button).toBeDisabled()
+    for (const button of within(group).getAllByRole('button', { hidden: true })) expect(button).toBeDisabled()
     expect(screen.getByTestId('camera-notice')).toBeEmptyDOMElement()
   })
 
@@ -1323,5 +1323,5 @@ describe('the phone claims no contact before its first answer (KR-REQ-13.02)', (
 async function openAttach(): Promise<HTMLElement> {
   const toggle = await screen.findByRole('button', { name: 'Attach a photo or file' })
   if (toggle.getAttribute('aria-expanded') !== 'true') fireEvent.click(toggle)
-  return screen.findByRole('group', { name: 'Add an attachment' })
+  return screen.findByRole('group', { name: 'Add an attachment', hidden: true })
 }

@@ -75,6 +75,7 @@ describe("the phone's session view keeps each read to its own session", () => {
     )
     const { rerender } = render(onSession(SESSION_MAIN))
     await person.click(screen.getByRole('tab', { name: 'Terminal' }))
+    await person.click(await screen.findByRole('button', { name: 'More keys and options' }))
     expect((await screen.findByTestId('terminal-presentation')).textContent).toContain(
       "its size is not the session's"
     )
