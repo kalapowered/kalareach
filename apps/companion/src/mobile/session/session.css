@@ -269,8 +269,12 @@
   white-space: nowrap;
 }
 
+/* Empty, the line takes no room and stays in the accessibility tree, so its words are announced when they come. */
 .ms-thin:empty {
-  display: none;
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  clip-path: inset(50%);
 }
 
 .ms-control {
