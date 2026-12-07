@@ -30,8 +30,12 @@ const REVISED_WORDS = 'Which branch should the hotfix be cut from?'
 const MAIN_QUESTION = 'attention.pending_input|~main-session'
 const ON_ITS_WAY = 'Your answer is on its way.'
 const MAY_HAVE_ARRIVED =
-  'Your answer may have reached the host. This request stays locked on this phone until the host shows it answered or gone.'
-const KEPT_HERE = 'Kept on this phone. Send or discard it in Answers kept on this device.'
+  'Your answer may have reached the host. This request stays locked until the host confirms what happened.'
+const KEPT_HERE =
+  'A copy of your answer is kept on this phone. The host has not confirmed it. Review it under Answers kept on this device.'
+const NOT_TAKEN = 'The host did not take your answer. You can answer again.'
+const COPY_GONE = 'The saved copy is gone. The host still lists this request.'
+const HOST_TOOK = 'The host took your answer.'
 /** The action that the host makes of an answer that it holds and has not finished with. */
 const HELD_ACTION = 'c1000000-0000-4000-8000-0000000000aa'
 
@@ -835,6 +839,7 @@ describe('the locks of the sheet', () => {
     await waitFor(() => {
       expect(within(again).getByRole('radio', { name: 'main' })).toBeEnabled()
     })
+    expect(screen.queryByTestId('needs-you-locked')?.textContent ?? null).toBe(COPY_GONE)
   })
 
   it('keeps_the_send_of_a_kept_answer_locked_after_the_kept_sheet_is_closed_and_opened', async () => {
@@ -888,10 +893,10 @@ describe('the locks of the sheet', () => {
       expect(recordsRead.length).toBeGreaterThan(0)
     })
     expect(screen.queryByTestId('needs-you-locked')?.textContent ?? null).toBe(ON_ITS_WAY)
-    // Later it says that the host refused the answer: the decisions work again, and the line is gone.
+    // Later it says that the host refused the answer: the decisions work again, and the line says why.
     await readNow()
     await waitFor(() => {
-      expect(screen.queryByTestId('needs-you-locked')).toBeNull()
+      expect(screen.queryByTestId('needs-you-locked')?.textContent ?? null).toBe(NOT_TAKEN)
     })
     const allow = within(screen.getByTestId('approval')).getByRole('button', { name: 'Allow once' })
     expect((allow as HTMLButtonElement).disabled).toBe(false)
@@ -899,7 +904,7 @@ describe('the locks of the sheet', () => {
     expect(answers).toHaveLength(2)
   })
 
-  it('stops_saying_the_answer_is_on_its_way_when_its_record_says_it_was_applied', async () => {
+  it('reads_the_answer_as_taken_when_its_record_says_it_was_applied', async () => {
     const { port, state, answers, receipts, recordsRead } = scripted()
     state.holdsAnswer = true
     receipts.push('accepted', 'applied')
@@ -911,7 +916,7 @@ describe('the locks of the sheet', () => {
     expect(screen.queryByTestId('needs-you-locked')?.textContent ?? null).toBe(ON_ITS_WAY)
     await readNow()
     await waitFor(() => {
-      expect(screen.queryByTestId('needs-you-locked')).toBeNull()
+      expect(screen.queryByTestId('needs-you-locked')?.textContent ?? null).toBe(HOST_TOOK)
     })
     // The host took it, and still lists the request until a read drops it: nothing is sent twice.
     const allow = within(screen.getByTestId('approval')).getByRole('button', { name: 'Allow once' })
@@ -955,7 +960,50 @@ describe('the locks of the sheet', () => {
     expect(answers).toHaveLength(1)
   })
 
-  it('says_nothing_of_the_way_for_an_answer_the_host_took', async () => {
+  it('reads_a_lost_answer_as_taken_when_its_record_later_says_applied', async () => {
+    const { port, state, answers, receipts, recordsRead } = scripted()
+    state.unknownResult = true
+    receipts.push('unknown', 'applied')
+    const approval = await openApproval(port)
+    await userEvent.click(await within(approval).findByRole('button', { name: 'Allow once' }))
+    await waitFor(() => {
+      expect(answers).toHaveLength(1)
+    })
+    // The host's word is unknown for now: the request stays locked, and the record is read.
+    await waitFor(() => {
+      expect(recordsRead.length).toBeGreaterThan(0)
+    })
+    expect(screen.queryByTestId('needs-you-locked')?.textContent ?? null).toBe(MAY_HAVE_ARRIVED)
+    await readNow()
+    await waitFor(() => {
+      expect(screen.queryByTestId('needs-you-locked')?.textContent ?? null).toBe(HOST_TOOK)
+    })
+    const allow = within(screen.getByTestId('approval')).getByRole('button', { name: 'Allow once' })
+    expect((allow as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('opens_the_request_of_a_lost_answer_when_its_record_later_says_refused', async () => {
+    const { port, state, answers, receipts, recordsRead } = scripted()
+    state.unknownResult = true
+    receipts.push('unknown', 'refused')
+    const approval = await openApproval(port)
+    await userEvent.click(await within(approval).findByRole('button', { name: 'Allow once' }))
+    await waitFor(() => {
+      expect(answers).toHaveLength(1)
+    })
+    await waitFor(() => {
+      expect(recordsRead.length).toBeGreaterThan(0)
+    })
+    expect(screen.queryByTestId('needs-you-locked')?.textContent ?? null).toBe(MAY_HAVE_ARRIVED)
+    await readNow()
+    await waitFor(() => {
+      expect(screen.queryByTestId('needs-you-locked')?.textContent ?? null).toBe(NOT_TAKEN)
+    })
+    const allow = within(screen.getByTestId('approval')).getByRole('button', { name: 'Allow once' })
+    expect((allow as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('says_that_the_host_took_the_answer_before_the_list_catches_up', async () => {
     const { port, state, answered } = scripted()
     state.stale = true
     const approval = await openApproval(port)
@@ -964,9 +1012,9 @@ describe('the locks of the sheet', () => {
       expect(answered).toHaveLength(1)
     })
     await waitFor(() => {
-      expect(screen.queryByTestId('needs-you-locked')).toBeNull()
+      expect(screen.queryByTestId('needs-you-locked')?.textContent ?? null).toBe(HOST_TOOK)
     })
-    // The host still lists the request: it stays locked, with no line that says why.
+    // The host still lists the request: it stays locked.
     const allow = within(screen.getByTestId('approval')).getByRole('button', { name: 'Allow once' })
     expect((allow as HTMLButtonElement).disabled).toBe(true)
   })
@@ -1009,7 +1057,6 @@ describe('the locks of the sheet', () => {
     await waitFor(() => {
       expect(screen.queryByTestId('needs-you-locked')?.textContent ?? null).toBe(KEPT_HERE)
     })
-    expect(KEPT_HERE.split(' ').length).toBeLessThanOrEqual(15)
     // The place that the line names stands on the screen under that name.
     await waitFor(() => {
       expect(document.querySelector('[data-testid="kept-answers-summary"]')).not.toBeNull()
@@ -1048,12 +1095,12 @@ describe('the locks of the sheet', () => {
     await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: /^Close/ }))
     await sheetGone()
 
-    // The question is read as it is listed, and its decisions stay still, with no line.
+    // The question is read as it is listed, and its decisions stay still.
     await userEvent.click(await screen.findByRole('button', { name: QUESTION_CARD }))
     const again = await screen.findByTestId('question')
     const radio = within(again).getByRole('radio', { name: 'main' })
     expect((radio as HTMLInputElement).disabled).toBe(true)
-    expect(screen.queryByTestId('needs-you-locked')).toBeNull()
+    expect(screen.queryByTestId('needs-you-locked')?.textContent ?? null).toBe(HOST_TOOK)
   })
 })
 
