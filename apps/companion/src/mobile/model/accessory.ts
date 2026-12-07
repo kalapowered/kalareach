@@ -44,6 +44,16 @@ export const ACCESSORY_KEYS: readonly AccessoryKey[] = [
   { id: 'tilde', label: '~', description: 'Tilde', key: '~' }
 ]
 
+const ROW_IDS: readonly string[] = ['esc', 'tab', 'ctrl', 'left', 'up', 'down', 'right']
+
+/** The keys that stand in the row at all times: Escape, Tab, Control and the four arrows. */
+export const ROW_KEYS: readonly AccessoryKey[] = ROW_IDS.flatMap((id) =>
+  ACCESSORY_KEYS.filter((key) => key.id === id)
+)
+
+/** The rest of the keys, which the row's last control opens. */
+export const MORE_KEYS: readonly AccessoryKey[] = ACCESSORY_KEYS.filter((key) => !ROW_IDS.includes(key.id))
+
 /** Which modifiers are held for the next key, and which are held until released. */
 export interface Latch {
   readonly ctrl: 'off' | 'once' | 'locked'
