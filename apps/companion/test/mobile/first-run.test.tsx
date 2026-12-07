@@ -51,6 +51,9 @@ const STUDIO: HostRow = {
 }
 
 const IN_FIVE_MINUTES = Date.now() + 5 * 60_000
+/** What the value's page asks of the person: a computer with no owner asks for the value to be typed. */
+const TYPE_THE_VALUE =
+  'When your computer asks, type this value. If a device that already owns the computer asks instead, approve this phone there only if it shows the same value.'
 
 const AWAITING: AttemptState = {
   state: 'awaiting_approval',
@@ -195,15 +198,21 @@ describe('the value to compare', () => {
     expect(value).not.toBeNull()
     expect(value?.textContent).toContain('f3c1')
     expect(value?.textContent).toContain('46fd')
-    expect(
-      screen.getByText('Approve this phone on your computer only if it shows the same value.')
-    ).toBeInTheDocument()
+    expect(screen.getByText(TYPE_THE_VALUE)).toBeInTheDocument()
     expect(screen.getByTestId('grant-line')).toHaveTextContent(
       'If approved, this phone can answer questions.'
     )
     expect(screen.getByTestId('waiting-line')).toHaveTextContent('Waiting for your computer')
     expect(screen.queryByText(/Paired with/)).toBeNull()
     expect(screen.queryByTestId('the-application')).toBeNull()
+  })
+
+  it('asks the person to type the value, and to approve only where an owner device shows it', async () => {
+    const { controls } = start()
+    await screen.findByRole('heading', { name: 'Pair your computer' })
+    attempt(controls, { state: AWAITING })
+    await screen.findByRole('heading', { name: 'Check the value' })
+    expect(screen.queryByText(TYPE_THE_VALUE)).not.toBeNull()
   })
 
   it('keeps the value on screen, and says the connection is lost, while it reconnects', async () => {
