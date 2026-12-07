@@ -884,6 +884,197 @@ fn a_push_for_a_wait_leaves_only_where_something_says_the_wait_stands() {
     );
 }
 
+/// One row of an agent's signal in a session's journal, as the worker writes it.
+fn signal_row(
+    sequence: u64,
+    at_ms: u64,
+    source: u8,
+    change: kr_protocol::signal::AgentSignalChange,
+) -> kr_protocol::attention::AttentionHostRecord {
+    kr_protocol::attention::AttentionHostRecord {
+        sequence: kr_protocol::scalars::U64::new(sequence),
+        notification: false,
+        recorded_at_ms: TimestampMs::new(at_ms),
+        text: Nullable::null(),
+        fingerprint: Nullable::null(),
+        adapter: Nullable::null(),
+        session_event: Some(kr_protocol::attention::SessionEventNotice::AgentSignal(
+            kr_protocol::signal::AgentSignalNotice {
+                process: kr_protocol::identity::ProcessStartIdentity::new(
+                    41,
+                    kr_protocol::identity::ProcessStartSource::LinuxProcStat,
+                    9,
+                ),
+                source: kr_protocol::scalars::Digest256::from_bytes([source; 32]),
+                change,
+                product: Nullable(Some(kr_protocol::signal::SignalAgent::ClaudeCode)),
+                terminal: false,
+                typed: false,
+            },
+        )),
+    }
+}
+
+/// The daemon's attention store over a folder of its own.
+fn attention_module() -> (
+    kr_ipc::testing::TempHost,
+    Arc<kr_controller::attention::AttentionModule>,
+) {
+    let temp = kr_ipc::testing::TempHost::create();
+    let module = kr_controller::attention::AttentionModule::open(
+        &temp.environment(),
+        kr_ipc::identity::boot_identity().expect("a boot identity"),
+    )
+    .expect("the store opens");
+    (temp, Arc::new(module))
+}
+
+/// Takes rows of one session's journal through the host's own map and into the store.
+fn observe_rows(
+    attention: &kr_controller::attention::AttentionModule,
+    rows: &[kr_protocol::attention::AttentionHostRecord],
+) {
+    let events: Vec<kr_attention::SourceEvent> = rows
+        .iter()
+        .map(|row| kr_controller::attention::host_event(session(), row))
+        .collect();
+    attention
+        .observe(&events)
+        .expect("the store records the rows");
+}
+
+/// A page of an agent's signal rows goes through the host's map to items, each arm of it: a wait
+/// raises the urgent item of its source; working, idle and the end of a record each settle the
+/// item of their source; a wait attended at a terminal stays and its pushes go to the terminal's
+/// holder; a finished turn raises the review item.
+#[test]
+fn a_page_of_signal_rows_raises_and_settles_the_item_each_arm_of_the_map_names() {
+    use kr_protocol::signal::AgentSignalChange as Change;
+    let (_temp, attention) = attention_module();
+    let standing = |attention: &kr_controller::attention::AttentionModule| {
+        let mut held: Vec<String> = attention
+            .take_for_delivery(|store, _| {
+                store
+                    .engine()
+                    .expect("the store is this owner's")
+                    .items()
+                    .map(|item| format!("{:?}/{:?}", item.rule, item.routing))
+                    .collect()
+            })
+            .expect("the store is taken");
+        held.sort();
+        held
+    };
+    let waits: Vec<_> = (1..=4)
+        .map(|number| {
+            signal_row(
+                number,
+                NOW + number,
+                u8::try_from(number).expect("small"),
+                Change::Waiting,
+            )
+        })
+        .collect();
+    observe_rows(&attention, &waits);
+    assert_eq!(
+        standing(&attention),
+        ["AgentWaiting/OwnerPolicy"; 4],
+        "four sources, four urgent items"
+    );
+    observe_rows(
+        &attention,
+        &[
+            signal_row(5, NOW + 5, 1, Change::Working),
+            signal_row(6, NOW + 6, 2, Change::Idle),
+            signal_row(7, NOW + 7, 3, Change::Ended),
+            signal_row(8, NOW + 8, 4, Change::Attended),
+            signal_row(9, NOW + 9, 5, Change::Done),
+        ],
+    );
+    assert_eq!(
+        standing(&attention),
+        ["AgentWaiting/LeaseHolder", "ReviewReady/OwnerPolicy"],
+        "working, idle and ended settled their waits, the attended wait stays with the terminal, \
+         and the finished turn raised its review item"
+    );
+}
+
+/// The complete path of an idle signal: the wait of a conversation has a push decided and queued,
+/// the conversation's idle settles its item, and where the push would leave the real store says
+/// the wait does not stand, so it is dropped unsent; another conversation's push leaves.
+#[test]
+fn an_idle_signal_drops_the_push_of_its_wait_and_another_conversations_push_leaves() {
+    use kr_protocol::signal::AgentSignalChange as Change;
+    let (_temp, attention) = attention_module();
+    observe_rows(
+        &attention,
+        &[
+            signal_row(1, NOW, 1, Change::Waiting),
+            signal_row(2, NOW + 1_000, 2, Change::Waiting),
+        ],
+    );
+    let mut waits: Vec<(u64, String)> = attention
+        .take_for_delivery(|store, _| {
+            store
+                .engine()
+                .expect("the store is this owner's")
+                .items()
+                .map(|item| (item.first_seen_ms.get(), item.key.as_str().to_owned()))
+                .collect()
+        })
+        .expect("the store is taken");
+    waits.sort();
+    assert_eq!(waits.len(), 2, "a wait for each conversation");
+
+    let environment = environment();
+    let destination = push_destination(&environment, true);
+    environment
+        .module
+        .configure(&destination)
+        .expect("a destination");
+    assert!(environment.module.attach_standing(
+        Arc::clone(&attention) as Arc<dyn kr_delivery::signal_limits::SignalStanding>
+    ));
+    let pushes: Vec<Notice> = waits
+        .iter()
+        .zip(1_u64..)
+        .map(|((first_seen, item), number)| Notice {
+            audience: Audience::Sessions {
+                sessions: vec![session()],
+                at_ms: *first_seen,
+            },
+            ..waiting_notice(number, item, session())
+        })
+        .collect();
+    for (push, number) in pushes.iter().zip(1_u64..) {
+        take_and_produce(
+            &environment,
+            push,
+            std::slice::from_ref(&destination),
+            number,
+        );
+    }
+
+    // The first conversation's prompt is dismissed.
+    observe_rows(&attention, &[signal_row(3, NOW + 2_000, 1, Change::Idle)]);
+    let gateway = one_pass(&environment);
+    assert_eq!(
+        gateway.sent().len(),
+        1,
+        "only the other conversation's push leaves"
+    );
+    let (dismissed, detail) = standing_of(&environment, &pushes[0].event);
+    assert_eq!(dismissed, DeliveryState::Cancelled);
+    assert!(
+        detail.contains("no longer stands"),
+        "the record says why: {detail}"
+    );
+    assert_eq!(
+        standing_of(&environment, &pushes[1].event).0,
+        DeliveryState::Accepted
+    );
+}
+
 /// KR-REQ-16.12: a queued answer is recorded as queued and never as displayed, read or executed.
 #[test]
 fn a_provider_that_queued_it_is_recorded_as_queued() {
