@@ -42,11 +42,12 @@ enum Form {
     Chain,
     WorkflowNotice,
     AuthorityFeed,
+    Agent,
 }
 
 impl Form {
     #[cfg(test)]
-    const ALL: [Self; 13] = [
+    const ALL: [Self; 14] = [
         Self::Approval,
         Self::Question,
         Self::Command,
@@ -60,6 +61,7 @@ impl Form {
         Self::Chain,
         Self::WorkflowNotice,
         Self::AuthorityFeed,
+        Self::Agent,
     ];
 
     const fn word(self) -> &'static str {
@@ -77,6 +79,7 @@ impl Form {
             Self::Chain => "chain",
             Self::WorkflowNotice => "workflow_notice",
             Self::AuthorityFeed => "authority_feed",
+            Self::Agent => "agent",
         }
     }
 }
@@ -204,6 +207,19 @@ impl Subject {
     #[must_use]
     pub fn turn(session_id: SessionId, turn_id: &impl core::fmt::Display) -> Self {
         Builder::of(Form::Turn).then(&session_id).last(turn_id)
+    }
+
+    /// An agent that waits for the person: the session, the foreground program's process
+    /// identifier and start value, and the digest of the conversation as hexadecimal text. Two
+    /// conversations of one program are two conditions, and a program that starts again under the
+    /// same identifier is another.
+    #[must_use]
+    pub fn agent(session_id: SessionId, pid: u64, start_value: u64, source: &str) -> Self {
+        Builder::of(Form::Agent)
+            .then(&session_id)
+            .then(&pid)
+            .then(&start_value)
+            .last(&source)
     }
 
     /// An adapter's failure, within the origin that reported it.
