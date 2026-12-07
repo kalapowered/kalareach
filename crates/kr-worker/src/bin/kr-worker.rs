@@ -1271,6 +1271,11 @@ mod tests {
         let session_id = SessionId::new(kr_ipc::new_uuid());
         let mut shell = kr_worker::testing::posix_script("exec cat");
         shell.cwd = host.root().display().to_string();
+        let home = host.root().join("home");
+        std::fs::create_dir_all(&home).expect("the home directory inside the host");
+        shell
+            .environment
+            .push(("HOME".to_owned(), home.display().to_string()));
         let held = kr_transfer::open_start_directory(host.root()).expect("the directory opens");
         let expected = kr_transfer::identity_chain_from(
             kr_transfer::dir_from_descriptor(&held).expect("a copy of the handle"),
@@ -1326,6 +1331,9 @@ mod tests {
             expected,
             "and the wire's identities read back as the ones the start was held to"
         );
+        session
+            .request_stop()
+            .expect("the case's own shell is asked to stop");
     }
 
     /// A command the daemon did not accept for this mode or this platform starts nothing; one it

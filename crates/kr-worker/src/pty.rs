@@ -1284,6 +1284,18 @@ mod tests {
         );
     }
 
+    /// Gives the command a home directory inside the case's own host, so that no start of the case
+    /// can reach the home directory of the account that runs the tests.
+    #[cfg(unix)]
+    fn with_a_home_in(command: &mut ShellCommand, host: &kr_ipc::testing::TempHost) {
+        let home = host.root().join("home");
+        std::fs::create_dir_all(&home).expect("the home directory");
+        command.environment.retain(|(name, _)| name != "HOME");
+        command
+            .environment
+            .push(("HOME".to_owned(), home.display().to_string()));
+    }
+
     /// The chain of the directory at `path`, read as a host reads one: the directory is opened as a
     /// start is opened and the chain is read from what was opened.
     #[cfg(unix)]
@@ -1336,6 +1348,7 @@ mod tests {
         let expected = the_chain_of(&work);
         let mut command = crate::testing::posix_script(": > ran-here");
         command.cwd = work.display().to_string();
+        with_a_home_in(&mut command, &host);
         let mut pty = Pty::open(Dimensions::new(80, 24)).expect("opens");
         pty.hold_the_start_to(expected.clone());
         let mut shell = pty
@@ -1346,8 +1359,8 @@ mod tests {
                 Ok(())
             })
             .expect("launches");
-        assert_eq!(shell.start_chain(), Some(expected.as_slice()));
         ends_within_its_bound(&mut shell);
+        assert_eq!(shell.start_chain(), Some(expected.as_slice()));
         assert!(
             moved.join("ran-here").exists(),
             "the shell started in the directory that was opened"
@@ -1365,6 +1378,7 @@ mod tests {
         let host = kr_ipc::testing::TempHost::create();
         let mut command = crate::testing::posix_script("exit 0");
         command.cwd = host.root().display().to_string();
+        with_a_home_in(&mut command, &host);
         let mut pty = Pty::open(Dimensions::new(80, 24)).expect("opens");
         let mut shell = pty.launch(&command, |_| Ok(())).expect("launches");
         assert_eq!(shell.start_chain(), None);
@@ -1385,6 +1399,7 @@ mod tests {
         std::fs::create_dir(&work).expect("another directory takes its name");
         let mut command = crate::testing::posix_script(": > ran-here");
         command.cwd = work.display().to_string();
+        with_a_home_in(&mut command, &host);
         let mut pty = Pty::open(Dimensions::new(80, 24)).expect("opens");
         pty.hold_the_start_to(expected);
         let asked = std::cell::Cell::new(false);
@@ -1414,6 +1429,7 @@ mod tests {
         std::fs::rename(one.join("work"), two.join("work")).expect("the directory moves");
         let mut command = crate::testing::posix_script(": > ran-here");
         command.cwd = two.join("work").display().to_string();
+        with_a_home_in(&mut command, &host);
         let mut pty = Pty::open(Dimensions::new(80, 24)).expect("opens");
         pty.hold_the_start_to(expected);
         let refusal = the_refusal_of(pty.launch(&command, |_| Ok(())));
@@ -1500,6 +1516,7 @@ mod tests {
         std::fs::create_dir_all(&deep).expect("the directories");
         let mut command = crate::testing::posix_script(": > ran-here");
         command.cwd = deep.display().to_string();
+        with_a_home_in(&mut command, &host);
         let mut pty = Pty::open(Dimensions::new(80, 24)).expect("opens");
         pty.hold_the_start_to(expected);
         let refusal = the_refusal_of(pty.launch(&command, |_| Ok(())));

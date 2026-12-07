@@ -2535,6 +2535,12 @@ async fn a_session_held_to_a_chain_starts_only_in_the_directory_that_has_it() {
     let held_to = |expected: &[kr_transfer::ObjectIdentity], marker: &std::path::Path| {
         let mut config = configuration(&host, &leaves_mark(marker));
         config.shell.cwd = work.display().to_string();
+        let home = host.root().join("home");
+        std::fs::create_dir_all(&home).expect("the home directory inside the host");
+        config
+            .shell
+            .environment
+            .push(("HOME".to_owned(), home.display().to_string()));
         let mut session = Session::open(config).expect("opens");
         session.start_under(kr_worker::session::StartTerms {
             expected_start: Some(expected.to_vec()),
