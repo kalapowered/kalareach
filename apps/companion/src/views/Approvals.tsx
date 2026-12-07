@@ -10,6 +10,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 
 import type {
   AgentApprovalInspectResult,
@@ -116,6 +117,11 @@ export interface PinnedRequest {
   readonly followed: (id: string, action: string, attempt: number | undefined) => void
   /** Who asked the request that is drawn, as the request itself says it; null while none is drawn. */
   readonly onAsker: (asker: string | null) => void
+  /**
+   * The foot of the sheet, where the answers stand so that they are always in view while the body
+   * above them scrolls. Null until the sheet has made it: nothing of the answers is drawn before.
+   */
+  readonly foot: HTMLElement | null
 }
 
 /** The request the agent sent, as text a person can read, and how much of it is not shown. */
@@ -529,6 +535,30 @@ export function ApprovalRequests({
             </p>
           </div>
         )
+        // What the person is told of the authority, and the decisions. On the phone they stand in
+        // the sheet's foot, always in view; the lines that come and go stay in the body.
+        const answers = (
+          <>
+            <p className="small faint" data-testid="approval-authority">
+              What you allow, the agent does with its own permissions on this computer.
+            </p>
+            <div className="row wrap approval-decisions">
+              {decoding.projection.decisions.map((decision) => (
+                <CommitButton
+                  key={decision.option_id}
+                  data-option={decision.option_id}
+                  disabled={!offer.offered || busy}
+                  title={notice?.sentence ?? offer.reason ?? undefined}
+                  onCommit={() => {
+                    answer(request, decision)
+                  }}
+                >
+                  {decision.label}
+                </CommitButton>
+              ))}
+            </div>
+          </>
+        )
         return (
           <article
             className={pin === undefined ? 'approval' : 'approval approval-sheet'}
@@ -552,24 +582,7 @@ export function ApprovalRequests({
             ) : (
               pinnedSource
             )}
-            <p className="small faint" data-testid="approval-authority">
-              What you allow, the agent does with its own permissions on this computer.
-            </p>
-            <div className="row wrap approval-decisions">
-              {decoding.projection.decisions.map((decision) => (
-                <CommitButton
-                  key={decision.option_id}
-                  data-option={decision.option_id}
-                  disabled={!offer.offered || busy}
-                  title={notice?.sentence ?? offer.reason ?? undefined}
-                  onCommit={() => {
-                    answer(request, decision)
-                  }}
-                >
-                  {decision.label}
-                </CommitButton>
-              ))}
-            </div>
+            {pin === undefined ? answers : pin.foot === null ? null : createPortal(answers, pin.foot)}
             {notice !== null && openTerminal !== undefined ? (
               <ApprovalOffer notice={notice} onOpenTerminal={openTerminal} />
             ) : offer.reason !== null ? (

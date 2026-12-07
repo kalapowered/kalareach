@@ -241,13 +241,13 @@
   gap: var(--gap-3);
 }
 
-/* The count line keeps its height whether or not it says anything, so a second request that
-   arrives moves nothing that stands under it. */
+/* The count line takes room only while it says something. */
 .nu-step {
   margin: 0;
 }
 
-/* Why the decisions stand still: under them, so that it moves nothing that stands above. */
+/* Why the decisions stand still: in the body, at its end, never in the foot, so that a line that
+   comes and goes does not change the foot's height and move an answer. */
 .nu-locked {
   margin: var(--gap-2) 0 0;
 }
@@ -261,12 +261,26 @@
   margin: 0;
 }
 
-/* What the agent sent is shown whole, wrapped; the sheet's body is what scrolls. */
+/* In the sheet the request is not a card inside a card: the sheet is its surface. */
+.nu-sheet .approval-sheet,
+.nu-sheet .question-sheet {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+}
+
+/* What the agent sent is shown whole, wrapped anywhere, in the look's mono block; the sheet's body
+   is what scrolls. */
 .nu-sheet .code-block {
   margin: 0;
+  padding: var(--gap-3) var(--gap-3);
+  border: 0;
+  border-radius: var(--radius-control, 12px);
+  background: var(--subtle);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  font: 0.8125rem/1.6 var(--font-mono);
+  font: 500 var(--text-small) / 1.45 var(--font-mono);
 }
 
 /*
@@ -280,16 +294,63 @@
   max-height: min(88vh, 88dvh, calc(100dvh - var(--nu-lift) - 3rem));
 }
 
-/* Deny and Allow side by side at the foot of the request, each a full target. */
-.nu-sheet .approval-decisions {
+/*
+ * The foot: always in view at the sheet's bottom, above the safe area that the sheet keeps. The
+ * answers stand first and the way to the session last. The answers may take about a third of the
+ * screen and scroll inside that where the text is the largest, so that the body above them, where
+ * the whole of the request is, always keeps room.
+ */
+.nu-foot {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr));
-  gap: var(--gap-3);
+  gap: var(--gap-2);
+  inline-size: 100%;
+  min-inline-size: 0;
 }
 
-.nu-sheet .approval-decisions .btn,
-.nu-sheet .question-send .btn {
+.nu-foot-answers {
+  display: grid;
+  gap: var(--gap-3);
+  min-inline-size: 0;
+  max-block-size: 36dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.nu-foot-answers:empty {
+  display: none;
+}
+
+.nu-foot-answers p {
+  margin: 0;
+}
+
+/* Every decision at the foot's full width, one under the other, each a full target. */
+.nu-foot .approval-decisions,
+.nu-foot .question-send {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--gap-2);
+}
+
+.nu-foot .approval-decisions .btn {
+  inline-size: 100%;
   min-block-size: 48px;
+  font-size: var(--text-body);
+}
+
+/* The one strong control of a question: the look's large button, in its disabled form until an
+   answer stands. */
+.nu-foot .question-send .btn {
+  inline-size: 100%;
+  min-block-size: max(54px, var(--target));
+  font-size: var(--text-body);
+  font-weight: 700;
+}
+
+/* The way to the session: the look's text button, centred, as the last row of the foot. */
+.nu-open {
+  justify-self: center;
+  font-size: var(--text-small);
 }
 
 .nu-sheet .question-choice {
