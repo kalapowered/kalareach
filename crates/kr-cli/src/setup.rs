@@ -3,8 +3,10 @@
 //! Setup runs numbered steps, each said in one line before it acts, each one skippable, and each
 //! one reading what is already done first, so that a second run changes nothing. It runs as the
 //! person's own user and never as root. Where a step needs one of this program's own commands, it
-//! runs that command as a child of this very program, with one fixed argument list, through the
-//! [`steps::Surface`] seam. What the run did is kept in `setup.json` in the state directory.
+//! runs that command as a child, with one fixed argument list, through the [`steps::Surface`]
+//! seam. The child is the `kr` of this very release, so that the command a step runs is the one
+//! that the person started setup with, whatever an update has made current since. What the run
+//! did is kept in `setup.json` in the state directory.
 
 pub mod path;
 pub mod plan;
@@ -17,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use kr_client::shown;
 use kr_client::shown::Shown;
-use kr_ipc::install::Program;
+use kr_ipc::install::{Program, Running};
 use kr_ipc::paths::HostPaths;
 
 use crate::cli::SetupArguments;
@@ -57,15 +59,11 @@ pub async fn first_run(
             "setup asks questions, so it needs a terminal: run it in one, or add --yes",
         )));
     }
-    let host = discover(paths.state_root())?;
-    let program = std::env::current_exe().map_err(|error| {
-        CliError::Other(shown!(
-            "this program's own path could not be found: {}",
-            Shown::io(&error)
-        ))
-    })?;
+    let running = kr_ipc::install::this_process()
+        .map_err(|error| CliError::Other(crate::update::said(error)))?;
+    let host = discover(paths.state_root(), running)?;
     let console = Console {
-        program,
+        program: running.own(Program::Kr),
         quiet: json,
     };
     let mut record = Record::read(&host.state_root);
@@ -97,7 +95,7 @@ pub async fn first_run(
 }
 
 /// Reads this machine and this account.
-fn discover(state_root: &Path) -> Result<Host> {
+fn discover(state_root: &Path, running: &Running) -> Result<Host> {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .filter(|home| home.is_absolute())
@@ -121,7 +119,7 @@ fn discover(state_root: &Path) -> Result<Host> {
         home,
         shell,
         search_path,
-        kr_directory: own_directory(),
+        kr_directory: stable_directory(running),
         state_root: state_root.to_path_buf(),
         root: running_as_root(),
         macos: system == "macos",
@@ -133,12 +131,11 @@ fn discover(state_root: &Path) -> Result<Host> {
 
 /// The directory of the `kr` that stays after an update: the store's `current/bin`, or, for a
 /// program that is not part of a store, the directory it runs from.
-fn own_directory() -> PathBuf {
-    let own = match kr_ipc::install::this_process() {
-        Ok(running) => Some(running.stable(Program::Kr)),
-        Err(_) => std::env::current_exe().ok(),
-    };
-    own.and_then(|program| program.parent().map(Path::to_path_buf))
+fn stable_directory(running: &Running) -> PathBuf {
+    running
+        .stable(Program::Kr)
+        .parent()
+        .map(Path::to_path_buf)
         .unwrap_or_default()
 }
 
