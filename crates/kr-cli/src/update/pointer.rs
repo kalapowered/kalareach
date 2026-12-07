@@ -149,20 +149,8 @@ impl Locations {
     /// query or fragment, or `http` on a loopback host where `plain_loopback` allows it.
     pub(crate) fn new(address: &str, base: &str, plain_loopback: bool) -> Option<Self> {
         let pointer = reqwest::Url::parse(address).ok()?;
-        let loopback = pointer.host_str().is_some_and(|host| {
-            host == "localhost"
-                || host
-                    .trim_matches(|character| character == '[' || character == ']')
-                    .parse::<std::net::IpAddr>()
-                    .is_ok_and(|ip| ip.is_loopback())
-        });
-        let scheme_allowed = pointer.scheme() == "https"
-            || (plain_loopback && loopback && pointer.scheme() == "http");
-        let bare = pointer.username().is_empty()
-            && pointer.password().is_none()
-            && pointer.query().is_none()
-            && pointer.fragment().is_none();
-        if !(scheme_allowed && bare && pointer.host_str().is_some()) {
+        let archives = reqwest::Url::parse(base).ok()?;
+        if !(is_place(&pointer, plain_loopback) && is_place(&archives, plain_loopback)) {
             return None;
         }
         Some(Self {
@@ -176,6 +164,26 @@ impl Locations {
         let tag = release.as_str().replace('+', "%2B");
         format!("{}/host/v{tag}/kalareach-{target}-{tag}.tar.gz", self.base)
     }
+}
+
+/// Whether `url` is a place that is read from: `https`, or `http` on a loopback host where
+/// `plain_loopback` allows it, with a host and no user information, query or fragment. The pointer's
+/// address and the base of the archives are held to this one rule.
+fn is_place(url: &reqwest::Url, plain_loopback: bool) -> bool {
+    let loopback = url.host_str().is_some_and(|host| {
+        host == "localhost"
+            || host
+                .trim_matches(|character| character == '[' || character == ']')
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+    });
+    let scheme_allowed =
+        url.scheme() == "https" || (plain_loopback && loopback && url.scheme() == "http");
+    let bare = url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none();
+    scheme_allowed && bare && url.host_str().is_some()
 }
 
 /// The places this build reads from, or none: a build that holds no address of the pointer reads
@@ -637,13 +645,6 @@ pub(super) async fn stage(
     .map(|target| Staged::Release(Box::new(target)))
 }
 
-/// The sequence of the release this program runs as, when it runs as a release of a store.
-pub(crate) fn running_sequence() -> Option<u64> {
-    let (store, release) = super::this_release_store().ok()?;
-    let manifest = super::installed_manifest(&store, &release).ok()?;
-    Some(manifest.sequence.get())
-}
-
 #[cfg(test)]
 pub(crate) mod standin;
 
@@ -779,5 +780,13 @@ mod tests {
             )
             .is_none()
         );
+        // The base of the archives is held to the address's rule: `https`, or `http` on loopback
+        // alone where a debug build allows it.
+        let address = "https://updates.example/latest.json";
+        assert!(Locations::new(address, "http://archives.example/releases", true).is_none());
+        assert!(Locations::new(address, "http://127.0.0.1:8080/releases", false).is_none());
+        assert!(Locations::new(address, "http://127.0.0.1:8080/releases", true).is_some());
+        assert!(Locations::new(address, "https://archives.example/releases", false).is_some());
+        assert!(Locations::new(address, "https://user@archives.example/releases", false).is_none());
     }
 }
