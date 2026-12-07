@@ -7202,7 +7202,7 @@ Used by:
   - serde_core 1.0.229 | programs | Erick Tryzelaar <erick.tryzelaar@gmail.com>, David Tolnay <dtolnay@gmail.com>
   - serde_derive 1.0.229 | programs | Erick Tryzelaar <erick.tryzelaar@gmail.com>, David Tolnay <dtolnay@gmail.com>
   - serde_derive_internals 0.30.0 | programs | Erick Tryzelaar <erick.tryzelaar@gmail.com>, David Tolnay <dtolnay@gmail.com>
-  - serde_json 1.0.151 | programs | Erick Tryzelaar <erick.tryzelaar@gmail.com>, David Tolnay <dtolnay@gmail.com>
+  - serde_json 1.0.157 | programs |
   - serde_repr 0.1.21 | programs | David Tolnay <dtolnay@gmail.com>
   - smol_str 0.1.24 | programs | Aleksey Kladov <aleksey.kladov@gmail.com>
   - syn 1.0.109 | programs | David Tolnay <dtolnay@gmail.com>

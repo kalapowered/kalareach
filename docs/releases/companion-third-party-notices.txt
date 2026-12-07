@@ -6222,7 +6222,7 @@ Used by:
   - serde_derive 1.0.229 | rust | Erick Tryzelaar <erick.tryzelaar@gmail.com>, David Tolnay <dtolnay@gmail.com>
   - serde_derive_internals 0.29.1 | rust | Erick Tryzelaar <erick.tryzelaar@gmail.com>, David Tolnay <dtolnay@gmail.com>
   - serde_derive_internals 0.30.0 | rust | Erick Tryzelaar <erick.tryzelaar@gmail.com>, David Tolnay <dtolnay@gmail.com>
-  - serde_json 1.0.151 | rust | Erick Tryzelaar <erick.tryzelaar@gmail.com>, David Tolnay <dtolnay@gmail.com>
+  - serde_json 1.0.157 | rust |
   - serde_repr 0.1.21 | rust | David Tolnay <dtolnay@gmail.com>
   - servo_arc 0.4.3 | rust | The Servo Project Developers
   - simd_cesu8 1.2.0 | rust | Sean C. Roach <me@seancroach.dev>
