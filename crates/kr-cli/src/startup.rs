@@ -204,8 +204,11 @@ const SETUP_ACTION: &str = "start the control daemon, kr-controller, for it, or,
 ///
 /// Choosing the service start writes the service manager's definition of the daemon first, records
 /// it and has the manager take it; choosing anything else removes exactly what the service start
-/// wrote. Nothing more changes. No daemon is asked, none is started or ended, and no privilege is
-/// obtained; `kr new` reads the choice the next time it finds no daemon running.
+/// wrote. With `--boot` the unit also carries an install section and is enabled, so that the user's
+/// service manager starts the daemon when the manager itself starts; anything else takes back the
+/// one link that such an enable made. Lingering stays as it is: `kr host linger` sets it. No daemon
+/// is asked, none is started or ended, and no privilege is obtained; `kr new` reads the choice the
+/// next time it finds no daemon running.
 ///
 /// # Errors
 ///
@@ -469,6 +472,16 @@ fn changed_under(
     } else {
         changed.removal = service_manager::remove(environment, held)?;
         changed.notes.append(&mut changed.removal.notes);
+        // Lingering is the person's own setting: taking the boot start back leaves it on.
+        if crate::linger::has_record(environment.state_root()) {
+            changed.notes.push(crate::stdout_line!(
+                "{}",
+                Shown::said(
+                    "lingering stays on, as kr host linger left it: kr host linger --disable \
+                     turns it off"
+                )
+            ));
+        }
     }
     crate::doctor::configuration::apply(environment, change, configuration)?;
     Ok(changed)
@@ -499,9 +512,16 @@ fn changed_under(
 /// derived itself and says whole, as its failures do.
 fn describe(chosen: &Chosen, inspection: Option<&service_manager::Inspection>) -> Shown {
     let left_over = |text: Shown| match inspection {
+        Some(inspection) if inspection.recorded && inspection.boot_enabled => shown!(
+            "{}\na service definition kr wrote is still installed and enabled, so the user's \
+             service manager still starts the daemon when it starts, though this choice does not \
+             use it: {}; kr host startup --clear removes it and takes the enable back",
+            text,
+            inspection.describe()
+        ),
         Some(inspection) if inspection.recorded => shown!(
-            "{}\na service definition kr wrote is still installed, and nothing uses it: {}; kr \
-             host startup --clear removes it",
+            "{}\na service definition kr wrote is still installed, and this choice does not use \
+             it: {}; kr host startup --clear removes it",
             text,
             inspection.describe()
         ),
