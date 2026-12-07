@@ -486,6 +486,40 @@ fn host_version(system: FloorSystem) -> Option<FloorVersion> {
 /// digest, taken as it was written.
 pub type Written = BTreeMap<String, (u64, Digest256)>;
 
+/// What an archive may hold, in either form (`.tar.gz` on Unix, `.zip` on Windows): more than a
+/// release is made of, and not so much that reading it exhausts the host. An archive is read before
+/// any signature is checked, and on the pointer's path only a digest from an unsigned file vouches
+/// for it, so these bounds hold first.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    /// The most entries, directories among them.
+    pub entries: usize,
+    /// The most bytes all the files hold together, as the entries say.
+    pub total_bytes: u64,
+    /// The most bytes one file holds, as its entry says.
+    pub entry_bytes: u64,
+    /// The most bytes the directory of entries takes, which a `.zip` reads whole before any entry
+    /// is looked at. A `.tar.gz` has no such directory and does not read this.
+    pub directory_bytes: u64,
+    /// The longest an entry's name may be, in bytes.
+    pub name_bytes: usize,
+    /// The most parts an entry's name may have.
+    pub depth: usize,
+}
+
+impl Limits {
+    /// A release holds a few hundred files and a few hundred megabytes: these are several times
+    /// that.
+    pub const DEFAULT: Self = Self {
+        entries: 50_000,
+        total_bytes: 8 * 1024 * 1024 * 1024,
+        entry_bytes: 2 * 1024 * 1024 * 1024,
+        directory_bytes: 64 * 1024 * 1024,
+        name_bytes: 1024,
+        depth: 32,
+    };
+}
+
 /// Opens an archive for reading without waiting for a writer: a pipe named as an archive would
 /// otherwise hold the run for ever, under the update lock. A link is followed, since a person may
 /// name an archive by one; what it leads to is checked to be a regular file.
@@ -539,6 +573,25 @@ pub fn unpack(archive: &Path, staging: &Path) -> Result<(PathBuf, Written)> {
 /// Returns a refusal naming what is wrong with the archive, or the failure to read or write it.
 #[cfg(unix)]
 pub fn unpack(archive: &Path, staging: &Path) -> Result<(PathBuf, Written)> {
+    unpack_within(archive, staging, &Limits::DEFAULT)
+}
+
+/// [`unpack`] with the bounds `limits` sets: the count of entries, the length and depth of a name,
+/// the size of a file and the size of all of them are refused with the words the `.zip` reading
+/// uses. The entries are read as they come, so an archive that passes a bound has written what
+/// came before it, which the caller removes with the staging directory; the manifest is never read.
+///
+/// # Errors
+///
+/// Returns a refusal naming what is wrong with the archive, or the failure to read or write it.
+#[cfg(unix)]
+pub fn unpack_within(
+    archive: &Path,
+    staging: &Path,
+    limits: &Limits,
+) -> Result<(PathBuf, Written)> {
+    use std::os::unix::ffi::OsStrExt as _;
+
     let unreadable = |error: &std::io::Error| {
         CliError::Other(shown!(
             "the archive {} could not be read: {}",
@@ -558,8 +611,16 @@ pub fn unpack(archive: &Path, staging: &Path) -> Result<(PathBuf, Written)> {
         tar::Archive::new(flate2::read::GzDecoder::new(std::io::BufReader::new(file)));
     let mut top: Option<String> = None;
     let mut written = Written::new();
+    let (mut counted, mut total) = (0_usize, 0_u64);
     for entry in entries.entries().map_err(|error| unreadable(&error))? {
         let mut entry = entry.map_err(|error| unreadable(&error))?;
+        counted += 1;
+        if counted > limits.entries {
+            return Err(refused_archive(
+                archive,
+                "holds more entries than a release does",
+            ));
+        }
         let kind = entry.header().entry_type();
         // A global extension header describes the archive, not a file, and names nothing.
         if kind.is_pax_global_extensions() {
@@ -589,6 +650,34 @@ pub fn unpack(archive: &Path, staging: &Path) -> Result<(PathBuf, Written)> {
             return Err(refused_kind(archive, kind.as_byte()));
         }
         let path = entry.path().map_err(|error| unreadable(&error))?;
+        let raw = path.as_os_str().as_bytes();
+        let name = raw.strip_suffix(b"/").unwrap_or(raw);
+        if name.len() > limits.name_bytes {
+            return Err(refused_archive(
+                archive,
+                "has an entry name longer than any a release has",
+            ));
+        }
+        if name.split(|byte| *byte == b'/').count() > limits.depth {
+            return Err(refused_archive(
+                archive,
+                "has an entry nested deeper than any a release is",
+            ));
+        }
+        let size = if kind.is_dir() { 0 } else { entry.size() };
+        if size > limits.entry_bytes {
+            return Err(refused_archive(
+                archive,
+                "has a file larger than any a release holds",
+            ));
+        }
+        total = total.saturating_add(size);
+        if total > limits.total_bytes {
+            return Err(refused_archive(
+                archive,
+                "holds more bytes than a release does",
+            ));
+        }
         let (entry_top, relative) = split_entry(&path).ok_or_else(|| {
             refused_archive(archive, "has an entry whose path is not a release's")
         })?;
@@ -1428,5 +1517,85 @@ mod tests {
         std::fs::remove_file(release.join(MANIFEST_FILE)).expect("the link goes");
         std::fs::write(release.join(MANIFEST_FILE), b"{}").expect("a manifest");
         assert_eq!(manifest_document(&release).expect("reads"), b"{}");
+    }
+
+    /// KR-REQ-26.09: the `.tar.gz` unpacker holds the bounds the `.zip` one holds, with the same
+    /// words, and an archive that passes one is refused before its manifest is read: here, with
+    /// no manifest in it at all, the refusal is the bound's and not a missing manifest's.
+    #[cfg(unix)]
+    #[test]
+    fn a_tar_archive_past_a_bound_is_refused_with_the_words_of_the_bound() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let pack = |entries: &[(&str, &[u8])]| {
+            let file = directory.path().join("release.tar.gz");
+            let encoder = flate2::write::GzEncoder::new(
+                std::fs::File::create(&file).expect("an archive"),
+                flate2::Compression::fast(),
+            );
+            let mut builder = tar::Builder::new(encoder);
+            for (name, body) in entries {
+                let mut header = tar::Header::new_gnu();
+                header.set_size(body.len() as u64);
+                header.set_mode(0o644);
+                builder
+                    .append_data(&mut header, name, *body)
+                    .expect("an entry");
+            }
+            builder
+                .into_inner()
+                .expect("the end")
+                .finish()
+                .expect("done");
+            file
+        };
+        let words = |archive: &Path, limits: &Limits| {
+            let staging = directory.path().join("staging");
+            let _ = std::fs::remove_dir_all(&staging);
+            std::fs::create_dir_all(&staging).expect("staging");
+            let refused = unpack_within(archive, &staging, limits).expect_err("refused");
+            kr_client::shown::Said::said(&refused).to_string()
+        };
+        let small = Limits {
+            entries: 3,
+            total_bytes: 10,
+            entry_bytes: 6,
+            name_bytes: 20,
+            depth: 3,
+            ..Limits::DEFAULT
+        };
+
+        let ok = pack(&[("r/a", b"12345"), ("r/b", b"12")]);
+        let staging = directory.path().join("ok");
+        std::fs::create_dir_all(&staging).expect("staging");
+        assert!(
+            unpack_within(&ok, &staging, &small).is_ok(),
+            "an archive inside every bound unpacks"
+        );
+
+        let many = pack(&[("r/a", b""), ("r/b", b""), ("r/c", b""), ("r/d", b"")]);
+        assert!(
+            words(&many, &small).contains("holds more entries than a release does"),
+            "the count of entries"
+        );
+        let long = pack(&[("r/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", b"")]);
+        assert!(
+            words(&long, &small).contains("has an entry name longer than any a release has"),
+            "the length of a name"
+        );
+        let deep = pack(&[("r/a/b/c", b"")]);
+        assert!(
+            words(&deep, &small).contains("has an entry nested deeper than any a release is"),
+            "the depth of a name"
+        );
+        let large = pack(&[("r/a", b"1234567")]);
+        assert!(
+            words(&large, &small).contains("has a file larger than any a release holds"),
+            "the size of a file"
+        );
+        let heavy = pack(&[("r/a", b"123456"), ("r/b", b"12345")]);
+        assert!(
+            words(&heavy, &small).contains("holds more bytes than a release does"),
+            "the size of all the files"
+        );
     }
 }
