@@ -92,7 +92,7 @@ pub fn refusal(uid: u32) -> Option<Shown> {
 ///
 /// Returns a usage failure on a system without lingering and for root, and says what the system
 /// refused where it did not let the change be made.
-pub fn run(paths: &HostPaths, arguments: &LingerArguments, json: bool) -> Result<Completion> {
+pub fn command(paths: &HostPaths, arguments: &LingerArguments, json: bool) -> Result<Completion> {
     if !cfg!(target_os = "linux") {
         return Err(CliError::Usage(Shown::said(
             "lingering is a setting of Linux's login manager; this system has none",
