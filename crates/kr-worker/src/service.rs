@@ -1487,7 +1487,11 @@ impl WorkerService {
         // its clearance, a turn that ends, and a command that fails.
         broker.set_order_clock(order_clock.clone());
         runtime.session().set_order_clock(order_clock.clone());
-        let agents = Arc::new(crate::signals::Agents::new(runtime.session().notices()));
+        let agents = Arc::new(crate::signals::Agents::new(
+            runtime.session().notices(),
+            Arc::clone(&shared_clock),
+        ));
+        runtime.session().set_agents(Arc::clone(&agents));
         let time = Arc::clone(runtime.session().time());
         let gate = Arc::new(crate::local_gate::LocalGate::open(
             Arc::clone(&shared_clock),
@@ -12724,12 +12728,17 @@ impl WorkerService {
         params: &kr_protocol::signal::AgentSignalSetParams,
     ) -> kr_protocol::signal::AgentSignalOutcome {
         use kr_protocol::signal::AgentSignalOutcome;
-        let now_ms = kr_ipc::now_ms().get();
-        let program = session
-            .foreground()
-            .as_ref()
-            .and_then(crate::application::leader_of)
-            .and_then(|leader| kr_ipc::identity::process_start_identity(leader).ok());
+        // What the foreground is now: no program, a program whose identity is read, or a program
+        // whose identity cannot be read, which ends no record (only its own lifetime does).
+        let program = session.foreground().as_ref().map(|foreground| {
+            crate::application::leader_of(foreground)
+                .and_then(|leader| kr_ipc::identity::process_start_identity(leader).ok())
+        });
+        let look = match program.as_ref() {
+            None => crate::signals::Look::Empty,
+            Some(Some(program)) => crate::signals::Look::Program(program),
+            Some(None) => crate::signals::Look::Unreadable,
+        };
         let product = self
             .application
             .application()
@@ -12742,11 +12751,10 @@ impl WorkerService {
                 && attachment.granted.contains(&AttachmentCapability::Input)
         });
         let counted = self.agents.signal(
-            now_ms,
             &crate::signals::Kernel,
             crate::signals::Arrival {
                 caller,
-                program: program.as_ref(),
+                look,
                 product,
                 terminal,
             },
@@ -12959,7 +12967,7 @@ impl WorkerService {
         // A person's own input, from the local owner: it is read after the input domain is let go,
         // so a keystroke never waits for the record's lock while it holds the domain.
         if result.is_ok() && caller.is_local_owner() {
-            self.agents.local_input(kr_ipc::now_ms().get());
+            self.agents.local_input();
         }
         #[cfg(feature = "testing")]
         self.acceptance_stall.stand();
