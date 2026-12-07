@@ -605,7 +605,7 @@ function Details({ children }: { readonly children: ReactNode }): ReactNode {
  * two: that second tap is not an answer to a question the person has not seen. 500 ms clears both
  * windows, as the application's own second-press rule does.
  */
-export const QUESTION_SETTLES_MS = 500
+const QUESTION_SETTLES_MS = 500
 
 /**
  * The one screen that asks for notifications, once a host is paired. Turning them on raises the
