@@ -290,6 +290,14 @@ pub enum Wrote {
     Written(Option<Shown>),
 }
 
+/// The format of a record, read before the rest of it: a record of a newer format may hold any
+/// other fields.
+#[derive(Deserialize)]
+struct Header {
+    #[serde(default)]
+    version: Option<u64>,
+}
+
 /// The most of the record that setup reads.
 const RECORD_LIMIT: u64 = 64 * 1024;
 
@@ -334,18 +342,17 @@ impl Record {
         if bytes.len() as u64 > RECORD_LIMIT {
             return damaged(Shown::said("it is too large"));
         }
-        let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-            return damaged(Shown::said("it is not JSON"));
+        let Ok(header) = serde_json::from_slice::<Header>(&bytes) else {
+            return damaged(Shown::said("it is not a setup record"));
         };
-        let version = value.get("version").and_then(serde_json::Value::as_u64);
-        match version {
+        match header.version {
             Some(version) if version > u64::from(Self::VERSION) => {
                 return Loaded::Newer(u32::try_from(version).unwrap_or(u32::MAX));
             }
             Some(version) if version == u64::from(Self::VERSION) => {}
             _ => return damaged(Shown::said("it has no version that this build knows")),
         }
-        let Ok(mut record) = serde_json::from_value::<Self>(value) else {
+        let Ok(mut record) = serde_json::from_slice::<Self>(&bytes) else {
             return damaged(Shown::said("it does not have the form of a setup record"));
         };
         record.steps.retain(|step, word| {
