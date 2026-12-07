@@ -423,15 +423,15 @@ def scan(
 # What the card for the host's own invitation says: it grants the phone an owner's rights, which the
 # fixture's invitation, the picture the emulator's wall starts with, does not.
 def owner_card(each: str) -> bool:
-    return each.startswith("Invitation from a host") and "manage the host as an owner" in each
+    return each.startswith("Code from a computer on your network") and "manage the host as an owner" in each
 
 
 def another_card(each: str) -> bool:
-    return each.startswith("Invitation from a host") and "manage the host as an owner" not in each
+    return each.startswith("Code from a computer on your network") and "manage the host as an owner" not in each
 
 
 def any_card(each: str) -> bool:
-    return each.startswith("Invitation from a host")
+    return each.startswith("Code from a computer on your network")
 
 
 def overlap(one: list[int], other: list[int]) -> bool:
@@ -1175,7 +1175,7 @@ def drive(adb: str, serial: str, directory: Path, shots: Path, port: str) -> Non
     # with the same word.
     accepts = lambda each: each.lower().startswith("use ") and not each.endswith("?")
     phone.tap(phone.wait(accepts, "the button that accepts the service"))
-    phone.wait(lambda each: each.startswith("Code for a host that uses"), "the held code")
+    phone.wait(lambda each: each.startswith("Code for a computer that pairs through"), "the held code")
     phone.press("Pair")
     end = time.monotonic() + 60
     while read(directory, "connections.txt") != "1":

@@ -51,9 +51,9 @@ const STUDIO: HostRow = {
 }
 
 const IN_FIVE_MINUTES = Date.now() + 5 * 60_000
-/** What the value's page asks of the person: a computer with no owner asks for the value to be typed. */
+/** What the value's page asks of the person: type the value at the computer, and approve only where another phone shows it. */
 const TYPE_THE_VALUE =
-  'When your computer asks, type this value. If a device that already owns the computer asks instead, approve this phone there only if it shows the same value.'
+  'Your computer is asking for the verification value now. If another phone is already paired, approve this phone there only if it shows the same value.'
 
 const AWAITING: AttemptState = {
   state: 'awaiting_approval',
@@ -121,7 +121,7 @@ describe('a phone with no host paired', () => {
     await waitFor(() => {
       expect(document.activeElement).toBe(field)
     })
-    expect(screen.getByRole('button', { name: 'Paste invitation' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Paste code' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Choose a photo' })).toBeInTheDocument()
     const pair = screen.getByTestId('pair')
     await userEvent.type(field, 'aB3x-Yz7-9Q')
@@ -193,7 +193,7 @@ describe('the value to compare', () => {
     const { controls } = start()
     await screen.findByRole('heading', { name: 'Pair your computer' })
     attempt(controls, { state: AWAITING })
-    expect(await screen.findByRole('heading', { name: 'Check the value' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Type this value on your computer' })).toBeInTheDocument()
     const value = screen.queryByTestId('verification-value')
     expect(value).not.toBeNull()
     expect(value?.textContent).toContain('f3c1')
@@ -211,7 +211,7 @@ describe('the value to compare', () => {
     const { controls } = start()
     await screen.findByRole('heading', { name: 'Pair your computer' })
     attempt(controls, { state: AWAITING })
-    await screen.findByRole('heading', { name: 'Check the value' })
+    await screen.findByRole('heading', { name: 'Type this value on your computer' })
     expect(screen.queryByText(TYPE_THE_VALUE)).not.toBeNull()
   })
 
@@ -253,7 +253,7 @@ describe('the value to compare', () => {
     const { controls } = start()
     await screen.findByRole('heading', { name: 'Pair your computer' })
     attempt(controls, { state: AWAITING })
-    const title = await screen.findByRole('heading', { name: 'Check the value' })
+    const title = await screen.findByRole('heading', { name: 'Type this value on your computer' })
     expect(title.nextElementSibling).toBe(screen.getByTestId('verification-value').parentElement)
     expect(screen.getByTestId('waiting-line')).not.toHaveAttribute('role')
   })
@@ -263,7 +263,7 @@ describe('the value to compare', () => {
     await screen.findByRole('heading', { name: 'Pair your computer' })
     attempt(controls, { state: AWAITING })
     await userEvent.click(await screen.findByTestId('stop-waiting'))
-    const words = await screen.findAllByText(/The host keeps the request until it expires/)
+    const words = await screen.findAllByText(/Your computer keeps the request until it expires/)
     expect(words.some((each) => each.closest('.toast') !== null)).toBe(true)
   })
 
@@ -278,7 +278,7 @@ describe('the value to compare', () => {
     })
     const words = await screen.findAllByText(/The stop could not be sent/)
     expect(words.some((each) => each.closest('.toast') !== null)).toBe(true)
-    expect(screen.getByRole('heading', { name: 'Check the value' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Type this value on your computer' })).toBeInTheDocument()
   })
 
   it('says on the stop line what a stop is doing, and after ten seconds that it is not confirmed', async () => {
@@ -320,7 +320,7 @@ describe('the host confirms', () => {
       await Promise.resolve()
     })
     expect(screen.queryByText(/Paired with/)).toBeNull()
-    await screen.findByRole('heading', { name: 'Check the value' })
+    await screen.findByRole('heading', { name: 'Type this value on your computer' })
     expect(screen.queryByText(/Paired with/)).toBeNull()
     attempt(controls, { state: PAIRED, hosts: [STUDIO] })
     expect(await screen.findByRole('heading', { name: 'Paired with studio' })).toBeInTheDocument()
@@ -328,7 +328,7 @@ describe('the host confirms', () => {
       'This phone can answer questions on studio.'
     )
     expect(screen.queryByTestId('the-application')).toBeNull()
-    await userEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Set up notifications' }))
     expect(
       await screen.findByRole('heading', { name: 'Tell me when an agent needs me' })
     ).toBeInTheDocument()
@@ -346,7 +346,7 @@ describe('the host confirms', () => {
     expect(screen.queryByTestId('the-application')).toBeNull()
     expect(await screen.findByRole('heading', { name: 'Paired with studio' })).toBeInTheDocument()
     const held = controls.holdStop()
-    await userEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Set up notifications' }))
     // Native code publishes the first screen again before the stop has answered.
     attempt(controls, { state: { state: 'idle' } })
     expect(screen.queryByRole('heading', { name: 'Pair your computer' })).toBeNull()
@@ -367,7 +367,7 @@ describe('the host confirms', () => {
     await screen.findByRole('heading', { name: 'Pair your computer' })
     attempt(controls, { state: PAIRED, hosts: [STUDIO] })
     const held = controls.holdStop()
-    const done = await screen.findByRole('button', { name: 'Continue' })
+    const done = await screen.findByRole('button', { name: 'Set up notifications' })
     await userEvent.click(done)
     await userEvent.click(done)
     await userEvent.click(done)
@@ -387,7 +387,7 @@ describe('the host confirms', () => {
     const { controls } = start()
     await screen.findByRole('heading', { name: 'Pair your computer' })
     attempt(controls, { state: PAIRED, hosts: [STUDIO] })
-    const done = await screen.findByRole('button', { name: 'Continue' })
+    const done = await screen.findByRole('button', { name: 'Set up notifications' })
     const held = controls.holdStop()
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
@@ -399,7 +399,7 @@ describe('the host confirms', () => {
       expect(screen.queryByTestId('stop-line')?.textContent).toBe(STOPPING_WORDS)
       const line = screen.getByTestId('stop-line')
       expect(line).toHaveTextContent(STOPPING_WORDS)
-      expect(screen.getByRole('button', { name: 'Continue' })).toHaveAttribute('aria-describedby', line.id)
+      expect(screen.getByRole('button', { name: 'Set up notifications' })).toHaveAttribute('aria-describedby', line.id)
       act(() => {
         vi.advanceTimersByTime(STOP_LATE_MS)
       })
@@ -431,11 +431,11 @@ describe('the host confirms', () => {
     const { controls } = start()
     await screen.findByRole('heading', { name: 'Pair your computer' })
     attempt(controls, { state: PAIRED, hosts: [STUDIO] })
-    await screen.findByRole('button', { name: 'Continue' })
+    await screen.findByRole('button', { name: 'Set up notifications' })
     // The host leaves the list while native code still says paired: the page stays until Continue.
     attempt(controls, { hosts: [] })
     const held = controls.holdStop()
-    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Set up notifications' }))
     await act(async () => {
       held.answer()
       await Promise.resolve()
@@ -461,7 +461,7 @@ describe('the host confirms', () => {
     const { controls } = start()
     await screen.findByRole('heading', { name: 'Pair your computer' })
     attempt(controls, { state: PAIRED, hosts: [STUDIO] })
-    await userEvent.click(await screen.findByRole('button', { name: 'Continue' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Set up notifications' }))
     await screen.findByRole('heading', { name: 'Tell me when an agent needs me' })
     attempt(controls, { state: { state: 'idle' }, hosts: [] })
     await screen.findByRole('heading', { name: 'Pair your computer' })
@@ -492,7 +492,7 @@ describe('the question about notifications', () => {
     const { controls } = start()
     await screen.findByRole('heading', { name: 'Pair your computer' })
     attempt(controls, { state: PAIRED, hosts: [STUDIO] })
-    await userEvent.click(await screen.findByRole('button', { name: 'Continue' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Set up notifications' }))
     await screen.findByRole('heading', { name: 'Tell me when an agent needs me' })
     // The question takes a press once it has stood still; a case that answers it waits for that.
     await waitFor(() => {
@@ -544,7 +544,7 @@ describe('the question about notifications', () => {
     const { controls } = start()
     await screen.findByRole('heading', { name: 'Pair your computer' })
     attempt(controls, { state: PAIRED, hosts: [STUDIO] })
-    const done = await screen.findByRole('button', { name: 'Continue' })
+    const done = await screen.findByRole('button', { name: 'Set up notifications' })
     const held = controls.holdStop()
     place(done)
     tapAt(done)
@@ -753,7 +753,7 @@ describe('the question about notifications', () => {
       controls.setPush(NOTIFICATIONS_ON)
     })
     attempt(controls, { state: PAIRED, hosts: [STUDIO] })
-    await userEvent.click(await screen.findByRole('button', { name: 'Continue' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Set up notifications' }))
     expect(await screen.findByTestId('the-application')).toBeInTheDocument()
   })
 })
@@ -966,7 +966,7 @@ describe('the screens', () => {
     const root = document.scrollingElement ?? document.documentElement
     root.scrollTop = 240
     attempt(controls, { state: AWAITING })
-    await screen.findByRole('heading', { name: 'Check the value' })
+    await screen.findByRole('heading', { name: 'Type this value on your computer' })
     expect(root.scrollTop).toBe(0)
   })
 
@@ -984,7 +984,7 @@ describe('the screens', () => {
         expires_at_ms: null
       }
     })
-    const heading = await screen.findByRole('heading', { name: 'Pair with this invitation?' })
+    const heading = await screen.findByRole('heading', { name: 'Pair with this code?' })
     await waitFor(() => {
       expect(document.activeElement).toBe(heading)
     })
