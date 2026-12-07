@@ -65,6 +65,15 @@ pub const SUSTAINED_REFILL_SCALED: i64 = SUSTAINED_CAPACITY / (SUSTAINED_REFILL_
 const _: () = assert!(BURST_CAPACITY % (BURST_REFILL_MS as i64) == 0);
 const _: () = assert!(SUSTAINED_CAPACITY % (SUSTAINED_REFILL_MS as i64) == 0);
 
+/// How much of each bucket a notification leaves for the others.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reserve {
+    /// None: an approval or a question may take the bucket down to nothing.
+    None,
+    /// Half of its capacity: what an agent's signal may not touch.
+    Half,
+}
+
 /// What one destination's account says.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Budget {
@@ -180,11 +189,41 @@ impl Budget {
         now_ms: u64,
         fresh_update: impl FnOnce() -> NotificationId,
     ) -> Admission {
+        self.admit_within(Reserve::None, now_ms, fresh_update)
+    }
+
+    /// Decides what happens to one notification that an agent's signal caused.
+    ///
+    /// A signal may use at most half of each bucket: it is admitted only while, after its own
+    /// token, each bucket still holds at least half its capacity, so that an approval or a question
+    /// always finds the other half. A signal the reserve refuses spends nothing, where an
+    /// over-limit approval or question is charged, and takes the collapse path every refused
+    /// notification takes.
+    pub fn admit_signal(
+        &mut self,
+        now_ms: u64,
+        fresh_update: impl FnOnce() -> NotificationId,
+    ) -> Admission {
+        self.admit_within(Reserve::Half, now_ms, fresh_update)
+    }
+
+    fn admit_within(
+        &mut self,
+        reserve: Reserve,
+        now_ms: u64,
+        fresh_update: impl FnOnce() -> NotificationId,
+    ) -> Admission {
         self.refill(now_ms);
-        let burst_ok = self.burst_scaled >= SCALE;
-        let sustained_ok = self.sustained_scaled >= SCALE;
-        self.burst_scaled = (self.burst_scaled - SCALE).max(-SCALE);
-        self.sustained_scaled = (self.sustained_scaled - SCALE).max(-SCALE);
+        let (burst_floor, sustained_floor) = match reserve {
+            Reserve::None => (SCALE, SCALE),
+            Reserve::Half => (SCALE + BURST_CAPACITY / 2, SCALE + SUSTAINED_CAPACITY / 2),
+        };
+        let burst_ok = self.burst_scaled >= burst_floor;
+        let sustained_ok = self.sustained_scaled >= sustained_floor;
+        if reserve == Reserve::None || (burst_ok && sustained_ok) {
+            self.burst_scaled = (self.burst_scaled - SCALE).max(-SCALE);
+            self.sustained_scaled = (self.sustained_scaled - SCALE).max(-SCALE);
+        }
         if burst_ok && sustained_ok {
             return Admission::Send;
         }
@@ -291,6 +330,53 @@ mod tests {
 
     fn update(byte: u8) -> NotificationId {
         NotificationId::new(kr_protocol::scalars::Uuid::from_bytes([byte; 16]))
+    }
+
+    /// What a noisy session can take: signals stop at half of the burst allowance and spend
+    /// nothing when they are refused, so approvals and questions keep the other half whole.
+    #[test]
+    fn signals_use_at_most_half_of_the_allowance_and_leave_the_rest_whole() {
+        let mut budget = Budget::fresh(0);
+        let half = (FREE_PUSH_BURST / 2) as usize;
+        let mut sent = 0;
+        for _ in 0..(FREE_PUSH_BURST * 2) {
+            if budget.admit_signal(0, || update(1)) == Admission::Send {
+                sent += 1;
+            }
+        }
+        assert_eq!(sent, half, "signals send half of the burst and no more");
+        assert_eq!(
+            budget.burst_available(),
+            half as u64,
+            "the refused signals spent nothing, so the other half is whole"
+        );
+        for index in 0..half {
+            assert_eq!(
+                budget.admit(0, || update(2)),
+                Admission::Send,
+                "an approval or a question still has push {index} of its half"
+            );
+        }
+    }
+
+    #[test]
+    fn signals_leave_half_of_the_hourly_allowance_whole_too() {
+        let mut budget = Budget::fresh(0);
+        let mut sent = 0;
+        // A push every ten seconds is inside the burst's refill, so only the hourly one limits.
+        for index in 0..FREE_PUSH_PER_HOUR {
+            if budget.admit_signal(index * 10_000, || update(1)) == Admission::Send {
+                sent += 1;
+            }
+        }
+        assert!(
+            sent <= FREE_PUSH_PER_HOUR / 2 + 11,
+            "ten minutes of signals send half of the hourly allowance and what it refills"
+        );
+        assert!(
+            budget.sustained_available() >= FREE_PUSH_PER_HOUR / 2 - 1,
+            "the hourly bucket still holds its half"
+        );
     }
 
     fn spend_the_burst(budget: &mut Budget, now_ms: u64) {
