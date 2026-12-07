@@ -59,7 +59,8 @@ import {
   type HostTag
 } from '../../model/attention'
 import { applicationName } from '../../model/describe'
-import { Confirmations } from '../../pairing/Confirmations'
+import { Confirmations, useConfirmations } from '../../pairing/Confirmations'
+import { useWaitingInvitations } from '../model/held'
 import { KeptAnswers, type SendLocks } from '../../views/Questions'
 import { ask } from '../model/call'
 import { useOtherHosts } from '../model/hosts-inbox'
@@ -138,6 +139,17 @@ const NOTHING: AttentionCounts = {
   automation_notice: 0,
   notice: 0,
   actionable: 0
+}
+
+/**
+ * How many things need the person: every actionable item the inbox holds, plus the invitations and
+ * the owed confirmations that stand above the list. The chip 'Needs you' and the bar's badge both
+ * show this one number.
+ */
+export function useNeedsYouCount(actionable: number): number {
+  const invitations = useWaitingInvitations()
+  const owed = useConfirmations()?.requests.length ?? 0
+  return actionable + invitations + owed
 }
 
 /** The inbox screen. */
@@ -451,6 +463,7 @@ export function Inbox({
   useEffect(() => {
     if (onCounts) onCounts(counts.actionable)
   }, [counts, onCounts])
+  const needsYou = useNeedsYouCount(counts.actionable)
 
   const notes = useMemo(() => (here ? inboxNotes(here.result) : []), [here])
   // What waits for the person comes first in both views, in the order the inbox keeps; every other
@@ -458,7 +471,11 @@ export function Inbox({
   const waiting = hosted.filter(
     (each) => each.row.kind === 'pending_decision' || each.row.kind === 'agent_waiting'
   )
-  const rest = chosen === 'all' ? hosted.filter((each) => !waiting.includes(each)) : []
+  // A failed action needs the person too, so the chip 'Needs you' lists it, in the card that 'All'
+  // draws for it.
+  const rest = hosted.filter(
+    (each) => !waiting.includes(each) && (chosen === 'all' || each.row.kind === 'failed_action')
+  )
   // An agent's card is never a line: its one control is the way to its terminal. Only what is
   // decided here is counted toward the one-line form.
   const decisions = waiting.filter((each) => each.row.kind === 'pending_decision').length
@@ -591,9 +608,7 @@ export function Inbox({
             }}
           >
             {each.label}
-            {each.id === 'needs' && counts.pending_decision + counts.agent_waiting > 0
-              ? ` (${counts.pending_decision + counts.agent_waiting})`
-              : ''}
+            {each.id === 'needs' && needsYou > 0 ? ` (${needsYou})` : ''}
           </button>
         ))}
       </div>
@@ -644,7 +659,13 @@ export function Inbox({
             )
           })}
         </ul>
-      ) : chosen === 'needs' && here !== null && error === null && everyInboxHeld && !showContacts && !showRefusals ? (
+      ) : chosen === 'needs' &&
+        here !== null &&
+        error === null &&
+        everyInboxHeld &&
+        !showContacts &&
+        !showRefusals &&
+        rest.length === 0 ? (
         // Beside a computer that cannot be read, that refused or that has not been read yet, and under
         // the banner of a failed read, "nothing needs you" would say more than this phone knows.
         <NothingWaits onOpenSessions={onOpenSessions} />

@@ -29,7 +29,7 @@ import {
   type Destination
 } from './components/chrome'
 import { Account } from './views/Account'
-import { Inbox } from './views/Inbox'
+import { Inbox, useNeedsYouCount } from './views/Inbox'
 import { MobileHosts, MobileSessions } from './views/Places'
 import { MobileSession } from './views/MobileSession'
 import { MobileSettings } from './views/Settings'
@@ -37,8 +37,7 @@ import { VoiceRoute } from '../voice/VoiceRoute'
 import { useRebind } from '../app/drafts'
 import { KeptDrafts } from '../views/KeptDrafts'
 import type { Channel } from '../model/account'
-import { useConfirmations } from '../pairing/Confirmations'
-import { useReachedHost, useWaitingInvitations } from './model/held'
+import { useReachedHost } from './model/held'
 import { useKeyboardInset, useLifecycle } from './useLifecycle'
 import { PHONE_SHOWS } from './hidden-features'
 import { detectSurface, type Surface } from './platform'
@@ -236,12 +235,8 @@ export function MobileApp({
     [port, rememberRights]
   )
 
-  // What waits for the person on Attention is what the host has raised and the invitations the
-  // phone is offered, which the inbox shows above it.
-  const invitations = useWaitingInvitations()
-  // The host's own sensitive actions that wait for this phone's owner are on Attention too.
-  const owed = useConfirmations()?.requests.length ?? 0
-  const waiting = actionable + invitations + owed
+  // What waits for the person on Attention, as the chip there counts it.
+  const waiting = useNeedsYouCount(actionable)
   const destinations = useMemo<readonly Destination[]>(
     () => [
       { id: 'attention', label: 'Needs you', glyph: <AttentionGlyph />, badge: waiting },
