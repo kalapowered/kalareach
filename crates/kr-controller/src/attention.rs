@@ -4525,6 +4525,9 @@ pub fn host_event(session_id: SessionId, record: &AttentionHostRecord) -> Source
                     exit_code: i32::try_from(exit_status.get()).unwrap_or(i32::MAX),
                 }
             }
+            // A change of an agent's record moves the cursor and nothing more until the store
+            // raises the waiting agent's item from it.
+            kr_protocol::attention::SessionEventNotice::AgentSignal(_) => EventKind::Observed,
         }
     } else if record.notification {
         EventKind::ApplicationNotice {

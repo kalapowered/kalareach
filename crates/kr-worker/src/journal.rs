@@ -85,6 +85,10 @@ pub const TURN_COMPLETED: &str = "turn.completed";
 /// The host event kind that records a command that finished with a status other than nought.
 pub const COMMAND_COMPLETED: &str = "command.completed";
 
+/// The host event kind that records a change of an agent's record: the agent, the agent process
+/// with its start identity, and what changed. It holds no text of the caller.
+pub const AGENT_SIGNAL: &str = "agent.signal";
+
 /// One mutation being admitted.
 #[derive(Clone, Debug)]
 pub struct Submission {
@@ -1380,6 +1384,17 @@ impl Journal {
                 format!(
                     "{status}\nA command exited with status {status}.",
                     status = exit_status.get()
+                ),
+            ),
+            kr_protocol::attention::SessionEventNotice::AgentSignal(signal) => (
+                AGENT_SIGNAL,
+                format!(
+                    "{}\nAn agent's record changed.",
+                    serde_json::to_string(signal).map_err(|error| {
+                        WorkerError::JournalUnavailable {
+                            detail: error.to_string(),
+                        }
+                    })?
                 ),
             ),
         };

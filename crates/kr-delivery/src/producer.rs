@@ -40,6 +40,7 @@ use kr_protocol::ids::{
 use kr_protocol::push::{PushAlert, PushDeliveryRequest, PushPlatformHints, PushUrgency};
 use kr_protocol::rights::ActionRight;
 use kr_protocol::scalars::{CanonicalSet, Nullable, TimestampMs, Uuid};
+use kr_protocol::signal::SignalAgent;
 use kr_worker::history_filter::{HistoryFilter, ViewerScope};
 
 use crate::budget::{Admission, Budget, collapse_id};
@@ -360,7 +361,8 @@ pub const fn alert_for(rule: AttentionRule) -> PushAlert {
         | AttentionRule::AuthorityFeedRemoved
         | AttentionRule::ReceiptUncertain
         | AttentionRule::ReceiptsGap
-        | AttentionRule::AutomationNotice => PushAlert::SessionNeedsAttention,
+        | AttentionRule::AutomationNotice
+        | AttentionRule::AgentWaiting => PushAlert::SessionNeedsAttention,
     }
 }
 
@@ -668,6 +670,7 @@ fn host_lines(rule: AttentionRule, notice: &Notice) -> Vec<ContentLine> {
         AttentionRule::ReceiptUncertain => format!("An action's result is unknown{place}."),
         AttentionRule::ReceiptsGap => format!("Some action results cannot be read{place}."),
         AttentionRule::AutomationNotice => "An automation notice was raised.".to_owned(),
+        AttentionRule::AgentWaiting => format!("{} needs you{place}.", waiting_agent(notice)),
     };
     let line = |text: String| ContentLine {
         session_id: notice.session_id,
@@ -683,6 +686,18 @@ fn host_lines(rule: AttentionRule, notice: &Notice) -> Vec<ContentLine> {
         lines.push(line(notice.summary.clone()));
     }
     lines
+}
+
+/// How the host names a waiting agent in a push: the product's name when the item's summary is
+/// exactly the name of a product the host's own table knows, and "An agent" for anything else.
+/// Nothing a caller wrote and no raw program name can reach the words through here, because only a
+/// fixed name passes.
+fn waiting_agent(notice: &Notice) -> &'static str {
+    SignalAgent::ALL
+        .iter()
+        .map(|product| product.product_name())
+        .find(|name| *name == notice.summary)
+        .unwrap_or("An agent")
 }
 
 /// An announcement taken as an event nothing is produced from.
@@ -3450,6 +3465,33 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["An automation notice was raised."]
         );
+    }
+
+    /// The host's line for a waiting agent names a product only when the notice's summary is
+    /// exactly the product's name in the host's own table, so an unknown program, a raw program
+    /// name and any text a caller wrote all read as "An agent".
+    #[test]
+    fn the_host_line_of_a_waiting_agent_names_only_a_product_the_host_knows() {
+        for (summary, who) in [
+            ("Claude Code", "Claude Code"),
+            ("Codex", "Codex"),
+            ("", "An agent"),
+            ("claude", "An agent"),
+            ("2.1.295", "An agent"),
+            ("the deploy key rotates", "An agent"),
+        ] {
+            let mut notice = notice(1_000);
+            notice.summary = summary.to_owned();
+            let lines = host_lines(AttentionRule::AgentWaiting, &notice);
+            assert_eq!(
+                lines
+                    .iter()
+                    .map(|line| line.text.as_str())
+                    .collect::<Vec<_>>(),
+                [format!("{who} needs you in session {}.", session(1))],
+                "summary {summary:?}"
+            );
+        }
     }
 
     /// A workflow's notice is withheld while privacy mode is on, as every rule but an approval and

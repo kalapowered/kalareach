@@ -74,6 +74,7 @@ use crate::session::{
 };
 use crate::session_external::{SessionExternalStartParams, SessionExternalStartResult};
 use crate::sharing::{SessionScreenPreviewParams, SessionScreenPreviewResult};
+use crate::signal::{AgentSignalSetParams, AgentSignalSetResult};
 
 /// A notification a worker sends, and the type of its payload.
 ///
@@ -222,6 +223,7 @@ fn table() -> Vec<ServedMethod> {
         method::<QuestionCreateParams, QuestionCreateResult>(Method::QuestionCreate),
         method::<QuestionCancelOwnParams, QuestionOwnResult>(Method::QuestionCancelOwn),
         method::<AlertCreateParams, AlertCreateResult>(Method::AlertCreate),
+        method::<AgentSignalSetParams, AgentSignalSetResult>(Method::AgentSignalSet),
         method::<QuestionAnswerParams, QuestionResolveResult>(Method::QuestionAnswer),
         method::<QuestionCancelParams, QuestionResolveResult>(Method::QuestionCancel),
         method::<AgentPromptParams, AgentMutationResult>(Method::AgentPromptSubmit),
