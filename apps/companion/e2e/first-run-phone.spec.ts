@@ -4,7 +4,7 @@
  * after it follow, and every control is a finger tall. The scripted host stands in for native code.
  */
 
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page } from '@playwright/test'
 
 import { screenshotPath } from './evidence'
 import { overrunning } from './layout'
@@ -43,6 +43,16 @@ async function withSystemTextScale(page: Page, ratio: number): Promise<void> {
   }, ratio)
 }
 
+/** A control is as tall as the platform asks of a finger: the full 44 on iOS and 48 on Android. */
+async function expectFingerTall(
+  control: Locator,
+  surface: keyof typeof TARGET,
+  name: string
+): Promise<void> {
+  const box = await control.boundingBox()
+  expect(box?.height ?? 0, `${name} is a finger tall`).toBeGreaterThanOrEqual(TARGET[surface])
+}
+
 function shot(name: string): string {
   return screenshotPath(`kr-first-run-${name}-${test.info().project.name}`)
 }
@@ -73,11 +83,26 @@ for (const surface of ['ios', 'android'] as const) {
       test('shows only pairing, with no tab and two controls a finger tall', async ({ page }) => {
         await expect(page.locator('.m-shell')).toHaveCount(0)
         for (const name of ['Scan code', 'Enter code']) {
-          const box = await page.getByRole('button', { name, exact: true }).boundingBox()
-          expect(box?.height ?? 0, `${name} is a finger tall`).toBeGreaterThanOrEqual(TARGET[surface] - 1)
+          await expectFingerTall(page.getByRole('button', { name, exact: true }), surface, name)
         }
         await picture(page, `pair-${label}`)
         expect(await overrunning(page, '.first-run-page')).toEqual([])
+      })
+
+      test('gives the way to the settings and the long words a finger of room', async ({ page }) => {
+        await page.evaluate(() => {
+          window.krTestHost?.setIntake('camera', {
+            invitation: null,
+            failure: 'camera_denied',
+            cleared: false,
+            declined: false,
+            cancelled: false
+          })
+        })
+        await page.getByRole('button', { name: 'Scan code', exact: true }).click()
+        await expect(page.getByTestId('paste-failure')).toBeVisible()
+        await expectFingerTall(page.getByRole('button', { name: 'Open Settings', exact: true }), surface, 'Open Settings')
+        await expectFingerTall(page.getByText('Details', { exact: true }), surface, 'Details')
       })
 
       test('shows the value whole, then who is paired, then the question about notifications', async ({
@@ -97,8 +122,12 @@ for (const surface of ['ios', 'android'] as const) {
         })
         await expect(page.getByRole('heading', { name: 'Check the value' })).toBeVisible()
         await expect(page.getByTestId('verification-value')).toBeVisible()
+        await expectFingerTall(page.getByRole('button', { name: 'Stop waiting', exact: true }), surface, 'Stop waiting')
         await picture(page, `value-${label}`)
         expect(await overrunning(page, '.first-run-page'), 'the value runs past no edge').toEqual([])
+        await page.evaluate(() => {
+          window.scrollTo(0, 400)
+        })
 
         await page.evaluate((host) => {
           window.krTestHost?.setPairing({
@@ -111,19 +140,50 @@ for (const surface of ['ios', 'android'] as const) {
         }, STUDIO)
         await expect(page.getByRole('heading', { name: 'Paired with studio' })).toBeVisible()
         await expect(page.locator('.m-shell')).toHaveCount(0)
+        expect(await page.evaluate(() => window.scrollY), 'a new screen starts at its top').toBe(0)
+        await expectFingerTall(page.getByRole('button', { name: 'Continue', exact: true }), surface, 'Continue')
         await picture(page, `paired-${label}`)
         await page.getByRole('button', { name: 'Continue', exact: true }).click()
 
         await expect(page.getByRole('heading', { name: 'Tell me when an agent needs me' })).toBeVisible()
         for (const name of ['Turn on notifications', 'Not now']) {
-          const box = await page.getByRole('button', { name, exact: true }).boundingBox()
-          expect(box?.height ?? 0, `${name} is a finger tall`).toBeGreaterThanOrEqual(TARGET[surface] - 1)
+          await expectFingerTall(page.getByRole('button', { name, exact: true }), surface, name)
         }
         await picture(page, `notify-${label}`)
         expect(await overrunning(page, '.first-run-page')).toEqual([])
 
         await page.getByRole('button', { name: 'Not now', exact: true }).click()
         await expect(page.locator('.m-shell')).toBeVisible()
+      })
+
+      test('does not answer the question for a press that began on Continue', async ({ page }) => {
+        await page.evaluate((host) => {
+          const controls = window.krTestHost
+          ;(window as unknown as { heldStop?: { answer(): void } }).heldStop = controls?.holdStop()
+          controls?.setPairing({
+            state: {
+              state: 'paired',
+              host: { name: 'studio', owner: false, authority: 'answer questions', grant_expires_at_ms: null }
+            },
+            hosts: [host]
+          })
+        }, STUDIO)
+        const done = page.getByRole('button', { name: 'Continue', exact: true })
+        await expect(done).toBeVisible()
+        await done.click()
+        // A second press begins on Continue, and the question shows before it ends.
+        const box = await done.boundingBox()
+        const x = (box?.x ?? 0) + (box?.width ?? 0) / 2
+        const y = (box?.y ?? 0) + (box?.height ?? 0) / 2
+        await page.mouse.move(x, y)
+        await page.mouse.down()
+        await page.evaluate(() => {
+          ;(window as unknown as { heldStop?: { answer(): void } }).heldStop?.answer()
+        })
+        await expect(page.getByRole('heading', { name: 'Tell me when an agent needs me' })).toBeVisible()
+        await page.mouse.up()
+        await expect(page.getByRole('heading', { name: 'Tell me when an agent needs me' })).toBeVisible()
+        await expect(page.locator('.m-shell')).toHaveCount(0)
       })
     })
   }
