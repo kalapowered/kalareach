@@ -22,11 +22,13 @@ use std::time::{Duration, Instant};
 use kr_ipc::client::LocalClient;
 use kr_ipc::endpoint::Listener;
 use kr_ipc::verify::WorkerIdentity;
+use kr_protocol::confirmation::{OwnerConfirmationPendingParams, OwnerConfirmationPendingResult};
 use kr_protocol::hello::PROTOCOL_VERSION;
 use kr_protocol::hostinfo::configuration::ConfigurationDocument;
 use kr_protocol::identity::{DesktopBinding, WorkerProfile};
 use kr_protocol::ids::{BuildId, ControllerGeneration, SessionEpoch, SessionId};
 use kr_protocol::local::LocalClientKind;
+use kr_protocol::method::Method;
 use kr_protocol::scalars::{Nullable, TimestampMs};
 use kr_protocol::session::{Dimensions, DisplayNumber, LaunchProfile, ShellMode};
 use kr_protocol::worker::WorkerDescriptor;
@@ -134,6 +136,27 @@ impl Host {
 
     fn log(&self) -> String {
         std::fs::read_to_string(self.temp.root().join("daemon.log")).unwrap_or_default()
+    }
+
+    /// How many owner confirmations this host holds that nobody has answered: what a command
+    /// asked of the host and left waiting.
+    async fn pending_confirmations(&self) -> usize {
+        let endpoint = self
+            .temp
+            .environment()
+            .controller_endpoint()
+            .expect("an endpoint");
+        let mut client = LocalClient::connect(&endpoint, LocalClientKind::Cli, build())
+            .await
+            .expect("connects to the daemon");
+        let pending: OwnerConfirmationPendingResult = kr_cli::bind::read(
+            &mut client,
+            Method::OwnerConfirmationPending,
+            &OwnerConfirmationPendingParams {},
+        )
+        .await
+        .expect("the host lists what is pending");
+        pending.pending.len()
     }
 
     /// The environment `kr` runs with: this host's directories, and nothing of this test's own.
@@ -409,7 +432,13 @@ struct OnTerminal {
 
 impl OnTerminal {
     /// Waits for the command to end, and returns whether it succeeded and what it printed.
-    fn finish(mut self) -> (bool, String) {
+    fn finish(self) -> (bool, String) {
+        let (code, printed) = self.finish_with_code();
+        (code == 0, printed)
+    }
+
+    /// Waits for the command to end, and returns its exit code and what it printed.
+    fn finish_with_code(mut self) -> (u32, String) {
         let started = Instant::now();
         let status = loop {
             if let Some(status) = self.child.try_wait().expect("the command's state") {
@@ -424,7 +453,7 @@ impl OnTerminal {
         };
         // Whatever the command wrote before it ended is read before the reader is judged.
         std::thread::sleep(Duration::from_millis(200));
-        (status.success(), self.output.text())
+        (status.exit_code(), self.output.text())
     }
 }
 
@@ -687,4 +716,144 @@ async fn a_host_with_no_owner_pairs_its_owner_first() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+/// The guided pairing is not started where there is no terminal: with standard input and output on
+/// pipes, `kr pair` refuses with the exit code of a missing terminal, names the three plain
+/// subcommands, and asks nothing of the host.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_guided_pairing_is_not_started_without_a_terminal() {
+    let host = Host::start().await;
+    let output = host.kr(&["pair", "--direct"]);
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(6), "{said}");
+    for subcommand in ["kr pair invite", "kr pair status", "kr pair confirm"] {
+        assert!(said.contains(subcommand), "{subcommand} is named: {said}");
+    }
+    assert_eq!(host.pending_confirmations().await, 0, "{said}");
+}
+
+/// The guided pairing has no `--json` form: it refuses as a usage mistake and asks nothing of the
+/// host.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_guided_pairing_has_no_json_form() {
+    let host = Host::start().await;
+    let output = host.kr(&["pair", "--json"]);
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(host.pending_confirmations().await, 0);
+}
+
+/// The guided pairing is not started inside a KalaReach session: with `KR_SESSION` or
+/// `KR_ATTACHMENT` set, `kr pair` refuses on a real terminal with the exit code of a session, asks
+/// nothing of the person, and sends the host nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_guided_pairing_is_not_started_inside_a_session() {
+    let host = Host::start().await;
+    for variable in ["KR_SESSION", "KR_ATTACHMENT"] {
+        let terminal = host.on_terminal(
+            &["pair", "--direct"],
+            &[(variable, "00000000-0000-4000-8000-000000000001")],
+        );
+        let (code, printed) = terminal.finish_with_code();
+        assert_eq!(code, 8, "{printed}");
+        assert!(printed.contains(&format!("{variable} is set")), "{printed}");
+        assert!(
+            !printed.contains("Type pair"),
+            "nothing was asked: {printed}"
+        );
+        assert_eq!(
+            host.pending_confirmations().await,
+            0,
+            "nothing reached the host: {printed}"
+        );
+    }
+}
+
+/// The guided pairing issues the invitation that `kr pair invite --owner` issues, and when that
+/// invitation is withdrawn it ends with the exit code of a cancelled pairing: nothing was
+/// confirmed, and no verification value was asked for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_guided_pairing_issues_the_owner_invitation_and_ends_cancelled_when_it_is_withdrawn() {
+    let host = Host::start().await;
+    let mut terminal = host.on_terminal(&["pair", "--direct"], &[]);
+    terminal
+        .output
+        .expect("Type pair to issue the invitation", "kr asks the person");
+    terminal.writer.write_all(b"pair\r").expect("typed");
+    terminal.writer.flush().expect("flushed");
+    terminal
+        .output
+        .expect("kr pair confirm ", "kr issues the invitation");
+    let guided = invitation_in(&terminal.output.text());
+    let guided_status = host.kr_json(&["pair", "status", &guided, "--json"]);
+    assert!(
+        guided_status["status"]["open"].is_object(),
+        "{guided_status}"
+    );
+    assert_eq!(guided_status["owner"]["mode"], "direct", "{guided_status}");
+    assert_eq!(
+        guided_status["owner"]["grant_kind"], "personal_owner",
+        "{guided_status}"
+    );
+    assert!(
+        terminal
+            .output
+            .text()
+            .contains("Scan this QR code with the new device"),
+        "the invitation is shown as kr pair invite shows it: {}",
+        terminal.output.text()
+    );
+
+    let cancelled = host.kr_json(&["pair", "cancel", &guided, "--json"]);
+    assert_eq!(
+        cancelled["status"]["consumed"]["reason"], "cancelled",
+        "{cancelled}"
+    );
+    let (code, printed) = terminal.finish_with_code();
+    assert_eq!(code, 10, "{printed}");
+    assert!(printed.contains("nothing was paired"), "{printed}");
+    assert!(
+        !printed.contains("verification value the new device shows"),
+        "nothing was confirmed: {printed}"
+    );
+    assert!(
+        !printed.contains("Make a new invitation"),
+        "a withdrawn invitation is not offered again: {printed}"
+    );
+
+    // The invitation the subcommand issues is the same one: what the host holds of it is the same.
+    let mut plain = host.on_terminal(&["pair", "invite", "--owner", "--direct"], &[]);
+    plain
+        .output
+        .expect("Type pair to issue the invitation", "kr asks the person");
+    plain.writer.write_all(b"pair\r").expect("typed");
+    plain.writer.flush().expect("flushed");
+    plain
+        .output
+        .expect("kr pair confirm ", "kr issues the invitation");
+    let (succeeded, printed) = plain.finish();
+    assert!(succeeded, "{printed}");
+    let issued = invitation_in(&printed);
+    let plain_status = host.kr_json(&["pair", "status", &issued, "--json"]);
+    for field in ["mode", "grant_kind", "proposed_grant"] {
+        assert_eq!(
+            guided_status["owner"][field], plain_status["owner"][field],
+            "the invitation's {field}: {guided_status} against {plain_status}"
+        );
+    }
+}
+
+/// The invitation a `kr pair` run printed, as the word after `kr pair confirm `.
+fn invitation_in(printed: &str) -> String {
+    printed
+        .split("kr pair confirm ")
+        .nth(1)
+        .and_then(|rest| rest.split_whitespace().next())
+        .expect("the invitation's identity")
+        .to_owned()
 }
