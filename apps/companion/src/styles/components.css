@@ -336,7 +336,7 @@ main .sheet * {
   /* The quiet secondary: a fill a little lighter than the hover's, so a hover reads as a step down. */
   background: color-mix(in srgb, var(--subtle) 65%, var(--bg));
   color: var(--text);
-  padding: 8px 14px;
+  padding: 8px 12px;
   font-size: 0.75rem;
   font-weight: 500;
   line-height: 1.4;
@@ -381,13 +381,15 @@ main .sheet * {
   background: var(--primary);
   color: var(--primary-text);
   border-color: var(--primary);
-  font-weight: 700;
 }
 
 /* The tall button of a screen's one decision: 54 px, which clears the 44 and the 48 targets. */
 .btn-large {
   min-height: max(54px, var(--target));
+  padding-inline: 20px;
   border-radius: var(--radius-control);
+  font-size: var(--text-body);
+  font-weight: 700;
 }
 
 .btn-sage {
