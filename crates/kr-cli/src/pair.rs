@@ -244,12 +244,7 @@ async fn approve(
     let environment = resolve::select(paths, arguments.environment.as_deref())?;
     let target = ActionTarget::environment(environment.environment_id);
     let mut client = resolve::open_controller(&environment.paths, build_id.clone()).await?;
-    let status: PairStatusResult = bind::read(
-        &mut client,
-        Method::PairStatus,
-        &PairStatusParams { invitation_id },
-    )
-    .await?;
+    let status = read_status(&mut client, invitation_id).await?;
     let view = status.owner.0.ok_or_else(|| {
         refused(
             ErrorCode::PermissionDenied,
@@ -327,19 +322,49 @@ async fn cancel(
 ) -> Result<()> {
     let invitation_id = invitation(&arguments.invitation)?;
     let environment = resolve::select(paths, arguments.environment.as_deref())?;
-    let target = ActionTarget::environment(environment.environment_id);
     let mut client = resolve::open_controller(&environment.paths, build_id.clone()).await?;
-    let result: PairStatusResult = bind::mutate(
+    let result = withdraw_invitation(
         &mut client,
-        Method::PairCancel,
-        target,
-        &PairCancelParams {
-            invitation_id,
-            deny: arguments.deny,
-        },
+        environment.environment_id,
+        invitation_id,
+        arguments.deny,
     )
     .await?;
     report_status(invitation_id, &result, json)
+}
+
+/// Asks the host where an invitation has reached: the whole of `kr pair status` but what it
+/// prints.
+pub(crate) async fn read_status(
+    client: &mut LocalClient,
+    invitation_id: InvitationId,
+) -> Result<PairStatusResult> {
+    bind::read(
+        client,
+        Method::PairStatus,
+        &PairStatusParams { invitation_id },
+    )
+    .await
+}
+
+/// Withdraws an invitation, or denies the device that answered it: the whole of `kr pair cancel`
+/// but what it prints.
+pub(crate) async fn withdraw_invitation(
+    client: &mut LocalClient,
+    environment_id: EnvironmentId,
+    invitation_id: InvitationId,
+    deny: bool,
+) -> Result<PairStatusResult> {
+    bind::mutate(
+        client,
+        Method::PairCancel,
+        ActionTarget::environment(environment_id),
+        &PairCancelParams {
+            invitation_id,
+            deny,
+        },
+    )
+    .await
 }
 
 /// `kr pair status`.
@@ -352,12 +377,7 @@ async fn status(
     let invitation_id = invitation(&arguments.invitation)?;
     let environment = resolve::select(paths, arguments.environment.as_deref())?;
     let mut client = resolve::open_controller(&environment.paths, build_id.clone()).await?;
-    let result: PairStatusResult = bind::read(
-        &mut client,
-        Method::PairStatus,
-        &PairStatusParams { invitation_id },
-    )
-    .await?;
+    let result = read_status(&mut client, invitation_id).await?;
     report_status(invitation_id, &result, json)
 }
 
