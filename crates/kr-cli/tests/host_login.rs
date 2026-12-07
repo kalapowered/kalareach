@@ -22,11 +22,13 @@ use kr_ipc::testing::TempHost;
 /// How long one command of a case may run before the case fails and ends it.
 const BOUND: Duration = Duration::from_secs(90);
 
-/// The three tools the stand-ins use, linked into the folder that is a `kr`'s whole search path, each
+/// The five tools the stand-ins use, linked into the folder that is a `kr`'s whole search path, each
 /// by its full path. Beside the three stand-ins they are everything a case can reach by name: no
 /// program of the machine's own service manager or login manager is.
-const LINKED: [(&str, &str); 3] = [
+const LINKED: [(&str, &str); 5] = [
     ("awk", "/usr/bin/awk"),
+    ("ln", "/usr/bin/ln"),
+    ("mkdir", "/usr/bin/mkdir"),
     ("rm", "/usr/bin/rm"),
     ("tr", "/usr/bin/tr"),
 ];
@@ -63,7 +65,12 @@ case "$verb" in
     if [ -f "@UNITS@/$1" ]; then echo "disable saw the unit file" >> "@CALLS@"
     else echo "disable saw no unit file" >> "@CALLS@"; fi
     exit 0 ;;
-  daemon-reload|enable) exit 0 ;;
+  daemon-reload) exit 0 ;;
+  enable)
+    wants="@UNITS@/default.target.wants"
+    mkdir -p "$wants"
+    if [ ! -L "$wants/$1" ]; then ln -s "@UNITS@/$1" "$wants/$1"; fi
+    exit 0 ;;
   *) exit 1 ;;
 esac
 "#;
@@ -164,7 +171,7 @@ impl World {
     }
 
     /// Whether the folder that is a `kr`'s whole search path holds the three stand-ins and the
-    /// links to the three tools they use, each link to the tool's full path, and nothing else.
+    /// links to the five tools they use, each link to the tool's full path, and nothing else.
     fn tools_are_exactly_the_stand_ins_and_the_links(&self) -> bool {
         let mut found: Vec<(String, Option<PathBuf>)> = fs::read_dir(&self.tools)
             .expect("the tools")
@@ -206,7 +213,7 @@ impl World {
         // else: no program of the machine's own service manager is in reach.
         assert!(
             self.tools_are_exactly_the_stand_ins_and_the_links(),
-            "the search path holds the three stand-ins and the three links and nothing else"
+            "the search path holds the three stand-ins and the five links and nothing else"
         );
         let mut command = Command::new(program);
         command
@@ -553,18 +560,118 @@ fn clear_takes_the_enable_back_while_the_unit_stands() {
     let boot = world.kr(&["host", "startup", "--set", "service", "--boot"], &[]);
     assert!(boot.success, "{}", boot.said);
     let (name, _) = world.unit().expect("the boot unit");
+    let link = world.units.join("default.target.wants").join(&name);
+    assert!(
+        link.symlink_metadata().is_ok(),
+        "the enable made its link: {:?}",
+        world.calls()
+    );
+    let reloads = world.called("systemctl daemon-reload");
     let cleared = world.kr(&["host", "startup", "--clear"], &[]);
     assert!(cleared.success, "{}", cleared.said);
-    let calls = world.calls();
     assert!(
-        calls.contains(&format!("systemctl disable {name}")),
-        "the enable is taken back: {calls:?}"
+        link.symlink_metadata().is_err(),
+        "the enable is taken back: the link it made is removed"
+    );
+    assert_eq!(
+        world.called("systemctl disable"),
+        0,
+        "the manager's own disable is never asked: {:?}",
+        world.calls()
     );
     assert!(
-        calls.contains(&"disable saw the unit file".to_owned()),
-        "while the unit file still stood: {calls:?}"
+        world.called("systemctl daemon-reload") > reloads,
+        "the manager is told to read its units again"
     );
     assert!(world.unit().is_none(), "the unit is removed afterwards");
+}
+
+#[test]
+fn clear_leaves_a_link_of_the_unit_that_it_did_not_record() {
+    let world = World::new();
+    let _daemon = world.first_start();
+    if !chose_the_directory(&world) {
+        return;
+    }
+    let boot = world.kr(&["host", "startup", "--set", "service", "--boot"], &[]);
+    assert!(boot.success, "{}", boot.said);
+    let (name, _) = world.unit().expect("the boot unit");
+    // Another party added a link of the same unit under another target.
+    let other = world.units.join("other.target.wants");
+    fs::create_dir_all(&other).expect("a folder of links");
+    symlink(world.units.join(&name), other.join(&name)).expect("a second link");
+    let cleared = world.kr(&["host", "startup", "--clear"], &[]);
+    assert!(
+        other.join(&name).symlink_metadata().is_ok(),
+        "a link that was not recorded is left: {}",
+        cleared.said
+    );
+    assert!(cleared.success, "{}", cleared.said);
+    assert!(
+        world
+            .units
+            .join("default.target.wants")
+            .join(&name)
+            .symlink_metadata()
+            .is_err(),
+        "the link that the enable made is removed"
+    );
+    assert_eq!(world.called("systemctl disable"), 0);
+}
+
+#[test]
+fn a_link_that_was_there_before_the_enable_is_not_recorded_and_stays() {
+    let world = World::new();
+    let _daemon = world.first_start();
+    if !chose_the_directory(&world) {
+        return;
+    }
+    let plain = world.kr(&["host", "startup", "--set", "service"], &[]);
+    assert!(plain.success, "{}", plain.said);
+    let (name, _) = world.unit().expect("the unit");
+    let wants = world.units.join("default.target.wants");
+    fs::create_dir_all(&wants).expect("a folder of links");
+    symlink(world.units.join(&name), wants.join(&name)).expect("a link made before");
+    let boot = world.kr(&["host", "startup", "--set", "service", "--boot"], &[]);
+    assert!(boot.success, "{}", boot.said);
+    let cleared = world.kr(&["host", "startup", "--clear"], &[]);
+    assert!(
+        wants.join(&name).symlink_metadata().is_ok(),
+        "a link that was there before the enable stays: {}",
+        cleared.said
+    );
+    assert!(cleared.success, "{}", cleared.said);
+}
+
+#[test]
+fn a_link_record_that_does_not_fit_removes_nothing_and_is_deleted() {
+    let world = World::new();
+    let _daemon = world.first_start();
+    if !chose_the_directory(&world) {
+        return;
+    }
+    let boot = world.kr(&["host", "startup", "--set", "service", "--boot"], &[]);
+    assert!(boot.success, "{}", boot.said);
+    let (name, _) = world.unit().expect("the boot unit");
+    // The recorded path is no link to the unit's file any more: it points elsewhere.
+    let link = world.units.join("default.target.wants").join(&name);
+    fs::remove_file(&link).expect("the link goes");
+    symlink(world.home.join("elsewhere"), &link).expect("a link to another file");
+    let record = world
+        .host
+        .environment()
+        .state_dir()
+        .join("controller-service-link.json");
+    assert!(record.exists(), "the enable's link was recorded");
+    let cleared = world.kr(&["host", "startup", "--clear"], &[]);
+    assert!(
+        link.symlink_metadata().is_ok(),
+        "nothing is removed by a record that does not fit: {}",
+        cleared.said
+    );
+    assert!(cleared.success, "{}", cleared.said);
+    assert!(!record.exists(), "the record that did not fit is deleted");
+    assert!(cleared.said.contains("did not fit"), "{}", cleared.said);
 }
 
 #[test]
@@ -594,6 +701,16 @@ fn clear_disables_only_what_the_record_holds() {
     )
     .expect("a change");
     let cleared = world.kr(&["host", "startup", "--clear"], &[]);
+    assert!(
+        world
+            .units
+            .join("default.target.wants")
+            .join(&name)
+            .symlink_metadata()
+            .is_ok(),
+        "its enable stays as it is: {}",
+        cleared.said
+    );
     assert!(cleared.success, "{}", cleared.said);
     assert_eq!(world.called("systemctl disable"), 0, "{:?}", world.calls());
     assert!(world.units.join(&name).exists(), "the changed file is left");
@@ -613,7 +730,16 @@ fn a_plain_choice_over_a_boot_unit_takes_the_enable_back_first() {
     assert!(plain.success, "{}", plain.said);
     let (_, text) = world.unit().expect("the plain unit");
     assert!(!text.contains("[Install]"));
-    assert_eq!(world.called(&format!("systemctl disable {name}")), 1);
+    assert!(
+        world
+            .units
+            .join("default.target.wants")
+            .join(&name)
+            .symlink_metadata()
+            .is_err(),
+        "the enable of the old unit is taken back: its link is removed"
+    );
+    assert_eq!(world.called("systemctl disable"), 0, "{:?}", world.calls());
 }
 
 #[test]
