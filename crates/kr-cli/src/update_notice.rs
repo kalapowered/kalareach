@@ -370,6 +370,24 @@ mod tests {
         mark_told(paths).expect("the record");
     }
 
+    /// One run at a terminal that a person was told about, with the configuration document `edit`
+    /// makes and the facts `change` sets: how many lines it said, and how many requests its own
+    /// listener on a loopback port took.
+    fn lines_and_requests(
+        edit: impl FnOnce(&mut ConfigurationDocument),
+        change: impl FnOnce(&mut Facts),
+    ) -> (usize, usize) {
+        let standin = Standin::start();
+        let places = served(&standin, 5);
+        let (_temp, paths) = host(edit);
+        told(&paths);
+        let mut facts = at_a_terminal(1_000);
+        change(&mut facts);
+        let began = Instant::now();
+        let lines = after(&paths, &places, &facts, began, &|| Some(1));
+        (lines.len(), standin.requests().len())
+    }
+
     /// KR-REQ-26.09: no read happens before the person was told. The first run says what the read
     /// does and what it tells the site, records that, and asks the site for nothing; the run after
     /// it reads.
@@ -408,44 +426,37 @@ mod tests {
     /// does a run that is not at a terminal or whose output belongs to a document.
     #[test]
     fn the_value_and_the_variable_each_stop_every_read() {
-        let standin = Standin::start();
-        let places = served(&standin, 5);
-
-        let (_off, paths) = host(|document| {
-            document.updates.check = Nullable::some(UpdateCheck::Off);
-        });
-        told(&paths);
-        assert!(
-            after(
-                &paths,
-                &places,
-                &at_a_terminal(1_000),
-                Instant::now(),
-                &|| Some(1)
-            )
-            .is_empty()
+        let (lines, requests) = lines_and_requests(|_| {}, |_| {});
+        assert_eq!(
+            requests, 1,
+            "with neither set the run reads the pointer once"
         );
+        assert_eq!(lines, 1, "a newer release is out: one line");
 
-        let (_on, paths) = host(|_| {});
-        told(&paths);
-        let mut with_the_variable = at_a_terminal(1_000);
-        with_the_variable.variable = Some(OsString::from("1"));
-        assert!(
-            after(&paths, &places, &with_the_variable, Instant::now(), &|| {
-                Some(1)
-            })
-            .is_empty()
+        let (lines, requests) = lines_and_requests(
+            |document| document.updates.check = Nullable::some(UpdateCheck::Off),
+            |_| {},
         );
-        let mut elsewhere = at_a_terminal(1_000);
-        elsewhere.at_a_terminal = false;
-        assert!(after(&paths, &places, &elsewhere, Instant::now(), &|| Some(1)).is_empty());
-        let mut a_document = at_a_terminal(1_000);
-        a_document.claimed = true;
-        assert!(after(&paths, &places, &a_document, Instant::now(), &|| Some(1)).is_empty());
-        assert!(
-            standin.requests().is_empty(),
-            "nothing was read: {:?}",
-            standin.requests()
+        assert_eq!(requests, 0, "the value off: the listener took a request");
+        assert_eq!(lines, 0, "the value off: the run said something");
+
+        let (lines, requests) =
+            lines_and_requests(|_| {}, |facts| facts.variable = Some(OsString::from("1")));
+        assert_eq!(requests, 0, "the variable: the listener took a request");
+        assert_eq!(lines, 0, "the variable: the run said something");
+
+        let (lines, requests) = lines_and_requests(|_| {}, |facts| facts.at_a_terminal = false);
+        assert_eq!(requests, 0, "no terminal: the listener took a request");
+        assert_eq!(lines, 0, "no terminal: the run said something");
+
+        let (lines, requests) = lines_and_requests(|_| {}, |facts| facts.claimed = true);
+        assert_eq!(
+            requests, 0,
+            "a document claims the output: the listener took a request"
+        );
+        assert_eq!(
+            lines, 0,
+            "a document claims the output: the run said something"
         );
 
         assert!(!variable_stops(None));
