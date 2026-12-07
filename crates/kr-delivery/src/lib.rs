@@ -51,5 +51,6 @@ pub mod preview;
 pub mod privacy;
 pub mod producer;
 pub mod push;
+pub mod signal_limits;
 
 pub use crate::error::{DeliveryError, Result};
