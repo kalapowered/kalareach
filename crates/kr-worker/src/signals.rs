@@ -1094,6 +1094,27 @@ sh -c "$TREE" _ "$((n - 1))"; true"#;
                 [AgentSignalChange::Waiting, AgentSignalChange::Ended]
             );
         }
+
+        #[test]
+        fn local_input_after_a_signal_that_counted_attends_the_wait_once() {
+            let tree = Tree::start(1);
+            let (agents, notices) = agents();
+            let program = tree.program();
+            // Input before any wait stands attends nothing.
+            agents.local_input(AT);
+            assert_eq!(journaled(&notices), []);
+            assert!(blocked_from(&agents, &tree.caller(), Some(&program)));
+            // Input after the wait began attends it, once, however often the person types.
+            for step in 1..=3 {
+                agents.local_input(AT + step);
+            }
+            assert_eq!(
+                journaled(&notices),
+                [AgentSignalChange::Waiting, AgentSignalChange::Attended]
+            );
+            // The wait still stands: attending it does not clear it.
+            assert_eq!(agents.evidence(), Some(Evidence::Blocked));
+        }
     }
 
     #[test]
