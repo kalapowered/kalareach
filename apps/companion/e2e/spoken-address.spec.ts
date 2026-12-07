@@ -4,26 +4,41 @@
  * gives the written address, in both engines the page runs in, and not "reach dot kala dot to"
  * beside it.
  *
- * KR-REQ-11.48: the phone's Hosts screen says which service pairing codes go through, and its
- * Account screen says which service syncs this device.
+ * KR-REQ-11.48: the phone's Computers screen says which service pairing codes go through, and the
+ * Sync service page of its Advanced settings says which service syncs this device.
  */
 
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 
-for (const [screen, tab, address, sentence] of [
-  ['Hosts', 'hosts', 'pairing-service', 'Codes go through reach.kala.to'],
-  ['Account', 'account', 'sync-service', 'This device uses reach.kala.to as its sync service.']
+/** Opens the page of the phone's Advanced settings that a row names. */
+async function openAdvancedPage(page: Page, row: string): Promise<void> {
+  await page.getByRole('button', { name: 'Settings' }).click()
+  await page.getByTestId('settings-advanced').click()
+  await page.getByTestId(row).click()
+}
+
+for (const [screen, tab, address, holder, sentence, open] of [
+  ['Computers', 'hosts', 'pairing-service', 'p', 'Codes go through reach.kala.to', undefined],
+  [
+    'Sync service page',
+    'attention',
+    'sync-service-address',
+    '.ms-row-value',
+    'reach.kala.to',
+    (page: Page) => openAdvancedPage(page, 'settings-advanced-sync')
+  ]
 ] as const) {
-  test.describe(`the address on the phone's ${screen} screen`, () => {
+  test.describe(`the address on the phone's ${screen}`, () => {
     test('is copied as it is written, and not with the words said in its place', async ({ page }) => {
       await page.setViewportSize({ width: 390, height: 844 })
       await page.goto(`/harness.html?surface=ios&tab=${tab}`)
       await expect(page.locator('.m-shell')).toBeVisible()
+      await open?.(page)
       const written = page.getByTestId(address)
       await expect(written).toBeVisible()
       // The selection a drag across the whole sentence makes, as the browser would copy it.
-      const seen = await written.evaluate((element) => {
-        const paragraph = element.closest('p')
+      const seen = await written.evaluate((element, container) => {
+        const paragraph = element.closest(container)
         if (paragraph === null) throw new Error('the address is not in a sentence')
         const range = document.createRange()
         range.selectNodeContents(paragraph)
@@ -32,7 +47,7 @@ for (const [screen, tab, address, sentence] of [
         selection.removeAllRanges()
         selection.addRange(range)
         return { copied: selection.toString().trim(), all: paragraph.textContent ?? '' }
-      })
+      }, holder)
       // The words for a screen reader are in the sentence, so that a copy without them is the rule's doing.
       expect(seen.all, 'the sentence holds the address as words').toContain('reach dot kala dot to')
       expect(seen.copied).toBe(sentence)
