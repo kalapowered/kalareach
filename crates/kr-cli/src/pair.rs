@@ -122,6 +122,22 @@ async fn invite(
     build_id: &BuildId,
 ) -> Result<()> {
     let environment = resolve::select(paths, arguments.environment.as_deref())?;
+    let invited = issue(&environment, arguments, build_id).await?;
+    if json {
+        output::document(&invitation_document(&invited));
+    } else {
+        show_invitation(&invited, arguments, &environment)?;
+    }
+    Ok(())
+}
+
+/// Obtains the owner's confirmation for an invitation and issues it: the whole of `kr pair invite`
+/// but what it prints.
+async fn issue(
+    environment: &resolve::KnownEnvironment,
+    arguments: &PairInviteArguments,
+    build_id: &BuildId,
+) -> Result<PairInviteResult> {
     let (grant_kind, mut proposed_grant) = proposal(
         arguments,
         kr_ipc::now_ms().get(),
@@ -151,20 +167,24 @@ async fn invite(
     let answer = confirmed(&mut client, target, subject, &ceremony, &effect, build_id)
         .await
         .map_err(capacity_in_its_own_words)?;
-    let invited: PairInviteResult = decode(&answer)?;
-    if json {
-        output::document(&invitation_document(&invited));
-    } else {
-        output::lines(&describe_invitation(
-            &invited,
-            kr_ipc::now_ms().get(),
-            true,
-            arguments
-                .environment
-                .is_some()
-                .then_some(environment.environment_id),
-        )?);
-    }
+    decode(&answer)
+}
+
+/// Shows an invitation, as `kr pair invite` shows it without `--json`.
+fn show_invitation(
+    invited: &PairInviteResult,
+    arguments: &PairInviteArguments,
+    environment: &resolve::KnownEnvironment,
+) -> Result<()> {
+    output::lines(&describe_invitation(
+        invited,
+        kr_ipc::now_ms().get(),
+        true,
+        arguments
+            .environment
+            .is_some()
+            .then_some(environment.environment_id),
+    )?);
     Ok(())
 }
 
@@ -1384,6 +1404,7 @@ mod tests {
         let cli = Cli::try_parse_from(["kr", "pair", "invite", "--guest"]).expect("it parses");
         let Command::Pair(PairArguments {
             command: Some(PairCommand::Invite(invite)),
+            ..
         }) = cli.command
         else {
             panic!("a pair invitation");
