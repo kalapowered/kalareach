@@ -12,7 +12,7 @@ import type { AttentionItem } from '@kalareach/protocol'
 
 import { AppProvider } from '../../src/app/state'
 import { fakeHost } from '../../src/host/fake'
-import type { ConnectionState, HostContact, HostPort, HostRow } from '../../src/host/port'
+import type { ConfirmationRequest, ConnectionState, HostContact, HostPort, HostRow } from '../../src/host/port'
 import { kindOf } from '../../src/model/attention'
 import { MobileApp } from '../../src/mobile/MobileApp'
 import { Inbox } from '../../src/mobile/views/Inbox'
@@ -442,5 +442,68 @@ describe('answers kept on this device', () => {
     await waitFor(() => {
       expect(controls.questions.sent).toHaveLength(1)
     })
+  })
+})
+
+describe('what needs the person is counted once', () => {
+  const owed: ConfirmationRequest = {
+    reference: 'r-1',
+    host_name: 'studio',
+    title: 'Add a device',
+    detail: 'Confirm adding Pixel 8 (Android) to studio, which may view sessions for 60 minutes.',
+    value: 'f3c1 46fd',
+    facts: [],
+    notice: null,
+    statement: null,
+    placement: null,
+    reading: null,
+    expires_at_ms: Date.now() + 110_000,
+    checkable: true
+  }
+
+  it('counts_one_item_of_each_of_five_kinds_as_five_for_the_chip_and_for_the_badge', async () => {
+    const { port, controls } = fakeHost()
+    controls.reachAsPhone({ rights: ['session.view'] })
+    controls.records.raiseAgentWaiting('8a7b6c50-22bb-4c3d-8e4f-000000000101', 'counted', 'Claude Code is waiting for you')
+    controls.sharing.offer({ role: 'controller', live: true })
+    controls.setConfirmations({ ceremony: 'touch_id', requests: [owed] })
+    // The host holds one item of each kind that it raises: a decision, a waiting agent, a failed action.
+    const kinds = ['pending_decision', 'agent_waiting', 'failed_action']
+    const oneOfEach = withItems(port, (items) =>
+      kinds.flatMap((kind) => {
+        const found = items.find((each) => kindOf(each) === kind)
+        return found === undefined ? [] : [found]
+      })
+    )
+    render(
+      <AppProvider port={oneOfEach}>
+        <MobileApp surface="ios" storage={null} />
+      </AppProvider>
+    )
+    const list = await screen.findByTestId('needs-you-list')
+    await waitFor(() => {
+      expect(screen.queryByTestId('offers')).not.toBeNull()
+      expect(screen.queryByTestId('confirm-request')).not.toBeNull()
+    })
+    // Under the chip 'Needs you' the list holds the three actionable kinds.
+    expect(
+      [...new Set(Array.from(list.querySelectorAll('[data-kind]')).map((each) => each.getAttribute('data-kind')))].sort()
+    ).toEqual(['agent_waiting', 'failed_action', 'pending_decision'])
+    // The invitation and the owed confirmation stand above the list, outside it.
+    for (const above of [screen.getByTestId('offers'), screen.getByTestId('confirm-request')]) {
+      expect(list.contains(above)).toBe(false)
+      expect(above.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0)
+    }
+    const chip = within(screen.getByRole('group', { name: 'Filter the inbox' })).getByRole('button', {
+      name: /^Needs you/
+    })
+    const bar = await screen.findByRole('navigation', { name: 'Sections' })
+    const tab = within(bar).getByRole('button', { name: /^Needs you/ })
+    const number = (text: string, pattern: RegExp): number => Number(pattern.exec(text)?.[1] ?? Number.NaN)
+    const inChip = number(chip.textContent, /\((\d+)\)/)
+    const inBadge = number(tab.textContent, /(\d+) waiting for you/)
+    expect(inChip, 'the chip says five').toBe(5)
+    expect(inBadge, 'the badge says five').toBe(5)
+    expect(inChip, 'the chip and the badge are one number').toBe(inBadge)
   })
 })
