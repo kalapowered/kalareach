@@ -3198,6 +3198,47 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn a_second_installation_changes_no_byte_and_adds_back_only_what_is_missing() {
+        let tree = Tree::create();
+        put_settings(&tree, HAND_WRITTEN);
+        let installer = tree.installer();
+        installer.install(&claude_params()).expect("installs");
+        let first = std::fs::read_to_string(settings(&tree)).expect("reads");
+        // Everything is in place: the second run reports it and leaves the file as it was.
+        assert!(
+            installer
+                .install(&claude_params())
+                .expect("installs")
+                .already_installed
+        );
+        assert_eq!(
+            std::fs::read_to_string(settings(&tree)).expect("reads"),
+            first
+        );
+        // The person takes one of our elements out by hand. The next run puts back that one and
+        // adds no second element for any other event.
+        let mut document: Value = serde_json::from_str(&first).expect("json");
+        document["hooks"]["SessionEnd"] = json!([]);
+        std::fs::write(
+            settings(&tree),
+            serde_json::to_string_pretty(&document).expect("json"),
+        )
+        .expect("writes");
+        let result = installer.install(&claude_params()).expect("installs");
+        assert!(!result.already_installed, "an element is missing");
+        let found = owned(&std::fs::read_to_string(settings(&tree)).expect("reads"));
+        assert_eq!(found.len(), hooked_events().len(), "{found:?}");
+        for (event, _) in hooked_events() {
+            assert_eq!(
+                found.iter().filter(|(held, _)| held == event).count(),
+                1,
+                "{event}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn a_settings_file_this_host_creates_is_private_and_goes_with_its_last_element() {
         use std::os::unix::fs::PermissionsExt as _;
 
