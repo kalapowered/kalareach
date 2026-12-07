@@ -418,7 +418,8 @@ impl Keys {
 }
 
 /// What `kr host startup --json` reports of the boot choice: where the host's keys are and whether
-/// the choice is offered. None off Linux, which has no boot choice.
+/// the choice is offered, and where it is, whether a user manager answers (null where it is not
+/// offered). None off Linux, which has no boot choice.
 #[must_use]
 pub fn boot_report(environment: &EnvironmentPaths) -> Option<crate::output::Document> {
     if !cfg!(target_os = "linux") {
@@ -427,11 +428,13 @@ pub fn boot_report(environment: &EnvironmentPaths) -> Option<crate::output::Docu
     let keys = Keys::of(environment);
     let refusal = boot_refusal(crate::linger::account_number(), true, keys);
     // Whether a user manager answers: one bounded question to the manager itself, since having
-    // the program proves only that it is installed.
+    // the program proves only that it is installed. It is asked only where the choice is offered:
+    // a command that selects or reads the start of a host that cannot take the choice runs no
+    // service manager tool.
     #[cfg(target_os = "linux")]
-    let manager = platform::available().is_ok();
+    let manager = refusal.is_none().then(|| platform::available().is_ok());
     #[cfg(not(target_os = "linux"))]
-    let manager = false;
+    let manager: Option<bool> = None;
     Some(
         crate::output::Document::new()
             .with("keys", keys.word())

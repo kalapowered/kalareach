@@ -34,13 +34,10 @@ struct StartupBody {
 #[derive(Deserialize)]
 struct BootInfo {
     keys: String,
-    /// Whether a user service manager answers here; taken as yes where the command does not say.
-    #[serde(default = "answers")]
-    manager: bool,
-}
-
-fn answers() -> bool {
-    true
+    /// Whether a user service manager answers here; the command asks only where the boot choice is
+    /// offered, and says nothing otherwise, which is taken as yes.
+    #[serde(default)]
+    manager: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -90,7 +87,10 @@ fn read_boot(surface: &dyn Surface) -> Option<Boot> {
         .ok()?
         .startup?;
     Some(Boot {
-        manager: body.boot_start.as_ref().is_none_or(|info| info.manager),
+        manager: body
+            .boot_start
+            .as_ref()
+            .is_none_or(|info| info.manager.unwrap_or(true)),
         keys: body.boot_start.map(|info| info.keys),
         chosen: body
             .definition
