@@ -257,7 +257,7 @@ async fn approve(
     let environment = resolve::select(paths, arguments.environment.as_deref())?;
     let target = ActionTarget::environment(environment.environment_id);
     let mut client = resolve::open_controller(&environment.paths, build_id.clone()).await?;
-    let status = read_status(&mut client, invitation_id).await?;
+    let status = read_status_within(&mut client, invitation_id).await?;
     let view = status.owner.0.ok_or_else(|| {
         refused(
             ErrorCode::PermissionDenied,
@@ -358,6 +358,25 @@ pub(crate) async fn read_status(
         &PairStatusParams { invitation_id },
     )
     .await
+}
+
+/// Asks the host where an invitation has reached, within the time that every request that changes
+/// nothing is given. A host that keeps the connection open and does not answer ends the read with
+/// the words for a status read, which changed nothing.
+pub(crate) async fn read_status_within(
+    client: &mut LocalClient,
+    invitation_id: InvitationId,
+) -> Result<PairStatusResult> {
+    crate::plugin::ask_within(read_status(client, invitation_id))
+        .await
+        .map_err(|error| match error {
+            CliError::HostUnavailable(_) => CliError::HostUnavailable(shown!(
+                "the host did not answer the read of invitation {}'s status in time. Nothing was \
+                 changed",
+                invitation_id
+            )),
+            other => other,
+        })
 }
 
 /// Withdraws an invitation, or denies the device that answered it: the whole of `kr pair cancel`
