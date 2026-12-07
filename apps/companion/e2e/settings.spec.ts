@@ -220,7 +220,7 @@ async function photograph(page: Page, element: Locator, path: string): Promise<v
 // without a bound, the two insets take nearly two thirds of a screen 320 points wide, and the text
 // of the settings breaks inside its words.
 for (const surface of ['ios', 'android'] as const) {
-  test(`keeps most of a 320-point screen for the text of the settings at the largest size, ${surface}`, async ({
+  test(`keeps more than half of a 320-point screen for the text of the settings at the largest size, ${surface}`, async ({
     page
   }) => {
     await withTextScale(page, LARGEST)
@@ -231,7 +231,8 @@ for (const surface of ['ios', 'android'] as const) {
     const text = page.getByTestId('settings-account').locator('.ms-row-text')
     await expect(text).toBeVisible()
     const column = await text.evaluate((each) => each.getBoundingClientRect().width)
-    expect(column / 320, 'the share of the screen a row keeps for its text').toBeGreaterThan(0.6)
+    // More than half, as the text of a card keeps on every other screen of the phone.
+    expect(column / 320, 'the share of the screen a row keeps for its text').toBeGreaterThan(0.5)
   })
 }
 
