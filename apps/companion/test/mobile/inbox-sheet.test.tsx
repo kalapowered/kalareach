@@ -14,6 +14,7 @@ import { AppProvider } from '../../src/app/state'
 import { fakeHost } from '../../src/host/fake'
 import { QUESTION_SELECT } from '../../src/host/fake-questions'
 import type { HostPort } from '../../src/host/port'
+import { receivedFailure } from '../../src/host/tauri'
 import { MobileApp } from '../../src/mobile/MobileApp'
 
 afterEach(() => {
@@ -23,6 +24,13 @@ afterEach(() => {
 const SESSION_MAIN = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 const SECOND = 'second-request'
 const SECOND_WORDS = 'pnpm lint'
+const LATER_QUESTION = 'b1000000-0000-4000-8000-0000000000ff'
+const REVISED_WORDS = 'Which branch should the hotfix be cut from?'
+/** The item of a question that the main session waits on, beside its approval. */
+const MAIN_QUESTION = 'attention.pending_input|~main-session'
+const ON_ITS_WAY = 'Your answer is on its way.'
+const MAY_HAVE_ARRIVED =
+  'Your answer may have reached the host. This request stays locked on this phone until the host shows it answered or gone.'
 
 /** The card of the approval in the inbox: a paired device is served the host's words alone. */
 const APPROVAL_CARD = /Review\. Waiting for you\. An approval is waiting for you\./
@@ -33,11 +41,27 @@ const QUESTION_CARD = /Review\. Waiting for you\. A question is waiting for an a
  * whose first approval can leave the list, or stay in it after it was answered. Answers are written
  * down and can be held back.
  */
-function scripted({ channel = false }: { readonly channel?: boolean } = {}) {
+function scripted({
+  channel = false,
+  mainQuestion = false
+}: { readonly channel?: boolean; readonly mainQuestion?: boolean } = {}) {
   const { port, controls } = fakeHost()
   controls.reachAsPairedDevice()
   if (channel) controls.records.useChannel(SESSION_MAIN, 0)
-  const state = { second: false, gone: false, stale: false }
+  const state = {
+    second: false,
+    gone: false,
+    stale: false,
+    /** A later question is listed beside the question that the sheet shows. */
+    later: false,
+    /** The host cannot say what became of an approval's answer. */
+    unknown: false,
+    /** The question is revised as the answer reaches the host, so the host refuses it. */
+    reviseOnSend: false,
+    /** The approval's card has left the list. */
+    cardGone: false
+  }
+  const sentKept: string[] = []
   const answers: string[] = []
   const answered: string[] = []
   const questionsAsked: string[] = []
@@ -50,9 +74,39 @@ function scripted({ channel = false }: { readonly channel?: boolean } = {}) {
   const inspect = port.approvalInspect.bind(port)
   const respond = port.approvalRespond.bind(port)
   const answerQuestion = port.questionAnswer.bind(port)
+  const readQuestions = port.questionRead.bind(port)
+  const readAttention = port.attentionRead.bind(port)
+  const sendKept = port.questionSendKept.bind(port)
 
   const wrapped: HostPort = {
     ...port,
+    attentionRead: async (params) => {
+      const answered = await readAttention(params)
+      const input = answered.value.items.find((each) => each.rule === 'attention.pending_input')
+      let items = answered.value.items
+      if (mainQuestion && input !== undefined) {
+        items = [...items, { ...input, key: MAIN_QUESTION, session_id: SESSION_MAIN }]
+      }
+      if (state.cardGone) items = items.filter((each) => each.rule !== 'attention.pending_approval')
+      return { key: answered.key, value: { ...answered.value, items } }
+    },
+    questionRead: async (params, opening) => {
+      const found = await readQuestions(params, opening)
+      const first = found.questions.find((each) => each.state === 'pending')
+      if (!state.later || params.question_id !== null || first === undefined) return found
+      const newer = {
+        ...first,
+        question_id: LATER_QUESTION,
+        question: 'Which tag should be pushed?',
+        created_at_ms: String(Number(first.created_at_ms) + 1000)
+      }
+      return { ...found, questions: [...found.questions, newer] }
+    },
+    questionSendKept: async (which) => {
+      sentKept.push(which.questionId)
+      if (gate !== null) await gate
+      return sendKept(which)
+    },
     sessionAgents: async (sessionId, opening) => {
       const found = await listed(sessionId, opening)
       template ??=
@@ -94,6 +148,15 @@ function scripted({ channel = false }: { readonly channel?: boolean } = {}) {
     approvalRespond: async (params) => {
       answers.push(params.resource_id)
       if (gate !== null) await gate
+      if (state.unknown) {
+        // eslint-disable-next-line @typescript-eslint/only-throw-error -- native code's refusal is data
+        throw receivedFailure({
+          code: 'OUTCOME_UNKNOWN',
+          message: 'The host could not confirm what became of the answer',
+          user_action: 'none',
+          retry: 'outcome_unknown'
+        })
+      }
       const settled = await respond(params)
       answered.push(params.resource_id)
       return settled
@@ -101,6 +164,10 @@ function scripted({ channel = false }: { readonly channel?: boolean } = {}) {
     questionAnswer: async (params, opening, acknowledged) => {
       questionsAsked.push(params.question_id)
       if (gate !== null) await gate
+      if (state.reviseOnSend) {
+        state.reviseOnSend = false
+        controls.questions.revise(params.question_id, { question: REVISED_WORDS })
+      }
       return answerQuestion(params, opening, acknowledged)
     }
   }
@@ -112,6 +179,7 @@ function scripted({ channel = false }: { readonly channel?: boolean } = {}) {
     answers,
     answered,
     questionsAsked,
+    sentKept,
     /** From now on an answer waits until `release` is called. */
     hold: () => {
       gate = new Promise<void>((resolve) => {
@@ -145,6 +213,15 @@ async function openQuestion(port: HostPort): Promise<HTMLElement> {
   start(port)
   await userEvent.click(await screen.findByRole('button', { name: QUESTION_CARD }))
   return screen.findByTestId('question')
+}
+
+/** The card or line of the item that `key` starts, as the list draws it. */
+async function openedBy(key: string): Promise<Element> {
+  return waitFor(() => {
+    const found = document.querySelector(`[data-attention^="${key}"]`)
+    if (found === null) throw new Error(`the list draws nothing for ${key}`)
+    return found
+  })
 }
 
 /** Has every read that happens while the page is shown happen now. */
@@ -426,5 +503,330 @@ describe('the request, as the sheet draws it', () => {
     const body = within(sheet).getByTestId('needs-you-sheet')
     expect(body.closest('[inert]')).not.toBeNull()
     await sheetGone()
+  })
+
+  it('keeps_the_time_the_request_has_waited_under_details_and_not_above_the_decisions', async () => {
+    const { port } = scripted()
+    const approval = await openApproval(port)
+    // What stands above the decisions has the same words at every read.
+    expect(within(approval).getByTestId('approval-read-by').textContent).not.toMatch(/asked|ago/)
+    expect(within(approval).getByTestId('approval-asked').closest('details')).not.toBeNull()
+    expect(within(approval).getByTestId('approval-asked')).toHaveTextContent(/^Asked .+ ago$/)
+    await userEvent.click(screen.getByRole('button', { name: 'Close item' }))
+    await sheetGone()
+    await userEvent.click(await screen.findByRole('button', { name: QUESTION_CARD }))
+    const question = await screen.findByTestId('question')
+    expect(question.textContent).toContain('Which branch should the release be cut from?')
+    expect(within(question).getByTestId('question-expiry').closest('details')).not.toBeNull()
+    expect(within(question).getByTestId('question-expiry')).toHaveTextContent(/^It expires in /)
+    // Outside Details the question says nothing of the time left.
+    const outside = [...question.querySelectorAll('p')].filter((each) => each.closest('details') === null)
+    expect(outside.map((each) => each.textContent).join(' ')).not.toMatch(/expires in/)
+  })
+
+  it('names_the_computer_alone_on_the_card_where_the_sheet_names_the_asker', async () => {
+    const { port } = scripted()
+    start(port)
+    const cards = await screen.findAllByTestId('needs-you-card')
+    const asking = cards.find((each) => each.getAttribute('data-rule') === 'attention.pending_input')
+    const who = asking?.querySelector('.nu-who')?.textContent ?? ''
+    expect(who).not.toBe('')
+    expect(who).not.toMatch(/Codex|claude/i)
+    await userEvent.click(within(asking as HTMLElement).getByRole('button', { name: /^Review/ }))
+    await screen.findByTestId('question')
+    // The sheet's header names who asked, beside the computer the card names.
+    await waitFor(() => {
+      expect(document.querySelector('.dialog-header')).toHaveTextContent(`claude · ${who}`)
+    })
+  })
+
+  it('moves_the_focus_into_the_list_when_the_card_that_opened_the_sheet_is_gone_at_the_close', async () => {
+    const { port, state } = scripted()
+    start(port)
+    await userEvent.click(await screen.findByRole('button', { name: APPROVAL_CARD }))
+    await screen.findByTestId('approval')
+    // The approval leaves the list while its sheet is open.
+    state.cardGone = true
+    await readNow()
+    await waitFor(() => {
+      expect(document.querySelector('[data-attention^="attention.pending_approval"]')).toBeNull()
+    })
+    await userEvent.click(screen.getByRole('button', { name: 'Close item' }))
+    await sheetGone()
+    const active = document.activeElement
+    expect(active).not.toBe(document.body)
+    // A card that is still there, or the heading of the place: never the body of the page.
+    expect(active?.closest('[data-testid="needs-you-list"], .m-filters')).not.toBeNull()
+  })
+})
+
+describe('the locks of the sheet', () => {
+  it('a_read_of_questions_keeps_the_lock_of_an_approval_in_the_same_session', async () => {
+    const { port, answers, hold, release } = scripted({ mainQuestion: true })
+    hold()
+    start(port)
+    await userEvent.click(await openedBy('attention.pending_approval'))
+    const approval = await screen.findByTestId('approval')
+    await userEvent.click(await within(approval).findByRole('button', { name: 'Allow once' }))
+    await waitFor(() => {
+      expect(answers).toHaveLength(1)
+    })
+    await userEvent.click(screen.getByRole('button', { name: 'Close item' }))
+    await sheetGone()
+
+    // The session's question is read while the approval's answer is still on its way.
+    await userEvent.click(await openedBy(MAIN_QUESTION))
+    await screen.findByTestId('question')
+    await userEvent.click(screen.getByRole('button', { name: 'Close item' }))
+    await sheetGone()
+
+    await userEvent.click(await openedBy('attention.pending_approval'))
+    const allow = await within(await screen.findByTestId('approval')).findByRole('button', { name: 'Allow once' })
+    expect(allow).toBeDisabled()
+    await userEvent.click(allow)
+    expect(answers).toHaveLength(1)
+    release()
+  })
+
+  it('an_approval_read_keeps_the_lock_of_a_question_in_the_same_session', async () => {
+    const { port, questionsAsked, hold, release } = scripted({ mainQuestion: true })
+    hold()
+    start(port)
+    await userEvent.click(await openedBy(MAIN_QUESTION))
+    const question = await screen.findByTestId('question')
+    await userEvent.type(within(question).getByRole('textbox'), 'v1.2')
+    await userEvent.click(within(question).getByRole('button', { name: 'Send answer' }))
+    await waitFor(() => {
+      expect(questionsAsked).toHaveLength(1)
+    })
+    await userEvent.click(screen.getByRole('button', { name: 'Close item' }))
+    await sheetGone()
+
+    await userEvent.click(await openedBy('attention.pending_approval'))
+    await screen.findByTestId('approval')
+    await userEvent.click(screen.getByRole('button', { name: 'Close item' }))
+    await sheetGone()
+
+    await userEvent.click(await openedBy(MAIN_QUESTION))
+    const again = await screen.findByTestId('question')
+    expect(within(again).getByRole('textbox')).toBeDisabled()
+    release()
+  })
+
+  it('keeps_a_request_locked_when_the_place_is_left_while_its_answer_is_on_its_way', async () => {
+    const { port, answers, hold, release } = scripted()
+    hold()
+    const approval = await openApproval(port)
+    await userEvent.click(await within(approval).findByRole('button', { name: 'Allow once' }))
+    await waitFor(() => {
+      expect(answers).toHaveLength(1)
+    })
+    await userEvent.click(screen.getByRole('button', { name: 'Close item' }))
+    await sheetGone()
+
+    // The person leaves the place, and comes back to it.
+    await userEvent.click(screen.getByRole('button', { name: /^Sessions/ }))
+    await waitFor(() => {
+      expect(screen.queryByTestId('needs-you-list')).toBeNull()
+    })
+    await userEvent.click(screen.getByRole('button', { name: /^Attention/ }))
+    await userEvent.click(await screen.findByRole('button', { name: APPROVAL_CARD }))
+    const allow = await within(await screen.findByTestId('approval')).findByRole('button', { name: 'Allow once' })
+    expect(allow).toBeDisabled()
+    await userEvent.click(allow)
+    expect(answers).toHaveLength(1)
+    release()
+  })
+
+  it('keeps_a_request_locked_when_the_host_cannot_say_what_became_of_the_answer', async () => {
+    const { port, state, answers } = scripted()
+    state.unknown = true
+    const approval = await openApproval(port)
+    const allow = await within(approval).findByRole('button', { name: 'Allow once' })
+    await userEvent.click(allow)
+    await waitFor(() => {
+      expect(answers).toHaveLength(1)
+    })
+    // The failure is shown, and the request stays locked, with the reason in one plain line.
+    await waitFor(() => {
+      expect(screen.getByTestId('needs-you-locked')).toHaveTextContent(MAY_HAVE_ARRIVED)
+    })
+    expect(allow).toBeDisabled()
+    await userEvent.click(allow)
+    expect(answers).toHaveLength(1)
+  })
+
+  it('says_in_one_line_that_the_answer_is_on_its_way_while_it_is', async () => {
+    const { port, hold, release, answers } = scripted()
+    hold()
+    const approval = await openApproval(port)
+    expect(screen.queryByTestId('needs-you-locked')).toBeNull()
+    await userEvent.click(await within(approval).findByRole('button', { name: 'Allow once' }))
+    await waitFor(() => {
+      expect(answers).toHaveLength(1)
+    })
+    expect(screen.getByTestId('needs-you-locked')).toHaveTextContent(ON_ITS_WAY)
+    // The line stands under the decisions, so it moves nothing above them.
+    const line = screen.getByTestId('needs-you-locked')
+    expect(
+      (within(approval).getByRole('button', { name: 'Allow once' }).compareDocumentPosition(line) &
+        Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+    ).toBe(true)
+    release()
+  })
+
+  it('frees_the_lock_of_a_kept_answer_once_the_kept_copy_is_discarded', async () => {
+    const { port, controls } = scripted()
+    const question = await openQuestion(port)
+    await userEvent.click(within(question).getByRole('radio', { name: 'main' }))
+    // The worker cannot be reached, so the answer is kept on this device.
+    act(() => {
+      controls.questions.setReachable(false)
+    })
+    await userEvent.click(within(question).getByRole('button', { name: 'Send answer' }))
+    await waitFor(() => {
+      expect(document.querySelector('[data-testid="kept-answers-summary"]')).not.toBeNull()
+    })
+    expect(within(screen.getByTestId('question')).getByRole('radio', { name: 'main' })).toBeDisabled()
+    await userEvent.click(screen.getByRole('button', { name: 'Close item' }))
+    await sheetGone()
+
+    // The copy is discarded, and the worker is back: the question's controls work.
+    act(() => {
+      controls.questions.setReachable(true)
+    })
+    await userEvent.click(screen.getByRole('button', { name: 'Review' }))
+    const kept = await screen.findByRole('dialog')
+    await userEvent.click(await within(kept).findByRole('button', { name: 'Discard' }))
+    await waitFor(() => {
+      expect(screen.queryByTestId('kept-answers-summary')).toBeNull()
+    })
+    await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: /^Close/ }))
+    await sheetGone()
+    await userEvent.click(await screen.findByRole('button', { name: QUESTION_CARD }))
+    const again = await screen.findByTestId('question')
+    await waitFor(() => {
+      expect(within(again).getByRole('radio', { name: 'main' })).toBeEnabled()
+    })
+  })
+
+  it('keeps_the_send_of_a_kept_answer_locked_after_the_kept_sheet_is_closed_and_opened', async () => {
+    const { port, controls, hold, release, sentKept } = scripted()
+    const question = await openQuestion(port)
+    await userEvent.click(within(question).getByRole('radio', { name: 'main' }))
+    act(() => {
+      controls.questions.setReachable(false)
+    })
+    await userEvent.click(within(question).getByRole('button', { name: 'Send answer' }))
+    await waitFor(() => {
+      expect(document.querySelector('[data-testid="kept-answers-summary"]')).not.toBeNull()
+    })
+    await userEvent.click(screen.getByRole('button', { name: 'Close item' }))
+    await sheetGone()
+    act(() => {
+      controls.questions.setReachable(true)
+    })
+    hold()
+    await userEvent.click(screen.getByRole('button', { name: 'Review' }))
+    const first = await screen.findByRole('dialog')
+    await userEvent.click(await within(first).findByRole('button', { name: 'Send it now' }))
+    await waitFor(() => {
+      expect(sentKept).toHaveLength(1)
+    })
+    await userEvent.click(within(first).getByRole('button', { name: /^Close/ }))
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).toBeNull()
+    })
+    // The sheet is opened again while the first send is still on its way.
+    await userEvent.click(screen.getByRole('button', { name: 'Review' }))
+    const second = await screen.findByRole('dialog')
+    const send = await within(second).findByRole('button', { name: 'Send it now' })
+    expect(send).toBeDisabled()
+    await userEvent.click(send)
+    expect(sentKept).toHaveLength(1)
+    release()
+  })
+})
+
+describe('the sheet of a question', () => {
+  it('answers_the_question_it_shows_when_a_later_one_arrives', async () => {
+    const { port, state, controls } = scripted()
+    const question = await openQuestion(port)
+    await waitFor(() => {
+      expect(screen.getByTestId('needs-you-step')).toHaveTextContent(/^Request 1 of 2$/)
+    })
+    state.later = true
+    await readNow()
+    await waitFor(() => {
+      expect(screen.getByTestId('needs-you-step')).toHaveTextContent(/^Request 1 of 3$/)
+    })
+    expect(screen.getAllByTestId('question')).toHaveLength(1)
+    expect(screen.getByTestId('question')).toHaveAttribute('data-question', QUESTION_SELECT)
+    await userEvent.click(within(question).getByRole('radio', { name: 'main' }))
+    await userEvent.click(within(question).getByRole('button', { name: 'Send answer' }))
+    await waitFor(() => {
+      expect(controls.questions.sent).toHaveLength(1)
+    })
+    expect(controls.questions.sent[0]?.question_id).toBe(QUESTION_SELECT)
+  })
+
+  it('keeps_the_choice_of_a_question_that_is_revised_and_sends_it_only_after_a_second_press', async () => {
+    const { port, controls } = scripted()
+    const question = await openQuestion(port)
+    await userEvent.click(within(question).getByRole('radio', { name: 'main' }))
+    act(() => {
+      controls.questions.revise(QUESTION_SELECT, { question: REVISED_WORDS })
+    })
+    await readNow()
+    await screen.findByText(REVISED_WORDS)
+    const revised = screen.getByTestId('question')
+    expect(revised).toHaveAttribute('data-question', QUESTION_SELECT)
+    expect(within(revised).getByRole('radio', { name: 'main' })).toBeChecked()
+    await userEvent.click(within(revised).getByRole('button', { name: 'Send answer' }))
+    expect(await screen.findByTestId('question-refusal')).toHaveTextContent(
+      'This question changed while you were answering it.'
+    )
+    expect(controls.questions.sent).toHaveLength(0)
+    await userEvent.click(within(screen.getByTestId('question')).getByRole('button', { name: 'Send answer' }))
+    await waitFor(() => {
+      expect(controls.questions.sent).toHaveLength(1)
+    })
+    expect(controls.questions.sent[0]?.question_id).toBe(QUESTION_SELECT)
+    expect(controls.questions.sent[0]?.expected_revision).toBe('3')
+  })
+
+  it('ends_in_the_sheet_when_another_device_answers_and_keeps_the_choice_that_was_made', async () => {
+    const { port, controls } = scripted()
+    const question = await openQuestion(port)
+    await userEvent.click(within(question).getByRole('radio', { name: 'main' }))
+    act(() => {
+      controls.questions.answerElsewhere(QUESTION_SELECT)
+    })
+    await readNow()
+    await screen.findByTestId('needs-you-ended')
+    const closed = await screen.findByTestId('question-ended')
+    expect(closed).toHaveAttribute('data-question', QUESTION_SELECT)
+    expect(closed).toHaveTextContent(/You had chosen .*main/)
+    // The question that waits behind it is offered, and nothing was sent from here.
+    expect(screen.getByRole('button', { name: /^Next request/ })).toBeInTheDocument()
+    expect(controls.questions.sent).toHaveLength(0)
+  })
+
+  it('frees_a_question_the_host_refused_after_send_and_says_why', async () => {
+    const { port, state, controls, questionsAsked } = scripted()
+    const question = await openQuestion(port)
+    await userEvent.click(within(question).getByRole('radio', { name: 'main' }))
+    state.reviseOnSend = true
+    await userEvent.click(within(question).getByRole('button', { name: 'Send answer' }))
+    await waitFor(() => {
+      expect(questionsAsked).toHaveLength(1)
+    })
+    expect(await screen.findByTestId('question-refusal')).toBeInTheDocument()
+    expect(controls.questions.sent).toHaveLength(0)
+    // The refusal means the host took nothing, so the question can be answered again.
+    await waitFor(() => {
+      expect(within(screen.getByTestId('question')).getByRole('radio', { name: 'main' })).toBeEnabled()
+    })
+    expect(screen.queryByTestId('needs-you-locked')).toBeNull()
   })
 })
