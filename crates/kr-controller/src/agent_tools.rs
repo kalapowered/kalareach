@@ -2863,6 +2863,35 @@ mod tests {
     }
 
     #[cfg(unix)]
+    fn codex_params() -> AgentToolsParams {
+        params(AgentTarget::Codex, InstallScope::User)
+    }
+
+    /// The document that holds Codex's hook elements, in the Codex home.
+    fn codex_hooks(tree: &Tree) -> PathBuf {
+        tree.home().join(".codex").join("hooks.json")
+    }
+
+    #[cfg(unix)]
+    fn put_codex_hooks(tree: &Tree, text: &str) {
+        std::fs::create_dir_all(tree.home().join(".codex")).expect("a directory");
+        std::fs::write(codex_hooks(tree), text).expect("writes");
+    }
+
+    /// What the person is told after Codex's elements were written: ONE line, a thing to do.
+    #[cfg(unix)]
+    fn assert_trust_line(lines: &[String]) {
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        for words in [
+            "Hooks need review",
+            "Trust all and continue",
+            "asks for that trust again",
+        ] {
+            assert!(lines[0].contains(words), "{words}: {lines:?}");
+        }
+    }
+
+    #[cfg(unix)]
     fn put_settings(tree: &Tree, text: &str) {
         std::fs::create_dir_all(tree.home().join(".claude")).expect("a directory");
         std::fs::write(settings(tree), text).expect("writes");
@@ -3493,23 +3522,151 @@ mod tests {
     }
 
     #[test]
-    fn no_hook_element_is_written_at_project_scope_or_for_another_agent() {
+    fn no_hook_element_is_written_at_project_scope() {
         let tree = Tree::create();
         let project = tree.root.join("project");
         std::fs::create_dir_all(&project).expect("a project");
         let installer = tree.installer();
-        installer
-            .install(&AgentToolsParams {
-                agent: AgentTarget::ClaudeCode,
-                scope: InstallScope::Project,
-                project_dir: Nullable::some(display(&project)),
-            })
-            .expect("installs");
-        installer
-            .install(&params(AgentTarget::Codex, InstallScope::User))
-            .expect("installs");
+        for agent in [AgentTarget::ClaudeCode, AgentTarget::Codex] {
+            let result = installer
+                .install(&AgentToolsParams {
+                    agent,
+                    scope: InstallScope::Project,
+                    project_dir: Nullable::some(display(&project)),
+                })
+                .expect("installs");
+            assert!(result.unresolved.is_empty(), "{:?}", result.unresolved);
+        }
         assert!(!settings(&tree).exists());
+        assert!(!codex_hooks(&tree).exists());
         assert!(!project.join(".claude").join("settings.json").exists());
+        assert!(!project.join(".codex").join("hooks.json").exists());
+    }
+
+    /// Codex's table is five events with 5 seconds each, in the document of the Codex home, written
+    /// by the same writer: the person's own bytes stay, a second run changes nothing and says
+    /// nothing, a removal gives the file back, and a changed or missing element asks for the trust
+    /// again. The status reads the hooks as written: the trust is Codex's own record.
+    #[cfg(unix)]
+    #[test]
+    fn a_codex_installation_writes_five_elements_and_tells_the_person_what_to_do() {
+        let tree = Tree::create();
+        put_codex_hooks(&tree, HAND_WRITTEN);
+        let installer = tree.installer();
+        let result = installer.install(&codex_params()).expect("installs");
+        assert_trust_line(&result.unresolved);
+        let text = std::fs::read_to_string(codex_hooks(&tree)).expect("reads");
+        assert!(text.contains(THEIR_STOP), "the person's own hook is kept");
+        let found = owned(&text);
+        assert_eq!(found.len(), 5, "{found:?}");
+        for event in [
+            "PermissionRequest",
+            "PostToolUse",
+            "UserPromptSubmit",
+            "Stop",
+            "Interrupt",
+        ] {
+            let held: Vec<&Value> = found
+                .iter()
+                .filter(|(named, _)| named == event)
+                .map(|(_, element)| element)
+                .collect();
+            assert_eq!(held.len(), 1, "{event}");
+            let hook = &held[0]["hooks"][0];
+            assert_eq!(hook["type"], "command");
+            assert_eq!(
+                hook["command"],
+                command_for(&tree.program_text()).replace("claude-code", "codex"),
+                "{event}"
+            );
+            assert_eq!(hook["timeout"], 5, "{event}");
+        }
+        let status = installer.status(&codex_params()).expect("status");
+        assert!(status.installed);
+        assert!(status.drift.is_empty(), "{:?}", status.drift);
+        let configuration = std::fs::read_to_string(tree.home().join(".codex/config.toml"))
+            .expect("the server entry");
+        assert!(configuration.contains("kalareach"), "{configuration}");
+
+        // A second run changes no byte and says nothing more.
+        let again = installer.install(&codex_params()).expect("installs");
+        assert!(again.already_installed);
+        assert!(again.unresolved.is_empty(), "{:?}", again.unresolved);
+        assert_eq!(
+            std::fs::read_to_string(codex_hooks(&tree)).expect("reads"),
+            text
+        );
+
+        // A removal gives the person's file back, every byte.
+        let removed = installer.remove(&codex_params()).expect("removes");
+        assert!(removed.retained.is_empty(), "{:?}", removed.retained);
+        assert_eq!(
+            std::fs::read_to_string(codex_hooks(&tree)).expect("reads"),
+            HAND_WRITTEN
+        );
+
+        // An element the person took out comes back, and the trust is asked for again.
+        installer.install(&codex_params()).expect("installs");
+        let mut document: Value =
+            serde_json::from_str(&std::fs::read_to_string(codex_hooks(&tree)).expect("reads"))
+                .expect("json");
+        document["hooks"]["Interrupt"] = json!([]);
+        std::fs::write(
+            codex_hooks(&tree),
+            serde_json::to_string_pretty(&document).expect("json"),
+        )
+        .expect("writes");
+        let repaired = installer.install(&codex_params()).expect("installs");
+        assert_trust_line(&repaired.unresolved);
+        assert_eq!(
+            owned(&std::fs::read_to_string(codex_hooks(&tree)).expect("reads")).len(),
+            5
+        );
+    }
+
+    /// The refusals of the writer hold for Codex's document as for Claude Code's: an element that
+    /// runs the hook command and that this host did not write stays byte for byte, none is written
+    /// beside it, the rest of the installation is done, and the person is told nothing about trust.
+    #[cfg(unix)]
+    #[test]
+    fn a_codex_element_this_host_did_not_write_stops_the_hooks_alone() {
+        let tree = Tree::create();
+        let foreign = "{\"hooks\":{\"Stop\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"/usr/local/bin/kr agent hook codex\"}]}]}}";
+        put_codex_hooks(&tree, foreign);
+        let installer = tree.installer();
+        let result = installer
+            .install(&codex_params())
+            .expect("the rest installs");
+        assert_eq!(
+            std::fs::read_to_string(codex_hooks(&tree)).expect("reads"),
+            foreign,
+            "the foreign element and every other byte stay"
+        );
+        assert_eq!(result.unresolved.len(), 1, "{:?}", result.unresolved);
+        assert!(
+            result.unresolved[0].contains("no hook element is written")
+                && result.unresolved[0].contains("this host did not write"),
+            "{:?}",
+            result.unresolved
+        );
+        let configuration = std::fs::read_to_string(tree.home().join(".codex/config.toml"))
+            .expect("the server entry");
+        assert!(configuration.contains("kalareach"), "{configuration}");
+        let status = installer.status(&codex_params()).expect("status");
+        assert!(
+            status
+                .drift
+                .iter()
+                .any(|line| line.contains("no hook element")),
+            "{:?}",
+            status.drift
+        );
+        let removed = installer.remove(&codex_params()).expect("removes");
+        assert!(removed.retained.is_empty(), "{:?}", removed.retained);
+        assert_eq!(
+            std::fs::read_to_string(codex_hooks(&tree)).expect("reads"),
+            foreign
+        );
     }
 
     /// Installs over `text` and returns the tree and the installer.
