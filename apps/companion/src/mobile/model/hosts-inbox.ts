@@ -6,8 +6,8 @@
  * each stands, that it answered and refused or that this phone is out of contact with it and since
  * when, is the connection's state, which the owner changes as each visit ends, and every row of
  * contact is drawn from that state alone. What native code holds of each host's inbox arrives from the
- * visits' pass, on a cadence while the inbox is shown and nowhere else, so nothing is asked of a host
- * the person is not looking at.
+ * visits' pass, on a cadence while the inbox, the sessions place or the computers place is shown and
+ * nowhere else, so nothing is asked of a host the person is not looking at.
  *
  * What a pass answers is kept as a cache for each host: the inbox, the epoch it was read under and the
  * order it was read in among every read of every host. A cache is replaced by a read of another epoch
@@ -77,7 +77,7 @@ function taken(caches: ReadonlyMap<string, Cached>, rows: readonly HostInbox[]):
   return next
 }
 
-/** Follows the other paired hosts' inboxes while the inbox is shown. */
+/** Follows the other paired hosts' inboxes while a place that lists them is shown. */
 export function useOtherHosts(): OtherHosts {
   const { port } = useApp()
   const [latest, setLatest] = useState<ConnectionState | null>(null)

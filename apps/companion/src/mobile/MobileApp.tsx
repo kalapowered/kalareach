@@ -401,6 +401,7 @@ export function MobileApp({
             onOpen={openSession}
             onOpenVoice={connection?.connected === true ? openVoice : undefined}
             onOpenDrafts={openDrafts}
+            onOpenComputers={openComputers}
             connected={connection?.connected ?? null}
             environmentId={connection?.environmentId ?? null}
           />
