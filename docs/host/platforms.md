@@ -125,14 +125,26 @@ of that session's service into a scope of its own where the user's service manag
 `kr host startup --set service --boot` writes the same definition as `--set service` with one more
 section, `[Install]` with `WantedBy=default.target`, and asks the user's service manager to enable
 the unit. The unit's text has fixed words only, and the daemon is named by its stable path. The
-choice is refused for root, and where the host's first start recorded the system's keyring as its
-key store (a keyring opens only while someone is signed in) or recorded nothing yet. The record of
-the service definition holds the unit's exact text, so `kr host startup --clear` finds the install
-section there and takes the enable back first, only while the unit file is still what `kr` wrote.
+unit is written only where no other account can change the program, a folder above it or the folder
+the unit goes into, up to your home folder. The choice is refused for root, before anything is
+written, and where the host's first start recorded the system's keyring as its key store (a keyring
+opens only while someone is signed in) or recorded nothing yet. The enable makes one link in
+`default.target.wants` beside the unit, which `kr` records in its own file
+(`controller-service-link.json`) only where the link is new and points at the unit's file. The
+record of the service definition holds the unit's exact text, so `kr host startup --clear` finds
+the install section there and takes the enable back first, by removing that one link while it still
+is a link to the unit's file, and only while the unit file is still what `kr` wrote. It never runs
+`systemctl disable`, which removes every link of the unit, also one that someone else added.
 `kr host startup --set service` without `--boot` takes it back the same way before it writes the
-plain unit. The unit starts when the user's service manager does: at boot where lingering is
-enabled, and otherwise at your next login. The boot choice is for Linux alone: macOS starts the host
-at login through the login item, and Windows refuses the choice.
+plain unit. `kr host startup` asks the manager whether the unit is enabled, and flags a boot unit
+whose keys record no longer names the owner-only directory (a later first start chose the keyring).
+The unit starts when the user's service manager does: at boot where lingering is enabled, and
+otherwise at your next login. A home folder that opens only at sign-in (an encrypted home, such as
+fscrypt, eCryptfs or systemd-homed) holds the unit and the keys back until then, so the daemon
+starts at sign-in there even where lingering is on. The unit ends the daemon alone when it stops or
+restarts (`KillMode=process`): a worker that stands in the unit's own control group, as the daemon's
+fallback puts one where no manager answered its probe, keeps running. The boot choice is for Linux
+alone: macOS starts the host at login through the login item, and Windows refuses the choice.
 
 ### Enabling persistence on Linux
 
@@ -140,9 +152,14 @@ Lingering is the user's own setting. Installing the host does not enable it, cre
 not enable it, and neither does the power setting below. `kr host linger --enable` turns it on for
 your own user without `sudo`: it reads the setting first, does nothing where it is already on, runs
 `loginctl enable-linger` for your user number, and records a change from off to on that it made in
-the file `host-linger` in the state root. Where the system refuses it changes nothing and prints the
-command for an administrator. `kr host linger --disable` turns it off only where that record says the
-command turned it on. `kr setup` asks about it after a boot start. To turn it on yourself:
+the file `host-linger` in the state root, with the identity of the file the login manager made for
+you (its device, file number and change time). Where the system refuses it changes nothing and
+prints the command for an administrator; where the setting cannot be read it changes nothing and
+says so. `kr host linger --disable` turns it off only while lingering is on and that file is still
+the recorded one: where lingering was turned off and on again since, or is off, it removes the record
+and changes nothing, and where the setting or the file cannot be read it changes nothing. It is
+refused for root. `kr host startup --clear` leaves lingering on. `kr setup` asks about it after a
+boot start that the manager says is enabled. To turn it on yourself:
 
 ```sh
 loginctl enable-linger "$USER"

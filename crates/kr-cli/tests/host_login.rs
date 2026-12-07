@@ -624,6 +624,58 @@ fn clear_takes_the_enable_back_while_the_unit_stands() {
 }
 
 #[test]
+fn a_boot_unit_is_flagged_where_the_keys_record_no_longer_names_the_directory() {
+    let world = World::new();
+    // A first start that finds no keyring chooses the directory, as the library's own selection
+    // does, with the stand-in keyring closed for the length of the call.
+    {
+        let _closed = Switch::take("kalareach-host-login-case");
+        let opened = open_store(
+            "kalareach-host-login-case",
+            &world.secrets(),
+            KeyOwner::Host,
+        )
+        .expect("the first start's selection");
+        assert_eq!(opened.kind, StoreKind::FileFallback);
+    }
+    let boot = world.kr(&["host", "startup", "--set", "service", "--boot"], &[]);
+    assert!(boot.success, "{}", boot.said);
+    let compact = |text: &str| text.replace([' ', '\n'], "");
+    let before = world.kr(&["host", "startup", "--json"], &[]);
+    assert!(
+        compact(&before.said).contains("\"boot_keys_moved\":false"),
+        "the keys are where the unit expects them: {}",
+        before.said
+    );
+    // A later first start chose the keyring, after the secrets folder was removed.
+    fs::remove_dir_all(world.secrets()).expect("the secrets folder goes");
+    {
+        let switch = Switch::take("kalareach-host-login-case");
+        let _open = switch.opens();
+        let opened = open_store(
+            "kalareach-host-login-case",
+            &world.secrets(),
+            KeyOwner::Host,
+        )
+        .expect("the later selection");
+        assert_eq!(opened.kind, StoreKind::Platform);
+    }
+    let after = world.kr(&["host", "startup", "--json"], &[]);
+    assert!(
+        compact(&after.said).contains("\"boot_keys_moved\":true"),
+        "the inspection flags a boot unit whose keys moved: {}",
+        after.said
+    );
+    let told = world.kr(&["host", "startup"], &[]);
+    assert!(
+        told.said
+            .contains("no longer names the owner-only directory"),
+        "{}",
+        told.said
+    );
+}
+
+#[test]
 fn the_inspection_reports_what_the_manager_says_of_the_enable_not_what_the_record_holds() {
     let world = World::new();
     let _daemon = world.first_start();
