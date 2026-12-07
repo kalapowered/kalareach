@@ -227,6 +227,99 @@ impl World {
         finish_within(child, Duration::from_secs(300))
     }
 
+    /// Runs `program` with `arguments` on a terminal of the case's own, as the case's person.
+    /// `before` is typed before the program starts; `answer`, where there is one, is typed once the
+    /// program has asked its question. Returns everything the terminal showed, and whether the
+    /// program ended with success within the bound; a program that does not end in time fails the
+    /// case.
+    #[cfg(target_os = "linux")]
+    fn on_a_terminal(
+        &self,
+        program: &Path,
+        arguments: &[&str],
+        before: &str,
+        answer: Option<&str>,
+    ) -> (String, bool) {
+        use std::io::{Read as _, Write as _};
+        use std::sync::{Arc, Mutex, PoisonError};
+        let pair = portable_pty::native_pty_system()
+            .openpty(portable_pty::PtySize {
+                rows: 24,
+                cols: 200,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .expect("opens a terminal");
+        let template = self.command(program, arguments);
+        let mut builder = portable_pty::CommandBuilder::new(program);
+        builder.env_clear();
+        for (name, value) in template.get_envs() {
+            if let Some(value) = value {
+                builder.env(name, value);
+            }
+        }
+        for argument in arguments {
+            builder.arg(argument);
+        }
+        let mut typing = pair.master.take_writer().expect("a writer");
+        if !before.is_empty() {
+            typing
+                .write_all(before.as_bytes())
+                .and_then(|()| typing.flush())
+                .expect("types ahead");
+        }
+        let mut child = pair
+            .slave
+            .spawn_command(builder)
+            .expect("the program starts");
+        drop(pair.slave);
+        let mut reader = pair.master.try_clone_reader().expect("a reader");
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let collected = Arc::clone(&seen);
+        let collector = std::thread::spawn(move || {
+            let mut buffer = [0_u8; 4096];
+            while let Ok(read) = reader.read(&mut buffer) {
+                if read == 0 {
+                    break;
+                }
+                collected
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .extend_from_slice(&buffer[..read]);
+            }
+        });
+        let shown = || {
+            String::from_utf8_lossy(&seen.lock().unwrap_or_else(PoisonError::into_inner))
+                .replace("\r\n", "\n")
+        };
+        let started = Instant::now();
+        let mut answered = answer.is_none();
+        let status = loop {
+            if !answered && shown().contains("[y/N]") {
+                if let Some(answer) = answer {
+                    typing
+                        .write_all(answer.as_bytes())
+                        .and_then(|()| typing.flush())
+                        .expect("types the answer");
+                }
+                answered = true;
+            }
+            if let Some(status) = child.try_wait().expect("the program's state") {
+                break status;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(200),
+                "the program did not end: {}",
+                shown()
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        drop(typing);
+        drop(pair.master);
+        drop(collector);
+        (shown(), status.success())
+    }
+
     /// Makes a session of the daemon that this case's host runs, with the release's `kr` and the
     /// case's search path, and returns its display number.
     fn new_session(&self) -> String {
@@ -289,7 +382,6 @@ fn the_removers_run_in_the_order_of_the_design() {
             "shell entry",
             "search path block",
             "terminal profile",
-            "state folders",
         ]
     );
 }
@@ -571,6 +663,11 @@ fn a_package_managers_kr_runs_uninstall_as_itself() {
 /// the store is removed.
 #[tokio::test(flavor = "multi_thread")]
 async fn live_sessions_stop_the_removal_unless_the_person_asked_to_end_them() {
+    // The daemon of this case loads each worker's job into the account's own launchd on a Mac,
+    // unless the run asked for that: begin with the stand-down.
+    if kr_ipc::testing::account_launchd::stands_down("the daemon start") {
+        return;
+    }
     let mut world = World::new();
     let controller = world.host.store.stable(Program::Controller);
     let search = world.tools.folder.clone();
@@ -611,8 +708,8 @@ async fn live_sessions_stop_the_removal_unless_the_person_asked_to_end_them() {
     );
     assert!(ended.status.success(), "{}", text(&ended));
     assert!(
-        !world.host.store.root().exists(),
-        "the store is gone: {}",
+        world.host.store.is_store(),
+        "the store stays: {}",
         text(&ended)
     );
     assert!(
@@ -645,12 +742,15 @@ async fn live_sessions_stop_the_removal_unless_the_person_asked_to_end_them() {
 #[test]
 fn lingering_is_offered_only_where_setup_turned_it_on_and_never_taken_without_a_yes() {
     let control = World::new();
-    let unasked = control.run_answering(&World::loose_kr(), &["host", "uninstall", "--yes"], "y\n");
-    assert!(unasked.status.success(), "{}", text(&unasked));
+    let (unasked, _) = control.on_a_terminal(
+        &World::loose_kr(),
+        &["host", "uninstall", "--yes"],
+        "",
+        Some("y\n"),
+    );
     assert!(
-        !text(&unasked).contains("Turn it off now"),
-        "{}",
-        text(&unasked)
+        !unasked.contains("Turn it off now"),
+        "no record, no question: {unasked}"
     );
     assert_eq!(
         control.tools.calls(),
@@ -665,33 +765,55 @@ fn lingering_is_offered_only_where_setup_turned_it_on_and_never_taken_without_a_
     assert!(record.is_file(), "the record that setup turned it on");
     assert_eq!(world.tools.lingering(), "yes");
 
-    let declined = world.run_answering(&World::loose_kr(), &["host", "uninstall", "--yes"], "n\n");
-    assert!(declined.status.success(), "{}", text(&declined));
-    assert!(
-        text(&declined).contains("Turn it off now"),
-        "{}",
-        text(&declined)
-    );
+    let uninstall = ["host", "uninstall", "--yes"];
+    let (declined, done) = world.on_a_terminal(&World::loose_kr(), &uninstall, "", Some("n\n"));
+    assert!(done, "{declined}");
+    assert!(declined.contains("Turn it off now"), "{declined}");
     assert_eq!(world.tools.called("disable-linger"), 0);
     assert_eq!(world.tools.lingering(), "yes", "lingering stays on");
     assert!(record.is_file(), "the record stays");
 
-    let unanswered = world.run(&World::loose_kr(), &["host", "uninstall", "--yes"]);
-    assert!(unanswered.status.success(), "{}", text(&unanswered));
-    assert_eq!(world.tools.called("disable-linger"), 0, "no answer is a no");
+    // A line typed before the question is not its answer.
+    let (ahead, done) = world.on_a_terminal(&World::loose_kr(), &uninstall, "y\n", Some("n\n"));
+    assert!(done, "{ahead}");
+    assert_eq!(
+        world.tools.called("disable-linger"),
+        0,
+        "what was typed before the question is discarded: {ahead}"
+    );
 
-    let accepted = world.run_answering(&World::loose_kr(), &["host", "uninstall", "--yes"], "y\n");
-    assert!(accepted.status.success(), "{}", text(&accepted));
+    // An answer that does not come from a terminal is no answer, and under --json none is asked.
+    let piped = world.run_answering(&World::loose_kr(), &uninstall, "y\n");
+    assert!(piped.status.success(), "{}", text(&piped));
+    let json = world.run_answering(
+        &World::loose_kr(),
+        &["--json", "host", "uninstall", "--yes"],
+        "y\n",
+    );
+    assert!(json.status.success(), "{}", text(&json));
+    assert_eq!(
+        world.tools.called("disable-linger"),
+        0,
+        "no terminal, no answer"
+    );
+    assert!(
+        !String::from_utf8_lossy(&json.stdout).contains("Turn it off now"),
+        "nothing but documents goes to standard output"
+    );
+
+    let (accepted, done) = world.on_a_terminal(&World::loose_kr(), &uninstall, "", Some("y\n"));
+    assert!(done, "{accepted}");
     assert_eq!(world.tools.called("disable-linger"), 1);
     assert_eq!(world.tools.lingering(), "no", "lingering is off");
     assert!(!record.exists(), "the record is taken away with it");
 }
 
-/// a person's data stays without `--purge` and its typed word; with both, exactly the folders that
-/// are listed go and nothing else, and the key store is said to be left alone.
-#[tokio::test(flavor = "multi_thread")]
-async fn purge_deletes_exactly_the_listed_folders_and_only_on_the_typed_word() {
-    use std::os::unix::fs::DirBuilderExt as _;
+/// the data that stays is listed with one removal line for each item and nothing is deleted, with
+/// or without `--json`: this host's state and runtime folders and the files of its state root, the
+/// key store's two commands with their caution; an environment that the store does not record is
+/// not listed. The lines are printed for folders that the host's own roots hold.
+#[test]
+fn the_data_is_listed_with_a_removal_line_for_each_item_and_nothing_is_deleted() {
     let world = World::new();
     let paths = world.host.tree.paths();
     let id = paths
@@ -702,86 +824,63 @@ async fn purge_deletes_exactly_the_listed_folders_and_only_on_the_typed_word() {
         environment.state_dir().to_path_buf(),
         environment.runtime_dir().to_path_buf(),
     );
-    // The command names a folder by its path, which holds the environment's short name.
-    let named = state
-        .file_name()
-        .expect("the state folder's name")
-        .to_string_lossy()
-        .into_owned();
-    std::fs::create_dir_all(environment.descriptors_dir()).expect("the descriptors folder");
     std::fs::create_dir_all(state.join("secrets")).expect("a folder of keys");
     std::fs::write(state.join("secrets").join("item"), "a key").expect("a key file");
     std::fs::write(state.join("pairing"), "a pairing").expect("a data file");
     std::fs::create_dir_all(&runtime).expect("the runtime folder");
     std::fs::write(runtime.join("socket-record"), "runtime").expect("a runtime file");
-    // What no environment of this host owns: a file in the state root, and the folder of an
-    // environment that this host does not serve.
-    let unlisted_file = world.state_root().join("unlisted");
-    std::fs::write(&unlisted_file, "stays").expect("a file in the state root");
+    let identity = paths.environment_id_file();
+    assert!(identity.is_file(), "the environment's identity file");
+    // What this host does not own: a folder of an environment that the store does not record.
     let other = world.state_root().join("environments").join("not-served");
     std::fs::create_dir_all(&other).expect("another environment's folder");
     std::fs::write(other.join("data"), "stays").expect("its file");
-    // No daemon serves this host, and the case shows it before any folder goes: the harness's own
-    // check takes the host's lock, which lies in the state folder.
-    assert!(
-        stop_daemon_of(&world.host.tree).await,
-        "no daemon serves the host before the folders go"
-    );
 
-    let plan = world.run(&World::loose_kr(), &["host", "uninstall", "--purge"]);
-    assert!(plan.status.success(), "{}", text(&plan));
-    assert!(text(&plan).contains(&named), "{}", text(&plan));
-    assert!(state.join("pairing").is_file(), "a plan changes nothing");
-
-    let without = world.run(&World::loose_kr(), &["host", "uninstall", "--yes"]);
-    assert!(without.status.success(), "{}", text(&without));
-    assert!(state.join("pairing").is_file(), "no --purge, no deletion");
-    assert!(runtime.join("socket-record").is_file());
-
-    let wrong = world.run_answering(
-        &World::loose_kr(),
-        &["host", "uninstall", "--yes", "--purge"],
-        "no\n",
-    );
-    assert!(wrong.status.success(), "{}", text(&wrong));
-    assert!(
-        text(&wrong).contains(&named),
-        "the folders are listed before the word: {}",
-        text(&wrong)
-    );
-    assert!(state.join("pairing").is_file(), "another word keeps them");
-    assert!(runtime.join("socket-record").is_file());
-
-    let typed = world.run_answering(
-        &World::loose_kr(),
-        &["host", "uninstall", "--yes", "--purge"],
-        "purge\n",
-    );
-    assert!(typed.status.success(), "{}", text(&typed));
-    assert!(
-        !state.exists(),
-        "the state folder is deleted: {}",
-        text(&typed)
-    );
-    assert!(!runtime.exists(), "the runtime folder is deleted");
-    assert!(unlisted_file.is_file(), "a file that was not listed stays");
-    assert!(
-        other.join("data").is_file(),
-        "an environment not listed stays"
-    );
-    assert!(
-        text(&typed).contains(kr_ipc::verify::CONTROLLER_SECRET_SERVICE)
-            && text(&typed).contains("key store"),
-        "the key store is said to be left alone: {}",
-        text(&typed)
-    );
-    // The harness's teardown takes the host's lock, in the state folder, to establish that no
-    // daemon serves the host: put an empty folder back where it looks.
-    for folder in [&state, &runtime] {
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(folder)
-            .expect("a folder put back");
+    let shown = world.run(&World::loose_kr(), &["host", "uninstall", "--yes"]);
+    assert!(shown.status.success(), "{}", text(&shown));
+    let said = text(&shown);
+    for path in [&state, &runtime, &identity] {
+        assert!(
+            said.contains(&format!("rm -rf -- '{}'", path.display())),
+            "a removal line for {}: {said}",
+            path.display()
+        );
+        assert!(path.exists(), "{} stays", path.display());
     }
+    assert!(state.join("pairing").is_file(), "the data stays");
+    assert!(runtime.join("socket-record").is_file());
+    assert!(other.join("data").is_file());
+    assert!(!said.contains("not-served"), "{said}");
+    assert!(
+        said.contains("security delete-generic-password -s KalaReach")
+            && said.contains("secret-tool clear service KalaReach")
+            && said.contains("Caution"),
+        "the key store's commands and their caution: {said}"
+    );
+
+    let data = world.run(
+        &World::loose_kr(),
+        &["--json", "host", "uninstall", "--yes"],
+    );
+    assert!(data.status.success(), "{}", text(&data));
+    let documents: Vec<Value> = serde_json::Deserializer::from_slice(&data.stdout)
+        .into_iter::<Value>()
+        .map(|document| document.expect("standard output holds documents only"))
+        .collect();
+    let remains = documents
+        .iter()
+        .find(|document| document["step"] == "remains")
+        .expect("the document of what remains");
+    let items = remains["data"]["items"].as_array().expect("the items");
+    let line_of = |path: &Path| {
+        items
+            .iter()
+            .find(|item| item["path"] == path.display().to_string())
+            .map(|item| item["command"].clone())
+    };
+    assert_eq!(
+        line_of(&state),
+        Some(Value::from(format!("rm -rf -- '{}'", state.display())))
+    );
+    assert!(state.join("pairing").is_file(), "the data stays");
 }

@@ -1,5 +1,6 @@
-//! `kr host uninstall`: removes what this host added, in one command, and keeps a person's data
-//! unless they ask for it to go.
+//! `kr host uninstall`: takes this host's entries out of the system and stops it, and deletes no
+//! folder. It then says what stays, the programs and the data, and prints the commands that remove
+//! them, which a person runs.
 //!
 //! Uninstall replays records. Each remover works from the record of the integration it undoes (the
 //! login item's, the service definition's, setup's, the shell entries', the terminal profile's),
@@ -9,13 +10,11 @@
 //!
 //! The removers run in the order of [`Remover::ORDER`]: the sessions end first (only where the
 //! person asked), the login item and the service definition go by their records while the daemon
-//! still runs, the daemon stops, and then the shell entry, the search path block, the terminal
-//! profile, the state folders (only on `--purge` and a typed word) and the release store go.
+//! still runs, the daemon stops, and then the shell entry, the search path block and the terminal
+//! profile go.
 
 #[cfg(unix)]
 mod path_block;
-#[cfg(unix)]
-mod purge;
 #[cfg(unix)]
 mod remains;
 #[cfg(unix)]
@@ -54,15 +53,13 @@ pub enum Remover {
     PathBlock,
     /// The terminal profile.
     TerminalProfile,
-    /// The state and runtime folders, which go only on `--purge` and a typed word.
-    StateFolders,
 }
 
 impl Remover {
     /// Every remover, in the order they run. The agents' hook entries join here, between the
     /// sessions and the login item, while the daemon still runs: one line in this list and one
     /// arm where the removers are carried out.
-    pub const ORDER: [Self; 9] = [
+    pub const ORDER: [Self; 8] = [
         Self::Sessions,
         Self::LoginItem,
         Self::ServiceDefinition,
@@ -71,7 +68,6 @@ impl Remover {
         Self::ShellEntry,
         Self::PathBlock,
         Self::TerminalProfile,
-        Self::StateFolders,
     ];
 
     /// What a person is told it is called.
@@ -86,7 +82,6 @@ impl Remover {
             Self::ShellEntry => "shell entry",
             Self::PathBlock => "search path block",
             Self::TerminalProfile => "terminal profile",
-            Self::StateFolders => "state folders",
         }
     }
 }
