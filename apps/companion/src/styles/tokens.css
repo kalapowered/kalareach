@@ -1,11 +1,13 @@
 /*
- * Newsprint: the product's colour, type, spacing and motion tokens.
+ * Daylight: the product's colour, type, spacing and motion tokens.
  *
  * Every colour is a token and every token is redefined for dark mode, so a component never names a
  * literal colour and light and dark are one implementation rather than two. High contrast and
- * reduced transparency adjust the same tokens rather than overriding components.
+ * reduced transparency adjust the same tokens rather than overriding components. Every pair of a
+ * text token on a surface token keeps a contrast of 4.5 to 1 or more, in light, in dark and in high
+ * contrast; a control's outline keeps 3 to 1.
  *
- * Motion has three tokens and one rule. 120 ms is a press, 160 ms is a state change, 200 ms is a
+ * Motion has three durations and one curve. 160 ms is a press, 200 ms is a state change and a
  * surface arriving; nothing in the interface is slower than that, and a keyboard-driven change is
  * not animated at all.
  */
@@ -20,70 +22,136 @@
   font-display: swap;
 }
 
+@font-face {
+  font-family: Lexend;
+  src: url('../assets/fonts/lexend-400.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: Lexend;
+  src: url('../assets/fonts/lexend-500.woff2') format('woff2');
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: Lexend;
+  src: url('../assets/fonts/lexend-700.woff2') format('woff2');
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
 :root {
   color-scheme: light;
 
-  --bg: #ffffff;
-  --surface: #f5f5f4;
+  --bg: #fcfdfc;
+  --surface: #f4f7f3;
   --raised: #ffffff;
-  --subtle: #e9e9e7;
-  --sidebar: #f1f1ef;
-  --text: #121314;
-  --muted: #474a4d;
-  --faint: #585c60;
-  --line: #dcdcda;
-  --control-line: #85888b;
-  --accent: #1a57b5;
-  --accent-soft: #e1eaf8;
-  --accent-line: #a7bfe6;
-  --primary: #121314;
-  --primary-hover: #2c2e31;
+  --subtle: #e9efea;
+  --sidebar: #f0f5f1;
+  --text: #14201b;
+  --muted: #43544b;
+  --faint: #5a6b62;
+  --line: #dde5df;
+  --control-line: #7a8a80;
+  --accent: #0b6e4a;
+  --accent-soft: #dff5ec;
+  --accent-line: #8fd3b8;
+  --primary: #0b6e4a;
+  --primary-hover: #085c3e;
   --primary-text: #ffffff;
   --on-accent: #ffffff;
-  --warning: #7b500d;
-  --warning-soft: #f8eedb;
-  --warning-line: #cdb787;
-  --danger: #a2352e;
-  --danger-soft: #f8e9e5;
-  --danger-line: #cba39a;
-  --brand-word: #071217;
-  --brand-reach: #5e8a7a;
-  --success: #315e4a;
-  --success-soft: #e1ece4;
-  --success-line: #91ae9b;
-  --on-success: #fafaf8;
-  --ink: #071217;
-  --sage-light: #8fb4a8;
+  --warning: #5c4a00;
+  --warning-soft: #f8fac4;
+  --warning-line: #d5d87a;
+  --danger: #b23a24;
+  --danger-soft: #fbeae6;
+  --danger-line: #e3a99c;
+  --brand-word: #14201b;
+  --brand-reach: #0e8a5f;
+  --success: #0b6e4a;
+  --success-soft: #dff5ec;
+  --success-line: #8fd3b8;
+  --on-success: #ffffff;
+  --ink: #14201b;
+  --sage-light: #a8dcc9;
 
-  --preview-light-bg: #ffffff;
-  --preview-light-sidebar: #f1f1ef;
-  --preview-light-surface: #f5f5f4;
-  --preview-light-accent: #1a57b5;
-  --preview-light-control: #85888b;
-  --preview-dark-bg: #151516;
-  --preview-dark-sidebar: #111112;
-  --preview-dark-surface: #1c1d1f;
-  --preview-dark-accent: #8fb8f5;
-  --preview-dark-control: #7e8185;
+  /* The mint and the lime of the material, for fills that carry no text of their own. */
+  --mint: #66ebc6;
+  --lime: #f8fb81;
+  --coral: #d64932;
+
+  /*
+   * A status is a pill of one word or two with a dot. "Needs you" is lime with a coral dot,
+   * "Working" is mint with a green dot, "Done" is a quiet grey, "Failed" is a red-tinted pill and
+   * "Offline" is a calm grey with a hollow dot: offline never takes the failed pill's colours.
+   */
+  --status-needs-bg: #f8fb81;
+  --status-needs-text: #14201b;
+  --status-needs-dot: #d64932;
+  --status-working-bg: #d4f7ea;
+  --status-working-text: #0b6e4a;
+  --status-working-dot: #0e8a5f;
+  --status-done-bg: #eef1ee;
+  --status-done-text: #43544b;
+  --status-done-dot: #43544b;
+  --status-failed-bg: #fbe9e5;
+  --status-failed-text: #a3331e;
+  --status-failed-dot: #d64932;
+  --status-offline-bg: #eef1ee;
+  --status-offline-text: #43544b;
+  --status-offline-dot: #5a6b62;
+
+  --preview-light-bg: #fcfdfc;
+  --preview-light-sidebar: #f0f5f1;
+  --preview-light-surface: #f4f7f3;
+  --preview-light-accent: #0b6e4a;
+  --preview-light-control: #7a8a80;
+  --preview-dark-bg: #171819;
+  --preview-dark-sidebar: #121314;
+  --preview-dark-surface: #202224;
+  --preview-dark-accent: #80e3be;
+  --preview-dark-control: #7b817e;
   --preview-system-control: #b7bdb5;
 
-  --shadow: 0 12px 50px #07121726, 0 2px 8px #07121712;
-  --shadow-sheet: 0 24px 70px #0712172e, 0 2px 10px #07121714;
-  --shadow-inset: #0712170a;
-  --scrim: #07121775;
-  --scrim-opaque: #071217c7;
-  --success-hover: #27503e;
+  --shadow: 0 16px 48px #14201b38, 0 2px 8px #14201b14;
+  --shadow-sheet: 0 -10px 44px #14201b33, 0 2px 10px #14201b14;
+  --shadow-card: 0 1px 2px #14201b0a, 0 8px 24px #14201b0b;
+  --shadow-inset: #14201b0a;
+  --scrim: #101a1566;
+  --scrim-opaque: #101a15c7;
+  --success-hover: #085c3e;
 
   /* Motion. The out curve is strong on purpose: the built-in easings read as hesitation. */
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
-  --press: 120ms;
-  --state: 160ms;
+  --press: 160ms;
+  --state: 200ms;
   --surface-in: 200ms;
 
-  /* Type. The system face first, because it already carries the platform's optical sizing. */
-  --font-ui: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+  /* Shape. Controls are 12, cards 16 and sheets 20; a pill is fully round. */
+  --radius-control: 12px;
+  --radius-card: 16px;
+  --radius-sheet: 20px;
+  --radius-pill: 999px;
+
+  /*
+   * Type. Lexend carries the interface and the system face is its fallback while it loads and
+   * where it cannot load. The Kala face is for the mark and the wordmark only.
+   */
+  --font-ui: Lexend, -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+  --font-brand: Kala, Georgia, serif;
   --font-mono: ui-monospace, 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+
+  /* The type scale, in rem so the system's text size scales it. Nothing is smaller than 12 px. */
+  --text-body: 1.0625rem;
+  --text-small: 0.875rem;
+  --text-caption: 0.75rem;
 
   /*
    * The unit the phone's bars and spacing are sized in. It is the root text size up to one and a
@@ -119,42 +187,59 @@
 :root[data-theme='dark'] {
   color-scheme: dark;
 
-  --bg: #151516;
-  --surface: #1c1d1f;
-  --raised: #26272a;
-  --subtle: #2c2d31;
-  --sidebar: #111112;
-  --text: #ededec;
-  --muted: #c1c2c3;
-  --faint: #abadaf;
-  --line: #38393d;
-  --control-line: #7e8185;
-  --accent: #8fb8f5;
-  --accent-soft: #1f2e47;
-  --accent-line: #4a6798;
-  --primary: #ececea;
-  --primary-hover: #ffffff;
-  --primary-text: #151516;
-  --on-accent: #111112;
-  --warning: #e7bf7a;
-  --warning-soft: #332b1c;
-  --warning-line: #796344;
-  --danger: #faa49c;
-  --danger-soft: #392828;
-  --danger-line: #835c54;
-  --brand-word: #f2f1ee;
-  --brand-reach: #8fb4a8;
-  --success: #aad2bb;
-  --success-soft: #18372a;
-  --success-line: #527b62;
-  --on-success: #071217;
+  --bg: #171819;
+  --surface: #1d1f20;
+  --raised: #202224;
+  --subtle: #2c2f31;
+  --sidebar: #121314;
+  --text: #f1f2f1;
+  --muted: #c8cbc9;
+  --faint: #a2a7a4;
+  --line: #34373a;
+  --control-line: #7b817e;
+  --accent: #80e3be;
+  --accent-soft: #1f3a31;
+  --accent-line: #3e6b59;
+  --primary: #80e3be;
+  --primary-hover: #a0efd0;
+  --primary-text: #10271c;
+  --on-accent: #10271c;
+  --warning: #f8fb81;
+  --warning-soft: #2d2e1b;
+  --warning-line: #6a6c34;
+  --danger: #ff9a86;
+  --danger-soft: #3a2522;
+  --danger-line: #7a4a42;
+  --brand-word: #f1f2f1;
+  --brand-reach: #66d9ad;
+  --success: #80e3be;
+  --success-soft: #1b3a2e;
+  --success-line: #3f7a62;
+  --on-success: #10271c;
 
-  --shadow: 0 12px 50px #0007, 0 2px 8px #0004;
-  --shadow-sheet: 0 24px 70px #0009, 0 2px 10px #0005;
+  --status-needs-bg: #2f301a;
+  --status-needs-text: #f8fb81;
+  --status-needs-dot: #ff9a86;
+  --status-working-bg: #1d3b30;
+  --status-working-text: #80e3be;
+  --status-working-dot: #66ebc6;
+  --status-done-bg: #2b2e2f;
+  --status-done-text: #c8cbc9;
+  --status-done-dot: #a2a7a4;
+  --status-failed-bg: #3e2a27;
+  --status-failed-text: #ffb09f;
+  --status-failed-dot: #ff9a86;
+  --status-offline-bg: #26292a;
+  --status-offline-text: #b5bab7;
+  --status-offline-dot: #a2a7a4;
+
+  --shadow: 0 16px 48px #0000006b, 0 2px 8px #0004;
+  --shadow-sheet: 0 -10px 44px #00000059, 0 2px 10px #0005;
+  --shadow-card: 0 1px 2px #00000024, 0 8px 24px #0000001f;
   --shadow-inset: #00000030;
-  --scrim: #0712179e;
-  --scrim-opaque: #071217e0;
-  --success-hover: #bcdcc9;
+  --scrim: #000000a8;
+  --scrim-opaque: #000000e0;
+  --success-hover: #a0efd0;
 }
 
 /* A pointer that is not precise gets the platform's own minimum target. */
@@ -167,13 +252,13 @@
 @media (prefers-contrast: more) {
   :root {
     --line: var(--control-line);
-    --control-line: #3d5148;
+    --control-line: #3a4c43;
     --faint: var(--text);
   }
 
   :root[data-theme='dark'] {
     --line: var(--control-line);
-    --control-line: #a5bcb1;
+    --control-line: #a9bfb4;
     --faint: var(--text);
   }
 }
