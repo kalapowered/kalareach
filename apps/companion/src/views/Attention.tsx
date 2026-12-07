@@ -52,6 +52,7 @@ import { KeptAnswers, QuestionRequests } from './Questions'
 const FILTERS: readonly { readonly value: AttentionFilter; readonly label: string }[] = [
   { value: 'all', label: 'Everything' },
   { value: 'pending_decision', label: 'Decisions' },
+  { value: 'agent_waiting', label: 'Agents waiting' },
   { value: 'failed_action', label: 'Failures' },
   { value: 'unknown_result', label: 'Result unknown' },
   { value: 'results_not_read', label: 'Results not read' },

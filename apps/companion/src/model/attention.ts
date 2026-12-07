@@ -81,6 +81,7 @@ export const THIS_COMPUTER = 'This computer'
 /** What an item is asking for, as the inbox tells them apart. */
 export type AttentionKind =
   | 'pending_decision'
+  | 'agent_waiting'
   | 'failed_action'
   | 'unknown_result'
   | 'results_not_read'
@@ -96,6 +97,8 @@ export function kindOf(item: AttentionItem): AttentionKind {
     case 'attention.pending_input':
     case 'attention.input_idle_reminder':
       return 'pending_decision'
+    case 'attention.agent_waiting':
+      return 'agent_waiting'
     case 'attention.command_failed':
     case 'attention.adapter_failed':
     case 'attention.automation_paused':
@@ -121,6 +124,7 @@ const RULE_WORDS: Readonly<Record<AttentionItem['rule'], string>> = {
   'attention.pending_approval': 'An approval is waiting for you',
   'attention.pending_input': 'A question is waiting for an answer',
   'attention.input_idle_reminder': 'A question has been waiting for five minutes',
+  'attention.agent_waiting': 'An agent is waiting for you',
   'attention.command_failed': 'A command ended with a failure',
   'attention.adapter_failed': 'An integration stopped working',
   'attention.review_ready': 'Finished work is ready to review',
@@ -136,6 +140,7 @@ const RULE_WORDS: Readonly<Record<AttentionItem['rule'], string>> = {
 /** The word each kind shows, which is the row's own label rather than a colour alone. */
 export const KIND_LABEL: Readonly<Record<AttentionKind, string>> = {
   pending_decision: 'Waiting for you',
+  agent_waiting: 'Needs you',
   failed_action: 'Did not finish',
   unknown_result: 'Result unknown',
   results_not_read: 'Results not read',
@@ -149,6 +154,7 @@ export const KIND_LABEL: Readonly<Record<AttentionKind, string>> = {
 export const KIND_TONE: Readonly<Record<AttentionKind, 'warning' | 'danger' | 'success' | 'muted'>> =
   {
     pending_decision: 'warning',
+    agent_waiting: 'warning',
     failed_action: 'danger',
     unknown_result: 'warning',
     results_not_read: 'warning',
@@ -161,13 +167,14 @@ export const KIND_TONE: Readonly<Record<AttentionKind, 'warning' | 'danger' | 's
 /** The order the kinds are shown in: what is waiting on a person first. */
 const KIND_ORDER: Readonly<Record<AttentionKind, number>> = {
   pending_decision: 0,
-  failed_action: 1,
-  unknown_result: 2,
-  results_not_read: 3,
-  awaiting_review: 4,
-  disconnected: 5,
-  automation_notice: 6,
-  notice: 7
+  agent_waiting: 1,
+  failed_action: 2,
+  unknown_result: 3,
+  results_not_read: 4,
+  awaiting_review: 5,
+  disconnected: 6,
+  automation_notice: 7,
+  notice: 8
 }
 
 /**
@@ -339,6 +346,7 @@ export function refusalWords(refusal: HostError | null): string {
 export function addCounts(left: AttentionCounts, right: AttentionCounts): AttentionCounts {
   return {
     pending_decision: left.pending_decision + right.pending_decision,
+    agent_waiting: left.agent_waiting + right.agent_waiting,
     failed_action: left.failed_action + right.failed_action,
     unknown_result: left.unknown_result + right.unknown_result,
     results_not_read: left.results_not_read + right.results_not_read,
@@ -353,6 +361,7 @@ export function addCounts(left: AttentionCounts, right: AttentionCounts): Attent
 /** How many items of each kind there are, which is what the tab badge counts. */
 export interface AttentionCounts {
   readonly pending_decision: number
+  readonly agent_waiting: number
   readonly failed_action: number
   readonly unknown_result: number
   readonly results_not_read: number
@@ -368,6 +377,7 @@ export interface AttentionCounts {
 export function count(inbox: AttentionReadResult): AttentionCounts {
   const counts = {
     pending_decision: 0,
+    agent_waiting: 0,
     failed_action: 0,
     unknown_result: 0,
     results_not_read: 0,
@@ -377,7 +387,10 @@ export function count(inbox: AttentionReadResult): AttentionCounts {
     notice: 0
   }
   for (const item of inbox.items) counts[kindOf(item)] += 1
-  return { ...counts, actionable: counts.pending_decision + counts.failed_action }
+  return {
+    ...counts,
+    actionable: counts.pending_decision + counts.agent_waiting + counts.failed_action
+  }
 }
 
 /** The filters the inbox offers: every kind, and everything. */
@@ -396,6 +409,8 @@ export function emptyMessage(chosen: AttentionFilter): string {
   switch (chosen) {
     case 'pending_decision':
       return 'No item here says that something is waiting for you.'
+    case 'agent_waiting':
+      return 'No item here says that an agent is waiting for you.'
     case 'failed_action':
       return 'No item here says that something did not finish.'
     case 'unknown_result':
