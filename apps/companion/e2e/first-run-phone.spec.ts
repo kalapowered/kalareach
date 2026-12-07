@@ -50,7 +50,9 @@ async function expectFingerTall(
   name: string
 ): Promise<void> {
   const box = await control.boundingBox()
-  expect(box?.height ?? 0, `${name} is a finger tall`).toBeGreaterThanOrEqual(TARGET[surface])
+  // The browser's box is a 32-bit float at a fractional position, so it is read to two decimals: 47.99 still fails.
+  const height = Math.round((box?.height ?? 0) * 100) / 100
+  expect(height, `${name} is a finger tall`).toBeGreaterThanOrEqual(TARGET[surface])
 }
 
 function shot(name: string): string {
