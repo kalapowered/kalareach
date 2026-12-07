@@ -64,6 +64,8 @@ use kr_protocol::pairing::{
 use kr_protocol::preauth::{PairStatusParams, PairStatusResult};
 use kr_protocol::scalars::Nullable;
 
+pub mod guided;
+
 use crate::bind;
 use crate::cli::{
     ClockArguments, PairCancelArguments, PairCommand, PairInvitationArguments, PairInviteArguments,
@@ -1376,11 +1378,14 @@ mod tests {
     /// constant the guest grant and the guide give.
     #[test]
     fn a_guest_named_with_no_minutes_is_paired_for_the_default_time() {
-        use crate::cli::{Cli, Command, PairCommand};
+        use crate::cli::{Cli, Command, PairArguments, PairCommand};
         use clap::Parser as _;
 
         let cli = Cli::try_parse_from(["kr", "pair", "invite", "--guest"]).expect("it parses");
-        let Command::Pair(PairCommand::Invite(invite)) = cli.command else {
+        let Command::Pair(PairArguments {
+            command: Some(PairCommand::Invite(invite)),
+        }) = cli.command
+        else {
             panic!("a pair invitation");
         };
         let now = 1_764_000_000_000;
