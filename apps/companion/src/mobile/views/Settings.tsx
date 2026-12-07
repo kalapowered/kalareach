@@ -1,41 +1,125 @@
 /**
- * The phone's settings, over a live session.
+ * The phone's settings: one sheet, opened from the control at the top right of every screen.
  *
  * Settings are not a destination. A person changing how the application looks has not left what
- * they were doing, so they open as a sheet over the session, which stays behind them, running and
- * keeping its draft. The sheet is the desktop's: it follows the finger, can be caught and thrown
+ * they were doing, so they open as a sheet over whatever is there, which stays behind them, running
+ * and keeping its draft. The sheet is the desktop's: it follows the finger, can be caught and thrown
  * away, and fades where the person asks for less motion.
+ *
+ * It holds what a person changes: notifications, appearance, a way to the computers and one row for
+ * the account. What they seldom need is under Advanced, closed until they open it.
  */
 
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 
 import { useApp } from '../../app/state'
-import { Sheet, ThemeChooser } from '../../components/ui'
-import { LaunchCommands } from '../../views/LaunchCommands'
+import { useAccount } from '../../components/AccountPanel'
+import { Button, Sheet, ThemeChooser } from '../../components/ui'
+import { ACCOUNT_HOST } from '../../model/account'
+import type { Surface } from '../platform'
+import { minimumTarget } from '../platform'
+import {
+  AdvancedGroup,
+  AdvancedPageBody,
+  PAGE_TITLES,
+  type AdvancedPage
+} from '../settings/advanced'
+import { NotificationsGroup } from '../settings/notifications'
+import { Group, PressRow } from '../settings/rows'
 
 /** The settings sheet: shown while `open`, and asks to be closed by any of the ways a sheet closes. */
 export function MobileSettings({
   open,
-  onClose
+  surface,
+  onClose,
+  onOpenComputers,
+  onOpenAccount
 }: {
   readonly open: boolean
+  readonly surface: Surface
   readonly onClose: () => void
+  /** Goes to the Computers place, which closes the sheet. */
+  readonly onOpenComputers: () => void
+  /** Goes to the account page, which closes the sheet. */
+  readonly onOpenAccount: () => void
 }): ReactNode {
   const { port } = useApp()
+  const account = useAccount(port)
+  const [page, setPage] = useState<AdvancedPage | null>(null)
+  const [advancedOpen, setAdvancedOpen] = useState(false)
+
+  // Each time the sheet opens it opens on its first page, with Advanced closed.
+  const [wasOpen, setWasOpen] = useState(open)
+  if (open !== wasOpen) {
+    setWasOpen(open)
+    if (open) {
+      setPage(null)
+      setAdvancedOpen(false)
+    }
+  }
+
+  const view = account.view
+  const signedIn = view?.state === 'signed_in' ? view : null
+  const accountTitle = signedIn === null ? 'Sign in' : (signedIn.name ?? signedIn.email ?? 'Signed in')
+  const accountDetail =
+    signedIn === null ? ACCOUNT_HOST : signedIn.name !== null ? (signedIn.email ?? undefined) : undefined
+
   return (
     <Sheet
       open={open}
-      title="Settings"
-      description="The session behind this keeps running."
+      title={page === null ? 'Settings' : PAGE_TITLES[page]}
       closeLabel="Close settings"
       onClose={onClose}
     >
-      <div className="settings-content">
-        <h2>Appearance</h2>
-        <p className="muted">Light, dark, or whatever this device is set to.</p>
-        <ThemeChooser port={port} />
-        <LaunchCommands place="phone" />
-      </div>
+      {page === null ? (
+        <div className="ms-page" data-testid="settings-content">
+          <NotificationsGroup surface={surface} />
+          <Group title="Appearance">
+            <div className="ms-form">
+              <ThemeChooser port={port} />
+            </div>
+          </Group>
+          <Group>
+            <PressRow
+              surface={surface}
+              title="Computers"
+              testId="settings-computers"
+              onPress={onOpenComputers}
+            />
+          </Group>
+          <Group title="Account">
+            <PressRow
+              surface={surface}
+              title={accountTitle}
+              detail={accountDetail}
+              testId="settings-account"
+              onPress={onOpenAccount}
+            />
+          </Group>
+          <AdvancedGroup
+            surface={surface}
+            open={advancedOpen}
+            onToggle={() => {
+              setAdvancedOpen((now) => !now)
+            }}
+            onOpenPage={setPage}
+          />
+        </div>
+      ) : (
+        <div className="ms-page">
+          <Button
+            tone="quiet"
+            data-testid="settings-back"
+            style={{ minBlockSize: minimumTarget(surface), alignSelf: 'flex-start' }}
+            onClick={() => {
+              setPage(null)
+            }}
+          >
+            Settings
+          </Button>
+          <AdvancedPageBody page={page} surface={surface} />
+        </div>
+      )}
     </Sheet>
   )
 }

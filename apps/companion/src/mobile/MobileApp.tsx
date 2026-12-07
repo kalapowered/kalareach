@@ -1,10 +1,11 @@
 /**
  * The phone's shell.
  *
- * Four destinations along the bottom, one screen at a time, and settings over a session, so a person
- * who changes how the application looks has not left it. Navigation is used dozens of times a day,
- * so nothing about it animates: a transition between tabs is a delay between a person deciding and
- * the interface agreeing.
+ * Three places along the bottom, one screen at a time, and one settings control on every screen. The
+ * settings open as a sheet over whatever is there, so a person who changes how the application
+ * looks has not left it. The account has a page of its own, reached from the settings and not from
+ * the bar. Navigation is used dozens of times a day, so nothing about it animates: a transition
+ * between tabs is a delay between a person deciding and the interface agreeing.
  *
  * The shell owns the connection state and the lifecycle, because both are facts about the device
  * rather than about a screen, and both are what the recovery banner and the inbox are drawn from.
@@ -19,7 +20,6 @@ import { useApp } from '../app/state'
 import { Toast } from '../components/ui'
 import { failureMessage, type StillReaching } from '../host/port'
 import {
-  AccountGlyph,
   AttentionGlyph,
   HostsGlyph,
   SessionsGlyph,
@@ -43,15 +43,21 @@ import { useKeyboardInset, useLifecycle } from './useLifecycle'
 import { detectSurface, type Surface } from './platform'
 import './mobile.css'
 
-/** The four destinations. */
+/**
+ * The places. The first three are on the bar, under the names a person reads: Needs you, Sessions
+ * and Computers. Their addresses stay as links and notifications know them. The account page is not
+ * on the bar: the settings lead to it.
+ */
 type Tab = 'attention' | 'sessions' | 'hosts' | 'account'
 
 /**
  * Where the shell is: a destination, and the session open inside it when there is one, and whether
- * the settings are open over that session.
+ * the settings are open over it.
  */
 interface Place {
   readonly tab: Tab
+  /** Where the account page was opened from, which its way back returns to. */
+  readonly from?: Place
   readonly sessionId?: string
   /** The share the session is opened under, for a session that is shared with this phone. */
   readonly grantId?: string
@@ -237,10 +243,9 @@ export function MobileApp({
   const waiting = actionable + invitations + owed
   const destinations = useMemo<readonly Destination[]>(
     () => [
-      { id: 'attention', label: 'Attention', glyph: <AttentionGlyph />, badge: waiting },
+      { id: 'attention', label: 'Needs you', glyph: <AttentionGlyph />, badge: waiting },
       { id: 'sessions', label: 'Sessions', glyph: <SessionsGlyph /> },
-      { id: 'hosts', label: 'Hosts', glyph: <HostsGlyph /> },
-      { id: 'account', label: 'Account', glyph: <AccountGlyph /> }
+      { id: 'hosts', label: 'Computers', glyph: <HostsGlyph /> }
     ],
     [waiting]
   )
@@ -259,20 +264,21 @@ export function MobileApp({
   const inSession = place.tab === 'sessions' && place.sessionId !== undefined
   const inVoice = place.tab === 'sessions' && place.voice === true && !inSession
   const inDrafts = place.tab === 'sessions' && place.drafts === true && !inSession && !inVoice
-  const settingsOpen = inSession && place.settings === true
+  const inAccount = place.tab === 'account'
+  const settingsOpen = place.settings === true
   const title = inVoice
     ? 'Voice'
     : inDrafts
       ? 'Kept drafts'
       : inSession
-      ? 'Session'
-      : place.tab === 'attention'
-        ? 'Attention'
-        : place.tab === 'sessions'
-          ? 'Sessions'
-          : place.tab === 'hosts'
-            ? 'Hosts'
-            : 'Account'
+        ? 'Session'
+        : place.tab === 'attention'
+          ? 'Needs you'
+          : place.tab === 'sessions'
+            ? 'Sessions'
+            : place.tab === 'hosts'
+              ? 'Computers'
+              : 'Account'
 
   const setSettings = useCallback((open: boolean) => {
     setPlace((current) => ({ ...current, settings: open }))
@@ -284,20 +290,49 @@ export function MobileApp({
     setPlace({ tab: 'sessions', drafts: true })
   }, [])
 
-  // Android's system back leaves a session the same way the bar's control does, so the two are one
-  // behaviour rather than two. It closes what is over the session first: with the settings open, a
-  // back closes them, the session keeps its place in the history, and the next back leaves it.
+  // Android's system back does what the bar's control does, so the two are one behaviour rather than
+  // two. A place with a way back (a session, the voice screen, the kept drafts, the account page)
+  // holds one history entry, and the open settings hold one more over it: a back closes what is on
+  // top first and leaves the place with the next.
+  const withWayBack = inSession || inVoice || inDrafts || inAccount
+  // The entries that this code made go by `history.back()` as well, and each of those is answered by
+  // a `popstate` that is not the person's.
+  const ownPops = useRef(0)
+  // Whether the settings' entry stands, and whether the account page takes it over as its own.
+  const settingsEntry = useRef(false)
+  const entryLent = useRef(false)
   useEffect(() => {
-    if (!inSession) return
-    window.history.pushState({ kr: 'session' }, '')
-  }, [inSession])
+    if (!withWayBack) return
+    if (entryLent.current) {
+      entryLent.current = false
+      return
+    }
+    window.history.pushState({ kr: 'place' }, '')
+  }, [withWayBack])
   useEffect(() => {
-    if (!inSession) return
+    if (!settingsOpen) return
+    window.history.pushState({ kr: 'settings' }, '')
+    settingsEntry.current = true
+    return () => {
+      if (!settingsEntry.current) return
+      settingsEntry.current = false
+      ownPops.current += 1
+      window.history.back()
+    }
+  }, [settingsOpen])
+  const comeBackTo = place.from
+  useEffect(() => {
     const onPop = () => {
-      if (settingsOpen) {
+      if (ownPops.current > 0) {
+        ownPops.current -= 1
+        return
+      }
+      if (settingsEntry.current) {
+        settingsEntry.current = false
         setSettings(false)
-        window.history.pushState({ kr: 'session' }, '')
-      } else {
+      } else if (inAccount) {
+        setPlace(comeBackTo ?? { tab: 'attention' })
+      } else if (withWayBack) {
         setPlace({ tab: 'sessions' })
       }
     }
@@ -305,21 +340,21 @@ export function MobileApp({
     return () => {
       window.removeEventListener('popstate', onPop)
     }
-  }, [inSession, settingsOpen, setSettings])
+  }, [withWayBack, inAccount, comeBackTo, setSettings])
 
-  // The voice screen and the kept drafts are left the way a session is: by the bar's control and by
-  // the system's back.
-  useEffect(() => {
-    if (!inVoice && !inDrafts) return
-    window.history.pushState({ kr: inVoice ? 'voice' : 'drafts' }, '')
-    const onPop = () => {
-      setPlace({ tab: 'sessions' })
-    }
-    window.addEventListener('popstate', onPop)
-    return () => {
-      window.removeEventListener('popstate', onPop)
-    }
-  }, [inVoice, inDrafts])
+  const openSettings = useCallback(() => {
+    setSettings(true)
+  }, [setSettings])
+  const openComputers = useCallback(() => {
+    setPlace({ tab: 'hosts' })
+  }, [])
+  // The account page opens over the place the settings were opened on, and goes back to it. The
+  // history entry of the open settings becomes the page's own where the place held none.
+  const openAccount = useCallback(() => {
+    settingsEntry.current = false
+    entryLent.current = !withWayBack
+    setPlace((current) => ({ tab: 'account', from: { ...current, settings: false } }))
+  }, [withWayBack])
 
   const held = useMemo(
     () => ({ rights: connection?.rights ?? null, paired: connection?.paired ?? false }),
@@ -336,23 +371,18 @@ export function MobileApp({
         surface={resolved}
         connection={connection}
         onBack={
-          inSession || inVoice || inDrafts
+          inAccount
             ? () => {
-                setPlace({ tab: 'sessions' })
+                setPlace(place.from ?? { tab: 'attention' })
               }
-            : undefined
+            : inSession || inVoice || inDrafts
+              ? () => {
+                  setPlace({ tab: 'sessions' })
+                }
+              : undefined
         }
-        backLabel="Back to sessions"
-        action={
-          inSession ? (
-            <SettingsButton
-              surface={resolved}
-              onPress={() => {
-                setSettings(true)
-              }}
-            />
-          ) : undefined
-        }
+        backLabel={inAccount ? 'Back' : 'Back to sessions'}
+        action={<SettingsButton surface={resolved} onPress={openSettings} />}
       />
 
       <main className="m-main" id="main" tabIndex={-1}>
@@ -409,14 +439,21 @@ export function MobileApp({
         }}
       />
 
-      {inSession ? (
-        <MobileSettings
-          open={settingsOpen}
-          onClose={() => {
-            setSettings(false)
-          }}
-        />
-      ) : null}
+      <MobileSettings
+        open={settingsOpen}
+        surface={resolved}
+        onClose={() => {
+          setSettings(false)
+        }}
+        onOpenComputers={openComputers}
+        onOpenAccount={
+          inAccount
+            ? () => {
+                setSettings(false)
+              }
+            : openAccount
+        }
+      />
 
       <Toast message={toast} onDismiss={dismissToast} />
     </div>
