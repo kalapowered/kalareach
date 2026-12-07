@@ -903,10 +903,12 @@ mod tests {
         let text = "{\"hooks\": {\"Stop\": [ {\"a\": 1} , {\"b\": [2]},\n    {\"c\": \"]\"} ]}}";
         let spans = elements_at(text, &HOOKS).expect("reads").expect("there");
         assert_eq!(spans.len(), 3);
-        let removed = remove_element(text, &HOOKS, 1, 0).expect("removes");
+        // The bytes that stay are stated as a value, so that a removal that takes one more byte, or
+        // that leaves a document that cannot be read, fails here and not at a later call.
         assert_eq!(
-            removed,
-            "{\"hooks\": {\"Stop\": [ {\"a\": 1},\n    {\"c\": \"]\"} ]}}"
+            remove_element(text, &HOOKS, 1, 0),
+            Ok("{\"hooks\": {\"Stop\": [ {\"a\": 1},\n    {\"c\": \"]\"} ]}}".to_owned()),
+            "the element and the separator before it go, and no other byte"
         );
         let first = remove_element(text, &HOOKS, 0, 0).expect("removes the first");
         assert_eq!(
