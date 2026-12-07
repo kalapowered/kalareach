@@ -1482,8 +1482,13 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
       expect(screen.getAllByTestId('mobile-terminal-line').length).toBeGreaterThan(0)
     })
     const escape = () => screen.getByRole('button', { name: 'Escape' })
-    // Watching: the keys wait for control, and there is no program keyboard.
+    // Watching: the keys wait for control, and there is no program keyboard. A key pressed with the
+    // focus on the terminal's own pane is the pane's, and nothing of it reaches the program.
     expect(escape()).toBeDisabled()
+    const pane = screen.getByTestId('mobile-terminal').closest<HTMLElement>('.m-pane')
+    expect(pane).not.toBeNull()
+    pane?.focus()
+    expect(document.activeElement).toBe(pane)
     await person.keyboard('{ArrowUp}')
     expect(programInputs(controls)).toEqual([])
     expect(programKeyboard()).toBeNull()
