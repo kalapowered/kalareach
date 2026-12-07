@@ -1334,12 +1334,14 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
 
       // Look around, drag half a row, and take control and look around again without the finger
       // moving: the drag is over, and what it had not sent is gone.
-      await person.click(screen.getByRole('switch', { name: 'Take control', checked: true }))
+      // The switch reads on only once the host has granted the take, which comes a moment after the
+      // press: each press waits for the switch to read as the case needs it.
+      await person.click(await screen.findByRole('switch', { name: 'Take control', checked: true }))
       finger('pointerdown', 2, 100, 100)
       finger('pointermove', 2, 100, 108)
       expect(gridShift()).toEqual({ x: 0, y: 8 })
-      await person.click(screen.getByRole('switch', { name: 'Take control', checked: false }))
-      await person.click(screen.getByRole('switch', { name: 'Take control', checked: true }))
+      await person.click(await screen.findByRole('switch', { name: 'Take control', checked: false }))
+      await person.click(await screen.findByRole('switch', { name: 'Take control', checked: true }))
       expect(gridShift()).toEqual({ x: 0, y: 0 })
       finger('pointermove', 2, 100, 140)
       finger('pointerup', 2, 100, 140)
