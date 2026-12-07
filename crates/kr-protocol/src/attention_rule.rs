@@ -228,6 +228,21 @@ pub static RULES: &[Rule] = &[
         trusted: true,
         droppable: true,
     },
+    // An agent in a session waits for the person, as its hook told the host. The host's own record
+    // of the signal is what raises it, so it is trusted, and it is urgent from the start because
+    // the agent is held up until the person answers its prompt in the terminal. It repeats at the
+    // reminder interval while it stands. It is a hint and never an approval: the record that raises
+    // it names the agent process and carries no text of the caller. It ends with the record and is
+    // not the bound's to let go of while one stands.
+    Rule {
+        id: AttentionRule::AgentWaiting,
+        initial: AttentionLevel::Urgent,
+        steps: &[],
+        repeat_ms: Some(REMINDER_INTERVAL_MS),
+        dedup_window_ms: DEDUPLICATION_WINDOW_MS,
+        trusted: true,
+        droppable: false,
+    },
 ];
 
 /// Returns the rule with this identifier.
@@ -305,6 +320,7 @@ mod tests {
                     | AttentionRule::AutomationPaused
                     | AttentionRule::AuthorityFeedRemoved
                     | AttentionRule::ReceiptUncertain
+                    | AttentionRule::AgentWaiting
             );
             assert_eq!(
                 rule.droppable, !waiting,
@@ -396,6 +412,31 @@ mod tests {
             "a workflow's notice starts notable, climbs no ladder, is announced once, is the \
              host's own observation that the node settled, and may be dropped to keep the inbox \
              within its bound"
+        );
+    }
+
+    #[test]
+    fn a_waiting_agent_is_an_urgent_trusted_item_that_repeats_and_is_never_dropped() {
+        let waiting = rule(AttentionRule::AgentWaiting);
+        assert_eq!(
+            (
+                waiting.initial,
+                waiting.steps.len(),
+                waiting.repeat_ms,
+                waiting.dedup_window_ms,
+                waiting.trusted,
+                waiting.droppable
+            ),
+            (
+                AttentionLevel::Urgent,
+                0,
+                Some(REMINDER_INTERVAL_MS),
+                DEDUPLICATION_WINDOW_MS,
+                true,
+                false
+            ),
+            "a waiting agent starts urgent, climbs no ladder, repeats at the reminder interval, is \
+             the host's own record, and is never dropped to keep the inbox within its bound"
         );
     }
 
