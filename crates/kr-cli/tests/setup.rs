@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 
 use kr_cli::setup::path::{self, Added, Choice, Profile, Syntax};
 use kr_cli::setup::plan::{Loaded, Outcome, Plan, Record, Step, Wrote};
+use kr_cli::setup::start::Machine;
 use kr_cli::setup::steps::{Agent, Call, Environment, Host, Ran, Surface, TerminalId, execute};
 use kr_client::shown::Shown;
 use kr_shell_integration::host::startup::HomeLayout;
@@ -235,6 +236,26 @@ impl Surface for Stand {
             }
             Call::ProfileInstall(terminal) => make(terminal.as_str().to_owned()),
             Call::Pair => make("pair".to_owned()),
+            Call::Restart => make("daemon".to_owned()),
+            Call::PowerShow => {
+                if done("daemon") {
+                    self.answer(r#"{"ok":true,"power":{"setting":"off"}}"#.to_owned())
+                } else {
+                    Ran::default()
+                }
+            }
+            Call::PowerMains | Call::PowerBattery => make("power".to_owned()),
+            Call::LoginItemStatus => self.answer(format!(
+                r#"{{"state":"{}"}}"#,
+                if done("login") { "installed" } else { "none" }
+            )),
+            Call::LoginItemInstall => make("login".to_owned()),
+            Call::StartupBoot => make("boot".to_owned()),
+            Call::LingerStatus => self.answer(format!(
+                r#"{{"ok":true,"linger":"{}"}}"#,
+                if done("linger") { "on" } else { "off" }
+            )),
+            Call::LingerEnable => make("linger".to_owned()),
         }
     }
 
@@ -308,6 +329,12 @@ impl World {
             macos: false,
             supported: true,
             in_session: false,
+            machine: Machine {
+                battery: false,
+                desktop: false,
+                remote: false,
+                uid: 1000,
+            },
         }
     }
 
@@ -732,11 +759,18 @@ fn a_skipped_step_changes_nothing() {
         );
         let own = |call: &Call| match call {
             Call::ShellStatus | Call::ShellInstall => step == Step::Shell,
-            Call::StartupShow | Call::StartupStandalone => step == Step::Startup,
+            Call::StartupStandalone => step == Step::Startup,
             Call::NetworkJoin => step == Step::Network,
             Call::SkillStatus(_) | Call::SkillInstall(_) => step == Step::Agents,
             Call::ProfileStatus | Call::ProfileInstall(_) => step == Step::Terminal,
             Call::Pair => step == Step::Pair,
+            Call::Restart => step == Step::Start,
+            Call::PowerMains | Call::PowerBattery => step == Step::Power,
+            Call::LoginItemStatus | Call::LoginItemInstall => step == Step::Login,
+            Call::StartupBoot => step == Step::Boot,
+            Call::LingerStatus | Call::LingerEnable => step == Step::Linger,
+            // Read by more than one step.
+            Call::StartupShow | Call::PowerShow => false,
         };
         assert!(
             stand.calls().iter().all(|call| !own(call)),
@@ -840,11 +874,18 @@ fn each_step_says_what_it_does_before_it_acts() {
             Event::Asked(..) => false,
             Event::Ran(call) => match call {
                 Call::ShellStatus | Call::ShellInstall => step == Step::Shell,
-                Call::StartupShow | Call::StartupStandalone => step == Step::Startup,
+                Call::StartupStandalone => step == Step::Startup,
                 Call::NetworkJoin => step == Step::Network,
                 Call::SkillStatus(_) | Call::SkillInstall(_) => step == Step::Agents,
                 Call::ProfileStatus | Call::ProfileInstall(_) => step == Step::Terminal,
                 Call::Pair => step == Step::Pair,
+                Call::Restart => step == Step::Start,
+                Call::PowerMains | Call::PowerBattery => step == Step::Power,
+                Call::LoginItemStatus | Call::LoginItemInstall => step == Step::Login,
+                Call::StartupBoot => step == Step::Boot,
+                Call::LingerStatus | Call::LingerEnable => step == Step::Linger,
+                // Read by more than one step.
+                Call::StartupShow | Call::PowerShow => false,
             },
             Event::Said(_) | Event::Paused(_) | Event::Attached(_) => false,
         })
@@ -912,20 +953,36 @@ fn a_failed_command_names_what_to_run() {
 }
 
 #[test]
-fn the_steps_of_the_next_part_say_so_and_run_nothing() {
-    let world = World::new();
-    let host = world.with_everything();
-    let stand = Stand::new(Answers::Defaults);
-    let results = execute(&host, &yes(), &stand, &mut Record::default());
-    for step in [Step::Login, Step::Start] {
-        assert!(matches!(outcome(&results, step), Outcome::Later));
+fn nothing_that_starts_the_host_by_itself_or_changes_power_is_enabled_without_a_yes() {
+    for step in [Step::Login, Step::Boot, Step::Linger, Step::Power] {
+        assert!(!step.default_yes(), "{} has the answer no", step.id());
     }
-    assert!(
-        stand
-            .said()
-            .iter()
-            .any(|line| line.contains("comes with the next part"))
-    );
+    let world = World::new();
+    let mut host = world.with_everything();
+    host.machine = Machine {
+        battery: true,
+        desktop: true,
+        remote: false,
+        uid: 1000,
+    };
+    let by_yes = Stand::new(Answers::Defaults);
+    execute(&host, &yes(), &by_yes, &mut Record::default());
+    let by_return = Stand::new(Answers::Defaults);
+    execute(&host, &asking(), &by_return, &mut Record::default());
+    for stand in [&by_yes, &by_return] {
+        assert!(
+            !stand.actions().iter().any(|call| matches!(
+                call,
+                Call::LoginItemInstall
+                    | Call::StartupBoot
+                    | Call::LingerEnable
+                    | Call::PowerMains
+                    | Call::PowerBattery
+            )),
+            "no default answer enables anything: {:?}",
+            stand.actions()
+        );
+    }
 }
 
 #[test]
