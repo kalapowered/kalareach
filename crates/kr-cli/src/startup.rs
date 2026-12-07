@@ -287,7 +287,11 @@ pub fn run(paths: &HostPaths, arguments: &StartupArguments, json: bool) -> Resul
                 "definition",
                 inspection.as_ref().map(service_manager::Inspection::json),
             )
-            .with("definition_unestablished", unestablished.clone());
+            .with("definition_unestablished", unestablished.clone())
+            .with(
+                "boot_start",
+                service_manager::boot_report(&environment.paths),
+            );
         #[cfg(windows)]
         let startup = match &task_report {
             Some(report) => startup.with("task", report.json()),
