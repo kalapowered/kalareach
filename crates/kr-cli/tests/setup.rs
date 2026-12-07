@@ -236,7 +236,10 @@ impl Surface for Stand {
                         format!(r#","boot_start":{{"keys":"{word}"}}"#)
                     });
                 let definition = if done("boot") {
-                    r#","definition":{"boot":true}"#
+                    r#","definition":{"boot":true,"boot_enabled":true}"#
+                } else if done("boot-unenabled") {
+                    // The record has the choice and the manager does not say the unit is enabled.
+                    r#","definition":{"boot":true,"boot_enabled":false}"#
                 } else {
                     ""
                 };
@@ -287,10 +290,21 @@ impl Surface for Stand {
             )),
             Call::LoginItemInstall => make("login".to_owned()),
             Call::StartupBoot => make("boot".to_owned()),
-            Call::LingerStatus => self.answer(format!(
-                r#"{{"ok":true,"linger":"{}"}}"#,
-                if done("linger") { "on" } else { "off" }
-            )),
+            Call::LingerStatus => self.answer(
+                // What the system says after a request that failed differs from what it said
+                // before the request: the facts below show only once an enable was run.
+                if done("linger") {
+                    r#"{"ok":true,"linger":"on","recorded":true}"#
+                } else if done("linger-left-on") && self.calls().contains(&Call::LingerEnable) {
+                    // On, and this command's record of turning it on is not there.
+                    r#"{"ok":true,"linger":"on","recorded":false}"#
+                } else if done("linger-unknown") && self.calls().contains(&Call::LingerEnable) {
+                    r#"{"ok":true,"linger":"unknown","recorded":false}"#
+                } else {
+                    r#"{"ok":true,"linger":"off","recorded":false}"#
+                }
+                .to_owned(),
+            ),
             Call::LingerEnable => make("linger".to_owned()),
         }
     }
@@ -1308,6 +1322,83 @@ fn a_refusal_by_the_system_names_the_administrators_command() {
         )),
         "{:?}",
         stand.calls()
+    );
+}
+
+#[test]
+fn a_failed_enable_is_told_apart_from_a_refusal_by_what_the_system_says_after_it() {
+    let world = World::new();
+    let host = linux(&world, false, false);
+    for (fact, says) in [
+        ("linger-left-on", "no record that it turned it on"),
+        ("linger-unknown", "did not say whether lingering is on"),
+    ] {
+        let stand = Stand::new(Answers::Always(true))
+            .holding("boot")
+            .holding(fact)
+            .failing("kr host linger --enable");
+        let results = execute(
+            &host,
+            &only(&[Step::Linger], false),
+            &stand,
+            &mut Record::default(),
+        );
+        let linger = outcome(&results, Step::Linger);
+        assert!(linger.fails(), "{fact}: {linger:?}");
+        let said = linger.detail().expect("a detail").to_string();
+        assert!(said.contains(says), "{fact}: {said}");
+        assert!(
+            !said.contains("ask an administrator"),
+            "{fact}: it is not a refusal by the system: {said}"
+        );
+    }
+}
+
+#[test]
+fn a_boot_start_that_the_manager_does_not_say_is_enabled_is_asked_for_again() {
+    let world = World::new();
+    let host = linux(&world, false, false);
+    let held = |answers: Answers| {
+        Stand::new(answers)
+            .holding("keys-directory")
+            .holding("boot-unenabled")
+    };
+    // With the person's yes the boot command runs again, and lingering is not offered before it.
+    let stand = held(Answers::Always(true));
+    let results = execute(
+        &host,
+        &only(&[Step::Boot, Step::Linger], false),
+        &stand,
+        &mut Record::default(),
+    );
+    assert!(
+        stand.calls().contains(&Call::StartupBoot),
+        "the boot command runs again: {:?}",
+        stand.calls()
+    );
+    assert!(
+        matches!(outcome(&results, Step::Boot), Outcome::Done),
+        "{:?}",
+        outcome(&results, Step::Boot)
+    );
+    // With a bare return (and under `--yes`) nothing runs.
+    let stand = held(Answers::Defaults);
+    let results = execute(
+        &host,
+        &only(&[Step::Boot, Step::Linger], false),
+        &stand,
+        &mut Record::default(),
+    );
+    assert!(!stand.calls().contains(&Call::StartupBoot));
+    assert!(
+        matches!(outcome(&results, Step::Boot), Outcome::Declined),
+        "{:?}",
+        outcome(&results, Step::Boot)
+    );
+    assert!(
+        matches!(outcome(&results, Step::Linger), Outcome::NotNeeded),
+        "lingering is offered only after a true enable: {:?}",
+        outcome(&results, Step::Linger)
     );
 }
 

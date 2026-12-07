@@ -952,6 +952,9 @@ pub struct Inspection {
     pub recorded: bool,
     /// Whether the recorded unit carries the boot choice.
     pub boot: bool,
+    /// Whether the manager, asked now, says that the unit is enabled. Only asked where the boot
+    /// choice is recorded: a record alone says what was chosen, not what the manager holds.
+    pub boot_enabled: bool,
 }
 
 impl Inspection {
@@ -969,6 +972,7 @@ impl Inspection {
             .with("recorded", self.recorded);
         if self.boot {
             document.set("boot", true);
+            document.set("boot_enabled", self.boot_enabled);
         }
         document
     }
@@ -988,10 +992,16 @@ impl Inspection {
             .state
             .trouble(&self.said)
             .unwrap_or_else(|| shown!("defined in {}, which matches what kr wrote", self.said));
-        let boot = if self.boot {
-            " It is enabled, so the user's service manager starts it when that manager starts."
-        } else {
-            ""
+        let boot = match (self.boot, self.boot_enabled) {
+            (true, true) => {
+                " It is enabled, so the user's service manager starts it when that manager starts."
+            }
+            (true, false) => {
+                " The boot start is chosen, but the manager does not say that the unit is enabled, \
+                 so nothing starts it when the manager starts; kr host startup --set service \
+                 --boot enables it."
+            }
+            (false, _) => "",
         };
         shown!(
             "{} starts {}; {}{}",
@@ -1034,6 +1044,13 @@ pub fn inspect(
         .as_ref()
         .map_or_else(|| expected.path.clone(), |record| record.path.clone());
     let said = Place::recorded(&path, Some(&expected.path), environment).said();
+    // The manager is asked, once and within its bound, where the record has the boot choice.
+    #[cfg(target_os = "linux")]
+    let boot_enabled = record
+        .as_ref()
+        .is_some_and(|record| record.boots() && platform::enabled(record));
+    #[cfg(not(target_os = "linux"))]
+    let boot_enabled = false;
     Some(Ok(Inspection {
         manager: record.as_ref().map_or(manager, |record| record.manager),
         label: label(environment),
@@ -1045,6 +1062,7 @@ pub fn inspect(
         path,
         recorded: record.is_some(),
         boot: record.as_ref().is_some_and(Record::boots),
+        boot_enabled,
     }))
 }
 
@@ -3036,6 +3054,16 @@ mod platform {
             &shown!("systemctl --user enable {}", said),
         )
         .map(|_| ())
+    }
+
+    /// Whether the user manager says that the unit the record names is enabled: one bounded call,
+    /// and a manager that does not answer, or does not say `enabled`, is not taken to be enabled.
+    pub(super) fn enabled(record: &Record) -> bool {
+        succeeded(
+            &["is-enabled", &record.target()],
+            &shown!("systemctl --user is-enabled {}", record.target_said()),
+        )
+        .is_ok_and(|output| String::from_utf8_lossy(&output.stdout).trim() == "enabled")
     }
 
     /// Has the user manager read its units again, after the link [`enable`] made was removed. The
