@@ -26,7 +26,9 @@
 //! The daemon it defines is the `kr-controller` installed beside this command, told this
 //! installation's own runtime and state roots, working in the environment's state directory and
 //! writing to the same `controller.log` the standalone start's daemon writes to. The manager starts
-//! it only when asked, never at login and never again after it ends. It takes the environment's
+//! it when asked, and never again after it ends; on Linux a unit that carries the boot choice
+//! (`kr host startup --set service --boot`) also has the manager start it when the manager itself
+//! starts, at login or, where lingering is on, at boot. It takes the environment's
 //! singleton lock and advances its generation like any other daemon, and the manager starts one
 //! process for a job however many commands ask at once, so several first commands meet one daemon.
 //!
@@ -49,8 +51,11 @@
 //! flags, started as the file says. Whatever else a drop-in sets, such as the daemon's environment
 //! or limits, is the host's and the person's.
 //!
-//! kr never ends a daemon, and never asks a manager to: it loads a definition and asks for a start,
-//! and nothing else. A manager holding another form of the job, or another definition under its
+//! kr never ends a daemon, and never asks a manager to: it loads a definition, asks for a start and,
+//! for the boot choice, has the unit enabled and takes that back by removing the one link the
+//! enable made, and nothing else. The unit ends the daemon alone when it stops or restarts
+//! (`KillMode=process`): a worker in the unit's own control group keeps running. A manager holding
+//! another form of the job, or another definition under its
 //! label, is named with its remedy, `launchctl bootout` or the drop-ins to look in, which is the
 //! person's to apply. Removing a definition leaves a running daemon running: launchd keeps its job
 //! until its domain ends, and the user manager keeps a running unit whose file has gone until it

@@ -10,7 +10,7 @@ use std::path::Path;
 use kr_client::shown::Shown;
 
 use super::plan::{Outcome, Plan, Step};
-use super::steps::{Call, Host, Surface, act, goes_ahead};
+use super::steps::{Call, Host, Surface, goes_ahead};
 
 /// What setup reads of the machine and the way the person is connected to it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,5 +144,13 @@ pub(super) fn start_daemon(host: &Host, plan: &Plan, surface: &dyn Surface) -> O
     if !goes_ahead(Step::Start, plan, surface, &question) {
         return Outcome::Declined;
     }
-    act(surface, &Call::Restart)
+    if surface.invoke(&Call::Restart).ok {
+        Outcome::Done
+    } else {
+        Outcome::Failed(Shown::said(
+            "`kr host restart` did not finish, so no daemon runs now; the sessions that were \
+             running keep running, and `kr new` starts a daemon; run `kr host restart` yourself \
+             to see why",
+        ))
+    }
 }

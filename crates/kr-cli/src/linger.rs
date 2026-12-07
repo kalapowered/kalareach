@@ -480,6 +480,17 @@ pub fn recorded(paths: &HostPaths, uid: u32) -> bool {
     fits(paths, uid, &login_folder())
 }
 
+/// Whether the record that this command turned lingering on is in `state_root`. `kr host startup
+/// --clear` says so, since taking the boot start back leaves lingering as it is.
+#[must_use]
+pub fn has_record(state_root: &Path) -> bool {
+    kr_ipc::paths::read_owner_only_file(&state_root.join(MARKER_FILE), MARKER_LIMIT)
+        .ok()
+        .flatten()
+        .and_then(|bytes| Identity::parse(&bytes))
+        .is_some()
+}
+
 fn write_marker(paths: &HostPaths, identity: Identity) -> std::result::Result<(), Shown> {
     kr_ipc::paths::create_dir_all_owner_only(paths.state_root())
         .map_err(|error| Shown::io(&error))?;
