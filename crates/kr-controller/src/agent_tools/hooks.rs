@@ -2,10 +2,11 @@
 //!
 //! An agent runs a command at its own events. This host adds ONE element for each event of
 //! `CLAUDE_CODE_EVENTS` to the person's settings file, and each element runs `kr agent hook`
-//! through one fixed shell line (`COMMAND_FORM`). The line names the absolute stable path of `kr`
-//! and maps every failure of the program, and a program that is not there or is an older release
-//! that does not know the subcommand, to exit 0, so that no agent reads a failure of this host as a
-//! request to block what it was doing. The line is a stable interface: it lives in the person's
+//! through one fixed shell line (`COMMAND_FORM`). The line names the absolute stable path of `kr`,
+//! discards what the program prints, prints the fixed text `{}` and exits 0, whatever the program
+//! did and also where it is not there or is an older release that does not know the subcommand,
+//! so that no agent reads a failure or a word of this host as a request to block, allow or answer
+//! what it was doing. The line is a stable interface: it lives in the person's
 //! own file, so a later release finds its older elements by the digest it recorded and replaces
 //! them in place.
 //!
@@ -56,9 +57,14 @@ const CLAUDE_CODE_EVENTS: &[(&str, u32)] = &[
 
 /// The line each element runs, with the absolute path of `kr` and the agent's word filled in.
 ///
-/// An absolute shell path, the absolute stable path of `kr`, no word taken from the environment,
-/// and exit 0 whatever the program does. This text is written into files this host does not own.
-const COMMAND_FORM: &str = "/bin/sh -c \"'{program}' agent hook {agent} 2>/dev/null || exit 0\"";
+/// An absolute shell path, the absolute stable path of `kr`, no word taken from the environment.
+/// The program's output and error stream go to `/dev/null`, so nothing it prints reaches the agent:
+/// an agent reads what a hook prints at a prompt's submit as context and at a permission request,
+/// an elicitation and a turn's end as an answer. The line prints the fixed text `{}` itself, with
+/// its own error stream closed, and ends with `exit 0` whatever the program did. This text is
+/// written into files this host does not own.
+const COMMAND_FORM: &str =
+    "/bin/sh -c \"'{program}' agent hook {agent} >/dev/null 2>&1; echo '{}' 2>/dev/null; exit 0\"";
 
 /// The characters a program path may hold in the line: none that a shell reads as more than itself.
 const PATH_CHARACTERS: &str = "/._+@ -";

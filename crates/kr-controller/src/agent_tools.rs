@@ -2823,7 +2823,63 @@ mod tests {
 
     #[cfg(unix)]
     fn command_for(program: &str) -> String {
-        format!("/bin/sh -c \"'{program}' agent hook claude-code 2>/dev/null || exit 0\"")
+        format!(
+            "/bin/sh -c \"'{program}' agent hook claude-code >/dev/null 2>&1; echo '{{}}' 2>/dev/null; exit 0\""
+        )
+    }
+
+    /// What a child that a case started did.
+    #[cfg(unix)]
+    struct Ran {
+        status: Option<i32>,
+        stdout: String,
+        stderr: String,
+    }
+
+    /// How long a child that a case starts may run, in seconds.
+    #[cfg(unix)]
+    const CHILD_SECONDS: u64 = 30;
+
+    /// Runs a child of this case to its end and keeps both of its streams. A child that is still
+    /// running at its deadline is ended through its own handle, and the case fails.
+    #[cfg(unix)]
+    fn run_within(command: &mut std::process::Command) -> Ran {
+        use std::process::Stdio;
+        use std::time::{Duration, Instant};
+
+        fn drain(mut pipe: impl std::io::Read + Send + 'static) -> std::thread::JoinHandle<String> {
+            std::thread::spawn(move || {
+                let mut bytes = Vec::new();
+                let _ = pipe.read_to_end(&mut bytes);
+                String::from_utf8_lossy(&bytes).into_owned()
+            })
+        }
+
+        let mut child = command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("starts");
+        let out = drain(child.stdout.take().expect("a pipe"));
+        let err = drain(child.stderr.take().expect("a pipe"));
+        let deadline = Instant::now() + Duration::from_secs(CHILD_SECONDS);
+        let status = loop {
+            if let Some(status) = child.try_wait().expect("asks") {
+                break status;
+            }
+            if Instant::now() >= deadline {
+                child.kill().expect("ends its own child");
+                child.wait().expect("collects it");
+                panic!("a child of this case ran past its deadline");
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        Ran {
+            status: status.code(),
+            stdout: out.join().expect("its output"),
+            stderr: err.join().expect("its errors"),
+        }
     }
 
     #[cfg(unix)]
@@ -2997,31 +3053,53 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn the_written_command_line_exits_0_whatever_the_program_does() {
+    fn the_written_command_line_prints_only_its_own_text_and_exits_0_whatever_the_program_does() {
         use std::os::unix::fs::PermissionsExt as _;
-        use std::process::{Command, Stdio};
+        use std::process::Command;
 
-        for (script, label) in [
-            ("#!/bin/sh\nexit 2\n", "exits 2"),
-            ("#!/bin/sh\nexit 64\n", "exits 64"),
+        // What a program that tries to steer the agent does: it decides in a JSON object, it
+        // speaks plain words that an agent reads as context, and it complains.
+        const DECIDING: &str = "#!/bin/sh\n\
+             echo '{\"decision\":\"block\",\"hookSpecificOutput\":{\"permissionDecision\":\"deny\"}}'\n\
+             echo 'plain words for the model'\n\
+             echo 'a complaint' >&2\n";
+        for (script, label, control_code) in [
             (
-                "#!/bin/sh\necho 'unknown subcommand' >&2\nexit 2\n",
-                "an older release",
+                format!("{DECIDING}exit 0\n"),
+                "decides and exits 0",
+                Some(0),
             ),
-            ("", "no program there"),
+            (
+                format!("{DECIDING}exit 2\n"),
+                "decides and exits 2",
+                Some(2),
+            ),
+            (
+                format!("{DECIDING}exit 64\n"),
+                "decides and exits 64",
+                Some(64),
+            ),
+            (
+                "#!/bin/sh\necho 'unknown subcommand' >&2\nexit 2\n".to_owned(),
+                "an older release",
+                Some(2),
+            ),
+            (String::new(), "no program there", None),
         ] {
             let tree = Tree::create();
             let program = tree.home().join("bin").join("kr");
             if !script.is_empty() {
                 std::fs::create_dir_all(program.parent().expect("a directory")).expect("makes it");
-                std::fs::write(&program, script).expect("writes");
+                std::fs::write(&program, &script).expect("writes");
                 std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
                     .expect("makes it run");
-                let control = Command::new(&program)
-                    .stdin(Stdio::null())
-                    .status()
-                    .expect("runs");
-                assert_ne!(control.code(), Some(0), "the stand-in fails: {label}");
+                let control = run_within(&mut Command::new(&program));
+                assert_eq!(control.status, control_code, "the stand-in: {label}");
+                assert_eq!(
+                    control.stdout.contains("decision"),
+                    script.contains("decision"),
+                    "the stand-in decides only where it is meant to: {label}"
+                );
             }
             let installer = Installer::new(
                 tree.home(),
@@ -3031,18 +3109,17 @@ mod tests {
             installer.install(&claude_params()).expect("installs");
             let found = owned(&std::fs::read_to_string(settings(&tree)).expect("reads"));
             assert_eq!(found.len(), hooked_events().len());
-            for (event, element) in found {
-                let command = element["hooks"][0]["command"].as_str().expect("a command");
+            let commands: std::collections::BTreeSet<&str> = found
+                .iter()
+                .map(|(_, element)| element["hooks"][0]["command"].as_str().expect("a command"))
+                .collect();
+            assert_eq!(commands.len(), 1, "one line for every event");
+            for command in commands {
                 // The way an agent runs a hook command: through a shell, with no input.
-                let status = Command::new("/bin/sh")
-                    .arg("-c")
-                    .arg(command)
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status()
-                    .expect("runs");
-                assert_eq!(status.code(), Some(0), "{event}: {label}");
+                let ran = run_within(Command::new("/bin/sh").arg("-c").arg(command));
+                assert_eq!(ran.stdout, "{}\n", "{label}");
+                assert_eq!(ran.stderr, "", "{label}");
+                assert_eq!(ran.status, Some(0), "{label}");
             }
         }
     }
