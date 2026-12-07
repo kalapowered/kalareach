@@ -1670,10 +1670,11 @@ pub enum HostCommand {
     /// Confirm, as the person at this machine, the policy this host holds after it found that
     /// policy restored from an earlier state.
     Policy(PolicyArguments),
-    /// Remove what this host added: the login item, the service definition, the shell entry, the
-    /// search path entry, the contact skill entries, the terminal profile and the release store.
-    /// Without `--yes` it shows the plan and changes nothing. It leaves the state directory unless
-    /// `--purge` is given.
+    /// Take this host out of the system and stop its daemon: the login item, the service
+    /// definition, the shell entry, the search path entry and the terminal profile. Without `--yes`
+    /// it shows the plan and changes nothing. It deletes no folder: it lists the programs and the
+    /// data that stay, with the command that removes each, and you run those. It does not remove
+    /// the agents' hook entries.
     Uninstall(UninstallArguments),
 }
 
@@ -1703,12 +1704,6 @@ pub struct UninstallArguments {
     /// End the live sessions first. Without it, live sessions stop the removal.
     #[arg(long)]
     pub end_sessions: bool,
-    /// Also delete the state and runtime folders of each environment, which the command lists by
-    /// path before you type the word `purge`. The host's pairings and the keys it keeps in a
-    /// folder go with them. The system's key store is not touched: the command says what may stay
-    /// in it and how to remove it.
-    #[arg(long)]
-    pub purge: bool,
 }
 
 /// `kr host policy`.
