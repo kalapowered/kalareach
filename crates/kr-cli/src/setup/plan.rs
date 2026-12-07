@@ -317,6 +317,9 @@ pub enum Loaded {
     Found(Record),
     /// A record that a newer `kr` wrote, with its version: setup does not rewrite it.
     Newer(u32),
+    /// A record larger than setup reads, and why it is left: its version cannot be read, so it can
+    /// be a newer one, and setup does not use or rewrite it.
+    Large(Shown),
     /// A record that cannot be used, and why: setup treats it as absent.
     Damaged(Shown),
 }
@@ -380,7 +383,11 @@ impl Record {
             Err(error) => return damaged(Shown::io(&error)),
         };
         if bytes.len() as u64 > RECORD_LIMIT {
-            return damaged(Shown::said("it is too large"));
+            return Loaded::Large(shown!(
+                "the setup record {} is larger than {} bytes, so setup cannot tell which kr wrote it; it does not use or change it",
+                Shown::root(&path),
+                RECORD_LIMIT
+            ));
         }
         let Ok(header) = serde_json::from_slice::<Header>(&bytes) else {
             return damaged(Shown::said("it is not a setup record"));
@@ -435,18 +442,34 @@ impl Record {
     }
 
     /// Keeps the record where this run changed something that it records and the record holds
-    /// something that `baseline`, the record that this run read, did not. A run in which no step
-    /// ran by a yes, or one that has nothing new to keep, writes nothing, not even the directory:
-    /// `acted` says whether a step ran (see [`acted`]).
+    /// something that the one this run read, `read`, did not. A run in which no step ran by a yes,
+    /// or one that has nothing new to keep, writes nothing, not even the directory: `acted` says
+    /// whether a step ran (see [`acted`]). A record that a newer `kr` wrote, or that is too large
+    /// to read, is never replaced.
     ///
     /// # Errors
     ///
     /// Says that the record could not be written, as [`Self::write`] does.
-    pub fn keep(&self, baseline: &Self, state_root: &Path, acted: bool) -> Result<Wrote, Shown> {
+    pub fn keep(&self, read: &Loaded, state_root: &Path, acted: bool) -> Result<Wrote, Shown> {
+        let none = Self::default();
+        let baseline = match read {
+            Loaded::Newer(_) | Loaded::Large(_) => return Ok(Wrote::Unchanged),
+            Loaded::Found(record) => record,
+            Loaded::Absent | Loaded::Damaged(_) => &none,
+        };
         if !acted || self == baseline {
             Ok(Wrote::Unchanged)
         } else {
             self.write(state_root).map(Wrote::Written)
+        }
+    }
+
+    /// The record that a run starts from, given what reading found: the one read, or none.
+    #[must_use]
+    pub fn start_from(read: &Loaded) -> Self {
+        match read {
+            Loaded::Found(record) => record.clone(),
+            _ => Self::default(),
         }
     }
 
