@@ -2649,6 +2649,7 @@ fn an_update_change_writes_the_whole_section_and_clearing_it_lets_the_level_fall
     let chosen = Change::Updates(UpdatesSelection {
         policy: Nullable::some(UpdatePolicy::Automatic),
         source: Nullable::some(SOURCE.to_owned()),
+        check: Nullable::null(),
     });
     assert_eq!(chosen.key(), "updates");
     assert_eq!(chosen.effect(), ValueEffect::NextStart);
@@ -2695,6 +2696,7 @@ fn an_update_change_writes_the_whole_section_and_clearing_it_lets_the_level_fall
     let no_source = Change::Updates(UpdatesSelection {
         policy: Nullable::some(UpdatePolicy::Automatic),
         source: Nullable::null(),
+        check: Nullable::null(),
     });
     let Err(EditRefused::Invalid(sentences)) = edit_in(&loaded, &no_source, &THIS_RELEASE) else {
         panic!("automatic with no source is refused");
@@ -2793,5 +2795,61 @@ fn the_update_policy_and_source_are_reported_and_exported_as_selections() {
     assert_eq!(
         value("updates.source"),
         format!("[location withheld, {} bytes]", SOURCE.len())
+    );
+}
+
+/// The daily read of the update pointer is on unless the updates section says `off`. A document
+/// that states only that member is a document of level 10, reads back as it was written, is as
+/// strict as the rest of the section, and reports the member as a selection of its own.
+#[test]
+fn the_daily_read_of_the_update_pointer_is_on_unless_the_document_says_off() {
+    use crate::hostinfo::configuration::{UPDATES_CHECK, UpdateCheck, ValueSource, selection_rows};
+
+    let mut off = ConfigurationDocument::empty();
+    assert!(off.updates.check_is_on(), "an absent member is on");
+    off.updates.check = Nullable::some(UpdateCheck::Off);
+    assert!(!off.updates.check_is_on());
+    let written = contents_in(&off, &THIS_RELEASE);
+    assert_eq!(json(&written)["level"], 10, "{written}");
+    assert_eq!(json(&written)["updates"]["check"], "off", "{written}");
+    assert!(
+        json(&written)["updates"].get("policy").is_none()
+            || json(&written)["updates"]["policy"].is_null(),
+        "{written}"
+    );
+    let loaded = load_in(Some(written.as_bytes()), &THIS_RELEASE);
+    assert_eq!(loaded.status.state, DocumentState::Loaded, "{written}");
+    assert_eq!(
+        loaded.document.expect("used").updates.check,
+        off.updates.check
+    );
+
+    let daily = r#"{"version": 4, "level": 10, "updates": {"check": "daily"}}"#;
+    let loaded = load_in(Some(daily.as_bytes()), &THIS_RELEASE);
+    assert_eq!(loaded.status.state, DocumentState::Loaded, "{daily}");
+    assert!(loaded.document.expect("used").updates.check_is_on());
+    for stray in [
+        r#"{"version": 4, "level": 10, "updates": {"check": "weekly"}}"#,
+        r#"{"version": 4, "level": 10, "updates": {"check": true}}"#,
+    ] {
+        assert_eq!(
+            load_in(Some(stray.as_bytes()), &THIS_RELEASE).status.state,
+            DocumentState::Invalid,
+            "{stray}"
+        );
+    }
+
+    let origin = "/home/someone/.config/kalareach/config.json";
+    let reported = |document: Option<&ConfigurationDocument>| {
+        selection_rows(document, origin)
+            .into_iter()
+            .find(|row| row.key == UPDATES_CHECK.key)
+            .map(|row| (row.value().to_owned(), row.source))
+            .expect("the row")
+    };
+    assert_eq!(reported(None), ("daily".to_owned(), ValueSource::Default));
+    assert_eq!(
+        reported(Some(&off)),
+        ("off".to_owned(), ValueSource::HostConfiguration)
     );
 }
