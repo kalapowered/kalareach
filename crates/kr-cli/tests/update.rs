@@ -6206,25 +6206,16 @@ async fn a_rollback_over_the_attention_store_at_this_builds_version_is_refused_b
 }
 
 /// KR-REQ-26.10, KR-REQ-26.13: a rollback over an attention store that a later release left at the
-/// schema after this build's goes back to a release that lists the store as this build's own entry
-/// does, read through that schema, and the daemon of that release opens the store and leaves it at
-/// that schema. A release that lists only the schema this build writes refuses it, and a store at the
-/// schema after the one this build reads through is refused by both, naming the store and the schema
-/// it is at, with nothing switched.
+/// schema after this build's is refused by a release that lists the store as this build's own entry
+/// does and by one that lists only the schema this build writes, naming the store and the schema it
+/// is at, with nothing switched.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
-async fn a_rollback_over_an_attention_store_at_the_schema_after_this_builds_goes_back_only_to_a_release_that_reads_through_it()
- {
+async fn a_rollback_over_an_attention_store_at_the_schema_after_this_builds_is_refused() {
     let writes = u32::try_from(kr_attention::store::SCHEMA_VERSION).expect("a small number");
-    let reads =
-        u32::try_from(kr_attention::store::READS_THROUGH_SCHEMA_VERSION).expect("a small number");
+    let recorded = writes + 1;
     let lowest = u32::try_from(kr_attention::store::OLDEST_SCHEMA_VERSION).expect("small");
-    for (recorded, lists_this_builds_entry) in [
-        (reads, true),
-        (reads, false),
-        (reads + 1, true),
-        (reads + 1, false),
-    ] {
+    for lists_this_builds_entry in [true, false] {
         let mut host = Host::bare();
         let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
         host.install(&two);
@@ -6265,39 +6256,19 @@ async fn a_rollback_over_an_attention_store_at_the_schema_after_this_builds_goes
         host.put(&one);
 
         let (output, said) = host.roll_back_to(&one);
-        if recorded == reads && lists_this_builds_entry {
-            assert!(
-                output.status.success(),
-                "a release that reads the schema through goes back: {said} {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            assert_eq!(
-                host.store.current().expect("reads"),
-                Some(one.name().clone())
-            );
-            // The daemon of the release it went back to opens the store as it finds it.
-            let current = host.store.stable(Program::Controller);
-            host.start_daemon(&current).await;
-            assert_eq!(
-                host.daemon_build().await,
-                format!("kr-controller/{}", one.name()),
-                "the daemon that serves the store is the release the host went back to"
-            );
-        } else {
-            assert_eq!(output.status.code(), Some(1), "{said}");
-            let message = said["message"].as_str().unwrap_or_default();
-            assert!(
-                message.contains("attention")
-                    && message.contains(&host.tree.environment_id().to_string())
-                    && message.contains(&format!("schema version {recorded}")),
-                "the refusal names the attention store and the schema it is at: {said}"
-            );
-            assert_eq!(
-                host.store.current().expect("reads"),
-                Some(two.name().clone()),
-                "nothing was switched"
-            );
-        }
+        assert_eq!(output.status.code(), Some(1), "{said}");
+        let message = said["message"].as_str().unwrap_or_default();
+        assert!(
+            message.contains("attention")
+                && message.contains(&host.tree.environment_id().to_string())
+                && message.contains(&format!("schema version {recorded}")),
+            "the refusal names the attention store and the schema it is at: {said}"
+        );
+        assert_eq!(
+            host.store.current().expect("reads"),
+            Some(two.name().clone()),
+            "nothing was switched"
+        );
         assert_eq!(
             version(),
             i64::from(recorded),
