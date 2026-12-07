@@ -47,6 +47,14 @@ function shot(name: string): string {
   return screenshotPath(`kr-first-run-${name}-${test.info().project.name}`)
 }
 
+/** A picture of the screen once its own arrival has finished, not of its first frame. */
+async function picture(page: Page, name: string): Promise<void> {
+  await page.evaluate(() =>
+    Promise.all(document.getAnimations().map((animation) => animation.finished)).then(() => undefined)
+  )
+  await page.screenshot({ path: shot(name) })
+}
+
 for (const surface of ['ios', 'android'] as const) {
   for (const [size, ratio] of [
     ['the default text size', 1],
@@ -68,7 +76,7 @@ for (const surface of ['ios', 'android'] as const) {
           const box = await page.getByRole('button', { name, exact: true }).boundingBox()
           expect(box?.height ?? 0, `${name} is a finger tall`).toBeGreaterThanOrEqual(TARGET[surface] - 1)
         }
-        await page.screenshot({ path: shot(`pair-${label}`) })
+        await picture(page, `pair-${label}`)
         expect(await overrunning(page, '.first-run-page')).toEqual([])
       })
 
@@ -89,7 +97,7 @@ for (const surface of ['ios', 'android'] as const) {
         })
         await expect(page.getByRole('heading', { name: 'Check the value' })).toBeVisible()
         await expect(page.getByTestId('verification-value')).toBeVisible()
-        await page.screenshot({ path: shot(`value-${label}`) })
+        await picture(page, `value-${label}`)
         expect(await overrunning(page, '.first-run-page'), 'the value runs past no edge').toEqual([])
 
         await page.evaluate((host) => {
@@ -103,7 +111,7 @@ for (const surface of ['ios', 'android'] as const) {
         }, STUDIO)
         await expect(page.getByRole('heading', { name: 'Paired with studio' })).toBeVisible()
         await expect(page.locator('.m-shell')).toHaveCount(0)
-        await page.screenshot({ path: shot(`paired-${label}`) })
+        await picture(page, `paired-${label}`)
         await page.getByRole('button', { name: 'Continue', exact: true }).click()
 
         await expect(page.getByRole('heading', { name: 'Tell me when an agent needs me' })).toBeVisible()
@@ -111,7 +119,7 @@ for (const surface of ['ios', 'android'] as const) {
           const box = await page.getByRole('button', { name, exact: true }).boundingBox()
           expect(box?.height ?? 0, `${name} is a finger tall`).toBeGreaterThanOrEqual(TARGET[surface] - 1)
         }
-        await page.screenshot({ path: shot(`notify-${label}`) })
+        await picture(page, `notify-${label}`)
         expect(await overrunning(page, '.first-run-page')).toEqual([])
 
         await page.getByRole('button', { name: 'Not now', exact: true }).click()
@@ -127,5 +135,5 @@ test('in the dark, the first launch keeps its words and its controls', async ({ 
   await page.goto('/harness.html?surface=ios&first_run=1&scan=both')
   await expect(page.getByRole('heading', { name: 'Pair your computer' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Scan code', exact: true })).toBeVisible()
-  await page.screenshot({ path: shot('pair-dark') })
+  await picture(page, 'pair-dark')
 })
