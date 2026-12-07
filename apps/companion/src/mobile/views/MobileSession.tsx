@@ -115,6 +115,7 @@ import { leftBlankOnPhone, stretchesOf, styleOf } from '../../terminal/cells'
 import { selectionRule } from '../../terminal/frame'
 import { cellUnder, dragRows, heldTurns, type TerminalCell } from '../../terminal/input'
 import {
+  ASKING,
   ATTACHING,
   modeOf,
   noteWords,
@@ -1146,8 +1147,7 @@ export function MobileSession({
   const waiting = unresolved(mine).filter(awaitsHost)
   const emptyDraft = draft.state === 'bound' && draft.text.trim().length === 0 && draft.attachments.length === 0
   // Why the agent cannot take a message at all comes first, for every draft, an empty one included:
-  // a tied agent's notice is the reason Send cannot work. The draft's own words follow it, except
-  // an empty draft's, where Send stands disabled beside the field.
+  // a tied agent's notice is the reason Send cannot work. The draft's own words follow it.
   // While the field is the program's keyboard the draft waits for control to end: nothing is said.
   const hints: readonly string[] = typingToProgram
     ? []
@@ -1155,15 +1155,26 @@ export function MobileSession({
       ? ['Nothing more can be sent to this session from here.']
       : waiting.length > 0
         ? [unconfirmedWords(waiting.length)]
-        : [submitOffer.offered ? null : submitOffer.reason, emptyDraft ? null : notSubmittableBecause(draft, carriesFiles, connected !== false)].filter(
+        : [submitOffer.offered ? null : submitOffer.reason, notSubmittableBecause(draft, carriesFiles, connected !== false)].filter(
             (each): each is string => each !== null
           )
+  // Which of the hints is the draft's own words, the last one when it is there.
+  const ownIndex =
+    typingToProgram || over || waiting.length > 0 || notSubmittableBecause(draft, carriesFiles, connected !== false) === null
+      ? -1
+      : hints.length - 1
   const whyIds = hints.map((_, index) => (index === 0 ? `composer-why-${sessionId}` : `composer-why-draft-${sessionId}`))
   const describedBy = whyIds.length > 0 ? whyIds.join(' ') : undefined
   const reason = (
     <>
       {hints.map((words, index) => (
-        <p className="m-hint" id={whyIds[index]} key={whyIds[index]}>
+        // An empty draft's own words are for a screen reader: Send stands disabled beside the field,
+        // and the field's placeholder is all a person who sees it needs.
+        <p
+          className={emptyDraft && index === ownIndex ? 'visually-hidden' : 'm-hint'}
+          id={whyIds[index]}
+          key={whyIds[index]}
+        >
           {words}
         </p>
       ))}
@@ -1195,7 +1206,7 @@ export function MobileSession({
     <textarea
       id={`composer-${sessionId}`}
       value={draft.text}
-      placeholder="Message this session"
+      placeholder={commands.length > 0 ? 'Message this session, or type / for a command' : 'Message this session'}
       aria-describedby={describedBy}
       // The list of commands stands before the field in the reading order, so the field names it
       // while it shows. A textbox takes no aria-expanded: the status above the list says it opened.
@@ -1342,7 +1353,7 @@ export function MobileSession({
   const controlReason = cannotControl
     ? 'This session does not let you type into the terminal.'
     : control?.state === 'taking'
-      ? 'Asking for control…'
+      ? ASKING
       : controlling
         ? 'Your keys go to the terminal.'
         : (control?.ended ?? 'Viewing only. Turn this on to type.')
@@ -1361,6 +1372,19 @@ export function MobileSession({
     >
       <div>
         <BannerStack>
+        <StandingBanner
+          record={opened}
+          screen={sessionRef}
+          target={target}
+          settled={`${terminal?.state ?? ''}|${control?.state ?? ''}|${String(canControl)}`}
+          onBack={onBack}
+          onRetry={() => {
+            // The banner goes with the retry, and the focus that was on it goes to the pane: a keyboard
+            // is not left on a button that is no longer there.
+            retry()
+            paneRef.current?.focus({ preventScroll: true })
+          }}
+        />
         {lifecycle.banner ? (
           <Banner
             tone={lifecycle.banner.tone}
@@ -1377,19 +1401,6 @@ export function MobileSession({
           />
         ) : null}
         {contact ? <Banner tone={contact.tone} title={contact.title} detail={contact.detail} /> : null}
-        <StandingBanner
-          record={opened}
-          screen={sessionRef}
-          target={target}
-          settled={`${terminal?.state ?? ''}|${control?.state ?? ''}|${String(canControl)}`}
-          onBack={onBack}
-          onRetry={() => {
-            // The banner goes with the retry, and the focus that was on it goes to the pane: a keyboard
-            // is not left on a button that is no longer there.
-            retry()
-            paneRef.current?.focus({ preventScroll: true })
-          }}
-        />
         {draftsStatus !== 'memory-only' && draftsProblem === null && lifecycle.durable ? null : (
           <Banner
             tone="warning"

@@ -8,7 +8,8 @@
 
 /*
  * At most one notice shows, in one line; the control beside it shows the rest, each in full. A notice
- * that is not shown is only out of sight: it is still in the page and its words were announced.
+ * that is not shown is only out of sight: it is still in the page and its words were announced. The
+ * stack marks each notice after the first that has something to show.
  */
 .ms-banners {
   display: grid;
@@ -23,7 +24,7 @@
   min-inline-size: 0;
 }
 
-.ms-banners:not([data-open]) .ms-banners-list > :nth-child(n + 2) {
+.ms-banners:not([data-open]) .ms-banners-list > [data-rest] {
   display: none;
 }
 
@@ -66,6 +67,18 @@
   overflow: visible;
   scroll-snap-type: none;
   min-block-size: 0;
+}
+
+/*
+ * The composer is its line, with the reason sending is held back above it. It scrolls when it holds
+ * more than the room it has, from its top, so the line stays in view and what is under it goes out
+ * of view first. Its room is never less than the line, with the lift over a keyboard added.
+ */
+.m-session[data-pane='semantic'] > .m-composer.ms-composer {
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  box-sizing: content-box;
+  min-block-size: max(var(--target), calc(var(--field-size) * var(--field-leading) + 2 * var(--gap-2) + 2px));
 }
 
 .ms-composer-line {
