@@ -101,10 +101,13 @@ describe('the sync service setting', () => {
         <MobileApp surface="ios" storage={null} />
       </AppProvider>
     )
-    await person.click(await screen.findByRole('button', { name: /^Account/ }))
-    const account = await screen.findByTestId('mobile-account')
-    expect(await within(account).findByTestId('sync-service')).toHaveTextContent('reach.kala.to')
-    expect(within(account).queryByTestId('recovery')).toBeNull()
+    await person.click(await screen.findByRole('button', { name: 'Settings' }))
+    const sheet = await screen.findByRole('dialog', { name: 'Settings' })
+    await person.click(within(sheet).getByRole('button', { name: 'Advanced' }))
+    await person.click(within(sheet).getByRole('button', { name: 'Sync service' }))
+    const page = await screen.findByTestId('sync-service')
+    expect(await within(page).findByTestId('sync-service-address')).toHaveTextContent('reach.kala.to')
+    expect(screen.queryByTestId('recovery')).toBeNull()
   })
 })
 
