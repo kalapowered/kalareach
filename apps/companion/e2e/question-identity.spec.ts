@@ -37,12 +37,14 @@ for (const surface of ['ios', 'android'] as const) {
       const asker = page.getByTestId('question-asker').first()
       await expect(asker).toBeVisible()
 
-      // The identity is the executable the worker verified and its process, and only that.
+      // The line under the question names the executable the worker verified, and only that.
       await expect(asker.locator('strong')).toHaveText('claude')
-      await expect(asker).toContainText('process 4242')
-      await expect(page.getByTestId('question-asker-path').first()).toHaveText('/usr/local/bin/claude')
       // The label is the program's own words, said to be unverified, and sits after the identity.
       await expect(asker).toContainText(`calls itself “${IMITATION}” (not verified)`)
+      // The process and the path are one tap away, behind Details.
+      await page.getByTestId('question').first().getByText('Details').click()
+      await expect(page.getByTestId('question-asker-process').first()).toHaveText('process 4242')
+      await expect(page.getByTestId('question-asker-path').first()).toHaveText('/usr/local/bin/claude')
       const identity = await asker.locator('strong').textContent()
       expect(identity).not.toContain('KalaReach')
       await page.screenshot({

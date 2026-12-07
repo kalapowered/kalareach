@@ -140,6 +140,10 @@ function start(
       <MobileApp surface="ios" storage={null} />
     </AppProvider>
   )
+  // The inbox opens on what waits for the person; these cases are about every kind it holds.
+  act(() => {
+    screen.getByRole('button', { name: 'All' }).click()
+  })
   return { controls, port }
 }
 

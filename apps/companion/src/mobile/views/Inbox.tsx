@@ -13,17 +13,18 @@
  * a host was last read to hold stays while contact with it is out, said to be from that read. A row
  * of another host is answered or opened by taking that host into use first.
  *
- * An approval is answered here rather than three screens away, because answering it is why the
- * person picked up the phone. The sheet lists what the session's agent is waiting for, with the
- * decisions its decoder offered, and each control commits on a completed action, so a pocket press
- * decides nothing.
+ * What waits for the person comes first, as cards with one control, Review. Nothing is answered in
+ * the list, which is read again while it is shown: a card that moved under the thumb could put the
+ * wrong request under it. Review opens one sheet that holds one request, with the decisions its
+ * decoder offered, and each control commits on a completed action, so a pocket press decides
+ * nothing. "All" adds every other kind, each in its own words and its own order.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import type { AttentionReadResult } from '@kalareach/protocol'
 
-import { Badge, Banner, Button, Sheet } from '../../components/ui'
+import { Badge, Banner, Button } from '../../components/ui'
 import { readOnCadence } from '../../app/cadence'
 import { useApp } from '../../app/state'
 import {
@@ -54,16 +55,24 @@ import {
   refusalTitle,
   refusalWords,
   type AttentionCounts,
-  type AttentionFilter,
   type HostedRow,
   type HostTag
 } from '../../model/attention'
+import { applicationName } from '../../model/describe'
 import { Confirmations } from '../../pairing/Confirmations'
-import { ApprovalRequests } from '../../views/Approvals'
-import { KeptAnswers, QuestionRequests } from '../../views/Questions'
+import { KeptAnswers } from '../../views/Questions'
 import { ask } from '../model/call'
 import { useOtherHosts } from '../model/hosts-inbox'
 import { useKeepPlace } from '../model/keep-place'
+import {
+  NeedsYouCard,
+  NeedsYouLine,
+  NothingWaits,
+  WorkingList,
+  type CardFacts,
+  type WorkingSession
+} from '../needs-you/cards'
+import { AnswerSheet } from '../needs-you/sheet'
 import { minimumTarget, type Surface } from '../platform'
 import { Offers } from './Offers'
 
@@ -74,17 +83,16 @@ function sentence(text: string): string {
   return /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`
 }
 
-const FILTERS: readonly { readonly id: AttentionFilter; readonly label: string }[] = [
-  { id: 'all', label: 'Everything' },
-  { id: 'pending_decision', label: 'Waiting for you' },
-  { id: 'failed_action', label: 'Failed' },
-  { id: 'unknown_result', label: 'Result unknown' },
-  { id: 'results_not_read', label: 'Results not read' },
-  { id: 'awaiting_review', label: 'To review' },
-  { id: 'disconnected', label: 'Out of contact' },
-  { id: 'automation_notice', label: 'Automation notices' },
-  { id: 'notice', label: 'Notices' }
+/** The two views of the place: what waits for the person, and everything the host holds. */
+type View = 'needs' | 'all'
+
+const VIEWS: readonly { readonly id: View; readonly label: string }[] = [
+  { id: 'needs', label: 'Needs you' },
+  { id: 'all', label: 'All' }
 ]
+
+/** At this many waiting items, or more, each is one line. */
+const COMPACT_FROM = 3
 
 /** The largest page of the inbox one read asks for. */
 const PAGE_ITEMS = '200'
@@ -112,6 +120,9 @@ interface Refusal {
 /** No session numbers: a row then says "A session". */
 const NO_NUMBERS: ReadonlyMap<string, string> = new Map()
 
+/** No session is known to be busy. */
+const NO_WORKING: readonly WorkingSession[] = []
+
 /** No counts. */
 const NOTHING: AttentionCounts = {
   pending_decision: 0,
@@ -130,12 +141,15 @@ export function Inbox({
   surface,
   onOpenSession,
   onOpenTerminal,
+  onOpenSessions,
   onCounts
 }: {
   readonly surface: Surface
   readonly onOpenSession: (sessionId: string) => void
   /** Opens a session on its terminal; given, an approval that cannot be answered here offers it. */
   readonly onOpenTerminal?: (sessionId: string) => void
+  /** Takes the person to the list of sessions; given, the quiet state offers it. */
+  readonly onOpenSessions?: () => void
   readonly onCounts?: (actionable: number) => void
 }): ReactNode {
   const { port, say } = useApp()
@@ -148,13 +162,17 @@ export function Inbox({
     readonly atMs: number
   } | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [chosen, setChosen] = useState<AttentionFilter>('all')
+  const [chosen, setChosen] = useState<View>('needs')
   const [open, setOpen] = useState<HostedRow | null>(null)
-  // Each session's display number, by its identifier, as the host in use listed them, under a key of
-  // their own: a failed or differently keyed read of them leaves the inbox as it is.
+  // Each session's display number, by its identifier, as the host in use listed them, and the
+  // program in its foreground where the host named one, under a key of their own: a failed or
+  // differently keyed read of them leaves the inbox as it is.
   const [numbers, setNumbers] = useState<{
     readonly key: ReadKey
     readonly named: ReadonlyMap<string, string>
+    readonly programs: ReadonlyMap<string, string>
+    /** The sessions whose summary says that an agent is busy. */
+    readonly working: readonly WorkingSession[]
   } | null>(null)
   const [nowMs, setNowMs] = useState(() => Date.now())
   const others = useOtherHosts()
@@ -214,9 +232,21 @@ export function Inbox({
             setNumbers(null)
             return true
           }
+          const programs = new Map<string, string>()
+          const working: WorkingSession[] = []
+          for (const session of answer.value.sessions) {
+            const program = applicationName(session)
+            if (program !== null) programs.set(session.session_id, program)
+            // "Working" is told only where the host's own summary says an agent is busy.
+            if (session.application_state === 'agent_busy' && session.state !== 'closed') {
+              working.push({ id: session.session_id, number: session.display_number, program })
+            }
+          }
           setNumbers({
             key: answer.key,
-            named: new Map(answer.value.sessions.map((session) => [session.session_id, session.display_number]))
+            named: new Map(answer.value.sessions.map((session) => [session.session_id, session.display_number])),
+            programs,
+            working
           })
           return false
         },
@@ -272,6 +302,10 @@ export function Inbox({
   const here = inbox !== null && latest !== null && holdsFor(inbox.key, latest) ? inbox : null
   const numbered: ReadonlyMap<string, string> =
     numbers !== null && latest !== null && holdsFor(numbers.key, latest) ? numbers.named : NO_NUMBERS
+  const programs: ReadonlyMap<string, string> =
+    numbers !== null && latest !== null && holdsFor(numbers.key, latest) ? numbers.programs : NO_NUMBERS
+  const working: readonly WorkingSession[] =
+    numbers !== null && latest !== null && holdsFor(numbers.key, latest) ? numbers.working : NO_WORKING
   // Only a paired host in use has a name and a row of contact: the host on this computer has none.
   const inUseName = latest?.host?.kind === 'paired' ? latest.host.name : null
   const several = others.contacts.length > 0 || (others.hosts?.length ?? 0) > 0
@@ -370,10 +404,15 @@ export function Inbox({
   }, [counts, onCounts])
 
   const notes = useMemo(() => (here ? inboxNotes(here.result) : []), [here])
-  const shown = chosen === 'all' ? hosted : hosted.filter((each) => each.row.kind === chosen)
-  const showContacts = chosen === 'all' || chosen === 'disconnected'
-  // A refusal is no kind of item, and it hides what the host holds from every filter, so it is
-  // told under every filter.
+  // What waits for the person comes first in both views, in the order the inbox keeps; every other
+  // kind is in "All", each in its own words.
+  const waiting = hosted.filter((each) => each.row.kind === 'pending_decision')
+  const rest = chosen === 'all' ? hosted.filter((each) => each.row.kind !== 'pending_decision') : []
+  // A host that does not answer is told in both views: "Nothing needs you" beside a host that
+  // cannot be reached would claim more than this phone knows.
+  const showContacts = contacts.length > 0
+  // A refusal is no kind of item, and it hides what the host holds from every view, so it is told
+  // in every view.
   const showRefusals = refusals.length > 0
   const whereOf = (entry: HostedRow): string => {
     const sessionId = entry.row.item.session_id
@@ -382,6 +421,26 @@ export function Inbox({
     const number = entry.numbers.get(sessionId)
     return `${named}${number === undefined ? 'A session' : `Session ${number}`}`
   }
+  // What a card, a line and the sheet say of one waiting item.
+  const factsOf = (entry: HostedRow): CardFacts => {
+    const sessionId = entry.row.item.session_id
+    const number = sessionId === null ? undefined : entry.numbers.get(sessionId)
+    return {
+      entry,
+      session: number === undefined ? 'A session' : `Session ${number}`,
+      where: whereOf(entry),
+      // Only the host in use names what runs in a session; another host gives its numbers alone.
+      agent: entry.host.reference === null && sessionId !== null ? (programs.get(sessionId) ?? null) : null,
+      computer: entry.host.name,
+      waitingMs: Math.max(0, nowMs - Number(entry.row.item.first_seen_ms))
+    }
+  }
+  const closeSheet = useCallback(() => {
+    setOpen(null)
+  }, [])
+  const answered = useCallback(() => {
+    again.current()
+  }, [])
   // A row of another host is answered where that host's worker is, so the host is taken into use
   // first. A host that cannot be taken says why, and nothing opens.
   const choose = useCallback(
@@ -423,7 +482,7 @@ export function Inbox({
       <KeptAnswers />
 
       <div className="m-filters" role="group" aria-label="Filter the inbox">
-        {FILTERS.map((each) => (
+        {VIEWS.map((each) => (
           <button
             key={each.id}
             type="button"
@@ -435,7 +494,7 @@ export function Inbox({
             }}
           >
             {each.label}
-            {each.id !== 'all' && counts[each.id] > 0 ? ` (${counts[each.id]})` : ''}
+            {each.id === 'needs' && counts.pending_decision > 0 ? ` (${counts.pending_decision})` : ''}
           </button>
         ))}
       </div>
@@ -448,7 +507,33 @@ export function Inbox({
         </ul>
       ) : null}
 
-      {showContacts && contacts.length > 0 ? (
+      {waiting.length > 0 ? (
+        <ul className="nu-stack" data-testid="needs-you-list">
+          {waiting.map((entry) => {
+            const facts = factsOf(entry)
+            const review = () => {
+              choose(entry)
+            }
+            return (
+              <li key={`${entry.host.reference ?? 'in-use'}:${entry.row.item.key}`}>
+                {waiting.length >= COMPACT_FROM ? (
+                  <NeedsYouLine facts={facts} minTarget={target} onReview={review} />
+                ) : (
+                  <NeedsYouCard facts={facts} minTarget={target} onReview={review} />
+                )}
+              </li>
+            )
+          })}
+        </ul>
+      ) : chosen === 'needs' && here !== null ? (
+        <NothingWaits onOpenSessions={onOpenSessions} />
+      ) : null}
+
+      {chosen === 'needs' && here !== null ? (
+        <WorkingList sessions={working} minTarget={target} onOpen={onOpenSession} />
+      ) : null}
+
+      {showContacts ? (
         <ul className="m-list" data-testid="inbox-contacts">
           {contacts.map((each) => (
             <li key={each.host.reference ?? 'in-use'}>
@@ -506,13 +591,15 @@ export function Inbox({
         </ul>
       ) : null}
 
-      {shown.length === 0 && !(showContacts && contacts.length > 0) && !showRefusals ? (
-        <p className="m-empty">
-          {here !== null ? emptyMessage(chosen) : 'Reading the inbox…'}
-        </p>
-      ) : (
+      {rest.length === 0 &&
+      waiting.length === 0 &&
+      !showContacts &&
+      !showRefusals &&
+      (chosen === 'all' || here === null) ? (
+        <p className="m-empty">{here !== null ? emptyMessage('all') : 'Reading the inbox…'}</p>
+      ) : rest.length > 0 ? (
         <ul className="m-list">
-          {shown.map((entry) => (
+          {rest.map((entry) => (
             <li key={`${entry.host.reference ?? 'in-use'}:${entry.row.item.key}`}>
               <button
                 type="button"
@@ -534,64 +621,34 @@ export function Inbox({
                 <span className="m-row-title">{entry.row.title}</span>
                 <span className="m-row-detail">{entry.row.detail}</span>
               </button>
+              {entry.row.kind === 'notice' &&
+              entry.host.reference === null &&
+              entry.row.item.session_id &&
+              onOpenTerminal !== undefined ? (
+                // A notice that a program or a hook raised: the host's own words, and the way to the
+                // terminal where the program is waiting.
+                <Button
+                  tone="quiet"
+                  onClick={() => {
+                    const sessionId = entry.row.item.session_id
+                    if (sessionId) onOpenTerminal(sessionId)
+                  }}
+                >
+                  Open terminal
+                </Button>
+              ) : null}
             </li>
           ))}
         </ul>
-      )}
+      ) : null}
 
-      <Sheet
-        open={open !== null}
-        title={open?.row.title ?? ''}
-        description={open ? whereOf(open) : undefined}
-        closeLabel="Close item"
-        // The decisions are at the foot of the body, above a footer that only opens the session: a
-        // message in a row under the body would take its foot from view, so it is drawn above it.
-        messageAt="head"
-        onClose={() => {
-          setOpen(null)
-        }}
-        footer={
-          open?.row.item.session_id ? (
-            <Button
-              onClick={() => {
-                const sessionId = open.row.item.session_id
-                setOpen(null)
-                if (sessionId) onOpenSession(sessionId)
-              }}
-            >
-              Open the session
-            </Button>
-          ) : null
-        }
-      >
-        {open?.row.item.session_id ? (
-          <ApprovalRequests
-            sessionId={open.row.item.session_id}
-            onAnswered={() => {
-              again.current()
-            }}
-            openTerminal={
-              onOpenTerminal === undefined
-                ? undefined
-                : () => {
-                    const sessionId = open.row.item.session_id
-                    setOpen(null)
-                    if (sessionId) onOpenTerminal(sessionId)
-                  }
-            }
-          />
-        ) : null}
-        {open?.row.item.session_id &&
-        (open.row.item.rule === 'attention.pending_input' ||
-          open.row.item.rule === 'attention.input_idle_reminder') ? (
-          <QuestionRequests
-            sessionId={open.row.item.session_id}
-            onAnswered={() => {
-              again.current()
-            }}
-          />
-        ) : null}
-      </Sheet>
+      <AnswerSheet
+        facts={open === null ? null : factsOf(open)}
+        onClose={closeSheet}
+        onAnswered={answered}
+        onOpenSession={onOpenSession}
+        onOpenTerminal={onOpenTerminal}
+      />
     </div>
   )
 }
