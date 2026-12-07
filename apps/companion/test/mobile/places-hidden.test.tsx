@@ -25,11 +25,16 @@ describe('the features this build of the phone leaves out', () => {
         <MobileApp surface="ios" />
       </AppProvider>
     )
-    // A held call does not take the page to the voice screen.
-    expect(await screen.findByRole('heading', { name: 'Needs you' })).toBeInTheDocument()
+    // The state of the held call has been read once this returns, and a page that opened the voice
+    // screen on it would show it now: nothing of that screen is in the document, whatever else is.
     await act(async () => {
       await port.voiceCallState()
     })
+    expect(screen.queryByRole('heading', { name: 'Voice' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Mute microphone' })).toBeNull()
+    expect(screen.queryByTestId('voice-entry')).toBeNull()
+    // The page stays where it was, and the sessions place has no way into the voice screen.
+    expect(await screen.findByRole('heading', { name: 'Needs you' })).toBeInTheDocument()
     await userEvent.click(await screen.findByRole('button', { name: 'Sessions' }))
     await waitFor(() => {
       expect(screen.getAllByTestId('status-pill').length).toBeGreaterThan(0)
