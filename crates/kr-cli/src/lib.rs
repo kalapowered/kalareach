@@ -41,6 +41,8 @@
 //! | [`mouse`] | A Windows console's mouse, spelled as the reports the application asked for |
 //! | [`terminal`] | Raw mode, terminal size and the saved state the guard holds |
 //! | [`platform`] | The one place this crate calls the operating system directly |
+//! | [`setup`] | `kr setup`: the guided first run of a host, one step at a time |
+//! | [`uninstall`] | `kr host uninstall`: removing what the host added, and nothing else |
 //! | [`shell`] | `kr shell`: the guarded startup entries and what the integration resolved to |
 //! | [`unknown`] | A mutation whose outcome the host did not establish: the command names the action and sends it no more |
 //! | [`update`] | `kr host install`, `kr host update` and `kr host versions`: the releases this host keeps side by side |
@@ -98,6 +100,7 @@ pub mod restart_launch;
 pub mod secret_input;
 pub mod service_manager;
 pub mod session;
+pub mod setup;
 pub mod share;
 pub mod shell;
 pub mod shown;
@@ -105,6 +108,7 @@ pub mod skill;
 pub mod startup;
 pub mod terminal;
 pub mod terminal_profile;
+pub mod uninstall;
 pub mod unknown;
 pub mod update;
 pub mod voice_credential;
