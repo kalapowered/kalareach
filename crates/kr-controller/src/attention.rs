@@ -9164,6 +9164,178 @@ pub(crate) mod tests {
         );
     }
 
+    /// What the offer says of each session's one item, by session.
+    fn offered_by_session(module: &AttentionModule) -> BTreeMap<SessionId, bool> {
+        module
+            .take_for_delivery(|store, offer| {
+                store
+                    .engine()
+                    .expect("the store is this owner's")
+                    .items()
+                    .filter_map(|item| item.session().map(|session| (session, offer(item))))
+                    .collect::<BTreeMap<_, _>>()
+            })
+            .expect("the store is taken")
+    }
+
+    /// A page that carries one waiting-agent row of a session, recorded at `at_ms`, with or
+    /// without a terminal attached.
+    fn waiting_page(session_id: SessionId, at_ms: u64, terminal: bool) -> AttentionSourcePage {
+        let mut page = question_page(session_id);
+        page.questions.records.clear();
+        page.host_events.head = U64::new(1);
+        page.host_events.records.push(AttentionHostRecord {
+            sequence: U64::new(1),
+            notification: false,
+            recorded_at_ms: TimestampMs::new(at_ms),
+            text: Nullable::null(),
+            fingerprint: Nullable::null(),
+            adapter: Nullable::null(),
+            session_event: Some(kr_protocol::attention::SessionEventNotice::AgentSignal(
+                kr_protocol::signal::AgentSignalNotice {
+                    process: kr_protocol::identity::ProcessStartIdentity::new(
+                        41,
+                        kr_protocol::identity::ProcessStartSource::LinuxProcStat,
+                        9,
+                    ),
+                    source: kr_protocol::scalars::Digest256::from_bytes([1; 32]),
+                    change: kr_protocol::signal::AgentSignalChange::Waiting,
+                    product: Nullable(Some(kr_protocol::signal::SignalAgent::ClaudeCode)),
+                    terminal,
+                    typed: false,
+                },
+            )),
+        });
+        page
+    }
+
+    /// The wait a row raises names a product only where the row carries one: a program the worker's
+    /// table does not know raises the wait with no product, and a known one with its product's own
+    /// name. Nothing else of the row reaches the item's words.
+    #[test]
+    fn a_wait_of_a_program_the_table_does_not_know_raises_the_wait_with_no_product() {
+        let session_id = SessionId::new(kr_ipc::new_uuid());
+        let known = waiting_page(session_id, CLOCK_START, false)
+            .host_events
+            .records
+            .remove(0);
+        let mut unknown = known.clone();
+        if let Some(kr_protocol::attention::SessionEventNotice::AgentSignal(signal)) =
+            unknown.session_event.as_mut()
+        {
+            signal.product = Nullable(None);
+        }
+        assert!(
+            matches!(
+                host_event(session_id, &unknown).kind,
+                EventKind::AgentWaiting { ref product, .. } if product.is_empty()
+            ),
+            "a row that names no product raises a wait that names none"
+        );
+        assert!(
+            matches!(
+                host_event(session_id, &known).kind,
+                EventKind::AgentWaiting { ref product, .. } if product == "Claude Code"
+            ),
+            "the control: a row of a known product names it"
+        );
+    }
+
+    /// The sleep setting the owner chose reads back as chosen after an agent's rows have put its
+    /// lease through each state: held, lapsed and gone with its session. A lease only counts or
+    /// stops counting; it writes no setting.
+    #[test]
+    fn a_signal_changes_no_power_policy() {
+        use kr_protocol::desktop::SleepInhibitionSetting;
+        for chosen in [
+            SleepInhibitionSetting::Off,
+            SleepInhibitionSetting::MainsOnly,
+            SleepInhibitionSetting::BatteryToo,
+        ] {
+            let temp = kr_ipc::testing::TempHost::create();
+            let paths = temp.environment();
+            crate::desktop::power::write(&paths, chosen).expect("the owner chooses a setting");
+            assert_eq!(crate::desktop::power::read(&paths), chosen, "{chosen:?}");
+            let clock = TestClock::new();
+            let module = module_on(&temp, &platform(true), Some(&clock));
+            let session_id = SessionId::new(kr_ipc::new_uuid());
+            let live = BTreeSet::from([session_id]);
+
+            module.note_signal_rows(session_id, &waiting_page(session_id, CLOCK_START, true));
+            let held = module.signal_leases(CLOCK_START, &live);
+            assert!(
+                held[&session_id].waiting,
+                "{chosen:?}: the wait's lease holds"
+            );
+            assert_eq!(crate::desktop::power::read(&paths), chosen, "held");
+
+            let later = module.signal_leases(CLOCK_START + 3 * 60 * 60 * 1_000, &live);
+            assert!(
+                !later[&session_id].waiting && !later[&session_id].work,
+                "{chosen:?}: three hours on, the lease has lapsed"
+            );
+            assert_eq!(crate::desktop::power::read(&paths), chosen, "lapsed");
+
+            assert!(
+                module
+                    .signal_leases(CLOCK_START, &BTreeSet::new())
+                    .is_empty(),
+                "{chosen:?}: the session's records go with it"
+            );
+            assert_eq!(crate::desktop::power::read(&paths), chosen, "gone");
+        }
+    }
+
+    /// A wait that began with a terminal attached is not offered for a push until its grace has
+    /// run out, to the millisecond of the controller's own clock: held at 19 seconds, offered at
+    /// 20. The control: a wait that began with no terminal attached is offered at once.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_wait_that_began_at_a_terminal_is_offered_when_its_grace_has_run_out() {
+        let temp = kr_ipc::testing::TempHost::create();
+        let clock = TestClock::new();
+        let module = module_on(&temp, &platform(true), Some(&clock));
+        let at_a_terminal = SessionId::new(kr_ipc::new_uuid());
+        let alone = SessionId::new(kr_ipc::new_uuid());
+        let _near = linked(&temp, 1, &module, at_a_terminal).await;
+        let _far = linked(&temp, 2, &module, alone).await;
+        let waiting = |session_id: SessionId| {
+            SourceEvent::new(
+                kr_attention::EventCursor::in_session(session_id, AttentionSource::HostEvents, 1),
+                TimestampMs::new(CLOCK_START),
+                EventKind::AgentWaiting {
+                    session_id,
+                    pid: 41,
+                    start_value: 9,
+                    source: "aa".to_owned(),
+                    product: "Claude Code".to_owned(),
+                },
+            )
+        };
+        module
+            .observe(&[waiting(at_a_terminal), waiting(alone)])
+            .expect("the store records both waits");
+        clock.set_wall(CLOCK_START);
+        module.note_signal_rows(
+            at_a_terminal,
+            &waiting_page(at_a_terminal, CLOCK_START, true),
+        );
+        module.note_signal_rows(alone, &waiting_page(alone, CLOCK_START, false));
+
+        for (after_ms, held) in [(0, true), (19_000, true), (19_999, true), (20_000, false)] {
+            clock.set_wall(CLOCK_START + after_ms);
+            let offered = offered_by_session(&module);
+            assert_eq!(offered.len(), 2, "both waits stand, at +{after_ms} ms");
+            assert_eq!(
+                offered[&at_a_terminal], !held,
+                "a wait that began at a terminal, at +{after_ms} ms"
+            );
+            assert!(
+                offered[&alone],
+                "a wait that began with no terminal is never held, at +{after_ms} ms"
+            );
+        }
+    }
+
     /// An announcement the store decides is stamped with the privacy state the daemon publishes at
     /// the moment it is decided, so that what is decided while privacy mode is on can be told from
     /// what is decided after by that state and not by a clock. The control: a module that was
