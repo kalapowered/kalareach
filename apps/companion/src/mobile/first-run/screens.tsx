@@ -342,7 +342,7 @@ function Start({
       }
     >
       <p className="first-run-lead">
-        On your computer, run <code>kr pair</code>
+        On your computer, run <code>kr pair</code>.
       </p>
       <IntakeFailure model={model} />
     </Page>
