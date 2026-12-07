@@ -29,11 +29,8 @@ const PHONES = [
 
 type Phone = (typeof PHONES)[number]
 
-/** A window that holds the session too short for the whole composer: the composer is its line. */
+/** A window too short for much more than the composer and a few lines of the conversation. */
 const SHORT = { height: 480 } as const
-
-/** A window tall enough for the whole composer at every width, the shortest phone's included. */
-const TALL = { height: 900 } as const
 
 /** Where a screenshot for the evidence goes. */
 function shot(name: string): string {
@@ -182,12 +179,6 @@ async function expectCommandsReachable(page: Page, phone: Phone, covered = 0): P
 /** What the scripted host's agent advertises for a draft that is only a slash. */
 const THREE_COMMANDS = 3
 
-/** The vertical middle of an element. */
-async function middle(element: Locator): Promise<number> {
-  const box = await element.boundingBox()
-  return (box?.y ?? Number.NaN) + (box?.height ?? Number.NaN) / 2
-}
-
 for (const phone of PHONES) {
   test.describe(`the phone's composer on ${phone.label}`, () => {
     test.beforeEach(async ({ page }) => {
@@ -228,26 +219,12 @@ for (const phone of PHONES) {
 
     test('keeps the field and the commands in view on a window too short for the whole composer', async ({ page }) => {
       await page.setViewportSize({ width: phone.width, height: SHORT.height })
-      await expect(page.locator('.m-session')).toHaveAttribute('data-composer', 'line')
       const field = page.getByLabel('Message this session')
       await field.fill('/re')
       const command = page.getByTestId('slash-commands').getByRole('button')
       await expect(command).toHaveCount(1)
       await expectInView(page, [field, command.first()])
       await page.screenshot({ path: shot(`slash-short-${phone.surface}-${phone.width}`) })
-    })
-
-    test('keeps the field and the commands in view under the terminal', async ({ page }) => {
-      await page.getByRole('tab', { name: 'Terminal' }).click()
-      await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
-      const field = page.getByLabel('Message this session')
-      await field.fill('/re')
-      const command = page.getByTestId('slash-commands').getByRole('button')
-      await expect(command).toHaveCount(1)
-      await expectInView(page, [field, command.first()])
-      await keyboard(page, phone.keyboard)
-      await expectInView(page, [field, command.first()], phone.keyboard)
-      await page.screenshot({ path: shot(`slash-terminal-${phone.surface}-${phone.width}`) })
     })
 
     test('keeps the field in view and every one of the three commands reachable above a keyboard', async ({ page }) => {
@@ -308,31 +285,34 @@ for (const phone of PHONES) {
       page
     }) => {
       await page.setViewportSize({ width: phone.width, height: SHORT.height })
-      await expect(page.locator('.m-session')).toHaveAttribute('data-composer', 'line')
       await page.getByLabel('Message this session').fill('/')
       await expectCommandsReachable(page, phone)
       await page.screenshot({ path: shot(`slash-all-short-${phone.surface}-${phone.width}`) })
     })
 
-    test('keeps the field in view and every one of the three commands reachable under the terminal', async ({ page }) => {
-      await page.getByRole('tab', { name: 'Terminal' }).click()
-      await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
-      await page.getByLabel('Message this session').fill('/')
-      await expectCommandsReachable(page, phone)
-      await keyboard(page, phone.keyboard)
-      await expectCommandsReachable(page, phone, phone.keyboard)
-      await page.screenshot({ path: shot(`slash-all-terminal-${phone.surface}-${phone.width}`) })
-    })
-
-    test('shows Interrupt, Steer and Queue with Send, each a touch target', async ({ page }) => {
-      await page.getByLabel('Message this session').fill('use the other file')
-      const controls = [
-        page.getByTestId('composer-interrupt'),
+    test('shows Send with the control beside it, and Steer, Queue and Stop in the panel, each a touch target', async ({
+      page
+    }) => {
+      const field = page.getByLabel('Message this session')
+      await field.fill('use the other file')
+      const send = page.getByRole('button', { name: 'Send' })
+      const more = page.getByRole('button', { name: 'More ways to send' })
+      const attach = page.getByRole('button', { name: 'Attach a photo or file' })
+      for (const control of [attach, send, more]) {
+        await expect(control).toBeVisible()
+        await expect(control).toBeEnabled()
+        await expectTouchTarget(control, phone.target)
+      }
+      await expectInView(page, [field, attach, send, more])
+      // The three actions that are not Send stand behind the control, none of them on the line.
+      await expect(page.getByTestId('composer-steer')).toHaveCount(0)
+      await more.click()
+      const items = [
         page.getByTestId('composer-steer'),
         page.getByTestId('composer-queue'),
-        page.getByRole('button', { name: 'Send' })
+        page.getByTestId('composer-interrupt')
       ]
-      for (const control of controls) {
+      for (const control of items) {
         await expect(control).toBeVisible()
         await expect(control).toBeEnabled()
         await expectTouchTarget(control, phone.target)
@@ -340,94 +320,65 @@ for (const phone of PHONES) {
         expect(box?.x ?? -1).toBeGreaterThanOrEqual(-0.5)
         expect((box?.x ?? 0) + (box?.width ?? 0)).toBeLessThanOrEqual(phone.width + 0.5)
       }
-      // The field, Send and the three actions stand in view together as the composer lies at rest:
-      // nothing is scrolled to.
-      await expectInView(page, [page.getByLabel('Message this session'), ...controls])
       expect(await overrunning(page, '.m-composer'), 'what runs past the window or its box').toEqual([])
       await page.screenshot({ path: shot(`actions-${phone.surface}-${phone.width}`) })
     })
 
-    test('shows the three actions above the line, in view, on a window too short for the whole composer', async ({
-      page
-    }) => {
-      await page.setViewportSize({ width: phone.width, height: SHORT.height })
-      await expect(page.locator('.m-session')).toHaveAttribute('data-composer', 'line')
-      await page.getByLabel('Message this session').fill('use the other file')
-      const row = page.locator('.m-composer-more')
-      await expect(row).toBeVisible()
-      const controls = [
-        page.getByTestId('composer-interrupt'),
-        page.getByTestId('composer-steer'),
-        page.getByTestId('composer-queue')
-      ]
-      for (const control of controls) {
-        await expect(row.locator(`[data-testid="${await control.getAttribute('data-testid')}"]`)).toBeVisible()
-        await expectTouchTarget(control, phone.target)
+    test('opens the attach choices from one control, each a touch target', async ({ page }) => {
+      const attach = page.getByRole('button', { name: 'Attach a photo or file' })
+      await expect(page.getByRole('button', { name: 'Photo library' })).toHaveCount(0)
+      await attach.click()
+      for (const name of ['Photo library', 'Files']) {
+        const choice = page.getByRole('button', { name })
+        await expect(choice).toBeVisible()
+        await expectTouchTarget(choice, phone.target)
       }
-      // They stand above the line that holds the field and Send, and all five stand in view at once
-      // as the composer lies at rest: nothing is scrolled to.
-      const rowBox = await row.boundingBox()
-      const lineBox = await page.locator('.m-composer-line').boundingBox()
-      expect((rowBox?.y ?? 0) + (rowBox?.height ?? 0)).toBeLessThanOrEqual((lineBox?.y ?? 0) + 0.5)
-      await expectInView(page, [
-        page.getByLabel('Message this session'),
-        page.getByRole('button', { name: 'Send' }),
-        ...controls
-      ])
-      await page.screenshot({ path: shot(`short-${phone.surface}-${phone.width}`) })
+      await expect(page.getByRole('group', { name: 'Add an attachment' })).toBeInViewport()
+      await page.keyboard.press('Escape')
+      await expect(page.getByRole('button', { name: 'Photo library' })).toHaveCount(0)
     })
 
-    test('is one line under the terminal: the field, Send and Interrupt side by side, all in view at once', async ({
+    test('has the switch and the one key row under the terminal, all in view with and without a keyboard', async ({
       page
     }) => {
       await page.getByRole('tab', { name: 'Terminal' }).click()
       await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
-      const field = page.getByLabel('Message this session')
-      await field.fill('ls')
-      // The terminal keeps all the room above the line: Steer and Queue are the conversation's.
-      await expect(page.getByTestId('composer-steer')).toHaveCount(0)
-      await expect(page.getByTestId('composer-queue')).toHaveCount(0)
-      const send = page.getByRole('button', { name: 'Send' })
-      const interrupt = page.getByTestId('composer-interrupt')
-      await expectInView(page, [field, send, interrupt])
-      for (const control of [send, interrupt]) await expectTouchTarget(control, phone.target)
-      // One row: the three share a middle, to the pixel, and Send comes before Interrupt.
-      const middles = [await middle(field), await middle(send), await middle(interrupt)]
-      expect(Math.max(...middles) - Math.min(...middles), 'the spread of the three middles').toBeLessThanOrEqual(1)
-      const sendBox = await send.boundingBox()
-      const interruptBox = await interrupt.boundingBox()
-      expect((sendBox?.x ?? 0) + (sendBox?.width ?? 0)).toBeLessThanOrEqual((interruptBox?.x ?? 0) + 0.5)
-      expect(await overrunning(page, '.m-composer-line'), 'what runs past the window or its box').toEqual([])
+      const control = page.getByRole('switch', { name: 'Take control' })
+      const keys = page.getByRole('group', { name: 'Terminal keys' })
+      await expect(page.getByLabel('Message this session')).toHaveCount(0)
+      await expectInView(page, [control, keys])
+      await expectTouchTarget(control, phone.target)
+      for (const key of ['Escape', 'Tab']) await expectTouchTarget(keys.getByRole('button', { name: key }), phone.target)
+      await expectTouchTarget(keys.getByRole('button', { name: 'More keys and options' }), phone.target)
+      // The terminal takes what the dock leaves of the screen.
+      const terminal = await page.getByTestId('mobile-terminal').boundingBox()
+      expect(terminal?.height ?? 0, 'the terminal fills most of the screen').toBeGreaterThan(phone.height * 0.5)
       await keyboard(page, phone.keyboard)
-      await expectInView(page, [field, send, interrupt], phone.keyboard)
+      await expectInView(page, [control, keys], phone.keyboard)
       await page.screenshot({ path: shot(`terminal-${phone.surface}-${phone.width}`) })
       await keyboard(page, 0)
 
-      await interrupt.click()
-      await expect(page.locator('.m-composer').getByText('Applied')).toBeVisible()
+      await page.getByRole('button', { name: 'More keys and options' }).click()
+      await expect(page.getByRole('group', { name: 'More terminal keys' })).toBeInViewport()
+      expect(await overrunning(page, '.ms-tray'), 'what runs past the window or its box').toEqual([])
+      await page.keyboard.press('Escape')
+      await expect(page.getByRole('group', { name: 'More terminal keys' })).toHaveCount(0)
     })
 
-    test('keeps the focus on an action when the composer changes form', async ({ page }) => {
-      await page.setViewportSize({ width: phone.width, height: TALL.height })
-      await expect(page.locator('.m-session')).toHaveAttribute('data-composer', 'whole')
-      await page.getByLabel('Message this session').fill('use the other file')
-      for (const id of ['composer-interrupt', 'composer-steer', 'composer-queue']) {
-        await page.getByTestId(id).focus()
-        await expect(page.getByTestId(id)).toBeFocused()
-        // The window grows short and the composer becomes its line, which moves the action to a row
-        // of its own above it; then it grows tall and the action goes back among the others.
-        await page.setViewportSize({ width: phone.width, height: SHORT.height })
-        await expect(page.locator('.m-session')).toHaveAttribute('data-composer', 'line')
-        await expect(page.getByTestId(id), `${id} after the window became short`).toBeFocused()
-        await page.setViewportSize({ width: phone.width, height: TALL.height })
-        await expect(page.locator('.m-session')).toHaveAttribute('data-composer', 'whole')
-        await expect(page.getByTestId(id), `${id} after the window grew tall`).toBeFocused()
-      }
+    test('stops the running turn from the terminal view', async ({ page }) => {
+      await page.getByRole('tab', { name: 'Terminal' }).click()
+      await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
+      const stop = page.getByTestId('composer-interrupt')
+      await expectInView(page, [stop])
+      await expectTouchTarget(stop, phone.target)
+      await stop.click()
+      await expect(stop).toBeHidden()
     })
 
     test('queues what was written and clears the field, as Send does', async ({ page }) => {
       const field = page.getByLabel('Message this session')
       await field.fill('then run the linter')
+      await page.getByRole('button', { name: 'More ways to send' }).click()
       await page.getByTestId('composer-queue').click()
       await expect(field).toHaveValue('')
       await expect(page.locator('.m-composer').getByText('Applied')).toBeVisible()
@@ -436,17 +387,20 @@ for (const phone of PHONES) {
     test('steers the running turn with what was written and leaves it in the field', async ({ page }) => {
       const field = page.getByLabel('Message this session')
       await field.fill('use the other file')
+      await page.getByRole('button', { name: 'More ways to send' }).click()
       await page.getByTestId('composer-steer').click()
       await expect(page.locator('.m-composer').getByText('Applied')).toBeVisible()
       await expect(field).toHaveValue('use the other file')
     })
 
-    test('interrupts the running turn, after which the turn controls are gone', async ({ page }) => {
+    test('stops the running turn with Send gone from the empty field, after which Send is back', async ({ page }) => {
+      await expect(page.getByRole('button', { name: 'Send' })).toHaveCount(0)
+      await expectTouchTarget(page.getByTestId('composer-interrupt'), phone.target)
       await page.getByTestId('composer-interrupt').click()
       await expect(page.locator('.m-composer').getByText('Applied')).toBeVisible()
       await expect(page.getByTestId('composer-interrupt')).toBeHidden()
-      await expect(page.getByTestId('composer-steer')).toBeHidden()
-      await expect(page.getByTestId('composer-queue')).toBeVisible()
+      await expect(page.getByRole('button', { name: 'Send' })).toBeVisible()
+      await expect(page.getByRole('button', { name: 'More ways to send' })).toBeVisible()
     })
   })
 }
