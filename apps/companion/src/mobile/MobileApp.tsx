@@ -40,6 +40,7 @@ import type { Channel } from '../model/account'
 import { useConfirmations } from '../pairing/Confirmations'
 import { useReachedHost, useWaitingInvitations } from './model/held'
 import { useKeyboardInset, useLifecycle } from './useLifecycle'
+import { PHONE_SHOWS } from './hidden-features'
 import { detectSurface, type Surface } from './platform'
 import './mobile.css'
 
@@ -159,7 +160,7 @@ export function MobileApp({
     port
       .voiceCallState()
       .then((call) => {
-        if (!watching || !(call.running || call.setting_up)) return
+        if (!watching || !PHONE_SHOWS.voice || !(call.running || call.setting_up)) return
         setPlace((current) =>
           current === firstPlace.current && current.tab === 'attention'
             ? { tab: 'sessions', voice: true }
