@@ -56,9 +56,10 @@ esac
 "#;
 
 /// The programs the folder of a case holds: a stand-in for each program of a service manager or
-/// login manager that a `kr` can start by name, and for `sudo`. The stand-ins use only the
-/// shell's own commands, so the folder links no tool of the system.
-const STAND_INS: [&str; 4] = ["launchctl", "loginctl", "sudo", "systemctl"];
+/// login manager that a `kr` starts by name, and for `sudo`. The macOS manager is started by its
+/// full path, which no search path reaches. The stand-ins use only the shell's own commands, so
+/// the folder links no tool of the system.
+const STAND_INS: [&str; 3] = ["loginctl", "sudo", "systemctl"];
 
 /// The folder that is the whole search path of every `kr` a case starts, and what its stand-ins
 /// keep.
@@ -614,10 +615,14 @@ async fn live_sessions_stop_the_removal_unless_the_person_asked_to_end_them() {
         !answers_for(&world.host.tree).await,
         "the daemon was stopped"
     );
-    assert_eq!(
-        world.tools.called("systemctl"),
-        0,
-        "no service manager call"
+    // The daemon asks, as it makes a session, whether a user manager exists: a read of one
+    // property, which the stand-in refuses. No other call is made.
+    let calls = world.tools.calls();
+    assert!(
+        calls
+            .iter()
+            .all(|call| call == "systemctl --user show --property=Version --value"),
+        "a service manager call besides the daemon's question: {calls:?}"
     );
 }
 
@@ -708,6 +713,12 @@ fn purge_deletes_exactly_the_listed_folders_and_only_on_the_typed_word() {
         environment.state_dir().to_path_buf(),
         environment.runtime_dir().to_path_buf(),
     );
+    // The command names a folder by its path, which holds the environment's short name.
+    let named = state
+        .file_name()
+        .expect("the state folder's name")
+        .to_string_lossy()
+        .into_owned();
     std::fs::create_dir_all(environment.descriptors_dir()).expect("the descriptors folder");
     std::fs::create_dir_all(state.join("secrets")).expect("a folder of keys");
     std::fs::write(state.join("secrets").join("item"), "a key").expect("a key file");
@@ -724,7 +735,7 @@ fn purge_deletes_exactly_the_listed_folders_and_only_on_the_typed_word() {
 
     let plan = world.run(&World::loose_kr(), &["host", "uninstall", "--purge"]);
     assert!(plan.status.success(), "{}", text(&plan));
-    assert!(text(&plan).contains(&id.to_string()), "{}", text(&plan));
+    assert!(text(&plan).contains(&named), "{}", text(&plan));
     assert!(state.join("pairing").is_file(), "a plan changes nothing");
 
     let without = world.run(&World::loose_kr(), &["host", "uninstall", "--yes"]);
@@ -739,7 +750,7 @@ fn purge_deletes_exactly_the_listed_folders_and_only_on_the_typed_word() {
     );
     assert!(wrong.status.success(), "{}", text(&wrong));
     assert!(
-        text(&wrong).contains(&id.to_string()),
+        text(&wrong).contains(&named),
         "the folders are listed before the word: {}",
         text(&wrong)
     );
