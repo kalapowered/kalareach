@@ -708,6 +708,17 @@ impl Agents {
     }
 }
 
+/// The rows that one admitted signal makes in a table that holds no other record, read at `now`
+/// milliseconds on the boot clock. The tests of the crates that read the rows build them with it.
+#[cfg(feature = "testing")]
+#[must_use]
+pub fn rows_of_one_signal(now: u64, signal: Signal<'_>) -> Vec<AgentSignalNotice> {
+    let mut table = Table::default();
+    let mut rows = Vec::new();
+    table.apply(now, signal, &mut rows);
+    rows.into_iter().map(|row| row.notice).collect()
+}
+
 /// What the admission reads of the process table: a parent, checked by start identity, and whether
 /// a process is a shell.
 pub trait Processes {
