@@ -13,8 +13,11 @@ own would not change.
   before a `kr` that a package manager installed is admitted to its store. The files it writes are
   the files of the account that runs it.
 - It does not run on a system without a host. The host runs on macOS and on Linux.
-- It does not install a login item, change the sleep policy or start the daemon in this build.
-  Those steps are listed, print `comes with the next part`, and do nothing.
+- It starts nothing by itself at login or at boot, turns lingering on and changes the sleep policy
+  only after a yes. Every one of those questions has the answer no for a bare return, and `--yes`
+  gives the same answer.
+- It never suggests automatic login. A Mac host serves only while someone is signed in, and setup
+  says so.
 - It never writes a file outside the person's home folder, and it follows no link that leaves it. A
   link whose target is missing is refused, not followed.
 - It writes nothing before a yes. A run in which every question is declined or skipped, on a host
@@ -33,11 +36,14 @@ own would not change.
 | 3 | `shell` | Runs `kr shell install`. Skipped when `kr shell status` shows every entry in place. | yes | yes |
 | 4 | `startup` | Runs `kr host startup --set standalone`. A start you chose before, `standalone` or `service`, stays as it is. | yes | yes |
 | 5 | `network` | Runs `kr host network --join`. When the command does not finish, it prints the command to run later and goes on. | yes | yes |
-| 6 | `start` | Comes with the next part. The daemon starts before the questions about starting at login. | none | |
-| 7 | `login` | Comes with the next part. | none | |
-| 8 | `agents` | For `claude` and `codex` found on the search path, runs `kr skill install --agent <agent> --scope user`. | one for each agent | yes |
-| 9 | `terminal` | For each supported terminal program that is installed and has no profile, runs `kr host terminal-profile install <terminal>`. | one | **no** |
-| 10 | `pair` | Says how to get the phone app, waits for Enter, then runs `kr pair`. See below. | Enter | |
+| 6 | `start` | Runs `kr host restart`, which starts the host's daemon with no session. No session is stopped: the workers keep running, the new daemon finds them again, and a phone's connection closes until it is up. A daemon that already answers is left as it is, and setup says so. Over SSH on a Mac it first says that the Keychain fails from a remote shell. | yes | yes |
+| 7 | `login` | On macOS and on a Linux desktop, runs `kr host login-item install`: the host starts when you sign in. | yes | **no** |
+| 8 | `boot` | On Linux, where the first start recorded the owner-only directory as the key store, runs `kr host startup --set service --boot`: the user's service manager starts the daemon when it starts itself. A host whose keys are in the system's keyring is not offered it. | yes | **no** |
+| 9 | `linger` | After a boot start, reads the lingering setting and, where it is off, runs `kr host linger --enable`: the daemon then starts at boot, not at your next login. It never uses `sudo`; where the system refuses it prints the administrator's command. | yes | **no** |
+| 10 | `power` | On a computer with a battery, runs `kr host power --set <choice>`: `mains_only` or `battery_too`, whichever you choose, so that the computer stays awake while an agent works. | yes | **no** |
+| 11 | `agents` | For `claude` and `codex` found on the search path, runs `kr skill install --agent <agent> --scope user`. | one for each agent | yes |
+| 12 | `terminal` | For each supported terminal program that is installed and has no profile, runs `kr host terminal-profile install <terminal>`. | one | **no** |
+| 13 | `pair` | Says how to get the phone app, waits for Enter, then runs `kr pair`. See below. | Enter | |
 
 Before the first step, setup says that an interactive `kr` command reads the update pointer once a
 day, where it reads it, what the site sees (the address the read comes from, the time of the request
@@ -64,6 +70,35 @@ output is captured. With `--yes` or `--json`, and inside a KalaReach session (`K
 A command that outlasts its limit gets a request to end, by its own process number, then five
 seconds, then an end by force. Setup keeps the first megabyte of what a command writes and waits for
 its output no longer than for the command.
+
+## After a restart: login, boot and sleep
+
+A host that a phone can find after a restart has to start by itself, and the way depends on the
+system.
+
+- **macOS.** The login item is a launch agent. It starts the daemon when you sign in, and a Mac host
+  serves only while someone is signed in. Setup does not suggest automatic login. macOS keeps the
+  host's keys in the login keychain, which a remote shell cannot use: over SSH the daemon's start
+  fails at its first key, and setup says so before it starts the daemon. There is no boot start on
+  macOS.
+- **Linux with a desktop.** The login item is an autostart entry, which only a graphical login runs.
+- **Linux, at boot.** The boot start is the service start with one more choice: the unit that
+  `kr host startup --set service` writes gains an install section (`WantedBy=default.target`), and
+  the user's service manager is asked to enable it. `kr host startup --clear` takes both back, by
+  the record of the service definition, and only while the unit file is still what `kr` wrote. The
+  choice is offered only where the first start of the host recorded the owner-only directory as the
+  key store: a keyring opens only while someone is signed in, so a host whose keys are in one gets no
+  boot start, and a host that has not started yet is told to start once first. It is refused for
+  root.
+- **Lingering.** Without lingering the user's service manager, and so the unit, starts at your next
+  login rather than at boot. After a boot start, setup reads the setting with
+  `loginctl show-user <uid> --property=Linger --value` and, on a yes, runs `kr host linger --enable`,
+  which runs `loginctl enable-linger <uid>` as your own user. It never uses `sudo`. Where the system
+  refuses, it changes nothing and prints `sudo loginctl enable-linger <uid>` for an administrator.
+  The command records a change from off to on that it made itself in the file `host-linger` in the
+  state root, and `kr host linger --disable` turns lingering off only where that file is.
+- **A computer with a battery.** A laptop sleeps while an agent works unless a power policy keeps it
+  awake. Setup asks, and after a yes runs `kr host power --set <choice>` once the daemon runs.
 
 ## The startup files
 
@@ -111,8 +146,9 @@ block's.
 ## Options
 
 - `--skip <step>`, repeatable, leaves a step out. A name that is not a step is refused.
-- `--yes` asks nothing and gives every question its default answer. A step whose default is no, the
-  terminal profile, does not run under `--yes`.
+- `--yes` asks nothing and gives every question its default answer. A step whose default is no (the
+  login item, the boot start, lingering, the stay-awake choice and the terminal profile) does not
+  run under `--yes`.
 - `--json` is a form of output, not a dry run. It needs `--yes` (`--json` alone is refused: a script
   cannot answer questions) and then does the default-yes steps and prints one document,
   `{"ok": ..., "steps": [{"step", "outcome", "detail"}], "record": {...}}`. Without `--yes`, setup
