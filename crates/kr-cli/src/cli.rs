@@ -71,7 +71,8 @@ pub enum Command {
     /// Set this host up after its first install: one guided run that checks the system, puts `kr`
     /// on the search path, sets up the shell, chooses how the host starts, joins the network and
     /// offers to connect the agents it finds. Each step can be skipped, and a second run says what
-    /// is already done.
+    /// is already done. `--json` is a form of output, not a dry run: it needs `--yes`, then does
+    /// the steps whose default answer is yes and prints one document.
     Setup(SetupArguments),
     /// Set up the managed shell integration, or report what it is.
     Shell(ShellArguments),
@@ -1664,7 +1665,8 @@ pub struct SetupArguments {
     #[arg(long = "skip", value_name = "STEP")]
     pub skip: Vec<String>,
     /// Ask nothing: take the default answer to every question, and stop before the step that needs
-    /// a person at the keyboard.
+    /// a person at the keyboard. The global `--json` needs it: `--json` alone is refused, and
+    /// `--json --yes` does the steps and prints one document.
     #[arg(long)]
     pub yes: bool,
 }
