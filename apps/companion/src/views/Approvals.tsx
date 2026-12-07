@@ -98,6 +98,11 @@ export interface PinnedRequest {
    * host cannot say, or a copy is kept on this device. The request stays locked in each case.
    */
   readonly settled: (id: string, how: 'taken' | 'unsure' | 'kept') => void
+  /**
+   * The host holds the answer to this request and has not finished with it: the request stays locked
+   * while the record of this action is followed, and is released if the record says nothing was taken.
+   */
+  readonly followed: (id: string, action: string) => void
   /** Who asked the request that is drawn, as the request itself says it; null while none is drawn. */
   readonly onAsker: (asker: string | null) => void
 }
@@ -334,11 +339,13 @@ export function ApprovalRequests({
     )
       .then((settled) => {
         // An answer the host did not take leaves the request waiting, to be answered again. One the
-        // host cannot account for may have arrived, so its request stays locked.
+        // host cannot account for may have arrived, so its request stays locked. One the host holds
+        // and has not finished with is followed by its record, which says later what became of it.
         const state = answeredState(settled)
         if (NOT_TAKEN.has(state)) pin?.unlock(request.resource.resource_id)
         else if (state === 'unknown') pin?.settled(request.resource.resource_id, 'unsure')
         else if (state === 'applied') pin?.settled(request.resource.resource_id, 'taken')
+        else if (settled.action_id !== null) pin?.followed(request.resource.resource_id, settled.action_id)
         // The completion feedback waits for the host: what it answered, not what the network did.
         // An answer a channel took and the host's own word left unknown says so, and the
         // connection stops counting it; a lost answer, and any other unknown outcome, say what the
