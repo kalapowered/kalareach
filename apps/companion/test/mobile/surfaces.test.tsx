@@ -93,6 +93,7 @@ describe('the inbox is the primary mobile surface (KR-REQ-13.01, 13.02)', () => 
 
   it('shows a host out of contact as out of contact and claims nothing about its work', async () => {
     start('android')
+    await showAll()
     await waitFor(() => {
       expect(document.querySelector('[data-kind="disconnected"]')).not.toBeNull()
     })
