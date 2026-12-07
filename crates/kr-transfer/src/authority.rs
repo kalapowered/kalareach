@@ -86,6 +86,8 @@ use cap_fs_ext::{DirExt as _, FollowSymlinks, MetadataExt as _, OpenOptionsFollo
 use cap_std::fs::{Dir, File, OpenOptions};
 use kr_flush::{NameKind, flush_held_directory};
 use kr_protocol::ids::EnvironmentId;
+use kr_protocol::project::FilesystemIdentity;
+use kr_protocol::scalars::U64;
 
 use crate::filesystem::{FilesystemId, RecordedIdentity, Settled, filesystem_of, settle};
 
@@ -467,6 +469,180 @@ impl std::fmt::Display for ObjectIdentity {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(formatter, "{}:{}", self.device, self.file_id)
     }
+}
+
+/// Returns the wire form of one filesystem identity: both numbers, unchanged.
+#[must_use]
+pub const fn wire_identity(identity: ObjectIdentity) -> FilesystemIdentity {
+    FilesystemIdentity {
+        device: U64::new(identity.device),
+        file_id: U64::new(identity.file_id),
+    }
+}
+
+/// Returns the identity a wire form names: the inverse of [`wire_identity`].
+#[must_use]
+pub const fn identity_from_wire(wire: FilesystemIdentity) -> ObjectIdentity {
+    ObjectIdentity {
+        device: wire.device.get(),
+        file_id: wire.file_id.get(),
+    }
+}
+
+/// How many parents a chain of identities climbs at most.
+#[cfg(unix)]
+pub const MAX_CLIMB: usize = 256;
+
+/// Why no chain of identities could be made for a directory.
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChainStop {
+    /// The directory's own identity cannot be read.
+    NothingOpens,
+    /// The climb above the directory stopped before the top: a step above it failed, or the climb
+    /// made as many parents as it goes up.
+    ClimbStopped,
+}
+
+/// What one step of a climb found above a directory.
+#[cfg(unix)]
+enum Climb {
+    /// The directory above, with its identity.
+    Above(Dir, ObjectIdentity),
+    /// The directory climbed from is the top: nothing is above it.
+    Top,
+}
+
+/// A step of a climb that could not be made.
+#[cfg(unix)]
+struct StepFailed;
+
+/// Reads the identity of a directory the caller holds and of every parent above it, nearest
+/// first, each parent opened from the handle of the directory below it. A rename above the
+/// directory while this climbs can change the parents that are read after it: the handle names the
+/// folder it was opened on, and each step reads what is above the folder the step before it
+/// opened. No name is read for the climb: a step that fails stops it, and what is above the
+/// directory is not named.
+///
+/// # Errors
+///
+/// Returns [`ChainStop::NothingOpens`] when the directory's own identity cannot be read, and
+/// [`ChainStop::ClimbStopped`] when a step above it fails or the climb makes [`MAX_CLIMB`] parents
+/// and does not reach the top.
+#[cfg(unix)]
+pub fn identity_chain_from(start: Dir) -> Result<Vec<ObjectIdentity>, ChainStop> {
+    let first = directory_identity(&start, Path::new("the start directory"))
+        .map_err(|_| ChainStop::NothingOpens)?;
+    let mut identities = vec![first];
+    let mut here = start;
+    let mut here_identity = first;
+    // One pass more than the parents: the last of them is the one that finds the top above itself.
+    for _step in 0..=MAX_CLIMB {
+        match climb_step(&here, here_identity) {
+            Ok(Climb::Above(above, identity)) => {
+                identities.push(identity);
+                here = above;
+                here_identity = identity;
+            }
+            Ok(Climb::Top) => return Ok(identities),
+            Err(StepFailed) => return Err(ChainStop::ClimbStopped),
+        }
+    }
+    // A chain that stopped short of the top names only part of what is above the directory.
+    Err(ChainStop::ClimbStopped)
+}
+
+/// One step of a climb: opens the directory above `here` from `here`'s own handle, with the rights
+/// a start is opened with: the right to search it and no other, so a parent that may be searched
+/// and not read is climbed through. A parent that does not open from the handle below it says
+/// nothing of what is above it, and no name is tried instead: the step fails and the climb that
+/// made it places nothing.
+#[cfg(unix)]
+fn climb_step(here: &Dir, here_identity: ObjectIdentity) -> Result<Climb, StepFailed> {
+    use std::os::fd::AsFd as _;
+
+    let held = rustix::fs::openat(
+        here.as_fd(),
+        "..",
+        search_only() | rustix::fs::OFlags::DIRECTORY | rustix::fs::OFlags::CLOEXEC,
+        rustix::fs::Mode::empty(),
+    )
+    .map_err(|_| StepFailed)?;
+    let above = Dir::from_std_file(std::fs::File::from(held));
+    let identity = directory_identity(&above, Path::new("..")).map_err(|_| StepFailed)?;
+    if identity == here_identity {
+        return Ok(Climb::Top);
+    }
+    Ok(Climb::Above(above, identity))
+}
+
+/// What a start directory is held as: the descriptor the worker keeps for its change into the
+/// directory.
+#[cfg(unix)]
+pub type StartDirectory = std::os::fd::OwnedFd;
+
+/// Opens a directory for the one thing a start does with it, which is to enter it.
+///
+/// Entering a directory needs the right to search it and not the right to list it, so it is not
+/// opened for reading: a directory that can be entered and not listed is one a shell can start in.
+/// The daemon and the worker open a start with this function and no other, so both need the same
+/// rights for it.
+///
+/// # Errors
+///
+/// Returns the operating system's error when the directory does not open or may not be entered.
+#[cfg(unix)]
+pub fn open_start_directory(path: &Path) -> std::io::Result<StartDirectory> {
+    let directory = rustix::fs::open(
+        path,
+        search_only() | rustix::fs::OFlags::DIRECTORY | rustix::fs::OFlags::CLOEXEC,
+        rustix::fs::Mode::empty(),
+    )?;
+    // A descriptor opened for the path alone needs no right to search the directory, and the
+    // child's change into it would fail later, in the child, with an error that names no
+    // directory. The right is asked of the system here, before the child that enters it exists.
+    // The plain check is made, which goes by the real ids: the worker is not a set-user-id
+    // program, so they are the ids the child's change into the directory goes by. The check by the
+    // effective ids is a newer system call (Linux 5.8), which a filter of system calls may refuse
+    // outright and so fail every start.
+    #[cfg(target_os = "linux")]
+    rustix::fs::accessat(
+        &directory,
+        ".",
+        rustix::fs::Access::EXEC_OK,
+        rustix::fs::AtFlags::empty(),
+    )?;
+    Ok(directory)
+}
+
+/// The flags a directory is opened with when it is only entered: the right to search it and no
+/// other on Linux and on Apple systems. Any other Unix target opens it with `O_RDONLY`, which also
+/// needs the right to read it.
+#[cfg(unix)]
+fn search_only() -> rustix::fs::OFlags {
+    #[cfg(target_os = "linux")]
+    {
+        rustix::fs::OFlags::PATH
+    }
+    #[cfg(target_vendor = "apple")]
+    {
+        rustix::fs::OFlags::from_bits_retain(libc::O_SEARCH as _)
+    }
+    #[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
+    {
+        rustix::fs::OFlags::RDONLY
+    }
+}
+
+/// Makes a directory the climb can read from a start directory the caller keeps: a copy of its
+/// descriptor. The caller's own stays what it was.
+///
+/// # Errors
+///
+/// Returns the operating system's error when the descriptor cannot be copied.
+#[cfg(unix)]
+pub fn dir_from_descriptor(start: &StartDirectory) -> std::io::Result<Dir> {
+    Ok(Dir::from_std_file(std::fs::File::from(start.try_clone()?)))
 }
 
 /// Which mount an opened directory was resolved through.
@@ -3777,6 +3953,98 @@ mod tests {
             assert!(
                 matches!(refusal, Escape::WrongKind { ref detail } if detail.contains("owner-only")),
                 "{mode:o}: {refusal}"
+            );
+        }
+    }
+
+    /// The identity the system reports for the object at `path`, read by its name.
+    #[cfg(unix)]
+    fn identity_by_name(path: &Path) -> ObjectIdentity {
+        use std::os::unix::fs::MetadataExt;
+
+        let metadata = std::fs::metadata(path).expect("the directory is there");
+        ObjectIdentity {
+            device: MetadataExt::dev(&metadata),
+            file_id: MetadataExt::ino(&metadata),
+        }
+    }
+
+    /// The chain a start directory is read as has the directory first, then each parent up to the
+    /// top, each the identity of that directory: the one the system reports for it by name.
+    #[cfg(unix)]
+    #[test]
+    fn a_start_directory_is_read_as_the_chain_of_it_and_every_directory_above() {
+        let root = kr_ipc::testing::PrivateTempDir::create();
+        let start = std::fs::canonicalize(root.path())
+            .expect("the root's own name")
+            .join("one")
+            .join("two");
+        std::fs::create_dir_all(&start).expect("the directories");
+
+        let held = open_start_directory(&start).expect("the directory opens");
+        let chain = identity_chain_from(dir_from_descriptor(&held).expect("a copy of the handle"))
+            .expect("the climb reaches the top");
+
+        let expected: Vec<ObjectIdentity> = start.ancestors().map(identity_by_name).collect();
+        assert!(expected.len() >= 3, "the start has parents of its own");
+        assert_eq!(chain, expected);
+        assert_eq!(
+            chain.last().copied(),
+            Some(identity_by_name(Path::new("/"))),
+            "the top of the chain is the root"
+        );
+        assert!(chain.len() <= MAX_CLIMB + 1);
+    }
+
+    /// A chain that does not reach the top within the climb's own limit is no chain: it names only
+    /// part of what is above the directory.
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_deeper_than_the_climb_goes_up_has_no_chain() {
+        let root = kr_ipc::testing::PrivateTempDir::create();
+        let mut start = std::fs::canonicalize(root.path()).expect("the root's own name");
+        for _ in 0..=MAX_CLIMB {
+            start.push("d");
+        }
+        std::fs::create_dir_all(&start).expect("the directories");
+
+        let held = open_start_directory(&start).expect("the directory opens");
+        let stopped =
+            identity_chain_from(dir_from_descriptor(&held).expect("a copy of the handle"))
+                .expect_err("the climb does not reach the top");
+        assert_eq!(stopped, ChainStop::ClimbStopped);
+    }
+
+    /// A start that is not a directory, is not there or may not be entered does not open.
+    #[cfg(unix)]
+    #[test]
+    fn a_start_that_is_not_a_directory_that_can_be_entered_does_not_open() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let root = kr_ipc::testing::PrivateTempDir::create();
+        let file = root.path().join("a-file");
+        std::fs::write(&file, b"a file\n").expect("a file");
+        assert!(open_start_directory(&file).is_err(), "a file is no start");
+        assert!(
+            open_start_directory(&root.path().join("not-there")).is_err(),
+            "nothing there is no start"
+        );
+
+        let closed = root.path().join("closed");
+        std::fs::create_dir(&closed).expect("a directory");
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o000))
+            .expect("takes every right away");
+        // A process that reads it anyway is not held by modes at all, and has no case here.
+        let held_by_modes = std::fs::read_dir(&closed).is_err();
+        let opened = open_start_directory(&closed);
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o700))
+            .expect("gives the owner its rights back");
+        if held_by_modes {
+            assert_eq!(
+                opened
+                    .expect_err("a directory that may not be entered")
+                    .kind(),
+                std::io::ErrorKind::PermissionDenied
             );
         }
     }

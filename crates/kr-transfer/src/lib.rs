@@ -112,7 +112,12 @@ mod windows;
 pub use crate::apple::AppleAcl;
 pub use crate::authority::{
     AccessControl, AuthorisedDirectory, AuthorisedFile, Escape, FileOwner, MountId, ObjectIdentity,
-    ObjectPolicy, Privacy, RelativeName,
+    ObjectPolicy, Privacy, RelativeName, identity_from_wire, wire_identity,
+};
+#[cfg(unix)]
+pub use crate::authority::{
+    ChainStop, MAX_CLIMB, StartDirectory, dir_from_descriptor, identity_chain_from,
+    open_start_directory,
 };
 pub use crate::clock::{Clock, ManualClock, SystemClock};
 pub use crate::download::{DownloadWriter, publish_transfer};
