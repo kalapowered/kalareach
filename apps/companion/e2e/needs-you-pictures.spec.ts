@@ -81,7 +81,7 @@ for (const scheme of ['light', 'dark'] as const) {
       () => document.querySelectorAll('.nu-card .btn-primary.nu-review').length === document.querySelectorAll('.nu-card').length
     )
     expect(strong, 'every card has one strong action').toBe(true)
-    await page.screenshot({ path: screenshotPath(`kr-tpx1-place-${scheme}-${info.project.name}`) })
+    await page.screenshot({ path: screenshotPath(`needs-you-place-${scheme}-${info.project.name}`) })
   })
 
   test(`the sheet of an approval keeps every answer in view at 390 by 844, ${scheme}`, async ({ page }, info) => {
@@ -91,7 +91,7 @@ for (const scheme of ['light', 'dark'] as const) {
     const box = await measured(page)
     expect(box.controlsOutside, 'controls of the foot that lie outside the screen').toEqual([])
     expect(box.messageInView, 'the summary of the request is in view').toBe(true)
-    await page.screenshot({ path: screenshotPath(`kr-tpx1-approval-${scheme}-${info.project.name}`) })
+    await page.screenshot({ path: screenshotPath(`needs-you-approval-${scheme}-${info.project.name}`) })
   })
 
   test(`the sheet of a question shows Send answer without and with a choice, ${scheme}`, async ({ page }, info) => {
@@ -100,9 +100,9 @@ for (const scheme of ['light', 'dark'] as const) {
     await openSheet(page, 'attention.pending_input')
     const box = await measured(page)
     expect(box.controlsOutside, 'controls of the foot that lie outside the screen').toEqual([])
-    await page.screenshot({ path: screenshotPath(`kr-tpx1-question-none-${scheme}-${info.project.name}`) })
+    await page.screenshot({ path: screenshotPath(`needs-you-question-none-${scheme}-${info.project.name}`) })
     await page.getByTestId('question').first().getByRole('radio').first().check()
-    await page.screenshot({ path: screenshotPath(`kr-tpx1-question-chosen-${scheme}-${info.project.name}`) })
+    await page.screenshot({ path: screenshotPath(`needs-you-question-chosen-${scheme}-${info.project.name}`) })
   })
 
   test(`the sheet of an approval at 320 by 720 with the largest text, ${scheme}`, async ({ page }, info) => {
@@ -112,6 +112,55 @@ for (const scheme of ['light', 'dark'] as const) {
     await openSheet(page, 'attention.pending_approval')
     const box = await measured(page)
     expect(box.footBottom, 'the foot ends inside the screen').toBeLessThanOrEqual(box.screen + 0.5)
-    await page.screenshot({ path: screenshotPath(`kr-tpx1-approval-largest-${scheme}-${info.project.name}`) })
+
+    // The sheet stays on the screen, and the foot takes up to half of it.
+    const frame = await page.evaluate(() => {
+      const sheet = document.querySelector<HTMLElement>('.sheet')?.getBoundingClientRect()
+      const foot = document.querySelector<HTMLElement>('[data-testid="needs-you-foot"]')?.getBoundingClientRect()
+      if (sheet === undefined || foot === undefined) throw new Error('the sheet is not drawn')
+      return { sheetTop: sheet.top, sheetBottom: sheet.bottom, sheetHeight: sheet.height, footHeight: foot.height }
+    })
+    expect(frame.sheetTop, 'the sheet starts inside the screen').toBeGreaterThanOrEqual(0)
+    expect(frame.sheetBottom, 'the sheet ends inside the screen').toBeLessThanOrEqual(box.screen + 0.5)
+    expect(frame.footHeight, 'the foot takes no more than half of the sheet').toBeLessThanOrEqual(frame.sheetHeight / 2 + 1)
+
+    // At rest the whole of the safety sentence and the first answer begin inside the foot.
+    const rows = () =>
+      page.evaluate(() => {
+        const foot = document.querySelector<HTMLElement>('[data-testid="needs-you-foot"]')
+        if (foot === null) throw new Error('the foot is not drawn')
+        const edge = foot.getBoundingClientRect()
+        const at = (selector: string, last = false): DOMRect => {
+          const found = Array.from(foot.querySelectorAll<HTMLElement>(selector))
+          const one = last ? found[found.length - 1] : found[0]
+          if (one === undefined) throw new Error(`the foot holds no ${selector}`)
+          return one.getBoundingClientRect()
+        }
+        return {
+          footTop: edge.top,
+          footBottom: edge.bottom,
+          sentence: at('[data-testid="approval-authority"]'),
+          first: at('.approval-decisions [data-option]'),
+          last: at('.approval-decisions [data-option]', true),
+          open: at('.nu-open')
+        }
+      })
+    const rest = await rows()
+    expect(rest.sentence.top, 'the sentence starts in the foot').toBeGreaterThanOrEqual(rest.footTop)
+    expect(rest.sentence.bottom, 'the whole sentence is in view at rest').toBeLessThanOrEqual(rest.footBottom)
+    expect(rest.first.top, 'the first answer is in view at rest, a finger of it at least').toBeLessThanOrEqual(
+      rest.footBottom - 44
+    )
+    await page.screenshot({ path: screenshotPath(`needs-you-approval-largest-${scheme}-${info.project.name}`) })
+
+    // The foot scrolls on to the last answer and the way to the session.
+    await page.locator('[data-testid="needs-you-foot"]').evaluate((element) => {
+      element.scrollTop = element.scrollHeight
+    })
+    const end = await rows()
+    expect(end.last.bottom, 'the last answer is in view at the end of the foot').toBeLessThanOrEqual(end.footBottom)
+    expect(end.last.top, 'the last answer is in view at the end of the foot').toBeGreaterThanOrEqual(end.footTop)
+    expect(end.open.bottom, 'the way to the session is in view at the end of the foot').toBeLessThanOrEqual(end.footBottom)
+    await page.screenshot({ path: screenshotPath(`needs-you-approval-largest-end-${scheme}-${info.project.name}`) })
   })
 }
