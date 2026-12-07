@@ -123,6 +123,8 @@ impl World {
         };
         fs::create_dir_all(&world.tools).expect("the tools folder");
         fs::create_dir_all(&world.home).expect("the home folder");
+        // Owner only, whatever the umask: the check of who can write a unit's folders reads it.
+        fs::set_permissions(&world.home, fs::Permissions::from_mode(0o700)).expect("a mode");
         fs::write(&world.linger, "no\n").expect("the lingering setting");
         for (name, text) in [
             ("systemctl", SYSTEMCTL),
@@ -174,18 +176,31 @@ impl World {
     /// Runs this installation's `kr` in the host, with the tools folder as its whole search path
     /// and `extra` beside the variables a case gives every command.
     fn kr(&self, arguments: &[&str], extra: &[(&str, &str)]) -> Done {
+        self.kr_at(
+            std::path::Path::new(env!("CARGO_BIN_EXE_kr")),
+            arguments,
+            extra,
+        )
+    }
+
+    /// [`World::kr`] for the `kr` at `program`.
+    fn kr_at(&self, program: &std::path::Path, arguments: &[&str], extra: &[(&str, &str)]) -> Done {
         // The one entry of the search path is the folder of stand-ins and the links, and nothing
         // else: no program of the machine's own service manager is in reach.
         assert!(
             self.tools_are_exactly_the_stand_ins_and_the_links(),
             "the search path holds the three stand-ins and the two links and nothing else"
         );
-        let mut command = Command::new(env!("CARGO_BIN_EXE_kr"));
+        let mut command = Command::new(program);
         command
             .args(arguments)
             .env_clear()
             .env("HOME", &self.home)
             .env("PATH", &self.tools)
+            // The check of who can write a unit's program and folders stops at the top of the
+            // case's own tree: the build host's temporary folders stand under a folder that every
+            // account can write, and a program outside the tree is not looked at.
+            .env("KR_TESTING_WRITERS_TOP", self.host.root())
             .env("TMPDIR", std::env::var_os("TMPDIR").expect("TMPDIR is set"))
             .env(
                 kr_ipc::paths::RUNTIME_DIR_VARIABLE,
@@ -692,4 +707,93 @@ fn disable_turns_off_only_what_this_command_turned_on() {
 fn lingering_is_for_the_own_user_and_never_for_root() {
     assert!(kr_cli::linger::refusal(0).is_some());
     assert!(kr_cli::linger::refusal(1000).is_none());
+}
+
+/// A `kr` in `folder`: a link to this build's own, or a copy where the two are on different file
+/// systems. The daemon a `kr` names stands beside it.
+fn kr_in(folder: &std::path::Path) -> PathBuf {
+    let own = std::path::Path::new(env!("CARGO_BIN_EXE_kr"));
+    let placed = folder.join("kr");
+    if fs::hard_link(own, &placed).is_err() {
+        fs::copy(own, &placed).expect("a copy of kr");
+    }
+    placed
+}
+
+#[test]
+fn a_program_in_a_folder_that_others_can_write_gets_no_unit_and_no_enable() {
+    let world = World::new();
+    let bin = world.host.root().join("bin");
+    fs::create_dir_all(&bin).expect("a folder for a kr");
+    let kr = kr_in(&bin);
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o777)).expect("a mode");
+    let refused = world.kr_at(&kr, &["host", "startup", "--set", "service", "--boot"], &[]);
+    assert!(
+        !refused.success && refused.said.contains("can be written by any account"),
+        "a program that another account can replace is refused: {}",
+        refused.said
+    );
+    assert!(
+        refused.said.contains("bin"),
+        "it names the folder: {}",
+        refused.said
+    );
+    assert!(world.unit().is_none(), "no unit was written");
+    assert_eq!(world.called("systemctl enable"), 0, "nothing was enabled");
+    assert_eq!(
+        world.called("systemctl daemon-reload"),
+        0,
+        "nothing was read"
+    );
+    // The same `kr` in a folder only this user can write is not refused for that.
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).expect("a mode");
+    let plain = world.kr_at(&kr, &["host", "startup", "--set", "service"], &[]);
+    assert!(plain.success, "the control: {}", plain.said);
+    assert!(world.unit().is_some(), "the control wrote its unit");
+}
+
+#[test]
+fn the_check_up_to_the_real_root_names_a_folder_of_the_case_that_others_can_write() {
+    let host = TempHost::create();
+    let open = host.root().join("open");
+    fs::create_dir(&open).expect("a folder");
+    fs::set_permissions(&open, fs::Permissions::from_mode(0o777)).expect("a mode");
+    let program = open.join("daemon");
+    fs::write(&program, "").expect("a program");
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("a mode");
+    let why = kr_cli::writers::check(&program, std::path::Path::new("/"), uid())
+        .expect_err("a folder that any account can write is refused");
+    let said = format!("{why}");
+    assert!(said.contains("can be written by any account"), "{said}");
+    assert!(said.contains("open"), "it names that folder: {said}");
+}
+
+#[test]
+fn a_clean_chain_in_the_cases_tree_passes_and_a_link_to_an_open_folder_does_not() {
+    let host = TempHost::create();
+    let top = host.root();
+    let safe = top.join("safe");
+    fs::create_dir(&safe).expect("a folder");
+    fs::set_permissions(&safe, fs::Permissions::from_mode(0o755)).expect("a mode");
+    let program = safe.join("daemon");
+    fs::write(&program, "").expect("a program");
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("a mode");
+    assert!(kr_cli::writers::check(&program, top, uid()).is_ok());
+    // A link in the chain is followed, and its target is held to the same rule.
+    let open = top.join("open");
+    fs::create_dir(&open).expect("a folder");
+    fs::set_permissions(&open, fs::Permissions::from_mode(0o775)).expect("a mode");
+    fs::write(open.join("daemon"), "").expect("a program");
+    symlink(&open, top.join("via")).expect("a link");
+    let why = kr_cli::writers::check(&top.join("via/daemon"), top, uid())
+        .expect_err("a link to a folder that a group can write is refused");
+    let said = format!("{why}");
+    assert!(said.contains("can be written by a group"), "{said}");
+    assert!(said.contains("open"), "{said}");
+    // A chain that holds a folder of another account is refused.
+    if uid() != 0 {
+        let other = kr_cli::writers::check(&program, top, uid() + 1)
+            .expect_err("a program of another account is refused");
+        assert!(format!("{other}").contains("belongs to another account"));
+    }
 }
