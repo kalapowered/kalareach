@@ -386,6 +386,37 @@ enum Open {
 /// opened without following a link at its last name. The OPENED file must be a regular file, the
 /// same one that the name leads to now, and inside the home folder by its real path.
 fn open(profile: &Profile, home: &Path, how: Open) -> Result<Option<File>, Shown> {
+    open_with(profile, home, how, &|_| {})
+}
+
+/// A profile path that setup uses: absolute, with no `.` or `..` part. `ZDOTDIR` and
+/// `XDG_CONFIG_HOME` can name a relative path, or one that walks out past a folder that is not
+/// there yet, so no folder is made for such a path.
+fn plain(profile: &Profile) -> Result<(), Shown> {
+    let text = profile.file.to_string_lossy();
+    if profile.file.is_absolute()
+        && text
+            .split(['/', '\\'])
+            .all(|part| part != "." && part != "..")
+    {
+        Ok(())
+    } else {
+        Err(shown!(
+            "{} is not an absolute path without `.` and `..` parts, so setup does not write it",
+            Shown::root(&profile.file)
+        ))
+    }
+}
+
+/// [`open`], calling `before_create` with the name just before a file that is not there is made:
+/// where a case lets a second first run make the file at that moment.
+fn open_with(
+    profile: &Profile,
+    home: &Path,
+    how: Open,
+    before_create: &dyn Fn(&Path),
+) -> Result<Option<File>, Shown> {
+    plain(profile)?;
     let home_here = std::fs::canonicalize(home).map_err(|error| failed(profile, &error))?;
     let (Some(name), Some(parent)) = (profile.file.file_name(), profile.file.parent()) else {
         return Err(leaves_home(profile));
@@ -438,7 +469,16 @@ fn open(profile: &Profile, home: &Path, how: Open) -> Result<Option<File>, Shown
             open_existing(&path, how).map_err(|error| failed(profile, &error))?
         }
         None if how == Open::Append => {
-            create_new(&target).map_err(|error| failed(profile, &error))?
+            before_create(&target);
+            match create_new(&target) {
+                Ok(file) => file,
+                // Another first run made the file just now: it is opened as one that was there,
+                // and the lock waits for that run.
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    open_existing(&target, how).map_err(|error| failed(profile, &error))?
+                }
+                Err(error) => return Err(failed(profile, &error)),
+            }
         }
         None => return Ok(None),
     };
@@ -670,7 +710,61 @@ fn lock(profile: &Profile, file: &File) -> Result<(), Shown> {
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use super::{Appended, Profile, Syntax, append_whole, directory_of, line, line_words};
+    use super::{
+        Appended, Open, Profile, Syntax, append_whole, directory_of, line, line_words, open_with,
+        read_bounded,
+    };
+
+    #[test]
+    fn a_path_that_walks_out_makes_no_folder() {
+        let dir = tempfile::tempdir().expect("a temporary folder");
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(&home).expect("a home");
+        for file in [
+            home.join("missing")
+                .join("..")
+                .join("..")
+                .join("outside")
+                .join(".zshrc"),
+            home.join("missing").join(".").join(".zshrc"),
+            PathBuf::from("relative").join(".zshrc"),
+        ] {
+            let profile = Profile {
+                file,
+                syntax: Syntax::Posix,
+            };
+            assert!(
+                open_with(&profile, &home, Open::Append, &|_| {}).is_err(),
+                "{:?}",
+                profile.file
+            );
+        }
+        assert!(!home.join("missing").exists(), "no folder is made");
+        assert!(
+            !dir.path().join("outside").exists(),
+            "nothing outside the home"
+        );
+    }
+
+    #[test]
+    fn a_first_run_that_loses_the_race_to_make_the_file_opens_the_file_that_is_there() {
+        let dir = tempfile::tempdir().expect("a temporary folder");
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(&home).expect("a home");
+        let profile = Profile {
+            file: home.join(".zshrc"),
+            syntax: Syntax::Posix,
+        };
+        // The other run makes the file between the look and the create of this one.
+        let other_run = |target: &Path| {
+            std::fs::write(target, "export A=1\n").expect("the other run's file");
+        };
+        let file = open_with(&profile, &home, Open::Append, &other_run)
+            .expect("the file is opened")
+            .expect("a file");
+        let bytes = read_bounded(&profile, &file).expect("its bytes");
+        assert_eq!(bytes, b"export A=1\n", "the other run's file is not cut");
+    }
 
     /// A file in memory that takes `room` more bytes and then fails. Where `other` is set, a second
     /// writer appends it just before the failure.
