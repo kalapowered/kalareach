@@ -47,8 +47,39 @@ defaults:
     shell: bash
 
 jobs:
+  # The landing run's macOS jobs queue behind whatever else holds the five hosted macOS runners,
+  # and two legs below hold two of them. A nightly run therefore waits here while a landing run
+  # (core-ci) is in progress, for at most 340 minutes, and the legs wait for this job. A run
+  # started by hand does not wait. The legs run whatever this job came to, so a fault in the wait
+  # never costs a night's check.
+  wait-for-core-ci:
+    name: wait for the landing run
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Check out
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          sparse-checkout: scripts/wait-for-core-ci.sh
+          sparse-checkout-cone-mode: false
+
+      - name: Check the wait script
+        run: bash scripts/wait-for-core-ci.sh --self-test
+
+      - name: Wait while a landing run is in progress
+        timeout-minutes: 345
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KR_WAIT_EVENT: ${{ github.event_name }}
+        run: bash scripts/wait-for-core-ci.sh
+
   floors:
     name: ${{ matrix.target }}
+    needs: wait-for-core-ci
+    if: ${{ !cancelled() }}
     runs-on: ${{ matrix.runner }}
     # 150 minutes, unless the leg names its own (the Intel macOS leg does).
     timeout-minutes: ${{ matrix.timeout || 150 }}

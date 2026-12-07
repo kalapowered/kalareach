@@ -126,7 +126,7 @@ them unnoticed.
 `.github/workflows/conformance.yml` runs the report on each platform every night, with every group
 the platform runs; the Linux and Windows plans each run as two parts and the macOS plan as three, one in each job of a matrix. A
 run started by hand takes a `groups` input, written as `--group` names separated by spaces, and the
-switches `linux`, `macos` and `windows`, which leave a job out.
+switches `linux`, `macos` and `windows`, which leave a job out. The macOS parts of a nightly run wait, for at most 340 minutes, while a `core-ci` run is in progress, so that they do not hold runners the landing run needs; a run started by hand does not wait.
 
 Every `cargo test` step that keeps each test's output captured runs with `--show-output`, which
 prints what every passing test wrote under its name. A step that shows the output as it is written,

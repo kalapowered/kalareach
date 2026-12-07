@@ -38,6 +38,38 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # The landing run's macOS jobs queue behind whatever else holds the five hosted macOS runners,
+  # and the three macOS parts below hold three of them for hours. A nightly run therefore waits here
+  # while a landing run (core-ci) is in progress, for at most 340 minutes, and the macOS parts wait
+  # for this job. A run started by hand does not wait. The macOS parts run whatever this job came
+  # to, so a fault in the wait never costs a night's report. The steps' limits (5, 5 and 345) and
+  # the 3 minutes for the set-up and clean-up add up to 358 of the job's 360, the most GitHub allows.
+  wait-for-core-ci:
+    name: wait for the landing run
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Check out
+        timeout-minutes: 5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          sparse-checkout: scripts/wait-for-core-ci.sh
+          sparse-checkout-cone-mode: false
+
+      - name: Check the wait script
+        timeout-minutes: 5
+        run: bash scripts/wait-for-core-ci.sh --self-test
+
+      - name: Wait while a landing run is in progress
+        timeout-minutes: 345
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KR_WAIT_EVENT: ${{ github.event_name }}
+        run: bash scripts/wait-for-core-ci.sh
+
   linux:
     name: linux part ${{ matrix.part }} of 2
     # A manual run can leave a job out; the nightly run has all three.
@@ -457,7 +489,8 @@ jobs:
 
   macos:
     name: macos part ${{ matrix.part }} of 3
-    if: github.event_name != 'workflow_dispatch' || inputs.macos
+    needs: wait-for-core-ci
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.macos) }}
     runs-on: macos-15
     # The platform's plan is run in three parts, one in each job of the matrix. The whole plan took
     # 286 minutes on 14 November and ran out of its limit of 287 minutes on 15 November in its last
