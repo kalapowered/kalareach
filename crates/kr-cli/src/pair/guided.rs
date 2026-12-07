@@ -13,19 +13,17 @@
 use std::io::IsTerminal as _;
 
 use kr_client::shown;
+use kr_client::shown::Shown;
 use kr_ipc::client::LocalClient;
 use kr_ipc::paths::HostPaths;
-use kr_protocol::envelope::ActionTarget;
 use kr_protocol::ids::{BuildId, InvitationId};
-use kr_protocol::invitation::PairCancelParams;
-use kr_protocol::method::Method;
 use kr_protocol::pairing::{PairStatus, PairingConsumedReason};
-use kr_protocol::preauth::{PairStatusParams, PairStatusResult};
+use kr_protocol::preauth::PairStatusResult;
 
 use super::{
-    OWNER_DEVICE_POLL, Terminal, approve, device_name, ended_because, issue, show_invitation,
+    OWNER_DEVICE_POLL, Terminal, approve, device_name, ended_because, issue, read_status,
+    show_invitation, withdraw_invitation,
 };
-use crate::bind;
 use crate::cli::{PairInvitationArguments, PairInviteArguments};
 use crate::error::{CliError, Result};
 use crate::output::{self, Line};
@@ -108,7 +106,11 @@ trait Steps {
     async fn confirm(&mut self, invitation_id: InvitationId) -> Result<()>;
     /// `kr pair cancel`: withdraws an invitation, and returns whether the host says it ended.
     async fn withdraw(&mut self, invitation_id: InvitationId) -> Result<bool>;
-    /// Says why an invitation ended and asks whether to make a new one.
+    /// An invitation that an earlier run of the guided pairing left open.
+    async fn earlier(&mut self) -> Result<Option<InvitationId>>;
+    /// Notes the invitation this run works on, or none once it has ended, for a later run to find.
+    fn note(&mut self, invitation: Option<InvitationId>) -> Result<()>;
+    /// Says why a new invitation is on offer and asks whether to make it.
     fn renew(&mut self, because: &'static str) -> Result<bool>;
     /// Waits for one poll.
     async fn pause(&mut self);
@@ -118,36 +120,46 @@ trait Steps {
 
 /// Runs the pairing to its end: `Ok` only after a confirmed pairing.
 async fn drive(steps: &mut impl Steps) -> Result<()> {
+    if let Some(left) = steps.earlier().await? {
+        if !steps.renew("an earlier run left an invitation open, and a new one cancels it")? {
+            return Err(CliError::PairingNotRenewed(shown!(
+                "the earlier invitation stays open, and nothing was paired"
+            )));
+        }
+        end(steps, left).await?;
+    }
     loop {
         let (invitation_id, expires_at_ms) = steps.invite().await?;
+        steps.note(Some(invitation_id))?;
         let because = loop {
             match steps.status(invitation_id).await? {
                 Standing::Waiting(lines) => {
                     steps.show_device(&lines);
                     steps.confirm(invitation_id).await?;
+                    steps.note(None)?;
                     return Ok(());
                 }
-                Standing::Paired => return Ok(()),
+                Standing::Paired => {
+                    steps.note(None)?;
+                    return Ok(());
+                }
                 Standing::Ended(
                     reason @ (PairingConsumedReason::Cancelled | PairingConsumedReason::Denied),
                 ) => {
+                    steps.note(None)?;
                     return Err(CliError::PairingCancelled(shown!(
                         "{}, and nothing was paired",
                         ended_because(reason)
                     )));
                 }
-                Standing::Ended(reason) => break ended_because(reason),
+                Standing::Ended(reason) => {
+                    steps.note(None)?;
+                    break ended_because(reason);
+                }
                 Standing::Open => {
                     if steps.now_ms() >= expires_at_ms.saturating_add(ENDED_WITHIN_MS) {
-                        // The new invitation is issued only once the old one has ended.
-                        if !steps.withdraw(invitation_id).await? {
-                            return Err(CliError::Other(shown!(
-                                "invitation {} did not end, so no new one was issued: withdraw \
-                                 it with kr pair cancel {}",
-                                invitation_id,
-                                invitation_id
-                            )));
-                        }
+                        end(steps, invitation_id).await?;
+                        steps.note(None)?;
                         break "the invitation ran out of time";
                     }
                     steps.pause().await;
@@ -163,6 +175,19 @@ async fn drive(steps: &mut impl Steps) -> Result<()> {
     }
 }
 
+/// Withdraws an invitation, and goes on only when the host says it ended: a new invitation is
+/// issued only after the old one has ended, so there are never two open.
+async fn end(steps: &mut impl Steps, invitation_id: InvitationId) -> Result<()> {
+    if steps.withdraw(invitation_id).await? {
+        return Ok(());
+    }
+    Err(CliError::Other(shown!(
+        "invitation {} did not end, so no new one was issued: withdraw it with kr pair cancel {}",
+        invitation_id,
+        invitation_id
+    )))
+}
+
 /// The steps against the host, as the plain subcommands take them.
 struct Live<'a> {
     paths: &'a HostPaths,
@@ -174,6 +199,16 @@ struct Live<'a> {
 }
 
 impl Live<'_> {
+    /// Where this run notes the invitation it works on, so that a later run finds one that a run
+    /// ended from the keyboard left open. It lives in the runtime folder, which an invitation
+    /// does not outlive either.
+    fn note_path(&self) -> std::path::PathBuf {
+        self.environment
+            .paths
+            .runtime_dir()
+            .join("guided-pairing-invitation")
+    }
+
     async fn connection(&mut self) -> Result<&mut LocalClient> {
         if self.client.is_none() {
             self.client = Some(
@@ -226,12 +261,7 @@ impl Steps for Live<'_> {
 
     async fn status(&mut self, invitation_id: InvitationId) -> Result<Standing> {
         let client = self.connection().await?;
-        let status: PairStatusResult = bind::read(
-            client,
-            Method::PairStatus,
-            &PairStatusParams { invitation_id },
-        )
-        .await?;
+        let status = read_status(client, invitation_id).await?;
         Ok(match &status.status {
             PairStatus::AwaitingApproval { .. } => {
                 Standing::Waiting(device_lines(invitation_id, &status))
@@ -260,19 +290,48 @@ impl Steps for Live<'_> {
     }
 
     async fn withdraw(&mut self, invitation_id: InvitationId) -> Result<bool> {
-        let target = ActionTarget::environment(self.environment.environment_id);
+        let environment_id = self.environment.environment_id;
         let client = self.connection().await?;
-        let result: PairStatusResult = bind::mutate(
-            client,
-            Method::PairCancel,
-            target,
-            &PairCancelParams {
-                invitation_id,
-                deny: false,
-            },
-        )
-        .await?;
+        let result = withdraw_invitation(client, environment_id, invitation_id, false).await?;
         Ok(matches!(result.status, PairStatus::Consumed { .. }))
+    }
+
+    async fn earlier(&mut self) -> Result<Option<InvitationId>> {
+        let Some(bytes) = kr_ipc::paths::read_owner_only_file(&self.note_path(), 64)? else {
+            return Ok(None);
+        };
+        let Ok(left) = String::from_utf8_lossy(&bytes)
+            .trim()
+            .parse::<InvitationId>()
+        else {
+            return Ok(None);
+        };
+        match self.status(left).await {
+            Ok(Standing::Open | Standing::Waiting(_)) => Ok(Some(left)),
+            // The host does not know it, or says it ended: nothing of it stays open.
+            Ok(Standing::Paired | Standing::Ended(_)) | Err(CliError::Refused(_)) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn note(&mut self, invitation: Option<InvitationId>) -> Result<()> {
+        let path = self.note_path();
+        match invitation {
+            Some(invitation) => {
+                kr_ipc::paths::write_owner_only_file(&path, invitation.to_string().as_bytes())?;
+            }
+            None => match std::fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(CliError::Other(shown!(
+                        "the note of the invitation could not be removed: {}",
+                        Shown::io(&error)
+                    )));
+                }
+            },
+        }
+        Ok(())
     }
 
     fn renew(&mut self, because: &'static str) -> Result<bool> {
@@ -318,6 +377,10 @@ mod tests {
         script: VecDeque<Standing>,
         /// The invitations the host holds open.
         live: Vec<InvitationId>,
+        /// The invitation an earlier run left open, which the host holds open.
+        left_open: Option<InvitationId>,
+        /// The invitation the run has noted for a later run.
+        noted: Option<InvitationId>,
         /// The invitations issued, in order.
         issued: Vec<InvitationId>,
         /// Whether an invitation was open when another was issued.
@@ -337,6 +400,8 @@ mod tests {
             calls: Vec::new(),
             script: script.into(),
             live: Vec::new(),
+            left_open: None,
+            noted: None,
             issued: Vec::new(),
             issued_while_one_was_live: false,
             waiting: None,
@@ -405,6 +470,15 @@ mod tests {
             self.calls.push(Call::Withdraw(invitation_id));
             self.live.retain(|held| *held != invitation_id);
             Ok(true)
+        }
+
+        async fn earlier(&mut self) -> Result<Option<InvitationId>> {
+            Ok(self.left_open)
+        }
+
+        fn note(&mut self, invitation: Option<InvitationId>) -> Result<()> {
+            self.noted = invitation;
+            Ok(())
         }
 
         fn renew(&mut self, _because: &'static str) -> Result<bool> {
@@ -529,5 +603,47 @@ mod tests {
             assert!(!host.calls.contains(&Call::Ask), "{:?}", host.calls);
             assert_eq!(host.issuing(), 1, "{:?}", host.calls);
         }
+    }
+
+    /// A run after one that was ended from the keyboard finds the invitation that one left open,
+    /// asks, and ends it before it issues its own: there are never two open, and the earlier one is
+    /// never confirmed.
+    #[tokio::test]
+    async fn an_invitation_an_earlier_run_left_open_is_ended_before_a_new_one_is_issued() {
+        let left = InvitationId::new(kr_ipc::new_uuid());
+        let mut host = recorded(vec![Standing::Waiting(Vec::new())], vec![true]);
+        host.left_open = Some(left);
+        host.live.push(left);
+        drive(&mut host).await.expect("paired");
+        assert_eq!(host.issued.len(), 1, "{:?}", host.calls);
+        assert!(!host.issued_while_one_was_live, "{:?}", host.calls);
+        assert!(
+            position(&host, &Call::Ask) < position(&host, &Call::Withdraw(left)),
+            "{:?}",
+            host.calls
+        );
+        assert!(
+            position(&host, &Call::Withdraw(left)) < position(&host, &Call::Invite(host.issued[0])),
+            "{:?}",
+            host.calls
+        );
+        assert_eq!(host.confirms(), host.issued, "{:?}", host.calls);
+        assert!(!host.confirms().contains(&left), "{:?}", host.calls);
+        assert_eq!(host.noted, None, "the ended invitation is not noted");
+    }
+
+    /// When the person does not want the earlier invitation ended, nothing is issued or confirmed,
+    /// the earlier one stays as it was, and the run ends with the code of a pairing not renewed.
+    #[tokio::test]
+    async fn an_invitation_an_earlier_run_left_open_stays_when_the_person_declines() {
+        let left = InvitationId::new(kr_ipc::new_uuid());
+        let mut host = recorded(vec![Standing::Waiting(Vec::new())], vec![false]);
+        host.left_open = Some(left);
+        host.live.push(left);
+        let error = drive(&mut host).await.expect_err("not paired");
+        assert_eq!(error.exit_code(), 11, "{error:?}");
+        assert_eq!(host.issuing(), 0, "{:?}", host.calls);
+        assert!(host.confirms().is_empty(), "{:?}", host.calls);
+        assert_eq!(host.live, vec![left], "{:?}", host.calls);
     }
 }
