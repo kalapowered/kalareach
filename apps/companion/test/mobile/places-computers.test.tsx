@@ -110,6 +110,7 @@ describe('the computers place of a phone', () => {
 
   it('says a computer’s name, system, sessions and state in plain words', async () => {
     const { port, controls } = fakeHost()
+    controls.setHostInUse({ kind: 'paired', reference: STUDIO.reference, name: 'studio' })
     controls.setPairing({ hosts: [STUDIO] })
     show(port)
     const card = await screen.findByTestId('host-in-use')
@@ -304,14 +305,22 @@ describe('forgetting a computer from its card', () => {
     // After the second yes the request cannot be taken back: no 'Keep it', no button on the card.
     expect(within(laptop).queryByTestId('keep-host')).toBeNull()
     expect(within(laptop).queryByTestId('forget-host-confirm')).toBeNull()
+    // The first card's own controls are gone while its forget is out: it cannot be asked again.
+    expect(within(laptop).queryByTestId('forget-host')).toBeNull()
     expect(within(cardSaying(cards, 'studio')).queryByTestId('forgetting-host')).toBeNull()
 
-    // Another card's question opens while the first forget is still out.
+    // Another card's question opens while the first forget is still out, and nothing on it is
+    // locked by the first: neither its Forget nor its yes carries a lock.
     const studio = cardSaying(cards, 'studio')
     await userEvent.click(within(studio).getByTestId('computer-details-toggle'))
-    await userEvent.click(await within(studio).findByTestId('forget-host'))
+    const studioForget = await within(studio).findByTestId<HTMLButtonElement>('forget-host')
+    expect(studioForget.disabled).toBe(false)
+    expect(studioForget.getAttribute('aria-disabled')).not.toBe('true')
+    await userEvent.click(studioForget)
     const question = await within(studio).findByTestId('forget-host-ask')
-    expect(within(question).getByTestId('forget-host-confirm')).toHaveAttribute('aria-disabled', 'false')
+    const confirm = within(question).getByTestId<HTMLButtonElement>('forget-host-confirm')
+    expect(confirm.disabled).toBe(false)
+    expect(confirm.getAttribute('aria-disabled')).not.toBe('true')
 
     // The first computer's failure shows on its own card, outside the details, and not beside the
     // other computer's question.
