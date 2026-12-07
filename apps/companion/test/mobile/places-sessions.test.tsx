@@ -32,10 +32,14 @@ function listing(port: HostPort, sessions: readonly Listed[]): HostPort {
   return { ...port, sessionList: () => Promise.resolve({ sessions: [...sessions] }) }
 }
 
-function show(port: HostPort, onOpen: (sessionId: string) => void = () => undefined): void {
+function show(
+  port: HostPort,
+  onOpen: (sessionId: string) => void = () => undefined,
+  onOpenComputers: () => void = () => undefined
+): void {
   render(
     <AppProvider port={port}>
-      <MobileSessions surface="ios" onOpen={onOpen} />
+      <MobileSessions surface="ios" onOpen={onOpen} onOpenComputers={onOpenComputers} />
     </AppProvider>
   )
 }

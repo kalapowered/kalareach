@@ -3,13 +3,16 @@
  *
  * A row says the session's title, one status, its number and its folder, and under them the
  * application, the views attached and the description's line, so that every fact the list has
- * always given stays on the row. The computer in use is listed in full. Another computer gives this
+ * always given stays on the row. The computer in use is listed in full, from a list that is read
+ * again while the place shows; a status says what an agent does now, so it is drawn only from a read
+ * that is still young, and an older list says when it was read instead. Another computer gives this
  * phone its sessions by number only, so its rows say that number and nothing more, and a computer
  * that is out of contact says Offline and shows them muted: out of contact is a state of the
- * connection, and nothing here says that a session stopped.
+ * connection, and nothing here says that a session stopped. The groups come from the list of paired
+ * computers, so they stand where they are before any computer has answered.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import type { SessionListResult } from '@kalareach/protocol'
 
@@ -18,7 +21,7 @@ import { useChannelMessages } from '../../app/channel-messages'
 import { useBook } from '../../app/drafts'
 import { useHeldConnection } from '../../app/rights'
 import { keptEntry } from '../../model/draft-book'
-import { failureCode, failureMessage, watch, type HostContact, type Watch } from '../../host/port'
+import { failureMessage, type HostContact, type HostRow } from '../../host/port'
 import { ShownTitle } from '../../components/ShownTitle'
 import { TechnicalWord } from '../../components/TechnicalWord'
 import { Banner } from '../../components/ui'
@@ -31,16 +34,31 @@ import {
   useDescriptions,
   useOnScreen
 } from '../../model/describe'
-import { ask } from '../model/call'
 import { useHeld } from '../model/held'
 import { useOtherHosts } from '../model/hosts-inbox'
 import { useKeepPlace } from '../model/keep-place'
 import { PHONE_SHOWS } from '../hidden-features'
 import { minimumTarget, type Surface } from '../platform'
 import { SharedWithYou, hasShares } from '../views/SharedWithYou'
-import { useNow } from './data'
-import { computerState, offlineWords, sessionStatus, viewsAttached, type Status } from './model'
+import { useNow, usePairedComputers } from './data'
+import {
+  computerState,
+  listReadWords,
+  markNote,
+  refusalLine,
+  sessionStatus,
+  stillReaching,
+  viewsAttached,
+  type Status
+} from './model'
 import { SessionGlyph, StatusPill } from './parts'
+import { FRESH_FOR_MS, connectionKey, useFresh, useRead } from './reach'
+
+/** How often the words that count time ("read 40 seconds ago", "offline for 3 minutes") move on. */
+const CLOCK_MS = 5_000
+
+/** The paired computers before they are read, and when they cannot be. */
+const NO_COMPUTERS: readonly HostRow[] = []
 
 /** One session of the computer in use, as its row says it. */
 interface Row {
@@ -54,32 +72,12 @@ interface Row {
   readonly meta: string
 }
 
-/**
- * The connection a list was read under, as one value: whether a host is reached, and which one.
- * Two hosts are two values, so what one listed is never taken for the other's.
- */
-function connectionKey(connected: boolean | null | undefined, environmentId: string | null | undefined): string {
-  return connected === true ? `host:${environmentId ?? ''}` : String(connected)
-}
-
-/** What a list read, and the connection it was read under. */
-interface Held {
-  readonly at: string
-  readonly rows: readonly Row[]
-}
-
-/** Why a list could not be read, and the connection it was read under. */
-interface Problem {
-  readonly at: string
-  readonly message: string
-  /** Whether the host refused the read outright, which a pairing with no view of a session is. */
-  readonly refused: boolean
-}
-
 /** A paired computer other than the one in use, with the sessions this phone knows of by number. */
 interface Other {
   readonly reference: string
   readonly name: string
+  /** The pairing list's row of it, where the list holds one. */
+  readonly row: HostRow | null
   readonly contact: HostContact | undefined
   readonly sessions: readonly { readonly id: string; readonly number: string }[]
 }
@@ -109,6 +107,7 @@ export function MobileSessions({
   onOpen,
   onOpenVoice,
   onOpenDrafts,
+  onOpenComputers,
   connected,
   environmentId
 }: {
@@ -118,6 +117,8 @@ export function MobileSessions({
   readonly onOpenVoice?: () => void
   /** Opens the list of kept drafts, which is shown only while there are some. */
   readonly onOpenDrafts?: () => void
+  /** Opens the computers place, where a computer is chosen to be in use. */
+  readonly onOpenComputers: () => void
   /** Whether a host is being reached now, or null before anything has said. */
   readonly connected?: boolean | null
   /** The environment the connection belongs to, which says which host is reached. */
@@ -130,23 +131,39 @@ export function MobileSessions({
   const { rights } = useHeldConnection()
   const others = useOtherHosts()
   const { again } = others
-  const now = useNow()
+  const computers = usePairedComputers()
+  const paired = computers === null || computers === 'unavailable' ? NO_COMPUTERS : computers
+  const now = useNow(CLOCK_MS)
   // A pairing that holds no view of a session is refused the list of sessions outright, which for
   // it is the answer: it has no sessions of its own, and what is shared with it is listed above.
   const lacksView = rights !== null && !rights.includes('session.view')
   const content = useRef<HTMLDivElement | null>(null)
   useKeepPlace(content)
-  // What was read is kept with the connection it was read under, and shown only while that is the
-  // connection there is: a list one host gave is never shown as another's.
-  const [held, setHeld] = useState<Held | null>(null)
-  const key = connectionKey(connected, environmentId)
-  const rows = held !== null && held.at === key ? held.rows : null
-  const [problem, setProblem] = useState<Problem | null>(null)
-  const current = problem !== null && problem.at === key ? problem : null
+
+  // The computer the connection is to is the computer in use, and its list is that computer's: the
+  // list is kept with the connection it was read under, read again while the place shows, and what
+  // an earlier computer listed is never shown for this one.
+  const latest = others.latest
+  const inUseHost = latest?.host?.kind === 'paired' ? latest.host : null
+  const noComputer = latest !== null && latest.host === null
+  const key = connectionKey(connected, environmentId, inUseHost?.reference ?? null)
+  const readList = useCallback(
+    (): Promise<SessionListResult> => port.sessionList({ environment_id: null, include_closed: false }),
+    [port]
+  )
+  const listed = useRead(key, connected !== false, readList)
+  const rows = useMemo<readonly Row[] | null>(
+    () => (listed.value === null ? null : (listed.value.sessions ?? []).map(rowOf)),
+    [listed.value]
+  )
+  // A status is drawn only from a read that is still young.
+  const fresh = useFresh(listed.readAt)
+  const readAt = listed.readAt
+  const failure = listed.failure
   // The latest read decides, so a refusal that came earlier does not hide a failure that came since,
   // and where the host does not serve what is shared a refusal stays the failure it always was.
-  const noneOfItsOwn = current?.refused === true && lacksView && shared.status !== 'unsupported'
-  const error = noneOfItsOwn ? null : (current?.message ?? null)
+  const noneOfItsOwn = failure?.refused === true && lacksView && shared.status !== 'unsupported'
+  const error = noneOfItsOwn ? null : (failure?.message ?? null)
   const target = minimumTarget(surface)
   // The host is asked about the rows a person can see, and the few either side of them.
   const { onScreen, track } = useOnScreen()
@@ -156,51 +173,37 @@ export function MobileSessions({
     rows
   )
 
-  // The list is read under a watch with no listeners, one for each port, so only the newest read's
-  // answer or failure is shown, and nothing once the list has gone.
-  // What a host listed is not shown once that host is not the one being reached: the list is read
-  // again each time the connection comes or goes, and nothing is shown while there is none.
-  useEffect(() => {
-    if (connected === false) return undefined
-    const reads: Watch = watch([], () => {
-      const current = reads.read()
-      if (current === null) return
-      ask(() => port.sessionList({ environment_id: null, include_closed: false }))
-        .then((answer) => {
-          if (!current()) return
-          const sessions = (answer satisfies SessionListResult).sessions ?? []
-          setHeld({ at: key, rows: sessions.map(rowOf) })
-          setProblem(null)
-        })
-        .catch((failure: unknown) => {
-          if (!current()) return
-          setProblem({
-            at: key,
-            message: failureMessage(failure),
-            refused: failureCode(failure) === 'PERMISSION_DENIED'
-          })
-        })
-    })
-    return reads.stop
-  }, [port, connected, key])
-
-  // The other computers, each with the contact the connection holds of it and the session numbers
-  // its inbox gave. A computer that nothing has been heard of has no group.
+  // The other computers: every one the pairing list names, with the contact the connection holds of
+  // it and the session numbers its inbox gave. A group stands from the pairing list at once, so no
+  // heading arrives later and moves the rows under a finger.
   const elsewhere = useMemo<readonly Other[]>(() => {
     const found = new Map<string, Other>()
-    for (const each of others.contacts) {
+    for (const each of paired) {
+      if (each.reference === inUseHost?.reference) continue
       found.set(each.reference, {
         reference: each.reference,
         name: each.name,
-        contact: each.contact,
+        row: each,
+        contact: undefined,
         sessions: []
+      })
+    }
+    for (const each of others.contacts) {
+      const before = found.get(each.reference)
+      found.set(each.reference, {
+        reference: each.reference,
+        name: before?.name ?? each.name,
+        row: before?.row ?? null,
+        contact: each.contact,
+        sessions: before?.sessions ?? []
       })
     }
     for (const visit of others.hosts ?? []) {
       const before = found.get(visit.reference)
       found.set(visit.reference, {
         reference: visit.reference,
-        name: visit.name,
+        name: before?.name ?? visit.name,
+        row: before?.row ?? null,
         contact: before?.contact,
         sessions: visit.sessions
           .map((each) => ({ id: each.session_id, number: each.display_number }))
@@ -208,39 +211,69 @@ export function MobileSessions({
       })
     }
     return [...found.values()]
-  }, [others.contacts, others.hosts])
+  }, [paired, inUseHost?.reference, others.contacts, others.hosts])
 
   // A session of another computer is opened where that computer's worker is, so the computer is
-  // taken into use first, as the inbox does. One that cannot be taken says why, and nothing opens.
+  // taken into use first, as the inbox does. The row says that it is reaching the computer until
+  // that ends, and a second tap waits for the first. One that cannot be taken says why, and nothing
+  // opens.
+  const [reaching, setReaching] = useState<{ readonly reference: string; readonly sessionId: string } | null>(
+    null
+  )
   const openOther = useCallback(
     (reference: string, sessionId: string) => {
+      if (reaching !== null) return
+      setReaching({ reference, sessionId })
       void (async () => {
         try {
           await port.hostsUse(reference)
-        } catch (failure: unknown) {
-          say(failureMessage(failure), 'danger')
+        } catch (failed: unknown) {
+          say(failureMessage(failed), 'danger')
+          setReaching(null)
           return
         }
         again()
+        setReaching(null)
         onOpen(sessionId)
       })()
     },
-    [port, say, again, onOpen]
+    [port, say, again, onOpen, reaching]
   )
 
   const sharedHere = hasShares(shared)
   const several = elsewhere.length > 0
-  const inUseName = others.latest?.host?.kind === 'paired' ? others.latest.host.name : null
-  const inUseState = computerState({
-    inUse: true,
-    connected,
-    inContact: null,
-    contact: others.latest?.contact,
-    nowMs: now
-  })
-  const inUseOffline = inUseState?.kind === 'offline'
+  const inUseName = inUseHost?.name ?? null
+  const inUseRow = paired.find((each) => each.reference === inUseHost?.reference) ?? null
+  const inUseContact = latest?.contact
+  const inUseReaching = inUseHost !== null && stillReaching(true, connected, inUseContact)
+  const inUseState =
+    inUseHost === null || inUseReaching
+      ? null
+      : computerState({ live: true, connected, contact: inUseContact, row: inUseRow, nowMs: now })
+  // A heading says a loss or a refusal, and is silent about a computer that is simply in contact.
+  const inUseNote = inUseState?.kind === 'connected' ? null : inUseState
+  const inUseRefusal = inUseState?.kind === 'refused' ? refusalLine(inUseContact, inUseRow) : null
+  const inUseMark = inUseRow === null ? null : markNote(inUseRow, paired)
   const hasRows = rows !== null && rows.length > 0
-  const heading = several ? (inUseName ?? 'This computer') : sharedHere && hasRows ? 'On this computer' : null
+  // The heading of the computer in use is that computer's name, never a word that reads as the phone.
+  const heading = several ? inUseName : sharedHere && hasRows ? (inUseName ?? 'On this computer') : null
+  const settled = rows === null && !error && !noneOfItsOwn
+  const showUnreached = settled && inUseHost !== null && connected === false && !several
+  const showReading = settled && !noComputer && !showUnreached && !(connected === false && several)
+  const inUseLines = (
+    <>
+      {inUseReaching && inUseName !== null ? (
+        <p className="pl-reaching" data-testid="reaching-host">
+          Reaching {inUseName}…
+        </p>
+      ) : null}
+      {inUseRefusal === null ? null : (
+        <p className="pl-fact" data-testid="host-refusal-words">
+          {inUseRefusal}
+        </p>
+      )}
+    </>
+  )
 
   return (
     <div ref={content} className="pl-place">
@@ -267,13 +300,35 @@ export function MobileSessions({
         </p>
       ) : null}
 
+      {noComputer ? (
+        <div className="pl-offline" data-testid="no-computer-in-use">
+          <p className="pl-offline-title">No computer in use</p>
+          <button
+            type="button"
+            className="pl-link"
+            data-testid="open-computers"
+            style={{ minBlockSize: target }}
+            onClick={onOpenComputers}
+          >
+            Open Computers
+          </button>
+        </div>
+      ) : null}
+
       {heading !== null && (hasRows || several) ? (
         <h2 className="pl-heading" id="own-sessions-heading" data-testid="computer-heading">
           <span className="pl-heading-name">{heading}</span>
-          {several && inUseOffline && inUseState !== null ? <StatusPill status={inUseState} /> : null}
+          {inUseMark === null || heading !== inUseName ? null : <span className="pl-mark">{inUseMark}</span>}
+          {several && inUseNote !== null ? <StatusPill status={inUseNote} /> : null}
         </h2>
       ) : null}
+      {several ? inUseLines : null}
       {rows && rows.length === 0 ? <p className="m-empty">No sessions on this computer.</p> : null}
+      {hasRows && !fresh && readAt !== null ? (
+        <p className="pl-read-note" data-testid="list-read-at">
+          {listReadWords(Math.max(now - readAt, FRESH_FOR_MS))}
+        </p>
+      ) : null}
       {hasRows ? (
         <ul className="pl-list" aria-labelledby={heading === null ? undefined : 'own-sessions-heading'}>
           {rows.map((row) => {
@@ -287,7 +342,7 @@ export function MobileSessions({
                   type="button"
                   className="m-row pl-row"
                   data-session={row.id}
-                  data-status={row.status.kind}
+                  data-status={fresh ? row.status.kind : 'unknown'}
                   ref={track}
                   style={{ minBlockSize: target }}
                   onClick={() => {
@@ -308,7 +363,7 @@ export function MobileSessions({
                           </span>
                         ) : null}
                       </span>
-                      <StatusPill status={row.status} />
+                      {fresh ? <StatusPill status={row.status} /> : null}
                     </span>
                     <span className="pl-second" data-testid="session-second-line">
                       <span data-testid="session-number">{`Session ${row.number}`}</span> ·{' '}
@@ -333,51 +388,76 @@ export function MobileSessions({
           })}
         </ul>
       ) : null}
-      {!rows && !error && !noneOfItsOwn && connected === false && !several ? (
-        <div className="pl-offline" data-status="offline" data-testid="sessions-offline">
-          <p className="pl-offline-title">{inUseName ?? 'Your computer'}</p>
-          <StatusPill status={inUseState ?? { kind: 'offline', words: 'Offline' }} />
+      {showUnreached && inUseName !== null ? (
+        <div className="pl-offline" data-status={inUseState?.kind ?? 'unknown'} data-testid="in-use-state">
+          <p className="pl-offline-title">
+            {inUseName}
+            {inUseMark === null ? null : <span className="pl-mark">{inUseMark}</span>}
+          </p>
+          {inUseState === null ? null : <StatusPill status={inUseState} />}
+          {inUseLines}
         </div>
       ) : null}
-      {!rows && !error && !noneOfItsOwn && connected !== false ? (
-        <p className="m-empty">Reading the sessions…</p>
-      ) : null}
+      {showReading ? <p className="m-empty">Reading the sessions…</p> : null}
 
       {elsewhere.map((other) => {
-        const offline = other.contact?.state === 'out_of_contact'
-        const status: Status | null = offline ? { kind: 'offline', words: offlineWords(other.contact, now) } : null
+        const status = computerState({
+          live: false,
+          connected: undefined,
+          contact: other.contact,
+          row: other.row,
+          nowMs: now
+        })
+        const offline = status?.kind === 'offline'
+        const refusal = status?.kind === 'refused' ? refusalLine(other.contact, other.row) : null
+        const same = other.row === null ? null : markNote(other.row, paired)
         return (
           <section key={other.reference} className="pl-group" data-computer={other.reference}>
             <h2 className="pl-heading" id={`sessions-of-${other.reference}`}>
               <span className="pl-heading-name">{other.name}</span>
-              {status === null ? null : <StatusPill status={status} />}
+              {same === null ? null : <span className="pl-mark">{same}</span>}
+              {status === null || status.kind === 'connected' ? null : <StatusPill status={status} />}
             </h2>
+            {refusal === null ? null : (
+              <p className="pl-fact" data-testid="host-refusal-words">
+                {refusal}
+              </p>
+            )}
             {other.sessions.length > 0 ? (
               <ul className="pl-list" aria-labelledby={`sessions-of-${other.reference}`}>
-                {other.sessions.map((session) => (
-                  <li key={session.id}>
-                    <button
-                      type="button"
-                      className="m-row pl-row"
-                      data-status={offline ? 'offline' : 'unknown'}
-                      data-other-session={session.id}
-                      style={{ minBlockSize: target }}
-                      onClick={() => {
-                        openOther(other.reference, session.id)
-                      }}
-                    >
-                      <span className="pl-tile" aria-hidden="true">
-                        <SessionGlyph />
-                      </span>
-                      <span className="pl-body">
-                        <span className="pl-line">
-                          <span className="pl-title">Session {session.number}</span>
-                          {offline ? <StatusPill status={{ kind: 'offline', words: 'Offline' }} /> : null}
+                {other.sessions.map((session) => {
+                  const here = reaching?.sessionId === session.id && reaching.reference === other.reference
+                  return (
+                    <li key={session.id}>
+                      <button
+                        type="button"
+                        className="m-row pl-row"
+                        data-status={offline ? 'offline' : 'unknown'}
+                        data-other-session={session.id}
+                        style={{ minBlockSize: target }}
+                        aria-disabled={reaching !== null}
+                        onClick={() => {
+                          openOther(other.reference, session.id)
+                        }}
+                      >
+                        <span className="pl-tile" aria-hidden="true">
+                          <SessionGlyph />
                         </span>
-                      </span>
-                    </button>
-                  </li>
-                ))}
+                        <span className="pl-body">
+                          <span className="pl-line">
+                            <span className="pl-title">Session {session.number}</span>
+                            {offline ? <StatusPill status={{ kind: 'offline', words: 'Offline' }} /> : null}
+                          </span>
+                          {here ? (
+                            <span className="pl-reaching" data-testid="reaching-host">
+                              Reaching {other.name}…
+                            </span>
+                          ) : null}
+                        </span>
+                      </button>
+                    </li>
+                  )
+                })}
               </ul>
             ) : null}
           </section>
