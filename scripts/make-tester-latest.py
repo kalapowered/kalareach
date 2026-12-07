@@ -6,13 +6,14 @@
     make-tester-latest.py --self-test [--list | --exact CASE]
 
 DIR holds the four archives of one release. Each is copied once into a private folder; its length
-and SHA-256 are taken from that copy, its entries are listed and refused before anything is
-unpacked, and the copy is then unpacked with the system's tar, as install.sh does. The tree must
-carry the update channel's root, which is release/tester-channel/root.json of this repository and
-must be the file whose SHA-256 install.sh holds, and `kr-release verify --tree <tree> --root <root>`
-must accept it. The release, the sequence and the target then come from the manifest that verify
-accepted, and the copy must be the archive that SHA256SUMS lists. Nothing is written unless all
-four pass. The file carries no digest of the root: install.sh holds that. For each accepted archive
+and SHA-256 are taken from that copy, its bounds are read, the repository's own archive check
+(scripts/check-release-archive.py) is run on the copy, and only then is the copy unpacked with the
+system's tar, as install.sh does. The tree must carry the update channel's root, which is
+release/tester-channel/root.json of this repository and must be the file whose SHA-256 install.sh
+holds; it is read and checked once and copied once into the private folder, and
+`kr-release verify --tree <tree> --root <copy>` must accept the tree. The release, the sequence and
+the target then come from the manifest that verify accepted, and the copy must be the archive that
+SHA256SUMS lists. Nothing is written unless all four pass. The file carries no digest of the root: install.sh holds that. For each accepted archive
 the tool prints its expanded bytes and its count of entries.
 
 The shape (docs/host/install-script.md) is written one field to a line, so that a shell reads it
@@ -34,7 +35,9 @@ with awk:
 """
 
 import argparse
+import base64
 import hashlib
+import importlib.util
 import io
 import json
 import os
@@ -59,6 +62,7 @@ ARCHIVE = re.compile(r"kalareach-(?P<target>[a-z0-9_]+(?:-[a-z0-9_]+)+)-(?P<rele
 REPOSITORY = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ROOT_FILE = os.path.join(REPOSITORY, "release", "tester-channel", "root.json")
 INSTALL_SCRIPT = os.path.join(REPOSITORY, "scripts", "install.sh")
+ARCHIVE_CHECK = os.path.join(REPOSITORY, "scripts", "check-release-archive.py")
 LARGEST_ARCHIVE = 1 << 30
 LARGEST_POINTER = 65536
 LARGEST_SUMS = 65536
@@ -206,43 +210,59 @@ def committed_root(root_file, install_script):
     return root
 
 
-def list_entries(archive, top):
-    """The entries of the archive, read before anything is unpacked: only regular files and folders,
-    all below the one top folder, none twice, none with an absolute path or a parent component, and
-    within the bounds. Returns (what the tree must hold, expanded bytes)."""
+def archive_check():
+    """The repository's own archive check (scripts/check-release-archive.py): the one checker that
+    the release workflow runs on each sealed archive and that an installed host's reader agrees
+    with. It is loaded without writing bytecode beside it."""
+    kept = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
+    try:
+        spec = importlib.util.spec_from_file_location("check_release_archive", ARCHIVE_CHECK)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    finally:
+        sys.dont_write_bytecode = kept
+    return module
+
+
+def check_copy(check_archive, copy, name):
+    """The archive check on the one copy, before anything is unpacked. It refuses what a host refuses:
+    a link or a special file, a sparse entry, a name with a backslash or a NUL, an absolute path, a
+    parent or current-folder component, an entry outside the one top folder, an entry twice, two
+    names that differ only in case, a file where a folder stands, and a manifest that does not match
+    the files. The tool keeps no refusal of these of its own."""
+    try:
+        check_archive.check(copy)
+    except check_archive.Refused as refusal:
+        raise Refused("%s: %s" % (name, refusal)) from None
+    except (ValueError, KeyError, TypeError) as problem:
+        raise Refused("%s: the archive check cannot read its manifest: %s" % (name, problem)) from None
+
+
+def list_entries(archive):
+    """The bounds of the archive, and what its unpacked tree must hold, read before anything is
+    unpacked. The names and the kinds of the entries are the archive check's (check_copy runs it on
+    the same copy before the unpack). What it does not hold is here: the number of entries, the
+    expanded bytes, and the listing that check_unpacked compares with the tree that tar made.
+    Returns (what the tree must hold, expanded bytes)."""
     listing = {}
     expanded = 0
     with tarfile.open(archive, "r:gz") as handle:
         for member in handle:
             if len(listing) >= MAX_ENTRIES:
                 raise Refused("the archive holds more than %d entries" % MAX_ENTRIES)
-            name = member.name
-            if name.startswith("/"):
-                raise Refused("the archive holds an entry with an absolute path: %r" % name[:100])
-            parts = name.split("/")
-            if ".." in parts:
-                raise Refused("the archive holds an entry with a parent component: %r" % name[:100])
-            if "" in parts or "." in parts:
-                raise Refused("the archive holds an entry with an empty or a current-folder component: %r" % name[:100])
-            if parts[0] != top:
-                raise Refused("the archive holds an entry outside the one top folder %s: %r" % (top, name[:100]))
-            if member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE, tarfile.DIRTYPE):
-                raise Refused("the archive holds a link or a special file: %r" % name[:100])
-            if name in listing:
-                raise Refused("the archive holds an entry twice: %r" % name[:100])
             if member.isdir():
-                listing[name] = ("dir", 0)
+                listing[member.name] = ("dir", 0)
             else:
                 expanded += member.size
                 if expanded > MAX_EXPANDED:
                     raise Refused("the archive expands to more than %d bytes" % MAX_EXPANDED)
-                listing[name] = ("file", member.size)
+                listing[member.name] = ("file", member.size)
     for name in list(listing):
         parent = name
         while "/" in parent:
             parent = parent.rsplit("/", 1)[0]
-            if listing.setdefault(parent, ("dir", 0)) != ("dir", 0):
-                raise Refused("the archive holds %r as a file and as a folder" % parent[:100])
+            listing.setdefault(parent, ("dir", 0))
     return listing, expanded
 
 
@@ -317,42 +337,51 @@ def build(archives, sums_path, kr_release, root_file=ROOT_FILE, install_script=I
     if sorted(found) != sorted(TARGETS):
         raise Refused("the archives are for %s, and must be for %s" % (sorted(found), sorted(TARGETS)))
     sums = read_sums(sums_path)
+    check_archive = archive_check()
     releases, sequences, entries, measures = set(), set(), {}, []
-    for target in TARGETS:
-        name, named_release = found[target]
-        source = os.path.join(archives, name)
-        if os.path.islink(source) or not os.path.isfile(source):
-            raise Refused("%s is not a regular file" % name)
-        with tempfile.TemporaryDirectory(prefix="latest-verify-") as folder:  # a private folder (mode 0700)
-            copy = os.path.join(folder, name)
-            shutil.copyfile(source, copy)  # the one read of the archive: all that follows is of the copy
-            digest, length = digest_and_length(copy)
-            if not 0 < length <= LARGEST_ARCHIVE:
-                raise Refused("%s is not between 1 and %d bytes" % (name, LARGEST_ARCHIVE))
-            top = name[: -len(".tar.gz")]
-            listing, expanded = list_entries(copy, top)
-            destination = os.path.join(folder, "tree")
-            os.mkdir(destination)
-            unpack(copy, destination)
-            check_unpacked(destination, listing)
-            tree = os.path.join(destination, top)
-            try:
-                with open(os.path.join(tree, "share", "update-root.json"), "rb") as handle:
-                    tree_root = handle.read(LARGEST_ROOT + 1)
-            except OSError:
-                raise Refused("%s holds no share/update-root.json" % name) from None
-            if tree_root != root:
-                raise Refused("the share/update-root.json of %s is not the channel's root file" % name)
-            verify(kr_release, tree, root_file)
-            release, sequence, manifest_target = manifest(tree)
-        if release != named_release or manifest_target != target:
-            raise Refused("%s is not the release and target that its manifest names" % name)
-        if sums.get(name) != digest:
-            raise Refused("SHA256SUMS does not list %s at its digest %s" % (name, digest))
-        releases.add(release)
-        sequences.add(sequence)
-        entries[target] = {"url": archive_url(target, release), "length": length, "sha256": digest}
-        measures.append((name, expanded, len(listing)))
+    with tempfile.TemporaryDirectory(prefix="latest-verify-") as private:  # a private folder (mode 0700)
+        # The root file was read once, by committed_root, which held its digest to the one in
+        # install.sh. Those bytes are written here once, and every verification below reads this
+        # copy: the repository's file is not read again, so a change to it after the check changes
+        # nothing that is verified.
+        checked_root = os.path.join(private, "root.json")
+        with open(checked_root, "xb") as handle:
+            handle.write(root)
+        for target in TARGETS:
+            name, named_release = found[target]
+            source = os.path.join(archives, name)
+            if os.path.islink(source) or not os.path.isfile(source):
+                raise Refused("%s is not a regular file" % name)
+            with tempfile.TemporaryDirectory(prefix="archive-", dir=private) as folder:
+                copy = os.path.join(folder, name)
+                shutil.copyfile(source, copy)  # the one read of the archive: all that follows is of the copy
+                digest, length = digest_and_length(copy)
+                if not 0 < length <= LARGEST_ARCHIVE:
+                    raise Refused("%s is not between 1 and %d bytes" % (name, LARGEST_ARCHIVE))
+                listing, expanded = list_entries(copy)
+                check_copy(check_archive, copy, name)
+                destination = os.path.join(folder, "tree")
+                os.mkdir(destination)
+                unpack(copy, destination)
+                check_unpacked(destination, listing)
+                tree = os.path.join(destination, name[: -len(".tar.gz")])
+                try:
+                    with open(os.path.join(tree, "share", "update-root.json"), "rb") as handle:
+                        tree_root = handle.read(LARGEST_ROOT + 1)
+                except OSError:
+                    raise Refused("%s holds no share/update-root.json" % name) from None
+                if tree_root != root:
+                    raise Refused("the share/update-root.json of %s is not the channel's root file" % name)
+                verify(kr_release, tree, checked_root)
+                release, sequence, manifest_target = manifest(tree)
+            if release != named_release or manifest_target != target:
+                raise Refused("%s is not the release and target that its manifest names" % name)
+            if sums.get(name) != digest:
+                raise Refused("SHA256SUMS does not list %s at its digest %s" % (name, digest))
+            releases.add(release)
+            sequences.add(sequence)
+            entries[target] = {"url": archive_url(target, release), "length": length, "sha256": digest}
+            measures.append((name, expanded, len(listing)))
     if len(releases) != 1 or len(sequences) != 1:
         raise Refused("the four archives are not of one release and one sequence")
     document = {"schema": 1, "release": releases.pop(), "sequence": sequences.pop(), "targets": entries}
@@ -395,15 +424,20 @@ def stage_tree(folder, target, used, sequence, refuse, tree_root):
     stage = os.path.join(folder, "stage-" + target)
     os.makedirs(os.path.join(stage, top, "bin"))
     os.makedirs(os.path.join(stage, top, "share"))
-    with open(os.path.join(stage, top, "bin", "kr"), "w") as handle:
-        handle.write("a program of %s\n" % target)
-    with open(os.path.join(stage, top, "share", "update-root.json"), "w") as handle:
-        handle.write(tree_root)
-    with open(os.path.join(stage, top, "release.json"), "w") as handle:
-        handle.write(json.dumps({"signed": {"release": used, "sequence": sequence, "target": target}}))
+    texts = {"bin/kr": "a program of %s\n" % target, "share/update-root.json": tree_root}
     if refuse:
-        with open(os.path.join(stage, top, "REFUSE"), "w") as handle:
-            handle.write("x")
+        texts["REFUSE"] = "x"
+    listed = []
+    for relative, text in texts.items():
+        with open(os.path.join(stage, top, *relative.split("/")), "w") as handle:
+            handle.write(text)
+        # the manifest lists each file as the archive check reads it: its length and its digest
+        # as unpadded base64url
+        data = text.encode("utf-8")
+        digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode("ascii")
+        listed.append({"path": relative, "length": len(data), "sha256": digest})
+    with open(os.path.join(stage, top, "release.json"), "w") as handle:
+        handle.write(json.dumps({"signed": {"release": used, "sequence": sequence, "target": target, "files": listed}}))
     return stage, top
 
 
@@ -425,6 +459,8 @@ def make_archives(folder, release="0.1.0+0123456789ab", sequence="7", refuse_tar
     root = os.path.join(folder, "root.json")
     with open(root, "w") as handle:
         handle.write(ROOT_TEXT)
+    with open(os.path.join(folder, "root.expected"), "w") as handle:
+        handle.write(ROOT_TEXT)
     script = os.path.join(folder, "install.sh")
     with open(script, "w") as handle:
         handle.write("KR_ROOT_SHA256='%s'\n" % digest_and_length(root)[0])
@@ -434,6 +470,7 @@ def make_archives(folder, release="0.1.0+0123456789ab", sequence="7", refuse_tar
             "#!/bin/sh\n"
             '[ "$1" = verify ] && [ "$2" = --tree ] && [ "$4" = --root ] || exit 2\n'
             'printf \'%s\\n\' "$5" >> "$(dirname "$0")/verified"\n'
+            'cmp -s "$5" "$(dirname "$0")/root.expected" || exit 3\n'
             '[ ! -e "$3/REFUSE" ] || exit 1\n'
             '[ -z "$KR_TEST_TOUCH" ] || printf x >> "$KR_TEST_TOUCH"\n'
         )
@@ -542,13 +579,16 @@ def case_takes_everything_from_one_copy(folder):
 
 
 def craft(path, members):
-    """members: (name, type, data, link) tuples, written as they are (no name is made safe)."""
-    with tarfile.open(path, "w:gz") as handle:
-        for name, kind, data, link in members:
+    """members: (name, type, data, link) tuples, or with a fifth member, the extended header's
+    fields; written as they are (no name is made safe)."""
+    with tarfile.open(path, "w:gz", format=tarfile.PAX_FORMAT) as handle:
+        for name, kind, data, link, *extended in members:
             info = tarfile.TarInfo(name)
             info.type = kind
             info.mode = 0o755 if kind == tarfile.DIRTYPE else 0o644
             info.linkname = link
+            if extended:
+                info.pax_headers = extended[0]
             if kind == tarfile.REGTYPE:
                 info.size = len(data)
                 handle.addfile(info, io.BytesIO(data))
@@ -557,37 +597,61 @@ def craft(path, members):
 
 
 def case_refuses_unsafe_entries(folder):
+    # Each archive is refused by the repository's archive check, before anything is unpacked; the
+    # words are that check's. The last three are what an earlier reader of this tool let through: a
+    # POSIX sparse entry (it reads as a regular file), a name with a backslash, and two names that
+    # differ only in case.
     top = "kalareach-%s-0.1.0+0123456789ab" % TARGETS[0]
     good = [
         (top, tarfile.DIRTYPE, b"", ""),
         (top + "/bin", tarfile.DIRTYPE, b"", ""),
         (top + "/bin/kr", tarfile.REGTYPE, b"x", ""),
     ]
-    variants = {
-        "outside the one top folder": [("stray", tarfile.REGTYPE, b"x", "")],
-        "outside the one top folder ": [("kalareach-%s-0.1.0+0123456789ab/bin/kr" % TARGETS[1], tarfile.REGTYPE, b"x", "")],
-        "an entry twice": [(top + "/bin/kr", tarfile.REGTYPE, b"y", "")],
-        "a link or a special file": [(top + "/link", tarfile.SYMTYPE, b"", "bin/kr")],
-        "a link or a special file ": [(top + "/hard", tarfile.LNKTYPE, b"", top + "/bin/kr")],
-        "a link or a special file  ": [(top + "/device", tarfile.CHRTYPE, b"", "")],
-        "an absolute path": [("/etc/kalareach", tarfile.REGTYPE, b"x", "")],
-        "a parent component": [(top + "/../escape", tarfile.REGTYPE, b"x", "")],
-        "an empty or a current-folder component": [(top + "/./bin/other", tarfile.REGTYPE, b"x", "")],
-    }
+    variants = [
+        ("is not inside the one top directory", [("stray", tarfile.REGTYPE, b"x", "")]),
+        ("is not inside the one top directory", [("kalareach-%s-0.1.0+0123456789ab/bin/kr" % TARGETS[1], tarfile.REGTYPE, b"x", "")]),
+        ("is in the archive twice", [(top + "/bin/kr", tarfile.REGTYPE, b"y", "")]),
+        ("is a link", [(top + "/link", tarfile.SYMTYPE, b"", "bin/kr")]),
+        ("is a link", [(top + "/hard", tarfile.LNKTYPE, b"", top + "/bin/kr")]),
+        ("is a device or a pipe", [(top + "/device", tarfile.CHRTYPE, b"", "")]),
+        ("is an absolute path", [("/etc/kalareach", tarfile.REGTYPE, b"x", "")]),
+        ("climbs out of the release", [(top + "/../escape", tarfile.REGTYPE, b"x", "")]),
+        ("climbs out of the release", [(top + "/./bin/other", tarfile.REGTYPE, b"x", "")]),
+        ("is a sparse file", [(top + "/bin/sparse", tarfile.REGTYPE, b"x", "", {"GNU.sparse.test": "1"})]),
+        ("a NUL or a backslash", [(top + "/bin\\kr", tarfile.REGTYPE, b"x", "")]),
+        ("one path on a system that folds case", [(top + "/bin/KR", tarfile.REGTYPE, b"y", "")]),
+    ]
     calls = []
     real_unpack = globals()["unpack"]
     globals()["unpack"] = lambda *arguments: calls.append(arguments) or real_unpack(*arguments)
     try:
-        for number, (words, extra) in enumerate(variants.items()):
+        for number, (words, extra) in enumerate(variants):
             work = os.path.join(folder, "variant-%d" % number)
             os.mkdir(work)
             fixture = make_archives(work)
             craft(os.path.join(fixture.archives, top + ".tar.gz"), good + extra)
-            refused_with(fixture, words.strip())
+            refused_with(fixture, words)
             assert not os.path.exists(os.path.join(work, "verified")), "a tree was verified: " + words
     finally:
         globals()["unpack"] = real_unpack
     assert not calls, "an archive with an unsafe entry was unpacked"
+
+
+def case_verifies_the_root_that_was_checked(folder):
+    # The stand-in verifier changes the repository's root file after its first verification, and
+    # refuses a root that is not the checked bytes. Every verification must read the one private copy
+    # that was made after the digest check, never the repository's file.
+    fixture = make_archives(folder)
+    with open(fixture.verifier, "a") as handle:
+        handle.write('printf late >> "%s"\n' % fixture.root)
+    fixture.build()
+    with open(fixture.root) as handle:
+        assert handle.read() != ROOT_TEXT, "the stand-in did not change the repository's root file"
+    with open(os.path.join(folder, "verified")) as handle:
+        roots = handle.read().split()
+    assert len(roots) == len(TARGETS), roots
+    assert fixture.root not in roots, "a verification read the repository's root file"
+    assert len(set(roots)) == 1, "the verifications read more than one copy of the root: %r" % roots
 
 
 def case_refuses_too_many_entries_and_bytes(folder):
