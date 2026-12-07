@@ -61,8 +61,9 @@ pub const DEADLINE: Duration = Duration::from_millis(500);
 /// The most environment directories the command looks into for the session's descriptor.
 const ENVIRONMENTS_LOOKED_INTO: usize = 64;
 
-/// How the command ends. It is the same in every case.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// How the command ends. It is the same in every case. It has no `Debug`: its text is bytes that the
+/// command writes, and nothing prints them as a debugging aid.
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Ending {
     /// The process's exit status.
     pub status: u8,

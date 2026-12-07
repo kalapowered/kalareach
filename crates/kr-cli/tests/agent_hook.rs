@@ -390,7 +390,9 @@ fn a_panic_in_the_work_gives_the_neutral_ending() {
     let ending = outcome.unwrap_or(NEUTRAL);
     assert_eq!(ending.status, 0);
     assert_eq!(ending.text, &b"{}\n"[..]);
-    assert_eq!(ending_after(|| {}), ending);
+    let returned = ending_after(|| {});
+    assert_eq!(returned.status, ending.status);
+    assert_eq!(returned.text, ending.text);
 }
 
 #[cfg(unix)]
