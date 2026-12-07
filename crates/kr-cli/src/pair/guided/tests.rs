@@ -1157,3 +1157,26 @@ fn a_refused_issue_because_an_invitation_stands_says_what_may_have_happened() {
         "a refusal for another reason is not touched"
     );
 }
+
+/// A refusal that keeps the note ends each later run, so the words name the note's file and say that
+/// removing it is safe once the invitation has been ended.
+#[test]
+fn a_refusal_that_keeps_the_note_names_its_file_and_says_when_removing_it_is_safe() {
+    let left = InvitationId::new(kr_ipc::new_uuid());
+    let refused = earlier_of(
+        left,
+        Err(CliError::Refused(ProtocolError::new(
+            ErrorCode::PermissionDenied,
+            "no",
+        ))),
+    );
+    let words = refused
+        .err()
+        .map(|error| error.said().to_string())
+        .unwrap_or_default();
+    assert!(words.contains(NOTE_FILE), "{words}");
+    assert!(
+        words.contains("safe once kr pair cancel has run"),
+        "{words}"
+    );
+}

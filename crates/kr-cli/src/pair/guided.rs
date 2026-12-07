@@ -523,10 +523,13 @@ fn earlier_of(left: InvitationId, read: Result<PairStatusResult>) -> Result<Earl
             Ok(Earlier::Nothing)
         }
         Err(error) => Err(CliError::Other(shown!(
-            "whether invitation {} is still open is not known ({}), and its note is kept: end it \
-             with kr pair cancel {}, and then start a new kr pair",
+            "whether invitation {} is still open is not known ({}). Its note, the file {} in this \
+             host's runtime folder, is kept, and each kr pair ends here until it is gone: end the \
+             invitation with kr pair cancel {}, and then start a new kr pair. Removing the note is \
+             safe once kr pair cancel has run",
             left,
             error.said(),
+            NOTE_FILE,
             left
         ))),
     }
