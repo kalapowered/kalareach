@@ -1867,6 +1867,7 @@ impl EnvironmentPrivacy {
         let descriptions = self.descriptions.privacy();
         let mut kept = backup.kept();
         kept.extend(descriptions.kept());
+        kept.extend(crate::restore::kept());
         let mut exported = Vec::new();
         let mut unlisted = Vec::new();
         for (name, listed) in [

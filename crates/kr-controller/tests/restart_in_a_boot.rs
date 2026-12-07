@@ -22,7 +22,7 @@ use kr_protocol::identity::{
 };
 use kr_protocol::ids::{ActorId, AuthorityRevision, SessionId};
 use kr_protocol::method::Method;
-use kr_protocol::scalars::{Bytes, Digest256};
+use kr_protocol::scalars::{Bytes, Digest256, Uuid};
 use kr_protocol::session::{
     ClosureReason, ClosureRecord, DisplayNumber, SessionReadParams, SessionReadResult, SessionState,
 };
@@ -332,6 +332,132 @@ async fn a_restart_in_the_boot_closes_a_worker_of_an_earlier_boot_as_the_hosts_r
         closure_of(&host, unlike_session).await.reason,
         ClosureReason::WorkerCrash,
         "control: a record of a boot this host cannot compare with its own is not an earlier boot"
+    );
+    host.stop().await;
+}
+
+fn restore_list(environment: &kr_ipc::paths::EnvironmentPaths) -> kr_controller::restore::List {
+    let bytes = kr_ipc::paths::read_owner_only_file(
+        &environment
+            .state_dir()
+            .join(kr_controller::restore::RESTORE_FILE),
+        1 << 20,
+    )
+    .expect("the list is readable")
+    .expect("the list is there");
+    kr_controller::restore::List::parse(&bytes).expect("the list is one this host wrote")
+}
+
+fn listed(session_id: SessionId, order: u64) -> kr_controller::restore::Entry {
+    kr_controller::restore::Entry {
+        session_id,
+        order,
+        folder: None,
+        closed_at_ms: None,
+        state: kr_controller::restore::State::Listed,
+        offered_at_ms: None,
+    }
+}
+
+/// The list is frozen as the offer once, at the first start in a new boot and after that start has
+/// written the earlier boot's closures; a start in the same boot freezes nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_start_in_a_new_boot_freezes_the_list_once_and_after_the_closures() {
+    use kr_controller::restore::State;
+
+    let owner = DeviceKeys::generate().expect("owner keys");
+    let stopped = Host::start(&owner).await.shut_down().await;
+    let environment = stopped.tree().environment();
+    let here = kr_ipc::identity::boot_identity().expect("this boot");
+    let mut earlier_value = here.value.as_slice().to_vec();
+    earlier_value[0] ^= 0xff;
+    let earlier_boot = BootIdentity {
+        source: here.source,
+        value: Bytes::new(earlier_value),
+    };
+    kr_ipc::paths::write_owner_only_file(
+        &environment
+            .state_dir()
+            .join(kr_controller::service::BOOT_FILE),
+        &kr_cbor::to_canonical_vec(&earlier_boot).expect("encodes"),
+    )
+    .expect("the record of the last boot is written");
+
+    // The earlier boot made two sessions: one has a worker that went with the boot, and the
+    // other left no worker of its own to find.
+    let ended_earlier = kr_ipc::identity::ended_process_identity(4_000_013);
+    let (with_a_worker, _) =
+        recorded_worker_with_a_record(&environment, &ended_earlier, &earlier_boot);
+    let without_a_worker = SessionId::new(Uuid::from_bytes([0x61; 16]));
+    let mut list = kr_controller::restore::List {
+        version: 1,
+        boot: Some(earlier_boot),
+        next_order: 2,
+        entries: vec![listed(with_a_worker, 0), listed(without_a_worker, 1)],
+    };
+    kr_ipc::paths::write_owner_only_file(
+        &environment
+            .state_dir()
+            .join(kr_controller::restore::RESTORE_FILE),
+        &list.encode().expect("encodes"),
+    )
+    .expect("the list is written");
+
+    let settings = stopped.settings().clone();
+    let host = stopped.start(settings.clone()).await;
+    let after_the_closures = restore_list(&environment);
+    assert_eq!(after_the_closures.boot, Some(here.clone()));
+    let offered: Vec<_> = after_the_closures
+        .entries
+        .iter()
+        .map(|entry| (entry.session_id, entry.state))
+        .collect();
+    assert_eq!(
+        offered,
+        vec![
+            (with_a_worker, State::Offered),
+            (without_a_worker, State::Offered)
+        ],
+        "the session whose worker the start closed is offered: the list is frozen after the closures"
+    );
+    assert_eq!(
+        closure_of(&host, with_a_worker).await.reason,
+        ClosureReason::HostShutdown
+    );
+    let stopped = host.shut_down().await;
+
+    // The daemon starts again in this boot, with a session this boot made on the list.
+    let ended_here = kr_ipc::identity::ended_process_identity(4_000_014);
+    let (made_here, _) = recorded_worker_with_a_record(&environment, &ended_here, &here);
+    list = restore_list(&environment);
+    list.entries.push(listed(made_here, 2));
+    list.next_order = 3;
+    kr_ipc::paths::write_owner_only_file(
+        &environment
+            .state_dir()
+            .join(kr_controller::restore::RESTORE_FILE),
+        &list.encode().expect("encodes"),
+    )
+    .expect("the list is written");
+    let host = stopped.start(settings).await;
+    let again = restore_list(&environment);
+    let state_of_each: Vec<_> = again
+        .entries
+        .iter()
+        .map(|entry| (entry.session_id, entry.state))
+        .collect();
+    assert_eq!(
+        state_of_each,
+        vec![
+            (with_a_worker, State::Offered),
+            (without_a_worker, State::Offered),
+            (made_here, State::Listed)
+        ],
+        "a start in the same boot freezes nothing, so a session of this boot is not offered"
+    );
+    assert_eq!(
+        again.entries[0].offered_at_ms, after_the_closures.entries[0].offered_at_ms,
+        "and the offer is the one made at the first start"
     );
     host.stop().await;
 }

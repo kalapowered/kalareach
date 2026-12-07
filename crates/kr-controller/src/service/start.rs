@@ -567,6 +567,10 @@ impl Controller {
         let boot_clock = crate::boots::BootClock::new(Arc::clone(&shared_clock), boot_epoch);
         let boot = setup.boot_identity.clone();
         let paths = setup.paths.clone();
+        let restore = Arc::new(crate::restore::Restore::open(
+            paths.state_dir().join(crate::restore::RESTORE_FILE),
+            crate::restore::Seams::system(),
+        ));
         let recorded_revision = capability_revision(&paths);
         let started_at_ms = kr_ipc::now_ms();
         let authority_revision = registry.authority_revision()?;
@@ -1700,6 +1704,7 @@ impl Controller {
             removing_closed: Arc::new(Mutex::new(())),
             crash_flights: std::sync::Mutex::new(std::collections::HashMap::new()),
             left_by_an_earlier_boot: std::sync::Mutex::new(std::collections::BTreeSet::new()),
+            restore,
             collection: crate::collection::Collection::default(),
             handover,
             machine,
@@ -2432,6 +2437,23 @@ impl Controller {
                 drop(ownership);
             }
         }
+        // The restore list is frozen as the offer only now: every closure of the earlier boot is
+        // written, and what lives is what the kernel said was alive.
+        let alive = {
+            let left = self
+                .left_by_an_earlier_boot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            let registry = self.registry.lock().await;
+            registry
+                .workers()?
+                .into_iter()
+                .map(|row| row.session_id)
+                .filter(|session_id| !left.contains(session_id))
+                .collect::<std::collections::BTreeSet<SessionId>>()
+        };
+        self.restore.begin(&self.boot_identity, &alive);
         // The boot this daemon runs in is recorded whatever was left, so that a start in this boot
         // never reads a session this boot made as one of an earlier boot.
         if bytes.as_deref() != Some(current.as_slice()) {

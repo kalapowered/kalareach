@@ -1112,6 +1112,14 @@ impl Controller {
             }
         };
 
+        // The session is made and its worker is up. A session whose root is a shell is one a
+        // restore can start again; one a workflow's node made runs a command and is not.
+        if !for_a_node {
+            self.restore.created(
+                reservation.session_id,
+                create.cwd.as_ref().map(String::as_str),
+            );
+        }
         self.answer_a_created_session(&create, &reservation, ready.endpoint)
             .await
             .map(Created::Made)

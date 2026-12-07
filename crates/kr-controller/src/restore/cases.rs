@@ -1,0 +1,585 @@
+//! Cases of the restore list.
+//!
+//! The file system, the mounts, the boot and the clock stand behind the list's seams, so no case
+//! mounts, unmounts or restarts anything. A look that never answers is a stand-in thread of the
+//! case's own, held at a gate that the case opens at its end.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Condvar, Mutex};
+
+use kr_protocol::identity::{BootIdentity, BootIdentitySource};
+use kr_protocol::scalars::{Bytes, Uuid};
+
+use super::record::FILE_LIMIT;
+use super::*;
+
+fn session(byte: u8) -> SessionId {
+    SessionId::new(Uuid::from_bytes([byte; 16]))
+}
+
+fn boot(byte: u8) -> BootIdentity {
+    BootIdentity {
+        source: BootIdentitySource::LinuxBootId,
+        value: Bytes::new(vec![byte; 16]),
+    }
+}
+
+/// A clock that only the case moves.
+struct TestClock(AtomicU64);
+
+impl TestClock {
+    fn at(ms: u64) -> Arc<Self> {
+        Arc::new(Self(AtomicU64::new(ms)))
+    }
+
+    fn advance(&self, ms: u64) {
+        self.0.fetch_add(ms, Ordering::SeqCst);
+    }
+}
+
+impl Clock for TestClock {
+    fn now_ms(&self) -> u64 {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+/// A gate that stand-in looks wait at. A wait ends at the longest bound even if the case never
+/// opens it, so a failing case leaves no thread for good.
+struct Gate {
+    open: Mutex<bool>,
+    changed: Condvar,
+}
+
+impl Gate {
+    fn closed() -> Arc<Self> {
+        Arc::new(Self {
+            open: Mutex::new(false),
+            changed: Condvar::new(),
+        })
+    }
+
+    fn wait(&self) {
+        let guard = self.open.lock().expect("the gate");
+        let _ = self
+            .changed
+            .wait_timeout_while(guard, Duration::from_secs(20), |open| !*open);
+    }
+
+    fn release(&self) {
+        *self.open.lock().expect("the gate") = true;
+        self.changed.notify_all();
+    }
+}
+
+/// What the file system and its mounts say, as the case sets it.
+#[derive(Default)]
+struct FakeProbe {
+    looks: Mutex<BTreeMap<String, Look>>,
+    mounted: Mutex<Option<BTreeSet<String>>>,
+    gate: Mutex<Option<Arc<Gate>>>,
+}
+
+impl FakeProbe {
+    fn put(&self, path: &str, look: Look) {
+        self.looks
+            .lock()
+            .expect("the looks")
+            .insert(path.to_owned(), look);
+    }
+
+    fn mount(&self, volumes: &[&str]) {
+        *self.mounted.lock().expect("the mounts") =
+            Some(volumes.iter().map(|volume| (*volume).to_owned()).collect());
+    }
+
+    fn hold_looks_at(&self, gate: &Arc<Gate>) {
+        *self.gate.lock().expect("the gate") = Some(Arc::clone(gate));
+    }
+}
+
+impl Probe for FakeProbe {
+    fn look(&self, path: &Path) -> Look {
+        let gate = self.gate.lock().expect("the gate").clone();
+        if let Some(gate) = gate {
+            gate.wait();
+        }
+        self.looks
+            .lock()
+            .expect("the looks")
+            .get(path.to_str().expect("a text path"))
+            .cloned()
+            .unwrap_or(Look::Missing)
+    }
+
+    fn mounted(&self, volume: &str) -> Option<bool> {
+        self.mounted
+            .lock()
+            .expect("the mounts")
+            .as_ref()
+            .map(|volumes| volumes.contains(volume))
+    }
+}
+
+fn present(path: &str, device: u64, volume: &str, file_id: u64) -> Look {
+    Look::Present {
+        real: PathBuf::from(path),
+        device,
+        volume: Some(volume.to_owned()),
+        file_id: Some(file_id),
+    }
+}
+
+fn saved(path: &str, volume: &str, file_id: u64) -> Folder {
+    Folder {
+        path: path.to_owned(),
+        volume: Some(volume.to_owned()),
+        file_id: Some(file_id),
+    }
+}
+
+fn asked(id: u8, folder: Option<Folder>, needs_desktop: bool) -> Asked {
+    Asked {
+        session_id: session(id),
+        folder,
+        needs_desktop,
+    }
+}
+
+fn seams(probe: &Arc<FakeProbe>, clock: &Arc<TestClock>) -> Seams {
+    Seams {
+        root: false,
+        probe: Arc::clone(probe) as Arc<dyn Probe>,
+        clock: Arc::clone(clock) as Arc<dyn Clock>,
+        most_threads: 4,
+        read_bound_ms: READ_BOUND_MS,
+    }
+}
+
+/// Waits, to a bound, until no look is under way, so that the case reads a settled list.
+fn settled(restore: &Restore) {
+    for _ in 0..5_000 {
+        if restore.live_threads() == 0 {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    panic!("a look at a folder did not end");
+}
+
+fn entries(restore: &Restore) -> Vec<Entry> {
+    restore.lock().list.entries.clone()
+}
+
+fn entry(id: u8, order: u64, state: State) -> Entry {
+    Entry {
+        session_id: session(id),
+        order,
+        folder: Some(saved("/work", "vol", 7)),
+        closed_at_ms: None,
+        state,
+        offered_at_ms: None,
+    }
+}
+
+fn list_of(boot: Option<BootIdentity>, entries: Vec<Entry>) -> List {
+    List {
+        version: record::VERSION,
+        boot,
+        next_order: 100,
+        entries,
+    }
+}
+
+#[test]
+fn a_created_session_is_listed_with_the_folder_it_started_in() {
+    let (probe, clock) = (Arc::new(FakeProbe::default()), TestClock::at(1_000));
+    probe.put("/work", present("/work", 5, "vol-a", 7));
+    probe.put("/", present("/", 5, "vol-a", 2));
+    let directory = tempfile::tempdir().expect("a directory");
+    let path = directory.path().join(RESTORE_FILE);
+    let restore = Arc::new(Restore::open(path.clone(), seams(&probe, &clock)));
+
+    restore.created(session(1), Some("/work"));
+    restore.created(session(1), Some("/work"));
+    restore.created(session(2), None);
+    restore.created(session(3), Some("relative/dir"));
+    settled(&restore);
+
+    let listed = entries(&restore);
+    assert_eq!(listed.len(), 3, "a repeat of a create adds no second entry");
+    assert_eq!(listed[0].folder, Some(saved("/work", "vol-a", 7)));
+    assert_eq!(
+        listed[1].folder,
+        Some(saved("/", "vol-a", 2)),
+        "no folder asked for is the root folder, where the worker starts"
+    );
+    assert_eq!(
+        listed[2].folder, None,
+        "a path that is not absolute is not kept"
+    );
+    assert!(listed.windows(2).all(|pair| pair[0].order < pair[1].order));
+
+    // What is on disk is what a daemon that starts again reads.
+    let again = Restore::open(path, seams(&probe, &clock));
+    assert_eq!(entries(&again), listed);
+    assert_eq!(again.notice(), None);
+}
+
+#[test]
+fn the_superuser_writes_no_list() {
+    let (probe, clock) = (Arc::new(FakeProbe::default()), TestClock::at(1_000));
+    probe.put("/work", present("/work", 5, "vol-a", 7));
+    let directory = tempfile::tempdir().expect("a directory");
+    let (normal, root) = (
+        directory.path().join("normal"),
+        directory.path().join("root"),
+    );
+
+    let account = Arc::new(Restore::open(normal.clone(), seams(&probe, &clock)));
+    account.created(session(1), Some("/work"));
+    settled(&account);
+    assert!(normal.exists(), "control: an account's list is written");
+
+    let mut as_root = seams(&probe, &clock);
+    as_root.root = true;
+    let superuser = Arc::new(Restore::open(root.clone(), as_root));
+    superuser.created(session(2), Some("/work"));
+    settled(&superuser);
+    superuser.begin_boot(&boot(1), &BTreeSet::new());
+    superuser.closed(session(2), ClosureReason::RootExit, 5);
+    assert!(!root.exists(), "the superuser's daemon writes no list");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_list_that_another_account_can_reach_is_not_used() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let (probe, clock) = (Arc::new(FakeProbe::default()), TestClock::at(1_000));
+    let directory = tempfile::tempdir().expect("a directory");
+    let path = directory.path().join(RESTORE_FILE);
+    let bytes = list_of(Some(boot(1)), vec![entry(1, 0, State::Offered)])
+        .encode()
+        .expect("encodes");
+    std::fs::write(&path, &bytes).expect("a list");
+
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("mode");
+    let owned = Restore::open(path.clone(), seams(&probe, &clock));
+    assert_eq!(
+        entries(&owned).len(),
+        1,
+        "control: an owner-only list is read"
+    );
+    assert_eq!(owned.notice(), None);
+
+    for mode in [0o644, 0o640, 0o660] {
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).expect("mode");
+        let refused = Restore::open(path.clone(), seams(&probe, &clock));
+        assert!(entries(&refused).is_empty(), "mode {mode:o} is not used");
+        assert!(refused.notice().is_some(), "mode {mode:o} is said");
+    }
+}
+
+#[test]
+fn an_unknown_field_and_an_over_long_record_are_refused_and_the_list_starts_empty() {
+    let (probe, clock) = (Arc::new(FakeProbe::default()), TestClock::at(1_000));
+    let directory = tempfile::tempdir().expect("a directory");
+    let path = directory.path().join(RESTORE_FILE);
+    let good = list_of(Some(boot(1)), vec![entry(1, 0, State::Offered)]);
+
+    kr_ipc::paths::write_owner_only_file(&path, &good.encode().expect("encodes")).expect("write");
+    let read = Restore::open(path.clone(), seams(&probe, &clock));
+    assert_eq!(
+        entries(&read).len(),
+        1,
+        "control: a list this host wrote is read"
+    );
+    assert_eq!(read.notice(), None);
+
+    let mut value: serde_json::Value = serde_json::to_value(&good).expect("a value");
+    value["entries"][0]["launch"] = serde_json::json!("sh -c anything");
+    kr_ipc::paths::write_owner_only_file(&path, value.to_string().as_bytes()).expect("write");
+    let unknown = Restore::open(path.clone(), seams(&probe, &clock));
+    assert!(
+        entries(&unknown).is_empty(),
+        "an unknown member is not accepted"
+    );
+    assert!(unknown.notice().is_some(), "and the empty list is said");
+
+    let filler = vec![b' '; usize::try_from(FILE_LIMIT).expect("fits") + 1];
+    let mut long = good.encode().expect("encodes");
+    long.extend_from_slice(&filler);
+    kr_ipc::paths::write_owner_only_file(&path, &long).expect("write");
+    let over = Restore::open(path.clone(), seams(&probe, &clock));
+    assert!(
+        entries(&over).is_empty(),
+        "an over-long file is not accepted"
+    );
+    assert!(over.notice().is_some());
+
+    let mut many = good;
+    many.entries = (0..=MAX_ENTRIES as u64)
+        .map(|position| Entry {
+            session_id: SessionId::new(Uuid::from_bytes(u128::from(position).to_be_bytes())),
+            ..entry(1, position, State::Offered)
+        })
+        .collect();
+    many.next_order = MAX_ENTRIES as u64 + 2;
+    kr_ipc::paths::write_owner_only_file(&path, &serde_json::to_vec(&many).expect("json"))
+        .expect("write");
+    let crowded = Restore::open(path, seams(&probe, &clock));
+    assert!(
+        entries(&crowded).is_empty(),
+        "too many entries are not accepted"
+    );
+}
+
+#[test]
+fn a_requested_close_removes_the_entry_at_once_and_another_close_keeps_it_for_ten_minutes() {
+    let (probe, clock) = (Arc::new(FakeProbe::default()), TestClock::at(1_000_000));
+    let directory = tempfile::tempdir().expect("a directory");
+    let path = directory.path().join(RESTORE_FILE);
+    let restore = Arc::new(Restore::open(path.clone(), seams(&probe, &clock)));
+    for id in 1..=3 {
+        restore.created(session(id), Some("/work"));
+    }
+    settled(&restore);
+
+    restore.closed(session(1), ClosureReason::CloseRequested, clock.now_ms());
+    restore.closed(session(2), ClosureReason::RootExit, clock.now_ms());
+    let kept: Vec<_> = entries(&restore).iter().map(|e| e.session_id).collect();
+    assert_eq!(
+        kept,
+        vec![session(2), session(3)],
+        "only the asked-for close leaves at once"
+    );
+
+    clock.advance(GRACE_MS - 1);
+    restore.sweep();
+    assert_eq!(
+        entries(&restore).len(),
+        2,
+        "a close that was not asked for waits"
+    );
+    clock.advance(1);
+    restore.sweep();
+    let left: Vec<_> = entries(&restore).iter().map(|e| e.session_id).collect();
+    assert_eq!(
+        left,
+        vec![session(3)],
+        "and leaves when ten minutes have passed"
+    );
+
+    // A daemon that started after the ten minutes were up did not run through them: the entry
+    // stays for the next boot to offer.
+    restore.closed(session(3), ClosureReason::WorkerCrash, clock.now_ms());
+    clock.advance(GRACE_MS * 3);
+    let later = Restore::open(path, seams(&probe, &clock));
+    later.sweep();
+    assert_eq!(
+        entries(&later).len(),
+        1,
+        "an entry that fell due while no daemon ran stays"
+    );
+}
+
+#[test]
+fn the_list_is_frozen_once_in_a_boot_and_offers_nothing_that_lives() {
+    let (probe, clock) = (Arc::new(FakeProbe::default()), TestClock::at(1_000_000));
+    let directory = tempfile::tempdir().expect("a directory");
+    let restore = Arc::new(Restore::open(
+        directory.path().join(RESTORE_FILE),
+        seams(&probe, &clock),
+    ));
+    for id in 1..=3 {
+        restore.created(session(id), Some("/work"));
+    }
+    settled(&restore);
+    restore.begin_boot(&boot(1), &BTreeSet::new());
+    assert!(
+        restore.offer().is_empty(),
+        "a list no boot has used offers nothing"
+    );
+
+    // The restart: session 3's worker is found alive, and session 2 was closed on the way down.
+    restore.closed(session(2), ClosureReason::HostShutdown, clock.now_ms());
+    restore.begin_boot(&boot(2), &BTreeSet::from([session(3)]));
+    let offered: Vec<_> = restore.offer().iter().map(|e| e.session_id).collect();
+    assert_eq!(
+        offered,
+        vec![session(1), session(2)],
+        "the sessions that no longer live"
+    );
+
+    // A start in the same boot freezes nothing, so a session made since is not offered.
+    restore.created(session(4), Some("/work"));
+    settled(&restore);
+    restore.begin_boot(&boot(2), &BTreeSet::new());
+    let again: Vec<_> = restore.offer().iter().map(|e| e.session_id).collect();
+    assert_eq!(again, offered);
+
+    // An offered entry stays until it is marked, and is marked once.
+    assert!(restore.mark(session(1), Mark::Restored));
+    assert!(!restore.mark(session(1), Mark::Dismissed));
+    assert!(
+        !restore.mark(session(4), Mark::Dismissed),
+        "a live session is not offered"
+    );
+    clock.advance(OFFER_LIFE_MS - 1);
+    restore.sweep();
+    assert_eq!(restore.offer().len(), 2);
+    clock.advance(1);
+    restore.sweep();
+    assert!(
+        restore.offer().is_empty(),
+        "seven days after the offer, marked or not"
+    );
+}
+
+#[tokio::test]
+async fn a_volume_that_is_not_mounted_is_not_there_yet_and_another_folder_is_replaced() {
+    let (probe, clock) = (Arc::new(FakeProbe::default()), TestClock::at(1_000));
+    let directory = tempfile::tempdir().expect("a directory");
+    let restore = Restore::open(directory.path().join(RESTORE_FILE), seams(&probe, &clock));
+    let folder = saved("/mnt/ext/proj", "ext", 9);
+    let answer = |entry: Asked, desktop: bool| {
+        let restore = &restore;
+        async move {
+            restore
+                .check(&[entry], desktop, Duration::from_secs(5))
+                .await
+                .remove(0)
+                .1
+        }
+    };
+    let ask = || asked(1, Some(folder.clone()), false);
+
+    // The disk is out and its mount point is an empty folder of the root volume.
+    probe.mount(&["root"]);
+    probe.put("/mnt/ext/proj", present("/mnt/ext/proj", 1, "root", 3));
+    assert_eq!(answer(ask(), true).await, Answer::NotThereYet);
+
+    // The disk is in, and the path holds another folder, or a folder on another volume.
+    probe.mount(&["root", "ext"]);
+    probe.put("/mnt/ext/proj", present("/mnt/ext/proj", 2, "ext", 10));
+    assert_eq!(answer(ask(), true).await, Answer::Replaced);
+    probe.put("/mnt/ext/proj", present("/mnt/ext/proj", 1, "root", 3));
+    assert_eq!(answer(ask(), true).await, Answer::Replaced);
+    probe.put("/mnt/ext/proj", present("/elsewhere/proj", 2, "ext", 9));
+    assert_eq!(
+        answer(ask(), true).await,
+        Answer::Replaced,
+        "a link to the folder is not the path"
+    );
+
+    // The folder itself.
+    probe.put("/mnt/ext/proj", present("/mnt/ext/proj", 2, "ext", 9));
+    assert_eq!(answer(ask(), true).await, Answer::Same);
+
+    // Not there at all: gone where its volume is mounted, not there yet where it is not.
+    probe.put("/mnt/ext/proj", Look::Missing);
+    assert_eq!(answer(ask(), true).await, Answer::Gone);
+    probe.mount(&["root"]);
+    assert_eq!(answer(ask(), true).await, Answer::NotThereYet);
+
+    // What cannot be read cannot be checked.
+    probe.put("/mnt/ext/proj", Look::Unreadable);
+    assert_eq!(answer(ask(), true).await, Answer::CannotCheck);
+    *probe.mounted.lock().expect("the mounts") = None;
+    probe.put("/mnt/ext/proj", Look::Missing);
+    assert_eq!(answer(ask(), true).await, Answer::CannotCheck);
+    let unread = Folder {
+        volume: None,
+        ..folder.clone()
+    };
+    assert_eq!(
+        answer(asked(1, Some(unread), false), true).await,
+        Answer::CannotCheck
+    );
+    assert_eq!(
+        answer(asked(1, None, false), true).await,
+        Answer::CannotCheck
+    );
+
+    // A session bound to a desktop, on a host with none, is not there yet without any look.
+    probe.mount(&["root", "ext"]);
+    probe.put("/mnt/ext/proj", present("/mnt/ext/proj", 2, "ext", 9));
+    assert_eq!(
+        answer(asked(1, Some(folder.clone()), true), false).await,
+        Answer::NotThereYet
+    );
+    assert_eq!(
+        answer(asked(1, Some(folder), true), true).await,
+        Answer::Same
+    );
+}
+
+#[tokio::test]
+async fn the_same_folder_under_a_changed_device_number_reads_the_same() {
+    let (probe, clock) = (Arc::new(FakeProbe::default()), TestClock::at(1_000));
+    let directory = tempfile::tempdir().expect("a directory");
+    let restore = Arc::new(Restore::open(
+        directory.path().join(RESTORE_FILE),
+        seams(&probe, &clock),
+    ));
+    probe.mount(&["vol-a"]);
+    probe.put("/work", present("/work", 16_777_220, "vol-a", 7));
+    restore.created(session(1), Some("/work"));
+    settled(&restore);
+    let folder = entries(&restore)[0].folder.clone();
+    assert_eq!(
+        folder,
+        Some(saved("/work", "vol-a", 7)),
+        "no device number is kept"
+    );
+
+    // The machine restarted, and the kernel numbers the volume differently.
+    probe.put("/work", present("/work", 33_554_437, "vol-a", 7));
+    let answers = restore
+        .check(&[asked(1, folder, false)], true, Duration::from_secs(5))
+        .await;
+    assert_eq!(answers, vec![(session(1), Answer::Same)]);
+}
+
+#[tokio::test]
+async fn looks_at_folders_hold_no_more_threads_than_the_bound() {
+    let (probe, clock) = (Arc::new(FakeProbe::default()), TestClock::at(1_000));
+    let directory = tempfile::tempdir().expect("a directory");
+    let mut bounded = seams(&probe, &clock);
+    bounded.most_threads = 2;
+    let restore = Restore::open(directory.path().join(RESTORE_FILE), bounded);
+    let gate = Gate::closed();
+    probe.hold_looks_at(&gate);
+    let folder = saved("/work", "vol-a", 7);
+    let many: Vec<Asked> = (1..=5)
+        .map(|id| asked(id, Some(folder.clone()), false))
+        .collect();
+
+    // Five checks against mounts that never answer: none is answered, and no more than the
+    // bound's threads are held by them.
+    let answers = restore.check(&many, true, Duration::from_millis(200)).await;
+    assert!(
+        answers
+            .iter()
+            .all(|(_, answer)| *answer == Answer::CannotCheck),
+        "a late answer and a look that was not started are both cannot-check"
+    );
+    let held = restore.live_threads();
+    gate.release();
+    assert_eq!(held, 2, "the threads that hung mounts hold are bounded");
+
+    // Released, the threads end and give their places back.
+    settled(&restore);
+    probe.put("/work", present("/work", 1, "vol-a", 7));
+    probe.mount(&["vol-a"]);
+    let after = restore
+        .check(&many[..1], true, Duration::from_secs(5))
+        .await;
+    assert_eq!(
+        after[0].1,
+        Answer::Same,
+        "control: with the gate open a look answers"
+    );
+}

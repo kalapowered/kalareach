@@ -1487,6 +1487,8 @@ impl Controller {
             .ok()
             .flatten();
         drop(registry);
+        self.restore
+            .closed(record.session_id, record.reason, record.closed_at_ms.get());
         self.end_session_hold(
             record,
             reservation

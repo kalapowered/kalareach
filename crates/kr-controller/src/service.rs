@@ -1444,6 +1444,8 @@ pub struct Controller {
     /// restart whenever it is written. A session the boot this daemon runs in has made is never
     /// in it.
     left_by_an_earlier_boot: std::sync::Mutex<std::collections::BTreeSet<SessionId>>,
+    /// Where each session started and which sessions a restart closed: what a restore needs.
+    pub(crate) restore: Arc<crate::restore::Restore>,
     /// What the daemon collects of the sessions that have closed, and the task that does it.
     collection: crate::collection::Collection,
     /// This daemon's side of an update of the host: its gate to new sessions, the creates under

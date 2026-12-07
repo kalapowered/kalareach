@@ -6898,6 +6898,70 @@ async fn a_create_session_node_creates_a_session_that_outlives_its_node() {
     host.clients.abort();
 }
 
+/// The sessions on the restore list, from the file the daemon keeps it in.
+fn restore_listed(host: &Host) -> Vec<kr_protocol::ids::SessionId> {
+    let path = host
+        ._temp
+        .environment()
+        .state_dir()
+        .join(kr_controller::restore::RESTORE_FILE);
+    kr_ipc::paths::read_owner_only_file(&path, 1 << 22)
+        .expect("the list is readable")
+        .map(|bytes| kr_controller::restore::List::parse(&bytes).expect("a list this host wrote"))
+        .map_or_else(Vec::new, |list| {
+            list.entries.iter().map(|entry| entry.session_id).collect()
+        })
+}
+
+/// A session that a client creates is on the restore list until a close that was asked for takes
+/// it off at once; a session that a workflow's node creates is never on it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_workflow_nodes_session_is_not_on_the_restore_list_and_a_clients_is() {
+    let host = working_host().await;
+    let mut control = client(&host).await;
+    host.issue(grant_id(26), &[ActionRight::SessionCreate]);
+    let document = definition(
+        workflow_id(26),
+        grant_id(26),
+        "a session for a node",
+        create_session_node(&host, None),
+    );
+    install(&mut control, &host, &document).await;
+    enable(&mut control, &host, &document).await;
+
+    let own = session_in(&mut control, &host, host.work()).await;
+    let run: WorkflowRunResult = typed(
+        &start(&mut control, &host, &document, "evt-1")
+            .await
+            .expect("the run is admitted"),
+    );
+    assert_eq!(run.status, WorkflowRunStatus::Completed, "{run:?}");
+    let receipts = receipts_of(&mut control, &document, run.run_id).await;
+    let Some(kr_protocol::automation::NodeOutput::CreateSession {
+        session_id: node_session,
+    }) = receipts[0].output.0.clone()
+    else {
+        panic!("the node names the session it created: {receipts:?}");
+    };
+
+    let listed = restore_listed(&host);
+    assert!(
+        listed.contains(&own.session.session_id),
+        "a session a client created is listed: {listed:?}"
+    );
+    assert!(
+        !listed.contains(&node_session),
+        "a session a workflow's node created is not: {listed:?}"
+    );
+
+    close_session(&mut control, &host, &own).await;
+    assert!(
+        !restore_listed(&host).contains(&own.session.session_id),
+        "a close that was asked for takes the session off the list at once"
+    );
+    host.clients.abort();
+}
+
 /// KR-REQ-25.14 and KR-REQ-25.19: a command that outlives the node's wait is asked to stop, and
 /// its session is closed; nothing is claimed about what it did.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
