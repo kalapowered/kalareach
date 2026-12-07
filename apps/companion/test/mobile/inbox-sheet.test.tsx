@@ -1108,6 +1108,21 @@ describe('the locks of the sheet', () => {
     // The choices stand in a fieldset that the lock disables as a whole.
     expect(radio.disabled || (radio.closest('fieldset')?.disabled ?? false)).toBe(true)
     expect(screen.queryByTestId('needs-you-locked')?.textContent ?? null).toBe(HOST_TOOK)
+
+    // The host's next read lists no such question: the sheet says it is no longer waiting, and its
+    // line is gone.
+    state.questionStale = false
+    await readNow()
+    const ended = await screen.findByTestId('needs-you-ended')
+    expect(ended.textContent?.includes('This request is no longer waiting.') ?? false).toBe(true)
+    expect(screen.queryByTestId('needs-you-locked')?.textContent ?? null).toBeNull()
+    // The read dropped the lock: listed again, the question stands with its choices free.
+    state.questionStale = true
+    await readNow()
+    const back = await screen.findByTestId('question')
+    const choice = within(back).getByRole<HTMLInputElement>('radio', { name: 'main' })
+    expect(choice.disabled || (choice.closest('fieldset')?.disabled ?? false)).toBe(false)
+    expect(screen.queryByTestId('needs-you-locked')?.textContent ?? null).toBeNull()
   })
 })
 
