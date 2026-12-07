@@ -274,6 +274,7 @@ describe('the attention inbox (KR-REQ-13.01, 13.02)', () => {
   // item still stands and an item the host let go may leave its condition behind.
   it.each([
     ['pending_decision', 'No item here says that something is waiting for you.'],
+    ['agent_waiting', 'No item here says that an agent is waiting for you.'],
     ['failed_action', 'No item here says that something did not finish.'],
     ['awaiting_review', 'No item here says that finished work is ready to review.'],
     ['disconnected', 'No item here says that a host is out of contact.'],
@@ -325,6 +326,33 @@ describe('the attention inbox (KR-REQ-13.01, 13.02)', () => {
     expect(filter(order(INBOX, NOW), 'automation_notice')).toHaveLength(0)
     const [withheld] = order(inbox([item({ rule: 'attention.automation_notice', summary: null })]), NOW)
     expect(withheld?.title).toBe('An automation raised a notice')
+  })
+
+  it('shows an agent that waits under a kind of its own, in the host’s words or the rule’s', () => {
+    const raised = inbox([
+      item({ rule: 'attention.agent_waiting', source: 'host_events', summary: 'Claude Code is waiting' })
+    ])
+    const [row] = order(raised, NOW)
+    expect(row?.kind, 'an agent that waits has a kind of its own').toBe('agent_waiting')
+    expect(row?.label).toBe('Needs you')
+    expect(row?.tone).toBe('warning')
+    expect(row?.title, 'the host’s own words are the title').toBe('Claude Code is waiting')
+    expect(row?.actionable, 'nothing on the phone answers it').toBe(false)
+    expect(count(raised).agent_waiting, 'it is counted by its kind').toBe(1)
+    expect(count(raised).pending_decision, 'and not as a decision').toBe(0)
+    expect(count(raised).actionable, 'it needs the person, so the tab counts it').toBe(1)
+    const [withheld] = order(inbox([item({ rule: 'attention.agent_waiting', summary: null })]), NOW)
+    expect(withheld?.title).toBe('An agent is waiting for you')
+    // It follows what is decided on the phone and comes before a failure.
+    const mixed = order(
+      inbox([
+        item({ rule: 'attention.command_failed', source: 'host_events', key: 'failed' }),
+        item({ rule: 'attention.agent_waiting', source: 'host_events', key: 'agent' }),
+        item({ rule: 'attention.pending_approval', key: 'approval' })
+      ]),
+      NOW
+    )
+    expect(mixed.map((each) => each.kind)).toEqual(['pending_decision', 'agent_waiting', 'failed_action'])
   })
 
   it('names the rule when the host withheld the item’s own text, and says it withheld it', () => {
