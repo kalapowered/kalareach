@@ -103,6 +103,15 @@ async function pick(person: ReturnType<typeof userEvent.setup>, name = 'report.p
   await person.upload(filesInput(), new File([new Uint8Array(size)], name, { type: 'application/pdf' }))
 }
 
+/** An action that stands behind Send's panel: the control, with the panel opened if it is shut. */
+async function reach(person: ReturnType<typeof userEvent.setup>, name: string): Promise<HTMLElement> {
+  const found = screen.queryByRole('button', { name })
+  if (found !== null) return found
+  const more = await screen.findByRole('button', { name: 'More ways to send' })
+  if (more.getAttribute('aria-expanded') !== 'true') await person.click(more)
+  return screen.findByRole('button', { name })
+}
+
 const line = () => screen.getByTestId('upload-line').textContent
 const lineOfFile = (name: string) =>
   within(screen.getAllByTestId('m-upload').find((row) => within(row).queryByText(technicalWordText(name)) !== null) as HTMLElement)
@@ -957,7 +966,7 @@ describe('the phone steering the running turn on a paired host (KR-REQ-13.12)', 
   it('turns Steer off while the draft carries files, and says that a steer carries text only', async () => {
     const { controls, person } = await open()
     await person.type(screen.getByRole('textbox', { name: 'Message this session' }), 'use the other file')
-    const steer = await screen.findByRole('button', { name: 'Steer' })
+    const steer = await reach(person, 'Steer')
     expect(steer).toBeEnabled()
     expect(screen.queryByText(/A steer carries text only/)).toBeNull()
 
@@ -970,11 +979,11 @@ describe('the phone steering the running turn on a paired host (KR-REQ-13.12)', 
       expect(line()).toBe('Added to this draft')
     })
 
-    expect(screen.getByRole('button', { name: 'Steer' })).toBeDisabled()
+    expect(await reach(person, 'Steer')).toBeDisabled()
     expect(
       screen.getByText('A steer carries text only. Remove the files on this draft to steer with it.')
     ).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Steer' })).toHaveAccessibleDescription(
+    expect(await reach(person, 'Steer')).toHaveAccessibleDescription(
       /A steer carries text only/
     )
   })
@@ -1007,7 +1016,7 @@ describe('the phone queueing a prompt with files on a paired host (KR-REQ-13.12)
     })
     await Promise.all(status.mock.results.map((result) => result.value as Promise<unknown>))
 
-    await person.click(screen.getByRole('button', { name: 'Queue' }))
+    await person.click(await reach(person, 'Queue'))
 
     await waitFor(() => {
       expect(controls.queuedParams).toHaveLength(1)
@@ -1035,7 +1044,7 @@ describe('the phone queueing a prompt with files on a paired host (KR-REQ-13.12)
       receivedFailure({ code: 'DRAFT_CONFLICT', message: 'The conversation moved on.', user_action: 'none', retry: 'no_retry' })
     )
 
-    await person.click(screen.getByRole('button', { name: 'Queue' }))
+    await person.click(await reach(person, 'Queue'))
 
     expect(await screen.findByText('Refused by the host')).toBeInTheDocument()
     expect(screen.getByRole('textbox', { name: 'Message this session' })).toHaveValue('then read the file')
@@ -1047,7 +1056,7 @@ describe('the phone queueing a prompt with files on a paired host (KR-REQ-13.12)
     const { controls, person } = await withFileAndText()
     controls.leaveNextSendUnconfirmed()
 
-    await person.click(screen.getByRole('button', { name: 'Queue' }))
+    await person.click(await reach(person, 'Queue'))
 
     expect(await screen.findByText('Outcome unknown')).toBeInTheDocument()
     // The application still holds the draft with its text, and the file is still bound to it.
