@@ -77,7 +77,7 @@ describe('a phone with no host paired', () => {
   it('shows only pairing, with no application, no inbox and no service address', async () => {
     start()
     await waitFor(() => {
-      expect(screen.queryByRole('heading', { name: 'Pair your computer' })).toBeInTheDocument()
+      expect(screen.queryByRole('heading', { name: 'Pair your computer' })).not.toBeNull()
     })
     expect(screen.getByText('kr pair')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Scan code' })).toBeInTheDocument()
@@ -134,7 +134,7 @@ describe('the product entry', () => {
       </AppProvider>
     )
     await waitFor(() => {
-      expect(screen.queryByRole('heading', { name: 'Pair your computer' })).toBeInTheDocument()
+      expect(screen.queryByRole('heading', { name: 'Pair your computer' })).not.toBeNull()
     })
     expect(container.querySelector('.m-shell')).toBeNull()
     expect(screen.queryByRole('button', { name: /^Sessions/ })).toBeNull()
@@ -148,7 +148,7 @@ describe('the value to compare', () => {
     attempt(controls, { state: AWAITING })
     expect(await screen.findByRole('heading', { name: 'Check the value' })).toBeInTheDocument()
     const value = screen.queryByTestId('verification-value')
-    expect(value).toBeInTheDocument()
+    expect(value).not.toBeNull()
     expect(value?.textContent).toContain('f3c1')
     expect(value?.textContent).toContain('46fd')
     expect(
@@ -190,6 +190,11 @@ describe('the host confirms', () => {
     attempt(controls, { state: { state: 'working', stage: 'reaching_host' } })
     expect(screen.queryByText(/Paired with/)).toBeNull()
     attempt(controls, { state: AWAITING })
+    // Let the screen for the new state draw, then hold it to say nothing of being paired.
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(screen.queryByText(/Paired with/)).toBeNull()
     await screen.findByRole('heading', { name: 'Check the value' })
     expect(screen.queryByText(/Paired with/)).toBeNull()
     attempt(controls, { state: PAIRED, hosts: [STUDIO] })
