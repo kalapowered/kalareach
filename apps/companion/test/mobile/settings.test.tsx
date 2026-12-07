@@ -229,6 +229,7 @@ describe('settings without leaving a live session', () => {
     await waitFor(() => {
       expect(screen.queryByRole('dialog', { name: 'Settings' })).toBeNull()
     })
-    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Computers')
+    // The place's own pairing entry has a heading of its own, so the bar's is found by its name.
+    expect(screen.getByRole('heading', { level: 1, name: 'Computers' })).toBeInTheDocument()
   })
 })
