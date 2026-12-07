@@ -9,6 +9,9 @@
 //!   every push a signal causes;
 //! * a finished turn has a cap of its own, [`DONE_HOUR_LIMIT`] an hour, inside those.
 //!
+//! A window is a closed span: a push counts until it is more than the window old, so one that was
+//! made exactly five minutes ago still counts, and so does one made exactly an hour ago.
+//!
 //! The counts are kept in memory. A restart of the host forgets them, which costs at most one more
 //! allowance of pushes for each session after a restart: the phone's own burst and hourly
 //! allowance, from which signals may take only half ([`crate::budget::Budget::admit_signal`]),
@@ -58,7 +61,7 @@ impl Counted {
         for list in [&mut self.pushes, &mut self.done] {
             while list
                 .front()
-                .is_some_and(|at| now_ms.saturating_sub(*at) >= HOUR_MS)
+                .is_some_and(|at| now_ms.saturating_sub(*at) > HOUR_MS)
             {
                 list.pop_front();
             }
@@ -89,7 +92,7 @@ impl SignalLimits {
         let recent = counted
             .pushes
             .iter()
-            .filter(|at| now_ms.saturating_sub(**at) < SHORT_WINDOW_MS)
+            .filter(|at| now_ms.saturating_sub(**at) <= SHORT_WINDOW_MS)
             .count();
         if recent >= SHORT_LIMIT
             || counted.pushes.len() >= HOUR_LIMIT
@@ -132,6 +135,50 @@ mod tests {
         assert!(
             limits.admit(session(1), Class::Waiting, START + SHORT_WINDOW_MS + 3),
             "the window moves on"
+        );
+    }
+
+    /// "In any five minutes" is every closed span of five minutes: a push made exactly five minutes
+    /// ago still counts, so a fourth push at that moment is refused, and one a millisecond later is
+    /// not.
+    #[test]
+    fn a_push_of_exactly_five_minutes_ago_still_counts_and_one_of_a_millisecond_more_does_not() {
+        let mut limits = SignalLimits::default();
+        for index in 0..SHORT_LIMIT {
+            assert!(
+                limits.admit(session(1), Class::Waiting, START + index as u64),
+                "push {index}"
+            );
+        }
+        assert!(
+            !limits.admit(session(1), Class::Waiting, START + SHORT_WINDOW_MS),
+            "the first push is exactly five minutes old: the span from it to now holds four"
+        );
+        assert!(
+            limits.admit(session(1), Class::Waiting, START + SHORT_WINDOW_MS + 1),
+            "the first push is more than five minutes old, and the refused push was never counted"
+        );
+    }
+
+    /// The same for the hour: a push of exactly an hour ago still counts.
+    #[test]
+    fn a_push_of_exactly_an_hour_ago_still_counts_and_one_of_a_millisecond_more_does_not() {
+        let mut limits = SignalLimits::default();
+        let mut sent = 0;
+        // One push every three minutes keeps inside the short window and fills the hour's twenty.
+        for index in 0..HOUR_LIMIT as u64 {
+            if limits.admit(session(1), Class::Waiting, START + index * 180_000) {
+                sent += 1;
+            }
+        }
+        assert_eq!(sent, HOUR_LIMIT);
+        assert!(
+            !limits.admit(session(1), Class::Waiting, START + HOUR_MS),
+            "the first push is exactly an hour old: the span from it to now holds twenty-one"
+        );
+        assert!(
+            limits.admit(session(1), Class::Waiting, START + HOUR_MS + 1),
+            "the first push has aged out of the hour"
         );
     }
 
@@ -186,7 +233,7 @@ mod tests {
             "no room to count one more, so no push"
         );
         assert!(
-            limits.admit(session(255), Class::Waiting, START + HOUR_MS),
+            limits.admit(session(255), Class::Waiting, START + HOUR_MS + 1),
             "room again once the earlier counts have aged out"
         );
     }
