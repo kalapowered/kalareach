@@ -3278,7 +3278,8 @@ pub mod configuration {
         /// `targets/` folders hold the channel's signed metadata and its releases.
         pub source: Nullable<String>,
         /// Whether this host's `kr` reads the update pointer once a day, to say that a newer
-        /// release is out. Null or absent is `daily`; `off` stops every read.
+        /// release is out. Null or absent is `daily`; `off` stops the daily read, and `kr host
+        /// update` still reads the pointer when a person runs it.
         pub check: Nullable<UpdateCheck>,
     }
 
@@ -6106,7 +6107,7 @@ pub mod configuration {
     pub const UPDATES_CHECK: Selection = Selection {
         key: "updates.check",
         about: "whether kr reads the update pointer once a day to say that a newer release is out; \
-                off stops every read",
+                off stops the daily read",
     };
 
     /// Every selection this host reads when it starts, in the order `kr doctor` prints them.

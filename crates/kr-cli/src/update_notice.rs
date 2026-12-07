@@ -558,7 +558,7 @@ mod tests {
         assert_eq!(second.len(), 1, "a newer release is out: one line");
     }
 
-    /// KR-REQ-26.09: the configuration value `off` and the variable each stop every read, and so
+    /// KR-REQ-26.09: the configuration value `off` and the variable each stop the daily read, and so
     /// does a run that is not at a terminal or whose output belongs to a document.
     #[test]
     fn the_value_and_the_variable_each_stop_every_read() {
