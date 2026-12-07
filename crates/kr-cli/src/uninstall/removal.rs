@@ -228,15 +228,19 @@ async fn take_out(
             ));
         }
         Remover::ShellEntry => shell_entry(host, account)?,
-        Remover::PathBlock => match path_block::take_out(host.paths.state_root(), &host.home) {
-            path_block::Taken::Nothing => {}
-            path_block::Taken::Out(file) => {
-                account.removed(shown!("the search path block in {}", Shown::root(&file)))
+        Remover::PathBlock => {
+            for taken in path_block::take_out(host.paths.state_root(), &host.home) {
+                match taken {
+                    path_block::Taken::Nothing => {}
+                    path_block::Taken::Out(file) => {
+                        account.removed(shown!("the search path block in {}", Shown::root(&file)));
+                    }
+                    path_block::Taken::Stays(file, why) => {
+                        account.refused(shown!("{}: {}", Shown::root(&file), why));
+                    }
+                }
             }
-            path_block::Taken::Stays(file, why) => {
-                account.refused(shown!("{}: {}", Shown::root(&file), why));
-            }
-        },
+        }
         Remover::TerminalProfile => {
             let arguments = TerminalProfileArguments {
                 command: TerminalProfileCommand::Remove(TerminalProfileRemove {
@@ -474,12 +478,14 @@ fn found(host: &Host<'_>) -> Vec<(Remover, Shown)> {
             Remover::PathBlock,
             Shown::said("the search path block (setup's record cannot be read)"),
         )),
-        path_block::Look::File(file, held) => {
-            if !matches!(held, path_block::Held::Nothing) {
-                found.push((
-                    Remover::PathBlock,
-                    shown!("the search path block in {}", Shown::root(&file)),
-                ));
+        path_block::Look::Files(files) => {
+            for (file, held) in files {
+                if !matches!(held, path_block::Held::Nothing) {
+                    found.push((
+                        Remover::PathBlock,
+                        shown!("the search path block in {}", Shown::root(&file)),
+                    ));
+                }
             }
         }
     }
