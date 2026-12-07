@@ -431,12 +431,24 @@ struct OnTerminal {
 }
 
 /// The command this case started is ended with the case, whatever the case's outcome: it is the
-/// case's own child, and nothing else is signalled.
+/// case's own child, and nothing else is signalled. The child is signalled only while it still
+/// lives: once it was reaped its process number can belong to another process, and the pty library
+/// signals the number it stored. A read of its state that fails signals nothing.
 impl Drop for OnTerminal {
     fn drop(&mut self) {
+        if !matches!(self.child.try_wait(), Ok(None)) {
+            return;
+        }
         let _ = self.child.kill();
+        let started = Instant::now();
+        while matches!(self.child.try_wait(), Ok(None)) && started.elapsed() < REAP_WITHIN {
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 }
+
+/// How long the end of a case waits for the child it signalled to be gone.
+const REAP_WITHIN: Duration = Duration::from_secs(5);
 
 impl OnTerminal {
     /// Waits for the command to end, and returns whether it succeeded and what it printed.
