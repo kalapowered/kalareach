@@ -40,12 +40,16 @@ struct BootInfo {
 struct DefinitionInfo {
     #[serde(default)]
     boot: bool,
+    #[serde(default)]
+    boot_enabled: bool,
 }
 
 /// The `host linger` answer.
 #[derive(Deserialize)]
 struct LingerDocument {
     linger: Option<String>,
+    #[serde(default)]
+    recorded: bool,
 }
 
 /// The `host power` answer.
@@ -62,7 +66,10 @@ struct PowerBody {
 /// What `kr host startup --json` says of the boot choice, where it can be read.
 struct Boot {
     keys: Option<String>,
+    /// The record has the choice.
     chosen: bool,
+    /// The manager, asked now, says the unit is enabled.
+    enabled: bool,
 }
 
 fn read_boot(surface: &dyn Surface) -> Option<Boot> {
@@ -75,7 +82,13 @@ fn read_boot(surface: &dyn Surface) -> Option<Boot> {
         .startup?;
     Some(Boot {
         keys: body.boot_start.map(|info| info.keys),
-        chosen: body.definition.is_some_and(|definition| definition.boot),
+        chosen: body
+            .definition
+            .as_ref()
+            .is_some_and(|definition| definition.boot),
+        enabled: body
+            .definition
+            .is_some_and(|definition| definition.boot && definition.boot_enabled),
     })
 }
 
@@ -121,9 +134,19 @@ pub(super) fn boot_start(host: &Host, plan: &Plan, surface: &dyn Surface) -> Out
             "the host's start could not be read; run `kr host startup` to see it, then `kr setup` again",
         ));
     };
-    if boot.chosen {
-        surface.say(&Shown::said("   the boot start is already chosen"));
+    if boot.chosen && boot.enabled {
+        surface.say(&Shown::said(
+            "   the boot start is already chosen and enabled",
+        ));
         return Outcome::AlreadyDone;
+    }
+    if boot.chosen {
+        // The record has the choice and the manager does not say the unit is enabled: an enable
+        // that failed or was ended. It is asked for again, with its own yes.
+        surface.say(&Shown::said(
+            "   The boot start is chosen, but the service manager does not say that it is enabled, \
+             so nothing starts the host at boot yet.",
+        ));
     }
     match boot.keys.as_deref() {
         Some("directory") => {}
@@ -159,9 +182,9 @@ pub(super) fn boot_start(host: &Host, plan: &Plan, surface: &dyn Surface) -> Out
 
 /// Turns lingering on after a boot start, where it is off.
 pub(super) fn lingering(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
-    if host.macos || !read_boot(surface).is_some_and(|boot| boot.chosen) {
+    if host.macos || !read_boot(surface).is_some_and(|boot| boot.chosen && boot.enabled) {
         surface.say(&Shown::said(
-            "   lingering matters only with the boot start, which is not chosen",
+            "   lingering matters only with the boot start, which is not chosen and enabled",
         ));
         return Outcome::NotNeeded;
     }
@@ -181,13 +204,33 @@ pub(super) fn lingering(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outc
         return Outcome::Declined;
     }
     if surface.invoke(&Call::LingerEnable).ok {
-        Outcome::Done
-    } else {
-        Outcome::Pending(shown!(
+        return Outcome::Done;
+    }
+    // The command did not end well: what the system says now tells the ends apart. A refusal by
+    // the system's policy leaves lingering off; an enable that was carried out but not recorded,
+    // or whose answer cannot be read, is another end, with another cure.
+    let after = surface.invoke(&Call::LingerStatus);
+    let document = after
+        .ok
+        .then(|| serde_json::from_slice::<LingerDocument>(&after.output).ok())
+        .flatten();
+    let recorded = document.as_ref().is_some_and(|document| document.recorded);
+    match document.and_then(|document| document.linger).as_deref() {
+        Some("on") if recorded => Outcome::Done,
+        Some("on") => Outcome::Failed(shown!(
+            "lingering is on, but kr host linger has no record that it turned it on; to turn it \
+             off, run `loginctl disable-linger {}`",
+            host.machine.uid
+        )),
+        Some("off") => Outcome::Pending(shown!(
             "the system refused: ask an administrator to run `sudo loginctl enable-linger {}`, \
              then run `kr setup` again",
             host.machine.uid
-        ))
+        )),
+        _ => Outcome::Failed(Shown::said(
+            "the system did not say whether lingering is on, so nothing was changed that setup \
+             can name; `kr host linger` shows the setting",
+        )),
     }
 }
 
