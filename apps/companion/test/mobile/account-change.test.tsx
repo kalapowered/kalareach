@@ -939,7 +939,7 @@ describe('the host the window was last connected to, as the phone follows the co
 
     // The person leaves the session for the Hosts tab, which has no screen of its own that listens to the
     // connection, and the phone moves to a host that answers to no organisation.
-    await person.click(screen.getByRole('button', { name: /^Hosts/ }))
+    await person.click(screen.getByRole('button', { name: /^Computers/ }))
     controls.reachAsPhone({ rights: RIGHTS, organisation: false })
     await waitFor(() => {
       expect(port.connectionLatest()?.organisation).toBe(false)
