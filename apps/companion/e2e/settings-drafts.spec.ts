@@ -89,14 +89,10 @@ async function withWideFace(page: Page): Promise<void> {
 }
 
 /** Opens the account, with settings sync on, and returns the card. */
-async function openTheCard(page: Page, surface: 'desktop' | 'ios') {
-  await page.goto(surface === 'ios' ? '/harness.html?surface=ios' : '/harness.html')
-  await page.waitForSelector(surface === 'ios' ? '.m-shell' : '.app-shell')
-  const account =
-    surface === 'ios'
-      ? page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: /^Account/ })
-      : page.getByRole('button', { name: /^Account/ })
-  await account.click()
+async function openTheCard(page: Page) {
+  await page.goto('/harness.html')
+  await page.waitForSelector('.app-shell')
+  await page.getByRole('button', { name: /^Account/ }).click()
   await page.evaluate(() => {
     window.krTestHost?.settings.change({ sync: { state: 'on', kept_at: 'reach.kala.to' } })
   })
@@ -108,24 +104,19 @@ async function openTheCard(page: Page, surface: 'desktop' | 'ios') {
 // and at the largest.
 for (const [surface, size] of [
   ['desktop', 1],
-  ['desktop', 2],
-  ['ios', 1],
-  ['ios', LARGEST]
+  ['desktop', 2]
 ] as const) {
   test(`keeps the drafts switch and what it says whole, ${surface}, text ${size.toFixed(1)}x`, async ({
     page
   }) => {
-    if (surface === 'ios') {
-      await page.setViewportSize({ width: 320, height: 720 })
-      await withTextScale(page, size)
-    } else if (size !== 1) {
+    if (size !== 1) {
       await page.addInitScript((factor) => {
         document.addEventListener('DOMContentLoaded', () => {
           document.documentElement.style.fontSize = `${16 * factor}px`
         })
       }, size)
     }
-    const card = await openTheCard(page, surface)
+    const card = await openTheCard(page)
     const row = card.getByTestId('drafts-sync')
     await expect(row).toBeVisible()
     await page.evaluate((kept) => {
@@ -175,7 +166,7 @@ test('is reached and pressed from the keyboard alone, and says what it did', asy
   page,
   browserName
 }) => {
-  const card = await openTheCard(page, 'desktop')
+  const card = await openTheCard(page)
   const keep = card.getByRole('switch', { name: 'Keep drafts in step' })
   await expect(keep).toHaveAttribute('aria-checked', 'false')
   // WebKit on macOS passes over buttons unless the system's keyboard setting asks for them, so
@@ -205,17 +196,18 @@ const PHONE_SIZES = [
   ['largest', LARGEST]
 ] as const
 
-/** Opens the phone's account with the drafts row showing everything it can say, at a size and a window. */
+/** Opens the phone's Settings sync page, from the settings and Advanced, at a size and a window. */
 async function openPhoneCard(page: Page, width: number, height: number, ratio: number) {
   await withTextScale(page, ratio)
   await withWideFace(page)
   await page.setViewportSize({ width, height })
-  const card = await openTheCard(page, 'ios')
+  await page.goto('/harness.html?surface=ios')
+  await page.waitForSelector('.m-shell')
+  await page.getByRole('button', { name: 'Settings' }).click()
+  await page.getByTestId('settings-advanced').click()
+  await page.getByTestId('settings-advanced-settings-sync').click()
+  const card = page.getByTestId('settings-sync-page')
   await expect(card.getByTestId('drafts-sync')).toBeVisible()
-  await page.evaluate((kept) => {
-    window.krTestHost?.settings.change({ sync: { drafts: kept } })
-  }, KEPT)
-  await expect(card.getByTestId('drafts-kept-here')).toHaveCount(KEPT.kept_here.length)
   await card.getByTestId('drafts-sync').scrollIntoViewIfNeeded()
   return card
 }
@@ -226,7 +218,7 @@ for (const [width, height] of PHONE_WINDOWS) {
       page
     }) => {
       const card = await openPhoneCard(page, width, height, ratio)
-      const keep = card.getByRole('switch', { name: 'Keep drafts in step' })
+      const keep = card.getByRole('switch', { name: 'Drafts' })
       // Drawn as the desktop draws it, wider than it is tall, and not as a square the size of the
       // finger's target: the target is the press area around it.
       const drawn = await keep.evaluate((each) => {
@@ -261,24 +253,17 @@ for (const [width, height] of PHONE_WINDOWS) {
   }
 }
 
-// KR-REQ-13.19, KR-REQ-20.13: the card the drafts switch sits in gives its words a readable line at the
-// largest text size on the narrowest screen. The switch is beside the title and the notes take the
-// card's width under it, so no word that would fit a line is cut in two.
+// KR-REQ-13.19, KR-REQ-20.13: the page the drafts switch sits on keeps its words whole at the largest
+// text size on the narrowest screen: no word that would fit a line is cut in two, and nothing runs
+// past the page.
 for (const [width, height] of PHONE_WINDOWS) {
   for (const [size, ratio] of PHONE_SIZES) {
-    test(`gives the drafts card's notes the card's width at the ${size} text size, ${width} px wide`, async ({
+    test(`keeps the settings sync page whole at the ${size} text size, ${width} px wide`, async ({
       page
     }) => {
       const card = await openPhoneCard(page, width, height, ratio)
-      const row = card.getByTestId('drafts-sync')
-      const inner = await row.evaluate((each) => {
-        const own = getComputedStyle(each)
-        return each.getBoundingClientRect().width - parseFloat(own.paddingLeft) - parseFloat(own.paddingRight)
-      })
-      const notes = await row.locator('.account-note').first().evaluate((each) => each.getBoundingClientRect().width)
-      expect.soft(notes, 'the notes take the width of the card').toBeGreaterThanOrEqual(inner * 0.95)
-      expect.soft(await brokenWords(page, '[data-testid="drafts-sync"]'), 'words cut in two').toEqual([])
-      expect.soft(await overrunning(page, '[data-testid="drafts-sync"]')).toEqual([])
+      expect.soft(await brokenWords(page, '[data-testid="settings-sync-page"]'), 'words cut in two').toEqual([])
+      expect.soft(await overrunning(page, '[data-testid="settings-sync-page"]')).toEqual([])
       const held = Math.ceil((await card.boundingBox())?.height ?? 0)
       await page.setViewportSize({ width, height: height + held })
       await card.screenshot({ path: shot(`phone-${size}-${String(width)}`) })
