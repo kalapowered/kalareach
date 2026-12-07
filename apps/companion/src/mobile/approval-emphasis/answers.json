@@ -1,0 +1,77 @@
+{
+  "version": 1,
+  "packages": [
+    {
+      "digest": "g27KeGX77ECbViP0Biwm5E_j8w57q91es7tUEw9ZY_8",
+      "publisher": "kalareach",
+      "name": "claude-code",
+      "version": "0.5.0",
+      "methods": {}
+    },
+    {
+      "digest": "k78VnM_BzIzSItsiJfSnrCtHbnbjGLk2L_XTT7N0xxY",
+      "publisher": "kalareach",
+      "name": "codex",
+      "version": "0.4.0",
+      "methods": {
+        "item/commandExecution/requestApproval": {
+          "allow_once": "accept",
+          "refuse": "decline"
+        },
+        "item/fileChange/requestApproval": {
+          "allow_once": "accept",
+          "refuse": "decline"
+        }
+      }
+    },
+    {
+      "digest": "-ENK7wgd542bY-NNEXK5pkOZGCp0ILtPCzNSdipa7Ms",
+      "publisher": "kalareach",
+      "name": "example-declarative",
+      "version": "0.1.0",
+      "methods": {}
+    },
+    {
+      "digest": "_uXt4XPr-iL5yrJ_H5oGGFoBqiTQV1yok83-UaAjCNE",
+      "publisher": "kalareach",
+      "name": "gemini-cli",
+      "version": "0.5.0",
+      "methods": {}
+    },
+    {
+      "digest": "SWsl8YZVvqIpRT4Hjq_VD__b1vpImwFq-bDhEmZhYZ8",
+      "publisher": "kalareach",
+      "name": "kimi-cli",
+      "version": "0.1.1",
+      "methods": {}
+    },
+    {
+      "digest": "PRpGPDnBSVfUEmKNFwQRKcwepQUIREy-VOyethNR-wY",
+      "publisher": "kalareach",
+      "name": "kimi-code-cli",
+      "version": "0.2.1",
+      "methods": {}
+    },
+    {
+      "digest": "auuKF1jM_GEM532gLWPg4u0TRjPu0qfG6IvNstoamMY",
+      "publisher": "kalareach",
+      "name": "opencode",
+      "version": "0.2.1",
+      "methods": {}
+    },
+    {
+      "digest": "dgOH9UJL5-DCFCb-2XG-GyXFzfiCE-meWAG3VJgvf8Q",
+      "publisher": "kalareach",
+      "name": "opencode-attach",
+      "version": "0.1.1",
+      "methods": {}
+    },
+    {
+      "digest": "NaewOQto9pqmOpvPp2lDqWLFjG3j9zXT5KFZPeLNrug",
+      "publisher": "kalareach",
+      "name": "qoder-cli",
+      "version": "0.5.0",
+      "methods": {}
+    }
+  ]
+}
