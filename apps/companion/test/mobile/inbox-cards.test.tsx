@@ -70,6 +70,10 @@ describe('what waits for the person is drawn as cards that answer nothing', () =
       expect(controls[0]).toHaveAttribute('data-review')
       expect(controls[0]).toHaveTextContent('Review')
     }
+    // An approval says what it wants to run, with the command in a code box and no second copy of
+    // the host's sentence around it.
+    const approval = cards.find((card) => card.getAttribute('data-rule') === 'attention.pending_approval')
+    expect(approval?.querySelector('pre code')?.textContent).toBe('scripts/release.sh --publish')
     // Nothing in the list decides, answers or sends.
     expect(within(list).queryByRole('button', { name: /^(Allow|Deny|Send)/ })).toBeNull()
     expect(list.querySelectorAll('button:not([data-review])')).toHaveLength(0)
@@ -83,7 +87,7 @@ describe('what waits for the person is drawn as cards that answer nothing', () =
         <MobileApp surface="ios" storage={null} />
       </AppProvider>
     )
-    const card = await screen.findByTestId('needs-you-card')
+    const [card] = await screen.findAllByTestId('needs-you-card')
     const title = card.querySelector('.nu-title')
     expect(title).not.toBeNull()
     await userEvent.click(title as HTMLElement)
