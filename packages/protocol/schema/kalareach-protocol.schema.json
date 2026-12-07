@@ -2236,7 +2236,7 @@
         },
         {
           "const": "idle",
-          "description": "The turn ended with no end signalled, and the record says `done` with no review item.",
+          "description": "The turn was cut short with nothing to review: every wait of the record ended with it, and\nthe record says `done` with no review item and no push.",
           "type": "string"
         },
         {
@@ -2327,7 +2327,7 @@
               "type": "null"
             }
           ],
-          "description": "For `blocked` and `clear` and for no other state: a digest of the vendor's invocation\nidentity where the hook's input gives one, and otherwise of the tool's name and input. The\nhost keeps the digest and none of what it covers."
+          "description": "For `blocked` and `clear` and for no other state: a digest of the vendor's invocation\nidentity where the hook's input gives one, and otherwise of the tool's name and input. The\nhost keeps the digest and none of what it covers. The worker holds it in its memory only: it\nis not journaled and not sent to a client."
         },
         "session_id": {
           "$ref": "#/$defs/SessionId",
@@ -2385,7 +2385,7 @@
         },
         {
           "const": "idle",
-          "description": "The agent shows its idle prompt. It ends a turn whose end the host never heard, and raises\nnothing: the record says `done` afterwards, with no review item and no push. It changes\nnothing when the record does not say `working`.",
+          "description": "The turn ended with nothing to review: an interrupt, a failed stop or the end of the agent's\nsession. Clears every wait of its `source` and ends their items, pushes and lease, and\nraises nothing: the record says `done` afterwards, with no review item and no push. It\nchanges nothing when the record already says `done`, and starts no record.",
           "type": "string"
         },
         {
