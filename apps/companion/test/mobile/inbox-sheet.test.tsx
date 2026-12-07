@@ -8,12 +8,12 @@ import { act, cleanup, render, screen, waitFor, within } from '@testing-library/
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it } from 'vitest'
 
-import type { AgentApprovalInspectResult, PendingResource } from '@kalareach/protocol'
+import type { AgentApprovalInspectResult, PendingResource, Receipt } from '@kalareach/protocol'
 
 import { AppProvider } from '../../src/app/state'
 import { fakeHost } from '../../src/host/fake'
 import { QUESTION_SELECT } from '../../src/host/fake-questions'
-import type { HostPort } from '../../src/host/port'
+import type { HostInbox, HostPort, HostRow } from '../../src/host/port'
 import { receivedFailure } from '../../src/host/tauri'
 import { MobileApp } from '../../src/mobile/MobileApp'
 
@@ -31,6 +31,82 @@ const MAIN_QUESTION = 'attention.pending_input|~main-session'
 const ON_ITS_WAY = 'Your answer is on its way.'
 const MAY_HAVE_ARRIVED =
   'Your answer may have reached the host. This request stays locked on this phone until the host shows it answered or gone.'
+const KEPT_HERE = 'Kept on this phone. Send or discard it in Answers kept on this device.'
+/** The action that the host makes of an answer that it holds and has not finished with. */
+const HELD_ACTION = 'c1000000-0000-4000-8000-0000000000aa'
+
+const STUDIO: HostRow = {
+  reference: 'studio-reference',
+  in_use: true,
+  name: 'studio',
+  mark: '3fa9-1c07-b2e4-77ab',
+  owner: false,
+  authority: 'view sessions',
+  grant_expires_at_ms: null,
+  in_contact: null
+}
+const LAPTOP: HostRow = { ...STUDIO, reference: 'laptop-reference', in_use: false, name: 'laptop' }
+/** The key of the card that the laptop's own approval has. */
+const LAPTOP_APPROVAL = 'attention.pending_approval|~laptop-1'
+
+/** The inbox native code holds of the laptop: one approval, which waits in the same session id as the studio's. */
+function laptopInbox(): HostInbox {
+  const now = Date.now()
+  return {
+    reference: LAPTOP.reference,
+    name: 'laptop',
+    inbox_epoch: 3,
+    read_serial: 7,
+    read_at_ms: now,
+    result: {
+      items: [
+        {
+          key: LAPTOP_APPROVAL,
+          rule: 'attention.pending_approval',
+          source: 'semantic',
+          level: 'urgent',
+          session_id: SESSION_MAIN,
+          summary: 'Claude asks to push the release branch',
+          trusted: true,
+          routing: 'owner_policy',
+          occurrences: '1',
+          first_seen_ms: String(now - 90_000),
+          last_seen_ms: String(now - 90_000),
+          notification: 'delivered',
+          awaiting_delivery: false,
+          acknowledged: false,
+          uncertain: false,
+          revision: '1',
+          automation: null
+        }
+      ],
+      more: false,
+      dropped: '0',
+      gaps: [],
+      quiet_hours: null,
+      quiet_hours_provable: true,
+      quiet_now: false
+    },
+    sessions: [{ session_id: SESSION_MAIN, display_number: '7' }]
+  }
+}
+
+/** What the host's record of an action says: a state, at a revision. */
+function recordOf(action: string, state: Receipt['state'], revision: string): Receipt {
+  return {
+    accepted_deadline_ms: null,
+    action_id: action,
+    actor_id: 'device-1',
+    error: null,
+    method: 'agent.approval.respond',
+    method_version: 1,
+    payload_digest: 'f'.repeat(64),
+    reason: null,
+    revision,
+    state,
+    updated_at_ms: '1'
+  }
+}
 
 /** The card of the approval in the inbox: a paired device is served the host's words alone. */
 const APPROVAL_CARD = /Review\. Waiting for you\. An approval is waiting for you\./
@@ -56,6 +132,14 @@ function scripted({
     later: false,
     /** The host cannot say what became of an approval's answer. */
     unknown: false,
+    /** The host answers an approval's answer with a result that states no outcome. */
+    unknownResult: false,
+    /** The host has an approval's answer and has not finished with it: the receipts script the rest. */
+    holdsAnswer: false,
+    /** An answer to the question fails and the host cannot say what became of it. */
+    questionUnknown: false,
+    /** The host still lists the question that was answered, as it does until its next read. */
+    questionStale: false,
     /** The question is revised as the answer reaches the host, so the host refuses it. */
     reviseOnSend: false,
     /** The approval's card has left the list. */
@@ -69,6 +153,10 @@ function scripted({
   let open: () => void = () => undefined
   let template: PendingResource | null = null
   let firstRead: AgentApprovalInspectResult | null = null
+  let firstQuestion: Awaited<ReturnType<HostPort['questionRead']>>['questions'][number] | null = null
+  /** What the next reads of the held answer's record say, one for each read, then the last for ever. */
+  const receipts: Receipt['state'][] = []
+  const recordsRead: string[] = []
 
   const listed = port.sessionAgents.bind(port)
   const inspect = port.approvalInspect.bind(port)
@@ -90,9 +178,27 @@ function scripted({
       if (state.cardGone) items = items.filter((each) => each.rule !== 'attention.pending_approval')
       return { key: answered.key, value: { ...answered.value, items } }
     },
+    actionRead: (params) => {
+      recordsRead.push(params.action_id)
+      const next = receipts.length > 1 ? receipts.shift() : receipts[0]
+      return Promise.resolve({
+        receipt: recordOf(params.action_id, next ?? 'accepted', String(10 + recordsRead.length)),
+        result: null
+      })
+    },
     questionRead: async (params, opening) => {
       const found = await readQuestions(params, opening)
       const first = found.questions.find((each) => each.state === 'pending')
+      firstQuestion ??= first ?? null
+      if (state.questionStale && firstQuestion !== null && params.question_id === null) {
+        const held = firstQuestion
+        const listedAgain = found.questions.some(
+          (each) => each.question_id === held.question_id && each.state === 'pending'
+        )
+        if (!listedAgain) {
+          return { ...found, questions: [...found.questions.filter((each) => each.question_id !== held.question_id), held] }
+        }
+      }
       if (!state.later || params.question_id !== null || first === undefined) return found
       const newer = {
         ...first,
@@ -157,6 +263,14 @@ function scripted({
           retry: 'outcome_unknown'
         })
       }
+      if (state.holdsAnswer) {
+        // The host has the answer and has not finished with it: it is still listed.
+        return { receipt: recordOf(HELD_ACTION, 'accepted', '1'), value: null, action_id: HELD_ACTION }
+      }
+      if (state.unknownResult) {
+        // The host answers with the action's identity and no outcome.
+        return { receipt: null, value: null, action_id: HELD_ACTION }
+      }
       const settled = await respond(params)
       answered.push(params.resource_id)
       return settled
@@ -164,6 +278,15 @@ function scripted({
     questionAnswer: async (params, opening, acknowledged) => {
       questionsAsked.push(params.question_id)
       if (gate !== null) await gate
+      if (state.questionUnknown) {
+        // eslint-disable-next-line @typescript-eslint/only-throw-error -- native code's refusal is data
+        throw receivedFailure({
+          code: 'OUTCOME_UNKNOWN',
+          message: 'The host could not confirm what became of the answer',
+          user_action: 'none',
+          retry: 'outcome_unknown'
+        })
+      }
       if (state.reviseOnSend) {
         state.reviseOnSend = false
         controls.questions.revise(params.question_id, { question: REVISED_WORDS })
@@ -180,6 +303,8 @@ function scripted({
     answered,
     questionsAsked,
     sentKept,
+    receipts,
+    recordsRead,
     /** From now on an answer waits until `release` is called. */
     hold: () => {
       gate = new Promise<void>((resolve) => {
@@ -651,8 +776,10 @@ describe('the locks of the sheet', () => {
     await waitFor(() => {
       expect(screen.queryByTestId('needs-you-locked')?.textContent ?? null).toBe(MAY_HAVE_ARRIVED)
     })
-    expect((allow as HTMLButtonElement).disabled).toBe(true)
-    await userEvent.click(allow)
+    // The button is found again: the one pressed may have been drawn anew by the failure.
+    const again = within(screen.getByTestId('approval')).getByRole('button', { name: 'Allow once' })
+    expect((again as HTMLButtonElement).disabled).toBe(true)
+    await userEvent.click(again)
     expect(answers).toHaveLength(1)
   })
 
@@ -745,6 +872,188 @@ describe('the locks of the sheet', () => {
     await userEvent.click(send)
     expect(sentKept).toHaveLength(1)
     release()
+  })
+
+  it('opens_the_lock_when_the_record_of_an_answer_on_its_way_later_says_it_was_refused', async () => {
+    const { port, state, answers, receipts, recordsRead } = scripted()
+    state.holdsAnswer = true
+    receipts.push('accepted', 'refused')
+    const approval = await openApproval(port)
+    await userEvent.click(await within(approval).findByRole('button', { name: 'Allow once' }))
+    await waitFor(() => {
+      expect(answers).toHaveLength(1)
+    })
+    // The record is read as the answer is taken in, and says that the host has it and is not done.
+    await waitFor(() => {
+      expect(recordsRead.length).toBeGreaterThan(0)
+    })
+    expect(screen.queryByTestId('needs-you-locked')?.textContent ?? null).toBe(ON_ITS_WAY)
+    // Later it says that the host refused the answer: the decisions work again, and the line is gone.
+    await readNow()
+    await waitFor(() => {
+      expect(screen.queryByTestId('needs-you-locked')).toBeNull()
+    })
+    const allow = within(screen.getByTestId('approval')).getByRole('button', { name: 'Allow once' })
+    expect((allow as HTMLButtonElement).disabled).toBe(false)
+    await userEvent.click(allow)
+    expect(answers).toHaveLength(2)
+  })
+
+  it('stops_saying_the_answer_is_on_its_way_when_its_record_says_it_was_applied', async () => {
+    const { port, state, answers, receipts, recordsRead } = scripted()
+    state.holdsAnswer = true
+    receipts.push('accepted', 'applied')
+    const approval = await openApproval(port)
+    await userEvent.click(await within(approval).findByRole('button', { name: 'Allow once' }))
+    await waitFor(() => {
+      expect(recordsRead.length).toBeGreaterThan(0)
+    })
+    expect(screen.queryByTestId('needs-you-locked')?.textContent ?? null).toBe(ON_ITS_WAY)
+    await readNow()
+    await waitFor(() => {
+      expect(screen.queryByTestId('needs-you-locked')).toBeNull()
+    })
+    // The host took it, and still lists the request until a read drops it: nothing is sent twice.
+    const allow = within(screen.getByTestId('approval')).getByRole('button', { name: 'Allow once' })
+    expect((allow as HTMLButtonElement).disabled).toBe(true)
+    await userEvent.click(allow)
+    expect(answers).toHaveLength(1)
+  })
+
+  it('keeps_a_question_locked_when_its_answer_fails_and_the_host_cannot_say_what_became_of_it', async () => {
+    const { port, state, questionsAsked } = scripted()
+    state.questionUnknown = true
+    const question = await openQuestion(port)
+    await userEvent.click(within(question).getByRole('radio', { name: 'main' }))
+    await userEvent.click(within(question).getByRole('button', { name: 'Send answer' }))
+    await waitFor(() => {
+      expect(questionsAsked).toHaveLength(1)
+    })
+    await waitFor(() => {
+      expect(screen.queryByTestId('needs-you-locked')?.textContent ?? null).toBe(MAY_HAVE_ARRIVED)
+    })
+    const send = within(screen.getByTestId('question')).getByRole('button', { name: 'Send answer' })
+    expect((send as HTMLButtonElement).disabled).toBe(true)
+    await userEvent.click(send)
+    expect(questionsAsked).toHaveLength(1)
+  })
+
+  it('keeps_a_request_locked_when_the_result_of_its_answer_states_no_outcome', async () => {
+    const { port, state, answers } = scripted()
+    state.unknownResult = true
+    const approval = await openApproval(port)
+    await userEvent.click(await within(approval).findByRole('button', { name: 'Allow once' }))
+    await waitFor(() => {
+      expect(answers).toHaveLength(1)
+    })
+    await waitFor(() => {
+      expect(screen.queryByTestId('needs-you-locked')?.textContent ?? null).toBe(MAY_HAVE_ARRIVED)
+    })
+    const allow = within(screen.getByTestId('approval')).getByRole('button', { name: 'Allow once' })
+    expect((allow as HTMLButtonElement).disabled).toBe(true)
+    await userEvent.click(allow)
+    expect(answers).toHaveLength(1)
+  })
+
+  it('says_nothing_of_the_way_for_an_answer_the_host_took', async () => {
+    const { port, state, answered } = scripted()
+    state.stale = true
+    const approval = await openApproval(port)
+    await userEvent.click(await within(approval).findByRole('button', { name: 'Allow once' }))
+    await waitFor(() => {
+      expect(answered).toHaveLength(1)
+    })
+    await waitFor(() => {
+      expect(screen.queryByTestId('needs-you-locked')).toBeNull()
+    })
+    // The host still lists the request: it stays locked, with no line that says why.
+    const allow = within(screen.getByTestId('approval')).getByRole('button', { name: 'Allow once' })
+    expect((allow as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('does_not_lock_the_request_of_one_computer_for_the_answer_given_to_another_that_numbers_it_alike', async () => {
+    const { port, controls, answers, hold, release } = scripted()
+    controls.setPairing({ hosts: [STUDIO, LAPTOP] })
+    controls.setHostInUse({ kind: 'paired', reference: STUDIO.reference, name: 'studio' })
+    controls.setInboxHosts([laptopInbox()])
+    controls.setOtherHosts([
+      { reference: LAPTOP.reference, name: 'laptop', contact: { state: 'in_contact' }, inbox_epoch: 3 }
+    ])
+    hold()
+    start(port)
+    await userEvent.click(await openedBy('attention.pending_approval|~7f1e2d3c'))
+    const approval = await screen.findByTestId('approval')
+    await userEvent.click(await within(approval).findByRole('button', { name: 'Allow once' }))
+    await waitFor(() => {
+      expect(answers).toHaveLength(1)
+    })
+    await userEvent.click(screen.getByRole('button', { name: 'Close item' }))
+    await sheetGone()
+
+    // The laptop's request has the same identifier in the same session: it is the laptop's own.
+    await userEvent.click(await openedBy(LAPTOP_APPROVAL))
+    const laptops = await screen.findByTestId('approval')
+    const allow = await within(laptops).findByRole('button', { name: 'Allow once' })
+    expect((allow as HTMLButtonElement).disabled).toBe(false)
+    release()
+  })
+
+  it('says_that_a_kept_answer_is_kept_on_this_phone_and_where_it_is_sent_or_discarded', async () => {
+    const { port, controls } = scripted()
+    const question = await openQuestion(port)
+    await userEvent.click(within(question).getByRole('radio', { name: 'main' }))
+    act(() => {
+      controls.questions.setReachable(false)
+    })
+    await userEvent.click(within(question).getByRole('button', { name: 'Send answer' }))
+    await waitFor(() => {
+      expect(screen.queryByTestId('needs-you-locked')?.textContent ?? null).toBe(KEPT_HERE)
+    })
+    expect(KEPT_HERE.split(' ').length).toBeLessThanOrEqual(15)
+    // The place that the line names stands on the screen under that name.
+    await waitFor(() => {
+      expect(document.querySelector('[data-testid="kept-answers-summary"]')).not.toBeNull()
+    })
+    expect((document.body.textContent ?? '').includes('Answers kept on this device')).toBe(true)
+  })
+
+  it('keeps_a_question_locked_as_taken_after_its_kept_answer_is_sent_until_a_read_drops_it', async () => {
+    const { port, state, controls, sentKept } = scripted()
+    const question = await openQuestion(port)
+    await userEvent.click(within(question).getByRole('radio', { name: 'main' }))
+    act(() => {
+      controls.questions.setReachable(false)
+    })
+    await userEvent.click(within(question).getByRole('button', { name: 'Send answer' }))
+    await waitFor(() => {
+      expect(document.querySelector('[data-testid="kept-answers-summary"]')).not.toBeNull()
+    })
+    await userEvent.click(screen.getByRole('button', { name: 'Close item' }))
+    await sheetGone()
+
+    // The host is back and takes the kept answer, though it lists the question until its next read.
+    act(() => {
+      controls.questions.setReachable(true)
+    })
+    state.questionStale = true
+    await userEvent.click(screen.getByRole('button', { name: 'Review' }))
+    const kept = await screen.findByRole('dialog')
+    await userEvent.click(await within(kept).findByRole('button', { name: 'Send it now' }))
+    await waitFor(() => {
+      expect(sentKept).toHaveLength(1)
+    })
+    await waitFor(() => {
+      expect(screen.queryByTestId('kept-answers-summary')).toBeNull()
+    })
+    await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: /^Close/ }))
+    await sheetGone()
+
+    // The question is read as it is listed, and its decisions stay still, with no line.
+    await userEvent.click(await screen.findByRole('button', { name: QUESTION_CARD }))
+    const again = await screen.findByTestId('question')
+    const radio = within(again).getByRole('radio', { name: 'main' })
+    expect((radio as HTMLInputElement).disabled).toBe(true)
+    expect(screen.queryByTestId('needs-you-locked')).toBeNull()
   })
 })
 
