@@ -217,6 +217,47 @@ fn a_shipped_program_holds_none_of_the_launchd_refusal() {
     }
     the_stand_in_seams_bytes_are_in_the_suites_programs_only(&held, &shipped);
     the_start_seam_is_in_the_suites_kr_only(&held, &shipped);
+    the_login_start_seams_are_in_the_suites_kr_only(&held, &shipped);
+}
+
+/// The three inputs that a test build of `kr` takes from its environment for the start at login and
+/// at boot: the folder at which the check of who can write a unit's program stops, the login
+/// manager's folder, and the number of the account that the root refusal reads. Each would be a way
+/// around a safety check in a program a person runs. The test build of `kr` holds all three names,
+/// so that a search which finds nothing is not one that cannot find; no shipped program holds one.
+fn the_login_start_seams_are_in_the_suites_kr_only(held: &[String], shipped: &[String]) {
+    let needles = [
+        (
+            "the variable that stops the writers' check",
+            "KR_TESTING_WRITERS_TOP",
+        ),
+        (
+            "the variable that names the login manager's folder",
+            "KR_TESTING_LOGIN_FOLDER",
+        ),
+        (
+            "the variable that sets the account's number",
+            "KR_TESTING_ACCOUNT_NUMBER",
+        ),
+    ];
+    for program in held {
+        if is_named_kr(program) {
+            for (what, needle) in needles {
+                assert!(
+                    holds(program, needle),
+                    "{program} is built with the feature and does not hold {what}"
+                );
+            }
+        }
+    }
+    for program in shipped {
+        for (what, needle) in needles {
+            assert!(
+                !holds(program, needle),
+                "{program} is a shipped program and holds {what}"
+            );
+        }
+    }
 }
 
 /// Whether the file at `path` is the command line's program, whose file stem is `kr`.
