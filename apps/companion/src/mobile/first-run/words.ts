@@ -126,11 +126,11 @@ export function shownFailure(
 export const LOST_CONNECTION = 'Connection lost. Reconnecting.'
 
 /**
- * What the person is asked to do with the value: type it where a computer with no owner asks for it,
- * or approve this phone only if a device that already owns the computer shows the same one.
+ * What the person is asked to do with the value: type it at the computer that asks for it, or
+ * approve this phone only if another phone that is already paired shows the same one.
  */
 export const COMPARE_VALUE =
-  'When your computer asks, type this value. If a device that already owns the computer asks instead, approve this phone there only if it shows the same value.'
+  'Your computer is asking for the verification value now. If another phone is already paired, approve this phone there only if it shows the same value.'
 
 /** The words of the notifications screen. */
 export const NOTIFY_TITLE = 'Tell me when an agent needs me'

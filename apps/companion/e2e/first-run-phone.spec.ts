@@ -120,7 +120,7 @@ for (const surface of ['ios', 'android'] as const) {
             }
           })
         })
-        await expect(page.getByRole('heading', { name: 'Check the value' })).toBeVisible()
+        await expect(page.getByRole('heading', { name: 'Type this value on your computer' })).toBeVisible()
         await expect(page.getByTestId('verification-value')).toBeVisible()
         await expectFingerTall(page.getByRole('button', { name: 'Stop waiting', exact: true }), surface, 'Stop waiting')
         await picture(page, `value-${label}`)
@@ -141,9 +141,13 @@ for (const surface of ['ios', 'android'] as const) {
         await expect(page.getByRole('heading', { name: 'Paired with studio' })).toBeVisible()
         await expect(page.locator('.m-shell')).toHaveCount(0)
         expect(await page.evaluate(() => window.scrollY), 'a new screen starts at its top').toBe(0)
-        await expectFingerTall(page.getByRole('button', { name: 'Continue', exact: true }), surface, 'Continue')
+        await expectFingerTall(
+          page.getByRole('button', { name: 'Set up notifications', exact: true }),
+          surface,
+          'Set up notifications'
+        )
         await picture(page, `paired-${label}`)
-        await page.getByRole('button', { name: 'Continue', exact: true }).click()
+        await page.getByRole('button', { name: 'Set up notifications', exact: true }).click()
 
         await expect(page.getByRole('heading', { name: 'Tell me when an agent needs me' })).toBeVisible()
         for (const name of ['Turn on notifications', 'Not now']) {
@@ -158,7 +162,7 @@ for (const surface of ['ios', 'android'] as const) {
         await expect(page.locator('.m-shell')).toBeVisible()
       })
 
-      test('does not answer the question for a press that began on Continue', async ({ page }) => {
+      test('does not answer the question for a press that began on Set up notifications', async ({ page }) => {
         await page.evaluate((host) => {
           const controls = window.krTestHost
           ;(window as unknown as { heldStop?: { answer(): void } }).heldStop = controls?.holdStop()
@@ -170,10 +174,10 @@ for (const surface of ['ios', 'android'] as const) {
             hosts: [host]
           })
         }, STUDIO)
-        const done = page.getByRole('button', { name: 'Continue', exact: true })
+        const done = page.getByRole('button', { name: 'Set up notifications', exact: true })
         await expect(done).toBeVisible()
         await done.click()
-        // A second press begins on Continue, and the question shows before it ends.
+        // A second press begins on Set up notifications, and the question shows before it ends.
         const box = await done.boundingBox()
         const x = (box?.x ?? 0) + (box?.width ?? 0) / 2
         const y = (box?.y ?? 0) + (box?.height ?? 0) / 2

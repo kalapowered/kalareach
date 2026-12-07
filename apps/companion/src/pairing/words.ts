@@ -398,7 +398,7 @@ export function codeProblem(typed: string): string | null {
   if (wrong !== undefined) {
     return `A code never contains “${wrong}”. It uses no 0, O, I or l.`
   }
-  if (characters.length > 10) return 'A code has ten characters.'
+  if (characters.length > 10) return 'That is more than ten characters. Check the code.'
   return null
 }
 
@@ -439,15 +439,14 @@ export const STOP_LATE_MS = 10_000
 export const STOPPING_WORDS = 'Stopping the attempt.'
 
 /**
- * What the stop line says when the stop has not answered after ten seconds. It says what this
- * application has not confirmed, never that the attempt still runs: the answer may be on its way,
- * and the attempt may have ended already. A system window comes first, because it is the one thing
- * that can hold the application up and a person can answer. The words promise no time. Opening the
- * application again resumes an attempt that was waiting, so the line says that it may continue, and
- * that another stop may fail in the same way.
+ * What the stop line says when the stop has not answered after ten seconds. It says that the stop
+ * is slow, never that the attempt still runs: the answer may be on its way, and the attempt may
+ * have ended already. A system window comes first, because it is the one thing that can hold the
+ * application up and a person can answer. The words promise no time and say nothing about the
+ * attempt's end.
  */
 export const STOP_LATE_WORDS =
-  'This application has not confirmed that the stop is complete. If a system window asks for a password or a permission, answer it. If nothing changes, quit this application and open it again. The attempt may continue, and you can try to stop it again.'
+  'Stopping is taking longer than it should. If a system window asks for a password or a permission, answer it. If nothing changes, close KalaReach and open it again.'
 
 /** A grouped verification value spelled for a screen reader: "f 3 c 1, 4 6 f d". */
 export function spelledValue(value: string): string {

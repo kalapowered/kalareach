@@ -87,7 +87,7 @@ describe('the Hosts screen of a phone', () => {
         }
       })
     })
-    expect(await screen.findByText(/If an owner device asks instead, approve this phone there only if it shows the same value/)).toBeInTheDocument()
+    expect(await screen.findByText(/If a device that is already paired asks instead, approve this one there only if it shows the same value/)).toBeInTheDocument()
   })
 
   // A phone held beside the host's screen to compare the value keeps its screen on

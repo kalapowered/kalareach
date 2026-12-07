@@ -124,7 +124,7 @@ describe('pairing with a host', () => {
     expect(await screen.findByTestId('verification-value')).toBeInTheDocument()
   })
 
-  it('stops waiting on this computer only, and says the host keeps the request', async () => {
+  it('stops waiting on this computer only, and says the other computer keeps the request', async () => {
     const { controls } = start()
     await screen.findByLabelText('Pairing code')
     attempt(controls, {
@@ -138,7 +138,7 @@ describe('pairing with a host', () => {
     await userEvent.click(await screen.findByTestId('stop-waiting'))
     expect(
       await screen.findByText(
-        'Stopped. The host keeps the request until it expires or the owner declines it.'
+        'Stopped. Your computer keeps the request until it expires or its owner declines it.'
       )
     ).toBeInTheDocument()
     expect(await screen.findByRole('heading', { name: 'Pair with a host' })).toBeInTheDocument()
@@ -153,7 +153,7 @@ describe('pairing with a host', () => {
     })
     expect(await screen.findByRole('heading', { name: 'Paired with r on macos' })).toBeInTheDocument()
     expect(screen.getByTestId('paired-line').textContent).toBe(
-      'This computer is an owner of r on macos. It will ask you to confirm changes there.'
+      'This computer is an owner of r on macos. You confirm sensitive changes here.'
     )
   })
 
@@ -417,10 +417,10 @@ describe('pairing with a host', () => {
     })
     await userEvent.click(await screen.findByTestId('paste-invitation'))
     expect((await screen.findByTestId('invitation-summary')).textContent).toMatch(
-      /^Invitation from a host on this network\. If approved, this computer can view sessions\. It expires in [45] minutes\.$/
+      /^Code from a computer on your network\. Once approved, this computer can view sessions\. It expires in [45] minutes\.$/
     )
     expect(
-      await screen.findByText('The invitation was taken from the clipboard and cleared from it.')
+      await screen.findByText('The code was taken from the clipboard and cleared from it.')
     ).toBeInTheDocument()
     await userEvent.keyboard('{Escape}')
     expect(await screen.findByRole('heading', { name: 'Pair with a host' })).toBeInTheDocument()
@@ -475,7 +475,7 @@ describe('pairing with a host', () => {
     })
     await userEvent.click(await screen.findByTestId('scan-code'))
     expect((await screen.findByTestId('invitation-summary')).textContent).toMatch(
-      /^Invitation from a host on this network\./
+      /^Code from a computer on your network\./
     )
     // Nothing is said of a clipboard the scanner did not touch.
     expect(screen.queryByText(/cleared from it/)).toBeNull()
@@ -1323,7 +1323,7 @@ const STOPPING_LINE = 'Stopping the attempt.'
 
 /** What it says when ten seconds have passed and the stop has not answered. */
 const LATE_LINE =
-  'This application has not confirmed that the stop is complete. If a system window asks for a password or a permission, answer it. If nothing changes, quit this application and open it again. The attempt may continue, and you can try to stop it again.'
+  'Stopping is taking longer than it should. If a system window asks for a password or a permission, answer it. If nothing changes, close KalaReach and open it again.'
 
 const WAITING_FOR_THE_HOST: AttemptState = {
   state: 'awaiting_approval',
@@ -1379,7 +1379,7 @@ describe('stopping an attempt', () => {
       fireEvent.click(screen.getByTestId('stop-waiting'))
       pass(9_999)
       expect(screen.queryByTestId('stop-line')).toHaveTextContent(STOPPING_LINE)
-      expect(screen.queryByTestId('stop-line')).not.toHaveTextContent('has not confirmed')
+      expect(screen.queryByTestId('stop-line')).not.toHaveTextContent('taking longer')
       pass(1)
       const late = screen.queryByTestId('stop-line')?.textContent
       expect(late).toBe(LATE_LINE)
@@ -1438,7 +1438,7 @@ describe('stopping an attempt', () => {
       expect(screen.queryByTestId('stop-line')).toBeEmptyDOMElement()
       expect(
         screen.queryByText(
-          'Stopped. The host keeps the request until it expires or the owner declines it.'
+          'Stopped. Your computer keeps the request until it expires or its owner declines it.'
         )
       ).not.toBeNull()
       // A later attempt shows its own screen: neither the late words nor an inert control come back.
@@ -1474,7 +1474,7 @@ describe('stopping an attempt', () => {
       pass(9_500)
       expect(controls.stops.count).toBe(2)
       expect(screen.queryByTestId('stop-line')).toHaveTextContent(STOPPING_LINE)
-      expect(screen.queryByTestId('stop-line')).not.toHaveTextContent('has not confirmed')
+      expect(screen.queryByTestId('stop-line')).not.toHaveTextContent('taking longer')
       pass(1_000)
       expect(screen.queryByTestId('stop-line')?.textContent).toBe(LATE_LINE)
       act(() => {
