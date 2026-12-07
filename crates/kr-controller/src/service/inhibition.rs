@@ -191,17 +191,6 @@ impl SessionDemand {
         }
     }
 
-    /// What this session counts for once the lease of an agent's signal record is applied: where a
-    /// session has a record, its work and its waiting count only while the record's lease holds.
-    /// A session with no record is counted as it was.
-    const fn under(mut self, lease: Option<&crate::attention::signal_leases::Lease>) -> Self {
-        if let Some(lease) = lease {
-            self.work = self.work && lease.work;
-            self.waiting = self.waiting && lease.waiting;
-        }
-        self
-    }
-
     /// Each count of `self`, or the one `floor` has where that is greater.
     const fn at_least(self, floor: &Self) -> Self {
         Self {
@@ -411,17 +400,7 @@ impl Controller {
             scan.hear(session_id, Said::Read(&read));
         }
         scan.cursor = scan.cursor.wrapping_add(asked);
-        // A session that has an agent's signal record counts only while the record's lease holds,
-        // decided from the times the daemon's own journal reading holds and at this moment: what
-        // each session last said is kept, but a lease that ran out since is not counted. The
-        // session's output renews nothing.
-        let leases = self.attention.signal_leases(kr_ipc::now_ms().get(), &live);
-        let counted: Vec<SessionDemand> = scan
-            .seen
-            .iter()
-            .map(|(session_id, seen)| seen.under(leases.get(session_id)))
-            .collect();
-        let (sessions_with_work, outstanding) = SessionDemand::total(counted.iter());
+        let (sessions_with_work, outstanding) = SessionDemand::total(scan.seen.values());
         drop(scan);
         Demand {
             sessions_with_work,
@@ -495,52 +474,6 @@ mod tests {
     }
 
     use kr_protocol::session::ApplicationState::{AgentBusy, AwaitingApproval, ShellReady};
-
-    /// Where a session has an agent's signal record, its work and its waiting count only while the
-    /// record's lease holds, whatever the session last said; a session with no record is counted
-    /// as it was. The setting is not touched: a lapsed lease only stops counting.
-    #[test]
-    fn the_lease_ends_the_sleep_demand() {
-        use crate::attention::signal_leases::Lease;
-        let busy = SessionDemand::observed(&answer(Some(AgentBusy), Some(0), false), None);
-        let waiting = SessionDemand::observed(
-            &answer(
-                Some(kr_protocol::session::ApplicationState::AwaitingApproval),
-                Some(0),
-                false,
-            ),
-            None,
-        );
-        let held = Lease {
-            work: true,
-            waiting: true,
-        };
-        let lapsed = Lease {
-            work: false,
-            waiting: false,
-        };
-        assert_eq!(
-            SessionDemand::total([busy.under(Some(&held))].iter()),
-            (1, 0)
-        );
-        assert_eq!(
-            SessionDemand::total([busy.under(Some(&lapsed))].iter()),
-            (0, 0)
-        );
-        assert_eq!(
-            SessionDemand::total([waiting.under(Some(&held))].iter()),
-            (0, 1)
-        );
-        assert_eq!(
-            SessionDemand::total([waiting.under(Some(&lapsed))].iter()),
-            (0, 0)
-        );
-        assert_eq!(
-            SessionDemand::total([busy.under(None), waiting.under(None)].iter()),
-            (1, 1),
-            "a session with no record is counted as it was"
-        );
-    }
 
     /// An answer given with the session taken is the whole truth and replaces what the scan had,
     /// lower or higher: the floor is only for a hold.
