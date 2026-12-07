@@ -135,6 +135,7 @@ EOF
 
 cat > "$work/render.py" <<'EOF'
 import importlib.util, json, sys
+sys.dont_write_bytecode = True
 tool, out, release, target, url, length, sha, schema, base = sys.argv[1:10]
 spec = importlib.util.spec_from_file_location("latest_tool", tool)
 module = importlib.util.module_from_spec(spec)
