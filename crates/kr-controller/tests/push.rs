@@ -694,6 +694,196 @@ fn a_notification_cannot_exist_without_the_event_it_was_produced_from() {
         .expect("a read");
 }
 
+/// What the attention store says where a push that an agent's signal caused is to leave: the items
+/// named still stand, as the occurrence first seen at `NOW`.
+#[derive(Debug)]
+struct StillWaiting(BTreeSet<String>);
+
+impl kr_delivery::signal_limits::SignalStanding for StillWaiting {
+    fn still_waits(&self, item: &str, first_seen_ms: u64) -> bool {
+        first_seen_ms == NOW && self.0.contains(item)
+    }
+}
+
+/// The notice of a waiting agent of one session, as the attention store announces it.
+fn waiting_notice(number: u64, item: &str, of: SessionId) -> Notice {
+    Notice {
+        event: kr_delivery::journal::EventKey::announcement(Some(of), item, number),
+        alert: PushAlert::SessionNeedsAttention,
+        rule: "attention.agent_waiting".to_owned(),
+        session_id: Some(of),
+        collapse_group: "a-session/attention.agent_waiting/signal".to_owned(),
+        audience: Audience::Sessions {
+            sessions: vec![of],
+            at_ms: NOW,
+        },
+        ..notice(number, "Claude Code")
+    }
+}
+
+/// One pass of the outbox at `NOW`, every send answered as queued. Returns the gateway that saw
+/// what left.
+fn one_pass(environment: &Environment) -> GatewayDouble {
+    let gateway = GatewayDouble::queued();
+    let credentials = held(NOW + 30 * 24 * 60 * 60 * 1000);
+    let external = ExternalDouble::answering(Vec::new());
+    environment
+        .module
+        .run_due(
+            &gateway,
+            &gateway,
+            &credentials,
+            &external,
+            &Granted(BTreeSet::new()),
+            &at(NOW),
+        )
+        .expect("a pass");
+    gateway
+}
+
+/// How a notice's delivery stands, and what its record says.
+fn standing_of(
+    environment: &Environment,
+    event: &kr_delivery::journal::EventKey,
+) -> (DeliveryState, String) {
+    environment
+        .module
+        .with(|producer| {
+            let records = producer.journal().deliveries_for(event).expect("a read");
+            assert_eq!(records.len(), 1, "one delivery for the one phone");
+            Ok((
+                records[0].state,
+                records[0].detail.clone().unwrap_or_default(),
+            ))
+        })
+        .expect("the producer")
+}
+
+/// A session's pushes for a waiting agent are limited where they leave, for the session and not for
+/// the item: six waits of one session, decided and queued before any transport took them, go out
+/// as three pushes in one pass and the other three are dropped unsent. The pushes counted are the
+/// ones the gateway saw.
+#[test]
+fn six_queued_waits_of_one_session_leave_as_three_pushes() {
+    let environment = environment();
+    let destination = push_destination(&environment, true);
+    environment
+        .module
+        .configure(&destination)
+        .expect("a destination");
+    assert!(
+        environment
+            .module
+            .attach_standing(Arc::new(StillWaiting(BTreeSet::from([
+                "wait-item".to_owned()
+            ]))))
+    );
+    let waits: Vec<Notice> = (1..=6)
+        .map(|number| waiting_notice(number, "wait-item", session()))
+        .collect();
+    for (index, wait) in waits.iter().enumerate() {
+        let number = u64::try_from(index).expect("a small index") + 1;
+        take_and_produce(
+            &environment,
+            wait,
+            std::slice::from_ref(&destination),
+            number,
+        );
+    }
+    let gateway = one_pass(&environment);
+    let limit = kr_delivery::signal_limits::SHORT_LIMIT;
+    assert_eq!(
+        gateway.sent().len(),
+        limit,
+        "the session's pushes that leave are the limit and no more"
+    );
+    let dropped = waits
+        .iter()
+        .filter(|wait| standing_of(&environment, &wait.event).0 == DeliveryState::Cancelled)
+        .count();
+    assert_eq!(dropped, waits.len() - limit, "the rest are dropped unsent");
+}
+
+/// A push that an agent's signal caused is asked about again where it leaves. A wait that no
+/// longer stands is dropped unsent and says so, a wait of another session that stands leaves, and
+/// an approval is no signal's push and leaves whatever the store says.
+#[test]
+fn a_push_for_a_wait_that_no_longer_stands_is_dropped_where_it_would_leave() {
+    let environment = environment();
+    let destination = push_destination(&environment, true);
+    environment
+        .module
+        .configure(&destination)
+        .expect("a destination");
+    assert!(
+        environment
+            .module
+            .attach_standing(Arc::new(StillWaiting(BTreeSet::from([
+                "still-there".to_owned()
+            ]))))
+    );
+    let other = SessionId::new(uuid(77));
+    let dismissed = waiting_notice(1, "cleared-since", session());
+    let standing = waiting_notice(2, "still-there", other);
+    let approval = notice(3, "an approval is waiting");
+    for (number, one) in [(1, &dismissed), (2, &standing), (3, &approval)] {
+        take_and_produce(
+            &environment,
+            one,
+            std::slice::from_ref(&destination),
+            number,
+        );
+    }
+    let gateway = one_pass(&environment);
+    assert_eq!(
+        gateway.sent().len(),
+        2,
+        "the wait that stands and the approval leave, and the dismissed wait does not"
+    );
+    let (state, detail) = standing_of(&environment, &dismissed.event);
+    assert_eq!(state, DeliveryState::Cancelled);
+    assert!(
+        detail.contains("no longer stands"),
+        "the record says why: {detail}"
+    );
+    assert_eq!(
+        standing_of(&environment, &standing.event).0,
+        DeliveryState::Accepted
+    );
+    assert_eq!(
+        standing_of(&environment, &approval.event).0,
+        DeliveryState::Accepted
+    );
+}
+
+/// With nothing attached to say that a wait still stands, no push for a wait leaves: nothing says
+/// that anybody still has to be told. An approval is not held to it.
+#[test]
+fn a_push_for_a_wait_leaves_only_where_something_says_the_wait_stands() {
+    let environment = environment();
+    let destination = push_destination(&environment, true);
+    environment
+        .module
+        .configure(&destination)
+        .expect("a destination");
+    let wait = waiting_notice(1, "wait-item", session());
+    let approval = notice(2, "an approval is waiting");
+    for (number, one) in [(1, &wait), (2, &approval)] {
+        take_and_produce(
+            &environment,
+            one,
+            std::slice::from_ref(&destination),
+            number,
+        );
+    }
+    let gateway = one_pass(&environment);
+    assert_eq!(gateway.sent().len(), 1, "only the approval leaves");
+    assert_eq!(
+        standing_of(&environment, &wait.event).0,
+        DeliveryState::Cancelled
+    );
+}
+
 /// KR-REQ-16.12: a queued answer is recorded as queued and never as displayed, read or executed.
 #[test]
 fn a_provider_that_queued_it_is_recorded_as_queued() {
