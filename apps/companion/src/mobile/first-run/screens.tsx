@@ -93,10 +93,11 @@ export function PairScreens({
   )
 
   let screen: ReactNode
-  if (showsPaired && state.state === 'paired') {
+  if (showsPaired) {
+    const host = state.state === 'paired' ? state.host : null
     screen = (
       <Page
-        title={`Paired with ${state.host.name ?? 'your computer'}`}
+        title={`Paired with ${host?.name ?? 'your computer'}`}
         titleId="first-run-paired"
         center
         mark={
