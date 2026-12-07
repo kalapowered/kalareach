@@ -444,6 +444,11 @@ fn a_wrong_sha256_stops_before_the_hand_over() {
     let (output, said) = update(&host, &server.variables());
     assert!(!output.status.success(), "{said} {}", words(&output));
     assert!(
+        words(&output).contains("its SHA-256 differs"),
+        "the refusal is the digest's: {}",
+        words(&output)
+    );
+    assert!(
         server
             .requests()
             .contains(&archive_path(second().name().as_str())),
