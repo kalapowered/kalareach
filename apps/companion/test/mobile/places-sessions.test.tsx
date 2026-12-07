@@ -111,7 +111,8 @@ describe('the sessions place of a phone', () => {
     await waitFor(() => {
       const row = document.querySelector(`[data-session="${session.session_id}"]`)
       expect(row).not.toBeNull()
-      for (const fact of facts) expect(row).toHaveTextContent(fact)
+      const said = (row?.textContent ?? '').replace(/\s+/g, ' ')
+      for (const fact of facts) expect(said).toContain(fact)
     })
   })
 
