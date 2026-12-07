@@ -131,7 +131,7 @@ fn exit_of(ended: &Result<()>) -> Option<u8> {
 }
 
 impl Steps for Recorded {
-    async fn issue(&mut self) -> Result<(InvitationId, u64)> {
+    async fn issue_invitation(&mut self) -> Result<(InvitationId, u64)> {
         let invitation = InvitationId::new(kr_ipc::new_uuid());
         self.issued_while_one_was_live |= !self.live.is_empty();
         self.live.push(invitation);
