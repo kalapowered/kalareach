@@ -42,7 +42,8 @@ tool=$here/make-tester-latest.py
 all_cases="installs_fresh installs_on_mac rosetta_takes_arm64 updates_through_the_store starts_setup_with_a_terminal
 requirement_is_the_release_check committed_root_digest script_text malformed_pointer
 wrong_archive_hash url_outside_base root_refused unsupported_system missing_prerequisite signature_failure
-cut_script temp_removed root_digest_mismatch"
+cut_script temp_removed root_digest_mismatch archive_longer_than_pointer second_redirect_refused
+redirect_to_http_refused"
 
 if [ "$list" = yes ]; then
     # shellcheck disable=SC2086 # one case name to a word
@@ -68,40 +69,68 @@ openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyou
 cat > "$work/server.py" <<'EOF'
 import http.server, os, ssl, sys, time, urllib.parse
 serve, out, cert, key = sys.argv[1:5]
+# An https listener, which is the stand-in for the site and for GitHub, and a plain listener that
+# only a redirect to http could reach. The case's folder names the redirect to make: a file
+# two_hops, or a file redirect_http. Every request and every file's bytes sent are noted.
+def note(text):
+    with open(os.path.join(out, "requests.log"), "a") as log:
+        log.write(text + "\n")
 class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
-    def reply(self, status, data=b"", extra=()):
+    def head(self, status, length, extra=()):
         self.send_response(status)
         for name, value in extra:
             self.send_header(name, value)
-        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Content-Length", str(length))
         self.end_headers()
-        self.wfile.write(data)
     def do_GET(self):
-        with open(os.path.join(out, "requests.log"), "a") as log:
-            log.write("GET " + self.path + "\n")
+        note(("PLAINTEXT " if self.server.plain else "GET ") + self.path)
         path = urllib.parse.unquote(self.path.split("?")[0])
+        name = urllib.parse.quote(os.path.basename(path), safe="")
         if path.startswith("/dl/") and path.endswith(".tar.gz"):
-            where = "/blob/" + urllib.parse.quote(os.path.basename(path), safe="")
-            return self.reply(302, extra=[("Location", where)])
+            if os.path.exists(os.path.join(out, "redirect_http")):
+                where = "http://127.0.0.1:%d/blob/%s" % (self.server.plain_port, name)
+            elif os.path.exists(os.path.join(out, "two_hops")):
+                where = "/hop/" + name
+            else:
+                where = "/blob/" + name
+            return self.head(302, 0, [("Location", where)])
+        if path.startswith("/hop/"):
+            return self.head(302, 0, [("Location", "/blob/" + name)])
         target = os.path.normpath(os.path.join(serve, path.lstrip("/")))
         if not target.startswith(serve + os.sep) or not os.path.isfile(target):
-            return self.reply(404)
-        with open(target, "rb") as handle:
-            self.reply(200, handle.read())
-httpd = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+            return self.head(404, 0)
+        sent = 0
+        try:
+            self.head(200, os.path.getsize(target))
+            with open(target, "rb") as handle:
+                for block in iter(lambda: handle.read(65536), b""):
+                    self.wfile.write(block)
+                    sent += len(block)
+        except OSError:
+            pass
+        finally:
+            note("SENT %s %d" % (path, sent))
+def make(plain):
+    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    server.plain = plain
+    server.timeout = 0.1
+    server.handle_error = lambda *args: None
+    return server
+plain_server = make(True)
+httpd = make(False)
+httpd.plain_port = plain_server.server_address[1]
 context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
 context.load_cert_chain(cert, key)
 httpd.socket = context.wrap_socket(httpd.socket, server_side=True)
-httpd.timeout = 0.2
-httpd.handle_error = lambda *args: None
 with open(os.path.join(out, "port.tmp"), "w") as handle:
     handle.write(str(httpd.server_address[1]))
 os.rename(os.path.join(out, "port.tmp"), os.path.join(out, "port"))
 deadline = time.time() + 300
 while not os.path.exists(os.path.join(out, "stop")) and time.time() < deadline:
     httpd.handle_request()
+    plain_server.handle_request()
 EOF
 
 cat > "$work/render.py" <<'EOF'
@@ -197,6 +226,14 @@ assert_has() { grep -Fq -- "$2" "$1" 2>/dev/null || fail "$3"; }
 assert_lacks() { ! grep -Fq -- "$2" "$1" 2>/dev/null || fail "$3"; }
 assert_missing() { [ ! -e "$1" ] || fail "$2"; }
 assert_tmp_empty() { [ -z "$(ls -A "$c/tmp")" ] || fail "$1: the temporary folder is not gone: $(ls -A "$c/tmp")"; }
+wait_for_line() { # file, text, what: the server notes the end of a transfer after the client has gone
+    tries=0
+    until grep -Fq -- "$2" "$1" 2>/dev/null; do
+        tries=$((tries + 1))
+        [ "$tries" -le 30 ] || fail "$3"
+        sleep 1
+    done
+}
 assert_no_requests() { [ ! -s "$c/out/requests.log" ] || fail "$1: the script reached the server: $(head -3 "$c/out/requests.log")"; }
 
 # The system that the stand-ins say they are.
@@ -239,7 +276,7 @@ start_case() { # system, then "nocurl" for a system without curl
     c="$work/$case_name"
     mkdir -p "$c/home" "$c/tmp" "$c/bin" "$c/out" "$c/serve/tester" "$c/serve/blob" "$c/serve/other" "$c/stage"
     set_system "$1"
-    for tool_name in curl gzip awk grep mktemp mkdir wc find rm ls tr cp ln chmod cat sha256sum shasum; do
+    for tool_name in curl gzip awk grep head mktemp mkdir wc find rm ls tr cp ln chmod cat sha256sum shasum; do
         [ "$tool_name" != curl ] || [ "${2:-}" != nocurl ] || continue
         found=$(command -v "$tool_name") && ln -s "$found" "$c/bin/$tool_name"
     done
@@ -264,7 +301,7 @@ exit "$KR_TEST_CODESIGN_RC"'
     trap stop_server EXIT
     printf 'cacert = "%s/tls/cert.pem"\n' "$work" > "$c/home/.curlrc"
     base="https://127.0.0.1:$port/dl"
-    P_URL='' P_SHA='' P_ROOT='' S_SHA=''
+    P_URL='' P_SHA='' P_ROOT='' S_SHA='' P_PAD=''
     stage_count=0
     publish
     make_copy
@@ -288,14 +325,21 @@ publish() {
     chmod 755 "$stage/$top/bin/kr"
     printf '%s\n' "${P_ROOT:-$default_root}" > "$stage/$top/share/update-root.json"
     "$real_tar" -czf "$c/serve/blob/$asset" -C "$stage" "$top"
+    honest_length=$(wc -c < "$c/serve/blob/$asset" | awk '{ print $1 }')
+    # P_PAD: megabytes of zeros after the archive, so that the file is longer than the pointer says.
+    if [ -n "$P_PAD" ]; then
+        dd if=/dev/zero bs=1048576 count="$P_PAD" >> "$c/serve/blob/$asset" 2>/dev/null
+    fi
     archive_hash=$(hash_of "$c/serve/blob/$asset")
     archive_length=$(wc -c < "$c/serve/blob/$asset" | awk '{ print $1 }')
+    pointer_length=$archive_length
+    [ -z "$P_PAD" ] || pointer_length=$honest_length
     mkdir -p "$c/serve/dl/host/v$release"
     {
         printf '%s  %s\n' "${S_SHA:-$archive_hash}" "$asset"
         printf '%s  %s\n' "$digest_two" "kalareach-other-$release.tar.gz"
     } > "$c/serve/dl/host/v$release/SHA256SUMS"
-    pointer "$release" "$P_URL" "$archive_length" "${P_SHA:-$archive_hash}" 1
+    pointer "$release" "$P_URL" "$pointer_length" "${P_SHA:-$archive_hash}" 1
 }
 
 # The copy of the script that names the stand-in, with the proof that it does and nothing else.
@@ -428,10 +472,14 @@ case_committed_root_digest() {
 }
 
 case_script_text() {
-    curls=$(grep -Ev '^[[:space:]]*#' "$script" | grep -c 'curl ' || true)
-    [ "$curls" -ge 1 ] || fail "the script has no curl"
-    for flag in "--proto '=https'" "--proto-redir '=https'" "--tlsv1.2" "--max-redirs"; do
-        [ "$(grep -Ev '^[[:space:]]*#' "$script" | grep -c -- "$flag")" -ge 1 ] || fail "no curl carries $flag"
+    # Every curl of the script is one command, with its continuation lines joined: there is one,
+    # and it carries each of the protocol and redirect limits.
+    curl_commands=$(grep -Ev '^[[:space:]]*#' "$script" \
+        | awk '{ if (joined != "") { $0 = joined $0; joined = "" } if (sub(/\\$/, "")) { joined = $0; next } print }' \
+        | grep -E '^[[:space:]]*curl ')
+    [ "$(printf '%s\n' "$curl_commands" | grep -c .)" = 1 ] || fail "the script does not hold exactly one curl command"
+    for flag in "--proto '=https'" "--proto-redir '=https'" "--tlsv1.2" "--max-redirs 1 " "--max-filesize"; do
+        printf '%s\n' "$curl_commands" | grep -Fq -- "$flag" || fail "the curl command does not carry $flag"
     done
     ! grep -Ev '^[[:space:]]*#' "$script" | grep -Eq -- '--insecure|--proxy-insecure|--doh-insecure|[[:space:]]-[a-zA-Z]*k[a-zA-Z]*[[:space:]]|--cacert|CURL_CA_BUNDLE' || fail "an option that changes a certificate check"
     assert_has "$script" "KR_RELEASE_BASE='https://github.com/kalapowered/kalareach/releases/download'" "the release base is not the fixed GitHub base"
@@ -490,6 +538,47 @@ case_url_outside_base() {
         assert_lacks "$c/out/requests.log" "/other/" "the script fetched an address outside the base: $address"
         assert_missing "$c/out/kr.log" "an archive from outside the base ran a program"
     done
+}
+
+# A site that lies about the length: the pointer and the release's sums both list the digest of a
+# 64 MiB archive, and the pointer gives the length of the archive without its padding. Only the
+# length stops it. The download must be cut near that length and nothing unpacked.
+case_archive_longer_than_pointer() {
+    start_case linux
+    P_PAD=64
+    publish
+    run_install
+    assert_rc_refused "an archive longer than the pointer says"
+    assert_has "$c/out/stderr" 'longer than latest.json says' "the refusal does not say that the archive is longer"
+    assert_missing "$c/out/tar.log" "a longer archive was unpacked"
+    assert_missing "$c/out/kr.log" "a program ran after a longer archive"
+    assert_tmp_empty "after a longer archive"
+    wait_for_line "$c/out/requests.log" 'SENT /blob/' "the server never noted the end of the archive's transfer"
+    sent=$(awk '$1 == "SENT" && index($2, "/blob/") == 1 { print $3 }' "$c/out/requests.log")
+    [ "$sent" -lt 33554432 ] || fail "the download was not cut: the server sent $sent bytes of an archive that latest.json gives as $honest_length"
+}
+
+case_second_redirect_refused() {
+    start_case linux
+    : > "$c/out/two_hops"
+    run_install
+    assert_rc_refused "a second redirect"
+    assert_has "$c/out/requests.log" "GET /hop/" "the first redirect was not followed"
+    assert_lacks "$c/out/requests.log" "GET /blob/" "the second redirect was followed"
+    assert_missing "$c/out/tar.log" "an archive behind a second redirect was unpacked"
+    assert_missing "$c/out/kr.log" "a program ran after a second redirect"
+    assert_tmp_empty "after a second redirect"
+}
+
+case_redirect_to_http_refused() {
+    start_case linux
+    : > "$c/out/redirect_http"
+    run_install
+    assert_rc_refused "a redirect to http"
+    assert_lacks "$c/out/requests.log" "PLAINTEXT" "the script followed a redirect to http"
+    assert_missing "$c/out/tar.log" "an archive behind a redirect to http was unpacked"
+    assert_missing "$c/out/kr.log" "a program ran after a redirect to http"
+    assert_tmp_empty "after a redirect to http"
 }
 
 case_root_refused() {
