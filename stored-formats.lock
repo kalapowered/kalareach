@@ -68,11 +68,10 @@
           "kind": "sqlite_table",
           "table": "attention_schema"
         },
-        "version": 13,
-        "migrates_from": 9,
-        "reads_through": 14
+        "version": 15,
+        "migrates_from": 9
       },
-      "digest": "439131d20dfd7297d3620e1ce64f0ed84aa2e836e958365523d5876ddd338cf0",
+      "digest": "aafaacb4ddf96eb8db42505fb5c2c9771f5dea6de4e684b8aca81a69928eb068",
       "kept": [
         "AttentionAcknowledgeResult",
         "AttentionQuietHoursResult",
@@ -81,18 +80,7 @@
         "HostTimeState",
         "words of attention sources",
         "words of attention rules"
-      ],
-      "promise": {
-        "ddl": "8b009eb3f3b480624fc49038f7bd9350c1f6ac634bf238e90887ef1dbc643157",
-        "kept:AttentionAcknowledgeResult": "5321f97b2b8b384fa00dc29552b68812b84cd33513613bf912588ceaadb7e3fb",
-        "kept:AttentionQuietHoursResult": "9483833b3a9ef49e7607b9e356990f01efc67f39c8dd9381f0c357badf9d10ea",
-        "kept:HostTimeState": "77641c84e2dc6a0d10b917724bd810d41e1110a7d68671042b39bb2be91e16cb",
-        "kept:ReviewAcknowledgeResult": "07608615d0cfa6f1bbef486d2e66e2d4662303ed84104236131ebea30f1ba4b4",
-        "kept:VisitAcknowledgeResult": "c44b76487598ae5a59f09119910aabdeac8a80bbf49fdc3643f86c1019d458bf",
-        "kept:words of attention rules": "cc6efe8fe67d2abb38a829afb1d2d151a2b05028adfc04a22d47b37384015a50",
-        "kept:words of attention sources": "2fb485b56de92d25679f3ca3e2bf8f634f7e55cfed00d54c3a858cb116548bfc",
-        "owned": "09fbe30d9c328b8a539a8581cdabef50a0bf0ece42dc74f3d9622375df79c907"
-      }
+      ]
     },
     {
       "entry": {
