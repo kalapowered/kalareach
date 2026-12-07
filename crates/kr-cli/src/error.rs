@@ -98,6 +98,12 @@ pub enum CliError {
     /// An update of this host waits: something live holds it, or another update is running. What
     /// it stopped runs again, and the sentence says what holds it and what to do.
     UpdateDeferred(Shown),
+    /// A guided pairing was cancelled: the invitation was withdrawn, or the device that answered
+    /// it was denied, and nothing was paired.
+    PairingCancelled(Shown),
+    /// A guided pairing's invitation ended without a pairing and the person did not ask for a new
+    /// one.
+    PairingNotRenewed(Shown),
     /// The security library did not start, so the command did not run. `said` is what a person is
     /// told, `detail` the library's own account of it, and `status` the exit status.
     LibraryUnavailable {
@@ -123,6 +129,8 @@ impl Said for CliError {
             | Self::TerminalProbeFailed(said)
             | Self::SessionClosed(said)
             | Self::UpdateDeferred(said)
+            | Self::PairingCancelled(said)
+            | Self::PairingNotRenewed(said)
             | Self::LibraryUnavailable { said, .. }
             | Self::Other(said)
             | Self::Unfinished { message: said, .. }
@@ -248,6 +256,8 @@ impl CliError {
             Self::TerminalUnavailable(_) => 7,
             Self::Refused(_) | Self::ServiceRefused { .. } | Self::ReadRefused { .. } => 8,
             Self::UpdateDeferred(_) => 9,
+            Self::PairingCancelled(_) => 10,
+            Self::PairingNotRenewed(_) => 11,
             Self::LibraryUnavailable { status, .. } => *status,
             Self::Ipc(_) | Self::AnswerKept { .. } => 3,
             Self::SessionClosed(_) | Self::Unfinished { .. } | Self::Other(_) => 1,
@@ -276,6 +286,8 @@ impl CliError {
             | Self::ServiceRefused { error, .. }
             | Self::ReadRefused { error, .. } => error.code,
             Self::SessionClosed(_) => kr_protocol::error::ErrorCode::SessionClosed,
+            Self::PairingCancelled(_) => kr_protocol::error::ErrorCode::PairingRejected,
+            Self::PairingNotRenewed(_) => kr_protocol::error::ErrorCode::PairingExpired,
             Self::Unfinished { code, .. } | Self::AnswerKept { code, .. } => *code,
             Self::LibraryUnavailable { .. } => kr_protocol::error::ErrorCode::LibraryUnavailable,
             Self::UpdateDeferred(_) | Self::Other(_) => {
@@ -310,6 +322,8 @@ mod tests {
             CliError::NotATerminal.exit_code(),
             CliError::TerminalUnavailable(Shown::said("")).exit_code(),
             CliError::UpdateDeferred(Shown::said("")).exit_code(),
+            CliError::PairingCancelled(Shown::said("")).exit_code(),
+            CliError::PairingNotRenewed(Shown::said("")).exit_code(),
             CliError::library_unavailable(
                 &kr_crypto::start::decide(Err(kr_crypto::CryptoError::LibraryUnavailable {
                     code: -1,
