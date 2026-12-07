@@ -814,9 +814,17 @@ test.describe('motion', () => {
       await toggle.click()
       await twoFrames(page)
       const after = await shown(thumb)
+      // The thumb's travel is what the track leaves it: the track's room inside its border and padding
+      // less the thumb's width, read from the page so that it follows the switch's own size.
+      const travel = await toggle.evaluate((node) => {
+        const track = getComputedStyle(node)
+        const room = node.clientWidth - parseFloat(track.paddingLeft) - parseFloat(track.paddingRight)
+        const thumbWidth = (node.querySelector('.switch-thumb') as HTMLElement).offsetWidth
+        return Math.round(room - thumbWidth)
+      })
       const end =
         (await toggle.getAttribute('aria-checked')) === 'true'
-          ? 'matrix(1, 0, 0, 1, 14, 0)'
+          ? `matrix(1, 0, 0, 1, ${String(travel)}, 0)`
           : 'matrix(1, 0, 0, 1, 0, 0)'
       expect(after.transform, `the thumb two frames after the switch is pressed, ${colorScheme} theme`).toBe(end)
       expect(after.transform, 'the thumb has moved').not.toBe(before.transform)
