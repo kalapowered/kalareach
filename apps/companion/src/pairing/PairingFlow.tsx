@@ -815,10 +815,13 @@ export function PairingFlow({
       {screen === 'awaiting' && view.state.state === 'awaiting_approval' ? (
         <section aria-labelledby="pairing-awaiting" className="pairing-section">
           <h1 id="pairing-awaiting" ref={heading} tabIndex={-1}>
-            Check this value on the host
+            Verification value
           </h1>
           <VerificationValue value={view.state.value} />
-          <p>Approve {thisDevice} on the host only if it shows the same value.</p>
+          <p>
+            When the host asks, type this value. If an owner device asks instead, approve {thisDevice} there
+            only if it shows the same value.
+          </p>
           <p className="muted" data-testid="grant-line">
             If approved, {thisDevice} can {view.state.authority}
             {until(view.state.grant_expires_at_ms)}.
@@ -842,7 +845,7 @@ export function PairingFlow({
       {screen === 'reconnecting' && view.state.state === 'reconnecting' ? (
         <section aria-labelledby="pairing-reconnecting" className="pairing-section">
           <h1 id="pairing-reconnecting" ref={heading} tabIndex={-1}>
-            {view.state.value !== null ? 'Check this value on the host' : 'Reaching the host'}
+            {view.state.value !== null ? 'Verification value' : 'Reaching the host'}
           </h1>
           {view.state.value !== null ? <VerificationValue value={view.state.value} /> : null}
           <p className="pairing-status" role="status" data-testid="pairing-status">
