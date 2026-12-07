@@ -55,6 +55,7 @@ async function openComposer(page: Page, surface: 'ios' | 'android'): Promise<voi
   }, RIGHTS)
   await page.getByRole('button', { name: /^Sessions/ }).click()
   await page.getByRole('button', { name: /Session 1/ }).click()
+  await page.getByRole('button', { name: 'Attach a photo or file' }).click()
   await expect(page.getByRole('group', { name: 'Add an attachment' })).toBeVisible()
 }
 

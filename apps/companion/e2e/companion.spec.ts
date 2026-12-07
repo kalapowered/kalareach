@@ -49,11 +49,17 @@ async function openSession(page: Page): Promise<void> {
 
 /**
  * Takes control of the open raw view, as the person does, and waits until the session has given
- * it: the mode button looks around, and the scripted host holds the view's take.
+ * it: on the desktop the mode button looks around; on the phone the one switch is on. The scripted
+ * host holds the view's take.
  */
 async function takeControl(page: Page): Promise<void> {
-  await page.getByRole('button', { name: 'Take control' }).click()
-  await expect(page.getByRole('button', { name: 'Look around' })).toBeVisible()
+  await page
+    .getByRole('switch', { name: 'Take control' })
+    .or(page.getByRole('button', { name: 'Take control' }))
+    .click()
+  await expect(
+    page.getByRole('button', { name: 'Look around' }).or(page.getByRole('switch', { name: 'Take control', checked: true }))
+  ).toBeVisible()
   await expect
     .poll(async () => page.evaluate(() => window.krTestHost?.terminalViews.at(-1)?.control.state))
     .toBe('controlling')
@@ -433,15 +439,15 @@ test.describe('the terminal place note on a phone', () => {
       await page.goto(`/harness.html?surface=ios&session=${SESSION_MAIN}`)
       await page.getByRole('tab', { name: 'Terminal' }).click()
       await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
-      const slot = page.locator('p.terminal-place-note')
+      // Collapsed, the note is the one thin line under the terminal; expanded, the tray holds all of it.
+      const slot = page.locator('.ms-thin')
       await expect(slot).toBeAttached()
       // Empty, the slot is still in the accessibility tree, so its words are announced when they come.
       await expect(page.getByRole('status').and(slot)).toHaveCount(1)
-      const fits = async (what: string) => {
-        const badge = page.getByTestId('terminal-place-note')
+      const fits = async (what: string, drawn: Locator, box: Locator) => {
         const [inner, outer, past] = await Promise.all([
-          badge.boundingBox(),
-          slot.boundingBox(),
+          drawn.boundingBox(),
+          box.boundingBox(),
           page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
         ])
         expect(inner, `${what}: the note is drawn`).not.toBeNull()
@@ -452,34 +458,39 @@ test.describe('the terminal place note on a phone', () => {
         expect((inner?.x ?? 0) + (inner?.width ?? 0), `${what}: inside the window`).toBeLessThanOrEqual(360)
         expect(inner?.x ?? -1, `${what}: inside the window`).toBeGreaterThanOrEqual(0)
       }
-      const eachNote = async (when: string) => {
+      const eachNote = async (when: string, expanded: boolean) => {
         for (const kind of ['gone', 'unavailable', 'different'] as const) {
           await page.evaluate((note) => {
             window.krTestHost?.terminalViews.at(-1)?.show(undefined, undefined, note)
           }, kind)
-          await expect(page.getByTestId('terminal-place-note')).toHaveAttribute('data-kind', kind)
-          await fits(`${kind}, ${when}`)
+          if (expanded) {
+            const badge = page.getByTestId('terminal-place-note')
+            await expect(badge).toHaveAttribute('data-kind', kind)
+            await fits(`${kind}, ${when}`, badge, badge.locator('xpath=ancestor::p[1]'))
+          } else {
+            await expect(slot).not.toBeEmpty()
+            await fits(`${kind}, ${when}`, slot, slot)
+          }
         }
       }
-      await eachNote('collapsed')
-      // The badge follows the person's text size: its computed size at this scale is the scale times
-      // its size at 100%.
-      const badgeSize = () =>
-        page.getByTestId('terminal-place-note').evaluate((badge) => Number.parseFloat(getComputedStyle(badge).fontSize))
-      const scaled = await badgeSize()
+      await eachNote('collapsed', false)
+      // The words follow the person's text size: their computed size at this scale is the scale times
+      // their size at 100%.
+      const wordsSize = () => slot.evaluate((words) => Number.parseFloat(getComputedStyle(words).fontSize))
+      const scaled = await wordsSize()
       await page.evaluate(() => {
         document.documentElement.style.fontSize = '100%'
       })
-      const plain = await badgeSize()
+      const plain = await wordsSize()
       await page.evaluate((size) => {
         document.documentElement.style.fontSize = size
       }, scale)
-      expect(scaled, 'the badge grows with the text size').toBeCloseTo(plain * (Number.parseFloat(scale) / 100), 1)
-      const more = page.getByRole('button', { name: 'More', exact: true })
+      expect(scaled, 'the words grow with the text size').toBeCloseTo(plain * (Number.parseFloat(scale) / 100), 1)
+      const more = page.getByRole('button', { name: 'More keys and options' })
       await expect(more).toBeVisible()
       await more.click()
-      await expect(page.getByRole('button', { name: 'Less', exact: true })).toBeVisible()
-      await eachNote('expanded')
+      await expect(more).toHaveAttribute('aria-expanded', 'true')
+      await eachNote('expanded', true)
       await page.screenshot({ path: shot(`terminal-note-13.03-${scale}-${test.info().project.name}`) })
     })
   }
@@ -1616,11 +1627,11 @@ test.describe("the program's keyboard", () => {
         await again.click()
       }
       await expect(page.getByTestId('attach-again')).toHaveCount(0)
-      await expect(page.getByRole('button', { name: 'Take control' })).toBeEnabled()
+      await expect(page.getByRole('switch', { name: 'Take control' })).toBeEnabled()
       if (by === 'keyboard') {
-        await expect(page.getByRole('button', { name: 'Take control' })).toBeFocused()
+        await expect(page.getByRole('switch', { name: 'Take control' })).toBeFocused()
       } else {
-        await expect(page.getByRole('button', { name: 'Take control' })).not.toBeFocused()
+        await expect(page.getByRole('switch', { name: 'Take control' })).not.toBeFocused()
         expect(await focusedNow(page), 'the focus is where this engine leaves a pressed button that goes').toBe(
           leftByEngine
         )
@@ -1637,19 +1648,17 @@ test.describe("the program's keyboard", () => {
     await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
     await takeControl(page)
     await page.getByLabel('Type to the program').focus()
-    // A software keyboard over the page hides the bar that holds the mode button.
+    // A software keyboard over the page hides the thin line; the switch keeps its place above it.
     await keyboard(page, 336)
-    await expect(page.locator('.m-terminal-hud')).toBeHidden()
+    await expect(page.locator('.ms-thin')).toBeHidden()
     await page.evaluate(() => {
       window.krTestHost?.terminalViews.at(-1)?.loseControl()
     })
     await expect(page.getByLabel('Type to the program')).toHaveCount(0)
-    // The mode button is hidden with the bar, and takes no focus yet.
-    await expect(page.getByRole('button', { name: 'Take control', includeHidden: true })).toBeHidden()
-    await expect(page.getByRole('button', { name: 'Take control', includeHidden: true })).not.toBeFocused()
-    // The field gone, the keyboard goes: the bar is back, and the focus goes to the mode button.
+    // The switch is in view, so the focus the field held goes to it at once, and stays when the keyboard goes.
+    await expect(page.getByRole('switch', { name: 'Take control' })).toBeFocused()
     await keyboard(page, 0)
-    await expect(page.getByRole('button', { name: 'Take control' })).toBeFocused()
+    await expect(page.getByRole('switch', { name: 'Take control' })).toBeFocused()
   })
 
   test("the phone's focus stays where the person put it while a software keyboard was up, when control ended under it", async ({
@@ -1662,19 +1671,17 @@ test.describe("the program's keyboard", () => {
     await takeControl(page)
     await page.getByLabel('Type to the program').focus()
     await keyboard(page, 336)
-    await expect(page.locator('.m-terminal-hud')).toBeHidden()
+    await expect(page.locator('.ms-thin')).toBeHidden()
+    // The person puts the focus on another control of the screen before control ends, and the field
+    // goes; what they chose is not taken from them.
+    await page.getByRole('tab', { name: 'Conversation' }).focus()
     await page.evaluate(() => {
       window.krTestHost?.terminalViews.at(-1)?.loseControl()
     })
     await expect(page.getByLabel('Type to the program')).toHaveCount(0)
-    // The person puts the focus on the draft and takes it away again before the bar returns.
-    await page.getByLabel('Message this session').evaluate((field) => {
-      ;(field as HTMLTextAreaElement).focus()
-      ;(field as HTMLTextAreaElement).blur()
-    })
     await keyboard(page, 0)
-    await expect(page.getByRole('button', { name: 'Take control' })).toBeVisible()
-    await expect(page.getByRole('button', { name: 'Take control' })).not.toBeFocused()
+    await expect(page.getByRole('switch', { name: 'Take control' })).toBeVisible()
+    await expect(page.getByRole('switch', { name: 'Take control' })).not.toBeFocused()
   })
 
   test("the phone's draft field moves on with Control-Tab and back with Control-Shift-Tab while the view watches", async ({
@@ -1682,8 +1689,7 @@ test.describe("the program's keyboard", () => {
   }) => {
     await page.setViewportSize({ width: 390, height: 844 })
     await page.goto(`/harness.html?surface=android&session=${SESSION}`)
-    await page.getByRole('tab', { name: 'Terminal' }).click()
-    await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
+    // The draft field stands on the conversation; the terminal view has none.
     const field = page.getByLabel('Message this session')
     await field.fill('ls')
     await field.focus()
@@ -1691,7 +1697,7 @@ test.describe("the program's keyboard", () => {
     await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeFocused()
     await field.focus()
     await page.keyboard.press('Control+Shift+Tab')
-    await expect(page.getByRole('button', { name: 'More' })).toBeFocused()
+    await expect(page.getByRole('button', { name: 'Attach a photo or file' })).toBeFocused()
     await expect(field).toHaveValue('ls')
   })
 
@@ -1701,9 +1707,11 @@ test.describe("the program's keyboard", () => {
     }) => {
       await page.setViewportSize({ width: 390, height: 844 })
       await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
+      // The draft is written on the conversation, where the field stands; the terminal view has none.
+      await page.getByLabel('Message this session').fill('a draft')
       await page.getByRole('tab', { name: 'Terminal' }).click()
       await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
-      await page.getByLabel('Message this session').fill('a draft')
+      await expect(page.getByLabel('Message this session')).toHaveCount(0)
       await takeControl(page)
       const keyboard = page.getByLabel('Type to the program')
       await expect(keyboard).toBeVisible()
@@ -1730,14 +1738,15 @@ test.describe("the program's keyboard", () => {
         key('c', 'release', { control: true })
       ])
       await page.screenshot({ path: shot(`terminal-field-${surface}-13.17`), fullPage: true })
-      // Control-Shift-Tab moves back to the last terminal key, sending nothing.
+      // Control-Shift-Tab moves back to the last control of the row, sending nothing.
       await page.keyboard.press('Control+Shift+Tab')
-      await expect(page.getByRole('button', { name: 'Tilde' })).toBeFocused()
-      expect(await focused(page)).toBe('Tilde')
-      // Control ends: the draft comes back as it was.
-      await page.getByRole('button', { name: 'Look around' }).click()
-      await expect(page.getByLabel('Message this session')).toHaveValue('a draft')
+      await expect(page.getByRole('button', { name: 'More keys and options' })).toBeFocused()
+      expect(await focused(page)).toBe('More keys and options')
+      // Control ends: the draft is on the conversation as it was.
+      await page.getByRole('switch', { name: 'Take control' }).click()
       await expect(page.getByLabel('Type to the program')).toHaveCount(0)
+      await page.getByRole('tab', { name: 'Conversation' }).click()
+      await expect(page.getByLabel('Message this session')).toHaveValue('a draft')
       expect(await programInputs(page)).toHaveLength(8)
     })
   }
@@ -1798,8 +1807,8 @@ test.describe('how the host presents a raw view', () => {
       })
     })
 
-    // KR-REQ-08.02: the phone's raw view says the same, in the same words, in its status: the first
-    // two lines of it until the person asks for all of it.
+    // KR-REQ-08.02: the phone's raw view says the same, in the same words, in the tray under the
+    // terminal, which the person opens to read all of it.
     test(`the phone's raw view says how it is presented and why, ${theme}, at 320 px`, async ({
       page
     }) => {
@@ -1811,11 +1820,12 @@ test.describe('how the host presents a raw view', () => {
       })
       await page.getByRole('tab', { name: 'Terminal' }).click()
 
+      const more = page.getByRole('button', { name: 'More keys and options' })
+      await more.click()
+      await expect(more).toHaveAttribute('aria-expanded', 'true')
       await expect(page.getByTestId('terminal-presentation')).toHaveText(
         "This view is shown a viewport because its client declared no terminal profile, so what the session's output would do on its terminal is not known."
       )
-      await page.getByRole('button', { name: 'More' }).click()
-      await expect(page.getByRole('button', { name: 'Less' })).toHaveAttribute('aria-expanded', 'true')
       await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
       await page.screenshot({
         path: shotFor(`terminal-presentation-08.02-phone-320-${theme}`),
@@ -1841,6 +1851,7 @@ test.describe('how the host presents a raw view', () => {
       expect(line.height).toBeGreaterThan(0)
       expect(line.y).toBeGreaterThanOrEqual(pane.y)
       expect(line.y + line.height).toBeLessThanOrEqual(pane.y + pane.height)
+      await page.getByRole('button', { name: 'More keys and options' }).click()
       await expect(page.getByTestId('terminal-presentation')).toContainText(
         'the terminal profile its client declared is not one this build has qualified'
       )
@@ -2044,38 +2055,39 @@ test.describe("the phone's room for its terminal", () => {
           await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
           if (mode === 'control') await takeControl(page)
           await expectRoom(page, phone.rows, 'with the keyboard down')
-          // Nothing in the bar runs past the screen's edge; only the terminal keys scroll sideways.
+          // Nothing under the terminal runs past the screen's edge; only the terminal keys scroll sideways.
           const past = await page.evaluate(() =>
-            Array.from(
-              document.querySelectorAll<HTMLElement>('.m-composer button, .m-composer textarea, .m-terminal-status p')
-            )
+            Array.from(document.querySelectorAll<HTMLElement>('.m-composer button, .m-composer textarea, .ms-thin'))
               .filter(
                 (element) =>
-                  element.closest('.m-accessory') === null &&
+                  element.closest('.ms-keys') === null &&
                   element.getBoundingClientRect().right > window.innerWidth + 0.5
               )
               .map((element) => element.textContent || element.tagName)
           )
           expect(past).toEqual([])
-          // A keyboard over the page, as a phone's browser measures it: the bar yields, and the
-          // field sits on the keyboard's top edge with the terminal keys above it. In control mode
-          // the field is the program's keyboard, in the draft field's place and size.
+          // A keyboard over the page, as a phone's browser measures it: the thin line yields, and the
+          // switch and the keys keep their place above the keyboard. In control mode the program's
+          // keyboard is a field that sits on the keyboard's top edge.
           await keyboard(page, phone.keyboard)
-          await expect(page.locator('.m-terminal-hud')).toBeHidden()
+          await expect(page.locator('.ms-thin')).toBeHidden()
           await expectRoom(page, phone.typing, 'with the keyboard up')
           const edge = phone.height - phone.keyboard
-          const field = page.getByLabel(mode === 'control' ? 'Type to the program' : 'Message this session')
-          await expect(field).toBeInViewport({ ratio: 1 })
-          const box = await field.boundingBox()
-          expect(Math.abs((box === null ? 0 : box.y + box.height) - edge)).toBeLessThanOrEqual(1)
-          // The composer scrolls, and cuts what is drawn outside it: the field's focus ring is whole.
-          await field.focus()
-          expect(await ringHidden(field), 'the focus ring is whole in view').toBeLessThanOrEqual(1)
+          if (mode === 'control') {
+            const field = page.getByLabel('Type to the program')
+            await expect(field).toBeInViewport({ ratio: 1 })
+            const box = await field.boundingBox()
+            expect(Math.abs((box === null ? 0 : box.y + box.height) - edge)).toBeLessThanOrEqual(1)
+            // The composer scrolls, and cuts what is drawn outside it: the field's focus ring is whole.
+            await field.focus()
+            expect(await ringHidden(field), 'the focus ring is whole in view').toBeLessThanOrEqual(1)
+          }
           const keys = page.getByRole('group', { name: 'Terminal keys' })
           await expect(keys).toBeInViewport({ ratio: 1 })
-          // The keyboard gone, the bar is back.
+          await expect(page.getByRole('switch', { name: 'Take control' })).toBeInViewport({ ratio: 1 })
+          // The keyboard gone, the room is back.
           await keyboard(page, 0)
-          await expect(page.locator('.m-terminal-hud')).toBeVisible()
+          await expect(page.getByRole('switch', { name: 'Take control' })).toBeVisible()
           await expectRoom(page, phone.rows, 'with the keyboard gone')
         })
 
@@ -2092,8 +2104,8 @@ test.describe("the phone's room for its terminal", () => {
           await page.setViewportSize({ width: phone.width, height: phone.height - phone.keyboard })
           await expectRoom(page, FLOOR, 'on a page the keyboard made shorter')
           // Whole to the pixel: WebKit can leave a scrolled box's last fraction of a pixel out.
-          const field = page.getByLabel(mode === 'control' ? 'Type to the program' : 'Message this session')
-          expect(await hiddenPart(field)).toBeLessThanOrEqual(1)
+          const lowest = mode === 'control' ? page.getByLabel('Type to the program') : page.getByRole('group', { name: 'Terminal keys' })
+          expect(await hiddenPart(lowest)).toBeLessThanOrEqual(1)
         })
       }
     }
@@ -2114,7 +2126,7 @@ test.describe("the phone's room for its terminal", () => {
       const field = page.getByLabel('Type to the program')
       await field.focus()
       await keyboard(page, phone.keyboard)
-      await expect(page.locator('.m-terminal-hud')).toBeHidden()
+      await expect(page.locator('.ms-thin')).toBeHidden()
       await page.evaluate((text) => {
         const data = new DataTransfer()
         data.setData('text/plain', text)
@@ -2144,9 +2156,8 @@ test.describe("the phone's room for its terminal", () => {
           await withTextSize(page, scale)
           await page.setViewportSize({ width: phone.width, height: phone.height })
           await page.goto(`/harness.html?surface=${surface}&session=${SESSION_MAIN}`)
-          await page.getByRole('tab', { name: 'Terminal' }).click()
-          await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
           await expectTextSizeFromLoad(page, scale)
+          // The field stands on the conversation; the terminal view has none.
           const field = page.getByLabel('Message this session')
           await field.fill('ls -la')
           const fits = await field.evaluate((element) => ({
@@ -2158,34 +2169,41 @@ test.describe("the phone's room for its terminal", () => {
           // Whole to the pixel: WebKit can leave a scrolled box's last fraction of a pixel out.
           expect(await hiddenPart(field), 'the field is whole in view').toBeLessThanOrEqual(1)
           expect(await ringHidden(field), 'the focus ring is whole in view').toBeLessThanOrEqual(1)
-          const past = await page.evaluate(() =>
-            Array.from(document.querySelectorAll<HTMLElement>('.m-composer button, .m-composer textarea'))
-              .filter(
-                (element) =>
-                  element.closest('.m-accessory') === null &&
-                  element.getBoundingClientRect().right > window.innerWidth + 0.5
-              )
-              .map((element) => element.textContent || element.tagName)
-          )
-          expect(past).toEqual([])
-          // Nor past the session's own box, whatever the fonts measure: with larger text the view
-          // switch gives each choice a line of its own, and no row widens the session's column.
-          const spill = await page.evaluate(() => {
-            const session = document.querySelector('.m-session')?.getBoundingClientRect()
-            if (session === undefined) return ['no session']
-            return Array.from(
-              document.querySelectorAll<HTMLElement>(
-                '.m-session > *, .m-session .segmented, .m-composer button, .m-composer textarea'
-              )
+          // On each view of the session, the conversation and then the terminal.
+          for (const view of ['Conversation', 'Terminal'] as const) {
+            if (view === 'Terminal') {
+              await page.getByRole('tab', { name: 'Terminal' }).click()
+              await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
+            }
+            const past = await page.evaluate(() =>
+              Array.from(document.querySelectorAll<HTMLElement>('.m-composer button, .m-composer textarea, .ms-thin'))
+                .filter(
+                  (element) =>
+                    element.closest('.ms-keys') === null &&
+                    element.getBoundingClientRect().right > window.innerWidth + 0.5
+                )
+                .map((element) => element.textContent || element.tagName)
             )
-              .filter(
-                (element) =>
-                  element.closest('.m-accessory') === null &&
-                  element.getBoundingClientRect().right > session.right + 0.5
+            expect(past, `${view}: what runs past the screen's edge`).toEqual([])
+            // Nor past the session's own box, whatever the fonts measure: with larger text the view
+            // switch gives each choice a line of its own, and no row widens the session's column.
+            const spill = await page.evaluate(() => {
+              const session = document.querySelector('.m-session')?.getBoundingClientRect()
+              if (session === undefined) return ['no session']
+              return Array.from(
+                document.querySelectorAll<HTMLElement>(
+                  '.m-session > *, .m-session .segmented, .m-composer button, .m-composer textarea, .ms-thin'
+                )
               )
-              .map((element) => element.textContent?.trim().slice(0, 24) || element.className || element.tagName)
-          })
-          expect(spill, "what reaches past the session's box").toEqual([])
+                .filter(
+                  (element) =>
+                    element.closest('.ms-keys') === null &&
+                    element.getBoundingClientRect().right > session.right + 0.5
+                )
+                .map((element) => element.textContent?.trim().slice(0, 24) || element.className || element.tagName)
+            })
+            expect(spill, `${view}: what reaches past the session's box`).toEqual([])
+          }
           await expectRoom(page, FLOOR, `text at ${scale}`)
         })
       }
@@ -2208,8 +2226,6 @@ test.describe("the phone's room for its terminal", () => {
         await withTextSize(page, scale)
         await page.setViewportSize({ width: phone.width, height: phone.height })
         await page.goto(`/harness.html?surface=${surface}&session=${SESSION_MAIN}`)
-        await page.getByRole('tab', { name: 'Terminal' }).click()
-        await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
         const field = page.getByLabel('Message this session')
         const send = page.getByRole('button', { name: 'Send', exact: true })
         const reason = page.locator('.m-composer .m-hint', { hasText: 'no confirmed outcome yet' })
@@ -2229,6 +2245,9 @@ test.describe("the phone's room for its terminal", () => {
         ).toBeLessThanOrEqual((fieldBox?.y ?? -Infinity) + 0.5)
         await field.focus()
         expect(await ringHidden(field), 'the focus ring is whole in view').toBeLessThanOrEqual(1)
+        // The terminal keeps its rows on its own view.
+        await page.getByRole('tab', { name: 'Terminal' }).click()
+        await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
         await expectRoom(page, FLOOR, `sending held back, text at ${scale}`)
         await still(page, `blocked-13.19-${surface}-${phone.width}x${phone.height}-${scale.replace('%', '')}`)
       })
@@ -2248,9 +2267,12 @@ test.describe("the phone's room for its terminal", () => {
         // A view opens in view mode.
         await expectRoom(page, phone.rows, 'view mode')
         await still(page, `terminal-room-13.19-phone-${size}-view-${theme}`)
-        await page.getByRole('button', { name: 'More' }).click()
+        const more = page.getByRole('button', { name: 'More keys and options' })
+        await more.click()
+        await expect(more).toHaveAttribute('aria-expanded', 'true')
         await still(page, `terminal-room-13.19-phone-${size}-view-more-${theme}`)
-        await page.getByRole('button', { name: 'Less' }).click()
+        await more.click()
+        await expect(more).toHaveAttribute('aria-expanded', 'false')
         await takeControl(page)
         await expectRoom(page, phone.rows, 'control mode')
         await still(page, `terminal-room-13.19-phone-${size}-control-${theme}`)
@@ -3025,7 +3047,8 @@ test.describe("moving a raw view's window", () => {
     expect(await selectable()).toBe(false)
     await takeControl(page)
     expect(await selectable()).toBe(true)
-    await page.getByRole('button', { name: 'Look around' }).click()
+    await page.getByRole('switch', { name: 'Take control' }).click()
+    await expect(page.getByRole('switch', { name: 'Take control', checked: false })).toBeVisible()
     expect(await selectable()).toBe(false)
     // The terminal's text selected, as a drag in control mode leaves it, and from here on every
     // selection and every native drag the browser starts counted.
@@ -4688,6 +4711,8 @@ test.describe('the phone terminal under two fingers', () => {
     await page.screenshot({ path: shot(`phone-pinch-13.17-${test.info().project.name}`) })
     await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
     // Lifted at 1.4: the step nearest is 150%, and the text is drawn at it with no scale left over.
+    // The step is told in the tray under the terminal.
+    await page.getByRole('button', { name: 'More keys and options' }).click()
     await expect(page.getByText('Zoom 150%')).toBeVisible()
     expect(
       await surface.evaluate((element) => (element.firstElementChild as HTMLElement).style.transform)
@@ -4730,6 +4755,9 @@ test.describe("the phone's shell and a page the platform panned", () => {
 // the sizes where the session fits whole.
 test.describe("the phone's field above a keyboard the platform panned the page for", () => {
   const SESSION = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
+  /** The draft field of the conversation, and the field that is the program's keyboard once control is taken. */
+  const DRAFT_FIELD = 'textarea[id^="composer-"]'
+  const PROGRAM_FIELD = 'textarea[data-program-keyboard]'
   const CASES: readonly { readonly seen: Seen; readonly keyboard: number; readonly pan: number; readonly fits: boolean }[] = [
     { seen: { width: 320, height: 658, scale: '200%' }, keyboard: 399, pan: 297, fits: false },
     { seen: { width: 320, height: 658, scale: '200%' }, keyboard: 259, pan: 227, fits: false },
@@ -4774,18 +4802,23 @@ test.describe("the phone's field above a keyboard the platform panned the page f
    * moved through `STEADY_FRAMES` frames in a row; a field that is not whole or does not rest by
    * then is said in words, and the wait for it is bounded as the other layout waits are.
    */
-  async function settledField(page: Page, onTheEdge: boolean, state = 'the keyboard'): Promise<void> {
+  async function settledField(
+    page: Page,
+    onTheEdge: boolean,
+    state = 'the keyboard',
+    fieldSelector = DRAFT_FIELD
+  ): Promise<void> {
     await expect
       .poll(
         () =>
           page.evaluate(
-            ([steadyFrames, mustRestOnTheEdge]) =>
+            ([steadyFrames, mustRestOnTheEdge, selector]) =>
               new Promise<string>((resolve) => {
                 let key = ''
                 let steady = 0
                 let frames = 0
                 const look = () => {
-                  const field = document.querySelector('textarea[id^="composer-"]')
+                  const field = document.querySelector(selector)
                   const shell = document.querySelector('.m-shell')
                   if (field === null || shell === null) return { said: 'no field', key: 'none' }
                   const box = field.getBoundingClientRect()
@@ -4836,7 +4869,7 @@ test.describe("the phone's field above a keyboard the platform panned the page f
                 }
                 requestAnimationFrame(step)
               }),
-            [STEADY_FRAMES, onTheEdge] as const
+            [STEADY_FRAMES, onTheEdge, fieldSelector] as const
           ),
         {
           timeout: PRESENTATION_DEADLINE,
@@ -4896,8 +4929,11 @@ test.describe("the phone's field above a keyboard the platform panned the page f
           if (pane === 'terminal') {
             await page.getByRole('tab', { name: 'Terminal' }).click()
             await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
+            // The terminal view has no draft field: what a person types into is the program's keyboard.
+            await takeControl(page)
           }
-          const field = page.locator('textarea[id^="composer-"]')
+          const fieldAt = pane === 'terminal' ? PROGRAM_FIELD : DRAFT_FIELD
+          const field = page.locator(fieldAt)
           await field.focus()
           await move(keyboard, pan)
           // What the person sees: from the top of the visual viewport, which the shell goes with, to
@@ -4907,7 +4943,7 @@ test.describe("the phone's field above a keyboard the platform panned the page f
           // one that does not, the session is scrolled until the composer's field is on the edge.
           // Whole in view means no box around it (the composer's own scrolling area, the session's,
           // the shell) clips any of it, which its rectangle alone does not say.
-          await settledField(page, pane === 'terminal' || !each.fits)
+          await settledField(page, pane === 'terminal' || !each.fits, 'the keyboard', fieldAt)
         })
       }
     }
@@ -4921,7 +4957,8 @@ test.describe("the phone's field above a keyboard the platform panned the page f
       await onPhone(page, surface, { width: 320, height: 658, scale: '200%' }, `&session=${SESSION}`)
       await page.getByRole('tab', { name: 'Terminal' }).click()
       await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
-      const field = page.locator('textarea[id^="composer-"]')
+      await takeControl(page)
+      const field = page.locator(PROGRAM_FIELD)
       await field.focus()
       const scrolled = () => page.evaluate(() => document.querySelector('.m-main')?.scrollTop ?? -1)
       const before = await settledScroll(page)
@@ -4930,7 +4967,7 @@ test.describe("the phone's field above a keyboard the platform panned the page f
       // it by what the first state needed.
       for (const [covered, panned] of [[399, 297], [259, 0], [312, 241], [259, 227]] as const) {
         await move(covered, panned)
-        await settledField(page, true, `a keyboard of ${covered}px, panned ${panned}px`)
+        await settledField(page, true, `a keyboard of ${covered}px, panned ${panned}px`, PROGRAM_FIELD)
       }
       await field.blur()
       await move(0, 0)
@@ -4944,7 +4981,8 @@ test.describe("the phone's field above a keyboard the platform panned the page f
       await onPhone(page, surface, { width: 320, height: 658, scale: '200%' }, `&session=${SESSION}`)
       await page.getByRole('tab', { name: 'Terminal' }).click()
       await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
-      const field = page.locator('textarea[id^="composer-"]')
+      await takeControl(page)
+      const field = page.locator(PROGRAM_FIELD)
       await field.focus()
       // A tall keyboard scrolls the session to its field. Then only a suggestion bar is left, which
       // is shorter than the tab bar under the session: the field is then above the keyboard where it
@@ -4952,7 +4990,7 @@ test.describe("the phone's field above a keyboard the platform panned the page f
       await move(399, 297)
       await expect.poll(() => page.evaluate(() => document.querySelector('.m-main')?.scrollTop ?? 0)).toBeGreaterThan(0)
       await move(48, 0)
-      await settledField(page, false, 'a keyboard of 48px')
+      await settledField(page, false, 'a keyboard of 48px', PROGRAM_FIELD)
     })
 
     test(`leaves the shell's scrolling area where it was when the person leaves the session with the keyboard up, on ${surface}`, async ({
@@ -4962,7 +5000,8 @@ test.describe("the phone's field above a keyboard the platform panned the page f
       await onPhone(page, surface, { width: 320, height: 658, scale: '200%' }, `&session=${SESSION}`)
       await page.getByRole('tab', { name: 'Terminal' }).click()
       await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
-      await page.locator('textarea[id^="composer-"]').focus()
+      await takeControl(page)
+      await page.locator(PROGRAM_FIELD).focus()
       const scrolled = () => page.evaluate(() => document.querySelector('.m-main')?.scrollTop ?? -1)
       // Where the platform left the area when the field took the focus: the session's own scrolling
       // is measured from there.
@@ -4970,7 +5009,7 @@ test.describe("the phone's field above a keyboard the platform panned the page f
       await move(399, 297)
       await expect.poll(scrolled, { message: 'the session scrolled to its field' }).toBeGreaterThan(before)
       // Let the session settle on its field, so what is put back is the whole of what it did.
-      await settledField(page, true, 'a keyboard of 399px, panned 297px')
+      await settledField(page, true, 'a keyboard of 399px, panned 297px', PROGRAM_FIELD)
       // Away from the session while the keyboard is still up: what the destination opens on is not
       // scrolled by what the session did. The tab bar is under the keyboard, so the tab is pressed
       // as a pointer would press it, not scrolled to.
