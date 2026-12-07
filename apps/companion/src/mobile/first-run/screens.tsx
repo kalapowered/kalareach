@@ -10,16 +10,16 @@
 
 import {
   Fragment,
+  useCallback,
   useEffect,
   useRef,
   useState,
   type KeyboardEvent,
-  type MouseEvent,
   type ReactNode
 } from 'react'
 
 import { sayingAddresses, ServiceAddress } from '../../components/ServiceAddress'
-import { Button } from '../../components/ui'
+import { Button, CommitButton } from '../../components/ui'
 import { useApp } from '../../app/state'
 import { failureMessage, type HostRow } from '../../host/port'
 import { usePairingModel, type PairingModel } from '../../pairing/PairingFlow'
@@ -67,6 +67,7 @@ function Page({
   stop,
   center = false,
   focusHeading = true,
+  settled,
   onKeyDown
 }: {
   readonly title: string
@@ -80,6 +81,8 @@ function Page({
   readonly center?: boolean
   /** Whether the heading takes focus when the screen appears, so a screen reader reads the state. */
   readonly focusHeading?: boolean
+  /** Given by a page whose controls wait to be settled: whether they take a press yet. */
+  readonly settled?: boolean
   readonly onKeyDown?: (event: KeyboardEvent) => void
 }): ReactNode {
   const heading = useRef<HTMLHeadingElement>(null)
@@ -90,7 +93,13 @@ function Page({
     if (focusHeading) heading.current?.focus({ preventScroll: true })
   }, [focusHeading])
   return (
-    <main className="first-run-page" data-center={center} aria-labelledby={titleId} onKeyDown={onKeyDown}>
+    <main
+      className="first-run-page"
+      data-center={center}
+      data-settled={settled}
+      aria-labelledby={titleId}
+      onKeyDown={onKeyDown}
+    >
       <div className="first-run-body">
         {mark}
         <h1 id={titleId} ref={heading} tabIndex={-1} className="first-run-title">
@@ -120,9 +129,12 @@ export function PairScreens({
   const [confirmed, setConfirmed] = useState<{ readonly title: string; readonly line: string } | null>(
     null
   )
-  // Whether an attempt has begun on this screen, so that a view that comes back after one takes
-  // focus, and the first view of the first launch does not.
-  const [attempted, setAttempted] = useState(false)
+  // Whether an attempt has begun and its view has not yet come back, so that the first view after an
+  // attempt takes focus, and neither the first view of the first launch nor a later one does.
+  const [attempting, setAttempting] = useState(false)
+  const shown = useCallback(() => {
+    setAttempting(false)
+  }, [])
   const { view } = model
   const state = view.state
   if (confirmed === null && model.screen === 'paired' && state.state === 'paired') {
@@ -131,7 +143,10 @@ export function PairScreens({
       line: model.pairedLine ?? ''
     })
   }
-  if (!attempted && (state.state !== 'idle' || model.screen !== 'entry')) setAttempted(true)
+  // The page goes with its pairing: a host that has left the list, once the attempt is over, leaves
+  // no confirmation to hold, and the first screen comes back.
+  if (confirmed !== null && state.state !== 'paired' && view.hosts.length === 0) setConfirmed(null)
+  if (!attempting && (state.state !== 'idle' || model.screen !== 'entry')) setAttempting(true)
 
   // A phone that already holds a paired host and stands at the entry again has nothing left to pair:
   // it goes on to the question. The confirmation's own page goes on by its Continue.
@@ -244,12 +259,13 @@ export function PairScreens({
   } else if (model.screen === 'pasted') {
     screen = <PastedScreen model={model} />
   } else if (model.serviceForm !== null) {
-    screen = <ServiceScreen model={model} />
+    screen = <ServiceScreen model={model} shown={shown} />
   } else if (entering) {
     screen = (
       <EnterCode
         model={model}
-        returned={attempted}
+        returned={attempting}
+        shown={shown}
         back={() => {
           setEntering(false)
         }}
@@ -259,7 +275,8 @@ export function PairScreens({
     screen = (
       <Start
         model={model}
-        returned={attempted}
+        returned={attempting}
+        shown={shown}
         enter={() => {
           setEntering(true)
         }}
@@ -268,32 +285,45 @@ export function PairScreens({
   }
   // A screen is drawn anew when the state it shows changes; the held page of the confirmation stays
   // one screen whatever native code publishes beneath it.
-  const shown = confirmed !== null ? 'confirmed' : `${state.state}:${model.screen}:${model.serviceForm === null}`
+  const screenKey =
+    confirmed !== null ? 'confirmed' : `${state.state}:${model.screen}:${model.serviceForm === null}`
   return (
     <>
       {status}
-      <Fragment key={shown}>{screen}</Fragment>
+      <Fragment key={screenKey}>{screen}</Fragment>
     </>
   )
+}
+
+/** Says, once a view has come to the screen, that the mark of the attempt before it is spent. */
+function useViewShown(shown: () => void): void {
+  useEffect(() => {
+    shown()
+  }, [shown])
 }
 
 /** The first screen: how to start, and the two ways in. */
 function Start({
   model,
   returned,
+  shown,
   enter
 }: {
   readonly model: PairingModel
-  /** The view is back after an attempt, and says so to a screen reader by taking focus. */
+  /** The view is the first back after an attempt, and says so to a screen reader by taking focus. */
   readonly returned: boolean
+  readonly shown: () => void
   readonly enter: () => void
 }): ReactNode {
   const hasCamera = model.view.sources.camera
+  // Whether the view came back after an attempt is decided as it appears, and stays so.
+  const [back] = useState(returned)
+  useViewShown(shown)
   return (
     <Page
       title="Pair your computer"
       titleId="first-run-pair"
-      focusHeading={returned}
+      focusHeading={back}
       actions={
         <>
           {hasCamera ? (
@@ -323,27 +353,32 @@ function Start({
 function EnterCode({
   model,
   returned,
+  shown,
   back
 }: {
   readonly model: PairingModel
-  /** The view is back after an attempt: its heading takes focus, and the field waits for a touch. */
+  /** The view is the first back after an attempt: its heading takes focus, and the field waits for a touch. */
   readonly returned: boolean
+  readonly shown: () => void
   readonly back: () => void
 }): ReactNode {
   const { codeField } = model
   const field = useRef<HTMLInputElement>(null)
-  // The field takes focus as the view opens, so that the person can type at once; a view that comes
-  // back after an attempt says where it is first.
+  // Whether the view came back after an attempt is decided as it appears, and stays so.
+  const [after] = useState(returned)
+  useViewShown(shown)
+  // The field takes focus as the view opens, so that the person can type at once, and a code kept
+  // after a refusal is selected; a view that comes back after an attempt says where it is first.
   useEffect(() => {
-    if (returned) return
+    if (after) return
     field.current?.focus()
     field.current?.select()
-  }, [returned])
+  }, [after])
   return (
     <Page
       title="Enter code"
       titleId="first-run-enter"
-      focusHeading={returned}
+      focusHeading={after}
       actions={
         <>
           <Button
@@ -414,7 +449,14 @@ function EnterCode({
 }
 
 /** The page that changes the service codes go through, drawn for the one failure that asks for it. */
-function ServiceScreen({ model }: { readonly model: PairingModel }): ReactNode {
+function ServiceScreen({
+  model,
+  shown
+}: {
+  readonly model: PairingModel
+  readonly shown: () => void
+}): ReactNode {
+  useViewShown(shown)
   return (
     <Page
       title="Change the pairing service"
@@ -557,31 +599,13 @@ function Details({ children }: { readonly children: ReactNode }): ReactNode {
 }
 
 /**
- * What a pointer press must have done for its click to count on a control. A tap that began on the
- * screen before may end on this one, because the control under the finger changed between the press
- * and the release: that click counts for nothing. A key or an assistive technology clicks with no
- * press at all (`detail` is 0), and counts.
+ * How long the question about notifications stands still before it takes a press, in milliseconds.
+ * The tap that answers Continue is followed, in a double tap, by a second one within the platforms'
+ * double-tap windows (300 ms on Android, about 350 ms on iOS), and the question shows between the
+ * two: that second tap is not an answer to a question the person has not seen. 500 ms clears both
+ * windows, as the application's own second-press rule does.
  */
-function usePressBegunHere(): {
-  readonly onPointerDown: () => void
-  readonly onPointerCancel: () => void
-  readonly counts: (event: MouseEvent) => boolean
-} {
-  const began = useRef(false)
-  return {
-    onPointerDown: () => {
-      began.current = true
-    },
-    onPointerCancel: () => {
-      began.current = false
-    },
-    counts: (event) => {
-      const here = began.current
-      began.current = false
-      return event.detail === 0 || here
-    }
-  }
-}
+export const QUESTION_SETTLES_MS = 500
 
 /**
  * The one screen that asks for notifications, once a host is paired. Turning them on raises the
@@ -600,8 +624,19 @@ export function NotifyScreen({
   const { port, say } = useApp()
   const { view, enable, openSettings } = useNotifications()
   const [failure, setFailure] = useState<string | null>(null)
-  const turnOnPress = usePressBegunHere()
-  const notNowPress = usePressBegunHere()
+  // The moment from which a press counts: the question has stood still for `QUESTION_SETTLES_MS`. A
+  // press counts only if it began then (`began`, on the clock that `CommitButton` reads), so a tap
+  // that follows the one on Continue, and a press that began before, answer nothing.
+  const [settledAt, setSettledAt] = useState<number | null>(null)
+  useEffect(() => {
+    const handle = setTimeout(() => {
+      setSettledAt(performance.now())
+    }, QUESTION_SETTLES_MS)
+    return () => {
+      clearTimeout(handle)
+    }
+  }, [])
+  const takes = (began: number) => settledAt !== null && began >= settledAt
   const row = view?.hosts.find((each) => each.reference === host.reference)
   const state = row?.state ?? 'off'
   const unavailable = view !== null && !view.available
@@ -623,15 +658,15 @@ export function NotifyScreen({
     }
   }, [port])
 
-  const turnOn = (event: MouseEvent) => {
-    if (!turnOnPress.counts(event)) return
+  const turnOn = (began: number) => {
+    if (!takes(began)) return
     setFailure(null)
     enable(host.reference, row?.unknown?.action_id).catch((error: unknown) => {
       setFailure(failureMessage(error))
     })
   }
-  const notNow = (event: MouseEvent) => {
-    if (notNowPress.counts(event)) onDone()
+  const notNow = (began: number) => {
+    if (takes(began)) onDone()
   }
   const blocked = state === 'needs_attention'
   const unknown = row?.unknown !== undefined
@@ -644,27 +679,20 @@ export function NotifyScreen({
     <Page
       title={NOTIFY_TITLE}
       titleId="first-run-notify"
+      settled={settledAt !== null}
       actions={
         <>
-          <Button
+          <CommitButton
             tone="primary"
             data-testid="notifications-enable"
             disabled={view === null || state === 'working'}
-            onPointerDown={turnOnPress.onPointerDown}
-            onPointerCancel={turnOnPress.onPointerCancel}
-            onClick={turnOn}
+            onCommit={turnOn}
           >
             {blocked ? (unknown ? 'Register again' : 'Try again') : 'Turn on notifications'}
-          </Button>
-          <Button
-            tone="quiet"
-            data-testid="notifications-later"
-            onPointerDown={notNowPress.onPointerDown}
-            onPointerCancel={notNowPress.onPointerCancel}
-            onClick={notNow}
-          >
+          </CommitButton>
+          <CommitButton tone="quiet" data-testid="notifications-later" onCommit={notNow}>
             Not now
-          </Button>
+          </CommitButton>
         </>
       }
     >
