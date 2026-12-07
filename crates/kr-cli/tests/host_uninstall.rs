@@ -20,7 +20,7 @@ mod user_manager;
 
 include!("support/update_harness.rs");
 
-use kr_cli::uninstall::{Remover, Target, refusal, removal_line};
+use kr_cli::uninstall::{Remover, Target, refusal, refusal_for, removal_line};
 
 /// What a command said, on standard error and on standard output.
 fn text(output: &Output) -> String {
@@ -389,8 +389,220 @@ fn the_removers_run_in_the_order_of_the_design() {
 /// root is refused, and a user is not.
 #[test]
 fn root_is_refused_before_anything_is_read() {
+    let words = |line: &[&str]| -> Vec<std::ffi::OsString> {
+        line.iter().map(std::ffi::OsString::from).collect()
+    };
+    let uninstall = words(&["kr", "--json", "host", "uninstall", "--yes"]);
+    assert!(refusal_for(&uninstall, true).is_some(), "root is refused");
+    assert!(refusal_for(&uninstall, false).is_none(), "a user is not");
+    assert!(
+        refusal_for(&words(&["kr", "host", "status"]), true).is_none(),
+        "another command is not asked"
+    );
     assert!(refusal(true).is_some(), "root is refused");
     assert!(refusal(false).is_none(), "a user is not");
+}
+
+/// the order of the refusal: where the account maps to root (a user namespace, with a process
+/// namespace of its own), the built `kr` refuses `host uninstall` with its sentence, and nothing is
+/// made under the case's tree before it does. It fails where the namespaces cannot be made, and
+/// never passes without a run.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "needs a user and a process namespace this account may create (`unshare -r -p -f`), which some Linux distributions deny an unprivileged account by default; run it with --ignored --exact where one is allowed"]
+fn root_is_refused_before_anything_is_made_where_the_account_maps_to_root() {
+    const UNSHARE: &str = "/usr/bin/unshare";
+    let given = Command::new(UNSHARE)
+        .args(["-r", "-p", "-f", "--mount-proc", "--", "true"])
+        .output();
+    assert!(
+        given.as_ref().is_ok_and(|probe| probe.status.success()),
+        "this host does not give this account a user and process namespace, so this check cannot \
+         run here: {given:?}"
+    );
+    let world = World::new();
+    let listing = |root: &Path| {
+        let mut names = std::collections::BTreeSet::new();
+        let mut pending = vec![root.to_path_buf()];
+        while let Some(folder) = pending.pop() {
+            for entry in std::fs::read_dir(&folder).expect("a folder").flatten() {
+                names.insert(entry.path());
+                if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    pending.push(entry.path());
+                }
+            }
+        }
+        names
+    };
+    let before = listing(world.host.tree.root());
+    let kr = World::loose_kr().display().to_string();
+    let refused = world.run(
+        Path::new(UNSHARE),
+        &[
+            "-r",
+            "-p",
+            "-f",
+            "--mount-proc",
+            "--",
+            &kr,
+            "host",
+            "uninstall",
+            "--yes",
+        ],
+    );
+    assert!(!refused.status.success(), "{}", text(&refused));
+    assert!(
+        text(&refused).contains("does not run as root"),
+        "{}",
+        text(&refused)
+    );
+    assert_eq!(
+        listing(world.host.tree.root()),
+        before,
+        "nothing was made before the refusal"
+    );
+}
+
+/// a worker that runs and does not answer is live: the descriptor names the case's own process,
+/// which runs, and nothing listens at its endpoint. The command stops before it removes anything.
+#[test]
+fn a_worker_that_runs_and_does_not_answer_is_live() {
+    use kr_protocol::ids::{SessionEpoch, SessionId};
+    use kr_protocol::session::DisplayNumber;
+    let world = World::new();
+    let paths = world.host.tree.paths();
+    let id = paths
+        .open_environment_id()
+        .expect("an environment identity");
+    let environment = paths.environment(id);
+    std::fs::create_dir_all(environment.descriptors_dir()).expect("the descriptors folder");
+    let session_id = SessionId::new(kr_ipc::new_uuid());
+    let display = DisplayNumber::new(1);
+    let boot = kr_ipc::identity::boot_identity().expect("a boot identity");
+    let process = kr_ipc::identity::current_process_start_identity().expect("a process identity");
+    let identity = kr_ipc::verify::WorkerIdentity::generate(
+        session_id,
+        SessionEpoch::V1,
+        boot.clone(),
+        process.clone(),
+        kr_protocol::hello::PROTOCOL_VERSION,
+    )
+    .expect("a worker identity");
+    let descriptor = kr_protocol::worker::WorkerDescriptor {
+        session_id,
+        session_epoch: SessionEpoch::V1,
+        environment_id: id,
+        display_number: display,
+        boot_identity: boot,
+        process_start_identity: process,
+        protocol_version: kr_protocol::hello::PROTOCOL_VERSION,
+        endpoint: environment
+            .worker_endpoint(display)
+            .expect("an endpoint")
+            .as_text(),
+        worker_public_key: *identity.public_key(),
+        worker_profile: kr_protocol::identity::WorkerProfile::HeadlessUser,
+        published_at_ms: kr_protocol::scalars::TimestampMs::new(0),
+    };
+    kr_ipc::descriptor::publish(&environment, &descriptor).expect("publishes the descriptor");
+    let refused = world.run(&world.installed_kr(), &["host", "uninstall", "--yes"]);
+    assert!(!refused.status.success(), "{}", text(&refused));
+    assert!(
+        text(&refused).contains("has live sessions"),
+        "{}",
+        text(&refused)
+    );
+    assert!(world.host.store.is_store(), "the store is whole");
+}
+
+/// another environment that the store records is named and left alone: its folders and data stay,
+/// they are listed as its own with their removal lines, and this host's entries go.
+#[test]
+fn another_environment_of_the_store_is_named_and_left_alone() {
+    let world = World::new();
+    let runtime = world.host.scratch("other-runtime");
+    let state = world.host.scratch("other-state");
+    let other = kr_ipc::paths::HostPaths::new(&runtime, &state).expect("the other roots");
+    let other_id = other.open_environment_id().expect("an identity");
+    let folders = other.environment(other_id);
+    folders.create_state_dir().expect("the state folder");
+    std::fs::write(folders.state_dir().join("data"), "theirs").expect("their data");
+    world
+        .host
+        .store
+        .record_roots(&runtime, &state)
+        .expect("the store records the roots");
+    let removed = world.run(&world.installed_kr(), &["host", "uninstall", "--yes"]);
+    assert!(removed.status.success(), "{}", text(&removed));
+    assert!(
+        folders.state_dir().join("data").is_file(),
+        "their data stays"
+    );
+    let said = text(&removed);
+    assert!(
+        said.contains(&format!("environment {other_id}")),
+        "named: {said}"
+    );
+    assert!(
+        said.contains(&format!("rm -rf -- '{}'", folders.state_dir().display())),
+        "listed as theirs, with its line: {said}"
+    );
+}
+
+/// a record that names a target outside this account's own is not handed to its remover: the
+/// target is left, the record stays, the step says so, and the command fails. One such record of
+/// the login item and one of the service definition.
+#[test]
+fn a_record_that_names_a_target_outside_the_account_is_not_handed_to_its_remover() {
+    let world = World::new();
+    let paths = world.host.tree.paths();
+    let id = paths
+        .open_environment_id()
+        .expect("an environment identity");
+    let state = paths.environment(id).state_dir().to_path_buf();
+    std::fs::create_dir_all(&state).expect("the state folder");
+    let target = world
+        .host
+        .scratch("outside")
+        .join("kr-desktop-host-x.plist");
+    std::fs::write(&target, "not yours").expect("a file outside");
+    let named = serde_json::to_string(&target.display().to_string()).expect("text");
+    let login = state.join("desktop-host-login.json");
+    std::fs::write(
+        &login,
+        format!(
+            "{{\"version\":1,\"kind\":\"launch_agent\",\"label\":\"kr-desktop-host-x\",\"path\":{named},\"contents\":\"x\",\"pending\":null}}"
+        ),
+    )
+    .expect("the login item's record");
+    let manager = if cfg!(target_os = "macos") {
+        "launchd"
+    } else {
+        "systemd"
+    };
+    let service = state.join("controller-service.json");
+    std::fs::write(
+        &service,
+        format!(
+            "{{\"version\":1,\"manager\":\"{manager}\",\"label\":\"kr-controller-{id}\",\"domain\":null,\"path\":{named},\"contents\":\"x\"}}"
+        ),
+    )
+    .expect("the service definition's record");
+    let refused = world.run(&World::loose_kr(), &["host", "uninstall", "--yes"]);
+    assert!(!refused.status.success(), "{}", text(&refused));
+    let said = text(&refused);
+    for kind in [
+        "the record of the login item",
+        "the record of the service definition",
+    ] {
+        assert!(said.contains(kind), "{kind}: {said}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(&target).expect("reads"),
+        "not yours",
+        "the target outside is as it was"
+    );
+    assert!(login.is_file() && service.is_file(), "the records stay");
 }
 
 /// the one function that makes a removal command prints the whole line for a path that a shell
