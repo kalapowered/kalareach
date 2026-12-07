@@ -564,14 +564,14 @@ mod tests {
             );
             let _ = done.send(lines.len());
         });
-        let lines = ended
-            .recv_timeout(Duration::from_secs(8))
-            .expect("the read ended within the case's own bound");
+        let received = ended.recv_timeout(Duration::from_secs(8));
+        let waited = started.elapsed();
+        assert!(waited < Duration::from_secs(4), "the read took {waited:?}");
         assert!(
-            started.elapsed() < Duration::from_secs(4),
-            "the read took {:?}",
-            started.elapsed()
+            waited >= Duration::from_millis(1500),
+            "the call came back after {waited:?}, before a read of a silent server could have ended"
         );
+        let lines = received.expect("the read ended within the case's own bound");
         assert_eq!(lines, 0, "a silent server names no release");
         assert_eq!(
             standin.requests().len(),
