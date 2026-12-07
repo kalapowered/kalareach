@@ -15,7 +15,7 @@ element, and a system that is not a Unix one gets none.
 The elements sit under `hooks.<Event>`, each as one element of that event's array:
 
 ```json
-{"hooks":[{"command":"/bin/sh -c \"'/path/to/kr' agent hook claude-code 2>/dev/null || exit 0\"","timeout":5,"type":"command"}]}
+{"hooks":[{"command":"/bin/sh -c \"'/path/to/kr' agent hook claude-code >/dev/null 2>&1; echo '{}' 2>/dev/null; exit 0\"","timeout":5,"type":"command"}]}
 ```
 
 | Event | Time limit |
@@ -29,11 +29,16 @@ The elements sit under `hooks.<Event>`, each as one element of that event's arra
 
 The line is fixed. It runs the absolute stable path of `kr` (the path through the store's
 `current`, which an update keeps valid) through the absolute shell `/bin/sh`, and it takes no word
-from the environment. It maps every failure to exit 0: a program that is missing, one that is an
-older release that does not know the subcommand (after a rollback), and one that exits with any
-code. An agent therefore never reads a failure of this host as a request to block what it was
-doing. The line lives in the person's own file, so it is a stable interface: a later release that
-changes it replaces its own older elements as described below, and nothing else.
+from the environment. It sends the program's output and error stream to `/dev/null`, prints the
+fixed text `{}` itself and ends with `exit 0`, whatever the program did: a program that is missing,
+one that is an older release that does not know the subcommand (after a rollback), and one that
+exits with any code or prints anything. An agent reads what a hook prints as context at a
+prompt's submit, and as an answer at a permission request, an elicitation and the end of a turn, so
+the line never lets the program speak: the agent sees `{}` and status 0, and never reads a failure
+or a word of this host as a request to allow, deny, answer or hold what it was doing. If the shell
+itself is ended by a signal, the status is the agent's own matter. The line lives in the person's
+own file, so it is a stable interface: a later release that changes it replaces its own older
+elements as described below, and nothing else.
 
 Where this host has no absolute path for `kr`, or the path holds a character that a shell reads as
 more than itself (anything but letters, digits and `/ . _ + @ -` and the space), it writes no

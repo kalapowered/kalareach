@@ -341,7 +341,9 @@ async fn the_commands_install_report_and_remove_the_skill_at_both_scopes() {
         .expect("the copied kr is there")
         .display()
         .to_string();
-    let line = format!("/bin/sh -c \"'{program}' agent hook claude-code 2>/dev/null || exit 0\"");
+    let line = format!(
+        "/bin/sh -c \"'{program}' agent hook claude-code >/dev/null 2>&1; echo '{{}}' 2>/dev/null; exit 0\""
+    );
     for event in ["PermissionRequest", "Stop", "SessionEnd"] {
         let elements = settings["hooks"][event].as_array().expect("an array");
         let ours: Vec<&Value> = elements
