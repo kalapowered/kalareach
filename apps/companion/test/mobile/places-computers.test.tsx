@@ -7,7 +7,7 @@
 
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { AppProvider } from '../../src/app/state'
 import { fakeHost } from '../../src/host/fake'
@@ -17,6 +17,7 @@ import { MobileHosts } from '../../src/mobile/views/Places'
 
 afterEach(() => {
   cleanup()
+  vi.useRealTimers()
 })
 
 const STUDIO: HostRow = {
@@ -220,6 +221,34 @@ describe('the computers place of a phone', () => {
       expect(cardSaying(cards, 'studio').textContent).toContain('3 sessions')
     })
     expect(cardSaying(cards, 'laptop').textContent).not.toContain('session')
+  })
+
+  // A count is a claim about now. From a read that was made longer ago than a count may be taken
+  // from, the card says nothing of sessions, and the host's silence since then changes nothing.
+  it('draws no session count from a read that was made too long ago', async () => {
+    const { port, controls } = fakeHost()
+    controls.setHostInUse({ kind: 'paired', reference: STUDIO.reference, name: 'studio' })
+    controls.setPairing({ hosts: [STUDIO] })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    let answering = true
+    show({
+      ...port,
+      environmentList: () => (answering ? port.environmentList() : new Promise<never>(() => undefined))
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000)
+    })
+    const young = screen.getByTestId('host-in-use').textContent ?? ''
+    expect(young).toContain('3 sessions')
+
+    // The host stops answering; the last read it answered is now more than 15 seconds old.
+    answering = false
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(16_000)
+    })
+    const old = screen.getByTestId('host-in-use').textContent ?? ''
+    expect(old.includes('session')).toBe(false)
+    expect(old).toContain('macOS')
   })
 
   // A tap that changes the computer shows it, in view, and a second tap waits for the first.
