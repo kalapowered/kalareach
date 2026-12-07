@@ -2,34 +2,49 @@
 
 `kr agent hook <claude-code|codex>` is the command that an agent runs from its hooks. The agent
 gives it one event on standard input. The command tells the worker of the session it runs in one
-small fact: this agent works, waits for something, or has ended a turn. It prints `{}` and exits
-with status 0.
+small fact: this agent works, waits for something, or has ended a turn. It writes `{}` and a
+newline and exits with status 0.
 
 It carries no decision. `{}` is what an agent reads as "no opinion", so the command never allows,
-denies or holds a tool call, and an agent that runs it is never slowed or stopped by it. Whatever
-goes wrong, the command prints `{}` and exits 0: a refused call, a worker that is gone or does not
-answer, input that cannot be read, an event it does not know. It writes no file, logs nothing and
-starts no process.
+denies or holds a tool call. The command's contract is its own, whatever line runs it: it answers
+within half a second of its first line, it writes nothing to standard error, and it writes `{}` and
+exits 0 on every path. That holds for a refused call, a worker that is gone or does not answer,
+input that cannot be read, an event it does not know, a missing or unknown agent name, a release
+that is being removed, an output that nobody reads or that is closed, and a fault of the command
+itself.
 
 ## When it does anything
 
-- With neither `KR_SESSION` nor `KR_ATTACHMENT` set, it prints `{}` and exits. It reads no input,
-  opens no file and makes no connection.
-- With `KR_SESSION` set, it reads the descriptor that the session published, makes one connection
-  to that session's worker and sends one call, `agent.signal.set`. The connection and the call
-  share a bound of half a second. It never searches for a session: a variable that names no
-  worker, or only `KR_ATTACHMENT`, sends nothing.
-- It reads at most 4 MiB of input, and waits at most 400 ms for it. A larger or later input sends
+- Without a `KR_SESSION` that parses, it writes `{}` and exits before it opens a file, reads input
+  or builds anything. This is what every tool call of an agent costs on a computer where no session
+  runs. `KR_ATTACHMENT` alone names no worker.
+- With one, it takes its release's hold, reads the event, finds the worker, makes one connection
+  and sends one call. It never searches for a session: a variable that names no worker sends
   nothing.
+- It reads at most 4 MiB of input and waits at most 400 ms for it, inside the half second. A larger
+  or later input sends nothing.
 
-The worker decides from the operating system whether the caller is inside the session and close
-to the agent. What the command sends is a hint. It is never proof that a prompt exists and never an
-approval.
+Only a `KR_SESSION` that parses selects a worker. Any process of the account can name a session, so
+the command's choice is a hint and nothing more: the worker decides from the operating system
+whether the caller is inside the session and close to the agent, and it refuses a caller that is
+not. What the command sends is never proof that a prompt exists and never an approval.
 
-## What it sends
+## What it opens, what it sends
 
-The call carries the session, the agent's kind, a state and two digests, and nothing the agent
-wrote: no tool name, no command, no message, no folder.
+The command is taken over by its own entry before `kr` parses its arguments, so nothing that can
+wait, read or refuse stands in front of it. Inside a session it opens its release's manifest and
+takes the hold on it first, in a form that never waits: a manifest that another program holds, a
+release that is being removed or replaced, a copy that no store admitted and any error in this give
+the answer `{}` and nothing else. It admits nothing, recovers nothing and writes nothing, and it
+never shows the notice of a newer release.
+
+Inside a session the worker receives, in this order:
+
+1. The hello of a client: the client's kind and its build.
+2. The worker's check, in which the worker proves that it is the one the session's descriptor
+   names. The descriptor is read from the session's own directories and made nowhere.
+3. One call, `agent.signal.set`, with the session's id, the agent's kind, the state, `source`, and,
+   for a wait, `key`. Nothing else: no tool name, no command, no message, no folder.
 
 | State | Meaning |
 | --- | --- |
@@ -37,39 +52,89 @@ wrote: no tool name, no command, no message, no folder.
 | `blocked` | The agent waits. Carries a `key`. |
 | `clear` | One wait ended. Carries the `key` of that wait. |
 | `done` | The turn ended. |
-| `idle` | The agent shows its idle prompt, or the conversation ended. |
+| `idle` | The turn ended with nothing to review: an interrupt, a failed stop, or the end of the agent's session. |
 
-`source` is a digest of the agent's own conversation identity, sent on every call. `key` is a digest
-of the tool's name and the tool's input, or of an elicitation's own identity, so that a wait and its
-end give the same key. Two identical calls in flight give the same key, and the worker counts them.
-The host keeps the digests and nothing of what they cover.
+## The digests
+
+Both are SHA-256 over length-prefixed fields, and neither has a secret.
+
+- `source` covers the agent's kind and the agent's own conversation identity. It is on every call.
+- `key` covers the agent's kind, the kind of wait, and, for a tool call, the tool's name and the
+  tool's input, with the object's members in the order of their names and without the input's
+  `description` member. For an elicitation it covers the name of the server that asks, and nothing
+  else.
+
+A conversation identity is random, so `source` cannot be found again from a list of likely values.
+A `key` can: a likely tool name with a known or empty input, or a server's name, is a short list.
+For that reason the key stays in the worker's memory and goes nowhere else, and a later part that
+stores a key or sends it on must key it first.
+
+A key never covers an identity of the call. A live run of both agents showed that the request of a
+permission carries none (the events around the tool do), so the request and the end of a call share
+only what both carry: the name and the input. Claude Code gives the input's `description` at the
+request and at the end. Codex gives it at the request and not at the end, so the key leaves that
+member out for both agents.
+
+Three limits stay, and each is the cost of a key made of what both events carry:
+
+- An identical call that did not wait can clear a wait early: its end has the key of a wait that
+  is still open. The host counts the waits of each key, and two identical waits take two clears.
+- A call whose input changed between its request and its end leaves its wait open until the turn's
+  end. `Stop` or an interrupt clears every wait of the conversation.
+- Two calls that differ only in the input's `description` have one key. The host counts them in the
+  same way.
 
 ## The events
 
-One table in the command maps each event to a state. An event that the table does not name changes
-nothing.
+One table in the command maps each event to a state. An event that the table does not name sends
+nothing, with no lookup and no connection. A row that no live run of the agent drove stands on the
+agent's documentation and is marked.
 
-| Agent | Event | State |
-| --- | --- | --- |
-| Claude Code | `PermissionRequest` | `blocked` |
-| Claude Code | `PermissionDenied` | `clear` |
-| Claude Code | `PostToolUse` | `clear` |
-| Claude Code | `PostToolUseFailure` | `clear`; `idle` when the agent says an interrupt caused it |
-| Claude Code | `Elicitation` | `blocked` |
-| Claude Code | `ElicitationResult` | `clear` |
-| Claude Code | `UserPromptSubmit` | `working` |
-| Claude Code | `Stop` | `done` |
-| Claude Code | `StopFailure` | `idle` |
-| Claude Code | `Notification` of kind `idle_prompt` | `idle` |
-| Claude Code | `Notification` of kind `permission_prompt` | nothing |
-| Claude Code | `SessionEnd` | `idle` |
-| Codex | `PermissionRequest` | `blocked` |
-| Codex | `PostToolUse` | `clear` |
-| Codex | `UserPromptSubmit` | `working` |
-| Codex | `Stop` | `done` |
+| Agent | Event | State | Live run |
+| --- | --- | --- | --- |
+| Claude Code | `UserPromptSubmit` | `working` | seen |
+| Claude Code | `PermissionRequest` | `blocked` | seen, in the ask mode only |
+| Claude Code | `PostToolUse` | `clear` | seen |
+| Claude Code | `PostToolUseFailure` | `clear` | not driven |
+| Claude Code | `PermissionDenied` | `clear` | not driven |
+| Claude Code | `Elicitation` | `blocked` | not driven |
+| Claude Code | `ElicitationResult` | `clear` | not driven |
+| Claude Code | `Stop` | `done` | seen |
+| Claude Code | `StopFailure` | `idle` | not driven |
+| Claude Code | `Interrupt` | `idle` | seen |
+| Claude Code | `SessionEnd` | `idle` | seen |
+| Claude Code | `Notification`, every kind | nothing | seen |
+| Codex | `UserPromptSubmit` | `working` | seen |
+| Codex | `PermissionRequest` | `blocked` | seen, after the person trusts the hooks |
+| Codex | `PostToolUse` | `clear` | seen |
+| Codex | `Stop` | `done` | seen |
+| Codex | `Interrupt` | `idle` | seen |
+| Codex | `SessionEnd` | `idle` | never came |
 
-The permission request sets a wait and the permission notice sets none. The notice arrives after a
-pause, the request when the agent first asks.
+A dismissed permission dialog sends one event, the interrupt, and no event for the tool: only a
+turn-level event clears it. In its default mode Claude Code runs what it judges low-risk with no
+dialog and no `PermissionRequest`, so the only push of a turn there comes at its end.
+
+A permission request sets a wait and a notice never does: a notice arrives after a pause, and a
+signal that clears waits cannot depend on one that may not come while a dialog is open. The start of
+a session and the event before a tool call send nothing.
+
+The end of a conversation's record is the worker's own: it follows the agent's program leaving the
+foreground or ending. The command removes nothing, and the session's end only says `idle`.
 
 The command reads the agent's JSON leniently: a member it does not know is ignored, and a member of
 another type than the one it expects counts as absent.
+
+## How it ends
+
+One deadline of half a second, counted from the command's first line, covers the release hold, the
+input, the lookup of the worker, the connection and the call. Three threads share the end. The
+thread of the deadline only sleeps and then ends the process, so a read, a write or a lock that
+blocks cannot hold it. One writer thread writes `{}` and a newline through its own copy of the
+output's descriptor, never through the shared one's flags, and ignores a failure: a closed output
+is not an error, and an output that nobody reads costs the answer and not the deadline. The thread
+that does the work runs under a boundary that turns a panic into the same answer.
+
+A call with no session variable takes a few tens of milliseconds, most of it the start of the
+program. A call inside a session whose worker answers takes longer by one connection and one call,
+and a worker that never answers costs the whole half second.
