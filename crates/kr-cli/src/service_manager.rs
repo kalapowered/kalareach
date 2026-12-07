@@ -258,6 +258,84 @@ impl Definition {
             text(&log)?,
         )
     }
+
+    /// The same definition with the boot choice: its unit gains an install section, so that the
+    /// user's service manager starts the daemon when that manager itself starts. Only the unit
+    /// text changes; the manager is asked to enable it by [`install`].
+    #[must_use]
+    pub fn with_boot(mut self) -> Self {
+        if !self.boots() {
+            self.contents.push_str(BOOT_SECTION);
+        }
+        self
+    }
+
+    /// Whether the definition carries the boot choice.
+    #[must_use]
+    pub fn boots(&self) -> bool {
+        self.contents.ends_with(BOOT_SECTION)
+    }
+}
+
+/// The text the boot choice adds to the end of a unit: fixed words and nothing else.
+pub const BOOT_SECTION: &str = "\n[Install]\nWantedBy=default.target\n";
+
+/// What the store's record says about where this host keeps its keys, as the boot choice reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Keys {
+    /// The record names the owner-only directory: a manager that starts at boot can open it.
+    Directory,
+    /// The record names the system's keyring, which opens only while someone is signed in.
+    Keyring,
+    /// No record: the first start has not chosen yet.
+    NotChosen,
+    /// The record is there and cannot be read.
+    Unreadable,
+}
+
+impl Keys {
+    /// Reads the record an environment's first start made, and nothing else.
+    #[must_use]
+    pub fn of(environment: &EnvironmentPaths) -> Self {
+        match kr_crypto::store::recorded_store_kind(&environment.secrets_dir()) {
+            Ok(Some(kr_crypto::store::StoreKind::FileFallback)) => Self::Directory,
+            Ok(Some(kr_crypto::store::StoreKind::Platform)) => Self::Keyring,
+            Ok(None) => Self::NotChosen,
+            Err(_) => Self::Unreadable,
+        }
+    }
+}
+
+/// Why the boot choice is refused for the user `uid` where the host's keys are as `keys` says, on
+/// the system named by `linux`, or none when it is allowed. Nothing is read or written here.
+#[must_use]
+pub fn boot_refusal(uid: u32, linux: bool, keys: Keys) -> Option<Shown> {
+    if !linux {
+        return Some(Shown::said(
+            "the boot start is for Linux: the systemd user manager starts the daemon at boot",
+        ));
+    }
+    if uid == 0 {
+        return Some(Shown::said(
+            "the boot start is set up as your own user, never as root: run this again as the \
+             user the host belongs to",
+        ));
+    }
+    match keys {
+        Keys::Directory => None,
+        Keys::Keyring => Some(Shown::said(
+            "this host keeps its keys in the system's keyring, which opens only while someone is \
+             signed in, so it cannot start at boot",
+        )),
+        Keys::NotChosen => Some(Shown::said(
+            "this host has not chosen where it keeps its keys yet: start the host once with \
+             kr host restart, then choose the boot start again",
+        )),
+        Keys::Unreadable => Some(Shown::said(
+            "the record of where this host keeps its keys cannot be read, so the boot start is \
+             not set up",
+        )),
+    }
 }
 
 /// What the manager calls a job or a unit.
@@ -299,6 +377,13 @@ impl Record {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     fn target_said(&self) -> Shown {
         target_said(self.manager, &self.label, self.domain.as_deref())
+    }
+
+    /// Whether the unit kr wrote carries the boot choice: the record holds its exact text, and
+    /// the text holds the install section.
+    #[must_use]
+    pub fn boots(&self) -> bool {
+        self.contents.ends_with(BOOT_SECTION)
     }
 
     /// The record of `definition`.
@@ -746,20 +831,27 @@ pub struct Inspection {
     pub state: State,
     /// Whether kr recorded writing it.
     pub recorded: bool,
+    /// Whether the recorded unit carries the boot choice.
+    pub boot: bool,
 }
 
 impl Inspection {
     /// The inspection as a command's `--json` output reports it: the label and the domain as this
-    /// program writes them, and the definition's place as a sentence says it.
+    /// program writes them, and the definition's place as a sentence says it. The member `boot`
+    /// is there only where the boot choice is.
     #[must_use]
     pub fn json(&self) -> crate::output::Document {
-        crate::output::Document::new()
+        let mut document = crate::output::Document::new()
             .with("manager", self.manager.as_str())
             .with("label", label_said(&self.label))
             .with("domain", self.domain.as_deref().map(domain_said))
             .with("path", self.said.clone())
             .with("state", self.state.as_str())
-            .with("recorded", self.recorded)
+            .with("recorded", self.recorded);
+        if self.boot {
+            document.set("boot", true);
+        }
+        document
     }
 
     /// The inspection as a sentence for a person.
@@ -777,7 +869,18 @@ impl Inspection {
             .state
             .trouble(&self.said)
             .unwrap_or_else(|| shown!("defined in {}, which matches what kr wrote", self.said));
-        shown!("{} starts {}; {}", self.manager.as_str(), job, found)
+        let boot = if self.boot {
+            " It is enabled, so the user's service manager starts it when that manager starts."
+        } else {
+            ""
+        };
+        shown!(
+            "{} starts {}; {}{}",
+            self.manager.as_str(),
+            job,
+            found,
+            boot
+        )
     }
 }
 
@@ -804,6 +907,7 @@ pub fn inspect(
     let expected = match platform::domain_for(environment)
         .and_then(|domain| Definition::write_for(environment, domain))
     {
+        Ok(expected) if record.as_ref().is_some_and(Record::boots) => expected.with_boot(),
         Ok(expected) => expected,
         Err(error) => return Some(Err(shown!("{}", error))),
     };
@@ -821,6 +925,7 @@ pub fn inspect(
         said,
         path,
         recorded: record.is_some(),
+        boot: record.as_ref().is_some_and(Record::boots),
     }))
 }
 
@@ -867,15 +972,33 @@ fn applied_drop_ins(said: Shown, drop_ins: &[PathBuf]) -> Line {
 /// Returns [`CliError::Usage`] when this host has no service manager to write for, and when a
 /// definition kr may not replace is where this one belongs, both with nothing written; and what
 /// failed otherwise, with what was written left recorded for `--clear`.
+///
+/// With `boot` the unit also carries an install section, and the manager is asked to enable it
+/// once it has read the unit: nothing is written where the boot choice is refused ([`boot_refusal`]
+/// says when). Without `boot`, a unit that carried the choice is replaced by the plain one, and its
+/// enable is taken back first.
 pub fn install(
     environment: &EnvironmentPaths,
     _held: &Lock,
     permit: &Permit<'_>,
+    boot: bool,
 ) -> Result<Installed> {
     permit.require(&WRITTEN)?;
+    if boot
+        && let Some(why) = boot_refusal(
+            kr_ipc::paths::current_uid(),
+            cfg!(target_os = "linux"),
+            Keys::of(environment),
+        )
+    {
+        return Err(CliError::Usage(why));
+    }
     platform::available()?;
     let domain = platform::domain_for(environment)?;
-    let expected = Definition::write_for(environment, domain)?;
+    let mut expected = Definition::write_for(environment, domain)?;
+    if boot {
+        expected = expected.with_boot();
+    }
     let record = Record::read(environment).map_err(CliError::Usage)?;
     if let Some(record) = &record
         && record.path != expected.path
@@ -908,6 +1031,11 @@ pub fn install(
             publish(&expected)?;
         }
         (State::Outdated, Some(record)) => {
+            // An enable the old unit made is taken back while that unit still stands, when the
+            // new one does not carry the choice.
+            if record.boots() && !expected.boots() {
+                disable_boot(record)?;
+            }
             // The file is moved aside and checked once it is out of the way, so a file changed
             // since it was read above goes back rather than being replaced.
             let aside = match move_aside(&place).map_err(CliError::HostUnavailable)? {
@@ -949,7 +1077,39 @@ pub fn install(
     }
     Record::write(environment, &expected)?;
     notes.extend(platform::take(&expected)?);
+    #[cfg(target_os = "linux")]
+    if expected.boots() {
+        platform::enable(&expected).map_err(CliError::HostUnavailable)?;
+        notes.extend(told(vec![Shown::said(
+            "the unit is enabled: the user's service manager starts the daemon when that manager \
+             starts, at boot where lingering is on (kr host linger shows it) and at login otherwise",
+        )]));
+    }
     Ok(Installed { notes })
+}
+
+/// Takes back the enable that the boot choice made, while the unit's file is still exactly what kr
+/// wrote: the manager reads the file's install section to know what to take back. Says whether it
+/// did. A record without the choice, and a file changed since, are none of its business, and the
+/// enable stays as it is.
+///
+/// # Errors
+///
+/// Returns [`CliError::HostUnavailable`] when the manager did not take the enable back, with the
+/// file and the record left as they were so that the command can be run again.
+fn disable_boot(record: &Record) -> Result<bool> {
+    if !record.boots() || !moved_is(&record.path, &record.contents) {
+        return Ok(false);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        platform::disable(record).map_err(CliError::HostUnavailable)?;
+        Ok(true)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Ok(false)
+    }
 }
 
 /// Publishes a definition where none is, and never over one that appeared meanwhile.
@@ -996,6 +1156,15 @@ pub fn remove(environment: &EnvironmentPaths, _held: &Lock) -> Result<Removal> {
     let derived = platform::definition_path(&label(environment)).ok();
     let place = Place::recorded(&record.path, derived.as_deref(), environment);
     let mut removal = Removal::default();
+    // The enable of the boot choice is taken back first, while the unit's file still stands.
+    #[cfg(target_os = "linux")]
+    if !disable_boot(&record)? && record.boots() {
+        removal.notes.extend(told(vec![shown!(
+            "the unit {} was changed after kr wrote it, so its enable is left as it is: \
+             systemctl --user disable takes it back",
+            record.target_said()
+        )]));
+    }
     let changed =
         Shown::said("it was changed after kr wrote it, so it is no longer kr's to remove");
     match move_aside(&place).map_err(CliError::HostUnavailable)? {
@@ -1106,6 +1275,13 @@ pub fn verify(environment: &EnvironmentPaths) -> std::result::Result<Verified, R
     }
     let expected = platform::domain_for(environment)
         .and_then(|domain| Definition::write_for(environment, domain))
+        .map(|expected| {
+            if record.boots() {
+                expected.with_boot()
+            } else {
+                expected
+            }
+        })
         .map_err(|error| Refusal::NotSetUp(shown!("{}; {}", error, SETUP_ACTION)))?;
     let found = state(&record.path, Some(&record), &expected);
     let place = Place::recorded(&record.path, Some(&expected.path), environment);
@@ -2641,6 +2817,26 @@ mod platform {
             None => Ok(()),
             Some(why) => Err(Refusal::NotSetUp(shown!("{}; then {}", why, SETUP_ACTION))),
         }
+    }
+
+    /// Has the user manager start the unit when it starts itself, once it has read the unit.
+    pub(super) fn enable(definition: &Definition) -> std::result::Result<(), Shown> {
+        let said = definition.target_said();
+        succeeded(
+            &["enable", &definition.target()],
+            &shown!("systemctl --user enable {}", said),
+        )
+        .map(|_| ())
+    }
+
+    /// Takes back the enable [`enable`] made. The unit's file is still in its place, which is how
+    /// the manager finds what to take back.
+    pub(super) fn disable(record: &Record) -> std::result::Result<(), Shown> {
+        succeeded(
+            &["disable", &record.target()],
+            &shown!("systemctl --user disable {}", record.target_said()),
+        )
+        .map(|_| ())
     }
 
     /// What the user manager still holds of a definition kr is removing, told rather than changed:
