@@ -365,7 +365,6 @@ impl Signals {
 pub struct Agents {
     signals: Signals,
     notices: std::sync::Arc<crate::notices::SessionNotices>,
-    clock: crate::production::OrderClock,
     /// When local input last reached the session, in milliseconds of wall time, or none.
     last_input_ms: std::sync::atomic::AtomicU64,
 }
@@ -373,14 +372,10 @@ pub struct Agents {
 impl Agents {
     /// Builds the agents of a session whose journal takes its notices from `notices`.
     #[must_use]
-    pub fn new(
-        notices: std::sync::Arc<crate::notices::SessionNotices>,
-        clock: crate::production::OrderClock,
-    ) -> Self {
+    pub fn new(notices: std::sync::Arc<crate::notices::SessionNotices>) -> Self {
         Self {
             signals: Signals::default(),
             notices,
-            clock,
             last_input_ms: std::sync::atomic::AtomicU64::new(0),
         }
     }
@@ -464,12 +459,15 @@ impl Agents {
         last != 0 && now_ms.saturating_sub(last) <= TYPED_WINDOW_MS
     }
 
+    /// Queues each notice for the journal, with no order stamp. A signal's row holds digests, a
+    /// process identity and two facts, and no words of the person's work, so no order of its
+    /// decision can change what it may be shown as; and a stamp read here would be read after the
+    /// notice was decided, which is the late reading a stamp must never be.
     fn write(&self, notices: Vec<AgentSignalNotice>) {
         for notice in notices {
-            let stamp = Some(self.clock.stamp());
             self.notices.push(
                 kr_protocol::attention::SessionEventNotice::AgentSignal(notice),
-                stamp,
+                None,
             );
         }
     }
@@ -866,6 +864,71 @@ mod tests {
         assert_eq!(record.map(|record| record.waits.len()), Some(MAX_WAITS));
     }
 
+    /// A row of an agent's signal is queued with no order stamp, whichever of the three places
+    /// that change a record made it: a signal that counted, a person's local input, and the end of
+    /// a record. The journal then keeps the row with neither column and reads it as having none.
+    #[test]
+    fn a_signal_row_is_queued_with_no_order_stamp_for_each_change_that_makes_one() {
+        use crate::notices::SessionNotices;
+        use kr_protocol::attention::SessionEventNotice;
+
+        let notices = std::sync::Arc::new(SessionNotices::default());
+        let agents = Agents::new(std::sync::Arc::clone(&notices));
+        let program = process(100);
+        let hook = process(101);
+        let table = Table(vec![(101, 100, false)]);
+        let params = kr_protocol::signal::AgentSignalSetParams {
+            session_id: kr_protocol::ids::SessionId::new(kr_protocol::scalars::Uuid::from_bytes(
+                [3; 16],
+            )),
+            agent: SignalAgent::ClaudeCode,
+            state: AgentSignalState::Blocked,
+            source: digest(1),
+            key: Nullable(Some(digest(7))),
+        };
+        assert!(agents.signal(
+            AT,
+            &table,
+            Arrival {
+                caller: &hook,
+                program: Some(&program),
+                product: Some(SignalAgent::ClaudeCode),
+                terminal: true,
+            },
+            &params,
+        ));
+        agents.local_input(AT + 1);
+        assert!(
+            agents.sweep(AT + 2, None),
+            "the record ends with its program"
+        );
+
+        let mut changes = Vec::new();
+        for _ in 0..8 {
+            let Some((notice, stamp)) = notices.front() else {
+                break;
+            };
+            let SessionEventNotice::AgentSignal(notice) = notice else {
+                panic!("only signal rows are queued here");
+            };
+            assert!(
+                stamp.is_none(),
+                "{:?} is queued with no stamp",
+                notice.change
+            );
+            changes.push(notice.change);
+            notices.taken();
+        }
+        assert_eq!(
+            changes,
+            [
+                AgentSignalChange::Waiting,
+                AgentSignalChange::Attended,
+                AgentSignalChange::Ended
+            ]
+        );
+    }
+
     /// Cases that run real processes: children of the test program only, started and ended by the
     /// case through its own handles. Nothing here signals a process it did not start.
     #[cfg(unix)]
@@ -876,7 +939,7 @@ mod tests {
         use std::time::{Duration, Instant};
 
         use kr_protocol::attention::SessionEventNotice;
-        use kr_protocol::ids::{BootEpoch, SessionId};
+        use kr_protocol::ids::SessionId;
         use kr_protocol::signal::AgentSignalSetParams;
 
         use super::*;
@@ -973,11 +1036,7 @@ sh -c "$TREE" _ "$((n - 1))"; true"#;
 
         fn agents() -> (Agents, Arc<SessionNotices>) {
             let notices = Arc::new(SessionNotices::default());
-            let clock = crate::production::OrderClock::new(
-                Arc::new(kr_ipc::clock::SystemSharedClock),
-                BootEpoch::new(7),
-            );
-            (Agents::new(Arc::clone(&notices), clock), notices)
+            (Agents::new(Arc::clone(&notices)), notices)
         }
 
         fn params(state: AgentSignalState, key: Option<u8>) -> AgentSignalSetParams {
