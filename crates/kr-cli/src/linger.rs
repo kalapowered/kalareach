@@ -2,12 +2,15 @@
 //! nobody is signed in, and so lets a daemon that the manager starts at boot run at all.
 //!
 //! The command reads the setting, turns it on for the user it runs as, and turns it off again only
-//! where its own record says that it turned it on. It never uses `sudo` and never asks for a
-//! password: where the system refuses, it changes nothing and prints the command an administrator
-//! runs. The one place an outside program starts is `loginctl`, with argument lists made here from
-//! fixed words and the user's number.
+//! while its own record still fits: the record holds which file the login manager made for this
+//! user when this command turned lingering on, and a person or an administrator who turned it off
+//! and on again since has made another. It never uses `sudo` and never asks for a password: where
+//! the system refuses, it changes nothing and prints the command an administrator runs. The one
+//! place an outside program starts is `loginctl`, with argument lists made here from fixed words and
+//! the user's number.
 
 use std::io::Read as _;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -23,14 +26,46 @@ use crate::report::Completion;
 /// The file in the state root that records that this command turned lingering on.
 pub const MARKER_FILE: &str = "host-linger";
 
-/// What the marker holds: a fixed line. Its presence is the record; nothing reads its words.
-const MARKER_TEXT: &[u8] = b"kr host linger turned lingering on\n";
+/// The folder in which the login manager keeps one file for each user whose lingering is on.
+pub const LOGIN_FOLDER: &str = "/var/lib/systemd/linger";
+
+/// What a record starts with: a fixed line, then the identity of the login manager's file.
+const MARKER_HEAD: &str = "kr host linger turned lingering on\n";
 
 /// The most a marker can hold and still be one.
 const MARKER_LIMIT: u64 = 256;
 
 /// How long one `loginctl` command may take.
 const LOGINCTL_BOUND: Duration = Duration::from_secs(20);
+
+/// The longest account name this command takes as a file name.
+#[cfg(unix)]
+const NAME_LIMIT: usize = 256;
+
+/// The number of the account that runs this command. A build with the `testing` feature takes it
+/// from `KR_TESTING_ACCOUNT_NUMBER` where that holds a number, so that a case can run a command as
+/// the superuser against stand-in tools; no shipped build has the feature.
+#[must_use]
+pub fn account_number() -> u32 {
+    #[cfg(feature = "testing")]
+    if let Some(number) = std::env::var("KR_TESTING_ACCOUNT_NUMBER")
+        .ok()
+        .and_then(|text| text.parse().ok())
+    {
+        return number;
+    }
+    kr_ipc::paths::current_uid()
+}
+
+/// Where the login manager's files are: [`LOGIN_FOLDER`]. A build with the `testing` feature takes
+/// the folder from `KR_TESTING_LOGIN_FOLDER` where that names one.
+fn login_folder() -> PathBuf {
+    #[cfg(feature = "testing")]
+    if let Some(folder) = std::env::var_os("KR_TESTING_LOGIN_FOLDER") {
+        return PathBuf::from(folder);
+    }
+    PathBuf::from(LOGIN_FOLDER)
+}
 
 /// What the system says about lingering for the user.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,6 +100,22 @@ impl Setting {
     }
 }
 
+/// What a change left as it was, where it changed nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Left {
+    /// Nothing to say beyond the setting.
+    Nothing,
+    /// There is no record that this command turned lingering on.
+    NoRecord,
+    /// Lingering is off already, and the record of it is taken away.
+    AlreadyOff,
+    /// Lingering is on, but the login manager's file is not the one the record names: it was turned
+    /// off and on again since, and the record is taken away.
+    NotThisCommands,
+    /// The setting or the login manager's file could not be read, so nothing is changed.
+    Unreadable,
+}
+
 /// What `--enable` and `--disable` came to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Change {
@@ -72,6 +123,43 @@ pub struct Change {
     pub setting: Setting,
     /// Whether this command changed the setting.
     pub changed: bool,
+    /// What it left as it was, and why.
+    pub left: Left,
+}
+
+/// Which file the login manager made for this user: where it is, which file it is and when it last
+/// changed. The manager makes a new one at each enable and removes it at each disable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Identity {
+    device: u64,
+    file: u64,
+    seconds: i64,
+    nanos: i64,
+}
+
+impl Identity {
+    fn text(self) -> String {
+        format!(
+            "{MARKER_HEAD}device {}\nfile {}\nchanged {} {}\n",
+            self.device, self.file, self.seconds, self.nanos
+        )
+    }
+
+    fn parse(bytes: &[u8]) -> Option<Self> {
+        let text = std::str::from_utf8(bytes).ok()?.strip_prefix(MARKER_HEAD)?;
+        let mut lines = text.lines();
+        let device = lines.next()?.strip_prefix("device ")?.parse().ok()?;
+        let file = lines.next()?.strip_prefix("file ")?.parse().ok()?;
+        let mut changed = lines.next()?.strip_prefix("changed ")?.split(' ');
+        let seconds = changed.next()?.parse().ok()?;
+        let nanos = changed.next()?.parse().ok()?;
+        (changed.next().is_none() && lines.next().is_none()).then_some(Self {
+            device,
+            file,
+            seconds,
+            nanos,
+        })
+    }
 }
 
 /// Why the command does not run for the user `uid`, where it does not: lingering is the user's own
@@ -98,29 +186,22 @@ pub fn command(paths: &HostPaths, arguments: &LingerArguments, json: bool) -> Re
             "lingering is a setting of Linux's login manager; this system has none",
         )));
     }
-    let uid = kr_ipc::paths::current_uid();
+    let uid = account_number();
     if (arguments.enable || arguments.disable)
         && let Some(why) = refusal(uid)
     {
         return Err(CliError::Usage(why));
     }
+    let folder = login_folder();
     if arguments.enable {
-        let change = enable(paths, uid)?;
-        say(json, change, recorded(paths));
+        let change = enable_in(paths, uid, &folder)?;
+        say(json, change, uid, fits(paths, uid, &folder));
     } else if arguments.disable {
-        let before = recorded(paths);
-        let change = disable(paths, uid)?;
-        say(json, change, before);
-        if !before && !json {
-            output::say(&shown!(
-                "kr host linger did not turn lingering on, so it leaves it as it is. To turn it \
-                 off yourself, run: loginctl disable-linger {}",
-                uid
-            ));
-        }
+        let change = disable_in(paths, uid, &folder)?;
+        say(json, change, uid, false);
     } else {
         let setting = present(uid);
-        let recorded = recorded(paths);
+        let recorded = fits(paths, uid, &folder);
         if json {
             output::document(
                 &Document::new()
@@ -143,8 +224,9 @@ pub fn command(paths: &HostPaths, arguments: &LingerArguments, json: bool) -> Re
     Ok(Completion::Done)
 }
 
-/// Says what a change came to, for a person or as a document.
-fn say(json: bool, change: Change, recorded_before: bool) {
+/// Says what a change came to, for a person or as a document. `recorded` is whether the record
+/// still fits the setting now.
+fn say(json: bool, change: Change, uid: u32, recorded: bool) {
     if json {
         output::document(
             &Document::new()
@@ -152,17 +234,40 @@ fn say(json: bool, change: Change, recorded_before: bool) {
                 .with("linger", change.setting.word())
                 .with("changed", change.changed),
         );
-    } else if change.changed {
+        return;
+    }
+    if change.changed {
         output::say(&shown!("Lingering is now {}.", change.setting.word()));
-    } else if change.setting == Setting::On && recorded_before {
-        output::say(&Shown::said(
+        return;
+    }
+    match change.left {
+        Left::NoRecord => output::say(&shown!(
+            "Lingering is {}; kr host linger did not turn it on, so it leaves it as it is. To turn \
+             it off yourself, run: loginctl disable-linger {}",
+            change.setting.word(),
+            uid
+        )),
+        Left::AlreadyOff => output::say(&Shown::said(
+            "Lingering is off already; the record that kr host linger turned it on is removed.",
+        )),
+        Left::NotThisCommands => output::say(&shown!(
+            "Lingering is on, but it was turned off and on again since kr host linger turned it \
+             on, so it is no longer this command's: it is left as it is and the record is \
+             removed. To turn it off yourself, run: loginctl disable-linger {}",
+            uid
+        )),
+        Left::Unreadable => output::say(&shown!(
+            "kr host linger could not tell whether lingering is still the one it turned on, so it \
+             changed nothing. To see the setting, run: loginctl show-user {} --property=Linger",
+            uid
+        )),
+        Left::Nothing if change.setting == Setting::On && recorded => output::say(&Shown::said(
             "Lingering is on; kr host linger turned it on.",
-        ));
-    } else {
-        output::say(&shown!(
+        )),
+        Left::Nothing => output::say(&shown!(
             "Lingering is {}; this command changed nothing.",
             change.setting.word()
-        ));
+        )),
     }
 }
 
@@ -173,100 +278,293 @@ fn say(json: bool, change: Change, recorded_before: bool) {
 /// Returns what the system refused, with the command an administrator runs; nothing else is
 /// changed then.
 pub fn enable(paths: &HostPaths, uid: u32) -> Result<Change> {
-    let before = present(uid);
-    if before == Setting::On {
-        return Ok(Change {
-            setting: Setting::On,
-            changed: false,
-        });
-    }
-    let number = uid.to_string();
-    let ran = loginctl(&["--no-pager", "--no-ask-password", "enable-linger", &number]);
-    if !ran.is_some_and(|ran| ran.ok) {
-        // The account is named by its number, which a person can read and an administrator can
-        // give to `loginctl` as it is.
-        return Err(CliError::HostUnavailable(shown!(
-            "the system did not let this command turn lingering on. Ask an administrator to run: \
-             sudo loginctl enable-linger {}",
-            uid
-        )));
-    }
-    let after = present(uid);
-    // A change from no to yes is the only one this command records as its own: an unreadable
-    // earlier value says nothing of who made the setting.
-    let changed = before == Setting::Off && after == Setting::On;
-    if changed {
-        write_marker(paths)?;
-    }
-    Ok(Change {
-        setting: after,
-        changed,
-    })
+    enable_in(paths, uid, &login_folder())
 }
 
-/// Turns lingering off for `uid` only where the marker says this command turned it on, and takes
-/// the marker away once the system has done it. Otherwise nothing is changed.
+/// [`enable`], with the folder of the login manager's files given.
+///
+/// The setting is read first and again after the request, whatever the request came to: a request
+/// that failed or ran out of time may have been carried out. Lingering that is on now, and was off
+/// before, is this command's, and its record is made from the login manager's file. Where the
+/// record cannot be made, lingering is turned off again, and where that fails too the error says
+/// what is left on and the command that removes it.
+fn enable_in(paths: &HostPaths, uid: u32, folder: &Path) -> Result<Change> {
+    match read_setting(uid) {
+        Err(Unrun::Absent) => return Err(CliError::HostUnavailable(absent_words())),
+        Err(Unrun::Failed) | Ok(Setting::Unknown) => {
+            return Err(CliError::HostUnavailable(shown!(
+                "lingering was not changed: the system did not say whether it is on. To see the \
+                 setting, run: loginctl show-user {} --property=Linger",
+                uid
+            )));
+        }
+        Ok(Setting::On) => {
+            return Ok(Change {
+                setting: Setting::On,
+                changed: false,
+                left: Left::Nothing,
+            });
+        }
+        Ok(Setting::Off) => {}
+    }
+    let number = uid.to_string();
+    let _ = loginctl(&["--no-pager", "--no-ask-password", "enable-linger", &number]);
+    match present(uid) {
+        Setting::On => {}
+        Setting::Off => {
+            // The account is named by its number, which a person can read and an administrator can
+            // give to `loginctl` as it is.
+            return Err(CliError::HostUnavailable(shown!(
+                "the system did not let this command turn lingering on. Ask an administrator to \
+                 run: sudo loginctl enable-linger {}",
+                uid
+            )));
+        }
+        Setting::Unknown => {
+            return Err(CliError::HostUnavailable(shown!(
+                "the system took the request to turn lingering on, but the setting cannot be read \
+                 back, so lingering may be on with no record. To see it, run: loginctl show-user \
+                 {} --property=Linger; to turn it off, run: loginctl disable-linger {}",
+                uid,
+                uid
+            )));
+        }
+    }
+    match login_file(folder, uid).and_then(|identity| write_marker(paths, identity)) {
+        Ok(()) => Ok(Change {
+            setting: Setting::On,
+            changed: true,
+            left: Left::Nothing,
+        }),
+        Err(why) => Err(CliError::Other(turned_off_again(uid, &number, &why))),
+    }
+}
+
+/// What the command says where lingering is on and its record could not be made: it turns lingering
+/// off again, and says so, or says what is left on.
+fn turned_off_again(uid: u32, number: &str, why: &Shown) -> Shown {
+    let off = loginctl(&["--no-pager", "--no-ask-password", "disable-linger", number])
+        .is_ok_and(|ran| ran.ok)
+        && present(uid) == Setting::Off;
+    if off {
+        shown!(
+            "lingering was turned off again, because the record that this command turned it on \
+             could not be made: {}",
+            why.clone()
+        )
+    } else {
+        shown!(
+            "lingering is on, and the record that this command turned it on could not be made: \
+             {}. To turn lingering off, run: loginctl disable-linger {}",
+            why.clone(),
+            uid
+        )
+    }
+}
+
+/// Turns lingering off for `uid` only while the record still fits, and takes the record away once
+/// it has. Otherwise nothing is changed.
 ///
 /// # Errors
 ///
-/// Returns what the system refused, with the plain command, and keeps the marker.
+/// Returns what the system refused, with the plain command, and keeps the record; and a record
+/// that could not be removed.
 pub fn disable(paths: &HostPaths, uid: u32) -> Result<Change> {
-    if !recorded(paths) {
+    disable_in(paths, uid, &login_folder())
+}
+
+/// [`disable`], with the folder of the login manager's files given.
+///
+/// It reads the setting and the login manager's file first. Where lingering is off, or the file is
+/// not the one the record names (it was turned off and on again for a need of someone's own), the
+/// record is removed and nothing else is changed. Where the setting or the file cannot be read,
+/// nothing is changed, and the record stays.
+fn disable_in(paths: &HostPaths, uid: u32, folder: &Path) -> Result<Change> {
+    let setting = present(uid);
+    let Some(recorded) = marker(paths) else {
         return Ok(Change {
-            setting: present(uid),
+            setting,
             changed: false,
+            left: Left::NoRecord,
         });
+    };
+    let left = |setting, left| {
+        Ok(Change {
+            setting,
+            changed: false,
+            left,
+        })
+    };
+    match setting {
+        Setting::Unknown => return left(Setting::Unknown, Left::Unreadable),
+        Setting::Off => {
+            remove_marker(paths)?;
+            return left(Setting::Off, Left::AlreadyOff);
+        }
+        Setting::On => {}
+    }
+    match login_file(folder, uid) {
+        Err(_) => return left(Setting::On, Left::Unreadable),
+        Ok(now) if now != recorded => {
+            remove_marker(paths)?;
+            return left(Setting::On, Left::NotThisCommands);
+        }
+        Ok(_) => {}
     }
     let number = uid.to_string();
-    let ran = loginctl(&["--no-pager", "--no-ask-password", "disable-linger", &number]);
-    if !ran.is_some_and(|ran| ran.ok) {
+    if !loginctl(&["--no-pager", "--no-ask-password", "disable-linger", &number])
+        .is_ok_and(|ran| ran.ok)
+    {
         return Err(CliError::HostUnavailable(shown!(
             "the system did not let this command turn lingering off. To do it yourself, run: \
              loginctl disable-linger {}",
             uid
         )));
     }
-    let _ = std::fs::remove_file(marker_path(paths));
+    remove_marker(paths)?;
     Ok(Change {
         setting: present(uid),
         changed: true,
+        left: Left::Nothing,
     })
 }
 
+/// Words for a system that has no `loginctl`.
+fn absent_words() -> Shown {
+    Shown::said(
+        "lingering is set with loginctl, which this system does not have, so nothing was changed",
+    )
+}
+
 /// The marker's place.
-fn marker_path(paths: &HostPaths) -> std::path::PathBuf {
+fn marker_path(paths: &HostPaths) -> PathBuf {
     paths.state_root().join(MARKER_FILE)
 }
 
-/// Whether the marker is there: a regular file of this user's that holds what this command wrote.
-#[must_use]
-pub fn recorded(paths: &HostPaths) -> bool {
+/// What the record holds, where it is there, is this user's and reads as one this command wrote.
+fn marker(paths: &HostPaths) -> Option<Identity> {
     kr_ipc::paths::read_owner_only_file(&marker_path(paths), MARKER_LIMIT)
-        .is_ok_and(|bytes| bytes.as_deref() == Some(MARKER_TEXT))
+        .ok()
+        .flatten()
+        .and_then(|bytes| Identity::parse(&bytes))
 }
 
-fn write_marker(paths: &HostPaths) -> Result<()> {
-    kr_ipc::paths::create_dir_all_owner_only(paths.state_root()).map_err(|error| {
-        CliError::Other(shown!(
-            "lingering is on, but the record that this command turned it on could not be made: {}",
+/// Whether the record still fits: lingering is on, and the login manager's file is the one the
+/// record names.
+fn fits(paths: &HostPaths, uid: u32, folder: &Path) -> bool {
+    marker(paths).is_some_and(|recorded| {
+        present(uid) == Setting::On && login_file(folder, uid).is_ok_and(|now| now == recorded)
+    })
+}
+
+/// Whether this command turned lingering on and nothing has changed it since: the offer of the
+/// later uninstall.
+#[must_use]
+pub fn recorded(paths: &HostPaths, uid: u32) -> bool {
+    fits(paths, uid, &login_folder())
+}
+
+fn write_marker(paths: &HostPaths, identity: Identity) -> std::result::Result<(), Shown> {
+    kr_ipc::paths::create_dir_all_owner_only(paths.state_root())
+        .map_err(|error| Shown::io(&error))?;
+    kr_ipc::paths::write_owner_only_file(&marker_path(paths), identity.text().as_bytes())
+        .map_err(|error| Shown::ipc(&error))
+}
+
+/// Takes the record away, where it is there; a failure is the command's to report.
+fn remove_marker(paths: &HostPaths) -> Result<()> {
+    let path = marker_path(paths);
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(CliError::Other(shown!(
+            "the record {} could not be removed, so a later kr host linger --disable still \
+             finds it: {}",
+            Shown::root(&path),
             Shown::io(&error)
-        ))
-    })?;
-    kr_ipc::paths::write_owner_only_file(&marker_path(paths), MARKER_TEXT).map_err(CliError::Ipc)
+        ))),
+    }
 }
 
-/// What the system says lingering is for `uid` now.
-fn present(uid: u32) -> Setting {
+/// The login manager's file for `uid`, named by the account's name.
+#[cfg(unix)]
+fn login_file(folder: &Path, uid: u32) -> std::result::Result<Identity, Shown> {
+    use std::os::unix::fs::MetadataExt as _;
+
+    let name = account_name(uid)
+        .ok_or_else(|| Shown::said("the login manager did not give this account's name"))?;
+    let path = folder.join(name);
+    let metadata = std::fs::symlink_metadata(&path).map_err(|error| {
+        shown!(
+            "the login manager's file {} cannot be read: {}",
+            Shown::root(&path),
+            Shown::io(&error)
+        )
+    })?;
+    if !metadata.file_type().is_file() {
+        return Err(shown!(
+            "the login manager's file {} is not a regular file",
+            Shown::root(&path)
+        ));
+    }
+    Ok(Identity {
+        device: metadata.dev(),
+        file: metadata.ino(),
+        seconds: metadata.ctime(),
+        nanos: metadata.ctime_nsec(),
+    })
+}
+
+/// A system without Unix files has no login manager file.
+#[cfg(not(unix))]
+fn login_file(_folder: &Path, _uid: u32) -> std::result::Result<Identity, Shown> {
+    Err(Shown::said("this system has no login manager file"))
+}
+
+/// The name of the account `uid`, as the login manager gives it, where it is a name that can stand
+/// as a file name.
+#[cfg(unix)]
+fn account_name(uid: u32) -> Option<String> {
     let number = uid.to_string();
-    loginctl(&[
+    let ran = loginctl(&[
+        "--no-pager",
+        "show-user",
+        &number,
+        "--property=Name",
+        "--value",
+    ])
+    .ok()
+    .filter(|ran| ran.ok)?;
+    let name = ran.printed.trim();
+    let sound = !name.is_empty()
+        && name.len() <= NAME_LIMIT
+        && name != "."
+        && name != ".."
+        && !name.contains('/')
+        && !name.chars().any(char::is_control);
+    sound.then(|| name.to_owned())
+}
+
+/// What the system says lingering is for `uid` now, or that no `loginctl` is there to ask.
+fn read_setting(uid: u32) -> std::result::Result<Setting, Unrun> {
+    let number = uid.to_string();
+    let ran = loginctl(&[
         "--no-pager",
         "show-user",
         &number,
         "--property=Linger",
         "--value",
-    ])
-    .filter(|ran| ran.ok)
-    .map_or(Setting::Unknown, |ran| Setting::of(&ran.printed))
+    ])?;
+    Ok(if ran.ok {
+        Setting::of(&ran.printed)
+    } else {
+        Setting::Unknown
+    })
+}
+
+/// What the system says lingering is for `uid` now.
+fn present(uid: u32) -> Setting {
+    read_setting(uid).unwrap_or(Setting::Unknown)
 }
 
 /// What a `loginctl` command came to.
@@ -275,16 +573,30 @@ struct Ran {
     printed: String,
 }
 
+/// Why `loginctl` was not run.
+enum Unrun {
+    /// There is no such program.
+    Absent,
+    /// It could not be started.
+    Failed,
+}
+
 /// Runs `loginctl` with `arguments`, within [`LOGINCTL_BOUND`]: the one place this command starts
 /// an outside program. What it prints on its error stream is not kept.
-fn loginctl(arguments: &[&str]) -> Option<Ran> {
+fn loginctl(arguments: &[&str]) -> std::result::Result<Ran, Unrun> {
     let mut child = Command::new("loginctl")
         .args(arguments)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .ok()?;
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                Unrun::Absent
+            } else {
+                Unrun::Failed
+            }
+        })?;
     let reader = child.stdout.take().and_then(|pipe| {
         std::thread::Builder::new()
             .name("loginctl answer".to_owned())
@@ -315,7 +627,7 @@ fn loginctl(arguments: &[&str]) -> Option<Ran> {
         .and_then(|reader| reader.join().ok())
         .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
         .unwrap_or_default();
-    Some(Ran {
+    Ok(Ran {
         ok: status.is_some_and(|status| status.success()),
         printed,
     })
