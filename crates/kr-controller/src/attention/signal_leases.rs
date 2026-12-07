@@ -170,12 +170,20 @@ mod tests {
             AgentSignalChange::Idle,
             AgentSignalChange::Ended,
         ] {
-            let mut leases = SignalLeases::default();
-            leases.note(session(1), &row(1, AgentSignalChange::Working), AT);
-            leases.note(session(1), &row(1, AgentSignalChange::Attended), AT + 1);
-            assert!(leases.at(AT + 2).contains_key(&session(1)), "{ending:?}");
-            leases.note(session(1), &row(1, ending), AT + 3);
-            assert!(!leases.at(AT + 4).contains_key(&session(1)), "{ending:?}");
+            for began in [AgentSignalChange::Working, AgentSignalChange::Waiting] {
+                let mut leases = SignalLeases::default();
+                leases.note(session(1), &row(1, began), AT);
+                leases.note(session(1), &row(1, AgentSignalChange::Attended), AT + 1);
+                assert!(
+                    leases.at(AT + 2).contains_key(&session(1)),
+                    "{ending:?} after {began:?}"
+                );
+                leases.note(session(1), &row(1, ending), AT + 3);
+                assert!(
+                    !leases.at(AT + 4).contains_key(&session(1)),
+                    "{ending:?} after {began:?}"
+                );
+            }
         }
     }
 

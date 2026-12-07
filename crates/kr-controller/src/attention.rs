@@ -4612,8 +4612,8 @@ pub fn host_event(session_id: SessionId, record: &AttentionHostRecord) -> Source
             }
             // A wait that begins raises the waiting agent's item, and every other change of the
             // record ends it. A turn that ended is review work, once: the row's sequence is the
-            // turn's identity, so a record rebuilt from the journal raises the same item. An idle
-            // notice and the end of a record raise nothing.
+            // turn's identity, so a record rebuilt from the journal raises the same item. A turn
+            // that was cut short (idle) and the end of a record raise nothing, and end the wait.
             kr_protocol::attention::SessionEventNotice::AgentSignal(signal) => {
                 use kr_protocol::signal::AgentSignalChange;
                 let pid = signal.process.pid.get();
