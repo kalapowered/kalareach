@@ -9,7 +9,6 @@
 //! place an outside program starts is `loginctl`, with argument lists made here from fixed words and
 //! the user's number.
 
-use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -34,6 +33,9 @@ const MARKER_HEAD: &str = "kr host linger turned lingering on\n";
 
 /// The most a marker can hold and still be one.
 const MARKER_LIMIT: u64 = 256;
+
+/// The most of what `loginctl` prints that is kept.
+const OUTPUT_LIMIT: usize = 4096;
 
 /// How long one `loginctl` command may take.
 const LOGINCTL_BOUND: Duration = Duration::from_secs(20);
@@ -611,17 +613,10 @@ fn loginctl(arguments: &[&str]) -> std::result::Result<Ran, Unrun> {
                 Unrun::Failed
             }
         })?;
-    let reader = child.stdout.take().and_then(|pipe| {
-        std::thread::Builder::new()
-            .name("loginctl answer".to_owned())
-            .spawn(move || {
-                let mut pipe = pipe;
-                let mut bytes = Vec::new();
-                let _ = pipe.by_ref().take(4096).read_to_end(&mut bytes);
-                bytes
-            })
-            .ok()
-    });
+    let reader = child
+        .stdout
+        .take()
+        .and_then(|pipe| crate::child_output::collect(pipe, OUTPUT_LIMIT, "loginctl answer").ok());
     let deadline = Instant::now() + LOGINCTL_BOUND;
     let status = loop {
         match child.try_wait() {
@@ -637,9 +632,15 @@ fn loginctl(arguments: &[&str]) -> std::result::Result<Ran, Unrun> {
             }
         }
     };
+    // A program the child started can hold its pipe open: the reader is not waited for after the
+    // child was ended at its limit, and only for a short time after it ended on its own.
+    let wait = if status.is_some() {
+        crate::child_output::GRACE
+    } else {
+        Duration::ZERO
+    };
     let printed = reader
-        .and_then(|reader| reader.join().ok())
-        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .map(|reader| String::from_utf8_lossy(&reader.finish(wait)).into_owned())
         .unwrap_or_default();
     Ok(Ran {
         ok: status.is_some_and(|status| status.success()),
