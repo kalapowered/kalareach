@@ -620,3 +620,59 @@ fn a_close_that_arrives_before_its_entry_is_applied_when_the_entry_is_made() {
         "the other waits its ten minutes"
     );
 }
+
+#[test]
+fn a_create_does_not_wait_for_the_read_of_its_folder() {
+    let (probe, clock) = (Arc::new(FakeProbe::default()), TestClock::at(1_000));
+    probe.put("/work", present("/work", 5, VOLUME_A, 7));
+    let directory = tempfile::tempdir().expect("a directory");
+    let restore = Arc::new(Restore::open(
+        directory.path().join(RESTORE_FILE),
+        seams(&probe, &clock),
+    ));
+    let gate = Gate::closed();
+    probe.hold_looks_at(&gate);
+
+    // The look stands at the gate, as a mount that has stopped answering holds it.
+    restore.created(session(1), Some("/work"));
+    let listed = entries(&restore);
+    let under_way = restore.live_threads();
+    gate.release();
+
+    assert_eq!(listed.len(), 1, "the create returned with its entry");
+    assert_eq!(
+        listed[0].folder, None,
+        "the entry is made before the folder is read"
+    );
+    assert_eq!(under_way, 1, "the look was still under way");
+
+    settled(&restore);
+    assert_eq!(
+        entries(&restore)[0].folder,
+        Some(saved("/work", VOLUME_A, 7)),
+        "control: an answer in time fills the entry"
+    );
+}
+
+#[test]
+fn a_look_that_answers_after_its_bound_leaves_the_entry_without_a_folder() {
+    let (probe, clock) = (Arc::new(FakeProbe::default()), TestClock::at(1_000));
+    probe.put("/work", present("/work", 5, VOLUME_A, 7));
+    let directory = tempfile::tempdir().expect("a directory");
+    let restore = Arc::new(Restore::open(
+        directory.path().join(RESTORE_FILE),
+        seams(&probe, &clock),
+    ));
+    let gate = Gate::closed();
+    probe.hold_looks_at(&gate);
+
+    restore.created(session(1), Some("/work"));
+    // The mount wakes up after the bound, and says what it holds then.
+    clock.advance(READ_BOUND_MS + 1);
+    gate.release();
+    settled(&restore);
+
+    let listed = entries(&restore);
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].folder, None, "a late answer is not taken");
+}
