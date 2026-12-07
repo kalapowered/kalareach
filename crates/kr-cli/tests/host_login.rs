@@ -1,0 +1,631 @@
+//! The boot choice of the service start and `kr host linger`: what each one writes, runs and
+//! refuses.
+//!
+//! Every case works in a temporary host of its own. The `kr` it starts has one folder as its whole
+//! search path, and that folder holds recording stand-ins for `systemctl`, `loginctl` and `sudo`:
+//! no case reaches a service manager, a login manager or a privilege of the machine it runs on, and
+//! every write of a case lies inside its own folder. A case that needs a first start starts a real
+//! daemon in its own host and ends it through the host's own stop command.
+
+#![cfg(target_os = "linux")]
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use kr_cli::service_manager::{BOOT_SECTION, Keys, boot_refusal};
+use kr_crypto::store::{KeyOwner, StoreKind, open_store, recorded_store_kind, stand_in::Switch};
+use kr_ipc::testing::TempHost;
+
+/// How long one command of a case may run before the case fails and ends it.
+const BOUND: Duration = Duration::from_secs(90);
+
+/// The stand-in for `systemctl --user`: it records the call and answers what a user manager that
+/// loads the unit kr wrote would.
+const SYSTEMCTL: &str = r#"#!/bin/sh
+echo "systemctl $*" >> "@CALLS@"
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --user|--no-pager|--no-ask-password) shift ;;
+    *) break ;;
+  esac
+done
+verb="$1"
+shift
+case "$verb" in
+  show)
+    case "$*" in *--property=Version*) echo 255; exit 0 ;; esac
+    unit="$1"
+    file="@UNITS@/$unit"
+    if [ ! -f "$file" ]; then echo "LoadState=not-found"; exit 0; fi
+    cmd=$(awk '/^ExecStart=/ { sub(/^ExecStart=/, ""); print }' "$file" | tr -d '"')
+    cmd="${cmd#:}"
+    prog="${cmd%% *}"
+    echo "LoadState=loaded"
+    echo "FragmentPath=$file"
+    echo "NeedDaemonReload=no"
+    echo "DropInPaths="
+    echo "Type=exec"
+    echo "ExecStartEx={ path=$prog ; argv[]=$cmd ; flags=no-env-expand ; ignore_errors=no }"
+    exit 0 ;;
+  disable)
+    if [ -f "@UNITS@/$1" ]; then echo "disable saw the unit file" >> "@CALLS@"
+    else echo "disable saw no unit file" >> "@CALLS@"; fi
+    exit 0 ;;
+  daemon-reload|enable) exit 0 ;;
+  *) exit 1 ;;
+esac
+"#;
+
+/// The stand-in for `loginctl`: lingering is a word in a file, and a file can make the system
+/// refuse.
+const LOGINCTL: &str = r#"#!/bin/sh
+echo "loginctl $*" >> "@CALLS@"
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --no-pager|--no-ask-password) shift ;;
+    *) break ;;
+  esac
+done
+case "$1" in
+  show-user) cat "@LINGER@"; exit 0 ;;
+  enable-linger)
+    if [ -f "@REFUSE@" ]; then echo "Interactive authentication required." >&2; exit 1; fi
+    echo yes > "@LINGER@"; exit 0 ;;
+  disable-linger)
+    if [ -f "@REFUSE@" ]; then exit 1; fi
+    echo no > "@LINGER@"; exit 0 ;;
+  *) exit 1 ;;
+esac
+"#;
+
+/// The stand-in for `sudo`: no command of this program may use it, so it records and fails.
+const SUDO: &str = r#"#!/bin/sh
+echo "sudo $*" >> "@CALLS@"
+exit 1
+"#;
+
+/// One temporary host, the folder that is a `kr`'s whole search path, and what the stand-ins keep.
+struct World {
+    host: TempHost,
+    tools: PathBuf,
+    calls: PathBuf,
+    units: PathBuf,
+    linger: PathBuf,
+    refuse: PathBuf,
+    home: PathBuf,
+}
+
+impl World {
+    fn new() -> Self {
+        assert!(
+            std::env::var_os("TMPDIR").is_some(),
+            "a case that starts a kr runs with TMPDIR set"
+        );
+        let host = TempHost::create();
+        let root = host.root().to_path_buf();
+        let world = Self {
+            tools: root.join("tools"),
+            calls: root.join("calls.log"),
+            units: root.join("home/.config/systemd/user"),
+            linger: root.join("linger-setting"),
+            refuse: root.join("linger-refused"),
+            home: root.join("home"),
+            host,
+        };
+        fs::create_dir_all(&world.tools).expect("the tools folder");
+        fs::create_dir_all(&world.home).expect("the home folder");
+        fs::write(&world.linger, "no\n").expect("the lingering setting");
+        for (name, text) in [
+            ("systemctl", SYSTEMCTL),
+            ("loginctl", LOGINCTL),
+            ("sudo", SUDO),
+        ] {
+            let text = text
+                .replace("@CALLS@", &world.calls.display().to_string())
+                .replace("@UNITS@", &world.units.display().to_string())
+                .replace("@LINGER@", &world.linger.display().to_string())
+                .replace("@REFUSE@", &world.refuse.display().to_string());
+            let file = world.tools.join(name);
+            fs::write(&file, text).expect("a stand-in");
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).expect("a mode");
+        }
+        world
+    }
+
+    /// Runs this installation's `kr` in the host, with the tools folder as its whole search path
+    /// and `extra` beside the variables a case gives every command.
+    fn kr(&self, arguments: &[&str], extra: &[(&str, &str)]) -> Done {
+        // The one entry of the search path is the folder of stand-ins, and nothing else.
+        assert_eq!(
+            std::fs::read_dir(&self.tools).expect("the tools").count(),
+            3,
+            "the search path holds the three stand-ins and nothing else"
+        );
+        let mut command = Command::new(env!("CARGO_BIN_EXE_kr"));
+        command
+            .args(arguments)
+            .env_clear()
+            .env("HOME", &self.home)
+            .env("PATH", &self.tools)
+            .env("TMPDIR", std::env::var_os("TMPDIR").expect("TMPDIR is set"))
+            .env(
+                kr_ipc::paths::RUNTIME_DIR_VARIABLE,
+                self.host.paths().runtime_root(),
+            )
+            .env(
+                kr_ipc::paths::STATE_DIR_VARIABLE,
+                self.host.paths().state_root(),
+            );
+        for (name, value) in extra {
+            command.env(name, value);
+        }
+        self.bounded(command)
+    }
+
+    /// Runs `command` with its output in files of the case, not pipes, so that a daemon it starts
+    /// cannot hold a pipe open, and ends it at [`BOUND`].
+    fn bounded(&self, mut command: Command) -> Done {
+        let out = self.host.root().join("out.log");
+        let err = self.host.root().join("err.log");
+        command
+            .stdin(Stdio::null())
+            .stdout(fs::File::create(&out).expect("an output file"))
+            .stderr(fs::File::create(&err).expect("an error file"));
+        let mut child = command.spawn().expect("the command starts");
+        let deadline = Instant::now() + BOUND;
+        let status = loop {
+            match child.try_wait().expect("the command can be waited for") {
+                Some(status) => break status,
+                None if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+                None => {
+                    // This case's own child, not collected yet.
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("a command of the case did not end within its bound");
+                }
+            }
+        };
+        Done {
+            success: status.success(),
+            said: format!(
+                "{}{}",
+                fs::read_to_string(&out).unwrap_or_default(),
+                fs::read_to_string(&err).unwrap_or_default()
+            ),
+        }
+    }
+
+    /// Every call the stand-ins recorded, in order, without the options `kr` always gives.
+    fn calls(&self) -> Vec<String> {
+        fs::read_to_string(&self.calls)
+            .unwrap_or_default()
+            .lines()
+            .map(|line| {
+                line.replace(" --user", "")
+                    .replace(" --no-pager", "")
+                    .replace(" --no-ask-password", "")
+            })
+            .collect()
+    }
+
+    fn called(&self, start: &str) -> usize {
+        self.calls()
+            .iter()
+            .filter(|line| line.starts_with(start))
+            .count()
+    }
+
+    /// The unit file `kr host startup --set service` writes, where it is.
+    fn unit(&self) -> Option<(String, String)> {
+        let entry = fs::read_dir(&self.units).ok()?.flatten().find(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("kr-controller-")
+        })?;
+        Some((
+            entry.file_name().to_string_lossy().into_owned(),
+            fs::read_to_string(entry.path()).expect("the unit"),
+        ))
+    }
+
+    fn secrets(&self) -> PathBuf {
+        self.host.environment().secrets_dir()
+    }
+
+    fn marker(&self) -> PathBuf {
+        self.host.paths().state_root().join("host-linger")
+    }
+
+    /// A real first start of this host: the standalone start is chosen and `kr host restart` starts
+    /// a daemon, which makes the record of where the keys are kept. The returned guard ends the
+    /// daemon through the host's own stop command when the case is over.
+    fn first_start(&self) -> Daemon<'_> {
+        let chosen = self.kr(&["host", "startup", "--set", "standalone"], &[]);
+        assert!(
+            chosen.success,
+            "the standalone start is chosen: {}",
+            chosen.said
+        );
+        let daemon = Daemon { world: self };
+        let started = self.kr(&["host", "restart"], &[]);
+        assert!(started.success, "the daemon starts: {}", started.said);
+        daemon
+    }
+}
+
+/// What a command of a case came to.
+struct Done {
+    success: bool,
+    said: String,
+}
+
+/// A daemon that a case started in its own host, ended by the host's own stop command.
+struct Daemon<'a> {
+    world: &'a World,
+}
+
+impl Drop for Daemon<'_> {
+    fn drop(&mut self) {
+        let _ = self.world.kr(&["host", "stop"], &[]);
+    }
+}
+
+fn uid() -> u32 {
+    kr_ipc::paths::current_uid()
+}
+
+/// Ends the case's premise check: a real first start recorded the directory, or, on a machine
+/// whose first start finds a keyring, the keyring.
+fn recorded(world: &World) -> Option<StoreKind> {
+    recorded_store_kind(&world.secrets()).expect("a readable record")
+}
+
+#[test]
+fn a_plain_service_start_has_no_install_section_and_enables_nothing() {
+    let world = World::new();
+    let done = world.kr(&["host", "startup", "--set", "service"], &[]);
+    assert!(done.success, "the service start is chosen: {}", done.said);
+    let (_, unit) = world.unit().expect("the unit is written");
+    assert!(
+        !unit.contains("[Install]"),
+        "the plain unit has no install section"
+    );
+    assert!(!unit.ends_with(BOOT_SECTION));
+    assert_eq!(world.called("systemctl enable"), 0, "nothing is enabled");
+}
+
+#[test]
+fn the_boot_choice_is_refused_before_any_write_where_the_first_start_left_no_record() {
+    let world = World::new();
+    assert_eq!(recorded(&world), None, "a fresh host has chosen nothing");
+    let done = world.kr(&["host", "startup", "--set", "service", "--boot"], &[]);
+    assert!(!done.success, "no record, no boot start: {}", done.said);
+    assert!(world.unit().is_none(), "no unit was written");
+    assert!(
+        !world
+            .host
+            .environment()
+            .state_dir()
+            .join("controller-service.json")
+            .exists(),
+        "no record of a service definition was made"
+    );
+    assert!(world.calls().is_empty(), "no outside tool was started");
+}
+
+#[test]
+fn a_host_that_keeps_its_keys_in_the_keyring_gets_no_boot_start() {
+    let world = World::new();
+    // The choice is made by the library's own selection, as a first start makes it, with the
+    // keyring standing open for the length of the call.
+    {
+        let switch = Switch::take("kalareach-host-login-case");
+        let _open = switch.opens();
+        let opened = open_store(
+            "kalareach-host-login-case",
+            &world.secrets(),
+            KeyOwner::Host,
+        )
+        .expect("the first start's selection");
+        assert_eq!(opened.kind, StoreKind::Platform);
+    }
+    assert_eq!(recorded(&world), Some(StoreKind::Platform));
+    let done = world.kr(&["host", "startup", "--set", "service", "--boot"], &[]);
+    assert!(
+        !done.success,
+        "a keyring host has no boot start: {}",
+        done.said
+    );
+    assert!(world.unit().is_none(), "no unit was written");
+    assert!(world.calls().is_empty(), "no outside tool was started");
+}
+
+#[test]
+fn a_host_whose_first_start_chose_the_directory_gets_the_install_section_and_one_enable() {
+    let world = World::new();
+    let _daemon = world.first_start();
+    if recorded(&world) != Some(StoreKind::FileFallback) {
+        // This machine's first start found a keyring: the boot start is refused there, as the
+        // other case shows.
+        let done = world.kr(&["host", "startup", "--set", "service", "--boot"], &[]);
+        assert!(!done.success);
+        return;
+    }
+    let plain = world.kr(&["host", "startup", "--set", "service"], &[]);
+    assert!(plain.success, "{}", plain.said);
+    let (name, before) = world.unit().expect("the plain unit");
+    assert!(!before.contains("[Install]"));
+    let boot = world.kr(&["host", "startup", "--set", "service", "--boot"], &[]);
+    assert!(boot.success, "the boot choice is made: {}", boot.said);
+    let (_, after) = world.unit().expect("the boot unit");
+    assert_eq!(
+        after,
+        format!("{before}{BOOT_SECTION}"),
+        "the boot unit is the plain one and the fixed section"
+    );
+    assert_eq!(
+        world.called(&format!("systemctl enable {name}")),
+        1,
+        "one enable, by the unit's own name: {:?}",
+        world.calls()
+    );
+}
+
+#[test]
+fn the_unit_holds_only_fixed_words_and_the_programs_stable_path() {
+    let world = World::new();
+    let _daemon = world.first_start();
+    if recorded(&world) != Some(StoreKind::FileFallback) {
+        return;
+    }
+    let plain = world.kr(&["host", "startup", "--set", "service"], &[]);
+    assert!(plain.success, "{}", plain.said);
+    let (_, before) = world.unit().expect("the plain unit");
+    // Words that a person's environment offers are not taken into the unit.
+    let poisoned = [
+        ("KR_BOOT_TARGET", "evil.target"),
+        ("WANTED_BY", "evil.target"),
+        ("SYSTEMD_WANTED_BY", "evil.target"),
+        ("DEFAULT_TARGET", "evil.target"),
+    ];
+    let boot = world.kr(
+        &["host", "startup", "--set", "service", "--boot"],
+        &poisoned,
+    );
+    assert!(boot.success, "{}", boot.said);
+    let (_, after) = world.unit().expect("the boot unit");
+    assert_eq!(after, format!("{before}{BOOT_SECTION}"));
+    assert!(!after.contains("evil"));
+    assert!(after.ends_with("[Install]\nWantedBy=default.target\n"));
+    let program = fs::canonicalize(env!("CARGO_BIN_EXE_kr"))
+        .expect("the program")
+        .with_file_name("kr-controller");
+    assert!(
+        after.contains(&format!("\":{}\"", program.display())),
+        "the daemon is named by its stable path: {after}"
+    );
+}
+
+#[test]
+fn boot_is_refused_for_root_for_a_keyring_and_off_linux_before_anything_is_written() {
+    assert!(boot_refusal(0, true, Keys::Directory).is_some(), "root");
+    assert!(
+        boot_refusal(1000, true, Keys::Keyring).is_some(),
+        "a keyring"
+    );
+    assert!(
+        boot_refusal(1000, true, Keys::NotChosen).is_some(),
+        "no record"
+    );
+    assert!(
+        boot_refusal(1000, true, Keys::Unreadable).is_some(),
+        "a damaged record"
+    );
+    assert!(
+        boot_refusal(1000, false, Keys::Directory).is_some(),
+        "not Linux"
+    );
+    assert!(
+        boot_refusal(1000, true, Keys::Directory).is_none(),
+        "an own user on the directory store may choose it"
+    );
+}
+
+#[test]
+fn the_boot_choice_goes_only_with_the_service_start() {
+    let world = World::new();
+    let alone = world.kr(&["host", "startup", "--boot"], &[]);
+    assert!(!alone.success, "{}", alone.said);
+    let standalone = world.kr(&["host", "startup", "--set", "standalone", "--boot"], &[]);
+    assert!(!standalone.success, "{}", standalone.said);
+    assert!(world.unit().is_none());
+    assert!(world.calls().is_empty());
+}
+
+#[test]
+fn clear_takes_the_enable_back_while_the_unit_stands() {
+    let world = World::new();
+    let _daemon = world.first_start();
+    if recorded(&world) != Some(StoreKind::FileFallback) {
+        return;
+    }
+    let boot = world.kr(&["host", "startup", "--set", "service", "--boot"], &[]);
+    assert!(boot.success, "{}", boot.said);
+    let (name, _) = world.unit().expect("the boot unit");
+    let cleared = world.kr(&["host", "startup", "--clear"], &[]);
+    assert!(cleared.success, "{}", cleared.said);
+    let calls = world.calls();
+    assert!(
+        calls.contains(&format!("systemctl disable {name}")),
+        "the enable is taken back: {calls:?}"
+    );
+    assert!(
+        calls.contains(&"disable saw the unit file".to_owned()),
+        "while the unit file still stood: {calls:?}"
+    );
+    assert!(world.unit().is_none(), "the unit is removed afterwards");
+}
+
+#[test]
+fn clear_disables_only_what_the_record_holds() {
+    // A plain definition: nothing was enabled, so nothing is taken back.
+    let world = World::new();
+    let plain = world.kr(&["host", "startup", "--set", "service"], &[]);
+    assert!(plain.success, "{}", plain.said);
+    let cleared = world.kr(&["host", "startup", "--clear"], &[]);
+    assert!(cleared.success, "{}", cleared.said);
+    assert_eq!(world.called("systemctl disable"), 0, "{:?}", world.calls());
+    assert!(world.unit().is_none());
+
+    // A boot definition that someone changed since kr wrote it: it is no longer kr's, and its
+    // enable stays as it is.
+    let world = World::new();
+    let _daemon = world.first_start();
+    if recorded(&world) != Some(StoreKind::FileFallback) {
+        return;
+    }
+    let boot = world.kr(&["host", "startup", "--set", "service", "--boot"], &[]);
+    assert!(boot.success, "{}", boot.said);
+    let (name, text) = world.unit().expect("the boot unit");
+    fs::write(
+        world.units.join(&name),
+        format!("{text}# changed by hand\n"),
+    )
+    .expect("a change");
+    let cleared = world.kr(&["host", "startup", "--clear"], &[]);
+    assert!(cleared.success, "{}", cleared.said);
+    assert_eq!(world.called("systemctl disable"), 0, "{:?}", world.calls());
+    assert!(world.units.join(&name).exists(), "the changed file is left");
+}
+
+#[test]
+fn a_plain_choice_over_a_boot_unit_takes_the_enable_back_first() {
+    let world = World::new();
+    let _daemon = world.first_start();
+    if recorded(&world) != Some(StoreKind::FileFallback) {
+        return;
+    }
+    let boot = world.kr(&["host", "startup", "--set", "service", "--boot"], &[]);
+    assert!(boot.success, "{}", boot.said);
+    let (name, _) = world.unit().expect("the boot unit");
+    let plain = world.kr(&["host", "startup", "--set", "service"], &[]);
+    assert!(plain.success, "{}", plain.said);
+    let (_, text) = world.unit().expect("the plain unit");
+    assert!(!text.contains("[Install]"));
+    assert_eq!(world.called(&format!("systemctl disable {name}")), 1);
+}
+
+#[test]
+fn lingering_is_read_first_and_turned_on_without_sudo_and_recorded() {
+    let world = World::new();
+    let done = world.kr(&["host", "linger", "--enable"], &[]);
+    assert!(done.success, "{}", done.said);
+    let calls = world.calls();
+    let number = uid();
+    assert_eq!(
+        calls.first().map(String::as_str),
+        Some(format!("loginctl show-user {number} --property=Linger --value").as_str()),
+        "the present value is read first: {calls:?}"
+    );
+    assert!(
+        calls.contains(&format!("loginctl enable-linger {number}")),
+        "{calls:?}"
+    );
+    assert_eq!(world.called("sudo"), 0, "no call used sudo: {calls:?}");
+    assert!(world.marker().exists(), "the change is recorded");
+    assert_eq!(
+        fs::read_to_string(&world.linger).expect("a setting").trim(),
+        "yes"
+    );
+}
+
+#[test]
+fn lingering_that_was_already_on_is_left_alone_and_not_recorded() {
+    let world = World::new();
+    fs::write(&world.linger, "yes\n").expect("the setting");
+    let done = world.kr(&["host", "linger", "--enable"], &[]);
+    assert!(done.success, "{}", done.said);
+    assert_eq!(
+        world.called("loginctl enable-linger"),
+        0,
+        "{:?}",
+        world.calls()
+    );
+    assert!(
+        !world.marker().exists(),
+        "a change kr did not make is not recorded"
+    );
+}
+
+#[test]
+fn a_refusal_by_the_system_changes_nothing_and_names_the_administrators_command() {
+    let world = World::new();
+    fs::write(&world.refuse, "").expect("the refusal");
+    let done = world.kr(&["host", "linger", "--enable"], &[]);
+    assert!(!done.success, "the system refused: {}", done.said);
+    assert!(
+        done.said
+            .contains(&format!("sudo loginctl enable-linger {}", uid())),
+        "the administrator's command is printed: {}",
+        done.said
+    );
+    assert!(!world.marker().exists());
+    assert_eq!(
+        fs::read_to_string(&world.linger).expect("a setting").trim(),
+        "no"
+    );
+    assert_eq!(world.called("sudo"), 0, "this command never runs sudo");
+}
+
+#[test]
+fn disable_turns_off_only_what_this_command_turned_on() {
+    // No record of this command's own change: nothing is changed and the plain command is shown.
+    let world = World::new();
+    fs::write(&world.linger, "yes\n").expect("the setting");
+    let done = world.kr(&["host", "linger", "--disable"], &[]);
+    assert!(done.success, "{}", done.said);
+    assert_eq!(
+        world.called("loginctl disable-linger"),
+        0,
+        "{:?}",
+        world.calls()
+    );
+    assert_eq!(
+        fs::read_to_string(&world.linger).expect("a setting").trim(),
+        "yes"
+    );
+    assert!(
+        done.said
+            .contains(&format!("loginctl disable-linger {}", uid())),
+        "{}",
+        done.said
+    );
+
+    // After this command's own change: it is taken back and the record goes.
+    let world = World::new();
+    let on = world.kr(&["host", "linger", "--enable"], &[]);
+    assert!(on.success, "{}", on.said);
+    let off = world.kr(&["host", "linger", "--disable"], &[]);
+    assert!(off.success, "{}", off.said);
+    assert_eq!(
+        world.called("loginctl disable-linger"),
+        1,
+        "{:?}",
+        world.calls()
+    );
+    assert!(!world.marker().exists());
+    assert_eq!(
+        fs::read_to_string(&world.linger).expect("a setting").trim(),
+        "no"
+    );
+}
+
+#[test]
+fn lingering_is_for_the_own_user_and_never_for_root() {
+    assert!(kr_cli::linger::refusal(0).is_some());
+    assert!(kr_cli::linger::refusal(1000).is_none());
+}

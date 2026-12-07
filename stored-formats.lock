@@ -1307,6 +1307,14 @@
     },
     {
       "scope": "state_root",
+      "path": "host-linger",
+      "reason": "a marker that `kr host linger --enable` turned lingering on for the user, which `kr host linger --disable` reads before it turns it off; a file with one fixed line, and a reader that finds it absent or unreadable takes it as not there",
+      "children": [],
+      "opaque": false,
+      "databases": false
+    },
+    {
+      "scope": "state_root",
       "path": "kept-answers",
       "reason": "the lock a write of a kept answer or of its record of sends holds from reading what it replaces until the new one is in place; empty",
       "children": [
