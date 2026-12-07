@@ -337,17 +337,19 @@ function SavedCommandsPage({ surface }: { readonly surface: Surface }): ReactNod
           </p>
         ) : (
           <Group>
-            {saved.list.commands.map((command) => (
-              <div
-                key={command.label}
-                className="ms-command"
-                data-label={command.label}
-                style={{ minBlockSize: minimumTarget(surface) }}
-              >
-                <span className="ms-row-title">{command.label}</span>
-                <code>{[command.program, ...command.arguments].map((word) => `"${word}"`).join(' ')}</code>
-              </div>
-            ))}
+            <ul className="ms-list" data-testid="launch-commands-list">
+              {saved.list.commands.map((command) => (
+                <li
+                  key={command.label}
+                  className="ms-command"
+                  data-label={command.label}
+                  style={{ minBlockSize: minimumTarget(surface) }}
+                >
+                  <span className="ms-row-title">{command.label}</span>
+                  <code>{[command.program, ...command.arguments].map((word) => `"${word}"`).join(' ')}</code>
+                </li>
+              ))}
+            </ul>
           </Group>
         )
       ) : null}
