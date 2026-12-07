@@ -211,11 +211,12 @@ export function QuestionRequests({
   // A send that did not end in an answer taken here: the question is no longer the person's own
   // answer, and a read that found it gone meanwhile had left it unsaid, so how it ended is said now.
   const notAnsweredHere = (question: Question, mayHaveArrived = false) => {
-    // The host took no answer, so the question can be answered again. A failure the host could not
-    // account for may have carried it: the question stays locked, and a read that finds it gone is
-    // not taken to be another's answer.
-    if (mayHaveArrived) {
-      pin?.settled(question.question_id, 'unsure')
+    // The host took no answer, so the question can be answered again. On the phone's sheet a failure
+    // the host could not account for may have carried it: the question stays locked, and a read that
+    // finds it gone is not taken to be another's answer. The page of every question closes it as it
+    // always did.
+    if (mayHaveArrived && pin !== undefined) {
+      pin.settled(question.question_id, 'unsure')
       return
     }
     pin?.unlock(question.question_id)
