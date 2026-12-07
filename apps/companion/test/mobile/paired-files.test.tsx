@@ -85,13 +85,13 @@ async function open(
   const person = userEvent.setup({ applyAccept: false })
   await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
   await person.click(await screen.findByRole('button', { name: /Session 1/ }))
-  await screen.findByRole('group', { name: 'Add an attachment' })
+  await screen.findByRole('group', { name: 'Add an attachment', hidden: true })
   if (shared.drafts === null) throw new Error('the draft store was not read')
   return { controls, person, port, drafts: shared.drafts }
 }
 
 function filesInput(): HTMLInputElement {
-  const group = screen.getByRole('group', { name: 'Add an attachment' })
+  const group = screen.getByRole('group', { name: 'Add an attachment', hidden: true })
   const input = [...(group.parentElement?.querySelectorAll<HTMLInputElement>('input[type="file"]') ?? [])].find(
     (each) => each.getAttribute('accept') === '*/*'
   )
@@ -417,7 +417,7 @@ describe('a file picked on a phone paired with a host', () => {
       // Leaving the session ends its screen and opening it makes a new one; the first file goes on.
       await person.click(screen.getByRole('button', { name: 'Back to sessions' }))
       await person.click(await screen.findByRole('button', { name: /Session 1/ }))
-      await screen.findByRole('group', { name: 'Add an attachment' })
+      await screen.findByRole('group', { name: 'Add an attachment', hidden: true })
       await pick(person, 'two.pdf', 4)
       await screen.findByText('two.pdf')
       expect(readNames(reading)).toEqual(['one.pdf'])
@@ -801,9 +801,10 @@ describe('what the picker offers on a paired host', () => {
     const person = userEvent.setup({ applyAccept: false })
     await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
     await person.click(await screen.findByRole('button', { name: /Session 1/ }))
-    const group = await screen.findByRole('group', { name: 'Add an attachment' })
+    const group = await screen.findByRole('group', { name: 'Add an attachment', hidden: true })
     expect(await screen.findByTestId('attach-reason')).toHaveTextContent(words.NO_RIGHT_TO_SEND)
-    for (const button of within(group).getAllByRole('button')) expect(button).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Attach a photo or file' })).toBeDisabled()
+    for (const button of within(group).getAllByRole('button', { hidden: true })) expect(button).toBeDisabled()
   })
 })
 
