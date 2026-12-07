@@ -493,6 +493,8 @@ pub struct WorkerService {
     /// What this session's application is doing: the worker's own account of what holds the
     /// terminal and what its agents are waiting for.
     application: Arc<crate::application::Producer>,
+    /// What the agents of this session have told it, through their hooks, that they are doing.
+    signals: crate::signals::Signals,
     /// The wall clock the application's approvals are measured against, which a test can move.
     #[cfg(feature = "testing")]
     deadline_clock: crate::application::DeadlineClock,
@@ -1567,6 +1569,7 @@ impl WorkerService {
             attention_reader: Mutex::new(None),
             journal_changes,
             application,
+            signals: crate::signals::Signals::default(),
             #[cfg(feature = "testing")]
             deadline_clock,
             #[cfg(feature = "testing")]
@@ -10732,6 +10735,23 @@ impl WorkerService {
                 Self::bound_source(state)?;
                 Ok(())
             }
+            // A caller found outside the session, or whose place cannot be read, is refused here,
+            // before anything is recorded. Whether the caller is near enough to the foreground
+            // program to change a record is decided when the signal is applied, and a caller that
+            // is not changes nothing and raises nothing.
+            Method::AgentSignalSet => {
+                let params: kr_protocol::signal::AgentSignalSetParams = parse(&mutation.params)?;
+                Self::check_session(session, params.session_id)?;
+                if !params.is_well_formed() {
+                    return Err(WorkerError::PreconditionFailed {
+                        detail: "a signal carries a key when it blocks or clears a wait, and \
+                                 never otherwise"
+                            .to_owned(),
+                    });
+                }
+                Self::bound_source(state)?;
+                Ok(())
+            }
             // The answering surface needs `question.respond` and nothing else, so what is decided
             // here is reach, never view: a question this caller's history does not reach, and
             // that its grant does not name while it is open, is refused as one the session does
@@ -12688,6 +12708,74 @@ impl WorkerService {
         }
     }
 
+    /// Applies one agent signal from a caller the worker found inside this session, and journals
+    /// what changed.
+    ///
+    /// The signal counts only when the process that started the hook, through at most one shell,
+    /// is the session's foreground program or a direct child of it. Any other signal changes no
+    /// record and raises nothing, and the answer says only that it was ignored, never why. Records
+    /// whose program no longer holds the foreground end first.
+    #[cfg(unix)]
+    fn apply_signal(
+        &self,
+        session: &mut Session,
+        caller: &kr_protocol::identity::ProcessStartIdentity,
+        params: &kr_protocol::signal::AgentSignalSetParams,
+    ) -> kr_protocol::signal::AgentSignalOutcome {
+        use kr_protocol::signal::AgentSignalOutcome;
+        let now_ms = kr_ipc::now_ms().get();
+        let program = session
+            .foreground()
+            .as_ref()
+            .and_then(crate::application::leader_of)
+            .and_then(|leader| kr_ipc::identity::process_start_identity(leader).ok());
+        let mut notices = self.signals.sweep(now_ms, program.as_ref());
+        let counted = program.as_ref().is_some_and(|program| {
+            crate::signals::counts(&crate::signals::Kernel, caller, program)
+        });
+        if let (true, Some(program)) = (counted, program.as_ref()) {
+            let product = self
+                .application
+                .application()
+                .name
+                .as_deref()
+                .and_then(crate::signals::product_of);
+            notices.extend(self.signals.apply(
+                now_ms,
+                program,
+                product,
+                params.source,
+                params.state,
+                params.key.0,
+            ));
+        }
+        let queue = session.notices();
+        for notice in notices {
+            let stamp = Some(self.order_clock.stamp());
+            queue.push(
+                kr_protocol::attention::SessionEventNotice::AgentSignal(notice),
+                stamp,
+            );
+        }
+        self.application.observe_signals(self.signals.evidence());
+        if counted {
+            AgentSignalOutcome::Applied
+        } else {
+            AgentSignalOutcome::Ignored
+        }
+    }
+
+    /// A platform that reads no foreground program counts no signal.
+    #[cfg(not(unix))]
+    fn apply_signal(
+        &self,
+        _session: &mut Session,
+        _caller: &kr_protocol::identity::ProcessStartIdentity,
+        _params: &kr_protocol::signal::AgentSignalSetParams,
+    ) -> kr_protocol::signal::AgentSignalOutcome {
+        kr_protocol::signal::AgentSignalOutcome::Ignored
+    }
+
     /// Binds the caller on this connection to this session, for a source-side question method.
     fn bind_source(&self, state: &ConnectionState) -> Result<crate::questions::VerifiedSource> {
         Ok(self.bind_caller(state).source()?)
@@ -12717,6 +12805,7 @@ impl WorkerService {
             Method::QuestionCreate
                 | Method::QuestionCancelOwn
                 | Method::AlertCreate
+                | Method::AgentSignalSet
                 | Method::SessionExternalStart
         )
     }
@@ -13246,6 +13335,15 @@ impl WorkerService {
                     .questions
                     .alert(&source, &params, self.question_clock())?;
                 Ok((encode(&result)?, AfterEffect::None))
+            }
+            Method::AgentSignalSet => {
+                let params: kr_protocol::signal::AgentSignalSetParams = parse(params)?;
+                let source = Self::bound_source(state)?;
+                let outcome = self.apply_signal(session, &source.process, &params);
+                Ok((
+                    encode(&kr_protocol::signal::AgentSignalSetResult { outcome })?,
+                    AfterEffect::None,
+                ))
             }
             // The answering surface. It needs no caller token: what admits it is the actor the
             // host verified and the rights that actor holds for this session, which is exactly why
