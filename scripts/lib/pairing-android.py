@@ -1455,7 +1455,7 @@ def pair_by_scan(phone: Phone,directory: Path, picture: str, port: str, shot: st
         phone.press("Pair")
         outcome = phone.wait(
             lambda each: each == "Verification value"
-            or each.startswith("The invitation did not work")
+            or each.startswith("The code did not work")
             or each == "Pairing did not finish",
             "the value or a refusal",
             90,

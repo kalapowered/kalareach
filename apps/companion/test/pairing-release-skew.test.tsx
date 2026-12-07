@@ -83,14 +83,14 @@ function expectNoWordOfPurchase(said: string): void {
 
 describe('a pairing that the managed relay refused because it does not support this version', () => {
   // KR-REQ-17.46
-  it('says the managed relay does not support this version and to update on this device, with no wait', async () => {
+  it('says this version cannot pair and to update on this phone, with no wait', async () => {
     const { controls } = start()
     await screen.findByLabelText('Pairing code')
     attempt(controls, skew({ alternatives: OWN_PATHS }))
     const said = await sentence()
-    expect(said).toContain('The managed relay does not support this version of KalaReach')
-    expect(said).toContain('Update KalaReach on this device')
-    expect(said).toContain('then try again')
+    expect(said).toContain('This version of KalaReach cannot pair right now')
+    expect(said).toContain('Update KalaReach on this phone')
+    expect(said).toContain('or try again later')
     expect(said).not.toContain('can no longer be used')
     expectNoWait(said)
     expect(screen.getByTestId('failure-action').textContent).toBe('Try again')
@@ -116,15 +116,15 @@ describe('a pairing that the managed relay refused because it does not support t
   })
 
   // KR-REQ-17.46: the host locked the invitation before the attempt failed.
-  it('says the invitation can no longer be used when it is spent, and offers to start again', async () => {
+  it('says the code can no longer be used when it is spent, and offers to start again', async () => {
     const { controls } = start()
     await screen.findByLabelText('Pairing code')
     attempt(controls, skew({ alternatives: OWN_PATHS, invitation_spent: true }))
     const said = await sentence()
-    expect(said).toContain('The managed relay does not support this version of KalaReach')
-    expect(said).toContain('Update KalaReach on this device')
-    expect(said).toContain('This invitation can no longer be used')
-    expect(said).toContain('ask the host for a new invitation')
+    expect(said).toContain('This version of KalaReach cannot pair right now')
+    expect(said).toContain('Update KalaReach on this phone')
+    expect(said).toContain('This code can no longer be used')
+    expect(said).toContain('ask your computer for a new code')
     expect(said).not.toContain('try again')
     expectNoWait(said)
     expect(screen.getByTestId('failure-action').textContent).toBe('Start again')
@@ -141,7 +141,7 @@ describe('a pairing that the managed relay refused because it does not support t
 
     attempt(controls, skew({ alternatives: OWN_PATHS }, 'direct'))
     const said = await sentence()
-    expect(said).toContain('The managed relay does not support this version of KalaReach')
+    expect(said).toContain('This version of KalaReach cannot pair right now')
     expect(said).toBe(inCode)
     expect(screen.getByTestId('failure-action').textContent).toBe('Paste again')
 

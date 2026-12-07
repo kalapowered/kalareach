@@ -38,12 +38,12 @@ function failing(failure: PairingFailure, mode: 'code' | 'direct' = 'code'): Att
 
 /** The ruled sentence for a failure for want of capacity. */
 function capacity(wait: string): string {
-  return `The managed relay could not take this pairing now. Try again in about ${wait}, or bring this device onto the host's network.`
+  return `Pairing is busy right now. Try again in about ${wait}, or put this phone on your computer's network.`
 }
 
 /** The ruled sentence for a fault of the managed relay service. */
 function fault(wait: string): string {
-  return `The managed relay service could not admit this pairing now. This is not a fault of the host. Try again in about ${wait}, or bring this device onto the host's network.`
+  return `Pairing is not working right now. Try again in about ${wait}, or put this phone on your computer's network.`
 }
 
 const PATHS = [
@@ -155,7 +155,7 @@ describe('a pairing that the managed relay could not take', () => {
     await screen.findByLabelText('Pairing code')
     attempt(controls, failing({ kind: 'host_unreachable', tries_left: 2 }))
     expect((await screen.findByTestId('failure-sentence')).textContent).toBe(
-      "The host could not be reached. Check that this device is on the host's network, or that the host is online. 2 tries left on this device."
+      'Could not reach your computer. Check that this phone is on its network, or that the computer is online. 2 tries left.'
     )
     expect(screen.queryByTestId('failure-alternatives')).toBeNull()
   })
@@ -168,7 +168,7 @@ describe('a pairing that the managed relay could not take', () => {
       failing({ kind: 'relay_capacity', tries_left: 3, retry_after_seconds: 45, alternatives: [PATHS[0] ?? ''] })
     )
     expect((await screen.findByTestId('failure-sentence')).textContent).toBe(
-      `${capacity('45 seconds')} 3 tries left on this device.`
+      `${capacity('45 seconds')} 3 tries left.`
     )
     expect(listed()?.paths).toEqual([PATHS[0]])
   })

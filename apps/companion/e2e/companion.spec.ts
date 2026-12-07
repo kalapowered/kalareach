@@ -3793,7 +3793,7 @@ test.describe('pairing', () => {
       })
     })
     await page.getByTestId('paste-invitation').click()
-    await expect(page.getByTestId('paste-failure')).toHaveText('That is not a KalaReach invitation.')
+    await expect(page.getByTestId('paste-failure')).toHaveText('That is not a KalaReach code.')
     await page.screenshot({ path: shot('pairing-10.17'), fullPage: true })
   })
 
