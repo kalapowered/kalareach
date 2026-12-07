@@ -53,6 +53,8 @@ for (const scheme of ['light', 'dark'] as const) {
     await page.setViewportSize({ width: 390, height: 844 })
     await openPlace(page, 'attention')
     await page.evaluate(() => {
+      // The connection is to the computer in use, so its card draws the connection's facts.
+      window.krTestHost?.setHostInUse({ kind: 'paired', reference: 'studio-reference', name: 'Studio Mac' })
       window.krTestHost?.setPairing({
         hosts: [
           {
@@ -137,6 +139,7 @@ for (const surface of ['ios', 'android'] as const) {
         grant_expires_at_ms: null,
         in_contact: inUse
       })
+      window.krTestHost?.setHostInUse({ kind: 'paired', reference: 'studio-reference', name: 'Studio Mac' })
       window.krTestHost?.setPairing({
         hosts: [
           host('studio-reference', 'Studio Mac', true, '3fa9-1c07-b2e4-77ab'),
