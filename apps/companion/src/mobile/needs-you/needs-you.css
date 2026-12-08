@@ -503,7 +503,9 @@ li:has(> .nu-line) {
 
 /* The safety sentence is the first part of the block. It is the block's own child (its place is a
    wrapper that draws no box), so it sticks inside the block at the top edge of what is seen, under the
-   grip, while any answer of the block is in view, and goes by with the block after that. */
+   grip, while any answer of the block is in view, and goes by with the block after that. The space under
+   its words is the sentence's own padding and not a margin, so the background covers it and nothing of
+   the request that scrolls under the stuck sentence shows between it and the first answer. */
 .nu-foot-lead {
   display: contents;
 }
@@ -512,8 +514,8 @@ li:has(> .nu-line) {
   position: sticky;
   inset-block-start: var(--nu-grip);
   z-index: 1;
-  margin: 0 0 var(--gap-3);
-  padding-block: 4px;
+  margin: 0;
+  padding-block: 4px calc(4px + var(--gap-3));
   background: var(--raised);
 }
 
