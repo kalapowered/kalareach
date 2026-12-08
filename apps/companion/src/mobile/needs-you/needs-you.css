@@ -453,8 +453,10 @@ li:has(> .nu-line) {
    height, which the sheet's measure keeps in `--nu-block`, so that control rests above the block. The
    sheet itself has no scroll padding at its end: a control of the block is in view where it stands, and
    focus on it moves nothing. Where the block is the last part of the scroll, nothing lies over the scroll
-   and there is no margin. */
-.sheet:has(.nu-sheet[data-fit='fits'])
+   and there is no margin. Nor is there one while a software keyboard is up (`data-keyboard`, the mark that
+   the sheet's own code sets from the measure that it already keeps): there the sheet itself brings the
+   caret's line and Send answer into view, and two scrolls must not both move the sheet. */
+.sheet:has(.nu-sheet[data-fit='fits']:not([data-keyboard='up']))
   > .dialog-body
   :is(button, input, select, textarea, summary, a[href], [tabindex]:not([tabindex='-1']), [contenteditable='true']) {
   scroll-margin-block-end: var(--nu-block, 0px);
