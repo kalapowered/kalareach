@@ -20,6 +20,11 @@ pub const MAX_ENTRIES: usize = 4 * kr_protocol::limits::DEFAULT_MAX_SESSIONS_PER
 /// absolute or holds a control character is not kept, and its entry says the folder is unknown.
 pub const MAX_PATH_BYTES: usize = 4096;
 
+/// The longest value of a boot's identity that the list keeps, in bytes. The hosts' own values are
+/// a sixteen-byte count and the text of a boot identifier (thirty-six bytes); a list that holds a
+/// longer one was not written by this host.
+pub const MAX_BOOT_VALUE_BYTES: usize = 64;
+
 /// The most one entry takes in the file: a path in which every byte is escaped, and the other
 /// members with their longest values.
 const ENTRY_BYTES: usize = 2 * MAX_PATH_BYTES + 512;
@@ -63,12 +68,21 @@ impl Folder {
         self.volume.is_some() && self.file_id.is_some()
     }
 
-    fn valid(&self) -> bool {
-        path_is_kept(&self.path)
-            && self
-                .volume
-                .as_deref()
-                .is_none_or(|volume| kr_ipc::volume::VolumeId::new(volume).is_some())
+    /// Checks the folder as a list keeps it, and puts the volume's identity in the form that was
+    /// checked (trimmed, in lower case), so that the text kept is the text that passed. Says
+    /// whether the folder is one this list keeps.
+    fn check(&mut self) -> bool {
+        if !path_is_kept(&self.path) {
+            return false;
+        }
+        let Some(volume) = self.volume.as_deref() else {
+            return true;
+        };
+        let Some(checked) = kr_ipc::volume::VolumeId::new(volume) else {
+            return false;
+        };
+        self.volume = Some(checked.as_str().to_owned());
+        true
     }
 }
 
@@ -158,7 +172,7 @@ impl List {
                 "the file is larger than a list this host writes".to_owned(),
             ));
         }
-        let list: Self = match serde_json::from_slice(bytes) {
+        let mut list: Self = match serde_json::from_slice(bytes) {
             Ok(list) => list,
             Err(error) => {
                 let message = error.to_string();
@@ -187,12 +201,21 @@ impl List {
                 "the file has more entries than a list holds".to_owned(),
             ));
         }
+        if list
+            .boot
+            .as_ref()
+            .is_some_and(|boot| boot.value.len() > MAX_BOOT_VALUE_BYTES)
+        {
+            return Err(unusable(
+                "the boot's identity is longer than this host makes one".to_owned(),
+            ));
+        }
         let mut seen = std::collections::BTreeSet::new();
-        for entry in &list.entries {
+        for entry in &mut list.entries {
             if !seen.insert(entry.session_id) {
                 return Err(unusable("a session is on the list twice".to_owned()));
             }
-            if entry.folder.as_ref().is_some_and(|folder| !folder.valid()) {
+            if entry.folder.as_mut().is_some_and(|folder| !folder.check()) {
                 return Err(unusable(
                     "an entry has a folder that this host would not keep".to_owned(),
                 ));
