@@ -938,7 +938,10 @@ async function failReads(page: Page, rule: Rule, failing: boolean): Promise<void
   )
 }
 
-/** The held request ends: the host no longer lists it (a question is answered elsewhere). */
+/**
+ * The held request ends: the host no longer lists it (a question is answered elsewhere). An approval is kept, with
+ * its place in the list, for `bringBackTheHeldRequest`.
+ */
 const endTheHeldRequest = (page: Page, rule: Rule) =>
   page.evaluate(
     ({ asked, session }) => {
@@ -951,10 +954,20 @@ const endTheHeldRequest = (page: Page, rule: Rule) =>
       const resources = window.krTestHost?.records.agentOf(session).resources as unknown as PendingResource[] | undefined
       const at = resources?.findIndex((each) => each.kind === 'approval' && each.state === 'pending') ?? -1
       if (resources === undefined || at < 0) throw new Error('the session holds no approval')
-      resources.splice(at, 1)
+      const [removed] = resources.splice(at, 1)
+      Object.assign(window, { endedRequest: { at, removed } })
     },
     { asked: rule, session: SESSION_MAIN }
   )
+
+/** The approval that `endTheHeldRequest` took out is listed again, at the place it had: the same request, back. */
+const bringBackTheHeldRequest = (page: Page) =>
+  page.evaluate((session) => {
+    const kept = (window as unknown as { endedRequest?: { at: number; removed: PendingResource } }).endedRequest
+    const resources = window.krTestHost?.records.agentOf(session).resources as unknown as PendingResource[] | undefined
+    if (kept === undefined || resources === undefined) throw new Error('no approval was taken out of the host')
+    resources.splice(kept.at, 0, kept.removed)
+  }, SESSION_MAIN)
 
 /**
  * What a person sees of the block that commits: the form, the block's rectangle, and each answer's rectangle and
@@ -1317,6 +1330,34 @@ test('an unreadable approval that opens over a banner after Next request counts 
   expect(over.form, "the form after Next request counts the banner above the second request: 'scrolls', not the ended view's").toBe(
     'scrolls'
   )
+})
+
+// A request that ends and comes back is the same request with answers of the same shape, so the request that the sheet
+// holds and the shape of its answers do not change: of what starts the answers' time again, only their return is new.
+// A press in the first frame in which an answer stands again answers nothing and says so.
+test('answers that come back after their request ended and returned take no press at once, and one that begins after the time answers', async ({
+  page
+}) => {
+  test.setTimeout(120_000)
+  await openSheet(page, { width: 390, height: 844 }, 'attention.pending_approval')
+  await recordAnswers(page)
+  const answers = page.locator('[data-testid="needs-you-foot"] [data-option]')
+  const answerOnShow = page.locator('[data-testid="needs-you-foot"] [data-option]:not([disabled])').first()
+  await expect(answerOnShow, 'the request draws its answers while it is held').toBeVisible()
+  await endTheHeldRequest(page, 'attention.pending_approval')
+  await expect(page.getByTestId('needs-you-ended')).toBeVisible({ timeout: READ_BOUND })
+  await expect(answers, 'the ended view draws no answer').toHaveCount(0)
+  await bringBackTheHeldRequest(page)
+  await readNow(page)
+  // The press comes in the first frame in which an answer stands, with a real pointer held for a tap's length.
+  await pressIn(page, answerOnShow, 'fits')
+  await expect(page.getByTestId('needs-you-refused'), 'the press inside the time says why nothing was sent').toContainText(
+    /the sheet had just moved/
+  )
+  expect(await answersGiven(page), 'a press inside the time answered nothing').toHaveLength(0)
+  await expect(page.getByTestId('needs-you-sheet')).toHaveAttribute('data-settled', 'true')
+  await pressIn(page, answerOnShow, 'fits')
+  await expect.poll(async () => (await answersGiven(page)).length, { message: 'a press after the time answers, once' }).toBe(1)
 })
 
 /**
