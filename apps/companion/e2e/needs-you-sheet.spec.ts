@@ -191,3 +191,80 @@ test('the sheet of a question rests above a software keyboard, with its send con
   expect(sheet.y + sheet.height, 'the sheet ends above the keyboard').toBeLessThanOrEqual(keyboardTop + 1)
   expect(control.y + control.height, 'the send control is above the keyboard').toBeLessThanOrEqual(keyboardTop + 1)
 })
+
+// On a screen 320 by 568 a keyboard of 270 leaves 298 above it. What gives way there is the body, then
+// the foot down to its first answer, then the header down to the close control: the sheet's edge never
+// cuts 'Send answer', and the close control stays in view. At the default size the field that is typed
+// in lies whole in the body's visible box too. At the largest size the head and one answer take all that
+// is left (the answer alone is two lines of the largest text), so the body has no room and the field
+// is not measured.
+for (const scale of [1, LARGEST]) {
+  test(`the sheet of a question keeps Send answer whole above a keyboard on a screen 320 by 568, at text ${String(Math.round(scale * 100))}%`, async ({
+    page
+  }) => {
+    await withSystemTextScale(page, scale)
+    await openSheet(page, { width: 320, height: 568 }, 'attention.pending_input')
+    await expect(page.getByTestId('question').first()).toBeVisible()
+    // 'Something else' draws the field that is typed in.
+    await page.getByRole('radio', { name: 'Something else' }).last().check()
+    const field = page.getByLabel('What you would say instead')
+    await expect(field).toBeVisible()
+    const keyboard = 270
+    await page.evaluate((height) => {
+      document.documentElement.style.setProperty('--keyboard', `${height}px`)
+    }, keyboard)
+    const keyboardTop = 568 - keyboard
+    const sheet = page.locator('.sheet')
+    await expect
+      .poll(async () => {
+        const box = await sheet.boundingBox()
+        return box === null ? Number.POSITIVE_INFINITY : box.y + box.height
+      })
+      .toBeLessThanOrEqual(keyboardTop + 1)
+    // The platform brings the field that is typed in into view once the keyboard stands.
+    await field.focus()
+
+    const send = page.getByTestId('needs-you-foot').getByRole('button', { name: 'Send answer' })
+    const close = page.getByRole('button', { name: 'Close item' })
+    const boxes = {
+      sheet: await sheet.boundingBox(),
+      send: await send.boundingBox(),
+      close: await close.boundingBox(),
+      body: await page.locator('.sheet > .dialog-body').boundingBox(),
+      field: await field.boundingBox()
+    }
+    if (boxes.sheet === null || boxes.send === null || boxes.close === null || boxes.body === null || boxes.field === null) {
+      throw new Error('the sheet, its send control, its close control, its body or its field has no box')
+    }
+    const { sheet: frame } = boxes
+    const inside = (box: { y: number; height: number }, within: { y: number; height: number }): boolean =>
+      box.y >= within.y - 0.5 && box.y + box.height <= within.y + within.height + 0.5
+    const numbers = JSON.stringify({
+      sheet: [frame.y, frame.height],
+      close: [boxes.close.y, boxes.close.height],
+      body: [boxes.body.y, boxes.body.height],
+      field: [boxes.field.y, boxes.field.height],
+      send: [boxes.send.y, boxes.send.height]
+    })
+    expect(frame.y + frame.height, `the sheet ends above the keyboard ${numbers}`).toBeLessThanOrEqual(keyboardTop + 1)
+    expect(frame.y, `the sheet starts inside the screen ${numbers}`).toBeGreaterThanOrEqual(0)
+    expect(inside(boxes.send, frame), `Send answer lies whole inside the sheet ${numbers}`).toBe(true)
+    expect(
+      boxes.send.y + boxes.send.height,
+      `Send answer is above the keyboard ${numbers}`
+    ).toBeLessThanOrEqual(keyboardTop + 1)
+    expect(inside(boxes.close, frame), `the close control lies whole inside the sheet ${numbers}`).toBe(true)
+    // What lies at the centre of Send answer is Send answer: the sheet's edge does not hide it.
+    const hit = await page.evaluate(
+      ({ x, y }) => {
+        const at = document.elementFromPoint(x, y)
+        return at?.closest('button')?.textContent?.trim() ?? null
+      },
+      { x: boxes.send.x + boxes.send.width / 2, y: boxes.send.y + boxes.send.height / 2 }
+    )
+    expect(hit, `at the centre of Send answer lies Send answer ${numbers}`).toBe('Send answer')
+    if (scale === 1) {
+      expect(inside(boxes.field, boxes.body), `the field lies inside the body's visible box ${numbers}`).toBe(true)
+    }
+  })
+}
