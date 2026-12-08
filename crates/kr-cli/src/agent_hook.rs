@@ -13,15 +13,19 @@
 //! input and starts no process.
 //!
 //! On the plain line, the program's path, then `agent`, `hook` and the hook's own options, which is
-//! the one form that the host's installer writes, the command answers within [`DEADLINE`], counted
-//! from its first line, whatever is slow: the release hold, the input, the lookup of the worker,
-//! the connection and the call. A thread of its own ends the process at the deadline, so nothing
-//! that blocks, a read or a lock, can hold the end, and a write is made only where the output takes
-//! it at once. On that line the command gives status 0, an empty error stream and the one answer,
-//! [`NEUTRAL`], when it misses the deadline, fails or panics as well as when it succeeds. It gives
-//! no output where the output does not take the answer at once (a pipe that nobody reads, a closed
-//! one) and where no thread can bound a write: a system that is not a Unix one cannot ask whether a
-//! write will block, so its thread of the deadline writes nothing.
+//! the one form that the host's installer writes, the command ends at [`DEADLINE`], counted from
+//! its first line, and at the latest [`WRITER_GRACE`] after it, whatever is slow: the release hold,
+//! the input, the lookup of the worker, the connection and the call. Nothing that blocks, a read, a
+//! lock or a write, can hold the end: each of the two threads that can write the answer has the
+//! other behind it. On that line the command ends with status 0 and an empty error stream, and it
+//! writes the one answer, [`NEUTRAL`], at most once, when it misses the deadline, fails or panics as
+//! well as when it succeeds. Three ways end with status 0 and no answer: the thread that took the
+//! answer is held past the grace; the output has no room at the moment of the poll (a pipe that is
+//! full then, also one that a slow reader would have drained a moment later); and an output that
+//! the system cannot ask about (the null device on macOS, where nothing is written because nobody
+//! reads). A system that is not a Unix one cannot ask whether a write will block: its thread of the
+//! deadline writes nothing and ends the process at the deadline, so a writer that is late there
+//! still gives status 0 and no answer, and the installer writes no hook element there.
 //!
 //! A line that reaches the parser first, with a word before `agent` such as `--json`, has no such
 //! contract. It can wait at the release hold, admit a package manager's copy and hand over to it,
@@ -278,13 +282,20 @@ pub async fn run(
 /// before the thread of the deadline ends the process.
 const WRITE_ROOM: Duration = Duration::from_millis(20);
 
-/// How long the thread of the deadline waits for the writer when the writer took the answer and has
-/// not ended the process yet. The writer ends it itself once its write is made, which takes no time
-/// where the write does not wait for room, so the wait runs out only when the writer is held up
-/// between taking the answer and writing it. The command then ends this long after the deadline at
-/// the latest.
-#[cfg(unix)]
-const WRITER_GRACE: Duration = Duration::from_millis(100);
+/// How long after the deadline the thread that did not take the answer waits for the one that did,
+/// before it ends the process itself. The taker ends the process once its write is made, which takes
+/// no time where the output has room, so the wait runs out only when the taker is held: between its
+/// take and its write, or in a write that waits (another writer took the room after the poll, a
+/// file on storage that waits). The command then ends with status 0 and no answer, this long after
+/// the deadline: the latest end of the command on every path. It is counted from the one deadline,
+/// by both threads.
+pub const WRITER_GRACE: Duration = Duration::from_millis(100);
+
+/// How long a build with the `testing` feature holds a thread that a case asks it to hold: far over
+/// the deadline and the grace, so that a thread that is held cannot be the one that ends the
+/// command.
+#[cfg(feature = "testing")]
+const SEAM_HOLD: Duration = Duration::from_millis(2_000);
 
 /// Whether the answer has been taken, by the writer or by the thread of the deadline. Whoever takes
 /// it writes it, so it is written once.
@@ -307,33 +318,72 @@ const NO_WATCHDOG_VARIABLE: &str = "KR_TEST_HOOK_NO_WATCHDOG";
 const PANIC_VARIABLE: &str = "KR_TEST_HOOK_PANIC";
 
 /// The variable that makes a build with the `testing` feature hold the thread that writes the answer
-/// for two deadlines before it does anything, so that a case can show what the command gives when
-/// that thread is late. No other build reads it.
+/// before it does anything, until the thread of the deadline has taken the answer or [`SEAM_HOLD`]
+/// has passed, so that a case can show what the command gives when that thread is late. No other
+/// build reads it.
 #[cfg(feature = "testing")]
 const HOLD_WRITER_VARIABLE: &str = "KR_TEST_HOOK_HOLD_WRITER";
+
+/// The variable that makes a build with the `testing` feature hold one thread for [`SEAM_HOLD`]
+/// after it took the answer and before it writes it: its value is `writer` or `deadline`, the name
+/// of the thread. A case then shows that the other thread ends the command. No other build reads it.
+#[cfg(feature = "testing")]
+const HOLD_AFTER_TAKE_VARIABLE: &str = "KR_TEST_HOOK_HOLD_AFTER_TAKE";
+
+/// The variable that makes a build with the `testing` feature fail the start of the thread that
+/// writes the answer, so that a case can show that the command then writes nothing. No other build
+/// reads it.
+#[cfg(feature = "testing")]
+const NO_WRITER_VARIABLE: &str = "KR_TEST_HOOK_NO_WRITER";
+
+/// Holds the thread called `thread` for [`SEAM_HOLD`], when a case asks for that thread to be held
+/// after its take.
+#[cfg(feature = "testing")]
+fn hold_after_the_take(thread: &str) {
+    if std::env::var(HOLD_AFTER_TAKE_VARIABLE).is_ok_and(|named| named == thread) {
+        std::thread::sleep(SEAM_HOLD);
+    }
+}
+
+/// Holds the thread that writes the answer, when a case asks for that, until the thread of the
+/// deadline has taken the answer or [`SEAM_HOLD`] has passed.
+#[cfg(feature = "testing")]
+fn hold_the_writer() {
+    if std::env::var_os(HOLD_WRITER_VARIABLE).is_some() {
+        let until = Instant::now() + SEAM_HOLD;
+        while !ANSWER_TAKEN.load(Ordering::SeqCst) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
 
 /// Starts the deadline, does the work, and hands the one answer to the thread that writes it.
 ///
 /// Three threads end the command. The writer writes the answer when the work is over, or
 /// [`WRITE_ROOM`] before the deadline when the work is not, and then ends the process. The thread of
-/// the deadline ends the process at the deadline. The answer is written once, by whichever of the
-/// two takes it first. At the deadline the thread of the deadline writes the answer itself when the
-/// writer has not taken it, so a writer that is late loses nothing, and when the writer has taken it
-/// the thread waits [`WRITER_GRACE`] for the writer to end the process. A write is made only where
-/// the output has room at once, so on a Unix system no thread of the command waits in a write; a
-/// system that is not a Unix one cannot ask, so there the writer alone writes and the thread of the
-/// deadline writes nothing. The work has a thread of its own, which no runtime drives: a line that
-/// reaches the parser comes here from inside the command's runtime, and a runtime cannot be started
-/// on a thread that drives one. The caller's thread waits for the end that the others bring. When the
-/// thread of the deadline or the writer cannot be started, nothing bounds a write: the command
-/// writes nothing and ends at once with status 0.
+/// the deadline ends the process at the deadline. Each of the two takes the right to write the
+/// answer first, and the one that takes it writes it, so the answer is written at most once. The
+/// thread that does not take it waits until [`WRITER_GRACE`] after the deadline, counted from the
+/// one deadline, and then ends the process with status 0: so each write has the other thread behind
+/// it, and the command ends at the deadline plus the grace at the latest on every path. At the
+/// deadline the thread of the deadline writes the answer itself when the writer has not taken it, so
+/// a writer that is late loses nothing; a writer that took it and is held past the grace loses it.
+/// A write is made on a Unix system only where the output has room at the moment of a poll. A system
+/// that is not a Unix one cannot ask: there the thread of the deadline writes nothing and ends the
+/// process at the deadline. The thread of the deadline is started after the writer and only if the
+/// writer started, so it writes only with a writer behind its write. The work has a thread of its
+/// own, which no runtime drives: a line that reaches the parser comes here from inside the
+/// command's runtime, and a runtime cannot be started on a thread that drives one. The caller's
+/// thread waits for the end that the others bring. When the writer or the thread of the deadline
+/// cannot be started, nothing bounds a write: the command writes nothing and ends at once with
+/// status 0.
 fn take_over(entry: Entry) -> ! {
     let deadline = Instant::now() + DEADLINE;
     let (hand_over, answer) = mpsc::channel::<Ending>();
-    if !(start_watchdog(deadline) && start_writer(deadline, answer)) {
-        // No thread of the deadline, no write: an output that nobody reads would hold a write
-        // that nothing bounds, and so it would hold the agent. The command ends at once with
-        // status 0 and an empty output, which both agents read as no opinion.
+    if !(start_writer(deadline, answer) && start_watchdog(deadline)) {
+        // No writer, or no thread of the deadline: nothing would bound a write, and an output that
+        // nobody reads would hold the agent. The command ends at once with status 0 and an empty
+        // output, which both agents read as no opinion.
         std::process::exit(i32::from(NEUTRAL.status));
     }
     // A panic says nothing anywhere: the one answer is all that the agent gets.
@@ -367,11 +417,14 @@ pub fn ending_after(body: impl FnOnce()) -> Ending {
 
 /// Starts the thread that ends the process at `deadline`, and says whether it started.
 ///
-/// The thread takes no lock and waits for no other thread but the writer: it sleeps, and then it
-/// ends the process with `exit`, whatever the other threads are doing. A thread that is blocked in
-/// a read or a lock ends with the process. `exit` runs the standard library's clean-up of the
-/// standard output, which only tries its lock and flushes a buffer that is empty, because the
-/// command never writes through the library's standard output.
+/// The thread takes no lock: it sleeps until the deadline, and then it ends the process with
+/// `exit`, whatever the other threads are doing. A thread that is blocked in a read or a lock ends
+/// with the process. On a Unix system it first takes the answer and writes it where the writer has
+/// not (see [`end_at_the_deadline`]); where the writer took it, it waits for the end of the grace
+/// and ends the process, so a write of the writer that waits holds the command no longer than the
+/// grace. `exit` runs the standard library's clean-up of the standard output, which only tries its
+/// lock and flushes a buffer that is empty, because the command never writes through the library's
+/// standard output. It is started after the writer, and only when the writer started.
 fn start_watchdog(deadline: Instant) -> bool {
     // A build with the `testing` feature fails this start when a case asks for it.
     #[cfg(feature = "testing")]
@@ -382,57 +435,73 @@ fn start_watchdog(deadline: Instant) -> bool {
         .name("hook-deadline".to_owned())
         .spawn(move || {
             std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
-            end_at_the_deadline();
+            end_at_the_deadline(deadline);
         })
         .is_ok()
 }
 
-/// Ends the process at the deadline, with the answer written once. When the writer has not taken
-/// the answer, the thread of the deadline takes it and writes it, so an answer that the writer was
-/// too late for is not lost; when the writer has taken it, the writer is writing and ends the
-/// process itself, and this thread waits for that, not past [`WRITER_GRACE`].
+/// Waits until [`WRITER_GRACE`] after `deadline`, counted from the deadline and not from when the
+/// calling thread runs. The thread that lost the take waits so, for the thread that took it.
+fn wait_out_the_grace(deadline: Instant) {
+    std::thread::sleep((deadline + WRITER_GRACE).saturating_duration_since(Instant::now()));
+}
+
+/// Ends the process at the deadline. When the writer has not taken the answer, the thread of the
+/// deadline takes it and writes it, so an answer that the writer was too late for is not lost, and
+/// the writer, behind this write, ends the process at the end of the grace if the write waits. When
+/// the writer has taken the answer, this thread waits until the end of the grace for the writer to
+/// end the process, and then ends it with no answer.
 #[cfg(unix)]
-fn end_at_the_deadline() -> ! {
+fn end_at_the_deadline(deadline: Instant) -> ! {
     if take_the_answer() {
+        #[cfg(feature = "testing")]
+        hold_after_the_take("deadline");
         crate::output::write_through_a_copy(NEUTRAL.text);
     } else {
-        std::thread::sleep(WRITER_GRACE);
+        wait_out_the_grace(deadline);
     }
     std::process::exit(i32::from(NEUTRAL.status));
 }
 
 /// Ends the process at the deadline and writes nothing: a system that is not a Unix one cannot ask
-/// whether a write will block, and a write that blocks must not hold the end.
+/// whether a write will block, and a write that blocks must not hold the end. A writer that is late
+/// there gives no answer, and the command still ends with status 0.
 #[cfg(not(unix))]
-fn end_at_the_deadline() -> ! {
+fn end_at_the_deadline(_deadline: Instant) -> ! {
     std::process::exit(i32::from(NEUTRAL.status));
 }
 
 /// Starts the thread that writes the answer, and says whether it started.
 ///
 /// The thread writes the ending that `answer` brings, or [`NEUTRAL`] [`WRITE_ROOM`] before
-/// `deadline` when none has come, and ends the process with the ending's status, unless the thread
-/// of the deadline took the answer first: it then waits for the process to end. A write that fails
-/// or that the output has no room for is no error: an agent that closed its end of the output, or
-/// that reads nothing from a full one, gets no answer, and the command still ends with status 0.
+/// `deadline` when none has come, and ends the process with the ending's status. When the thread of
+/// the deadline took the answer first, this thread waits until the end of the grace and ends the
+/// process with status 0 and no answer of its own, so that the write of the thread of the deadline
+/// has a bound. A write that fails or that the output has no room for is no error: an agent that
+/// closed its end of the output, or that reads nothing from a full one, gets no answer, and the
+/// command still ends with status 0.
 fn start_writer(deadline: Instant, answer: mpsc::Receiver<Ending>) -> bool {
+    // A build with the `testing` feature fails this start when a case asks for it.
+    #[cfg(feature = "testing")]
+    if std::env::var_os(NO_WRITER_VARIABLE).is_some() {
+        return false;
+    }
     std::thread::Builder::new()
         .name("hook-answer".to_owned())
         .spawn(move || {
             // A build with the `testing` feature holds this thread when a case asks for it.
             #[cfg(feature = "testing")]
-            if std::env::var_os(HOLD_WRITER_VARIABLE).is_some() {
-                std::thread::sleep(DEADLINE * 2);
-            }
+            hold_the_writer();
             let wait = deadline
                 .saturating_duration_since(Instant::now())
                 .saturating_sub(WRITE_ROOM);
             let ending = answer.recv_timeout(wait).unwrap_or(NEUTRAL);
             if !take_the_answer() {
-                loop {
-                    std::thread::park();
-                }
+                wait_out_the_grace(deadline);
+                std::process::exit(i32::from(NEUTRAL.status));
             }
+            #[cfg(feature = "testing")]
+            hold_after_the_take("writer");
             crate::output::write_through_a_copy(ending.text);
             std::process::exit(i32::from(ending.status));
         })

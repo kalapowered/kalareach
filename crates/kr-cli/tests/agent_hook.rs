@@ -487,7 +487,7 @@ mod running {
     use std::sync::{Arc, Mutex, OnceLock};
     use std::time::{Duration, Instant};
 
-    use kr_cli::agent_hook::{DEADLINE, INPUT_LIMIT};
+    use kr_cli::agent_hook::{DEADLINE, INPUT_LIMIT, WRITER_GRACE};
     use kr_ipc::endpoint::{Connection, Listener};
     use kr_ipc::framed::split;
     use kr_ipc::install::Program;
@@ -1817,9 +1817,11 @@ mod running {
 
     /// A thread that writes the answer and is late for the deadline loses the agent nothing: the
     /// thread of the deadline writes the empty object itself, once, and ends the command with
-    /// status 0. The build with the `testing` feature holds the writing thread for two deadlines
-    /// when the variable is set. The control: the same run, which has no session and so has its
-    /// answer at once, ended only at the deadline, so it was the held writer that it waited for.
+    /// status 0. The build with the `testing` feature holds the writing thread, when the variable
+    /// is set, until the answer is taken or four deadlines have passed. The control: the same run,
+    /// which has no session and so has its answer at once, ended only at the deadline, so it was
+    /// the held writer that it waited for; and it ended before the held writer could be freed, so
+    /// it was the thread of the deadline that wrote.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_writer_that_is_late_leaves_the_empty_object_to_the_thread_of_the_deadline() {
         let temp = TempHost::create();
@@ -1840,6 +1842,113 @@ mod running {
             ran.took >= DEADLINE,
             "the run ended after {:?}, before the deadline: the writer was not held",
             ran.took
+        );
+        assert!(
+            ran.took < DEADLINE * 3,
+            "the run ended after {:?}: the held writer ended it, not the thread of the deadline",
+            ran.took
+        );
+    }
+
+    /// A writer that took the answer and is held before its write gives no answer, and the thread
+    /// of the deadline, which lost the take, ends the command at the end of the grace: status 0, an
+    /// empty output and an empty error stream, after the deadline plus the grace and before the
+    /// held writer could be freed. The build with the `testing` feature holds the named thread
+    /// after its take when the variable is set.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_writer_that_took_the_answer_and_is_held_gives_no_answer_at_the_end_of_the_grace() {
+        let temp = TempHost::create();
+        let ran = Run::of(&temp, request())
+            .with_variable("KR_TEST_HOOK_HOLD_AFTER_TAKE", "writer")
+            .go()
+            .await;
+        assert!(
+            ran.calm() && ran.printed.is_empty(),
+            "printed {:?}, said {:?}, status {:?}, finished {} after {:?}",
+            ran.printed,
+            ran.errors,
+            ran.status,
+            ran.finished,
+            ran.took
+        );
+        assert!(
+            ran.took >= DEADLINE + WRITER_GRACE,
+            "the run ended after {:?}, before the end of the grace",
+            ran.took
+        );
+        assert!(
+            ran.took < DEADLINE * 3,
+            "the run ended after {:?}: the held writer was freed before the thread of the deadline ended it",
+            ran.took
+        );
+    }
+
+    /// A thread of the deadline that took the answer and is held before its write cannot hold the
+    /// command: the writer, which lost the take, ends it at the end of the grace with status 0, an
+    /// empty output and an empty error stream, before the held thread could be freed. The writer is
+    /// held until the thread of the deadline has taken the answer, so that the thread of the
+    /// deadline takes it first, and the build with the `testing` feature holds that thread after its
+    /// take.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_thread_of_the_deadline_that_took_the_answer_and_is_held_is_ended_by_the_writer() {
+        let temp = TempHost::create();
+        let ran = Run::of(&temp, request())
+            .with_variable("KR_TEST_HOOK_HOLD_WRITER", "1")
+            .with_variable("KR_TEST_HOOK_HOLD_AFTER_TAKE", "deadline")
+            .go()
+            .await;
+        assert!(
+            ran.calm() && ran.printed.is_empty(),
+            "printed {:?}, said {:?}, status {:?}, finished {} after {:?}",
+            ran.printed,
+            ran.errors,
+            ran.status,
+            ran.finished,
+            ran.took
+        );
+        assert!(
+            ran.took >= DEADLINE + WRITER_GRACE,
+            "the run ended after {:?}, before the end of the grace",
+            ran.took
+        );
+        assert!(
+            ran.took < DEADLINE * 3,
+            "the run ended after {:?}: the held thread of the deadline was freed before the writer ended it",
+            ran.took
+        );
+    }
+
+    /// A command whose writer cannot be started writes nothing: with an output that nobody reads it
+    /// still ends inside the case's limit with status 0 and an empty error stream, and on an output
+    /// that is read it prints no byte. This needs the build with the `testing` feature, which
+    /// these cases run.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn with_no_thread_of_the_writer_nothing_is_written() {
+        let temp = TempHost::create();
+        let ran = Run::of(&temp, request())
+            .with_variable("KR_TEST_HOOK_NO_WRITER", "1")
+            .writing_to(Output::Full)
+            .go()
+            .await;
+        assert!(
+            ran.calm(),
+            "status {:?}, said {:?}, finished {} after {:?}",
+            ran.status,
+            ran.errors,
+            ran.finished,
+            ran.took
+        );
+        let read = Run::of(&temp, request())
+            .with_variable("KR_TEST_HOOK_NO_WRITER", "1")
+            .go()
+            .await;
+        assert!(
+            read.calm() && read.printed.is_empty(),
+            "printed {:?}, said {:?}, status {:?}, finished {}",
+            read.printed,
+            read.errors,
+            read.status,
+            read.finished
         );
     }
 

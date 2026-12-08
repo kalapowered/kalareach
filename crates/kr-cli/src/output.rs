@@ -967,15 +967,17 @@ pub fn write_prompt(writer: &mut impl std::io::Write, prompt: &Line) -> std::io:
 /// The copy is a file of its own: the library's lock of standard output is not taken, no buffer
 /// stands between the text and the descriptor, and the descriptor's flags, which belong to whoever
 /// started the command and to whatever shares the stream, stay as they are. On a Unix system a poll
-/// that waits for no time asks the copy first, and the write is made only if the output has room: a
-/// pipe that nobody reads is full, one whose reading end is closed has hung up, and neither is
-/// written to. For a text of a few bytes that room is the whole of the write, so the write does not
-/// block. The answer is the moment's: it holds until another writer of the same stream takes the
-/// room, which the command does not do and an agent that shares one stream among processes could.
-/// A system that is not a Unix one has no such question to ask: there a write that blocks holds its
-/// caller and nothing else, and the caller sees to its own end. A write that fails is no error: a
-/// reader that closed its end wants nothing. The call an agent makes into a session writes its one
-/// answer here, because it must end by a deadline whatever its output does.
+/// that waits for no time asks the copy first, and the write is made only if the output has room at
+/// that moment. An output that is full then gets no write, and the text is lost even where a slow
+/// reader would have drained the output a moment later; one whose reading end is closed has hung up
+/// and gets none; and an output that the system cannot ask about (the null device on macOS) gets
+/// none, where nobody reads. For a text of a few bytes the room is the whole of the write, but the
+/// answer is the moment's: another writer of the same stream can take the room after the poll, and
+/// a file on storage that waits can hold a write that the poll called ready. Such a write holds
+/// its caller, and the caller must have another thread behind it that ends the process. A system
+/// that is not a Unix one has no such question to ask. A write that fails is no error: a reader
+/// that closed its end wants nothing. The call an agent makes into a session writes its one answer
+/// here, because it must end by a deadline whatever its output does.
 pub fn write_through_a_copy(text: &[u8]) {
     use std::io::Write as _;
 
