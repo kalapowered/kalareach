@@ -7,11 +7,17 @@
  * the press this records what the field showed; once the composition has ended (or a moment has
  * passed, where an engine says nothing), a field that holds what it held less the marked text is given
  * back the value it showed. A candidate that was not chosen yet is lost in either case: that is the
- * named limit of the rule. Nothing is sent, and a field that holds the marked text, or the text the
- * engine made of it, is left as it is.
+ * named limit of the rule. A field that holds the marked text, or the text the engine made of it, is
+ * left as it is.
+ *
+ * What the field showed is the draft's only while the draft is still that text, or that text less the
+ * marked text. The record ends, and nothing is put back, at the first of these: a press that commits a
+ * prompt (the host's answer then empties the field, which would read as a drop); a draft whose text is
+ * neither of the two (the person wrote on, or the host changed it); the end of the composition; the wait
+ * for it; a change of session.
  */
 
-import { useEffect, useRef, type RefObject } from 'react'
+import { useCallback, useEffect, useRef, type RefObject } from 'react'
 
 /** How long an engine that says nothing of the end of a composition is waited for, in milliseconds. */
 export const GUARD_WAIT_MS = 300
@@ -27,25 +33,30 @@ interface Shown {
  * Records the field's value at a press, and puts it back if the focus leaving dropped the marked text.
  * What it recorded belongs to `scope` (the session that shows the field): when the scope changes, the
  * record and the wait for the end of a composition are dropped, so a late check never writes one
- * session's text into another session's draft.
+ * session's text into another session's draft. `draftText` is the draft's text as the screen holds it.
+ * `committed` is called by the press that sends the draft.
  */
 export function useCompositionGuard(
   field: RefObject<HTMLTextAreaElement | null>,
   restore: (text: string) => void,
   present: boolean,
-  scope: string
-): { readonly pressed: () => void } {
+  scope: string,
+  draftText: string
+): { readonly pressed: () => void; readonly committed: () => void } {
   const marked = useRef<string | null>(null)
   const shown = useRef<Shown | null>(null)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  useEffect(
-    () => () => {
-      shown.current = null
-      if (timer.current !== null) clearTimeout(timer.current)
-      timer.current = null
-    },
-    [scope]
-  )
+  // Ends the record and the wait for the end of a composition: nothing is put back after it.
+  const forget = useCallback(() => {
+    shown.current = null
+    if (timer.current !== null) clearTimeout(timer.current)
+    timer.current = null
+  }, [])
+  useEffect(() => forget, [scope, forget])
+  useEffect(() => {
+    const was = shown.current
+    if (was !== null && draftText !== was.value && draftText !== was.without) forget()
+  }, [draftText, forget])
   // What the end of a composition, or the wait for one, does: kept in a ref so that the listeners and
   // the timer always run the latest.
   const check = useRef<() => void>(() => undefined)
@@ -107,5 +118,5 @@ export function useCompositionGuard(
     }, GUARD_WAIT_MS)
   }
 
-  return { pressed }
+  return { pressed, committed: forget }
 }

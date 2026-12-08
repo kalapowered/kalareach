@@ -494,6 +494,11 @@ export function MobileSession({
     [book, draft, currentTarget]
   )
 
+  // A press on a control that takes the focus from the field keeps what the field showed in the draft,
+  // until a prompt is sent from it.
+  const guard = useCompositionGuard(fieldRef, typeInto, draftsStatus !== 'opening', sessionId, draft.text)
+  const guardCommitted = guard.committed
+
   /** Changes the files on this session's draft, whatever else changed it meanwhile. */
   const changeFiles = useCallback(
     (change: (files: readonly DraftAttachment[]) => readonly DraftAttachment[]) => {
@@ -884,6 +889,9 @@ export function MobileSession({
         if (interrupting.current) return
         interrupting.current = true
       }
+      // A prompt that goes ahead empties the field when the host answers: that is no drop of marked text,
+      // and nothing of what the field showed at the press is put back.
+      if (prompts) guardCommitted()
       // The opening this send is made under. Its answer may come after the screen has opened the
       // session again, and then it settles its own record and nothing the new opening shows.
       const opening = openings.tokenOf(sessionId)
@@ -1071,7 +1079,8 @@ export function MobileSession({
       uploads,
       nameSession,
       liveInstance,
-      liveBinding
+      liveBinding,
+      guardCommitted
     ]
   )
 
@@ -1480,9 +1489,6 @@ export function MobileSession({
       {placeWords === null ? null : <span className="ms-thin-line">{placeWords}</span>}
     </>
   )
-
-  // A press on a control that takes the focus from the field keeps what the field showed in the draft.
-  const guard = useCompositionGuard(fieldRef, typeInto, draftsStatus !== 'opening', sessionId)
 
   // The field grows with its text, to the style file's most lines while a keyboard is up (one line
   // where the room is low) and as far as its style allows otherwise; it scrolls to the line of its

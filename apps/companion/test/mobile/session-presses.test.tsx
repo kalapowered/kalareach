@@ -14,7 +14,7 @@ import userEvent from '@testing-library/user-event'
 
 import { AppProvider } from '../../src/app/state'
 import { fakeHost } from '../../src/host/fake'
-import { useCompositionGuard } from '../../src/mobile/session/composition-guard'
+import { GUARD_WAIT_MS, useCompositionGuard } from '../../src/mobile/session/composition-guard'
 import { LONG_PRESS_MS } from '../../src/mobile/session/long-press'
 import { AttachControl } from '../../src/mobile/session/AttachControl'
 import { SendControl, createPressRecord, type Role, type SendAction } from '../../src/mobile/session/SendControl'
@@ -1113,7 +1113,8 @@ function GuardedField({ scope, restored }: { readonly scope: string; readonly re
       setText(value)
     },
     true,
-    scope
+    scope,
+    text
   )
   return (
     <>
@@ -1150,5 +1151,33 @@ describe("the phone's composition guard across a change of session", () => {
     fireEvent.compositionEnd(field, { data: '' })
     await new Promise<void>((done) => setTimeout(done, 20))
     expect(restored).toEqual([])
+  })
+})
+
+describe("the phone's composition guard at a send", () => {
+  it('puts nothing back after a send made while the whole draft is marked text, and sends it once', async () => {
+    const { seen } = await open()
+    const field = screen.getByLabelText<HTMLTextAreaElement>('Message this session')
+    field.focus()
+    fireEvent.compositionStart(field, { data: '' })
+    fireEvent.change(field, { target: { value: 'はい' } })
+    field.setSelectionRange(2, 2)
+    fireEvent.compositionUpdate(field, { data: 'はい' })
+
+    // Send takes the focus from the field with the composition open, and the host's answer empties the field.
+    tap(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => {
+      expect(seen.submitted).toEqual(['はい'])
+    })
+    await waitFor(() => {
+      expect(field).toHaveValue('')
+    })
+
+    // The engine says nothing of the composition: the guard's wait for its end passes, and the field stays empty.
+    await act(async () => {
+      await new Promise<void>((done) => setTimeout(done, GUARD_WAIT_MS + 100))
+    })
+    expect(field).toHaveValue('')
+    expect(seen.submitted).toEqual(['はい'])
   })
 })
