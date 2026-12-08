@@ -2162,11 +2162,27 @@ if [ "$n" -le 0 ]; then echo $$; exec cat; fi
             assert_eq!(rig.drain(), []);
         }
 
+        /// A shell that is its own program on this system, so that a copy of it runs as itself. On
+        /// macOS the file `/bin/sh` starts another shell, and a copy of it would run as that shell;
+        /// there `/bin/dash` or `/bin/bash` is the program. On other systems it is the file that
+        /// `/bin/sh` resolves to.
+        fn a_shell_that_is_its_own_program() -> std::path::PathBuf {
+            if cfg!(target_os = "macos") {
+                ["/bin/dash", "/bin/bash"]
+                    .into_iter()
+                    .map(std::path::PathBuf::from)
+                    .find(|path| path.is_file())
+                    .expect("a shell that is its own program")
+            } else {
+                std::fs::canonicalize("/bin/sh").expect("the file that /bin/sh names")
+            }
+        }
+
         #[test]
         fn a_helper_named_for_a_shell_in_a_private_folder_gains_no_link() {
             // The hook is three levels under the program, so it counts only through a shell link.
             // The control runs the system's own shell at each level; the helper is a copy of that
-            // shell that carries the name `bash` in a folder of the case's own.
+            // shell that is its own program, carrying the name `bash` in a folder of the case's own.
             let control = Tree::start_under(3, None);
             let control_link = Kernel
                 .parent(&control.caller())
@@ -2183,7 +2199,8 @@ if [ "$n" -le 0 ]; then echo $$; exec cat; fi
 
             let folder = tempfile::tempdir().expect("a folder");
             let helper = folder.path().join("bash");
-            std::fs::copy("/bin/sh", &helper).expect("a copy of the system's shell");
+            std::fs::copy(a_shell_that_is_its_own_program(), &helper)
+                .expect("a copy of a shell of the system");
             let tree = Tree::start_under(3, Some(&helper));
             let link = Kernel
                 .parent(&tree.caller())
