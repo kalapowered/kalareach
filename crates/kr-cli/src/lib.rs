@@ -88,6 +88,7 @@ pub mod login_item;
 pub mod machine;
 pub mod mouse;
 pub mod network;
+pub mod open_link;
 pub mod organisation;
 pub mod output;
 pub mod pair;

@@ -1686,22 +1686,23 @@ mod tests {
         }
     }
 
-    /// KR-REQ-26.09: every release target needs the seven executables a host runs, but for the
+    /// KR-REQ-26.09: every release target needs the eight executables a host runs, but for the
     /// description process on Windows on Arm, where no model profile lists the target and the
     /// process is not built. The names are written out here, apart from the list they are read from,
     /// so that a program dropped from it is caught.
     #[test]
-    fn a_host_needs_seven_programs_and_one_target_needs_six() {
+    fn a_host_needs_eight_programs_and_one_target_needs_seven() {
         fn sorted(mut names: Vec<&'static str>) -> Vec<&'static str> {
             names.sort_unstable();
             names
         }
-        let seven = vec![
+        let eight = vec![
             "kr",
             "kr-attach-guard",
             "kr-controller",
             "kr-describe-inference",
             "kr-hook",
+            "kr-open-link",
             "kr-plugin-host",
             "kr-worker",
         ];
@@ -1714,11 +1715,11 @@ mod tests {
         ] {
             assert_eq!(
                 sorted(required_programs(target).collect()),
-                seven,
+                eight,
                 "{target}"
             );
         }
-        let without_description: Vec<&str> = seven
+        let without_description: Vec<&str> = eight
             .iter()
             .copied()
             .filter(|name| *name != "kr-describe-inference")

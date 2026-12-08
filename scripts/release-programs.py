@@ -41,6 +41,7 @@ def self_test():
     everywhere = [
         ("kr-cli", "kr"),
         ("kr-cli", "kr-attach-guard"),
+        ("kr-cli", "kr-open-link"),
         ("kr-worker", "kr-worker"),
         ("kr-controller", "kr-controller"),
         ("kr-describe-model", "kr-describe-inference"),
