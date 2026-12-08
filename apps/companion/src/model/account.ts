@@ -100,35 +100,60 @@ export interface ServiceLine {
 /** The origin the ceremony runs on, named as text and never as a link. */
 export const ACCOUNT_HOST = 'reach.kala.to'
 
+/**
+ * Which screen reads the sentence. The phone says 'phone' and 'computer' and names no web address; the
+ * desktop's account panel keeps the words it has always had.
+ */
+export type AccountDevice = 'phone' | 'computer'
+
 /** What the Sign in button leads to, said beside it. */
-export const SIGN_IN_HELP = `Opens ${ACCOUNT_HOST}, where you use a passkey or an email code.`
+export function signInHelp(device: AccountDevice): string {
+  return device === 'phone'
+    ? 'Opens your browser, where you sign in with a passkey or an email code.'
+    : `Opens ${ACCOUNT_HOST}, where you use a passkey or an email code.`
+}
 
 /** The sentence a person reads first, for where the device stands; the account's address is a technical word. */
-export function describeAccount(view: AccountView): Wording {
+export function describeAccount(view: AccountView, device: AccountDevice): Wording {
+  const phone = device === 'phone'
   switch (view.state) {
     case 'signed_out':
     case 'unavailable':
     case 'unreadable':
-      return ['No account on this device. Your hosts, sessions and agents work exactly as they do with one.']
+      return [
+        phone
+          ? 'No account on this phone. Your computers, sessions and agents work the same without one.'
+          : 'No account on this device. Your hosts, sessions and agents work exactly as they do with one.'
+      ]
     case 'browser_open':
-      return [`Continue on ${ACCOUNT_HOST}. This screen updates when you finish there.`]
+      return [
+        phone
+          ? 'Finish signing in in your browser. This screen updates when you are done.'
+          : `Continue on ${ACCOUNT_HOST}. This screen updates when you finish there.`
+      ]
     case 'finishing':
       return ['Signing in…']
     case 'signed_in':
-      return view.email === null
-        ? ["Signed in. The account's address has not been read yet."]
-        : ['Signed in as ', technical(view.email), '.']
+      if (view.email !== null) return ['Signed in as ', technical(view.email), '.']
+      return [phone ? 'Signed in.' : "Signed in. The account's address has not been read yet."]
     case 'ended':
-      return ['Your sign-in on this device has ended. Your hosts, sessions and agents keep working.']
+      return [
+        phone
+          ? 'Your sign-in has ended. Your computers, sessions and agents keep working.'
+          : 'Your sign-in on this device has ended. Your hosts, sessions and agents keep working.'
+      ]
   }
 }
 
 /** Why no sign-in is offered here. */
-export function describeUnavailable(reason: UnavailableReason): string {
+export function describeUnavailable(reason: UnavailableReason, device: AccountDevice): string {
   switch (reason) {
     case 'no_returning_browser':
       return 'Signing in needs a browser that can return you to KalaReach, such as a current Chrome.'
     case 'link_handling_off':
+      if (device === 'phone') {
+        return "Turn on opening links for KalaReach in Android's app settings, or make a current Chrome your browser."
+      }
       return (
         `Signing in needs KalaReach to open ${ACCOUNT_HOST} links. Turn on opening supported ` +
         "links for KalaReach in Android's app settings, or make a current Chrome your browser."
@@ -137,37 +162,49 @@ export function describeUnavailable(reason: UnavailableReason): string {
 }
 
 /** How the last attempt or sign-out ended, in the application's own words. */
-export function describeOutcome(outcome: AccountOutcome): string {
+export function describeOutcome(outcome: AccountOutcome, device: AccountDevice): string {
+  const phone = device === 'phone'
   switch (outcome) {
     case 'cancelled':
       return 'Sign-in cancelled. Nothing changed.'
     case 'refused':
-      return `${ACCOUNT_HOST} did not sign this device in.`
+      return phone ? 'Sign-in did not work. Try again.' : `${ACCOUNT_HOST} did not sign this device in.`
     case 'unreachable':
-      return `${ACCOUNT_HOST} could not be reached. Check the connection and try again.`
+      return phone
+        ? 'Could not reach KalaReach. Check your connection and try again.'
+        : `${ACCOUNT_HOST} could not be reached. Check the connection and try again.`
     case 'could_not_return':
-      return `${ACCOUNT_HOST} could not return the sign-in to this app. Try again later.`
+      return phone
+        ? 'Sign-in could not return to the app. Try again later.'
+        : `${ACCOUNT_HOST} could not return the sign-in to this app. Try again later.`
     case 'not_for_this_sign_in':
-      return 'The answer that came back was not for this sign-in, so KalaReach ignored it.'
+      return phone
+        ? 'That sign-in did not match. Start again.'
+        : 'The answer that came back was not for this sign-in, so KalaReach ignored it.'
     case 'port_busy':
       return 'Another app is using port 8765, which signing in needs. Close it and try again.'
     case 'timed_out':
       return 'The browser did not come back within 15 minutes, so signing in stopped.'
     case 'not_kept':
-      return 'KalaReach could not keep the sign-in safely on this device.'
+      return phone
+        ? 'KalaReach could not save the sign-in on this phone. Try again.'
+        : 'KalaReach could not keep the sign-in safely on this device.'
     case 'service_refused':
-      return `${ACCOUNT_HOST} refused the sign-in.`
+      return phone ? 'Sign-in was refused. Try again.' : `${ACCOUNT_HOST} refused the sign-in.`
     case 'browser_failed':
-      return 'The browser could not be opened, so signing in stopped.'
+      return phone
+        ? 'The browser could not be opened, so signing in stopped. Try again.'
+        : 'The browser could not be opened, so signing in stopped.'
     case 'signed_out':
       return 'Signed out on this device.'
     case 'signed_out_pending':
-      return (
-        `Signed out on this device. ${ACCOUNT_HOST} has not heard yet; KalaReach tells it the ` +
-        'next time it can.'
-      )
+      return phone
+        ? 'Signed out on this phone. KalaReach will finish signing you out when it can reach its service.'
+        : `Signed out on this device. ${ACCOUNT_HOST} has not heard yet; KalaReach tells it the next time it can.`
     case 'sign_out_failed':
-      return 'KalaReach could not remove the sign-in from this device.'
+      return phone
+        ? 'KalaReach could not remove the sign-in from this phone. Try again.'
+        : 'KalaReach could not remove the sign-in from this device.'
   }
 }
 

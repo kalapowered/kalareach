@@ -786,7 +786,6 @@ describe('the commercial surface (KR-REQ-17.32)', () => {
       await person.click(await screen.findByRole('button', { name: 'Settings' }))
       const row = await screen.findByTestId('settings-account')
       expect(row).toHaveTextContent('Sign in')
-      expect(row).toHaveTextContent('reach.kala.to')
       await person.click(row)
       const account = await screen.findByTestId('mobile-account')
       expect(within(account).getByRole('button', { name: 'Sign in' })).toBeInTheDocument()
