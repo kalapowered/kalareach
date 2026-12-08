@@ -510,7 +510,8 @@ pub(crate) fn plan(
     trust: &SeedTrust,
 ) -> CatalogueResult<AdmissionPlan> {
     // Whether this build honours the enrolment a release came through: a release of one it does
-    // not honour gets an empty cap and an end at the next boundary, installed, retired or live.
+    // not honour gets an empty cap and an end at the next boundary, installed, retired or live, and
+    // is decided before any index is read: only a release this build honours needs one.
     let mut standing: BTreeMap<EnrolmentKey, bool> = BTreeMap::new();
     let mut honours = |key: &EnrolmentKey| -> CatalogueResult<bool> {
         if let Some(known) = standing.get(key) {
@@ -542,19 +543,26 @@ pub(crate) fn plan(
         BTreeMap::new();
     for installation in &installations {
         let origin = ReleaseOrigin::of(installation);
-        let entry = indexes.entry(
-            records,
-            &installation.enrolment,
-            &installation.plugin_id,
-            installation.package_digest,
-        )?;
+        // Standing first: a release of an enrolment this build does not honour is read from no
+        // index, so its empty cap and its end do not depend on the state of a catalogue that is
+        // not trusted (a missing or damaged index leaves them as they are).
+        let honoured = honours(&installation.enrolment)?;
+        let entry = if honoured {
+            indexes.entry(
+                records,
+                &installation.enrolment,
+                &installation.plugin_id,
+                installation.package_digest,
+            )?
+        } else {
+            None
+        };
         let revocation = entry.as_ref().and_then(|entry| entry.revocation.0.clone());
         let grants = ceiling::effective(
             &installation.requested,
             &installation.ceiling,
             &installation.grant,
         );
-        let honoured = honours(&installation.enrolment)?;
         // A release of the tester catalogue that is not the one the build's pin holds stands no
         // better than one this build does not honour: an empty cap and an end at the next boundary.
         let unpinned = if honoured {
@@ -621,15 +629,20 @@ pub(crate) fn plan(
         let installed = installations
             .iter()
             .find(|installation| installation.plugin_id == release.plugin_id);
-        let revocation = indexes
-            .entry(
-                records,
-                &release.origin.enrolment_key,
-                &release.plugin_id,
-                release.package_digest,
-            )?
-            .and_then(|entry| entry.revocation.0);
         let honoured = honours(&release.origin.enrolment_key)?;
+        // As for an installation: no index is read for a release of an enrolment not honoured.
+        let revocation = if honoured {
+            indexes
+                .entry(
+                    records,
+                    &release.origin.enrolment_key,
+                    &release.plugin_id,
+                    release.package_digest,
+                )?
+                .and_then(|entry| entry.revocation.0)
+        } else {
+            None
+        };
         let grant_cap = if honoured {
             retired
                 .get(&key)

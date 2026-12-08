@@ -168,6 +168,68 @@ async fn a_build_without_the_tester_set_leaves_every_release_of_a_tester_enrolme
     drop(generation);
 }
 
+/// Overwrites every index document an enrolment's store holds with bytes that are no index, or
+/// removes them, and returns how many it changed.
+fn spoil_the_index_of(catalogue: &Catalogue, id: &RepositoryId, remove: bool) -> usize {
+    let store = catalogue.store(id).expect("enrolled");
+    let directory = store
+        .index_path(PayloadDigest::of(b"any document"))
+        .parent()
+        .expect("the index directory")
+        .to_path_buf();
+    let mut changed = 0;
+    for document in std::fs::read_dir(&directory).expect("the index directory is there") {
+        let path = document.expect("an entry").path();
+        if remove {
+            std::fs::remove_file(&path).expect("removable");
+        } else {
+            std::fs::write(&path, b"not an index").expect("writable");
+        }
+        changed += 1;
+    }
+    changed
+}
+
+/// A release of an enrolment this build does not honour gets its empty cap and its end whatever
+/// state the index of its enrolment is in: a damaged index and a missing one leave the plan whole
+/// for it, so the round that takes the grant away is sent. The control: a build that honours the
+/// enrolment cannot read the same index, and then no plan is made.
+#[tokio::test]
+async fn a_release_not_honoured_is_ended_whatever_state_its_index_is_in() {
+    let home = tempfile::tempdir().expect("a temporary directory");
+    let (mut catalogue, generation, installation) = tester_store(home.path()).await;
+    let live = [earlier_release(&installation)];
+    let official = RepositoryId::new("official").expect("an identifier");
+
+    for remove in [false, true] {
+        assert!(
+            spoil_the_index_of(&catalogue, &official, remove) > 0,
+            "the store holds an index document"
+        );
+        catalogue.trust_as(tester_trust_of(&generation));
+        assert!(
+            catalogue
+                .admission_plan(environment(), &live, &this_host())
+                .is_err(),
+            "the control: an honoured enrolment's unreadable index stops the plan"
+        );
+
+        catalogue.trust_as(no_tester_set());
+        let plan = catalogue.admission_plan(environment(), &live, &this_host());
+        assert!(
+            plan.is_ok(),
+            "an unreadable index of an enrolment not honoured stops no plan: {:?}",
+            plan.as_ref().err()
+        );
+        let releases = plan.expect("a plan").releases().to_vec();
+        assert_eq!(releases.len(), 2, "the installed release and the live one");
+        for state in &releases {
+            assert!(state.grant_cap.is_empty(), "an empty cap: {state:?}");
+            assert!(state.ends_at_next_boundary, "an end at the next boundary");
+        }
+    }
+}
+
 /// In a build WITH a tester set, an enrolment the development seed made, whose root the build does
 /// not trust, is left out; the same store read by a build with no tester set is as it was.
 #[tokio::test]
