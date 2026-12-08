@@ -1618,36 +1618,68 @@ pub mod configuration {
 
     #[cfg(all(unix, not(target_os = "macos")))]
     fn linux_config_root() -> Option<std::path::PathBuf> {
-        std::env::var_os("XDG_CONFIG_HOME")
-            .filter(|value| !value.is_empty())
-            .map(|value| std::path::PathBuf::from(value).join("kalareach"))
-            .or_else(|| {
-                std::env::var_os("HOME")
-                    .filter(|home| !home.is_empty())
-                    .map(|home| {
-                        std::path::PathBuf::from(home)
-                            .join(".config")
-                            .join("kalareach")
-                    })
-            })
+        linux_config_root_in(
+            std::env::var_os("XDG_CONFIG_HOME"),
+            std::env::var_os("HOME"),
+        )
+    }
+
+    /// The configuration root of this user on Linux: below the configuration directory
+    /// `config_home` where it names one, and else below the home directory `home`.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    fn linux_config_root_in(
+        config_home: Option<std::ffi::OsString>,
+        home: Option<std::ffi::OsString>,
+    ) -> Option<std::path::PathBuf> {
+        absolute_directory(config_home)
+            .map(|directory| directory.join("kalareach"))
+            .or_else(|| absolute_directory(home).map(|home| home.join(".config").join("kalareach")))
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]
     fn is_normal_linux_install(state_root: &std::path::Path) -> bool {
-        if std::env::var_os("KR_STATE_DIR").is_some() {
+        is_normal_linux_install_in(
+            state_root,
+            std::env::var_os("KR_STATE_DIR").is_some(),
+            std::env::var_os("XDG_STATE_HOME"),
+            std::env::var_os("HOME"),
+        )
+    }
+
+    /// Whether `state_root` is the default state root on Linux, which `kr_ipc::paths` derives from
+    /// the state directory `state_home` and else from the home directory `home`; a state directory
+    /// of this installation's own, `state_dir_given`, is never the default.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    fn is_normal_linux_install_in(
+        state_root: &std::path::Path,
+        state_dir_given: bool,
+        state_home: Option<std::ffi::OsString>,
+        home: Option<std::ffi::OsString>,
+    ) -> bool {
+        if state_dir_given {
             return false;
         }
-        let expected = if let Some(value) = std::env::var_os("XDG_STATE_HOME") {
-            std::path::PathBuf::from(value).join("kalareach")
-        } else if let Some(home) = std::env::var_os("HOME") {
-            std::path::PathBuf::from(home)
-                .join(".local")
-                .join("state")
-                .join("kalareach")
+        let expected = if let Some(directory) = absolute_directory(state_home) {
+            directory.join("kalareach")
+        } else if let Some(home) = absolute_directory(home) {
+            home.join(".local").join("state").join("kalareach")
         } else {
             return false;
         };
         state_root == expected
+    }
+
+    /// A variable's value as a directory: the value where it is an absolute path, and nothing where
+    /// it is empty or begins in the directory a command runs in.
+    ///
+    /// This is the rule of `kr_ipc::paths::absolute_path`, which this crate cannot reach, and the
+    /// default state root above is the one that crate derives from the same variables: the two
+    /// have to take the same values for the same ones.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    fn absolute_directory(value: Option<std::ffi::OsString>) -> Option<std::path::PathBuf> {
+        value
+            .map(std::path::PathBuf::from)
+            .filter(|path| path.is_absolute())
     }
 
     /// Reads a configuration file, bounded by `limit` bytes.
@@ -7243,6 +7275,97 @@ pub mod configuration {
         "desktop_bound",
         "headless_user",
     ];
+
+    #[cfg(all(test, unix, not(target_os = "macos")))]
+    mod roots {
+        use std::ffi::OsString;
+        use std::path::{Path, PathBuf};
+
+        /// The values of a variable that names a directory and holds none: it is not set, it is
+        /// empty, or it is a path that begins in the directory a command runs in. The same list
+        /// is in the cases of `kr_ipc::paths` that read the same variables.
+        fn values_that_name_no_directory() -> [Option<OsString>; 5] {
+            [
+                None,
+                Some("".into()),
+                Some("kalareach-test".into()),
+                Some("./x".into()),
+                Some("..".into()),
+            ]
+        }
+
+        /// An empty or a relative configuration directory is the one that is not named, and the
+        /// root is then below the home directory; an absolute one is the root's parent.
+        #[test]
+        fn a_configuration_directory_that_is_empty_or_relative_is_not_named() {
+            let home = Some(OsString::from("/home/kala"));
+            for value in values_that_name_no_directory() {
+                assert_eq!(
+                    super::linux_config_root_in(value.clone(), home.clone()),
+                    Some(PathBuf::from("/home/kala/.config/kalareach")),
+                    "{value:?}"
+                );
+                assert_eq!(
+                    super::linux_config_root_in(None, value.clone()),
+                    None,
+                    "{value:?}"
+                );
+            }
+            assert_eq!(
+                super::linux_config_root_in(Some("/kr-given".into()), None),
+                Some(PathBuf::from("/kr-given/kalareach"))
+            );
+        }
+
+        /// The default state root is the one that the state directory names where it names one and
+        /// else the one below the home directory, and an empty or a relative value of either is
+        /// not one: the same values give the same roots as in `kr_ipc::paths`, which makes the
+        /// default state root from them.
+        #[test]
+        fn the_default_state_root_is_told_by_the_same_values_as_make_it() {
+            let home = Some(OsString::from("/home/kala"));
+            let below_home = Path::new("/home/kala/.local/state/kalareach");
+            for value in values_that_name_no_directory() {
+                assert!(
+                    super::is_normal_linux_install_in(
+                        below_home,
+                        false,
+                        value.clone(),
+                        home.clone()
+                    ),
+                    "{value:?}"
+                );
+                assert!(
+                    !super::is_normal_linux_install_in(
+                        Path::new("kalareach"),
+                        false,
+                        value.clone(),
+                        home.clone()
+                    ),
+                    "{value:?}"
+                );
+                assert!(
+                    !super::is_normal_linux_install_in(below_home, false, None, value.clone()),
+                    "{value:?}"
+                );
+            }
+            assert!(super::is_normal_linux_install_in(
+                Path::new("/kr-given/kalareach"),
+                false,
+                Some("/kr-given".into()),
+                home.clone()
+            ));
+            assert!(!super::is_normal_linux_install_in(
+                below_home,
+                false,
+                Some("/kr-given".into()),
+                home.clone()
+            ));
+            assert!(!super::is_normal_linux_install_in(
+                below_home, true, None, home
+            ));
+        }
+    }
 }
 
 /// What may leave this host, and in what form.
