@@ -1531,7 +1531,7 @@ test.describe('a held message over the composer, with a keyboard up', () => {
       const toast = page.locator('.toast')
       await expect(toast).toContainText('notes.png')
       await toast.dispatchEvent('pointerover', { pointerType: 'mouse', pointerId: 1 })
-      await keyboard(page, 336)
+      await raiseKeyboard(page, 336)
       await expect(toast, 'the message is held under the top bar').toHaveAttribute('data-held', '')
       const gap = await gapTwo(page)
       const held = await page.evaluate(() => {
