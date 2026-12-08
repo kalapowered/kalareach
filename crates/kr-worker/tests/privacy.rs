@@ -1776,3 +1776,171 @@ fn a_session_reopened_under_privacy_mode_serves_no_receipt_content_before_its_fi
     assert_eq!(reads(&reopened), after_the_removal());
     assert_eq!(what_the_store_holds(&temp, session_id), after_the_removal());
 }
+
+// ---------------------------------------------------------------------------------------------
+// KR-REQ-24.27: the command records of a session
+// ---------------------------------------------------------------------------------------------
+
+/// A command block of the line accepted at prompt generation `generation`: still running when
+/// `status` is none, ended with it otherwise.
+fn command_block(
+    session: &Session,
+    generation: u64,
+    command: &str,
+    status: Option<u64>,
+) -> kr_protocol::root::RootCommandBlockParams {
+    kr_protocol::root::RootCommandBlockParams {
+        session_id: session.summary().session_id,
+        prompt_generation: kr_protocol::root::PromptGeneration::new(generation),
+        command: command.to_owned(),
+        started_at_ms: TimestampMs::new(1_700_000_000_000),
+        duration_ms: Nullable(status.map(|_| kr_protocol::scalars::DurationMs::new(1))),
+        exit_status: Nullable(status.map(kr_protocol::scalars::U64::new)),
+        cwd: "/home/a/work".to_owned(),
+        cwd_revision: kr_protocol::root::CwdRevision::new(1),
+    }
+}
+
+/// Has the session take the shell's report of one command, as its hook says it.
+fn report(session: &mut Session, generation: u64, command: &str, status: Option<u64>) {
+    let block = command_block(session, generation, command, status);
+    session.feed_command_block(block);
+}
+
+/// The line and the status of the command the session serves as its last, if it serves one.
+fn last_command(session: &Session) -> Option<(String, Option<u64>)> {
+    session.last_command_block().map(|block| {
+        (
+            block.command,
+            block.exit_status.0.map(|status| status.get()),
+        )
+    })
+}
+
+/// KR-REQ-24.27: a command typed under privacy mode is not kept, so nothing of it is served while
+/// privacy mode is on, and nothing of it once privacy mode is off.
+#[test]
+fn a_command_typed_under_privacy_mode_is_not_kept_and_is_not_served_after_it() {
+    let (_temp, mut session) = session_on_disk();
+    session
+        .enable_privacy(PrivacyGeneration::new(1), &mut [])
+        .expect("enables");
+    report(&mut session, 1, "deploy --token s3cret", None);
+    report(&mut session, 1, "deploy --token s3cret", Some(0));
+    assert_eq!(
+        last_command(&session),
+        None,
+        "no command is kept while privacy mode is on"
+    );
+
+    session
+        .disable_privacy(PrivacyGeneration::new(2))
+        .expect("disables");
+    assert_eq!(
+        last_command(&session),
+        None,
+        "and nothing of the private period is served once it is off"
+    );
+}
+
+/// KR-REQ-24.27: retention starts new from the moment privacy mode is off, so a command that
+/// started under it and ends after it is not kept.
+#[test]
+fn a_command_that_started_under_privacy_mode_and_ends_after_it_is_not_kept() {
+    let (_temp, mut session) = session_on_disk();
+    session
+        .enable_privacy(PrivacyGeneration::new(1), &mut [])
+        .expect("enables");
+    report(&mut session, 1, "deploy --token s3cret", None);
+    session
+        .disable_privacy(PrivacyGeneration::new(2))
+        .expect("disables");
+    report(&mut session, 1, "deploy --token s3cret", Some(0));
+    assert_eq!(
+        last_command(&session),
+        None,
+        "the ending of a command that began under privacy mode is not kept"
+    );
+}
+
+/// KR-REQ-24.27: a report from before the change that arrives after it is dropped: a command that
+/// began before privacy mode was turned on, and ends after it is off again, is not kept, because
+/// its line was removed when privacy mode turned on.
+#[test]
+fn a_report_from_before_the_change_is_dropped_when_it_arrives_after_it() {
+    let (_temp, mut session) = session_on_disk();
+    report(&mut session, 1, "deploy --token s3cret", None);
+    session
+        .enable_privacy(PrivacyGeneration::new(1), &mut [])
+        .expect("enables");
+    session
+        .disable_privacy(PrivacyGeneration::new(2))
+        .expect("disables");
+    report(&mut session, 1, "deploy --token s3cret", Some(0));
+    assert_eq!(
+        last_command(&session),
+        None,
+        "the ending of a command whose line was removed does not bring it back"
+    );
+}
+
+/// The control of the cases above: a command after privacy mode is off is kept as it was before
+/// privacy mode was ever on, one entry for the command whose two reports are the same one.
+#[test]
+fn a_command_after_privacy_mode_is_off_is_kept_as_before() {
+    let (_temp, mut session) = session_on_disk();
+    report(&mut session, 1, "make install", Some(0));
+    session
+        .enable_privacy(PrivacyGeneration::new(1), &mut [])
+        .expect("enables");
+    session
+        .disable_privacy(PrivacyGeneration::new(2))
+        .expect("disables");
+
+    report(&mut session, 2, "cargo test", None);
+    assert_eq!(
+        last_command(&session),
+        Some(("cargo test".to_owned(), None)),
+        "a command that starts after privacy mode is off is kept while it runs"
+    );
+    report(&mut session, 2, "cargo test", Some(0));
+    assert_eq!(
+        last_command(&session),
+        Some(("cargo test".to_owned(), Some(0))),
+        "and its ending replaces it"
+    );
+}
+
+/// KR-REQ-24.27: a command that fails under privacy mode is still the attention store's to read,
+/// once, with its status and nothing of its line or its directory.
+#[test]
+fn a_failed_command_under_privacy_mode_reaches_the_attention_path_with_its_status_only() {
+    let (temp, mut session) = session_on_disk();
+    let session_id = session.summary().session_id;
+    session
+        .enable_privacy(PrivacyGeneration::new(1), &mut [])
+        .expect("enables");
+    report(&mut session, 1, "deploy --token s3cret", None);
+    report(&mut session, 1, "deploy --token s3cret", Some(3));
+    // The hook says the ending again.
+    report(&mut session, 1, "deploy --token s3cret", Some(3));
+
+    let journal = kr_worker::journal::Journal::open_read_only(
+        temp.environment().journal_database(session_id),
+    )
+    .expect("reads the journal");
+    let queued: Vec<_> = journal
+        .host_events_after(0, 16)
+        .expect("the feed reads")
+        .into_iter()
+        .map(|(_, event)| event)
+        .filter(|event| event.kind == kr_worker::journal::COMMAND_COMPLETED)
+        .collect();
+    assert_eq!(queued.len(), 1, "the failure is queued once: {queued:?}");
+    let detail = &queued.first().expect("one event").detail;
+    assert!(detail.starts_with("3\n"), "it names the status: {detail:?}");
+    assert!(
+        !detail.contains("s3cret") && !detail.contains("/home/a/work"),
+        "it holds nothing of the line or the directory: {detail:?}"
+    );
+}

@@ -63,6 +63,7 @@ pub mod attachments;
 pub mod attention_fence;
 pub mod attention_source;
 pub mod broker;
+pub mod command_records;
 pub mod config;
 pub mod daemon_link;
 pub mod default_shell;

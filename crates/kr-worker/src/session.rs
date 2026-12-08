@@ -451,12 +451,9 @@ pub struct Session {
     command_backends: Option<Arc<crate::broker::commands::CommandBackends>>,
     /// What the registered root integration is, recorded whole for diagnostics.
     root_integration: Option<kr_shell_integration::host::handshake::Registration>,
-    /// The command blocks the private hooks have reported, oldest first.
-    ///
-    /// Bounded: a session that runs for a week must not grow a record of every command it ever
-    /// ran in memory. What a reader of this needs is what happened recently, and the durable
-    /// record of a command is its own.
-    command_blocks: std::collections::VecDeque<kr_protocol::root::RootCommandBlockParams>,
+    /// The command blocks the private hooks have reported, oldest first, while this session keeps
+    /// content: privacy mode removes them and keeps none.
+    command_records: crate::command_records::CommandRecords,
     /// The agent turns that ended and the commands that failed, waiting for the journal to take
     /// them.
     notices: Arc<crate::notices::SessionNotices>,
@@ -817,7 +814,7 @@ impl Session {
             engine,
             command_backends: None,
             root_integration: None,
-            command_blocks: std::collections::VecDeque::new(),
+            command_records: crate::command_records::CommandRecords::default(),
             notices: Arc::new(crate::notices::SessionNotices::default()),
             order_clock: None,
             agents: None,
@@ -1238,9 +1235,6 @@ impl Session {
         }
     }
 
-    /// The most command blocks one session keeps in memory.
-    const RETAINED_COMMAND_BLOCKS: usize = 64;
-
     /// Answers one command hook out of the session's own configuration and history.
     fn answer_command_hook(
         &mut self,
@@ -1280,7 +1274,7 @@ impl Session {
                 self.record_command_block(*block);
                 EventOutcome::CommandBlockRecorded(kr_protocol::root::RootCommandBlockResult {
                     prompt_generation,
-                    retained: U64::new(self.command_blocks.len() as u64),
+                    retained: U64::new(self.command_records.retained()),
                 })
             }
         }
@@ -1411,38 +1405,32 @@ impl Session {
         self.command_backends = Some(backends);
     }
 
-    /// Records one command block, keeping the most recent [`Self::RETAINED_COMMAND_BLOCKS`].
+    /// Whether this session keeps content: privacy mode is off, and this session can say so.
+    ///
+    /// A session that cannot read whether privacy mode is on is taken to be in it, as history and
+    /// description facts take it.
+    fn retains_content(&self) -> bool {
+        !self.privacy.is_enabled() && self.privacy_cleanup.unresolved.is_none()
+    }
+
+    /// Takes one command block, and keeps it while this session keeps content.
     ///
     /// A block arrives twice for one command: once when it starts, with no status, and once when
     /// it ends. The second replaces the first rather than joining it, so a reader sees one entry
-    /// per command.
+    /// per command. While privacy mode is on no block is kept, and neither is the ending of a
+    /// command that began before or during it.
     ///
-    /// A command that ends with a status other than nought is the attention store's to read, once:
-    /// it is queued and written to the journal as the block that ends it replaces the block that
-    /// started it, and a block that ends a command already held as ended is a repeat.
+    /// A command that ends with a status other than nought is the attention store's to read, once,
+    /// whether or not its block is kept: it is queued and written to the journal as the block that
+    /// ends it is taken, and a block that ends a command already taken as ended is a repeat. What
+    /// is queued is the status and nothing of the line.
     fn record_command_block(&mut self, block: kr_protocol::root::RootCommandBlockParams) {
         // The place a command's directory and ending are decided, and the first thing done with
         // it: the description facts take the directory and the ending and never the command line.
         let shell = self.root_identity().map(|identity| identity.pid.get());
         self.description_facts.note_command(&block, shell);
-        let failed = block.exit_status.0.filter(|status| status.get() != 0);
-        let held = self
-            .command_blocks
-            .iter()
-            .position(|held| held.prompt_generation == block.prompt_generation);
-        if let Some(index) = held {
-            let repeated = self.command_blocks[index].finished();
-            self.command_blocks[index] = block;
-            if let Some(exit_status) = failed.filter(|_| !repeated) {
-                self.command_failed(exit_status);
-            }
-            return;
-        }
-        if self.command_blocks.len() == Self::RETAINED_COMMAND_BLOCKS {
-            self.command_blocks.pop_front();
-        }
-        self.command_blocks.push_back(block);
-        if let Some(exit_status) = failed {
+        let retaining = self.retains_content();
+        if let Some(exit_status) = self.command_records.take(block, retaining) {
             self.command_failed(exit_status);
         }
     }
@@ -1519,14 +1507,15 @@ impl Session {
     /// through, and tells the lane whether privacy mode is on. A session that cannot read whether
     /// it is on is taken to be, as history and description facts take it.
     pub fn observe_with(&mut self, lane: Arc<crate::broker::observation::ObservationLane>) {
-        lane.set_private(self.privacy.is_enabled() || self.privacy_cleanup.unresolved.is_some());
+        lane.set_private(!self.retains_content());
         self.observation = Some(lane);
     }
 
-    /// Returns the most recent command block the private hooks reported.
+    /// Returns the most recent command block the private hooks reported, and none of a period in
+    /// which privacy mode was on.
     #[must_use]
     pub fn last_command_block(&self) -> Option<kr_protocol::root::RootCommandBlockParams> {
-        self.command_blocks.back().cloned()
+        self.command_records.newest().cloned()
     }
 
     /// Returns how many launch confirmations this session is still waiting on its reader for.
@@ -4598,8 +4587,8 @@ impl Session {
         // The line running now is the one whose block started last; answers another line was
         // given describe another invocation.
         let line = self
-            .command_blocks
-            .back()
+            .command_records
+            .newest()
             .map(|block| block.prompt_generation);
         Some(crate::broker::adoption::Foreground {
             group: self.pty.foreground_group()?,
@@ -5082,12 +5071,14 @@ impl Session {
         let mut receipts = crate::privacy::ReceiptMetadata::over(self.journal.as_mut(), pending);
         let mut facts =
             crate::description_facts::DescriptionFactsPrivacy::over(self.description_facts.clone());
+        let mut commands =
+            crate::command_records::CommandRecordsPrivacy::over(&mut self.command_records);
         let mut observation = self
             .observation
             .clone()
             .map(crate::broker::observation::ObservationPrivacy::over);
         let mut subsystems: Vec<&mut dyn crate::privacy::PrivacySubsystem> =
-            vec![&mut history, &mut receipts, &mut facts];
+            vec![&mut history, &mut receipts, &mut facts, &mut commands];
         if let Some(observation) = observation.as_mut() {
             subsystems.push(observation);
         }

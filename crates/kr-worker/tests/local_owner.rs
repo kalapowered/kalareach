@@ -853,6 +853,41 @@ impl Wired {
         .await;
     }
 
+    /// Asks, as a managed root shell's hooks do before they run a line accepted at prompt
+    /// generation 2, what to run `executable` as, and returns once the worker has answered.
+    #[cfg(unix)]
+    async fn resolve_command(&mut self, executable: &str) {
+        let session_id = self.session_id;
+        let (bridge, _) = self.bridge.as_mut().expect("a managed session");
+        within(
+            "the command's question",
+            bridge.send_event(BridgeEvent::CommandResolve(
+                kr_protocol::root::RootCommandResolveParams {
+                    session_id,
+                    prompt_generation: PromptGeneration::new(2),
+                    argv: vec![executable.to_owned()],
+                    executable: executable.to_owned(),
+                    interactive: true,
+                    cwd: "/tmp/project".to_owned(),
+                    cwd_revision: CwdRevision::new(1),
+                },
+            )),
+        )
+        .await
+        .expect("asks the question");
+        within("the worker's answer", async {
+            loop {
+                if let ToBridge::EventResult { result, .. } =
+                    bridge.recv().await.expect("the worker answers")
+                    && let EventOutcome::CommandResolved(_) = *result
+                {
+                    return;
+                }
+            }
+        })
+        .await;
+    }
+
     /// A read of the session's metadata and current state.
     fn session_read(&self, request_id: RequestId) -> Request {
         Request {
@@ -1761,6 +1796,50 @@ async fn a_command_typed_before_privacy_mode_is_not_served_while_it_is_on() {
     assert!(
         read.last_command_block.0.is_none(),
         "no command record is served while privacy mode is on: {read:?}"
+    );
+}
+
+/// The foreground line of a session whose command records privacy mode removed says what it says
+/// for a session that has none. The answers the shell's questions were given belong to the line
+/// the newest record names, and with no record they are not read as any line's.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_foreground_line_with_no_command_record_says_what_it_says_for_a_fresh_session() {
+    let mut wired = managed().await;
+    let fresh = wired
+        .runtime
+        .session()
+        .foreground()
+        .expect("the foreground is read")
+        .answered;
+    wired.resolve_command("/bin/ls").await;
+    wired.report_command("ls", kr_ipc::now_ms().get()).await;
+    let named = wired
+        .runtime
+        .session()
+        .foreground()
+        .expect("the foreground is read")
+        .answered;
+    assert!(
+        !named.is_empty(),
+        "the control: the line the newest record names is given its answers"
+    );
+
+    wired
+        .runtime
+        .session()
+        .enable_privacy(kr_worker::privacy::PrivacyGeneration::new(1), &mut [])
+        .expect("privacy mode turns on");
+    let after = wired
+        .runtime
+        .session()
+        .foreground()
+        .expect("the foreground is read")
+        .answered;
+    wired.close();
+    assert_eq!(
+        after, fresh,
+        "with no record the foreground line names no answer, as for a fresh session"
     );
 }
 
