@@ -1208,6 +1208,44 @@ for (const where of [
   })
 }
 
+// A question's asker joins the head after the request is drawn, and the head can grow by a line. The room is set so
+// that the first line has half of that line too little above the block with the asker, and enough without it: the
+// form must be decided again when the head grows, or the first line would lie under the block as the sheet opens.
+test('a question whose asker adds a line to the head opens with its first line whole above the block', async ({
+  page
+}) => {
+  test.setTimeout(120_000)
+  await withSystemTextScale(page, LARGEST)
+  await openSheet(page, { width: 390, height: 844 }, 'attention.pending_input')
+  // What the asker adds to the head: the head as it stands, against a copy of it that names only the computer.
+  const growth = await page.evaluate(() => {
+    const sheet = document.querySelector<HTMLElement>('.sheet')
+    const header = sheet?.querySelector<HTMLElement>(':scope > .dialog-header')
+    const words = header?.querySelector<HTMLElement>('p.muted')
+    if (!sheet || !header || !words) throw new Error('the head is not drawn')
+    const copy = header.cloneNode(true) as HTMLElement
+    const own = copy.querySelector<HTMLElement>('p.muted')
+    if (own === null) throw new Error('the copy of the head has no words')
+    own.textContent = (words.textContent ?? '').split(' · ').slice(-1)[0] ?? ''
+    copy.setAttribute('inert', '')
+    copy.style.cssText = 'position:absolute;visibility:hidden;inset-inline:0;top:0'
+    sheet.append(copy)
+    const without = copy.offsetHeight
+    copy.remove()
+    return header.offsetHeight - without
+  })
+  const height = Math.round(844 - ((await spareOf(page)) + growth / 2) / 0.88)
+  await openSheet(page, { width: 390, height }, 'attention.pending_input')
+  const spare = await spareOf(page)
+  const at = await firstLineAtStart(page)
+  expect(growth, 'the asker adds a line to the head').toBeGreaterThan(0)
+  expect(spare, `the first line has less than a line's growth too little above the block, at ${String(height)} high`).toBeLessThan(0)
+  expect(spare, 'and more than the head grew by, without the asker').toBeGreaterThan(-growth)
+  expect(at.found, `a finger at the first line finds the request's words ${at.numbers}`).toBe(true)
+  expect(at.whole, `the first line lies whole in the room that a person sees ${at.numbers}`).toBe(true)
+  expect(at.fit, `the form is decided again when the head grows ${at.numbers}`).toBe('scrolls')
+})
+
 // Each of these decides the form again, and the form it gives is the one the new size, room or keyboard gives.
 test('a change of the text size decides the form again: a paired approval in fits at 100% scrolls at the largest text', async ({
   page
