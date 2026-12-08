@@ -277,10 +277,10 @@ describe('the answers of the sheet after each cause that moves them', () => {
     })
     await until(() => screen.queryByRole('heading', { name: SECOND_WORDS }) !== null)
     await until(() => inFoot().queryByRole('button', { name: 'Decline' })?.hasAttribute('disabled') === false)
-    expect(screen.getByTestId('needs-you-sheet'), 'a new request under the sheet starts the time again').toHaveAttribute(
-      'data-settled',
-      'false'
-    )
+    expect(
+      screen.getByTestId('needs-you-sheet').getAttribute('data-settled'),
+      'a new request under the sheet starts the time again'
+    ).toBe('false')
     pass(ANSWERS_SETTLE_MS - 1)
     tap(answer('Decline'))
     await flush()
@@ -340,10 +340,10 @@ describe('the answers of the sheet after each cause that moves them', () => {
       await vi.advanceTimersByTimeAsync(0)
     })
     await until(() => screen.getByTestId('needs-you-foot').querySelector('.approval-pair') === null)
-    expect(screen.getByTestId('needs-you-sheet'), 'a new shape of the same answers starts the time again').toHaveAttribute(
-      'data-settled',
-      'false'
-    )
+    expect(
+      screen.getByTestId('needs-you-sheet').getAttribute('data-settled'),
+      'a new shape of the same answers starts the time again'
+    ).toBe('false')
     pass(ANSWERS_SETTLE_MS - 1)
     tap(answer('Allow once'))
     await flush()
