@@ -34,6 +34,45 @@ async function withSystemTextScale(page: Page, ratio: number): Promise<void> {
   }, ratio)
 }
 
+/** What the page's helpers (`defineFootScroll`) are called on `window`. */
+interface FootHelpers {
+  footScroll: (element: HTMLElement) => void
+  scrolled: () => { readonly sheet: number; readonly body: number; readonly page: number }
+}
+
+/**
+ * Defines two helpers in the page. `footScroll(element)` moves the foot's own scrollers, as a finger on
+ * the foot does, until the element lies inside the rectangle of each; nothing outside the foot moves
+ * (`scrollIntoView` also scrolls the sheet itself, whose hidden overflow makes it a scroll container,
+ * and no finger can do that). `scrolled()` reads the scroll position of the sheet, of its body and of
+ * the page, which a measure must leave where it found them.
+ */
+async function defineFootScroll(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const footScroll = (element: HTMLElement): void => {
+      const foot = element.closest<HTMLElement>('[data-testid="needs-you-foot"]')
+      if (foot === null) throw new Error('the element is not in the foot')
+      for (let at: HTMLElement | null = element.parentElement; at !== null; at = at === foot ? null : at.parentElement) {
+        const overflow = getComputedStyle(at).overflowY
+        if ((overflow !== 'auto' && overflow !== 'scroll') || at.scrollHeight <= at.clientHeight + 0.5) continue
+        const view = at.getBoundingClientRect()
+        const box = element.getBoundingClientRect()
+        if (box.top < view.top) at.scrollTop -= view.top - box.top
+        else if (box.bottom > view.bottom) at.scrollTop += box.bottom - view.bottom
+      }
+    }
+    const scrolled = () => ({
+      sheet: document.querySelector<HTMLElement>('.sheet')?.scrollTop ?? Number.NaN,
+      body: document.querySelector<HTMLElement>('.sheet .dialog-body')?.scrollTop ?? Number.NaN,
+      page: document.scrollingElement?.scrollTop ?? Number.NaN
+    })
+    Object.assign(window, { footScroll, scrolled })
+  })
+}
+
+/** The sheet, its body and the page, none of which a measure of the foot may have scrolled. */
+const NOT_SCROLLED = { sheet: 0, body: 0, page: 0 }
+
 /** Opens the phone's inbox at a size and the sheet of the item that `rule` raised, once its answers stand still. */
 async function openSheet(page: Page, size: { readonly width: number; readonly height: number }, rule: Rule): Promise<void> {
   await page.setViewportSize(size)
@@ -43,6 +82,7 @@ async function openSheet(page: Page, size: { readonly width: number; readonly he
     timeout: PRESENTATION_DEADLINE
   })
   await expect(page.getByTestId('needs-you-sheet')).toHaveAttribute('data-settled', 'true')
+  await defineFootScroll(page)
 }
 
 /** Has every read that happens while the page is shown happen now. */
@@ -60,8 +100,10 @@ const reached = (page: Page) =>
   page.evaluate(() => {
     const sheet = document.querySelector<HTMLElement>('.sheet')?.getBoundingClientRect()
     if (sheet === undefined) throw new Error('the sheet is not drawn')
+    const helpers = window as unknown as FootHelpers
     const measure = (element: HTMLElement) => {
-      element.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+      // The close control is in the head, which no scroll moves: only the foot's own answers are brought into view.
+      if (element.closest('[data-testid="needs-you-foot"]') !== null) helpers.footScroll(element)
       const box = element.getBoundingClientRect()
       const found = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
       return {
@@ -76,10 +118,11 @@ const reached = (page: Page) =>
     }
     const answers = Array.from(document.querySelectorAll<HTMLElement>('[data-testid="needs-you-foot"] button'))
     const close = document.querySelector<HTMLElement>('[data-sheet-close]')
-    return {
+    const found = {
       answers: answers.map(measure),
       close: close === null ? null : measure(close)
     }
+    return { ...found, scrolled: helpers.scrolled() }
   })
 
 /** The request's first line of words and the body's visible box, with the body at its start. */
@@ -129,6 +172,7 @@ for (const rule of ['attention.pending_approval', 'attention.pending_input'] as 
           })
         }
         expect(found.close, 'Close is whole and found at its centre').toMatchObject({ whole: true, found: true })
+        expect(found.scrolled, 'the measure scrolled only the foot: not the sheet, its body or the page').toEqual(NOT_SCROLLED)
         // Looked at, not only measured: the foot scrolled back to its start.
         await page.evaluate(() => {
           for (const each of document.querySelectorAll<HTMLElement>('[data-testid="needs-you-foot"], .nu-foot-rows')) {
@@ -154,7 +198,8 @@ const sentenceFrame = (page: Page) =>
     if (sentence === null || sheet === null || rows === null) throw new Error('the sheet is not drawn')
     const form = document.querySelector('[data-testid="needs-you-sheet"]')?.getAttribute('data-form') ?? 'ordinary'
     // In the short form the foot is the one scroller: the sentence is reached by its scroll, with the answers.
-    if (form === 'short') sentence.scrollIntoView({ block: 'nearest' })
+    const helpers = window as unknown as FootHelpers
+    if (form === 'short') helpers.footScroll(sentence)
     const at = sentence.getBoundingClientRect()
     const within = sheet.getBoundingClientRect()
     const found = document.elementFromPoint(at.left + at.width / 2, at.top + at.height / 2)
@@ -166,7 +211,8 @@ const sentenceFrame = (page: Page) =>
       whole: at.top >= within.top - 0.5 && at.bottom <= within.bottom + 0.5,
       found: found === sentence || sentence.contains(found),
       above: at.bottom <= below + 0.5,
-      form
+      form,
+      scrolled: helpers.scrolled()
     }
   })
 
@@ -192,7 +238,8 @@ for (const where of [
         form: 'ordinary',
         whole: true,
         found: true,
-        above: true
+        above: true,
+        scrolled: NOT_SCROLLED
       })
     }
     await page.screenshot({
@@ -220,11 +267,13 @@ test('at the largest text on 320 by 568 the sentence stands directly above the a
     })
   }
   expect(found.close, 'Close is whole and found at its centre').toMatchObject({ whole: true, found: true })
+  expect(found.scrolled, 'the measure scrolled only the foot: not the sheet, its body or the page').toEqual(NOT_SCROLLED)
   const sentence = await sentenceFrame(page)
   expect(sentence, 'the sentence is reached with the answers, above them').toMatchObject({
     whole: true,
     found: true,
-    above: true
+    above: true,
+    scrolled: NOT_SCROLLED
   })
   await page.screenshot({ path: screenshotPath(`needs-you-sentence-320x568-312-${info.project.name}`) })
 })
@@ -381,11 +430,65 @@ test('a press at the place of Next request, at once after it, answers nothing of
   // Next request, and at once a second press at the same point, where the answers come up under it.
   await page.mouse.click(point.x, point.y)
   await page.mouse.click(point.x, point.y)
+  // The second press has to have landed on an answer: a press on the sentence, a gap or the body answers
+  // nothing with the rule or without it.
+  expect(
+    await page.evaluate(({ x, y }) => (document.elementFromPoint(x, y)?.closest('[data-option]') ?? null) !== null, point),
+    'the point of the second press lies inside an answer'
+  ).toBe(true)
   await page.waitForTimeout(200)
   expect(await answersGiven(page), 'the second press answered nothing of the request that came').toHaveLength(given)
   await expect(page.getByTestId('needs-you-sheet')).toHaveAttribute('data-settled', 'true')
   await page.locator('[data-testid="needs-you-foot"] [data-option]').first().click()
   await expect.poll(async () => (await answersGiven(page)).length, { message: 'a press after the answers stood still answers' }).toBe(given + 1)
+})
+
+test('answers that come back with Try again take no press at once, and one that begins after the time answers', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/harness.html?surface=ios&tab=attention')
+  // The host cannot be reached for the sheet's first read of the session's requests.
+  await page.evaluate(() => {
+    const records = window.krTestHost?.records as unknown as { sessionAgents: (session: string) => unknown } | undefined
+    if (records === undefined) throw new Error('the host is not held')
+    const real = records.sessionAgents.bind(records)
+    Object.assign(window, {
+      restoreReads: () => {
+        records.sessionAgents = real
+      }
+    })
+    records.sessionAgents = () => {
+      throw new Error('The host cannot be reached.')
+    }
+  })
+  await recordAnswers(page)
+  await page.locator('[data-attention^="attention.pending_approval"]').first().click()
+  await expect(page.getByTestId('sheet')).toHaveAttribute('data-presentation', 'here', { timeout: PRESENTATION_DEADLINE })
+  await expect(page.getByText('The requests waiting here could not be read')).toBeVisible()
+  await expect(page.locator('[data-testid="needs-you-foot"] [data-option]')).toHaveCount(0)
+  await page.evaluate(() => {
+    ;(window as unknown as { restoreReads: () => void }).restoreReads()
+  })
+  await page.getByRole('button', { name: 'Try again' }).click()
+  // The press comes in the first frame in which an answer stands, with no pointer: the answers have not
+  // stood still, so it answers nothing.
+  const early = await page.evaluate(async () => {
+    for (let frame = 0; frame < 120; frame += 1) {
+      const answer = document.querySelector<HTMLButtonElement>('[data-testid="needs-you-foot"] [data-option]:not([disabled])')
+      if (answer !== null) {
+        const settled = document.querySelector('[data-testid="needs-you-sheet"]')?.getAttribute('data-settled') ?? null
+        answer.click()
+        return { drawn: true, settled }
+      }
+      await new Promise((resolve) => requestAnimationFrame(resolve))
+    }
+    return { drawn: false, settled: null }
+  })
+  expect(early, 'the answers came back, before they had stood still').toEqual({ drawn: true, settled: 'false' })
+  await page.waitForTimeout(150)
+  expect(await answersGiven(page), 'a press inside the time answered nothing').toHaveLength(0)
+  await expect(page.getByTestId('needs-you-sheet')).toHaveAttribute('data-settled', 'true')
+  await page.locator('[data-testid="needs-you-foot"] [data-option]:not([disabled])').first().click()
+  await expect.poll(async () => (await answersGiven(page)).length, { message: 'a press after the time answers, once' }).toBe(1)
 })
 
 /**
