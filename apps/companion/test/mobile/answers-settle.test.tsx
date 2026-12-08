@@ -5,7 +5,7 @@
  * one, once.
  */
 
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { useState, type ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -23,12 +23,13 @@ afterEach(() => {
 const SESSION_MAIN = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 
 /**
- * A parent that holds the first request that is listed and keeps the sheet's own clock for its
- * answers. A control of its own draws them again, which starts the clock again as a new request does.
+ * A parent that holds the first request that is listed and keeps a clock for its answers, whose list
+ * of causes is the count of its own control, which starts the clock again.
  */
 function Clocked({ children }: { readonly children: (pin: PinnedRequest) => ReactNode }): ReactNode {
   const [held, setHeld] = useState<string | null>(null)
-  const clock = useSettling()
+  const [drawn, setDrawn] = useState(0)
+  const clock = useSettling([drawn])
   const pin: PinnedRequest = {
     id: held,
     onListed: (ids) => {
@@ -43,11 +44,17 @@ function Clocked({ children }: { readonly children: (pin: PinnedRequest) => Reac
     onAsker: () => undefined,
     foot: null,
     takes: clock.takes,
-    stood: clock.restart
+    shown: () => undefined
   }
   return (
     <div data-testid="clocked" data-settled={String(clock.settled)}>
-      <button type="button" data-testid="draw-again" onClick={clock.restart}>
+      <button
+        type="button"
+        data-testid="draw-again"
+        onClick={() => {
+          setDrawn((count) => count + 1)
+        }}
+      >
         Draw again
       </button>
       {children(pin)}
@@ -189,17 +196,44 @@ describe('the answers of an approval in the sheet', () => {
     expect(sent, 'an activation that comes after the time sends the answer, once').toEqual(['approved'])
   })
 
-  it('starts the time again when the answers are drawn again', async () => {
+  it('answers nothing to an activation without a pointer inside the time, and the answer once after it', async () => {
+    const { sent, press } = await drawnOnAClock()
+    const allow = press('Allow once')
+    act(() => {
+      vi.advanceTimersByTime(ANSWERS_SETTLE_MS - 1)
+    })
+    fireEvent.click(allow, { detail: 0 })
+    await flush()
+    expect(sent, 'a click that no press led to, 1 ms short of the time, sends nothing').toEqual([])
+    act(() => {
+      vi.advanceTimersByTime(1)
+    })
+    fireEvent.click(allow, { detail: 0 })
+    await flush()
+    expect(sent, 'the same activation when the time has passed sends the answer, once').toEqual(['approved'])
+  })
+
+  it('dates a press by the stamp of its event and not by the moment its handler ran', async () => {
     const { sent, press } = await drawnOnAClock()
     const deny = press('Deny')
     act(() => {
+      vi.advanceTimersByTime(300)
+    })
+    // The press began at 300 ms; the page was held, so its handler runs after the time has passed.
+    const began = performance.now()
+    act(() => {
       vi.advanceTimersByTime(ANSWERS_SETTLE_MS)
     })
-    act(() => {
-      fireEvent.click(screen.getByTestId('draw-again'))
-    })
+    for (const type of ['pointerDown', 'pointerUp'] as const) {
+      const event = createEvent[type](deny, { ...AT, button: 0, pointerId: 1 })
+      Object.defineProperty(event, 'timeStamp', { value: began })
+      fireEvent(deny, event)
+    }
+    fireEvent.click(deny, { ...AT, detail: 1 })
+    await flush()
+    expect(sent, 'a press whose event began inside the time sends nothing, though its handler ran after it').toEqual([])
     tap(deny)
     await flush()
-    expect(sent, 'a press at once after the answers came again sends nothing').toEqual([])
+    expect(sent, 'a press that began after the time sends the answer, once').toEqual(['denied'])
   })
 })
