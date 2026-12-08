@@ -34,12 +34,12 @@ interface Shown {
  * What it recorded belongs to `scope` (the session that shows the field): when the scope changes, the
  * record and the wait for the end of a composition are dropped, so a late check never writes one
  * session's text into another session's draft. `draftText` is the draft's text as the screen holds it.
- * `committed` is called by the press that sends the draft.
+ * `committed` is called by the press that sends the draft. The guard listens on the field element that
+ * `field` holds after each drawing, so a field that is drawn again as a new element is listened to.
  */
 export function useCompositionGuard(
   field: RefObject<HTMLTextAreaElement | null>,
   restore: (text: string) => void,
-  present: boolean,
   scope: string,
   draftText: string
 ): { readonly pressed: () => void; readonly committed: () => void } {
@@ -74,9 +74,18 @@ export function useCompositionGuard(
     }
   })
 
+  // The field is a new element each time its view is drawn again (conversation, terminal view, conversation),
+  // and the ref object stays the same: after every drawing the listeners are moved to the element that the ref
+  // holds now. A new field has no composition under way, and a record of the old field's is not its own.
+  const listening = useRef<{ readonly area: HTMLTextAreaElement; readonly detach: () => void } | null>(null)
   useEffect(() => {
     const area = field.current
-    if (area === null) return undefined
+    if (listening.current?.area === area) return
+    listening.current?.detach()
+    listening.current = null
+    marked.current = null
+    forget()
+    if (area === null) return
     const start = () => {
       marked.current = ''
     }
@@ -93,14 +102,23 @@ export function useCompositionGuard(
     area.addEventListener('compositionstart', start)
     area.addEventListener('compositionupdate', update)
     area.addEventListener('compositionend', end)
-    return () => {
-      area.removeEventListener('compositionstart', start)
-      area.removeEventListener('compositionupdate', update)
-      area.removeEventListener('compositionend', end)
-      if (timer.current !== null) clearTimeout(timer.current)
-      timer.current = null
+    listening.current = {
+      area,
+      detach: () => {
+        area.removeEventListener('compositionstart', start)
+        area.removeEventListener('compositionupdate', update)
+        area.removeEventListener('compositionend', end)
+      }
     }
-  }, [field, present])
+  })
+  useEffect(
+    () => () => {
+      listening.current?.detach()
+      listening.current = null
+      forget()
+    },
+    [forget]
+  )
 
   const pressed = () => {
     const area = field.current

@@ -20,7 +20,6 @@ function Field({ restored }: { readonly restored: string[] }): ReactNode {
       restored.push(value)
       setText(value)
     },
-    true,
     'one',
     text
   )
