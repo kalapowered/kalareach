@@ -2831,39 +2831,180 @@ fn the_sign_in_says_why_before_it_asks_and_names_the_case_of_no_display_only_the
     }
 }
 
-#[test]
-fn a_skipped_declined_or_pending_account_step_adds_the_sentence_to_the_closing_words() {
-    let world = World::new();
-    let closing = |plan: &Plan, stand: &Stand| {
-        let results = execute(
-            &world.with_everything(),
-            plan,
-            stand,
-            &mut Record::default(),
-        );
-        account_later(&results).map(|line| line.to_string())
-    };
-    // Skipped, declined and pending (under `--yes`, where the step starts nothing): the sentence.
-    for (plan, stand) in [
-        (skipping(&["account"]), Stand::new(Answers::Always(true))),
-        (asking(), Stand::new(Answers::Always(false))),
-        (yes(), Stand::new(Answers::Always(true))),
+/// The ends that the account step can come to, each as a run of every step: the run's name, whether
+/// its closing words hold the sentence, the plan and the stand-in.
+fn account_runs() -> Vec<(&'static str, bool, Plan, Stand)> {
+    vec![
         (
+            "skipped",
+            true,
+            skipping(&["account"]),
+            Stand::new(Answers::Always(true)),
+        ),
+        (
+            "declined",
+            true,
+            asking(),
+            Stand::new(Answers::Always(false)),
+        ),
+        // Under `--yes` the step starts nothing, so it is not done yet.
+        ("yes", true, yes(), Stand::new(Answers::Always(true))),
+        (
+            "unread",
+            true,
             asking(),
             Stand::new(Answers::Always(true)).account_says(vec![Ran::default()]),
         ),
-    ] {
-        assert_eq!(closing(&plan, &stand).as_deref(), Some(AWAY_FROM_HOME));
-    }
-    // Done and already done: nothing more to say.
-    assert_eq!(closing(&asking(), &Stand::new(Answers::Always(true))), None);
-    assert_eq!(
-        closing(
-            &asking(),
-            &Stand::new(Answers::Always(true)).holding("signed-in")
+        (
+            "signed-in",
+            false,
+            asking(),
+            Stand::new(Answers::Always(true)),
         ),
-        None
-    );
+        (
+            "already",
+            false,
+            asking(),
+            Stand::new(Answers::Always(true)).holding("signed-in"),
+        ),
+    ]
+}
+
+/// Set in the environment of the test program that the case below starts again to read what a run
+/// of the steps prints. A program started in any other way finds it unset.
+const CLOSING_OBSERVER: &str = "KR_SETUP_TEST_CLOSING_OBSERVER";
+
+/// The name that the harness runs the observer of the closing words under.
+const CLOSING_OBSERVER_TEST: &str = "the_closing_words_of_each_end_of_the_account_step";
+
+/// The longest that the observer may take before the case that started it ends it.
+const CLOSING_OBSERVER_BOUND: Duration = Duration::from_secs(120);
+
+/// The closing words of a run go to the standard output of the process, which a case cannot read
+/// from inside. The case below starts this program again as this test, which runs each run of
+/// `account_runs` with the real steps and the stand-in, and says each run's name before it.
+#[test]
+#[ignore = "the observer of the closing words, started by the case that reads them"]
+fn the_closing_words_of_each_end_of_the_account_step() {
+    if std::env::var_os(CLOSING_OBSERVER).is_none() {
+        return;
+    }
+    // The harness has written the start of its own line: the first name begins a line of its own.
+    println!();
+    for (name, _, plan, stand) in account_runs() {
+        let world = World::new();
+        println!("== {name}");
+        let _completion = run_steps(&world.with_everything(), &plan, &stand, false);
+    }
+    println!("== end");
+}
+
+/// What the observer printed, line by line, for each run it names.
+fn closing_words_of_each_run() -> BTreeMap<String, Vec<String>> {
+    use std::process::{Command, Stdio};
+
+    let world = World::new();
+    let out = world.dir.path().join("observer.out");
+    let err = world.dir.path().join("observer.err");
+    // The observer has a home folder and a temporary folder inside this case's own folder, and no
+    // other part of the environment of this program.
+    let home = world.dir.path().join("observer-home");
+    let temporary = world.dir.path().join("observer-tmp");
+    for folder in [&home, &temporary] {
+        fs::create_dir_all(folder).expect("a folder of the observer");
+    }
+    let mut child = Command::new(std::env::current_exe().expect("this test program has a path"))
+        .args([
+            "--exact",
+            CLOSING_OBSERVER_TEST,
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env_clear()
+        .env("HOME", &home)
+        .env("TMPDIR", &temporary)
+        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+        .env(CLOSING_OBSERVER, "1")
+        .current_dir(world.dir.path())
+        .stdin(Stdio::null())
+        .stdout(fs::File::create(&out).expect("an output file"))
+        .stderr(fs::File::create(&err).expect("an error file"))
+        .spawn()
+        .expect("the observer starts");
+    let deadline = Instant::now() + CLOSING_OBSERVER_BOUND;
+    let status = loop {
+        match child.try_wait().expect("the observer can be waited for") {
+            Some(status) => break status,
+            None if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            None => {
+                // This case's own child, not collected yet.
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("the observer did not end within its bound");
+            }
+        }
+    };
+    let printed = fs::read_to_string(&out).unwrap_or_default();
+    let refused = fs::read_to_string(&err).unwrap_or_default();
+    assert!(status.success(), "the observer failed: {printed}{refused}");
+    assert!(printed.contains("1 passed"), "the observer ran: {printed}");
+    let mut runs: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut current: Option<String> = None;
+    for line in printed.lines() {
+        if let Some(name) = line.strip_prefix("== ") {
+            current = Some(name.to_owned());
+            runs.entry(name.to_owned()).or_default();
+        } else if let Some(name) = &current {
+            runs.entry(name.clone()).or_default().push(line.to_owned());
+        }
+    }
+    runs
+}
+
+#[test]
+fn a_skipped_declined_or_pending_account_step_adds_the_sentence_to_the_closing_words() {
+    // The rule that picks the sentence, from the outcomes of a run of the steps.
+    let world = World::new();
+    for (name, due, plan, stand) in account_runs() {
+        let results = execute(
+            &world.with_everything(),
+            &plan,
+            &stand,
+            &mut Record::default(),
+        );
+        let sentence = account_later(&results).map(|line| line.to_string());
+        assert_eq!(sentence.as_deref(), due.then_some(AWAY_FROM_HOME), "{name}");
+    }
+    // The call that says it: the closing words that `run_steps` prints for each end of the step.
+    let printed = closing_words_of_each_run();
+    for (name, due, _, _) in account_runs() {
+        let words = printed
+            .get(name)
+            .unwrap_or_else(|| panic!("the observer ran {name}: {printed:?}"));
+        let ending = words
+            .iter()
+            .position(|line| line == "Setup is done." || line.contains("step(s)"))
+            .unwrap_or_else(|| panic!("the run {name} ended with closing words: {words:?}"));
+        let sentences: Vec<usize> = words
+            .iter()
+            .enumerate()
+            .filter(|(_, line)| *line == AWAY_FROM_HOME)
+            .map(|(place, _)| place)
+            .collect();
+        if due {
+            assert_eq!(sentences.len(), 1, "the run {name} says it once: {words:?}");
+            assert!(
+                sentences[0] > ending,
+                "after what the run came to: {words:?}"
+            );
+        } else {
+            assert!(
+                sentences.is_empty(),
+                "the run {name} says it not: {words:?}"
+            );
+        }
+    }
 }
 
 #[test]
