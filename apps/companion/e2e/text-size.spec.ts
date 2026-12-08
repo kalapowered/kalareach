@@ -1047,64 +1047,6 @@ test.describe('a passing message', () => {
     })
 
   /**
-   * One line of information: what places the card, in numbers. Where its top and foot lie, whether it is
-   * held, the room each bar, the keyboard and the composer publish for it, the top bar's foot, the
-   * composer's top, and the words box's heights and form.
-   */
-  const toastFigures = (page: Page) =>
-    page.evaluate(() => {
-      const toast = document.querySelector<HTMLElement>('.toast')
-      if (toast === null) return 'no toast'
-      const round = (value: number | undefined) => (value === undefined ? 'none' : String(Math.round(value * 10) / 10))
-      const style = getComputedStyle(toast)
-      const room = (name: string) => style.getPropertyValue(name).trim() || 'unset'
-      const box = toast.getBoundingClientRect()
-      const words = toast.querySelector<HTMLElement>('.toast-text')
-      const form = words === null ? null : getComputedStyle(words)
-      return [
-        `toast ${round(box.top)} to ${round(box.bottom)}`,
-        `held ${String(toast.hasAttribute('data-held'))}`,
-        `down ${toast.style.getPropertyValue('--toast-down') || 'unset'}`,
-        `rooms composer ${room('--toast-composer-room')}, tabbar ${room('--tabbar-room')}, topbar ${room('--topbar-room')}, keyboard ${room('--keyboard')}`,
-        `top bar foot ${round(document.querySelector('.m-topbar')?.getBoundingClientRect().bottom)}`,
-        `composer top ${round(document.querySelector('.m-session > .m-composer')?.getBoundingClientRect().top)}`,
-        `words ${String(words?.clientHeight ?? 'none')} high, text ${String(words?.scrollHeight ?? 'none')} high, ${form?.whiteSpace ?? 'none'}, ${form?.overflowY ?? 'none'}, limit ${form?.maxHeight ?? 'none'}`
-      ].join('; ')
-    })
-
-  /**
-   * One line of information: where the composer's height lies. Its box, then the tallest child at each level
-   * down from it, with each one's width and height, the pieces of the first file row, and the file name's
-   * column with its line and size.
-   */
-  const composerFigures = (page: Page) =>
-    page.evaluate(() => {
-      const composer = document.querySelector<HTMLElement>('.m-session > .m-composer')
-      if (composer === null) return 'no composer'
-      const round = (value: number) => String(Math.round(value * 10) / 10)
-      const size = (element: Element) => {
-        const box = element.getBoundingClientRect()
-        const names = (element.getAttribute('class') ?? '').trim().split(/\s+/u).filter((each) => each !== '')
-        return `${element.tagName.toLowerCase()}${names.map((each) => `.${each}`).join('')} ${round(box.width)}x${round(box.height)}`
-      }
-      const chain: string[] = []
-      let each: Element | undefined = composer
-      while (each !== undefined && chain.length < 12) {
-        chain.push(size(each))
-        each = [...each.children].sort((a, b) => b.getBoundingClientRect().height - a.getBoundingClientRect().height).at(0)
-      }
-      const head = composer.querySelector('.m-upload-head, .m-attachment')
-      const label = composer.querySelector<HTMLElement>('.m-attachment-name')
-      const form = label === null ? null : getComputedStyle(label)
-      return [
-        chain.join(' > '),
-        `file row pieces ${head === null ? 'none' : [...head.children].map(size).join(', ')}`,
-        `name column ${String(label?.clientWidth ?? 'none')} wide, line ${form?.lineHeight ?? 'none'}, font ${form?.fontSize ?? 'none'}`,
-        `target ${getComputedStyle(composer).getPropertyValue('--target').trim() || 'unset'}`
-      ].join('; ')
-    })
-
-  /**
    * Waits until nothing the toast holds is still moving: its own arrival, and anything a press set going
    * on one of its controls (a control eases into its pressed size and back, `transform` over the press
    * time). A box read while that runs is off the control's size, by up to 3 % (1.44 px at 48), and the
@@ -1132,6 +1074,30 @@ test.describe('a passing message', () => {
         }
       )
       .toBe(0)
+
+  /**
+   * Waits until the session's composer has come to rest: two readings of its height in a row, a frame or more
+   * apart, that are equal. What the composer holds (a picked file's row, and the path of the file once it is
+   * sent) comes a moment after the message does, and the card rests above the composer, so the card is read
+   * once the composer is at rest. A state is waited for and no time; the readings have a bound of their own,
+   * and where more than two were needed they are printed.
+   */
+  const composerAtRest = async (page: Page) => {
+    const composer = page.locator('.m-session > .m-composer')
+    const readings: number[] = []
+    await expect
+      .poll(
+        async () => {
+          readings.push(await composer.evaluate((element) => element.getBoundingClientRect().height))
+          return readings.length >= 2 && readings.at(-1) === readings.at(-2)
+        },
+        { message: 'the composer comes to rest: its height still changes', intervals: [50], timeout: 10_000 }
+      )
+      .toBe(true)
+    if (readings.length > 2) {
+      console.log(`COMPOSER-REST ${test.info().project.name}: ${String(readings.length)} readings: ${readings.join(', ')}`)
+    }
+  }
 
   /** Lays the toast out once it has come to rest, and says what it takes of the screen. */
   const settledToast = async (page: Page) => {
@@ -1164,23 +1130,22 @@ test.describe('a passing message', () => {
       // Held where it is, as a pointer resting on it holds it: this case measures it, and no time decides it.
       await toast.dispatchEvent('pointerover', { pointerType: 'mouse', pointerId: 1 })
 
+      // The picked file's row, and the path of the file once it is sent, come into the composer a moment after
+      // the message, and the card rests above the composer. A name this long wraps over very many lines at the
+      // largest text in a column this narrow, so with the file on the draft the composer is taller than the
+      // screen and the card is held under the top bar as one line. The card is measured with no file on the
+      // draft: the file is taken off as a person does, and the card is read once the composer has come to rest.
+      const rows = page.getByTestId('draft-attachments')
+      await expect(rows, 'the picked file stands on the draft').toBeVisible()
+      await rows.getByRole('button', { name: /^Remove /u }).click()
+      await expect(rows, 'the file is taken off the draft').toHaveCount(0)
+      await expect(page.getByTestId('attachment-paths'), 'and its path with it').toHaveCount(0)
+      await composerAtRest(page)
+      // The press moved the pointer off the card, which let it go: it is held again.
+      await toast.dispatchEvent('pointerover', { pointerType: 'mouse', pointerId: 1 })
+      await expect(toast, 'the message is still there').toContainText('a-long-name-for-a-file')
+
       const layout = await settledToast(page)
-      // Information only: what places the card as it comes to rest, and again a moment on.
-      console.log(`TOAST-FIGURES ${test.info().project.name}, ${surface}, at rest: ${await toastFigures(page)}`)
-      console.log(`COMPOSER-FIGURES ${test.info().project.name}, ${surface}, at rest: ${await composerFigures(page)}`)
-      // The composer's height every 100 ms for 1500 ms: whether it grows by a step or over time, and when.
-      const heights: string[] = []
-      for (let step = 0; step < 15; step += 1) {
-        await page.waitForTimeout(100)
-        heights.push(
-          await page
-            .locator('.m-session > .m-composer')
-            .evaluate((element) => String(Math.round(element.getBoundingClientRect().height)))
-        )
-      }
-      console.log(`COMPOSER-HEIGHT ${test.info().project.name}, ${surface}, every 100 ms after rest: ${heights.join(', ')}`)
-      console.log(`TOAST-FIGURES ${test.info().project.name}, ${surface}, 1500 ms on: ${await toastFigures(page)}`)
-      console.log(`COMPOSER-FIGURES ${test.info().project.name}, ${surface}, 1500 ms on: ${await composerFigures(page)}`)
       expect(layout?.height ?? 720, 'the toast takes under half of the screen').toBeLessThan(720 / 2)
       expect(layout?.scrolls, 'words too many for the box scroll inside it').toBe(true)
       await expect(toast.locator('.toast-text'), 'the words box takes the keyboard').toHaveAttribute('tabindex', '0')
@@ -1197,14 +1162,6 @@ test.describe('a passing message', () => {
       // the control takes its pressed state, and its size changes only when a frame is drawn between the
       // two, after which it eases back, so the box is read once that has ended.
       await atRest(page)
-      // One line of information: where Dismiss stands as time passes after the message has come to rest, in
-      // pixels from the screen's top, at 0, 150, 500 and 1500 ms.
-      const trail: string[] = []
-      for (const wait of [0, 150, 350, 1000]) {
-        await page.waitForTimeout(wait)
-        trail.push(String((await toast.getByRole('button', { name: 'Dismiss' }).boundingBox())?.y ?? 'none'))
-      }
-      console.log(`DISMISS-TRAIL ${test.info().project.name}, ${surface}: y after rest at 0, 150, 500 and 1500 ms: ${trail.join(', ')}`)
       const before = await toast.getByRole('button', { name: 'Dismiss' }).boundingBox()
       await toast.locator('.toast-text').evaluate((element) => {
         element.scrollTop = element.scrollHeight
