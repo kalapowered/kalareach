@@ -904,6 +904,9 @@ fn lingering_is_read_first_and_turned_on_without_sudo_and_recorded() {
 fn lingering_that_was_already_on_is_left_alone_and_not_recorded() {
     let world = World::new();
     fs::write(&world.linger, "yes\n").expect("the setting");
+    // The login manager's file for the user stands there, as it does where lingering is on: a
+    // command that took this lingering for its own could make its record from that file.
+    fs::write(world.logind.join("kruser"), "").expect("the login manager's file");
     let done = world.kr(&["host", "linger", "--enable"], &[]);
     assert!(done.success, "{}", done.said);
     assert_eq!(
