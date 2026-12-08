@@ -33,7 +33,9 @@ show it; each says below what it proves and what it does not:
     line or a plain read of it (`$KR_SITE_URL` or `${KR_SITE_URL}`): so a `read`, a `printf -v`, a
     `for`, an `unset`, a default expansion and an `export` of it all refuse. A script over the limit
     is refused, not read in part. These tests read text and no more: a function that replaces a tool,
-    an address put together from pieces, and `eval` of built text are not seen.
+    an address put together from pieces, and `eval` of built text are not seen, and neither is a
+    line that gives a fetching tool a host and a path with no scheme written (`curl host/path`),
+    which holds no `://` and does not name the variable.
   * `check`: the built program holds the address. Three things decide it, and each proves one thing.
     (a) The compiler's own record: the `# env-dep:KR_TESTER_POINTER_ADDRESS=` line that rustc writes
     into the dependency record of the crate that reads the variable (the one file `kr_cli-<hash>.d` in
@@ -73,8 +75,9 @@ show it; each says below what it proves and what it does not:
     `continue-on-error` are refused. What it does not see: a line added to a step, a condition on the
     job, a matrix without the target, another default shell, lines inside another key's block. The
     list of such forms has no end, and a check of text is no reader of what a workflow means. The
-    property is held where it happens: the case runs in the Linux leg, the installed program's
-    own doctor runs on every target, and the run's log is read at each cut.
+    property is held where it happens: the case runs in the Linux leg and holds the ADDRESS (in
+    the debug form of `locations()`), the installed program's own doctor runs on every target and
+    holds only that the program holds A pointer, and the run's log is read at each cut.
   * `check-doctor`: the document that the installed program's `kr --json doctor` wrote, which
     `scripts/check-host-start.sh` takes while its daemon is up where the install step sets
     `KR_HOST_START_EXPECTS_UPDATE_POINTER`. The check `update-check` stands in it once, and its
