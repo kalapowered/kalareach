@@ -254,9 +254,15 @@ fn startup_check(environment: &kr_ipc::paths::EnvironmentPaths) -> Option<Doctor
         ),
         State::Outdated => (
             DoctorStatus::Failed,
-            ", from a definition that names another program, other directories or another domain \
-             than this installation's",
-            Some("run kr host startup --set service to write this installation's"),
+            ", from a definition that is unchanged since kr wrote it, and that this release would \
+             write differently: kr wrote it for other paths, or an earlier release wrote it",
+            Some("run kr host startup --set service to write it again"),
+        ),
+        State::Earlier => (
+            DoctorStatus::Warning,
+            ", from a definition that an earlier release wrote: when the daemon stops (a stop, a \
+             restart, an update or a crash), the sessions end with it",
+            Some("run kr host startup --set service to write this release's definition"),
         ),
         State::Unrecorded => (
             DoctorStatus::Failed,
