@@ -93,11 +93,13 @@ terminal answers which process group is in front, the same holds for a `kr` alon
 background of its terminal. All of this holds once the check of the installed release has passed: a
 failure of that check ends the command first, with its own status.
 
-At a terminal, inside a session (`KR_SESSION` or `KR_ATTACHMENT` is set) and for the root account,
-`kr` alone starts nothing and exits 2 with one sentence that names `kr new`, which is not refused
-there. A window or an editor that you start from a session's shell has the session's variable too,
-so a bare `kr` there is refused in the same way. Inside a session, a bare `kr` whose input, output
-or error is not a terminal gets the usage, not that sentence.
+At a terminal, in the foreground, inside a session (`KR_SESSION` or `KR_ATTACHMENT` is set) and for
+the root account, `kr` alone starts nothing and exits 2 with one sentence that names `kr new`,
+which is not refused there. A program that the session's shell starts as its own child, such as a
+window or an editor, has the session's variable too, so a bare `kr` there is refused in the same
+way. A program that something else starts has the variable only if that something has it. Inside a
+session, a bare `kr` whose input, output or error is not a terminal gets the usage, not that
+sentence.
 
 The presentation flags are mutually exclusive:
 
