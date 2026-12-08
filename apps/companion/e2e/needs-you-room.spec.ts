@@ -205,18 +205,11 @@ for (const size of [
 /**
  * Cuts one part of the block out of the room that a person sees, by a visual viewport that excludes `by`
  * pixels of it (3 where the part is to be plainly cut, a fraction either side of the 1 pixel tolerance at
- * the exact stops). The refusal is the first of the pair and stands at the sentence's left edge, so a cut from
- * the left would cut the sentence with it: the sentence is moved right of the cut (a transform, which leaves
- * every other place where it was) and the refusal is the only part that the cut takes.
+ * the exact stops).
  */
 async function cutOut(page: Page, part: 'sentence' | 'allow' | 'refuse', by = 3): Promise<void> {
   await page.evaluate(
     ({ which, cut }) => {
-      if (which === 'refuse') {
-        const sentence = document.querySelector<HTMLElement>('[data-testid="approval-authority"]')
-        if (sentence === null) throw new Error('the sentence is not drawn')
-        sentence.style.transform = `translateX(${String(cut + 2)}px)`
-      }
       const target =
         which === 'sentence'
           ? document.querySelector('[data-testid="approval-authority"]')
@@ -239,12 +232,28 @@ async function cutOut(page: Page, part: 'sentence' | 'allow' | 'refuse', by = 3)
   )
 }
 
+/**
+ * Moves the safety sentence right by `by` pixels with a transform, which leaves every other place where it was.
+ * The refusal stands at the sentence's left edge, so a cut from the left takes the sentence with it; moved
+ * right of the cut, the sentence is whole and the refusal is the only part that the cut takes. The move
+ * starts the answers' time again (the sentence is one of the places that an answer needs), so the press
+ * that follows comes after `AFTER_THE_TIME`.
+ */
+async function moveSentenceRight(page: Page, by: number): Promise<void> {
+  await page.evaluate((shift) => {
+    const sentence = document.querySelector<HTMLElement>('[data-testid="approval-authority"]')
+    if (sentence === null) throw new Error('the sentence is not drawn')
+    sentence.style.transform = `translateX(${String(shift)}px)`
+  }, by)
+}
+
 for (const part of ['sentence', 'allow', 'refuse'] as const) {
   test(`a paired approval at 390 by 844 with its ${part} cut alone: a press on the allowing answer sends nothing and the line says so`, async ({
     page
   }) => {
     await openSheet(page, { width: 390, height: 844 }, APPROVAL)
     await recordAnswers(page)
+    if (part === 'refuse') await moveSentenceRight(page, 5)
     await page.waitForTimeout(AFTER_THE_TIME)
     await cutOut(page, part)
     await page.locator('.approval-pair [data-option]').last().evaluate((element) => (element as HTMLElement).click())
