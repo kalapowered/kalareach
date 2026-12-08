@@ -737,15 +737,19 @@ fn waiting_notice_seen_at(number: u64, item: &str, of: SessionId, first_seen_ms:
 /// One pass of the outbox at `NOW`, every send answered as queued. Returns the gateway that saw
 /// what left.
 fn one_pass(environment: &Environment) -> GatewayDouble {
+    one_pass_holding(environment, &held(NOW + 30 * 24 * 60 * 60 * 1000))
+}
+
+/// The same, delivering under the credentials that the caller holds.
+fn one_pass_holding(environment: &Environment, credentials: &HeldCredentials) -> GatewayDouble {
     let gateway = GatewayDouble::queued();
-    let credentials = held(NOW + 30 * 24 * 60 * 60 * 1000);
     let external = ExternalDouble::answering(Vec::new());
     environment
         .module
         .run_due(
             &gateway,
             &gateway,
-            &credentials,
+            credentials,
             &external,
             &Granted(BTreeSet::new()),
             &at(NOW),
@@ -1210,7 +1214,8 @@ fn each_of_an_owners_phones_has_the_limits_of_its_own_at_the_dispatch() {
     let waits = u64::try_from(limit).expect("a small limit") + 1;
     let environment = environment();
     let first = push_destination(&environment, true);
-    // An installation belongs to one destination, so the second phone has its own.
+    // An installation belongs to one destination, so the second phone has its own, and the host
+    // holds the credential of each phone's own sender.
     let mut second = DestinationRecord {
         id: DestinationId::new("tablet").expect("an identifier"),
         ..push_destination(&environment, true)
@@ -1219,6 +1224,13 @@ fn each_of_an_owners_phones_has_the_limits_of_its_own_at_the_dispatch() {
         push.installation_id = InstallationId::new(uuid(20));
         push.sender_record_id = PushSenderRecordId::new(uuid(30));
     }
+    let expires_at_ms = NOW + 30 * 24 * 60 * 60 * 1000;
+    let credentials = held(expires_at_ms);
+    credentials.hold(PushDeliveryCredential {
+        installation_id: InstallationId::new(uuid(20)),
+        sender_record_id: PushSenderRecordId::new(uuid(30)),
+        ..credential(expires_at_ms)
+    });
     for phone in [&first, &second] {
         environment.module.configure(phone).expect("a destination");
     }
@@ -1232,7 +1244,7 @@ fn each_of_an_owners_phones_has_the_limits_of_its_own_at_the_dispatch() {
         let wait = waiting_notice(number, &format!("wait-{number}"), session());
         take_and_produce(&environment, &wait, &phones, number);
     }
-    let gateway = one_pass(&environment);
+    let gateway = one_pass_holding(&environment, &credentials);
     assert_eq!(
         gateway.sent().len(),
         2 * limit,
