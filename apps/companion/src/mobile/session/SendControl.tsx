@@ -15,6 +15,7 @@
  */
 
 import {
+  useCallback,
   useEffect,
   useId,
   useLayoutEffect,
@@ -165,9 +166,12 @@ export function SendControl({
   // tap on Send send). Send appearing because a draft or a file arrived from elsewhere settles as any
   // other change does, so a press meant for Stop sends no text that the person did not write here.
   const took = useRef<{ readonly role: Role; readonly at: number }>({ role, at: Number.NEGATIVE_INFINITY })
+  // The control the place shows now, read by what listens on the page when a pointer ends.
+  const roleNow = useRef(role)
   // The mark of a typed letter is read and cleared at every drawing, by the step that sees the change of the
   // slot: no timer decides which change a letter made.
   useLayoutEffect(() => {
+    roleNow.current = role
     const typed = typedRef.current
     typedRef.current = false
     if (took.current.role !== role) {
@@ -218,10 +222,24 @@ export function SendControl({
     // The slot was re-made under the finger: the press is dropped, and the line says so.
     if (held.role !== role) onDropped(held.role)
   }
+  const wrapper = useRef<HTMLDivElement | null>(null)
+  // A pointer press ends where its own pointer ends, wherever that is: a cancel, a release that lands outside
+  // the wrapper (where the finger lay when the control was re-made under it, or where a person slid to), or
+  // the page's loss of the pointer (the window's blur, the page hidden). No record outlives its pointer, so a
+  // later activation that no pointer made is never refused by an old one. Where the place changed hands during
+  // the press, the line says that nothing was committed, wherever the release landed; where it did not, a
+  // person who slid away has cancelled, and nothing is said. A press of an earlier mount says nothing in this one.
+  const finish = useCallback(
+    (pointer: number | null) => {
+      const held = pressed.read()
+      if (held === null || held.by !== 'pointer' || (pointer !== null && held.pointer !== pointer)) return
+      pressed.write(null)
+      if (held.mount === mount && held.role !== roleNow.current) onDropped(held.role)
+    },
+    [mount, onDropped, pressed]
+  )
   const cancelled = (event: ReactPointerEvent<HTMLElement>) => {
-    const held = pressed.read()
-    if (held === null || held.mount !== mount || held.by !== 'pointer' || held.pointer !== event.pointerId) return
-    pressed.write(null)
+    finish(event.pointerId)
   }
   // A click that lands on the wrapper, not on the control (the control was re-made between the press and
   // its release), is the end of the press that made it: no record is left to refuse a later activation.
@@ -230,6 +248,30 @@ export function SendControl({
     const held = pressed.read()
     if (held !== null && held.mount === mount) pressed.write(null)
   }
+  // What is heard on the page while the control stands: an end that lands outside the wrapper, and the page's
+  // loss of the pointer. A release inside the wrapper is `released`'s, and its click comes after it.
+  useEffect(() => {
+    const ended = (event: PointerEvent) => {
+      if (event.target instanceof Node && wrapper.current?.contains(event.target) === true) return
+      finish(event.pointerId)
+    }
+    const lost = () => {
+      finish(null)
+    }
+    const hidden = () => {
+      if (document.visibilityState === 'hidden') finish(null)
+    }
+    document.addEventListener('pointerup', ended, true)
+    document.addEventListener('pointercancel', ended, true)
+    window.addEventListener('blur', lost)
+    document.addEventListener('visibilitychange', hidden)
+    return () => {
+      document.removeEventListener('pointerup', ended, true)
+      document.removeEventListener('pointercancel', ended, true)
+      window.removeEventListener('blur', lost)
+      document.removeEventListener('visibilitychange', hidden)
+    }
+  }, [finish])
 
   const commit = () => {
     onPress()
@@ -273,6 +315,7 @@ export function SendControl({
 
   return (
     <div
+      ref={wrapper}
       className="ms-send"
       onFocus={() => {
         focusWas.current = true
