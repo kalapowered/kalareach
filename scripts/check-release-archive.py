@@ -16,7 +16,8 @@ refuse, from the archive alone and never from a host:
   * an entry named with more parts than a host reads or with a control character in its name, or
     compressed any way but stored or deflated;
   * an entry that is a link, a hard link, a device, a pipe or a sparse file, or anything but a file
-    or a directory;
+    or a directory, and a zip entry that its name, its Unix mode and its DOS attributes do not give
+    as one kind (a directory's mode with no slash at the end of the name, for one);
   * an absolute path, a path that climbs out of the top directory (`..`), a path with a backslash,
     a NUL or a drive letter, a path outside the one top directory, a file where the top directory
     is, a path that is a file and a directory, and two paths that are one path on a system that
@@ -167,6 +168,15 @@ def members(archive):
                 mode = info.external_attr >> 16
                 if (mode & 0o170000) not in (0, 0o100000, 0o040000):
                     raise Refused(f"{info.filename!r} is neither a file nor a directory")
+                # An entry says what it is by its name's last character, by its Unix mode and by the DOS
+                # directory bit, and a reader may take any one of them: they must not differ.
+                ways = {info.is_dir()}
+                if mode & 0o170000:
+                    ways.add((mode & 0o170000) == 0o040000)
+                if info.external_attr & 0x10:
+                    ways.add(True)
+                if len(ways) > 1:
+                    raise Refused(f"{info.filename!r} is given as a file and as a directory by different parts of its entry")
                 if info.is_dir():
                     yield info.filename, "dir", b""
                 else:
@@ -327,10 +337,11 @@ def write_tar(path, top, files, extra=(), manifest=None):
             archive.addfile(info, io.BytesIO(data) if info.size else None)
 
 
-def write_zip(path, top, files, extra=(), comment=b"", entry_comment=b"", entry_extra=b"", compression=zipfile.ZIP_STORED):
+def write_zip(path, top, files, extra=(), comment=b"", entry_comment=b"", entry_extra=b"", compression=zipfile.ZIP_STORED, attributes=None):
     """A zip of `files` under `top`, with each of `extra` added: (name, unix mode, data).
 
-    `comment` is the archive's, `entry_comment` and `entry_extra` the manifest's entry's.
+    `comment` is the archive's, `entry_comment` and `entry_extra` the manifest's entry's, and
+    `attributes` gives the external attributes of the listed files it names.
     """
     with zipfile.ZipFile(path, "w", compression) as archive:
         archive.comment = comment
@@ -342,6 +353,8 @@ def write_zip(path, top, files, extra=(), comment=b"", entry_comment=b"", entry_
             if name == MANIFEST:
                 info.comment = entry_comment
                 info.extra = entry_extra
+            if attributes and name in attributes:
+                info.external_attr = attributes[name]
             archive.writestr(info, data)
         for name, mode, data in extra:
             info = zipfile.ZipInfo(name)
@@ -470,18 +483,30 @@ def self_test(only=None):
             True,
             lambda: made(files={**good_files(), "share": b"x"}),
         )
-        expect("a top directory the manifest does not name", True, lambda: made(top_name="kalareach-other", name=top + ".tar.gz"))
+        # The archive's file name and its top directory agree, and only the manifest names another.
+        expect(
+            "a top directory the manifest does not name",
+            True,
+            lambda: made(top_name="kalareach-other", name="kalareach-other.tar.gz"),
+            says="and its manifest is of",
+        )
 
-        # The licence and the notices that every release tree carries.
+        # The licence and the notices that every release tree carries: each line fails for the reason
+        # that it names, and for no other (the archive is otherwise a release that passes).
         licence, notices = CARRIED
-        expect("an archive without share/LICENSE", True, lambda: made(files=without(good_files(), licence)), says=licence)
-        expect("an archive without share/THIRD-PARTY-NOTICES.txt", True, lambda: made(files=without(good_files(), notices)), says=notices)
-        expect("an archive with an empty share/LICENSE", True, lambda: made(files={**good_files(), licence: b""}), says=licence)
+        expect("an archive without share/LICENSE", True, lambda: made(files=without(good_files(), licence)), says=f"{licence} is not in the archive")
+        expect(
+            "an archive without share/THIRD-PARTY-NOTICES.txt",
+            True,
+            lambda: made(files=without(good_files(), notices)),
+            says=f"{notices} is not in the archive",
+        )
+        expect("an archive with an empty share/LICENSE", True, lambda: made(files={**good_files(), licence: b""}), says=f"{licence} is empty")
         expect(
             "an archive with an empty share/THIRD-PARTY-NOTICES.txt",
             True,
             lambda: made(files={**good_files(), notices: b""}),
-            says=notices,
+            says=f"{notices} is empty",
         )
         expect(
             "an archive that holds share/LICENSE as a link",
@@ -490,13 +515,13 @@ def self_test(only=None):
                 files=without(good_files(), licence),
                 extra=[(f"{top}/{licence}", tarfile.SYMTYPE, b"", lambda info: setattr(info, "linkname", "THIRD-PARTY-NOTICES.txt"))],
             ),
-            says=licence,
+            says="is a link",
         )
         expect(
             "an archive that holds share/LICENSE as a directory",
             True,
             lambda: made(files=without(good_files(), licence), extra=[(f"{top}/{licence}/", tarfile.DIRTYPE, b"", None)]),
-            says=licence,
+            says="is a directory",
         )
 
         # The same faults in a zip, which is what a Windows release is.
@@ -540,9 +565,25 @@ def self_test(only=None):
             "a zip without share/THIRD-PARTY-NOTICES.txt",
             True,
             lambda: zipped(files=without(good_files(), notices)),
-            says=notices,
+            says=f"{notices} is not in the archive",
         )
-        expect_zip("a zip with an empty share/LICENSE", True, lambda: zipped(files={**good_files(), licence: b""}), says=licence)
+        expect_zip("a zip with an empty share/LICENSE", True, lambda: zipped(files={**good_files(), licence: b""}), says=f"{licence} is empty")
+        # An entry whose kind is given two ways that differ is refused, whichever way a reader takes it.
+        # In each, the archive is otherwise a release that passes, with the file listed and whole.
+        says_two_ways = "as a file and as a directory"
+        expect_zip(
+            "a zip with a file whose mode is a directory's",
+            True,
+            lambda: zipped(attributes={licence: 0o040755 << 16}),
+            says=says_two_ways,
+        )
+        expect_zip("a zip with a file that the DOS attributes call a directory", True, lambda: zipped(attributes={licence: 0x10}), says=says_two_ways)
+        expect_zip(
+            "a zip with a directory whose mode is a file's",
+            True,
+            lambda: zipped([(f"{ztop}/bin/folder/", 0o100644, b"")]),
+            says=says_two_ways,
+        )
         expect_zip("a zip with a link", True, lambda: zipped([(f"{ztop}/bin/link", 0o120777, b"kr")]))
         expect_zip("a zip with a file where the top directory is", True, lambda: zipped([(ztop, 0o100644, b"x")]))
         expect_zip("a zip with a file that is also a directory", True, lambda: zipped([(f"{ztop}/bin/kr/", 0o040755, b"")]))
