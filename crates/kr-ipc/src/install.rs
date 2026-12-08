@@ -349,7 +349,8 @@ pub fn this_process_without_waiting() -> Result<Running> {
             })))
         }
         // A build outside a store holds nothing, and every other place is refused without a wait.
-        _ => Running::of_image(&image),
+        // The place read above decides: it is not read a second time.
+        other => Running::of_placed(&image, other),
     }
 }
 
@@ -419,8 +420,13 @@ impl Running {
     /// Returns [`InstallError::Replaced`] for a release being removed or replaced, and
     /// [`InstallError::Manifest`] for a manifest this build does not read.
     pub fn of_image(image: &Path) -> Result<Self> {
+        Self::of_placed(image, Placed::of(image))
+    }
+
+    /// As [`Running::of_image`], for the place of `image` that the caller has already read.
+    fn of_placed(image: &Path, placed: Option<Placed>) -> Result<Self> {
         let directory = image.parent().map(Path::to_path_buf).unwrap_or_default();
-        let Some(placed) = Placed::of(image) else {
+        let Some(placed) = placed else {
             return Ok(Self::Loose { directory });
         };
         match placed.place {

@@ -70,7 +70,7 @@ pub fn unadmitted() -> Option<(PathBuf, &'static str)> {
 
 /// The package manager whose prefix `tree` is in: the release's directory under the package's own
 /// name in the directory that manager keeps releases in.
-fn installer_of(tree: &Path) -> Option<&'static str> {
+pub(crate) fn installer_of(tree: &Path) -> Option<&'static str> {
     let parts: Vec<_> = tree
         .components()
         .map(|part| part.as_os_str().to_str())
