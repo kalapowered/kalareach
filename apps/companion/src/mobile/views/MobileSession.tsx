@@ -300,6 +300,9 @@ export function MobileSession({
   const noControlId = useId()
   const sendId = useId()
   const draftField = useRef<HTMLTextAreaElement | null>(null)
+  const focusDraft = () => {
+    draftField.current?.focus()
+  }
   const interruptId = useId()
   const steerId = useId()
   const queueId = useId()
@@ -1847,7 +1850,13 @@ export function MobileSession({
                 </p>
               )}
               <div className="m-composer-line ms-composer-line">
-                <AttachControl disabled={!fileOffer.offered} refused={camera.refusedJustNow === true} target={target}>
+                <AttachControl
+                  key={`${sessionId}:${token ?? ''}`}
+                  disabled={!fileOffer.offered}
+                  refused={camera.refusedJustNow === true}
+                  target={target}
+                  focusField={focusDraft}
+                >
                   {(close) => (
                     <AttachmentPicker
                       surface={surface}
@@ -1870,6 +1879,7 @@ export function MobileSession({
                 </AttachControl>
                 {field}
                 <SendControl
+                  key={`${sessionId}:${token ?? ''}`}
                   sendId={sendId}
                   describedBy={describedBy}
                   sendDisabled={
@@ -1887,9 +1897,7 @@ export function MobileSession({
                   queue={queueAction}
                   stop={stopAction}
                   target={target}
-                  focusField={() => {
-                    draftField.current?.focus()
-                  }}
+                  focusField={focusDraft}
                 />
               </div>
               {lastState}
