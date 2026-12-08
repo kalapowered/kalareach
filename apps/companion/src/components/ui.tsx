@@ -837,7 +837,10 @@ function ToastCard({
   // last lines of the conversation or the terminal and never over the composer. Nothing is published
   // where no composer is drawn, and the card then rests above the tab bar. The composer is found by
   // its place in the session, and watched with the shell and the place it stands in, since a keyboard
-  // or the bars change where it lies without changing its size.
+  // or the bars change where it lies without changing its size. A place that scrolls (a session taller
+  // than the room above a keyboard) carries the composer with it and changes no size, so a scroll of the
+  // place is watched too: it comes once for each frame in which the place moved, and nothing is written
+  // for a frame in which the composer's reach is what it was.
   useLayoutEffect(() => {
     const element = card.current
     const frame = element?.offsetParent
@@ -845,13 +848,20 @@ function ToastCard({
     const root = document.documentElement
     const place = frame.querySelector<HTMLElement>('.m-main')
     let composer: HTMLElement | null = null
+    let published: string | null = null
+    const publish = (room: string | null) => {
+      if (room === published) return
+      published = room
+      if (room === null) root.style.removeProperty('--toast-composer-room')
+      else root.style.setProperty('--toast-composer-room', room)
+    }
     const measure = () => {
       if (composer === null || composer.getClientRects().length === 0) {
-        root.style.removeProperty('--toast-composer-room')
+        publish(null)
         return
       }
       const reach = frame.getBoundingClientRect().bottom - composer.getBoundingClientRect().top
-      root.style.setProperty('--toast-composer-room', `${String(Math.max(0, Math.ceil(reach)))}px`)
+      publish(`${String(Math.max(0, Math.ceil(reach)))}px`)
     }
     const sizes = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
     let composerSize: ResizeObserver | null = null
@@ -870,10 +880,12 @@ function ToastCard({
     if (place !== null) sizes?.observe(place)
     const arrivals = place === null ? null : new MutationObserver(find)
     if (place !== null) arrivals?.observe(place, { childList: true })
+    place?.addEventListener('scroll', measure, { passive: true })
     return () => {
       sizes?.disconnect()
       composerSize?.disconnect()
       arrivals?.disconnect()
+      place?.removeEventListener('scroll', measure)
       root.style.removeProperty('--toast-composer-room')
     }
   }, [shell])
