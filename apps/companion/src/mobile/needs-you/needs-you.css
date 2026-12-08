@@ -510,26 +510,19 @@ li:has(> .nu-line) {
 /*
  * Where the reviewed table names the request's answers: every other answer stands above, at the
  * foot's full width, in the quiet form; the refusal and the one answer that allows this request are
- * the last row, the refusal first and the allowing answer last. They are equal in size and stand
- * side by side where both labels fit; where they do not, the row wraps by itself and each takes the
- * foot's full width, the allowing answer under the refusal. A pair button is never narrower than half
- * of the row less half of the gap and a pixel (so that a rounded width never wraps a pair that fits),
- * and keeps the height of the other answers.
+ * the last row, the refusal first and the allowing answer last. They are equal in size, in width and
+ * in height, in either form of the row: two columns of one share each where both fit, else one column
+ * with two equal rows, the refusal above. The least width of a column is a measure of the text size
+ * (the pair's own font size), so the row wraps by itself as the text grows and nothing is measured in
+ * code. The pair keeps the height of the other answers at least.
  */
-.nu-foot .approval-decisions[data-look='pair'] {
-  display: flex;
-  flex-wrap: wrap;
-}
-
-.nu-foot .approval-decisions[data-look='pair'] .btn {
-  flex: 1 1 100%;
-}
-
-.nu-foot .approval-decisions[data-look='pair'] .btn[data-emphasis='refuse'],
-.nu-foot .approval-decisions[data-look='pair'] .btn[data-emphasis='strong'] {
-  flex: 1 1 auto;
-  inline-size: auto;
-  min-inline-size: calc(50% - var(--gap-2) / 2 - 1px);
+.nu-foot .approval-pair {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 7em), 1fr));
+  grid-auto-rows: 1fr;
+  gap: var(--gap-2);
+  min-inline-size: 0;
+  font-size: var(--text-body);
 }
 
 /* The one strong control of a question: the look's large button, in its disabled form until an

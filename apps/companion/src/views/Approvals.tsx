@@ -135,20 +135,31 @@ export interface PinnedRequest {
 /** The look of one drawn answer. */
 type Mark = 'strong' | 'refuse' | 'quiet' | 'neutral'
 
+/** One answer as it is drawn: the decision, and the look it takes (none where none is asked for). */
+interface Drawn {
+  readonly decision: OfferedDecision
+  readonly mark: Mark | null
+}
+
 /**
- * The answers in the order they are drawn, each with its mark. With no emphasis asked for they stand
- * in the data's order with no mark. The shape is the function's answer with no lock held: a pair puts
- * the other answers first, in the data's order, then the refusal, then the answer that allows this
- * one request, last. The look is its answer with the lock as it is: while a lock holds a pair, every
- * answer keeps its place and carries the neutral mark, so that a press moves nothing.
+ * The answers as they are drawn: the rows of full width, then the pair that stands as the last row.
+ * With no emphasis asked for they are all rows, in the data's order, with no mark. The shape is the
+ * function's answer with no lock held: a pair puts the other answers in the rows, in the data's
+ * order, and the refusal then the answer that allows this one request in the pair. The look is its
+ * answer with the lock as it is: while a lock holds a pair, every answer keeps its place and carries
+ * the neutral mark, so that a press moves nothing.
  */
 function drawnAnswers(
   decisions: readonly OfferedDecision[],
   shape: Emphasis | undefined,
   look: Emphasis | undefined
-): readonly { readonly decision: OfferedDecision; readonly mark: Mark | null }[] {
-  if (shape === undefined || look === undefined) return decisions.map((decision) => ({ decision, mark: null }))
-  if (shape.kind === 'neutral') return decisions.map((decision) => ({ decision, mark: 'neutral' }))
+): { readonly rows: readonly Drawn[]; readonly pair: readonly Drawn[] } {
+  if (shape === undefined || look === undefined) {
+    return { rows: decisions.map((decision) => ({ decision, mark: null })), pair: [] }
+  }
+  if (shape.kind === 'neutral') {
+    return { rows: decisions.map((decision) => ({ decision, mark: 'neutral' })), pair: [] }
+  }
   const { allowOnce, refuse } = shape
   const looks = look.kind === 'pair'
   const among = (mark: Exclude<Mark, 'neutral'>) =>
@@ -161,7 +172,7 @@ function drawnAnswers(
             : decision.option_id !== allowOnce && decision.option_id !== refuse
       )
       .map((decision) => ({ decision, mark: looks ? mark : ('neutral' as const) }))
-  return [...among('quiet'), ...among('refuse'), ...among('strong')]
+  return { rows: among('quiet'), pair: [...among('refuse'), ...among('strong')] }
 }
 
 /** The button look of each mark: the strong answer is the look's primary button, the others stay quiet. */
@@ -608,6 +619,22 @@ export function ApprovalRequests({
         }
         const shape = pin?.emphasis?.({ ...asked, locked: false })
         const look = pin?.emphasis?.({ ...asked, locked: busy })
+        const drawn = drawnAnswers(decoding.projection.decisions, shape, look)
+        const button = ({ decision, mark }: Drawn) => (
+          <CommitButton
+            key={decision.option_id}
+            data-option={decision.option_id}
+            data-emphasis={mark ?? undefined}
+            tone={mark === null ? 'default' : MARK_TONE[mark]}
+            disabled={!offer.offered || busy}
+            title={notice?.sentence ?? offer.reason ?? undefined}
+            onCommit={() => {
+              answer(request, decision)
+            }}
+          >
+            {decision.label}
+          </CommitButton>
+        )
         const answerParts = (
           <>
             <p className="small faint" data-testid="approval-authority">
@@ -617,21 +644,8 @@ export function ApprovalRequests({
               className="row wrap approval-decisions"
               data-look={shape === undefined ? undefined : shape.kind}
             >
-              {drawnAnswers(decoding.projection.decisions, shape, look).map(({ decision, mark }) => (
-                <CommitButton
-                  key={decision.option_id}
-                  data-option={decision.option_id}
-                  data-emphasis={mark ?? undefined}
-                  tone={mark === null ? 'default' : MARK_TONE[mark]}
-                  disabled={!offer.offered || busy}
-                  title={notice?.sentence ?? offer.reason ?? undefined}
-                  onCommit={() => {
-                    answer(request, decision)
-                  }}
-                >
-                  {decision.label}
-                </CommitButton>
-              ))}
+              {drawn.rows.map(button)}
+              {drawn.pair.length === 0 ? null : <div className="approval-pair">{drawn.pair.map(button)}</div>}
             </div>
           </>
         )
