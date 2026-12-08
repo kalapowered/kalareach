@@ -849,4 +849,36 @@ mod tests {
         assert!(!said.is_empty());
         assert_ne!(said, ACCOUNT_ORIGIN);
     }
+
+    /// The daemon takes the relay for the account's service only where the origin is that service's
+    /// exact text, and setup reads the relay from what this command writes. So no near spelling of
+    /// the account's origin may be written as the account's origin: setup would then say a relay
+    /// right is owed where the daemon asks for none. A query, a fragment or a user part before the
+    /// host is left out of a location when the command says it, so those spellings are not in this
+    /// list.
+    #[test]
+    fn a_near_spelling_of_the_account_origin_is_not_written_as_the_account_origin() {
+        use kr_client::services::account::ACCOUNT_ORIGIN;
+        use kr_protocol::scalars::Nullable;
+
+        let host = ACCOUNT_ORIGIN
+            .strip_prefix("https://")
+            .expect("the account's origin is an https origin without a port");
+        for spelling in [
+            format!("{ACCOUNT_ORIGIN}/"),
+            format!("{ACCOUNT_ORIGIN}:443"),
+            ACCOUNT_ORIGIN.to_uppercase(),
+            format!("HTTPS://{host}"),
+            format!("https://{}", host.to_uppercase()),
+        ] {
+            assert_ne!(spelling, ACCOUNT_ORIGIN);
+            let mut document = ConfigurationDocument::empty();
+            document.relay.origin = Nullable(Some(spelling.clone()));
+            let written = selection_document(&document).json();
+            let said = written["relay.origin"]
+                .as_str()
+                .expect("a relay origin is said as text, not as null");
+            assert_ne!(said, ACCOUNT_ORIGIN, "{spelling}");
+        }
+    }
 }
