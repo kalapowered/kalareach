@@ -14,7 +14,7 @@ import { fakeHost } from '../../src/host/fake'
 import type { HostError, HostInbox, HostPort, HostRow, OtherHost } from '../../src/host/port'
 import { receivedFailure } from '../../src/host/tauri'
 import { bookOf } from '../../src/model/held-shares'
-import { MobileSessions } from '../../src/mobile/views/Places'
+import { MobileSessions } from './with-reader'
 
 afterEach(() => {
   cleanup()

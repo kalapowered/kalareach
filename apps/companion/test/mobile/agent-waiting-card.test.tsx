@@ -13,7 +13,8 @@ import type { AttentionItem } from '@kalareach/protocol'
 import { AppProvider } from '../../src/app/state'
 import { fakeHost } from '../../src/host/fake'
 import type { HostPort } from '../../src/host/port'
-import { Inbox } from '../../src/mobile/views/Inbox'
+import { MobileApp } from '../../src/mobile/MobileApp'
+import { Inbox } from './with-reader'
 
 afterEach(() => {
   cleanup()
@@ -105,7 +106,10 @@ describe('an agent that waits for the person is one card with one control', () =
     const buttons = within(card).getAllByRole('button')
     expect(buttons).toHaveLength(1)
     expect(buttons[0]?.textContent).toBe('Open terminal')
-    expect(buttons[0]?.className, 'the one action is the strong button').toContain('btn-primary')
+    // The filled look is the first card's alone; any other card's action is the tonal one.
+    const isFirst = card.closest('li') === screen.getByTestId('needs-you-list').firstElementChild
+    expect(buttons[0]?.classList.contains('btn-primary'), 'the filled look is the first card’s').toBe(isFirst)
+    expect(buttons[0]?.classList.contains('nu-tonal'), 'every other card’s action is tonal').toBe(!isFirst)
 
     // Under 'All' the card says that it waits for the person.
     await userEvent.click(screen.getByRole('button', { name: 'All' }))
@@ -223,25 +227,29 @@ describe('an agent that waits for the person is one card with one control', () =
   it('counts_in_the_places_number_and_in_the_needs_you_view', async () => {
     const { port, controls } = fakeHost()
     const [first, second] = twoSessions(controls)
-    const lastCount = (counted: ReturnType<typeof vi.fn>): number => {
-      const last = counted.mock.calls.at(-1)?.[0] as number | undefined
-      return last ?? 0
+    // The number the bar's badge shows, and the chip's words, of the shell as it stands.
+    const inBar = (): number => {
+      const bar = screen.getByRole('navigation', { name: 'Sections' })
+      const words = within(bar).getByRole('button', { name: /^Needs you/ }).textContent
+      return Number(/(\d+) waiting for you/.exec(words ?? '')?.[1] ?? 0)
     }
-    const plain = vi.fn()
+    const chip = (): string | null =>
+      within(screen.getByRole('group', { name: 'Filter the inbox' })).getByRole('button', {
+        name: /^Needs you/
+      }).textContent
     const base = render(
       <AppProvider port={port}>
-        <Inbox surface="ios" onOpenSession={() => undefined} onCounts={plain} />
+        <MobileApp surface="ios" storage={null} />
       </AppProvider>
     )
     await screen.findByTestId('needs-you-list')
     await waitFor(() => {
-      expect(lastCount(plain)).toBeGreaterThan(0)
+      expect(inBar()).toBeGreaterThan(0)
     })
-    const before = lastCount(plain)
-    const viewBefore = screen.getByRole('button', { name: /^Needs you/ }).textContent
+    const before = inBar()
+    const viewBefore = chip()
     base.unmount()
 
-    const counted = vi.fn()
     const shown = withItems(port, (items) => [
       ...items,
       agentItem(items, 'agent|~first', first, 'First agent is waiting'),
@@ -249,13 +257,13 @@ describe('an agent that waits for the person is one card with one control', () =
     ])
     render(
       <AppProvider port={shown}>
-        <Inbox surface="ios" onOpenSession={() => undefined} onCounts={counted} />
+        <MobileApp surface="ios" storage={null} />
       </AppProvider>
     )
     await waitFor(() => {
-      expect(lastCount(counted)).toBe(before + 2)
+      expect(inBar()).toBe(before + 2)
     })
-    const viewAfter = screen.getByRole('button', { name: /^Needs you/ }).textContent
+    const viewAfter = chip()
     expect(viewBefore).not.toBe(viewAfter)
     const digits = (words: string | null): number => Number(/\((\d+)\)/.exec(words ?? '')?.[1] ?? 0)
     expect(digits(viewAfter)).toBe(digits(viewBefore) + 2)

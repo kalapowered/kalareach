@@ -16,7 +16,7 @@ import type { EnvironmentListResult } from '@kalareach/protocol'
 import { AppProvider } from '../src/app/state'
 import { fakeHost, type FakeHostControls } from '../src/host/fake'
 import type { HostPort } from '../src/host/port'
-import { MobileHosts } from '../src/mobile/views/Places'
+import { MobileHosts } from './mobile/with-reader'
 import { accountName } from '../src/views/account-name'
 import { Hosts } from '../src/views/Sessions'
 
