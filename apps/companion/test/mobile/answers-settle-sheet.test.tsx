@@ -516,9 +516,8 @@ async function refusedByAMove(control: () => HTMLElement): Promise<void> {
   )
 }
 
-/** The sheet stays open and says what became of the answer: no line of a refused press stands, and the status region says the lock's words. */
+/** The sheet stays open and says what became of the answer: the lock's words stand, and the status region says them and not a line. */
 function sayTheLockAlone(words: string): void {
-  expect(screen.queryByTestId('needs-you-refused'), 'no line of a refused press stands beside the answer that was sent').toBeNull()
   expect(screen.getByTestId('needs-you-locked'), 'the sheet says what became of the answer').toHaveTextContent(words)
   expect(screen.getByTestId('needs-you-live').textContent, 'the status region says the lock, not the line').toBe(words)
 }
@@ -534,6 +533,7 @@ describe('the line of a refused press, after a press that commits and leaves the
     tap(answer('Decline'))
     await until(() => screen.queryByTestId('needs-you-locked')?.textContent === MAY_HAVE_ARRIVED)
     expect(world.sent, 'the press after the time sent the answer, once').toEqual(['decline'])
+    expect(screen.queryByTestId('needs-you-refused'), 'no line of a refused press stands beside the answer that was sent').toBeNull()
     sayTheLockAlone(MAY_HAVE_ARRIVED)
   })
 
@@ -546,6 +546,7 @@ describe('the line of a refused press, after a press that commits and leaves the
     tap(answer('Decline'))
     await until(() => screen.queryByTestId('needs-you-locked')?.textContent === NOT_TAKEN)
     expect(world.sent, 'the press after the time sent the answer, once').toEqual(['decline'])
+    expect(screen.queryByTestId('needs-you-refused'), 'no line of a refused press stands beside the answer that was sent').toBeNull()
     sayTheLockAlone(NOT_TAKEN)
     await until(() => inFoot().queryByRole('button', { name: 'Decline' })?.hasAttribute('disabled') === false)
     // The request is still waiting: the answer after the time that the end of the lock started sends it again.
@@ -571,6 +572,7 @@ describe('the line of a refused press, after a press that commits and leaves the
     pass(ANSWERS_SETTLE_MS)
     tap(send())
     await until(() => screen.queryByTestId('needs-you-locked')?.textContent === KEPT_HERE)
+    expect(screen.queryByTestId('needs-you-refused'), 'no line of a refused press stands beside the answer that was sent').toBeNull()
     sayTheLockAlone(KEPT_HERE)
   })
 })
