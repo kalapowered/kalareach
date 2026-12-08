@@ -8594,7 +8594,8 @@ impl WorkerService {
         match held {
             Ok(Some(kr_protocol::receipt::ReceiptState::Accepted)) => {}
             Ok(_) => {
-                let digest = kr_protocol::digest::mutation_digest(mutation, &caller.actor_id)
+                let digested = Self::as_digested(mutation, method)?;
+                let digest = kr_protocol::digest::mutation_digest(&digested, &caller.actor_id)
                     .map_err(|error| WorkerError::InvalidArgument(error.to_string()))?;
                 return self
                     .retained(caller, mutation, method, digest)?
@@ -9340,7 +9341,10 @@ impl WorkerService {
         }
         #[cfg(feature = "testing")]
         self.after_the_dispatch_check_stall.stand();
-        let digest = kr_protocol::digest::mutation_digest(mutation, &actor_id)
+        // Both digests of the receipt cover the call as `as_digested` gives it, so that the key of
+        // a signal's wait is in neither.
+        let digested = Self::as_digested(mutation, method)?;
+        let digest = kr_protocol::digest::mutation_digest(&digested, &actor_id)
             .map_err(|error| WorkerError::InvalidArgument(error.to_string()))?;
 
         // A retained action is answered before anything about a first admission is considered.
@@ -9380,7 +9384,7 @@ impl WorkerService {
         Self::check_draft_route(state, mutation, method)?;
         // What this mutation asks for, as distinct from the identifier it asks under. It is what
         // decides whether a fresh identifier would be taking an uncertain outcome's place.
-        let subject = kr_protocol::action::subject_digest(mutation)
+        let subject = kr_protocol::action::subject_digest(&digested)
             .map_err(|error| WorkerError::InvalidArgument(error.to_string()))?;
         let limited = first.limits(None, caller, state, mutation, method, subject, None)?;
         // The first admission's own work: a journal that could not answer the reads above, for a
@@ -9912,21 +9916,44 @@ impl WorkerService {
             Method::AgentSignalSet => {
                 let params: kr_protocol::signal::AgentSignalSetParams = parse(&mutation.params)?;
                 Self::check_signal_shape(&params)?;
-                let params = kr_protocol::signal::AgentSignalSetParams {
-                    key: Nullable::null(),
-                    ..params
-                };
-                redacted = MutationRequest {
-                    params: ParamsValue::from_typed(&params)
-                        .map_err(|error| WorkerError::InvalidArgument(error.to_string()))?,
-                    ..mutation.clone()
-                };
+                redacted = Self::without_the_signals_key(mutation, params)?;
                 &redacted
             }
             _ => mutation,
         };
         kr_cbor::to_canonical_vec(recorded)
             .map_err(|error| WorkerError::InvalidArgument(error.to_string()))
+    }
+
+    /// The signal's call with its wait's key emptied, which is the form of it that anything
+    /// durable may cover: the key's digest is a hint of the vendor's tool and input, and a digest
+    /// of the call that held it would let whoever reads the database test a guess at it.
+    fn without_the_signals_key(
+        mutation: &MutationRequest,
+        params: kr_protocol::signal::AgentSignalSetParams,
+    ) -> Result<MutationRequest> {
+        let params = kr_protocol::signal::AgentSignalSetParams {
+            key: Nullable::null(),
+            ..params
+        };
+        Ok(MutationRequest {
+            params: ParamsValue::from_typed(&params)
+                .map_err(|error| WorkerError::InvalidArgument(error.to_string()))?,
+            ..mutation.clone()
+        })
+    }
+
+    /// The mutation as the digests of its receipt cover it: as it arrived, except for a signal,
+    /// whose wait's key is emptied first ([`Self::without_the_signals_key`]).
+    fn as_digested(
+        mutation: &MutationRequest,
+        method: Method,
+    ) -> Result<std::borrow::Cow<'_, MutationRequest>> {
+        if method != Method::AgentSignalSet {
+            return Ok(std::borrow::Cow::Borrowed(mutation));
+        }
+        let params = parse(&mutation.params)?;
+        Self::without_the_signals_key(mutation, params).map(std::borrow::Cow::Owned)
     }
 
     /// Returns the answer a retained action is owed, when this caller has one.
