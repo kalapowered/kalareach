@@ -37,6 +37,32 @@ const OFFERED = [
   { option_id: 'decline-and-stop', label: 'Decline and stop' }
 ]
 
+/** A package that the table does not hold. */
+const OTHER_DIGEST = `${'B'.repeat(42)}A`
+
+/**
+ * Has the host say, of the pending approval that the sheet holds, that its package moved to one that the
+ * table does not hold, and has the page read it again: the same answers then stand all alike, with no pair.
+ */
+export async function moveTheRequestOutOfTheTable(page: Page): Promise<void> {
+  await page.evaluate(
+    ({ session, digest }) => {
+      const host = window.krTestHost
+      const first = host?.records
+        .agentOf(session)
+        .resources.find((each) => each.kind === 'approval' && each.state === 'pending')
+      if (host === undefined || first === undefined) throw new Error('the session holds no approval')
+      const record = host.records.inspect({
+        subject: { session_id: session, application_instance_id: first.application_instance_id },
+        resource_id: first.resource_id
+      })
+      record.decoding.package_digest = digest
+      document.dispatchEvent(new Event('visibilitychange'))
+    },
+    { session: SESSION_MAIN, digest: OTHER_DIGEST }
+  )
+}
+
 /** Has the host say that the pending approval is the table's package at its method, with its four answers. */
 export async function nameTheRequest(page: Page): Promise<void> {
   await page.locator('[data-attention^="attention.pending_approval"]').first().waitFor()
