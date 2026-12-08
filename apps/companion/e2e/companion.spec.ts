@@ -2008,6 +2008,114 @@ test.describe('how the host presents a raw view', () => {
     })
   }
 
+  // KR-REQ-08.02: the control that is the host's statement takes the room of one caption line, so the terminal above
+  // it keeps its rows, and its touch area (the platform's target) takes no room. Where that area reaches a control of
+  // the rows under it, the control takes the tap: a hit test at each control's top edge finds the control, and one at
+  // the statement's words and at its own area above and below the line finds the statement. Its focus ring is drawn
+  // around the line that a person sees, not around the touch area.
+  for (const surface of ['ios', 'android'] as const) {
+    for (const [width, height, up] of [
+      [390, 844, false],
+      [320, 720, false],
+      [320, 720, true]
+    ] as const) {
+      test(`the host's statement takes one line of room and gives way to the controls under it, ${surface} at ${String(width)} by ${String(height)}${up ? ' with the keyboard up' : ''}`, async ({
+        page
+      }) => {
+        await page.setViewportSize({ width, height })
+        await page.goto(`/harness.html?surface=${surface}&session=${SESSION_MAIN}`)
+        await page.getByRole('tab', { name: 'Terminal' }).click()
+        await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
+        if (up) {
+          await takeControl(page)
+          await page.getByLabel('Type to the program').focus()
+          await keyboard(page, 260)
+        }
+        const opener = page.getByTestId('terminal-presentation')
+        await opener.scrollIntoViewIfNeeded()
+        const seen = await opener.evaluate((node) => {
+          const dock = node.closest('.ms-dock')
+          const row = node.parentElement?.nextElementSibling
+          if (dock === null || row === null || row === undefined) throw new Error('the statement stands in no dock')
+          const target = Number.parseFloat(getComputedStyle(node).getPropertyValue('--target'))
+          const box = node.getBoundingClientRect()
+          const reach = Math.max(0, (target - box.height) / 2)
+          const x = box.left + box.width / 2
+          const takenBy = (px: number, py: number, control: Element): boolean =>
+            document.elementFromPoint(px, py)?.closest('button, [role="switch"]') === control
+          const rowTop = row.getBoundingClientRect().top
+          const controls: { name: string; found: boolean }[] = []
+          for (const control of Array.from(dock.querySelectorAll<HTMLElement>('.ms-control button, .ms-keys-row button'))) {
+            const rect = control.getBoundingClientRect()
+            const clip = control.closest('.ms-keys')?.getBoundingClientRect()
+            const whole =
+              rect.width > 0 &&
+              rect.height > 0 &&
+              rect.top >= 0 &&
+              rect.top + 1 < window.innerHeight &&
+              rect.left >= (clip?.left ?? 0) &&
+              rect.right <= (clip?.right ?? window.innerWidth)
+            if (!whole) continue
+            controls.push({
+              name: control.getAttribute('aria-label') ?? control.textContent ?? control.tagName,
+              found: takenBy(rect.left + rect.width / 2, rect.top + 1, control)
+            })
+          }
+          return {
+            target,
+            height: box.height,
+            reach,
+            meetsRow: box.bottom + reach > rowTop,
+            words: takenBy(x, box.top + box.height / 2, node),
+            above: reach >= 2 ? takenBy(x, box.top - 1, node) : null,
+            below: reach >= 2 && box.bottom + 1 < rowTop ? takenBy(x, box.bottom + 1, node) : null,
+            controls
+          }
+        })
+        const said = JSON.stringify(seen)
+        console.log(`STATEMENT-OPENER ${test.info().project.name}, ${surface}, ${String(width)}x${String(height)}${up ? ' keyboard up' : ''}: ${said}`)
+        expect(seen.height, `the statement takes the room of one caption line, not of the target: ${said}`).toBeLessThan(seen.target)
+        expect(seen.meetsRow, `the statement's touch area reaches the row under it, so the proof below is not empty: ${said}`).toBe(true)
+        expect(seen.words, `a hit test at the statement's words finds the statement: ${said}`).toBe(true)
+        expect(seen.above, `a hit test in the statement's area above its line finds the statement: ${said}`).toBe(true)
+        expect(seen.below, `a hit test in the statement's area below its line finds the statement: ${said}`).toBe(true)
+        expect(seen.controls.length, `the controls of the rows under it that a hit test reached: ${said}`).toBeGreaterThanOrEqual(3)
+        expect(
+          seen.controls.filter((control) => !control.found).map((control) => control.name),
+          `controls whose top edge is taken by the statement's area: ${said}`
+        ).toEqual([])
+
+        // The ring of a key's focus follows the line a person sees.
+        await page.getByRole('switch', { name: 'Take control' }).focus()
+        for (let press = 0; press < 4; press += 1) {
+          await page.keyboard.press('Shift+Tab')
+          if (await opener.evaluate((node) => node === document.activeElement)) break
+        }
+        const ring = await opener.evaluate((node) => {
+          const words = node.querySelector<HTMLElement>('.ms-thin-opener-words')
+          if (words === null) throw new Error('the statement holds no words')
+          const own = getComputedStyle(node)
+          const line = getComputedStyle(words)
+          return {
+            focused: node === document.activeElement && node.matches(':focus-visible'),
+            ownRing: own.outlineStyle,
+            lineRing: line.outlineStyle,
+            lineRingWidth: Number.parseFloat(line.outlineWidth),
+            lineHeight: words.getBoundingClientRect().height,
+            openerHeight: node.getBoundingClientRect().height
+          }
+        })
+        const ringSaid = JSON.stringify(ring)
+        expect(ring.focused, `the statement takes the focus from the keys: ${ringSaid}`).toBe(true)
+        expect(ring.ownRing, `no ring around the touch area: ${ringSaid}`).toBe('none')
+        expect(ring.lineRing, `the ring is drawn around the line: ${ringSaid}`).toBe('solid')
+        expect(ring.lineRingWidth, `the ring is seen: ${ringSaid}`).toBeGreaterThan(0)
+        expect(Math.abs(ring.lineHeight - ring.openerHeight), `the ring is as high as the line, not the touch area: ${ringSaid}`).toBeLessThanOrEqual(0.5)
+        expect(ring.openerHeight, `the line is lower than the target: ${ringSaid}`).toBeLessThan(seen.target)
+      })
+    }
+  }
+
   // KR-REQ-08.02: a screen can open with control taken and the keyboard up, and the person then
   // types into a viewport. The host's statement of what the view is stays in view on its one line,
   // on the narrowest phone at the ordinary size, at 150 per cent and at the largest text, and a hit test

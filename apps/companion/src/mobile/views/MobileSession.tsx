@@ -1485,7 +1485,7 @@ export function MobileSession({
             setTrayOpen(true)
           }}
         >
-          {presented.sentence}
+          <span className="ms-thin-opener-words">{presented.sentence}</span>
         </button>
       )}
       {unconfirmed || notSent ? (
