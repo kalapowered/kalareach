@@ -149,10 +149,11 @@ interface Drawn {
 /**
  * The answers as they are drawn: the rows of full width, then the pair that stands as the last row.
  * With no emphasis asked for they are all rows, in the data's order, with no mark. The shape is the
- * function's answer with no lock held: a pair puts the other answers in the rows, in the data's
- * order, and the refusal then the answer that allows this one request in the pair. The look is its
- * answer with the lock as it is: while a lock holds a pair, every answer keeps its place and carries
- * the neutral mark, so that a press moves nothing.
+ * function's answer as if the request could be answered and no lock held: a pair puts the other
+ * answers in the rows, in the data's order, and the refusal then the answer that allows this one
+ * request in the pair. The look is its answer with both as they are: while a lock holds a pair, or
+ * where the request cannot be answered here, every answer keeps its place and carries the neutral
+ * mark, so that neither a press nor a read moves anything.
  */
 function drawnAnswers(
   decisions: readonly OfferedDecision[],
