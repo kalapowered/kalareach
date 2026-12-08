@@ -12776,7 +12776,7 @@ impl WorkerService {
             },
             params,
         );
-        self.application.observe_signals(self.agents.evidence());
+        self.application.observe_signals(self.agents.reading());
         if counted {
             AgentSignalOutcome::Applied
         } else {

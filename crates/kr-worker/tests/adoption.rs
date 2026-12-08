@@ -3552,6 +3552,159 @@ async fn the_end_of_the_agent_process_ends_its_record_at_the_next_look_of_the_se
     typing.close().await;
 }
 
+/// What a session publishes of the agent's wait falls back at the look after the wait's lease has
+/// ended, with the program still in the foreground and no signal after the wait's own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_state_a_session_publishes_falls_at_the_look_after_a_wait_lease_ends() {
+    use kr_ipc::clock::ManualSharedClock;
+    use kr_protocol::session::ApplicationState;
+    use kr_protocol::signal::{AgentSignalSetParams, AgentSignalState, SignalAgent};
+    use kr_worker::application::Following;
+    use kr_worker::signals::{Agents, Arrival, Look, WAIT_LEASE_MS};
+
+    let setup = Setup::new();
+    let typing = Typing::start(&setup.host, kr_worker::testing::posix_script("exec cat"));
+    let producer = kr_worker::application::Producer::new(Arc::downgrade(&typing.runtime));
+    let clock = ManualSharedClock::new();
+    let agents = Arc::new(Agents::new(
+        Arc::new(kr_worker::notices::SessionNotices::default()),
+        Arc::new(clock.clone()),
+    ));
+    let mut following = Following::new(Arc::clone(&producer), Arc::clone(&agents));
+    let started = setup.start();
+    let foreground = Setup::foreground(&started, Vec::new());
+    let hook = kr_ipc::identity::current_process_start_identity().expect("a process identity");
+    let counted = agents.signal(
+        &ChildrenOf(started.process.clone()),
+        Arrival {
+            caller: &hook,
+            look: Look::Program(&started.process),
+            product: None,
+            terminal: false,
+        },
+        &AgentSignalSetParams {
+            session_id: session(),
+            agent: SignalAgent::ClaudeCode,
+            state: AgentSignalState::Blocked,
+            source: Digest256::from_bytes([1; 32]),
+            key: Nullable::some(Digest256::from_bytes([2; 32])),
+        },
+    );
+    assert!(counted, "the hook of the foreground program counts");
+    producer.observe_signals(agents.reading());
+    producer.settle();
+    assert_eq!(
+        producer.application().state,
+        Some(ApplicationState::AwaitingApproval),
+        "a wait that stands is published"
+    );
+
+    clock.advance(Duration::from_millis(WAIT_LEASE_MS - 1));
+    following.look(Some(&foreground));
+    producer.settle();
+    assert_eq!(
+        producer.application().state,
+        Some(ApplicationState::AwaitingApproval),
+        "the wait still holds one millisecond before its lease ends"
+    );
+
+    clock.advance(Duration::from_millis(1));
+    following.look(Some(&foreground));
+    producer.settle();
+    assert!(
+        agents.holds_records(),
+        "the program is still in the foreground, so its record stays"
+    );
+    assert!(
+        !matches!(
+            producer.application().state,
+            Some(ApplicationState::AwaitingApproval | ApplicationState::AgentBusy)
+        ),
+        "the look after the lease's end publishes that the wait no longer counts"
+    );
+    started.end();
+    typing.close().await;
+}
+
+/// Two readings of the agents' records that are published in either order leave the state of the
+/// newer one: a reading that was taken before the end of the last record never takes the place of
+/// the reading that saw the record gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_older_of_two_readings_never_takes_the_place_of_the_newer_in_either_order() {
+    use kr_ipc::clock::ManualSharedClock;
+    use kr_protocol::session::ApplicationState;
+    use kr_protocol::signal::{AgentSignalSetParams, AgentSignalState, SignalAgent};
+    use kr_worker::signals::{Agents, Arrival, Look, Reading};
+
+    let setup = Setup::new();
+    let typing = Typing::start(&setup.host, kr_worker::testing::posix_script("exec cat"));
+    let producer = kr_worker::application::Producer::new(Arc::downgrade(&typing.runtime));
+    let agents = Arc::new(Agents::new(
+        Arc::new(kr_worker::notices::SessionNotices::default()),
+        Arc::new(ManualSharedClock::new()),
+    ));
+    let started = setup.start();
+    let hook = kr_ipc::identity::current_process_start_identity().expect("a process identity");
+    // One reading while a record works, and the reading after the sweep that ended it.
+    let readings = || -> (Reading, Reading) {
+        let counted = agents.signal(
+            &ChildrenOf(started.process.clone()),
+            Arrival {
+                caller: &hook,
+                look: Look::Program(&started.process),
+                product: None,
+                terminal: false,
+            },
+            &AgentSignalSetParams {
+                session_id: session(),
+                agent: SignalAgent::ClaudeCode,
+                state: AgentSignalState::Working,
+                source: Digest256::from_bytes([1; 32]),
+                key: Nullable::null(),
+            },
+        );
+        assert!(counted, "the hook of the foreground program counts");
+        let older = agents.reading();
+        assert!(agents.sweep(Look::Empty), "the record ends");
+        (older, agents.reading())
+    };
+    let state = || {
+        producer.settle();
+        producer.application().state
+    };
+
+    // The reading that saw the record, then the reading that saw it gone.
+    let (older, newer) = readings();
+    assert!(
+        older.order < newer.order,
+        "a later reading has a later place"
+    );
+    producer.observe_signals(older);
+    assert_eq!(
+        state(),
+        Some(ApplicationState::AgentBusy),
+        "the reading of a record that works is published"
+    );
+    producer.observe_signals(newer);
+    assert_ne!(
+        state(),
+        Some(ApplicationState::AgentBusy),
+        "the reading that saw the record gone replaces it"
+    );
+
+    // The newer first: the older that arrives after it is dropped.
+    let (older, newer) = readings();
+    producer.observe_signals(newer);
+    producer.observe_signals(older);
+    assert_ne!(
+        state(),
+        Some(ApplicationState::AgentBusy),
+        "an older reading published after a newer one changes nothing"
+    );
+    started.end();
+    typing.close().await;
+}
+
 /// A script that execs the interpreter that runs it on another script is no longer named for the
 /// script it was: the process and its image are the same before and after, and the look before
 /// the exec found the script running.
