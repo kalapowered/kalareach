@@ -1995,7 +1995,39 @@ test.describe('how the host presents a raw view', () => {
         }
         // Put the sentence's first line at the top again, so that the picture shows the tray as the press leaves it.
         toTop(lines()[0])
+        // The tray's row of keys: each key is whole inside the tray, or the row scrolls sideways by itself and a scroll
+        // brings each key whole into view. A key that the tray cuts and that no scroll reaches is the worse fault.
+        const strip = tray.querySelector<HTMLElement>('.ms-keys')
+        const keys = Array.from(tray.querySelectorAll<HTMLElement>('.ms-keys [data-key]'))
+        const wholeKey = (key: HTMLElement): boolean => {
+          const clip = strip?.getBoundingClientRect()
+          const box = key.getBoundingClientRect()
+          return (
+            clip !== undefined &&
+            box.width > 0 &&
+            box.left >= Math.max(0, clip.left) - 0.5 &&
+            box.right <= Math.min(window.innerWidth, clip.right) + 0.5
+          )
+        }
+        const wholeAtRest = keys.filter((key) => wholeKey(key)).length
+        const stripBox = strip?.getBoundingClientRect()
+        const stripScrolls = strip !== null && strip.scrollWidth > strip.clientWidth + 1
+        const lost: string[] = []
+        if (strip !== null) {
+          for (const key of keys) {
+            strip.scrollLeft += key.getBoundingClientRect().left - strip.getBoundingClientRect().left
+            if (!wholeKey(key)) lost.push(key.dataset.key ?? 'unnamed')
+          }
+          strip.scrollLeft = 0
+        }
+        const keyHolds = keys.length > 0 && wholeAtRest === keys.length ? 'whole' : stripScrolls ? 'scrolls' : 'cut'
         return {
+          keys: {
+            holds: keyHolds,
+            lost,
+            inTray: stripBox !== undefined && stripBox.left >= startBox.left - 0.5 && stripBox.right <= startBox.right + 0.5,
+            numbers: `${String(keys.length)} keys, ${String(wholeAtRest)} whole at rest, ${keyHolds}; row x${String(Math.round(stripBox?.left ?? 0))}-${String(Math.round(stripBox?.right ?? 0))} across ${String(strip?.scrollWidth ?? 0)} in ${String(strip?.clientWidth ?? 0)}; lost ${JSON.stringify(lost)}`
+          },
           cut,
           lines: count,
           unreached,
@@ -2012,6 +2044,35 @@ test.describe('how the host presents a raw view', () => {
       expect(held.cut, 'elements of the tray that cut or hold the sentence on one line').toEqual([])
       expect(held.trayInWindow, `${held.numbers}: the tray lies whole in the window`).toBe(true)
       expect(held.noSideways, `${held.numbers}: nothing of the tray runs sideways`).toBe(true)
+      // The row of keys: inside the tray, and every key reachable (whole at rest, or by the row's own sideways scroll).
+      console.log(`TRAY-KEYS ${test.info().project.name}, ${String(width)}x${String(height)}, ${size.percent}: ${held.keys.numbers}`)
+      expect(held.keys.inTray, `${held.keys.numbers}: the row of keys lies inside the tray`).toBe(true)
+      expect(held.keys.holds, `${held.keys.numbers}: the keys are whole or the row scrolls`).not.toBe('cut')
+      expect(held.keys.lost, `${held.keys.numbers}: keys that no scroll of the row brings whole into view`).toEqual([])
+      // A wheel over the row brings the last key whole into view, as a scroll of the row by a person does.
+      const strip = page.getByRole('group', { name: 'More terminal keys' }).locator('.ms-keys')
+      const stripBox = await strip.boundingBox()
+      expect(stripBox, 'the row of keys has a box').not.toBeNull()
+      if (stripBox !== null && held.keys.holds === 'scrolls') {
+        await page.mouse.move(stripBox.x + stripBox.width / 2, stripBox.y + stripBox.height / 2)
+        await page.mouse.wheel(2000, 0)
+        await expect
+          .poll(
+            () =>
+              strip.evaluate((row) => {
+                const last = Array.from(row.querySelectorAll<HTMLElement>('[data-key]')).at(-1)
+                if (last === undefined) return 'no key'
+                const box = last.getBoundingClientRect()
+                const clip = row.getBoundingClientRect()
+                return box.right <= Math.min(window.innerWidth, clip.right) + 0.5 && box.left >= clip.left - 0.5 ? 'whole' : 'cut'
+              }),
+            { message: `a wheel over the row brings the last key whole: ${held.keys.numbers}` }
+          )
+          .toBe('whole')
+        await strip.evaluate((row) => {
+          row.scrollLeft = 0
+        })
+      }
       expect(held.unreached, `${held.numbers}: lines of ${String(held.lines)} that the tray's scroll does not bring into view`).toEqual([])
       expect(held.firstWhole, `${held.numbers}: right after the press the first line is whole in the tray`).toBe(true)
       expect(held.together, `${held.numbers}: a sentence that is not taller than the tray lies whole in it right after the press`).not.toBe(false)
