@@ -12,10 +12,11 @@ newest release, its sequence, and for each target the address, the length and th
 archive. The file is a hint with no signature: it can hide a newer release, and it cannot make a
 host take code that the release keys did not sign.
 
-Only a tester build holds the address of the pointer. A tester cut sets the variable
-`KR_TESTER_POINTER_ADDRESS` in its build environment to `https://reach.kala.to/tester/latest.json`.
-Every other build holds none: it reads nothing, prints no notice, and `kr doctor` says that the
-build holds no update pointer.
+Only a tester build holds the address of the pointer. A tester cut reads it from the file
+`release/tester-channel/pointer-address` and sets the variable `KR_TESTER_POINTER_ADDRESS` in its
+build environment to it; the file holds `https://reach.kala.to/tester/latest.json`. Every other build
+holds none: it reads nothing, prints no notice, and `kr doctor` says that the build holds no update
+pointer.
 
 The cut checks the value it builds in. Its step sets a second variable, `KR_TESTER_POINTER_CUT`,
 to `1` in the same environment and runs the library case

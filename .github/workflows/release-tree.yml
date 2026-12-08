@@ -7,12 +7,17 @@ name: release-tree
 # for, holds each Mach-O or ELF file to the baseline its target runs on, assembles the tree
 # (`scripts/build-release.sh`: `bin/`, `shells/`, `share/` and the manifest), refuses a key anywhere in
 # it, seals it with keys and a channel root that this run made (`scripts/seal-release-tree.sh`), and
-# then does with the archive what a host does: checks it (`scripts/check-release-archive.py`),
-# unpacks it, verifies its signature and every file against the manifest, installs it into a store of
-# its own, and starts the Zsh package from the unpacked tree. On macOS it also installs, upgrades and
-# removes the Homebrew cask for it, and a `formula` job does the same with the formula on the Linux
-# targets. No environment and no secret is read. What the run seals is not a release, because no host
-# trusts a root it made: the archive it keeps says so in its name.
+# then does with the archive what a host does: checks it (`scripts/check-release-archive.py`, which
+# also requires the licence and the notices), unpacks it, verifies its signature and every file
+# against the manifest, installs it into a store of its own, and starts the Zsh package from the
+# unpacked tree. On macOS it also installs, upgrades and removes the Homebrew cask for it, and a
+# `formula` job does the same with the formula on the Linux targets. No environment and no secret is
+# read. What the run seals is not a release, because no host trusts a root it made: the archive it
+# keeps says so in its name.
+#
+# The programs are built with the update pointer's address, which the file
+# `release/tester-channel/pointer-address` alone gives, and `scripts/check-update-pointer-build.py`
+# reads the address back out of each built `kr` and holds it to the file.
 #
 # On macOS the tree is signed ad hoc before its manifest is written, since a signature changes the
 # bytes a manifest covers, and each file is held to it. The plugin host, which runs Wasmtime, is
@@ -143,6 +148,7 @@ jobs:
           python3 scripts/check-release-floors.py self-test
           python3 scripts/check-release-secrets.py self-test
           python3 scripts/check-release-archive.py self-test
+          python3 scripts/check-update-pointer-build.py self-test
           python3 scripts/package-managers.py self-test
           bash scripts/publish-host-release.sh self-test
           if [ "$RUNNER_OS" = macOS ]; then
@@ -196,13 +202,39 @@ jobs:
             fi
           fi
 
+      # The address of the update pointer, which a tester's `kr` is built to read, comes from one file
+      # of the tree and from nothing else: no input, variable or secret carries it. A tree without the
+      # file is not a tester cut, and the run stops here.
+      - name: Hold the update pointer's address to its one file
+        run: |
+          address_file=release/tester-channel/pointer-address
+          python3 scripts/check-update-pointer-build.py check-file --address-file "$address_file"
+          python3 scripts/check-update-pointer-build.py check-install-script --script scripts/install.sh --address-file "$address_file"
+
       # Each executable is built by a command of its own, as the release-baselines run builds them,
-      # so each one's dependencies are resolved exactly as they are for the release.
+      # so each one's dependencies are resolved exactly as they are for the release. This step alone
+      # gives the builds the address, read from the file, and it writes the stamp that the step after
+      # it holds the program and the compiler's record to be newer than.
       - name: Build the host executables
         run: |
+          KR_TESTER_POINTER_ADDRESS="$(cat release/tester-channel/pointer-address)"
+          export KR_TESTER_POINTER_ADDRESS
+          : > "$RUNNER_TEMP/host-build-started"
           for executable in $EXECUTABLES; do
             cargo build --locked --release --target "$TARGET" -p "${executable%/*}" --bin "${executable#*/}"
           done
+
+      # `kr` is read and never run: three of the four targets cannot run on their runner's neighbour.
+      # The compiler's own record of the variable and the program's bytes must both hold the address.
+      # No cache restores a target folder in this job, and the stamp refuses a program or a record
+      # that is older than the build step above.
+      - name: Read the built kr for the update pointer's address
+        run: |
+          python3 scripts/check-update-pointer-build.py check \
+            --program "target/$TARGET/release/kr" \
+            --address-file release/tester-channel/pointer-address \
+            --record-dir "target/$TARGET/release/deps" \
+            --built-after "$RUNNER_TEMP/host-build-started"
 
       - name: Build the release tool
         run: cargo build --locked --release -p kr-release
