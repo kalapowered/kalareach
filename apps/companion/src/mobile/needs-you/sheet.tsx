@@ -166,9 +166,10 @@ function useKeyboardUp(): boolean {
 
 /**
  * Whether the room is too low for the sheet's ordinary form: the room that the screen leaves it with
- * no keyboard is under so many lines of the text. The style file declares the three values (the room,
- * the text's line and the number of lines) as lengths, so each reads as a resolved number of pixels;
- * nothing of what is drawn is measured. The answer follows a turn of the phone and a change of the
+ * no keyboard is under so many lines of the text, or under so many points at any text size. The style
+ * file declares the four values (the room, the text's line, the number of lines and the least room)
+ * as lengths and a number, so each reads as a resolved number of pixels; nothing of what is drawn is
+ * measured. The answer follows a turn of the phone and a change of the
  * window (the window's and the visual viewport's resizes), a change of the text size (the document's
  * style, where the system's scale is written, and the sheet's own size, which a change of the
  * browser's own text size moves).
@@ -184,7 +185,8 @@ function useRoomShort(host: RefObject<HTMLElement | null>): boolean {
       const room = Number.parseFloat(style.getPropertyValue('--nu-calm')) || 0
       const line = Number.parseFloat(style.getPropertyValue('--nu-line')) || 0
       const lines = Number.parseFloat(style.getPropertyValue('--nu-short-lines')) || 0
-      setShort(room > 0 && line > 0 && room < lines * line)
+      const least = Number.parseFloat(style.getPropertyValue('--nu-short-room')) || 0
+      setShort(room > 0 && line > 0 && (room < lines * line || room < least))
     }
     read()
     window.addEventListener('resize', read)
