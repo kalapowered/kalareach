@@ -588,10 +588,16 @@ pub(crate) fn storage(error: std::io::Error) -> ControllerError {
 
 /// Returns this user's home directory.
 pub(crate) fn home_directory() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
-        .filter(|path| !path.as_os_str().is_empty())
+    home_from(std::env::var_os("HOME"), std::env::var_os("USERPROFILE"))
+}
+
+/// Returns the home directory `home` names, and else the one `profile` names: a value that is empty
+/// or is not an absolute path names none.
+fn home_from(
+    home: Option<std::ffi::OsString>,
+    profile: Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
+    kr_ipc::paths::absolute_path(home).or_else(|| kr_ipc::paths::absolute_path(profile))
 }
 
 #[cfg(test)]
@@ -646,6 +652,48 @@ pub(crate) mod tests {
             .expect("lists the directory")
             .map(|entry| entry.expect("an entry").file_name())
             .collect()
+    }
+
+    /// A home directory that is empty or is not an absolute path is not set: the user profile is
+    /// then asked, and where it names none either there is no home directory.
+    #[test]
+    fn a_home_that_is_empty_or_relative_is_not_set() {
+        let given = std::ffi::OsString::from(if cfg!(windows) {
+            r"C:\kr-given"
+        } else {
+            "/kr-given"
+        });
+        let profile = std::ffi::OsString::from(if cfg!(windows) {
+            r"C:\kr-profile"
+        } else {
+            "/kr-profile"
+        });
+        let no_directory = [
+            None,
+            Some(""),
+            Some("kalareach-test"),
+            Some("./x"),
+            Some(".."),
+        ]
+        .map(|value| value.map(std::ffi::OsString::from));
+        for value in no_directory {
+            assert_eq!(home_from(value.clone(), None), None, "{value:?}");
+            assert_eq!(home_from(None, value.clone()), None, "{value:?}");
+            assert_eq!(
+                home_from(value.clone(), Some(profile.clone())),
+                Some(PathBuf::from(&profile)),
+                "{value:?}"
+            );
+            assert_eq!(
+                home_from(Some(given.clone()), value.clone()),
+                Some(PathBuf::from(&given)),
+                "{value:?}"
+            );
+        }
+        assert_eq!(
+            home_from(Some(given.clone()), Some(profile)),
+            Some(PathBuf::from(given))
+        );
     }
 
     /// On Windows a document that another program holds without sharing its deletion, as a
