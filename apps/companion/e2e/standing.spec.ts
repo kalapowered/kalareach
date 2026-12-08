@@ -70,6 +70,8 @@ async function openSession(
     )
   }
   await page.goto(`/harness.html?surface=ios&session=${SESSION}`)
+  // A session opened with no pane named shows its terminal first.
+  await page.getByRole('tab', { name: 'Conversation' }).click()
 }
 
 function say(page: Page, standing: object): Promise<void> {

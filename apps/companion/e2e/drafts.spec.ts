@@ -77,6 +77,7 @@ for (const surface of ['ios', 'android'] as const) {
     }) => {
       await page.setViewportSize({ width: 390, height: 844 })
       await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
+      await page.getByRole('tab', { name: 'Conversation' }).click()
       const field = page.getByLabel('Message this session')
       await field.fill('half a thought')
       // The page writes it as it goes: a reload is the application being started again.
@@ -143,6 +144,7 @@ for (const surface of ['ios', 'android'] as const) {
       await withSystemTextScale(page, LARGEST)
       await page.setViewportSize({ width: 320, height: 720 })
       await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
+      await page.getByRole('tab', { name: 'Conversation' }).click()
       await page.getByRole('button', { name: 'Attach a photo or file' }).click()
       const opened = page.waitForEvent('filechooser')
       await page.getByRole('button', { name: 'Files', exact: true }).click()
@@ -198,6 +200,7 @@ for (const surface of ['ios', 'android'] as const) {
       await expect(page.getByTestId('kept-drafts-empty')).toBeVisible()
 
       await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
+      await page.getByRole('tab', { name: 'Conversation' }).click()
       await expect(page.getByLabel('Message this session')).toHaveValue(/for a session that went/)
     })
   })

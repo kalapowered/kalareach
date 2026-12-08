@@ -600,6 +600,7 @@ async function openSessionConversation(
   await withSystemTextScale(page, scale)
   await page.setViewportSize(screen)
   await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
+  await page.getByRole('tab', { name: 'Conversation' }).click()
   await expect(page.getByLabel('Message this session')).toBeVisible()
   await settle(page)
 }
@@ -709,6 +710,7 @@ for (const place of SESSION_SCREENS) {
     }, PAIRED_RIGHTS)
     await page.getByRole('button', { name: /^Sessions/ }).click()
     await page.getByRole('button', { name: /Session 1/ }).click()
+    await page.getByRole('tab', { name: 'Conversation' }).click()
     // A file is picked on the conversation and waits on the host.
     await page.getByRole('button', { name: 'Attach a photo or file' }).click()
     await expect(page.getByRole('group', { name: 'Add an attachment' })).toBeVisible()
