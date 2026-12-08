@@ -1,0 +1,57 @@
+import { useEffect, useMemo, useRef, type RefObject } from 'react'
+
+import { answerOf, ANSWER, neededBy, signatureOf } from './press'
+import { hasLayout } from './room'
+import { ANSWERS_SETTLE_MS } from './settle'
+
+/**
+ * Each answer's own clock, and a watch of its place. While the sheet is open, the rectangles of what each
+ * answer needs (the answer, the safety sentence, the other answer of its pair) are read at each frame; when
+ * they change, that answer's clock starts again at that frame. A press counts only if it began a whole
+ * `ANSWERS_SETTLE_MS` after the last frame in which its answer moved, so a press that is under way when the
+ * movement starts is void, and a scroll of the request that leaves an answer and what it needs where they
+ * are starts no clock. This is the first line of defence; the list of causes that `useSettling` keeps is
+ * the second, for the changes that no frame can see (another request, a new shape of the answers, the end
+ * of a lock). A page with no layout has no frames to read.
+ */
+export function useAnswerWatch(host: RefObject<HTMLElement | null>): {
+  /** Whether a press on `answer` that began at `began` follows the last movement of its place by the settle time. */
+  readonly quiet: (began: number, answer: string) => boolean
+} {
+  const movedAt = useRef(new Map<string, number>())
+  useEffect(() => {
+    const sheet = host.current?.closest<HTMLElement>('.sheet') ?? null
+    if (sheet === null || !hasLayout()) return
+    const places = new Map<string, string>()
+    let frame = 0
+    const look = (time: number) => {
+      frame = requestAnimationFrame(look)
+      if (sheet.getAttribute('data-open') !== 'true') {
+        places.clear()
+        return
+      }
+      const present = new Set<string>()
+      for (const control of Array.from(sheet.querySelectorAll<HTMLElement>(ANSWER))) {
+        const answer = answerOf(control)
+        const place = signatureOf(neededBy(control))
+        present.add(answer)
+        const was = places.get(answer)
+        if (was !== undefined && was !== place) movedAt.current.set(answer, time)
+        places.set(answer, place)
+      }
+      for (const answer of Array.from(places.keys())) if (!present.has(answer)) places.delete(answer)
+    }
+    frame = requestAnimationFrame(look)
+    const moved = movedAt.current
+    return () => {
+      cancelAnimationFrame(frame)
+      moved.clear()
+    }
+  }, [host])
+  return useMemo(
+    () => ({
+      quiet: (began: number, answer: string) => began >= (movedAt.current.get(answer) ?? -Infinity) + ANSWERS_SETTLE_MS
+    }),
+    []
+  )
+}

@@ -46,6 +46,7 @@ import { useKeptAnswerLocks, type LockBook, type LockState } from './locks'
 import { usePressGuard } from './press'
 import { seenRoom, type Frame } from './room'
 import { useSettling } from './settle'
+import { useAnswerWatch } from './watch'
 
 /** What stands under a request while its answer is on its way. */
 const ON_ITS_WAY = 'Your answer is on its way.'
@@ -528,10 +529,17 @@ function Request({
   const refused = useCallback(() => {
     setRefusals((count) => count + 1)
   }, [])
+  // The first line of defence: each answer has its own clock, started again by a movement of its place
+  // that a frame shows. The list above is the second, for the changes that no frame can see.
+  const watch = useAnswerWatch(body)
+  const takesAnswer = useCallback(
+    (began: number, answer: string) => takes(began) && watch.quiet(began, answer),
+    [takes, watch]
+  )
   const { guard, line: refusedLine } = usePressGuard({
     request: held,
     asksApproval,
-    takes,
+    takes: takesAnswer,
     onRefused: refused,
     canOpenTerminal: onOpenTerminal !== undefined
   })
