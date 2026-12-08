@@ -4117,6 +4117,99 @@ mod tests {
         drop(marked);
     }
 
+    /// The flush of the folder after the replacement fails, and the folder then refuses a new file,
+    /// as a file system that turned read-only does. The file has been replaced, so this is a
+    /// failure of the whole command and not a refusal of the hooks: the elements stand in the
+    /// file, the notes of the run stand in the record, the next installation finds the elements by
+    /// those notes and writes none a second time, and a removal then takes them out.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_flush_of_the_folder_after_the_replacement_is_a_failure_that_keeps_the_notes() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let original = "{\"a\": 1}\n";
+        let tree = Tree::create();
+        put_settings(&tree, original);
+        // The person's own folder for skills, so that the installation writes in `.claude` at the
+        // hooks alone.
+        std::fs::create_dir_all(tree.home().join(".claude/skills")).expect("a directory");
+        // The superuser may add a file to any folder, so there is nothing to show for it.
+        let scratch = tree.home().join("scratch");
+        std::fs::create_dir_all(&scratch).expect("a directory");
+        if folder_without_write(&scratch).is_none() {
+            return;
+        }
+        let folder = tree.home().join(".claude");
+        // Declared after the tree, so that they drop first and the tree can be removed.
+        let _access = FolderAccess(folder.clone());
+        let _reset = SeamsReset;
+        let refused = kr_flush::testing::refuse_flushes_of(folder.clone());
+        let turned = folder.clone();
+        hooks::SEAMS.with(|seams| {
+            seams.borrow_mut().failed = Some(Box::new(move |_: &Path| {
+                std::fs::set_permissions(&turned, std::fs::Permissions::from_mode(0o555))
+                    .expect("takes the right to add a file");
+            }));
+        });
+        let installer = tree.installer();
+        let failed = installer.install(&claude_params());
+        assert!(
+            matches!(failed, Err(ControllerError::Storage { .. })),
+            "a failure of the command, not a refusal of the hooks: {:?}",
+            failed.as_ref().map(|result| &result.unresolved)
+        );
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755))
+            .expect("gives the folder its access back");
+        drop(refused);
+        hooks::SEAMS.with(|seams| *seams.borrow_mut() = hooks::Seams::default());
+        let text = std::fs::read_to_string(settings(&tree)).expect("reads");
+        assert_eq!(
+            owned(&text).len(),
+            hooked_events().len(),
+            "the file holds every element: {text}"
+        );
+        let record = installer
+            .recorded(&claude_params())
+            .expect("reads")
+            .expect("a record");
+        let noted = record
+            .pending
+            .iter()
+            .filter(|note| hooks::is_hook_operation(note))
+            .count();
+        assert_eq!(
+            noted,
+            hooked_events().len(),
+            "the notes of the run stand: {:?}",
+            record.pending
+        );
+        let result = installer.install(&claude_params()).expect("installs");
+        assert!(result.unresolved.is_empty(), "{:?}", result.unresolved);
+        assert_eq!(
+            std::fs::read_to_string(settings(&tree)).expect("reads"),
+            text,
+            "no element is written a second time"
+        );
+        let record = installer
+            .recorded(&claude_params())
+            .expect("reads")
+            .expect("a record");
+        assert!(record.is_complete() && record.pending.is_empty());
+        let recorded = record
+            .manifest
+            .operations
+            .iter()
+            .filter(|operation| hooks::is_hook_operation(operation))
+            .count();
+        assert_eq!(recorded, hooked_events().len(), "every element is recorded");
+        installer.remove(&claude_params()).expect("removes");
+        assert_eq!(
+            std::fs::read_to_string(settings(&tree)).expect("reads"),
+            original,
+            "the file is as it was before the first installation"
+        );
+    }
+
     /// A refusal at the replacement means the file was not written: the notes made for the write
     /// are gone and the record is closed, so a later installation does not say that an element may
     /// or may not have been written.

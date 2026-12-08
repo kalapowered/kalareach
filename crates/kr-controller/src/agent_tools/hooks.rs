@@ -307,9 +307,11 @@ fn access_refused(error: &std::io::Error) -> bool {
 /// own error: a folder that does not let this account add a file is found by taking the step that
 /// the write took, and a refusal of access at any step, as the replacement of a file that the system
 /// marks as not changeable gives, stops the hooks alone, with words. Any other failure stays one of
-/// the host's own.
+/// the host's own. A failure to make the folder durable after the replacement is always a failure:
+/// the file holds the new bytes, so the folder is not asked, and the caller keeps its notes.
 fn write_refusal(path: &Path, failure: WriteFailure) -> Stop {
     let (error, access) = match failure {
+        WriteFailure::Unsynced(error) => return Stop::Failed(error),
         WriteFailure::Checked(error) if !matches!(error, ControllerError::Storage { .. }) => {
             return refusal_of(error);
         }
@@ -492,7 +494,7 @@ const ACCESS_REMEDY: &str = "restore the file's own access, or leave it as it is
 #[cfg(test)]
 pub(super) type Seam = Box<dyn Fn(&Path) -> Result<()>>;
 
-/// A step that a case puts between the comparison and the replacement: it is given the path.
+/// A step that a case puts into the writer, with no answer of its own: it is given the path.
 #[cfg(test)]
 pub(super) type Between = Box<dyn Fn(&Path)>;
 
@@ -511,6 +513,9 @@ pub(super) struct Seams {
     /// Stands for a step of the file system that fails at the replacement: the error it answers is
     /// the one that the shared write would report, and nothing is written.
     pub(super) replacement: Option<Box<dyn Fn() -> std::io::Error>>,
+    /// Called when the shared write has failed, before the failure is read, with the path: it is
+    /// where a case changes the folder after the replacement was made.
+    pub(super) failed: Option<Between>,
 }
 
 #[cfg(test)]
@@ -617,7 +622,15 @@ fn replace_settings(path: &Path, read: Option<&Snapshot>, edited: &str) -> Step<
     }
     let written =
         write_atomically_reporting(path, edited.as_bytes(), PRIVATE, &|| superseded(path, read))
-            .map_err(|failure| write_refusal(path, failure))?;
+            .map_err(|failure| {
+                #[cfg(test)]
+                SEAMS.with(|seams| {
+                    if let Some(failed) = seams.borrow().failed.as_ref() {
+                        failed(path);
+                    }
+                });
+                write_refusal(path, failure)
+            })?;
     Ok(if written {
         Replaced::Done
     } else {
