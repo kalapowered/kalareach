@@ -150,16 +150,23 @@ const sentenceFrame = (page: Page) =>
   page.evaluate(() => {
     const sentence = document.querySelector<HTMLElement>('[data-testid="approval-authority"]')
     const sheet = document.querySelector<HTMLElement>('.sheet')
-    const first = document.querySelector<HTMLElement>('[data-testid="needs-you-foot"] [data-option]')
-    if (sentence === null || sheet === null || first === null) throw new Error('the sheet is not drawn')
+    const rows = document.querySelector<HTMLElement>('[data-testid="needs-you-foot-rows"]')
+    if (sentence === null || sheet === null || rows === null) throw new Error('the sheet is not drawn')
+    const form = document.querySelector('[data-testid="needs-you-sheet"]')?.getAttribute('data-form') ?? 'ordinary'
+    // In the short form the foot is the one scroller: the sentence is reached by its scroll, with the answers.
+    if (form === 'short') sentence.scrollIntoView({ block: 'nearest' })
     const at = sentence.getBoundingClientRect()
     const within = sheet.getBoundingClientRect()
     const found = document.elementFromPoint(at.left + at.width / 2, at.top + at.height / 2)
+    // The answers that follow the sentence: the pair's where one stands under it, else the rows' visible top
+    // (the first answer of the rows may have scrolled out above it).
+    const pair = document.querySelector<HTMLElement>('.nu-foot-pair [data-option]')
+    const below = pair === null ? rows.getBoundingClientRect().top : pair.getBoundingClientRect().top
     return {
       whole: at.top >= within.top - 0.5 && at.bottom <= within.bottom + 0.5,
       found: found === sentence || sentence.contains(found),
-      above: at.bottom <= first.getBoundingClientRect().top + 0.5,
-      form: document.querySelector('[data-testid="needs-you-sheet"]')?.getAttribute('data-form') ?? 'ordinary'
+      above: at.bottom <= below + 0.5,
+      form
     }
   })
 
@@ -304,10 +311,14 @@ const answersGiven = (page: Page) =>
 test('a press at the place of Next request, at once after it, answers nothing of the request that comes', async ({ page }) => {
   await openSheet(page, { width: 390, height: 844 }, 'attention.pending_approval')
   await page.evaluate((session) => {
-    const agent = window.krTestHost?.records.agentOf(session) as unknown as { resources: PendingResource[] } | undefined
+    const agent = window.krTestHost?.records.agentOf(session) as unknown as
+      | { resources: PendingResource[]; ledger: Map<string, unknown> }
+      | undefined
     const first = agent?.resources.find((each) => each.kind === 'approval' && each.state === 'pending')
     if (agent === undefined || first === undefined) throw new Error('the session holds no approval')
     agent.resources.push({ ...first, resource_id: 'second-request', recorded_at: String(Number(first.recorded_at) + 1000) })
+    // The host can read the second request as it can the first: it holds the same interpretation of it.
+    agent.ledger.set('second-request', agent.ledger.get(first.resource_id))
   }, SESSION_MAIN)
   await readNow(page)
   await expect(page.getByTestId('needs-you-step')).toHaveText('Request 1 of 2')
@@ -346,24 +357,29 @@ const sentLines = (page: Page) =>
     const style = getComputedStyle(sent)
     const range = document.createRange()
     range.selectNodeContents(source)
-    const lines = Array.from(range.getClientRects()).filter((each) => each.height > 0)
+    // The lines as they stand now: the body's scroll moves them, so each is read afresh before and after it.
+    const linesNow = () => {
+      const again = document.createRange()
+      again.selectNodeContents(source)
+      return Array.from(again.getClientRects()).filter((each) => each.height > 0)
+    }
+    const lines = linesNow()
     const failures: string[] = []
     if (style.display === 'none' || style.visibility !== 'visible' || sent.getBoundingClientRect().height === 0) {
       failures.push('what the agent sent is hidden')
     }
-    for (const [index, drawn] of lines.entries()) {
-      // The scroll that reaches the line: the line's own offset in the body, then its place on the screen.
+    for (let index = 0; index < lines.length; index += 1) {
+      // The scroll that reaches the line: the line's own place now, then its place after the scroll.
       const view = body.getBoundingClientRect()
+      const drawn = linesNow()[index]
+      if (drawn === undefined) {
+        failures.push(`line ${String(index + 1)} is not drawn`)
+        continue
+      }
       if (drawn.bottom > view.bottom) body.scrollTop += drawn.bottom - view.bottom
       else if (drawn.top < view.top) body.scrollTop -= view.top - drawn.top
       const view2 = body.getBoundingClientRect()
-      const moved = Array.from(
-        (() => {
-          const again = document.createRange()
-          again.selectNodeContents(source)
-          return again.getClientRects()
-        })()
-      ).filter((each) => each.height > 0)[index]
+      const moved = linesNow()[index]
       if (moved === undefined || moved.top < view2.top - 0.5 || moved.bottom > view2.bottom + 0.5) {
         failures.push(`line ${String(index + 1)} does not come inside the body's visible box`)
         continue
