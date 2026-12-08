@@ -144,11 +144,13 @@ plain unit. `kr host startup` asks the manager whether the unit is enabled, and 
 whose keys record no longer names the owner-only directory (a later first start chose the keyring).
 The unit starts when the user's service manager does: at boot where lingering is enabled, and
 otherwise at your next login. A home folder that opens only at sign-in (an encrypted home, such as
-fscrypt, eCryptfs or systemd-homed) holds the unit and the keys back until then, so the daemon
-starts at sign-in there even where lingering is on. The unit ends the daemon alone when it stops or
-restarts (`KillMode=process`): a worker that stands in the unit's own control group, as the daemon's
-fallback puts one where no manager answered its probe, keeps running. The boot choice is for Linux
-alone: macOS starts the host at login through the login item, and Windows refuses the choice.
+fscrypt, eCryptfs or systemd-homed) holds the unit and the keys back until then. Nothing reloads
+the manager or starts the unit when the folder opens, so do not rely on the boot choice there. The
+unit ends the daemon alone when it stops or restarts (`KillMode=process`): a worker that stands in the unit's own control group, as the daemon's
+fallback puts one where no manager answered its probe, keeps running. A drop-in file of your own
+beside the unit can change what a stop ends and what an enable links; `kr` writes and reads only
+its own unit file. The boot choice is for Linux alone: macOS starts the host at login through the
+login item, and Windows refuses the choice.
 
 ### Who can change what the login item starts
 
