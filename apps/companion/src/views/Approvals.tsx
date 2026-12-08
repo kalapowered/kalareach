@@ -215,9 +215,9 @@ const MARK_TONE: Record<Mark, 'default' | 'primary' | 'quiet'> = {
  * What a person reading the text cannot be shown as it stands: the replacement character that stands
  * for bytes that could not be read, the format characters (the direction controls and marks, the
  * zero-width characters and the rest of the class), which are not drawn or change the order of the
- * characters about them, and the C1 controls.
+ * characters about them, the delete control and the C1 controls (U+007F to U+009F).
  */
-const NOT_SHOWN_AS_SENT = /[\u{FFFD}\p{Cf}\u{80}-\u{9F}]/u
+const NOT_SHOWN_AS_SENT = /[\u{FFFD}\p{Cf}\u{7F}-\u{9F}]/u
 
 /**
  * The request the agent sent, as text a person can read, how much of it is not shown, and whether
@@ -675,7 +675,9 @@ export function ApprovalRequests({
           digest: decoding.package_digest,
           method: decoding.method,
           decisions: decoding.projection.decisions.map((decision) => decision.option_id),
-          sourceWhole: source.whole
+          // Everything that the person reads must stand as it is: what the agent sent, and the heading,
+          // which is the decoder's own summary of it. Only the look's decision reads this.
+          sourceWhole: source.whole && !NOT_SHOWN_AS_SENT.test(decoding.projection.summary)
         }
         const shape = pin?.emphasis?.({ ...asked, answerable: true, locked: false })
         const look = pin?.emphasis?.({ ...asked, answerable: offer.offered, locked: busy })
