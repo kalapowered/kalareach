@@ -61,9 +61,11 @@ A newer KalaReach host is out (0.2.0+0123456789ab). Run: kr host update
 The read happens only when both standard output and standard error are terminals, and never with
 `--json`, for a protocol command, or after `kr host update` or the call that an agent's hook
 makes. It also makes no read and says nothing where `kr host update` would not take the release
-from the pointer: a host whose configuration document names an update channel, a system that the
-pointer has no archive for, and a release at or below the one this host rolled back from. A script
-that inherits both terminals counts as a person. A failed read is not tried again until the next
+from the pointer: on a host whose configuration document names an update channel or cannot be
+used, and on a system that the pointer has no archive for. A host that rolled back to an older
+release still reads, and the line is held back for a release at or below the one it rolled back
+from, which the automatic update does not take either; `kr host update` run by hand takes it. A
+script that inherits both terminals counts as a person. A failed read is not tried again until the next
 day, and the day is recorded before the request is made, so a record that cannot be written means
 no request, and of several commands at once one asks. A clock that goes back makes one read, and
 the record then holds the present time. The line comes after every such command for as long as the
