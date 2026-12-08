@@ -5478,7 +5478,13 @@ mod native_bridges {
     /// Release 0.3.0's hash in the repository the seed made.
     #[cfg(unix)]
     async fn seeded_digest(host: &Host) -> String {
-        let catalogue = host.module.catalogue().lock().await;
+        // The wait for the catalogue's lock is bounded: a holder that never lets go fails the case.
+        let catalogue = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            host.module.catalogue().lock(),
+        )
+        .await
+        .expect("the catalogue's lock is free within the bound");
         catalogue
             .index(&RepositoryId::new("official").expect("a valid identifier"))
             .expect("an activated index")
@@ -5683,10 +5689,14 @@ mod native_bridges {
         .await
         .expect("the catalogue's lock is free within the bound")
         .trust_as(trust.clone());
-        let outcome = host
-            .module
-            .seed(&generations::seed_bundle_trusting(&generation, trust))
-            .await;
+        // The seed waits for the catalogue's lock inside the module, so its whole run is bounded.
+        let outcome = tokio::time::timeout(
+            std::time::Duration::from_secs(300),
+            host.module
+                .seed(&generations::seed_bundle_trusting(&generation, trust)),
+        )
+        .await
+        .expect("the seed ends within the bound");
         assert!(outcome.failure.is_none(), "{}", outcome.report());
         assert!(
             outcome.installed.contains(&claude_code()),
@@ -5889,10 +5899,12 @@ mod native_bridges {
     /// An admitted action is held open across the round, so that the binding stays and its own
     /// grants can be read: with the narrowing to the empty cap taken out of the worker's binder,
     /// the binding would keep the grant it was made with. The binding closes at the next round
-    /// after the action is given up. The worker here has no session. The cases that show a binding's end leaving the native terminal route
-    /// in use are the two in the plugin runtime's suites whose names end in "and the native
-    /// terminal goes on" (the component that faults) and "and the terminal goes on" (three
-    /// observations that fault).
+    /// after the action is given up. The worker here has no session. A session that holds no
+    /// binding of the package is shown by the worker's channel case
+    /// `kr_req_12_18_a_relayed_approval_is_recorded_and_its_views_are_told`: the approval is
+    /// visible and not answerable, and the application's own dialog answers it. The two plugin
+    /// runtime cases whose names end in "and the native terminal goes on" and "and the terminal
+    /// goes on" show the same route for a binding that is disabled and still exists.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_worker_holding_a_binding_of_an_untrusted_catalogue_loses_it_whatever_state_its_index_is_in()
