@@ -11,7 +11,8 @@ use kr_client::shown::Shown;
 use serde::Deserialize;
 
 use super::plan::{Outcome, Plan, Step};
-use super::steps::{Call, Host, Surface, act, goes_ahead};
+use super::steps::{Call, Host, Ran, Surface, act, goes_ahead};
+use crate::linger::End;
 
 /// The `login-item status` answer.
 #[derive(Deserialize)]
@@ -52,8 +53,6 @@ struct DefinitionInfo {
 #[derive(Deserialize)]
 struct LingerDocument {
     linger: Option<String>,
-    #[serde(default)]
-    recorded: bool,
 }
 
 /// The `host power` answer.
@@ -222,35 +221,56 @@ pub(super) fn lingering(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outc
     if !goes_ahead(Step::Linger, plan, surface, &question) {
         return Outcome::Declined;
     }
-    if surface.invoke(&Call::LingerEnable).ok {
-        return Outcome::Done;
-    }
-    // The command did not end well: what the system says now tells the ends apart. A refusal by
-    // the system's policy leaves lingering off; an enable that was carried out but not recorded,
-    // or whose answer cannot be read, is another end, with another cure.
-    let after = surface.invoke(&Call::LingerStatus);
-    let document = after
-        .ok
-        .then(|| serde_json::from_slice::<LingerDocument>(&after.output).ok())
-        .flatten();
-    let recorded = document.as_ref().is_some_and(|document| document.recorded);
-    match document.and_then(|document| document.linger).as_deref() {
-        Some("on") if recorded => Outcome::Done,
-        Some("on") => Outcome::Failed(shown!(
-            "lingering is on, but kr host linger has no record that it turned it on; to turn it \
-             off, run `loginctl disable-linger {}`",
-            host.machine.uid
-        )),
-        Some("off") => Outcome::Pending(shown!(
+    let uid = host.machine.uid;
+    // The command names the end that it reached, and setup says one sentence for each. A document
+    // that cannot be read is an end of its own: it is never taken for success, and never for the
+    // system's refusal.
+    match enable_end(&surface.invoke(&Call::LingerEnable)) {
+        Some(End::TurnedOnAndRecorded) => Outcome::Done,
+        Some(End::AlreadyOn) => {
+            surface.say(&Shown::said("   lingering is already on"));
+            Outcome::AlreadyDone
+        }
+        Some(End::RefusedBySystem) => Outcome::Pending(shown!(
             "the system refused: ask an administrator to run `sudo loginctl enable-linger {}`, \
              then run `kr setup` again",
-            host.machine.uid
+            uid
         )),
-        _ => Outcome::Failed(Shown::said(
-            "the system did not say whether lingering is on, so nothing was changed that setup \
-             can name; `kr host linger` shows the setting",
+        Some(End::TakenBackRecord) => Outcome::Failed(Shown::said(
+            "lingering was turned on and then off again, because kr host linger could not write \
+             the record that it turned it on; `kr host linger --enable` shows why",
+        )),
+        Some(End::TakenBackUnreadable) => Outcome::Failed(Shown::said(
+            "lingering was turned on and then off again, because the system did not say whether \
+             it is on; `kr host linger` shows the setting",
+        )),
+        Some(End::TakingBackFailed) => Outcome::Failed(shown!(
+            "lingering may be on with no record that kr host linger turned it on; to see it, run \
+             `loginctl show-user {} --property=Linger`, and to turn it off, run `loginctl \
+             disable-linger {}`",
+            uid,
+            uid
+        )),
+        None => Outcome::Failed(Shown::said(
+            "setup could not read what `kr host linger --enable` did, so it does not know \
+             whether lingering changed; `kr host linger` shows the setting",
         )),
     }
+}
+
+/// The `host linger --enable --json` answer: the end that the command reached.
+#[derive(Deserialize)]
+struct EnableDocument {
+    end: Option<String>,
+}
+
+/// The end that the command named, where its answer holds one that agrees with how it ended: an
+/// end that went well comes with success, any other with a failure.
+fn enable_end(ran: &Ran) -> Option<End> {
+    let document = serde_json::from_slice::<EnableDocument>(&ran.output).ok()?;
+    let end = document.end.as_deref().and_then(End::of)?;
+    let went_well = matches!(end, End::TurnedOnAndRecorded | End::AlreadyOn);
+    (went_well == ran.ok).then_some(end)
 }
 
 /// Asks about staying awake on a computer with a battery, after the daemon runs.
