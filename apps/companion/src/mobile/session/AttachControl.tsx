@@ -6,7 +6,7 @@
  * itself when the camera was refused, so the words that say why are not left in a hidden place.
  */
 
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 
 export function AttachControl({
   disabled,
@@ -35,16 +35,25 @@ export function AttachControl({
   // A choice goes with the panel that held it: once the panel has closed, the focus goes to the
   // attach control, or to the field where that control is off.
   const [chosen, setChosen] = useState(0)
+  const panel = useRef<HTMLDivElement | null>(null)
+  // True from a choice until the next press or key. The system's picker gives the focus back to
+  // the input that opened it, which stands in the closed panel and may do so after the choice has
+  // been read: the focus is sent on to the attach control again.
+  const returning = useRef(false)
   const toField = useRef(focusField)
   useEffect(() => {
     toField.current = focusField
   })
-  useEffect(() => {
-    if (chosen === 0) return
+  const back = useCallback(() => {
     const button = toggle.current
     if (button !== null && !button.disabled) button.focus()
     else toField.current()
-  }, [chosen])
+  }, [])
+  useEffect(() => {
+    if (chosen === 0) return
+    returning.current = true
+    back()
+  }, [chosen, back])
 
   // The panel opens at the moment the camera is refused, so the words that say why are in view.
   const [wasRefused, setWasRefused] = useState(false)
@@ -68,7 +77,14 @@ export function AttachControl({
     <div
       className="ms-attach"
       ref={root}
+      onFocus={(event) => {
+        if (returning.current && event.target instanceof Node && panel.current?.contains(event.target) === true) back()
+      }}
+      onPointerDown={() => {
+        returning.current = false
+      }}
       onKeyDown={(event) => {
+        returning.current = false
         if (event.key === 'Escape' && open) {
           event.stopPropagation()
           setOpen(false)
@@ -100,7 +116,7 @@ export function AttachControl({
           />
         </svg>
       </button>
-      <div className="ms-attach-panel" id={panelId} hidden={!open}>
+      <div className="ms-attach-panel" id={panelId} ref={panel} hidden={!open}>
         {children(() => {
           setOpen(false)
           setChosen((count) => count + 1)
