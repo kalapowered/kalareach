@@ -3111,6 +3111,11 @@ mod tests {
         let installer = tree.installer();
         let result = installer.install(&claude_params()).expect("installs");
         assert!(result.unresolved.is_empty(), "{:?}", result.unresolved);
+        assert!(
+            result.next_steps.is_empty(),
+            "the person has no step to take after Claude Code's elements: {:?}",
+            result.next_steps
+        );
         let text = std::fs::read_to_string(settings(&tree)).expect("reads");
         // What was there is there byte for byte, around the new elements: the person's own hook,
         // their spacing, their line ends and their number.
@@ -3659,6 +3664,12 @@ mod tests {
             result.unresolved.is_empty(),
             "the trust is a step of the person's and leaves nothing unresolved: {:?}",
             result.unresolved
+        );
+        assert_eq!(
+            result.next_steps.len(),
+            1,
+            "the trust is the person's one step: {:?}",
+            result.next_steps
         );
         assert_trust_line(&result.next_steps);
         let text = std::fs::read_to_string(codex_hooks(&tree)).expect("reads");
