@@ -369,10 +369,35 @@ fn read_settings(path: &Path) -> Step<Option<Snapshot>> {
     Ok(Some(Snapshot { text, identity }))
 }
 
+/// A step that a case puts into the writer: it is given the path and may end the step with an error.
+#[cfg(test)]
+pub(super) type Seam = Box<dyn Fn(&Path) -> Result<()>>;
+
+/// What a case may put between two steps of the writer. It exists in a test build only.
+#[cfg(test)]
+#[derive(Default)]
+pub(super) struct Seams {
+    /// Called first in the last look with the path; an error ends the look with that error.
+    pub(super) before: Option<Seam>,
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static SEAMS: std::cell::RefCell<Seams> = std::cell::RefCell::new(Seams::default());
+}
+
 /// Returns true when the file is no longer what was read: other bytes, another file, another owner
 /// or mode, or a file where there was none. A link or a file that is not a regular file now is a
 /// refusal. This is the last look before a rename or a deletion.
 fn superseded(path: &Path, read: Option<&Snapshot>) -> Result<bool> {
+    #[cfg(test)]
+    SEAMS.with(|seams| {
+        seams
+            .borrow()
+            .before
+            .as_ref()
+            .map_or(Ok(()), |before| before(path))
+    })?;
     let changed_to = |why: &str| ControllerError::PermissionDenied {
         detail: format!("{} {why}", display(path)),
     };
@@ -776,8 +801,42 @@ struct InstallPlan {
     written: Vec<ChangeOperation>,
     /// The events whose recorded element the plan retires.
     retired: Vec<String>,
+    /// The elements that stand, that only a note names and that the plan replaces or retires: they
+    /// are recorded before anything takes their place.
+    recovered: Vec<ChangeOperation>,
     /// What the person should read.
     lines: Vec<String>,
+}
+
+/// Drops each note of a hook element of this document whose element the text does not show: the
+/// write it noted did not happen, so it claims nothing.
+fn resolve_notes(record: &mut InstallationRecord, path: &Path, text: Option<&str>) {
+    let parsed: Value = text
+        .and_then(|text| serde_json::from_str(text).ok())
+        .unwrap_or(Value::Null);
+    record.pending.retain(|note| {
+        let ChangeOperation::AddConfigurationEntry { digest, .. } = note else {
+            return true;
+        };
+        let Some((event, _)) = hook_of(note, path) else {
+            return true;
+        };
+        elements_of(path, &parsed, event)
+            .is_ok_and(|found| found.iter().any(|element| element.digest == *digest))
+    });
+}
+
+/// Returns true when a note whose element stands says that this host made the document.
+fn noted_the_file(record: &InstallationRecord, path: &Path) -> bool {
+    record.pending.iter().any(|note| {
+        matches!(
+            note,
+            ChangeOperation::AddConfigurationEntry {
+                created_document: true,
+                ..
+            }
+        ) && hook_of(note, path).is_some()
+    })
 }
 
 /// Plans the whole installation on the text that was read: every element, every retirement and
@@ -810,6 +869,7 @@ fn plan_install(
         operations: Vec::new(),
         written: Vec::new(),
         retired: Vec::new(),
+        recovered: Vec::new(),
         lines: Vec::new(),
     };
     for wanted in table {
@@ -821,12 +881,16 @@ fn plan_install(
                 plan.operations
                     .push(operation(wanted.event, wanted.digest, created));
             }
-            Some((index, created, _)) => {
+            Some((index, created, standing)) => {
                 let before = current.as_deref().unwrap_or_default();
                 current = Some(
                     json::replace_element(before, &element_path, index, &wanted.element)
                         .map_err(|reason| inexact(path, &reason))?,
                 );
+                if claims.recorded.is_none_or(|held| held.digest != standing) {
+                    plan.recovered
+                        .push(operation(wanted.event, standing, created));
+                }
                 let planned = operation(wanted.event, wanted.digest, created);
                 plan.written.push(planned.clone());
                 plan.operations.push(planned);
@@ -864,12 +928,15 @@ fn plan_install(
         let claims = claims_of(record, path, &event);
         let found = elements_of(path, &parsed, &event)?;
         match standing_element(path, &event, &found, &claims)? {
-            Some((index, created, _)) => {
+            Some((index, created, standing)) => {
                 let before = current.as_deref().unwrap_or_default();
                 current = Some(
                     json::remove_element(before, &["hooks", &event], index)
                         .map_err(|reason| inexact(path, &reason))?,
                 );
+                if claims.recorded.is_none_or(|held| held.digest != standing) {
+                    plan.recovered.push(operation(&event, standing, created));
+                }
                 left.push((event.clone(), created));
                 plan.retired.push(event);
             }
@@ -1005,57 +1072,24 @@ impl Installer {
         let program = self.hook_program().map_err(Stop::Refused)?;
         let table = wanted_elements(program, document);
         let path = document.path.as_path();
+        // The notes this run has made, whose writes may not have happened.
+        let mut noted: Vec<ChangeOperation> = Vec::new();
         for _ in 0..ATTEMPTS {
-            let read = read_settings(path)?;
-            let created_document = self.created_document(record, path) || read.is_none();
-            let plan = plan_install(
-                path,
-                read.as_ref().map(|read| read.text.as_str()),
-                &table,
-                record,
-                created_document,
-            )?;
-            let changes_file = read.as_ref().is_none_or(|read| read.text != plan.edited);
-            let before = (record.manifest.operations.clone(), record.pending.clone());
-            // What the record says before the file changes: the elements that already stand are
-            // recorded, the ones about to be written are noted, and every note this plan resolved
-            // is gone.
-            record.pending.retain(|note| !is_hook_note(note, path));
-            for planned in &plan.operations {
-                if plan.written.iter().any(|noted| same_target(noted, planned)) {
-                    merge(&mut record.pending, planned.clone());
-                } else {
-                    merge(&mut record.manifest.operations, planned.clone());
+            match self.write_attempt(params, document, record, &table, &mut noted) {
+                Ok(Some(notes)) => return Ok(notes),
+                Ok(None) => {}
+                // A refusal means the file was not replaced, so each note this run made is dropped
+                // and the record says so, as it does after a write.
+                Err(Stop::Refused(why)) => {
+                    if !noted.is_empty() {
+                        record
+                            .pending
+                            .retain(|note| !noted.iter().any(|made| same_target(note, made)));
+                        self.write(params, record)?;
+                    }
+                    return Err(Stop::Refused(why));
                 }
-            }
-            if !changes_file {
-                retire(record, path, &plan.retired);
-                if (&record.manifest.operations, &record.pending) != (&before.0, &before.1) {
-                    self.write(params, record)?;
-                }
-                return Ok(HookNotes {
-                    unresolved: plan.lines,
-                    next_steps: Vec::new(),
-                });
-            }
-            self.write(params, record)?;
-            if replace_settings(path, read.as_ref(), &plan.edited)? == Replaced::Done {
-                for planned in &plan.written {
-                    record.pending.retain(|noted| !same_target(noted, planned));
-                    merge(&mut record.manifest.operations, planned.clone());
-                }
-                retire(record, path, &plan.retired);
-                self.write(params, record)?;
-                let mode_line = keep_mode(path, read.as_ref(), &plan.edited);
-                let mut notes = HookNotes {
-                    unresolved: plan.lines,
-                    next_steps: Vec::new(),
-                };
-                notes.unresolved.extend(mode_line);
-                if document.agent == "codex" && !plan.written.is_empty() {
-                    notes.next_steps.push(CODEX_TRUST.to_owned());
-                }
-                return Ok(notes);
+                Err(failed) => return Err(failed),
             }
         }
         record.pending.retain(|note| !is_hook_note(note, path));
@@ -1064,6 +1098,81 @@ impl Installer {
             path,
             "changed under this host each of the three times it read it, so nothing was written",
         ))
+    }
+
+    /// One read, one plan and one replacement of the settings file. `None` when the file was saved
+    /// since it was read, so that nothing was written and the next attempt reads it again.
+    fn write_attempt(
+        &self,
+        params: &AgentToolsParams,
+        document: &HookDocument,
+        record: &mut InstallationRecord,
+        table: &[Wanted],
+        noted: &mut Vec<ChangeOperation>,
+    ) -> Step<Option<HookNotes>> {
+        let path = document.path.as_path();
+        let read = read_settings(path)?;
+        let before = (record.manifest.operations.clone(), record.pending.clone());
+        // A note counts where the file shows its element: one whose write did not happen claims
+        // nothing, and one whose element stands says whether the file was this host's to make.
+        resolve_notes(record, path, read.as_ref().map(|read| read.text.as_str()));
+        let created_document =
+            self.created_document(record, path) || noted_the_file(record, path) || read.is_none();
+        let plan = plan_install(
+            path,
+            read.as_ref().map(|read| read.text.as_str()),
+            table,
+            record,
+            created_document,
+        )?;
+        let changes_file = read.as_ref().is_none_or(|read| read.text != plan.edited);
+        // An older element that stands and that only a note names is recorded before the
+        // replacement that takes its place is noted: a second stop then leaves it owned.
+        for recovered in &plan.recovered {
+            merge(&mut record.manifest.operations, recovered.clone());
+        }
+        // What the record says before the file changes: the elements that already stand are
+        // recorded, the ones about to be written are noted, and every note this plan resolved
+        // is gone.
+        record.pending.retain(|note| !is_hook_note(note, path));
+        for planned in &plan.operations {
+            if plan.written.iter().any(|made| same_target(made, planned)) {
+                merge(&mut record.pending, planned.clone());
+            } else {
+                merge(&mut record.manifest.operations, planned.clone());
+            }
+        }
+        if !changes_file {
+            retire(record, path, &plan.retired);
+            if (&record.manifest.operations, &record.pending) != (&before.0, &before.1) {
+                self.write(params, record)?;
+            }
+            return Ok(Some(HookNotes {
+                unresolved: plan.lines,
+                next_steps: Vec::new(),
+            }));
+        }
+        noted.extend(plan.written.iter().cloned());
+        self.write(params, record)?;
+        if replace_settings(path, read.as_ref(), &plan.edited)? != Replaced::Done {
+            return Ok(None);
+        }
+        for planned in &plan.written {
+            record.pending.retain(|made| !same_target(made, planned));
+            merge(&mut record.manifest.operations, planned.clone());
+        }
+        retire(record, path, &plan.retired);
+        self.write(params, record)?;
+        let mode_line = keep_mode(path, read.as_ref(), &plan.edited);
+        let mut notes = HookNotes {
+            unresolved: plan.lines,
+            next_steps: Vec::new(),
+        };
+        notes.unresolved.extend(mode_line);
+        if document.agent == "codex" && !plan.written.is_empty() {
+            notes.next_steps.push(CODEX_TRUST.to_owned());
+        }
+        Ok(Some(notes))
     }
 
     /// Removes the recorded, unchanged hook elements, and returns the elements removed and one line
