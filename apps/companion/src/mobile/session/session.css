@@ -226,6 +226,13 @@
   max-block-size: 40dvh;
 }
 
+/* The hint stands on one line and is cut at the field's edge where the line is too short. */
+.ms-composer-line .ms-field > textarea::placeholder {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .ms-composer-actions {
   display: flex;
   flex: none;
