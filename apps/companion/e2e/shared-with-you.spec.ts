@@ -879,9 +879,10 @@ test.describe('a message in passing over the card an invitation opens', () => {
     })
   })
 
-  // A sheet whose decisions are in its body, above a footer that leads elsewhere, draws the message in
-  // a row above its body: a row under it would take the foot of the body, where the decisions are,
-  // out of view.
+  // The sheet that holds an item's decisions draws a message in passing first in its body: in the
+  // flow, as wide as the body, taking its own room above what the body holds. So it lies whole inside
+  // the sheet and meets no control or group of controls of the header, the body or the foot (the
+  // decisions among them): the body's own content starts under it.
   test('draws no message over the decisions in the sheet that holds an item’s decisions', async ({ page }) => {
     await withClockAt(page, CLOCKS[0].at)
     await page.setViewportSize({ width: 320, height: 720 })
@@ -906,16 +907,47 @@ test.describe('a message in passing over the card an invitation opens', () => {
     await expect(toast).toBeVisible()
     expect(await toast.evaluate((element) => element.closest('[role="dialog"]') !== null)).toBe(true)
     const place = await page.evaluate(() => {
-      const message = document.querySelector('.toast')?.getBoundingClientRect()
-      const body = document.querySelector('.sheet .dialog-body')?.getBoundingClientRect()
-      return message === undefined || body === undefined
-        ? null
-        : { messageBottom: message.bottom, bodyTop: body.top }
+      const sheet = document.querySelector('.sheet')
+      const message = document.querySelector('.toast')
+      if (sheet === null || message === null) return null
+      const box = message.getBoundingClientRect()
+      const inside = sheet.getBoundingClientRect()
+      const named = (element: Element): string =>
+        `${element.tagName.toLowerCase()}.${element.getAttribute('class') ?? ''}[${(element.getAttribute('aria-label') ?? element.textContent ?? '').trim().slice(0, 24)}]`
+      const met: string[] = []
+      let found = 0
+      for (const control of Array.from(
+        sheet.querySelectorAll(':is(button, input, textarea, summary, [tabindex="0"], [role="group"])')
+      )) {
+        // The message's own controls are part of it.
+        if (message.contains(control) || control.contains(message)) continue
+        const at = control.getBoundingClientRect()
+        if (at.width === 0 || at.height === 0) continue
+        found += 1
+        if (at.left < box.right && at.right > box.left && at.top < box.bottom && at.bottom > box.top) {
+          met.push(named(control))
+        }
+      }
+      return {
+        found,
+        met,
+        whole:
+          box.left >= inside.left - 0.5 &&
+          box.right <= inside.right + 0.5 &&
+          box.top >= inside.top - 0.5 &&
+          box.bottom <= inside.bottom + 0.5,
+        box: [box.left, box.top, box.right, box.bottom].map(Math.round),
+        sheet: [inside.left, inside.top, inside.right, inside.bottom].map(Math.round)
+      }
     })
-    expect(place, 'the message and the body are drawn').not.toBeNull()
-    expect(place?.messageBottom, 'the message is above the body, away from the decisions at its foot').toBeLessThanOrEqual(
-      (place?.bodyTop ?? 0) + 0.5
-    )
+    expect(place, 'the message and the sheet are drawn').not.toBeNull()
+    // The close control and the foot's control lie outside the message, whatever the body holds.
+    expect(place?.found, 'controls of the sheet besides the message').toBeGreaterThanOrEqual(2)
+    expect(place?.met, 'controls of the sheet that the message meets').toEqual([])
+    expect(
+      place?.whole,
+      `the message lies whole inside the sheet (message ${String(place?.box)}, sheet ${String(place?.sheet)})`
+    ).toBe(true)
   })
 })
 
