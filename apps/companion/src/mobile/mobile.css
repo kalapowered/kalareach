@@ -1208,6 +1208,8 @@
  * the two reaches higher, and on the session above its composer (`--toast-composer-room`, which the
  * message measures where a composer is drawn): there it lies over the last lines of the conversation
  * or of the terminal and never over the composer or a control in it, and the session keeps its layout.
+ * Where that leaves it no height under the top bar, it is held under the bar instead (see its words,
+ * below): it is always drawn inside the screen.
  * It is placed in the shell's own frame, which the keyboard's measure is in (the shell follows what
  * the platform has panned), and not in the window's: a message at the foot of the window lies under a
  * keyboard and over the bar's controls. The bars say how high they are (`--tabbar-room` and
@@ -1233,6 +1235,10 @@
      scrolls inside its box. This is the one declared value of the words' size. */
   --toast-words-cap: 24px;
   font-size: min(0.75rem, var(--toast-words-cap));
+  /* One line of its words (`.toast-main` sets their line at 1.25): the least that they ever take. */
+  --toast-line: calc(min(0.75rem, var(--toast-words-cap)) * 1.25);
+  /* How far the card is moved down where it is held under the top bar (the message sets it, below). */
+  translate: 0 var(--toast-down, 0px);
   /* It comes up from the bottom edge a short way, and goes back the way it came: only the
      transform and the opacity move. The shell's own message is the only one that leaves by a motion;
      a message in a sheet keeps the sheet's form. The way is no longer than the room it rests above
@@ -1257,16 +1263,27 @@
 /* Its words keep to two fifths of the place, and to what the shell has between the top bar and the
    message's foot, so that a keyboard and a large text do not take it up over the bar's controls; a
    longer text scrolls inside its own box. The floor is one line of the words: a message of no words
-   says nothing, and where even one line has no room (a short screen, a tall keyboard, the largest
-   text) it reaches over the bar. */
+   says nothing. */
 .m-shell > .toast .toast-text {
   max-height: max(
-    1.05rem,
+    var(--toast-line),
     min(
       calc(var(--toast-place) * 0.4 - var(--toast-controls) - 24px),
       calc(100dvh - var(--topbar-room, 0px) - var(--toast-bottom) - var(--toast-controls) - 24px - var(--gap-3))
     )
   );
+}
+
+/* Where even one line of the words has no room between the top bar and the message's foot (a short
+   screen, a tall keyboard, a composer that fills the place), the message is held: its top lies one gap
+   under the top bar and it lies over the upper part of what is under it, never over the bar and never
+   off the screen. Its words are then one line, cut with an ellipsis; a reader has them whole from the
+   live region. */
+.m-shell > .toast[data-held] .toast-text {
+  max-height: none;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 /* A tighter measure than the toast's own keeps a notice of a few short words whole in its box at the
