@@ -476,7 +476,7 @@ describe('what needs the person is counted once', () => {
   it('counts_one_item_of_each_of_five_kinds_as_five_for_the_chip_and_for_the_badge', async () => {
     const { port, controls } = fakeHost()
     controls.reachAsPhone({ rights: ['session.view'] })
-    controls.records.raiseAgentWaiting('8a7b6c50-22bb-4c3d-8e4f-000000000101', 'counted', 'Claude Code is waiting for you')
+    controls.records.raiseAgentWaiting('8a7b6c50-22bb-4c3d-8e4f-000000000101', 'counted', 'Claude Code needs you')
     controls.sharing.offer({ role: 'controller', live: true })
     controls.setConfirmations({ ceremony: 'touch_id', requests: [owed] })
     // The host holds one item of each kind that it raises: a decision, a waiting agent, a failed action.

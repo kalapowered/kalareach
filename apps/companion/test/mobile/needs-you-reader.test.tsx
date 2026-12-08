@@ -42,7 +42,7 @@ function agentItem(items: readonly AttentionItem[], key: string, sessionId: stri
     rule: 'attention.agent_waiting',
     source: 'host_events',
     session_id: sessionId,
-    summary: 'An agent is waiting for you'
+    summary: 'An agent needs you'
   }
 }
 

@@ -336,13 +336,13 @@ describe('the attention inbox (KR-REQ-13.01, 13.02)', () => {
 
   it('shows an agent that waits under a kind of its own, in the host’s words or the rule’s', () => {
     const raised = inbox([
-      item({ rule: 'attention.agent_waiting', source: 'host_events', summary: 'Claude Code is waiting' })
+      item({ rule: 'attention.agent_waiting', source: 'host_events', summary: 'Claude Code needs you' })
     ])
     const [row] = order(raised, NOW)
     expect(row?.kind, 'an agent that waits has a kind of its own').toBe('agent_waiting')
     expect(row?.label).toBe('Needs you')
     expect(row?.tone).toBe('warning')
-    expect(row?.title, 'the host’s own words are the title').toBe('Claude Code is waiting')
+    expect(row?.title, 'the host’s own words are the title').toBe('Claude Code needs you')
     expect(row?.actionable, 'nothing on the phone answers it').toBe(false)
     expect(count(raised).agent_waiting, 'it is counted by its kind').toBe(1)
     expect(count(raised).pending_decision, 'and not as a decision').toBe(0)

@@ -106,7 +106,7 @@ for (const scheme of ['light', 'dark'] as const) {
     await page.setViewportSize({ width: 390, height: 844 })
     await page.goto('/harness.html?surface=ios&tab=attention')
     await page.evaluate((session) => {
-      window.krTestHost?.records.raiseAgentWaiting(session, 'picture', 'Claude Code is waiting for you')
+      window.krTestHost?.records.raiseAgentWaiting(session, 'picture', 'Claude Code needs you')
     }, SESSION_MAIN)
     await page.evaluate(() => {
       document.dispatchEvent(new Event('visibilitychange'))

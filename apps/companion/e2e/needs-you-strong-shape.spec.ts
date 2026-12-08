@@ -116,7 +116,7 @@ for (const scheme of ['light', 'dark'] as const) {
     await page.setViewportSize({ width: 390, height: 844 })
     await page.goto('/harness.html?surface=ios&tab=attention')
     await page.evaluate((session) => {
-      window.krTestHost?.records.raiseAgentWaiting(session, 'strong', 'Claude Code is waiting for you')
+      window.krTestHost?.records.raiseAgentWaiting(session, 'strong', 'Claude Code needs you')
     }, SESSION_MAIN)
     await readNow(page)
     await expect(page.getByTestId('needs-you-agent-card')).toBeVisible()
@@ -148,7 +148,7 @@ test('the place at 320 by 568 with the largest text keeps one filled action', as
   await page.setViewportSize({ width: 320, height: 568 })
   await page.goto('/harness.html?surface=ios&tab=attention')
   await page.evaluate((session) => {
-    window.krTestHost?.records.raiseAgentWaiting(session, 'largest', 'Claude Code is waiting for you')
+    window.krTestHost?.records.raiseAgentWaiting(session, 'largest', 'Claude Code needs you')
   }, SESSION_MAIN)
   await readNow(page)
   await expect(page.getByTestId('needs-you-agent-card')).toBeVisible()

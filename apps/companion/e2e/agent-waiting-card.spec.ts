@@ -56,7 +56,7 @@ for (const size of SIZES) {
           window.krTestHost?.records.raiseAgentWaiting(
             sessionId,
             'picture',
-            'Claude Code is waiting for you'
+            'Claude Code needs you'
           )
         }, SESSION_MAIN)
         await page.evaluate(() => {
@@ -65,7 +65,7 @@ for (const size of SIZES) {
 
         const card = page.getByTestId('needs-you-agent-card')
         await expect(card).toBeVisible()
-        await expect(card.locator('.nu-title')).toHaveText('Claude Code is waiting for you')
+        await expect(card.locator('.nu-title')).toHaveText('Claude Code needs you')
         // Under the chip 'Needs you' every card needs the person: the card says nothing of it.
         await expect(card.locator('.nu-pill')).toHaveCount(0)
 
