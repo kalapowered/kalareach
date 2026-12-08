@@ -506,6 +506,25 @@ fn help_is_answered_at_every_depth_and_the_version_at_the_root() {
     );
 }
 
+/// `kr host --help` names the remove guide by the repository's address and the guide's path, because
+/// a release ships no documents: a path alone leads nowhere on an installed computer.
+#[test]
+fn the_host_help_names_the_remove_guide_by_the_repository_address() {
+    let host = defined(&["host"]).expect("kr has `host`");
+    let after = host
+        .get_after_help()
+        .map(ToString::to_string)
+        .expect("`kr host` has a line after its help");
+    let guide = format!(
+        "{}/blob/main/docs/host/remove.md",
+        env!("CARGO_PKG_REPOSITORY")
+    );
+    assert!(
+        after.contains(&guide),
+        "the help after `kr host` does not name {guide}: {after}"
+    );
+}
+
 /// KR-REQ-07.47: `--json` is an option of every command, before the command's words or after
 /// them.
 #[test]
