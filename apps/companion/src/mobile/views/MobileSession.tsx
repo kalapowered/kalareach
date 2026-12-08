@@ -299,6 +299,7 @@ export function MobileSession({
   const modeButtonId = useId()
   const noControlId = useId()
   const sendId = useId()
+  const draftField = useRef<HTMLTextAreaElement | null>(null)
   const interruptId = useId()
   const steerId = useId()
   const queueId = useId()
@@ -1219,6 +1220,7 @@ export function MobileSession({
   ) : (
     <textarea
       id={`composer-${sessionId}`}
+      ref={draftField}
       value={draft.text}
       placeholder={commands.length > 0 ? 'Message this session, or type / for a command' : 'Message this session'}
       aria-describedby={describedBy}
@@ -1885,6 +1887,9 @@ export function MobileSession({
                   queue={queueAction}
                   stop={stopAction}
                   target={target}
+                  focusField={() => {
+                    draftField.current?.focus()
+                  }}
                 />
               </div>
               {lastState}
