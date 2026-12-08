@@ -252,34 +252,49 @@ function atRest(page: Page): Promise<void> {
 
 /**
  * Starts to read, on every frame, how far the message's foot reaches below the top of `under` (the
- * tab bar, or the composer), for as long as the page is read. `watchedWay` stops the reading and
- * returns the worst of it, so that the message's whole way, from the first frame of its coming to the
- * last frame of its going, is held to one bound and not only the moment it rests.
+ * tab bar, or the composer), and the rectangle of each element of `same`, for as long as the page is
+ * read. `watchedWay` stops the reading and returns the worst reach and every element of `same` whose
+ * rectangle took more than one value, so that the message's whole way, from the first frame of its
+ * coming to the last frame of its going, is held to one bound and not only the moment it rests.
  */
-function watchWay(page: Page, under: string): Promise<void> {
-  return page.evaluate((selector) => {
-    const seen = { worst: Number.NEGATIVE_INFINITY, frames: 0, stop: false }
-    ;(window as unknown as { krWay?: typeof seen }).krWay = seen
-    const frame = () => {
-      const toast = document.querySelector('.m-shell > .toast')
-      const below = document.querySelector(selector)
-      if (toast !== null && below !== null) {
-        seen.worst = Math.max(seen.worst, toast.getBoundingClientRect().bottom - below.getBoundingClientRect().top)
-        seen.frames += 1
+function watchWay(page: Page, under: string, same: readonly string[] = []): Promise<void> {
+  return page.evaluate(
+    ({ selector, fixed }) => {
+      const seen = { worst: Number.NEGATIVE_INFINITY, frames: 0, stop: false, boxes: {} as Record<string, string[]> }
+      ;(window as unknown as { krWay?: typeof seen }).krWay = seen
+      const frame = () => {
+        const toast = document.querySelector('.m-shell > .toast')
+        const below = document.querySelector(selector)
+        if (toast !== null && below !== null) {
+          seen.worst = Math.max(seen.worst, toast.getBoundingClientRect().bottom - below.getBoundingClientRect().top)
+          seen.frames += 1
+        }
+        for (const each of fixed) {
+          const box = document.querySelector(each)?.getBoundingClientRect()
+          const text = box === undefined ? 'none' : [box.left, box.top, box.width, box.height].map((value) => value.toFixed(2)).join(',')
+          const values = (seen.boxes[each] ??= [])
+          if (!values.includes(text)) values.push(text)
+        }
+        if (!seen.stop) requestAnimationFrame(frame)
       }
-      if (!seen.stop) requestAnimationFrame(frame)
-    }
-    requestAnimationFrame(frame)
-  }, under)
+      requestAnimationFrame(frame)
+    },
+    { selector: under, fixed: same }
+  )
 }
 
-/** The reading that `watchWay` started, stopped: the worst reach of the message's foot, and how many frames were read. */
-function watchedWay(page: Page): Promise<{ readonly worst: number; readonly frames: number }> {
+/** The reading that `watchWay` started, stopped: the worst reach of the message's foot, the frames read, and what moved. */
+function watchedWay(page: Page): Promise<{ readonly worst: number; readonly frames: number; readonly moved: string[] }> {
   return page.evaluate(() => {
-    const seen = (window as unknown as { krWay?: { worst: number; frames: number; stop: boolean } }).krWay
+    const seen = (
+      window as unknown as { krWay?: { worst: number; frames: number; stop: boolean; boxes: Record<string, string[]> } }
+    ).krWay
     if (seen === undefined) throw new Error('no reading of the message was started')
     seen.stop = true
-    return { worst: seen.worst, frames: seen.frames }
+    const moved = Object.entries(seen.boxes)
+      .filter(([, values]) => values.length !== 1)
+      .map(([each, values]) => `${each}: ${values.join(' | ')}`)
+    return { worst: seen.worst, frames: seen.frames, moved }
   })
 }
 
@@ -478,6 +493,288 @@ for (const place of [
     expect(way.worst, "the message's foot against the top of the tab bar, at its worst, in pixels").toBeLessThanOrEqual(0.5)
   })
 }
+
+/*
+ * The session keeps its layout.
+ *
+ * The session fills its place, with the conversation or the terminal above the composer. A message
+ * that comes, stands and goes changes none of their rectangles (a change of the terminal's size would
+ * go to the host), and rests above the composer, over the last lines of what the person reads, so
+ * that the field, Send, Interrupt and Attach stay where a finger finds them. A prompt too long to send
+ * raises it: it is kept in the field, and the message says so.
+ */
+
+const SESSION = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
+
+/** More than the 65,536 bytes that one prompt carries. */
+const TOO_LONG_PROMPT = 'x'.repeat(70_000)
+
+/** The words of the message that a prompt too long to send raises. */
+const TOO_LONG = 'That is longer than one prompt carries'
+
+const SESSION_SCREENS = [
+  { surface: 'ios', screen: SCREENS[0], scale: 1, text: 'the default text' },
+  { surface: 'ios', screen: SCREENS[1], scale: LARGEST, text: 'the largest text' }
+] as const
+
+/** Opens the session on the phone with its terminal showing, and waits until the page holds still. */
+async function openSessionTerminal(
+  page: Page,
+  surface: 'ios' | 'android',
+  screen: { readonly width: number; readonly height: number },
+  scale: number
+): Promise<void> {
+  await withSystemTextScale(page, scale)
+  await page.setViewportSize(screen)
+  await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
+  await expect(page.getByLabel('Message this session')).toBeVisible()
+  await page.getByRole('tab', { name: 'Terminal' }).click()
+  await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
+  // The elements whose rectangles are read are named for the reading.
+  await page.getByRole('button', { name: 'Send', exact: true }).evaluate((send) => {
+    send.setAttribute('data-watch', 'send')
+  })
+  await settle(page)
+}
+
+/** Puts a prompt too long to send into the field, which changes the composer by nothing the message does. */
+async function fillTooLong(page: Page): Promise<void> {
+  await page.getByLabel('Message this session').fill(TOO_LONG_PROMPT)
+  await settle(page)
+}
+
+/** Presses Send with the prompt too long to send: the message stands, with the pointer on its words. */
+async function raiseOnSession(page: Page): Promise<Locator> {
+  await page.getByRole('button', { name: 'Send', exact: true }).click()
+  const over = page.locator('.m-shell > .toast')
+  await expect(over, 'the message stands over the session').toContainText(TOO_LONG)
+  await atRest(page)
+  const words = await over.locator('.toast-text').boundingBox()
+  if (words === null) throw new Error('the message has no words drawn')
+  await page.mouse.move(words.x + words.width / 2, words.y + words.height / 2)
+  return over
+}
+
+/** The sizes that the terminal has told the host, in order. */
+function gridsTold(page: Page): Promise<string[]> {
+  return page.evaluate(() =>
+    (window.krTestHost?.terminalViews.at(-1)?.grids ?? []).map((each) => `${String(each.columns)}x${String(each.rows)}`)
+  )
+}
+
+for (const place of SESSION_SCREENS) {
+  test(`the session keeps its layout while a message comes, stands and goes, and the message rests above the composer, on ${place.surface} at ${String(place.screen.width)} by ${String(place.screen.height)} with ${place.text}`, async ({
+    page
+  }) => {
+    await openSessionTerminal(page, place.surface, place.screen, place.scale)
+    const before = await gridsTold(page)
+    expect(before.length, 'the terminal told the host its size once it was shown').toBeGreaterThan(0)
+    await fillTooLong(page)
+    // The motion is made slow, so that the page is read on many frames of the way in and of the way out.
+    await page.addStyleTag({ content: '.m-shell > .toast { transition-duration: 4s !important; }' })
+    await watchWay(page, '.m-session > .m-composer', ['.m-session > .m-composer', '[data-watch="send"]', '.m-session > .m-pane'])
+    const over = await raiseOnSession(page)
+
+    // At rest it lies above the composer, and no control of the composer has the message at its centre.
+    const rest = await page.evaluate(() => {
+      const toast = document.querySelector('.m-shell > .toast')
+      const composer = document.querySelector('.m-session > .m-composer')
+      if (toast === null || composer === null) throw new Error('the message or the composer is not drawn')
+      const covered: string[] = []
+      for (const control of Array.from(composer.querySelectorAll<HTMLElement>('button, textarea, input'))) {
+        const box = control.getBoundingClientRect()
+        if (box.width === 0 && box.height === 0) continue
+        const at = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+        if (at !== null && toast.contains(at)) covered.push(control.getAttribute('aria-label') ?? control.textContent ?? control.tagName)
+      }
+      return { gap: composer.getBoundingClientRect().top - toast.getBoundingClientRect().bottom, covered }
+    })
+    expect(rest.gap, 'the message rests above the composer, in pixels').toBeGreaterThanOrEqual(-0.5)
+    expect(rest.covered, 'controls of the composer with the message at their centre').toEqual([])
+    if (place.scale === 1) {
+      await page.screenshot({ path: screenshotPath(`session-message-light-${test.info().project.name}`) })
+    }
+
+    await over.getByRole('button', { name: 'Dismiss' }).click()
+    await expect(over, 'the message is gone').toHaveCount(0, { timeout: 10_000 })
+    const way = await watchedWay(page)
+    expect(way.frames, 'frames read over the way in, the rest and the way out').toBeGreaterThan(60)
+    expect(way.moved, 'the composer, Send and the terminal keep their rectangles').toEqual([])
+    expect(way.worst, "the message's foot against the top of the composer, at its worst, in pixels").toBeLessThanOrEqual(0.5)
+    expect(await gridsTold(page), 'the terminal tells the host no new size for the message').toEqual(before)
+  })
+}
+
+test('on the session a press on the message opens and sends nothing, and a press on Send sends while it stands', async ({
+  page
+}) => {
+  await openSessionTerminal(page, 'ios', SCREENS[0], 1)
+  await fillTooLong(page)
+  const over = await raiseOnSession(page)
+  const sent = await page.evaluate(() => window.krTestHost?.submissions ?? -1)
+  expect(sent, 'the host has received no send yet').toBe(0)
+
+  const words = await over.locator('.toast-text').boundingBox()
+  if (words === null) throw new Error('the message has no words drawn')
+  await page.mouse.click(words.x + words.width / 2, words.y + words.height / 2)
+  await settle(page)
+  expect(await page.locator('[role="dialog"]').count(), 'a press on the message opens nothing').toBe(0)
+  expect(await page.evaluate(() => window.krTestHost?.submissions ?? -1), 'a press on the message sends nothing').toBe(0)
+  await expect(over, 'the message goes on standing after the press').toContainText(TOO_LONG)
+
+  // A prompt that can be sent, and Send pressed while the message stands.
+  await page.getByLabel('Message this session').fill('Run the tests again.')
+  await page.getByRole('button', { name: 'Send', exact: true }).click()
+  await expect
+    .poll(() => page.evaluate(() => window.krTestHost?.submissions ?? -1), {
+      message: 'a press on Send while the message stands sends the prompt',
+      timeout: PRESENTATION_DEADLINE
+    })
+    .toBe(1)
+})
+
+test('with no composer drawn the message on the session rests above the tab bar', async ({ page }) => {
+  await openSessionTerminal(page, 'ios', SCREENS[0], 1)
+  await fillTooLong(page)
+  await raiseOnSession(page)
+  const readings = () =>
+    page.evaluate(() => {
+      const toast = document.querySelector('.m-shell > .toast')
+      const bar = document.querySelector('.m-tabbar')
+      const composer = document.querySelector('.m-session > .m-composer')
+      if (toast === null || bar === null || composer === null) throw new Error('the message, the tab bar or the composer is not drawn')
+      return {
+        aboveBar: bar.getBoundingClientRect().top - toast.getBoundingClientRect().bottom,
+        aboveComposer: composer.getBoundingClientRect().top - toast.getBoundingClientRect().bottom,
+        published: document.documentElement.style.getPropertyValue('--toast-composer-room'),
+        rem: Number.parseFloat(getComputedStyle(document.documentElement).fontSize)
+      }
+    })
+  const drawn = await readings()
+  expect(drawn.published, 'the room above the composer is published while a composer is drawn').not.toBe('')
+  expect(drawn.aboveComposer, 'the message rests above the composer').toBeGreaterThanOrEqual(-0.5)
+
+  // The composer stops being drawn: the message goes on resting above what stands at the screen's foot.
+  await page.addStyleTag({ content: '.m-session > .m-composer { display: none !important; }' })
+  await expect
+    .poll(async () => (await readings()).published, { message: 'the room above the composer is no longer published' })
+    .toBe('')
+  const none = await readings()
+  expect(none.aboveBar, 'the message lies above the tab bar').toBeGreaterThanOrEqual(-0.5)
+  expect(none.aboveBar, 'the message rests directly above the tab bar').toBeLessThanOrEqual(1.5 * none.rem)
+})
+
+for (const scheme of ['light', 'dark'] as const) {
+  test(`the session at 390 by 844 with a message standing, ${scheme}`, async ({ page }, info) => {
+    await page.emulateMedia({ colorScheme: scheme })
+    await openSessionTerminal(page, 'ios', SCREENS[0], 1)
+    await fillTooLong(page)
+    await raiseOnSession(page)
+    await page.screenshot({ path: screenshotPath(`session-message-${scheme}-${info.project.name}-picture`) })
+  })
+}
+
+test('the end room of a list takes a motion, none with reduced motion, and the session screen takes none', async ({ page }) => {
+  const seconds = () =>
+    page.evaluate(() => {
+      const main = document.querySelector('.m-main')
+      if (main === null) throw new Error('the place is not drawn')
+      return getComputedStyle(main)
+        .transitionDuration.split(',')
+        .map((each) => {
+          const value = Number.parseFloat(each)
+          return each.trim().endsWith('ms') ? value / 1000 : value
+        })
+    })
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await openThreeWaiting(page, 'ios', SCREENS[0], 1)
+  expect(Math.max(...(await seconds())), 'the end room of a list moves in 200 ms at most').toBeLessThanOrEqual(0.2 + 1e-6)
+  expect(Math.max(...(await seconds())), 'the end room of a list moves').toBeGreaterThan(0)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  expect(Math.max(...(await seconds())), 'with reduced motion the end room moves not at all').toBe(0)
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await openSessionTerminal(page, 'ios', SCREENS[0], 1)
+  expect(Math.max(...(await seconds())), 'the session screen has no end room that moves').toBe(0)
+})
+
+test('a press on a row of a list while the end room is on its way out lands on the row under the finger at its start, or on nothing', async ({
+  page
+}) => {
+  await openThreeWaiting(page, 'ios', SCREENS[1], LARGEST)
+  // The room is made slow to leave, so that the list glides for long enough to press it.
+  await page.addStyleTag({
+    content: '.m-main { transition-duration: 6s !important; transition-timing-function: linear !important; }'
+  })
+  const over = await keepAnAnswer(page)
+  // The room has come with the message: the list's end has finished its way.
+  await page.waitForFunction(() => (document.querySelector('.m-main')?.getAnimations().length ?? 1) === 0, undefined, {
+    timeout: 15_000
+  })
+  await page.evaluate(() => {
+    const main = document.querySelector<HTMLElement>('.m-main')
+    main?.scrollTo({ top: main.scrollHeight, behavior: 'instant' })
+    // What the press starts on: the card under the finger at the pointer's going down.
+    const w = window as unknown as { krDown?: { key: string | null; kind: string | null } }
+    document.addEventListener(
+      'pointerdown',
+      (event) => {
+        const card = (document.elementFromPoint(event.clientX, event.clientY) ?? document.body).closest<HTMLElement>('[data-attention]')
+        w.krDown = { key: card?.dataset.attention ?? null, kind: card?.dataset.rule ?? null }
+      },
+      { capture: true }
+    )
+  })
+  const before = await page.evaluate(() => document.querySelector<HTMLElement>('.m-main')?.scrollTop ?? 0)
+  await over.getByRole('button', { name: 'Dismiss' }).click()
+  // The list glides: its scroll position moves while the message leaves, and has not finished.
+  await expect
+    .poll(
+      () =>
+        page.evaluate(
+          (start) => {
+            const main = document.querySelector<HTMLElement>('.m-main')
+            return main !== null && start - main.scrollTop > 6 && main.getAnimations().length > 0
+          },
+          before
+        ),
+      { message: 'the list glides down while the message leaves', timeout: 10_000 }
+    )
+    .toBe(true)
+  // A Review control that lies in the list above the message, under the finger.
+  const point = await page.evaluate(() => {
+    const toast = document.querySelector('.m-shell > .toast')
+    const main = document.querySelector('.m-main')
+    if (main === null) throw new Error('the place is not drawn')
+    const top = toast?.getBoundingClientRect().top ?? main.getBoundingClientRect().bottom
+    const head = main.getBoundingClientRect().top
+    for (const control of Array.from(main.querySelectorAll<HTMLElement>('[data-review]'))) {
+      const box = control.getBoundingClientRect()
+      if (box.top >= head && box.bottom <= top) return { x: box.left + box.width / 2, y: box.top + box.height / 2 }
+    }
+    return null
+  })
+  if (point === null) throw new Error('no Review control lies in the list above the message')
+  await page.mouse.click(point.x, point.y)
+  await settle(page)
+  const started = await page.evaluate(() => (window as unknown as { krDown?: { key: string | null; kind: string | null } }).krDown ?? null)
+  expect(started?.key, 'the press started on a card').not.toBeNull()
+  const opened = await page.evaluate(() => ({
+    approval: document.querySelector('[data-testid="approval"]') !== null,
+    question: document.querySelector('[data-testid="question"]') !== null,
+    dialogs: document.querySelectorAll('[role="dialog"]').length
+  }))
+  // A card opens, if one does, for the kind of item that lay under the finger at the start; nothing is answered.
+  if (opened.dialogs > 0) {
+    expect(opened.approval ? 'approval' : opened.question ? 'question' : 'other', 'the card that the press opened').toBe(
+      started?.kind === 'attention.pending_input'
+        ? 'question'
+        : started?.kind === 'attention.pending_approval'
+          ? 'approval'
+          : 'other'
+    )
+  }
+  expect(await page.evaluate(() => window.krTestHost?.submissions ?? -1), 'the press committed nothing').toBe(0)
+})
 
 for (const motion of ['no-preference', 'reduce'] as const) {
   const moves = motion === 'reduce' ? 'opacity alone, with reduced motion' : 'transform and opacity'

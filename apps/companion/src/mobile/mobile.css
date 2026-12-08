@@ -202,9 +202,19 @@
   padding-inline: calc(var(--safe-left) + var(--gap-4)) calc(var(--safe-right) + var(--gap-4));
   /* While a passing message stands, the list ends above it: the page takes the message's own measured
      height (`--toast-room`, which the message publishes) as room at its end, so that the last card
-     can be brought whole into view above it. */
+     can be brought whole into view above it. The room comes with the message's own motion and goes
+     with it (the message sets the room to nothing as it starts to leave), so a list that rests at its
+     end glides down by it and does not jump. */
   padding-block: var(--gap-4) max(var(--gap-5), calc(var(--toast-room, 0px) + var(--gap-3) * 2));
+  transition: padding-block-end var(--surface-in) var(--ease-out);
   scroll-padding-block-end: var(--gap-6);
+}
+
+/* The session's layout is fixed to the place and moves for no message: it takes no room at its end,
+   and the message rests above its composer instead (`.m-shell > .toast`, below). */
+.m-main:has(> .m-session) {
+  padding-block-end: var(--gap-5);
+  transition: none;
 }
 
 .m-main:focus-visible {
@@ -1178,14 +1188,18 @@
 
 /*
  * A passing message on the phone rests above the tab bar and above a software keyboard, whichever of
- * the two reaches higher. It is placed in the shell's own frame, which the keyboard's measure is in
- * (the shell follows what the platform has panned), and not in the window's: a message at the foot
- * of the window lies under a keyboard and over the bar's controls. The bars say how high they are
- * (`--tabbar-room` and `--topbar-room`). While a sheet is open the message is drawn inside the sheet
- * instead.
+ * the two reaches higher, and on the session above its composer (`--toast-composer-room`, which the
+ * message measures where a composer is drawn): there it lies over the last lines of the conversation
+ * or of the terminal and never over the composer or a control in it, and the session keeps its layout.
+ * It is placed in the shell's own frame, which the keyboard's measure is in (the shell follows what
+ * the platform has panned), and not in the window's: a message at the foot of the window lies under a
+ * keyboard and over the bar's controls. The bars say how high they are (`--tabbar-room` and
+ * `--topbar-room`). While a sheet is open the message is drawn inside the sheet instead.
  */
 .m-shell > .toast {
-  --toast-bottom: calc(max(var(--tabbar-room, 0px), var(--keyboard)) + var(--gap-2));
+  --toast-bottom: calc(
+    max(var(--tabbar-room, 0px), var(--keyboard), var(--toast-composer-room, 0px)) + var(--gap-2)
+  );
   /* The place is what lies between the two bars; the message takes two fifths of it at most. */
   --toast-place: calc(100dvh - var(--topbar-room, 0px) - var(--tabbar-room, 0px));
   position: absolute;
@@ -1245,6 +1259,11 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  /* The room for a message comes and goes at once. */
+  .m-main {
+    transition: none;
+  }
+
   /* It fades and does not move. */
   .m-shell > .toast,
   .m-shell > .toast[data-leaving='true'] {
