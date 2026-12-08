@@ -43,7 +43,7 @@ import { chooseEmphasis } from '../approval-emphasis/choose'
 import type { CardFacts } from './cards'
 import { useBlockFit } from './fit'
 import { useKeptAnswerLocks, type LockBook, type LockState } from './locks'
-import { usePressGuard } from './press'
+import { refusalsOf, usePressGuard, type RefusedLine } from './press'
 import { seenRoom, type Frame } from './room'
 import { useSettling } from './settle'
 import { useAnswerWatch } from './watch'
@@ -446,6 +446,40 @@ export function AnswerSheet({
   )
 }
 
+/**
+ * The words of one line that a refused press can leave, and the way to the terminal beside them where the
+ * line has it and the sheet has it. The line and each unseen copy of it are drawn by this one function, so
+ * the copy has the line's size at every width and text size. An unseen copy draws the control as a box of
+ * the control's own style that is no control: it stands in no list of the foot's buttons.
+ */
+function RefusalWords({
+  line,
+  terminal,
+  unseen = false
+}: {
+  readonly line: RefusedLine
+  readonly terminal: (() => void) | undefined
+  readonly unseen?: boolean
+}): ReactNode {
+  return (
+    <>
+      {line.words}
+      {line.terminal && terminal !== undefined ? (
+        <>
+          {' '}
+          {unseen ? (
+            <span className="btn btn-quiet">Open terminal</span>
+          ) : (
+            <Button tone="quiet" onClick={terminal}>
+              Open terminal
+            </Button>
+          )}
+        </>
+      ) : null}
+    </>
+  )
+}
+
 /** The body of the sheet: the request it holds, and what stands in for it when it has ended. */
 function Request({
   facts,
@@ -707,21 +741,25 @@ function Request({
       <div className="visually-hidden" role="status" data-testid="needs-you-live">
         {ended ? 'This request is no longer waiting.' : (refusedLine?.words ?? lockWords ?? '')}
       </div>
-      {/* The line of a refused press stands in the block, in a room that is always counted. */}
-      {refusedLine === null || lineSlot === null
+      {/* The line of a refused press stands in the block, in a room that is always counted: every line that
+          the sheet can say is drawn there unseen, all in the slot's one cell, and the line itself lies over
+          them in that cell. The cell is as high as the tallest of them from the start, so the line that comes
+          or goes moves no answer. */}
+      {lineSlot === null
         ? null
         : createPortal(
-            <p data-testid="needs-you-refused">
-              {refusedLine.words}
-              {refusedLine.terminal && terminal !== undefined ? (
-                <>
-                  {' '}
-                  <Button tone="quiet" onClick={terminal}>
-                    Open terminal
-                  </Button>
-                </>
-              ) : null}
-            </p>,
+            <>
+              {refusalsOf(asksApproval, terminal !== undefined).map((each) => (
+                <p key={each.words} className="nu-foot-line-unseen" aria-hidden="true" inert>
+                  <RefusalWords line={each} terminal={terminal} unseen />
+                </p>
+              ))}
+              {refusedLine === null ? null : (
+                <p data-testid="needs-you-refused">
+                  <RefusalWords line={refusedLine} terminal={terminal} />
+                </p>
+              )}
+            </>,
             lineSlot
           )}
       {/* Room only while it says something. The foot's height does not change while a request is

@@ -14,7 +14,7 @@ import { expect, test, type Page } from '@playwright/test'
 import { PRESENTATION_DEADLINE } from './bounds'
 import { moveTheRequestOutOfTheTable, nameTheRequest } from './named-request'
 import { defineSeenRoom, type SeenRoom } from './seen-room'
-import { press } from './tap'
+import { press, TAP } from './tap'
 
 const APPROVAL = 'attention.pending_approval'
 const QUESTION = 'attention.pending_input'
@@ -349,6 +349,9 @@ async function refusedOnce(page: Page): Promise<void> {
   await cutSentence(page)
   await pressAllow(page)
   await expect(refusedLine(page), 'the first press says why nothing was sent').toBeVisible()
+  // The room is cut on an upright screen with no keyboard, and the sheet has the way to the terminal.
+  await expect(refusedLine(page), 'an upright screen with no keyboard and no room says so').toContainText('There is no room to answer here.')
+  await expect(refusedLine(page).getByRole('button', { name: 'Open terminal' }), 'the way to the terminal stands in the line').toBeVisible()
   expect(await sent(page), 'the first press sent nothing').toBe(0)
   await putRoomBack(page)
 }
@@ -371,6 +374,186 @@ test('a press at the settle time after a refusal, with nothing moved, commits', 
     throw new Error(`${String(error)}\nwhat the presses saw:\n${await pressNotes(page)}`, { cause: error })
   }
 })
+
+test('a refused press, then three rounds of a held press at the settle time: the held press is never refused, and each sends one', async ({
+  page
+}) => {
+  test.setTimeout(90_000)
+  for (const round of [1, 2, 3]) {
+    // Each round is a sheet of its own: the press that commits closes the sheet.
+    await refusedOnce(page)
+    await page.waitForTimeout(AFTER)
+    await pressAllow(page)
+    try {
+      await expect.poll(() => sent(page), { message: `round ${String(round)}: a held press at the settle time after a refusal is never refused` }).toBe(1)
+    } catch (error) {
+      throw new Error(`${String(error)}\nwhat the presses saw:\n${await pressNotes(page)}`, { cause: error })
+    }
+  }
+})
+
+/** A rectangle by its four edges. */
+interface Edges {
+  readonly left: number
+  readonly top: number
+  readonly right: number
+  readonly bottom: number
+}
+
+/** How far an edge may differ between two readings of one rectangle: the quarter of a pixel that the sheet declares. */
+const SAME_PLACE = 0.25
+
+/** What the page holds for a case that reads the allowing answer's place: its readings and the reading itself. */
+interface Readings {
+  readonly resting: () => Edges
+  readonly slot: () => number
+  readonly kept: Record<string, Edges | undefined>
+}
+
+/**
+ * Defines in the page the reading of the allowing answer at its resting size (a pressed answer is drawn a
+ * little smaller about its centre, and the sheet judges it at the size it has at rest), the reading of the
+ * line's slot, and a note of the answer's place at the start and at the release of the next press.
+ */
+async function defineReadings(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const resting = (): Edges => {
+      const answers = Array.from(document.querySelectorAll<HTMLElement>('.approval-pair [data-option]'))
+      const answer = answers[answers.length - 1]
+      if (answer === undefined) throw new Error('the allowing answer is not drawn')
+      const at = answer.getBoundingClientRect()
+      const { a, d } = new DOMMatrixReadOnly(getComputedStyle(answer).transform)
+      const across = at.width / (a > 0 ? a : 1) / 2
+      const down = at.height / (d > 0 ? d : 1) / 2
+      const x = (at.left + at.right) / 2
+      const y = (at.top + at.bottom) / 2
+      return { left: x - across, top: y - down, right: x + across, bottom: y + down }
+    }
+    const slot = (): number => document.querySelector('[data-testid="needs-you-line"]')?.getBoundingClientRect().height ?? Number.NaN
+    const kept: Record<string, Edges | undefined> = {}
+    Object.assign(window, { readings: { resting, slot, kept } satisfies Readings })
+  })
+}
+
+/** Notes the allowing answer's place at the start and at the release of the next press, before the sheet reacts to either. */
+async function noteTheNextPress(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const { readings } = window as unknown as { readings: Readings }
+    document.addEventListener(
+      'pointerdown',
+      () => {
+        readings.kept.start = readings.resting()
+      },
+      { capture: true, once: true }
+    )
+    document.addEventListener(
+      'pointerup',
+      () => {
+        readings.kept.release = readings.resting()
+      },
+      { capture: true, once: true }
+    )
+  })
+}
+
+const readAnswer = (page: Page) => page.evaluate(() => (window as unknown as { readings: Readings }).readings.resting())
+const readSlot = (page: Page) => page.evaluate(() => (window as unknown as { readings: Readings }).readings.slot())
+const readNoted = (page: Page) => page.evaluate(() => (window as unknown as { readings: Readings }).readings.kept)
+
+/** The largest distance by which an edge of `now` lies from the same edge of `was`. */
+const farthest = (was: Edges, now: Edges): number =>
+  Math.max(
+    Math.abs(was.left - now.left),
+    Math.abs(was.top - now.top),
+    Math.abs(was.right - now.right),
+    Math.abs(was.bottom - now.bottom)
+  )
+
+/**
+ * Takes the left edge of the room that a person sees to the pair's left edge, plus three pixels: both
+ * answers are cut at the side, which no scroll mends, so the room needs no keyboard and no turn.
+ */
+async function cutSideways(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const pair = document.querySelector('.approval-pair')
+    if (pair === null) throw new Error('the pair is not drawn')
+    Object.defineProperty(window, 'visualViewport', {
+      configurable: true,
+      value: {
+        offsetLeft: pair.getBoundingClientRect().left + 3,
+        offsetTop: 0,
+        width: window.innerWidth,
+        height: window.innerHeight,
+        scale: 1,
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined
+      }
+    })
+  })
+}
+
+for (const size of [
+  { width: 390, height: 844, scale: 1, bring: false },
+  { width: 320, height: 568, scale: LARGEST, bring: true }
+]) {
+  test(`a refusal's line, with the way to the terminal in it, moves no answer at ${String(size.width)} by ${String(size.height)}: the next press sees the answer where it stood, and commits once`, async ({
+    page
+  }) => {
+    await withSystemTextScale(page, size.scale)
+    await openSheet(page, size, APPROVAL)
+    await recordAnswers(page)
+    await defineReadings(page)
+    const allow = page.locator('.approval-pair [data-option]').last()
+    if (size.bring) {
+      // At this size the set is out of view at the sheet's start: a press with no pointer brings it in.
+      await page.evaluate(() => {
+        const sheet = document.querySelector<HTMLElement>('.sheet')
+        if (sheet !== null) sheet.scrollTop = 0
+      })
+      await page.waitForTimeout(AFTER)
+      await allow.evaluate((element) => (element as HTMLElement).click())
+      await expect(refusedLine(page), 'the set is brought into view').toContainText(/now show in full/)
+    }
+    await page.waitForTimeout(AFTER)
+    const before = await readAnswer(page)
+    const slotBefore = await readSlot(page)
+    // The refusal, by a pointer: the room is cut at the side, where no scroll helps.
+    await cutSideways(page)
+    await pressAllow(page)
+    await expect(refusedLine(page), 'the refusal says that there is no room').toContainText('There is no room to answer here.')
+    await expect(refusedLine(page).getByRole('button', { name: 'Open terminal' }), 'the way to the terminal stands in the line').toBeVisible()
+    const standing = await readAnswer(page)
+    const slotStanding = await readSlot(page)
+    // The next press: the room is whole again, the settle time has run, and the press is held.
+    await putRoomBack(page)
+    await page.waitForTimeout(AFTER)
+    await noteTheNextPress(page)
+    const at = await allow.evaluate((element) => {
+      const box = element.getBoundingClientRect()
+      const x = box.left + box.width / 2
+      const y = box.top + box.height / 2
+      const found = document.elementFromPoint(x, y)
+      return { x, y, lands: found !== null && element.contains(found) }
+    })
+    expect(at.lands, 'a finger at the answer finds it').toBe(true)
+    await page.mouse.move(at.x, at.y)
+    await page.mouse.down()
+    await page.waitForTimeout(TAP)
+    const held = await readAnswer(page)
+    await page.mouse.up()
+    const noted = await readNoted(page)
+    const readings = { before, standing, start: noted.start, held, release: noted.release }
+    const where = JSON.stringify({ ...readings, slotBefore, slotStanding })
+    for (const [when, now] of Object.entries(readings)) {
+      expect(now, `the answer was read ${when}: ${where}`).toBeDefined()
+      if (now !== undefined) {
+        expect(farthest(before, now), `the answer at ${when} stands where it stood before the refusal: ${where}`).toBeLessThanOrEqual(SAME_PLACE)
+      }
+    }
+    expect(Math.abs(slotStanding - slotBefore), `the line's room is the same with and without the line: ${where}`).toBeLessThanOrEqual(SAME_PLACE)
+    await expect.poll(() => sent(page), { message: 'the press after the refusal commits once' }).toBe(1)
+  })
+}
 
 test('the end of a lock on the request: a press inside the time sends nothing, and one after it sends one', async ({ page }) => {
   await openSheet(page, { width: 390, height: 844 }, APPROVAL)

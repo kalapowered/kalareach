@@ -533,16 +533,28 @@ li:has(> .nu-line) {
 }
 
 /* The line that says why a press sent nothing. Its room is always counted, whether it holds a line or
-   not, so that the line moves nothing when it fills. */
+   not, so that the line moves nothing when it fills: the slot is one cell, every line that the sheet can
+   say is drawn in it unseen, and the line itself lies over them. The cell is as high as the tallest of
+   them, at every width and text size, with nothing measured in code. */
 .nu-foot-line {
-  min-block-size: calc(var(--nu-note) * 2.8);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   margin-block-start: var(--gap-3);
   font-size: var(--nu-note);
   line-height: 1.4;
 }
 
-.nu-foot-line p {
+.nu-foot-line > p {
+  grid-area: 1 / 1;
+  align-self: start;
+  min-inline-size: 0;
   margin: 0;
+}
+
+/* An unseen copy takes no sight, no press and no focus. */
+.nu-foot-line-unseen {
+  visibility: hidden;
+  pointer-events: none;
 }
 
 /* The safety sentence grows with the text up to one and a half times the base size and holds there,
