@@ -4258,6 +4258,9 @@ mod tests {
                 NOON,
             )
             .expect("a take");
+        producer
+            .finish_pending(&phones, &Everything(BTreeSet::new()), NOON)
+            .expect("a production pass");
         // What leaves for a phone is a row with a request to send, whatever kind of push it is.
         let leaving = |producer: &Producer, phone: &DestinationRecord, alert: PushAlert| {
             producer
@@ -4303,6 +4306,9 @@ mod tests {
                 NOON,
             )
             .expect("a take");
+        producer
+            .finish_pending(&phones, &Everything(BTreeSet::new()), NOON)
+            .expect("a production pass");
         for phone in &phones {
             assert_eq!(
                 leaving(&producer, phone, PushAlert::ApprovalWaiting),
@@ -4319,7 +4325,7 @@ mod tests {
     #[test]
     fn a_delivery_that_a_waiting_agent_caused_says_what_it_is_for_and_an_approval_does_not() {
         let mut producer = producer();
-        let _phones = two_phones(&mut producer);
+        let phones = two_phones(&mut producer);
         let mut attention = store();
         raise_agent_waiting(&mut attention, 1, NOON);
         raise_approval(&mut attention, 1, NOON, "req-1");
@@ -4336,6 +4342,9 @@ mod tests {
                 NOON,
             )
             .expect("a take");
+        producer
+            .finish_pending(&phones, &Everything(BTreeSet::new()), NOON)
+            .expect("a production pass");
         let deliveries = producer.journal().deliveries().expect("a read");
         assert_eq!(
             deliveries.len(),
