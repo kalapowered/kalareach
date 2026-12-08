@@ -240,10 +240,14 @@ pub struct RepositoryView {
 pub struct InstallationView {
     /// What the catalogue holds for it.
     pub installation: Installation,
-    /// Whether the release it is on is revoked in its repository's current generation.
+    /// Whether the release it is on is revoked in its repository's current generation. False where
+    /// that index cannot be read: nothing is known of it then.
     pub revoked: bool,
     /// What each capability it asks for needs, and whether it has it.
     pub decisions: Vec<CapabilityDecision>,
+    /// Why this host cannot say whether the release is revoked, in words that name the cause, where
+    /// the index of its repository's current generation cannot be read.
+    pub index_unreadable: Option<String>,
 }
 
 /// What one change did, handed to the caller's settlement inside the change's own transaction.
@@ -3803,15 +3807,30 @@ fn installation_view(
 ) -> CatalogueResult<InstallationView> {
     // Whether the release is revoked is what its repository's current generation says about its
     // exact package hash. A repository that is no longer enrolled, or has no generation, publishes
-    // nothing about it; an index this host cannot read is a failure and is returned as one.
-    let revoked = admission::current_entry(
+    // nothing about it; an index this host cannot read says nothing either, and the view says why.
+    let (revoked, index_unreadable) = match admission::current_lookup(
         root,
         records,
         &installation.enrolment,
         &installation.plugin_id,
         installation.package_digest,
-    )?
-    .is_some_and(|entry| !entry.accepts_new_bindings());
+    )? {
+        Ok(entry) => (
+            entry.is_some_and(|entry| !entry.accepts_new_bindings()),
+            None,
+        ),
+        Err(error) => (
+            false,
+            Some(
+                NotAdmitted {
+                    plugin_id: installation.plugin_id.clone(),
+                    package_digest: installation.package_digest,
+                    reason: admission::index_unreadable(&installation.repository, &error),
+                }
+                .detail(),
+            ),
+        ),
+    };
     let decisions = ceiling::decide(
         &installation.requested,
         &installation.ceiling,
@@ -3821,6 +3840,7 @@ fn installation_view(
         installation,
         revoked,
         decisions,
+        index_unreadable,
     })
 }
 

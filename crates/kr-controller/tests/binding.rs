@@ -1723,6 +1723,34 @@ async fn the_doctor_says_once_that_a_catalogue_index_cannot_be_read() {
     );
 }
 
+/// `plugin.list` answers while the index of an installation's catalogue cannot be read: the
+/// installation is listed as not whole, in words that name the cause, and with no revocation;
+/// once the index reads again it is listed as admitted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn plugin_list_lists_an_installation_whose_catalogue_index_cannot_be_read_as_not_whole() {
+    let mut hosted = Hosted::start_from(&fixture(), false).await;
+    let documents = index_documents(&hosted.tree.environment());
+    assert!(!documents.is_empty(), "the store holds an index");
+    // The index is read when the admissions are next computed, which a daemon that starts again
+    // does before it has any snapshot to serve.
+    hosted.restart_after(|_| damage(&documents)).await;
+
+    let summary = hosted.summary().await;
+    let (reason, detail) = left_out(&summary);
+    assert_eq!(reason, wire::PluginLeftOutReason::Incomplete);
+    assert!(
+        detail.contains(plugin().as_str()) && detail.contains("cannot be read"),
+        "{detail}"
+    );
+    assert!(!summary.revoked, "no state: {summary:?}");
+
+    repair(&documents);
+    assert_eq!(
+        hosted.summary().await.admission,
+        Nullable::some(wire::PluginAdmission::Admitted)
+    );
+}
+
 /// KR-REQ-23.29: the environment check: an installation for another platform is left out of what
 /// new bindings on this host may use.
 ///

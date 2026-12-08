@@ -637,10 +637,7 @@ pub(crate) fn plan(
                 } else if !permitted(&installation.plugin_id) {
                     NotAdmittedReason::NotAllowed
                 } else {
-                    NotAdmittedReason::IndexUnreadable(format!(
-                        "the index of its catalogue {} cannot be read: {error}",
-                        installation.repository
-                    ))
+                    index_unreadable(&installation.repository, &error)
                 };
                 not_admitted.push(NotAdmitted {
                     plugin_id: installation.plugin_id.clone(),
@@ -808,6 +805,39 @@ pub(crate) fn plan(
         withheld,
         unread: indexes.unread(),
     })
+}
+
+/// Why an installation whose catalogue's index cannot be read is left out, in words that name the
+/// cause.
+pub(crate) fn index_unreadable(
+    repository: &RepositoryId,
+    error: &CatalogueError,
+) -> NotAdmittedReason {
+    NotAdmittedReason::IndexUnreadable(format!(
+        "the index of its catalogue {repository} cannot be read: {error}"
+    ))
+}
+
+/// Looks one exact release up in the current index of its enrolment as [`current_entry`] does,
+/// and gives an index that cannot be read as the answer, not as an error: a caller that lists
+/// what is installed still lists it, and says that this one cannot be told about.
+///
+/// # Errors
+///
+/// Returns what the record read returns.
+pub(crate) fn current_lookup(
+    root: &Path,
+    records: &Records<'_>,
+    key: &EnrolmentKey,
+    plugin_id: &PluginId,
+    package_digest: PayloadDigest,
+) -> CatalogueResult<Result<Option<IndexEntry>, CatalogueError>> {
+    Ok(
+        match Indexes::new(root).lookup(records, key, plugin_id, package_digest)? {
+            Lookup::Entry(entry) => Ok(entry.map(|entry| *entry)),
+            Lookup::Unreadable(error) => Err(error),
+        },
+    )
 }
 
 /// Returns the current generation's entry for one exact release of one enrolment.
