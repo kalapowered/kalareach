@@ -1298,6 +1298,16 @@ pub fn install(
             }
         }
         enabled.map_err(CliError::HostUnavailable)?;
+        // The manager's exit status alone does not say that the unit is enabled: its own answer is
+        // read once, and the link and its record stand as they are where it does not say so.
+        if !platform::enabled_unit(&expected.target(), &expected.target_said()) {
+            return Err(CliError::HostUnavailable(shown!(
+                "the user's service manager took the call to enable the unit {} and does not show \
+                 it as enabled; the link and its record stand as they are, so that the next run \
+                 sees what is true",
+                expected.target_said()
+            )));
+        }
         notes.extend(told(vec![Shown::said(
             "the unit is enabled: the user's service manager starts the daemon when that manager \
              starts, at boot where lingering is on (kr host linger shows it) and at login otherwise",
@@ -3245,9 +3255,14 @@ mod platform {
     /// Whether the user manager says that the unit the record names is enabled: one bounded call,
     /// and a manager that does not answer, or does not say `enabled`, is not taken to be enabled.
     pub(super) fn enabled(record: &Record) -> bool {
+        enabled_unit(&record.target(), &record.target_said())
+    }
+
+    /// [`enabled`] for the unit that `target` names, which `said` says as a sentence does.
+    pub(super) fn enabled_unit(target: &str, said: &Shown) -> bool {
         succeeded(
-            &["is-enabled", &record.target()],
-            &shown!("systemctl --user is-enabled {}", record.target_said()),
+            &["is-enabled", target],
+            &shown!("systemctl --user is-enabled {}", *said),
         )
         .is_ok_and(|output| String::from_utf8_lossy(&output.stdout).trim() == "enabled")
     }
