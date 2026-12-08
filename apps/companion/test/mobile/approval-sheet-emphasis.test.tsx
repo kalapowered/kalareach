@@ -102,8 +102,9 @@ function host(scene: Scene = {}) {
   if (scene.unanswerable === true) {
     controls.records.setCapability(SESSION_MAIN, 'agent.approval', 'temporarily_unavailable', 'It is restarting.')
   }
-  const state = { second: false, refuse: false }
+  const state = { second: false, refuse: false, failRead: false, failInspect: false }
   const sent: string[] = []
+  const sentFor: string[] = []
   let gate: Promise<void> | null = null
   let open: () => void = () => undefined
   let template: PendingResource | null = null
@@ -115,6 +116,7 @@ function host(scene: Scene = {}) {
   const wrapped: HostPort = {
     ...port,
     sessionAgents: async (sessionId, opening) => {
+      if (state.failRead) throw new Error('The host cannot be reached.')
       const found = await listed(sessionId, opening)
       template ??= found.resources.find((each) => each.kind === 'approval' && each.state === 'pending') ?? null
       if (template === null || !state.second) return found
@@ -130,12 +132,14 @@ function host(scene: Scene = {}) {
         if (firstRead === null) throw new Error('the first request was never read')
         return { ...firstRead, decoding: sceneOf(firstRead.decoding, scene, SECOND_WORDS) }
       }
+      if (state.failInspect) throw new Error('The host could not read the request.')
       const found = await inspect(params)
       firstRead ??= found
       return { ...found, decoding: sceneOf(found.decoding, scene, null) }
     },
     approvalRespond: async (params) => {
       sent.push(params.option_id)
+      sentFor.push(params.resource_id)
       if (gate !== null) await gate
       if (state.refuse) throw new Error('The host did not take the answer.')
       return respond({ ...params, option_id: TAKEN_BY_THE_HOST })
@@ -146,6 +150,7 @@ function host(scene: Scene = {}) {
     controls,
     state,
     sent,
+    sentFor,
     hold: () => {
       gate = new Promise<void>((resolve) => {
         open = resolve
@@ -273,7 +278,7 @@ describe('the answers of an approval on the phone', () => {
 
   it.each(IDS)('sends exactly the identifier of the answer %s when it is pressed', async (id) => {
     const world = host()
-    await openApproval(world.port)
+    const approval = await openApproval(world.port)
     const button = screen.getByTestId('needs-you-foot').querySelector<HTMLButtonElement>(`[data-option="${id}"]`)
     expect(button, `the foot draws the answer ${id}`).not.toBeNull()
     if (button === null) return
@@ -281,7 +286,8 @@ describe('the answers of an approval on the phone', () => {
     await waitFor(() => {
       expect(world.sent).toHaveLength(1)
     })
-    expect(world.sent).toEqual([id])
+    expect(world.sent, 'the option sent is the pressed one, once').toEqual([id])
+    expect(world.sentFor, 'for the request that is drawn').toEqual([approval.getAttribute('data-resource')])
   })
 
   const NEUTRAL: readonly { readonly name: string; readonly scene: Scene }[] = [
@@ -434,6 +440,40 @@ describe('the answers of an approval on the phone', () => {
     })
     expect(focusIsOnAnAnswer()).toBe(false)
     expect(drawn().marks, 'the next request is drawn as a pair too').toEqual(PAIR_MARKS)
+  })
+
+  it('keeps the request and its answers drawn while a read fails, and says so in the body', async () => {
+    const world = host()
+    await openApproval(world.port)
+    const before = drawn()
+    world.state.failRead = true
+    await readNow()
+    const banner = await screen.findByText('The requests waiting here were last read some time ago')
+    expect(screen.getByTestId('needs-you-foot').contains(banner), 'the failure is said in the body').toBe(false)
+    expect(drawn(), 'every answer stays where it is, with its look').toEqual(before)
+    world.state.failRead = false
+    await readNow()
+    await waitFor(() => {
+      expect(screen.queryByText('The requests waiting here were last read some time ago')).toBeNull()
+    })
+    expect(drawn()).toEqual(before)
+  })
+
+  it('keeps the answers drawn while the inspection of the request fails, and says so in the body', async () => {
+    const world = host()
+    await openApproval(world.port)
+    const before = drawn()
+    world.state.failInspect = true
+    await readNow()
+    const notice = await screen.findByTestId('approval-reread-failed')
+    expect(screen.getByTestId('needs-you-foot').contains(notice), 'the failure is said in the body').toBe(false)
+    expect(drawn(), 'every answer stays where it is, with its look').toEqual(before)
+    world.state.failInspect = false
+    await readNow()
+    await waitFor(() => {
+      expect(screen.queryByTestId('approval-reread-failed')).toBeNull()
+    })
+    expect(drawn()).toEqual(before)
   })
 })
 
