@@ -5671,7 +5671,14 @@ mod native_bridges {
         let host = host(site);
         let generation = built_again(&host, home, None, 1, None).await;
         let trust = generations::tester_trust_pinning_the_published(&generation);
-        host.module.catalogue().lock().await.trust_as(trust.clone());
+        // The wait for the catalogue's lock is bounded: a holder that never lets go fails the case.
+        tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            host.module.catalogue().lock(),
+        )
+        .await
+        .expect("the catalogue's lock is free within the bound")
+        .trust_as(trust.clone());
         let outcome = host
             .module
             .seed(&generations::seed_bundle_trusting(&generation, trust))
