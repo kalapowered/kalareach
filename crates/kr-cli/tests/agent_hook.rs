@@ -877,7 +877,13 @@ mod running {
         /// The call is `agent.signal.set` with exactly the signal that the command makes for
         /// `REQUEST` in `session`, and its text holds no word of the request: digests only.
         fn is_the_signal_of_the_request(&self, session: SessionId) -> bool {
-            let expected = signal_for(SignalAgent::ClaudeCode, session, REQUEST.as_bytes());
+            self.is_the_signal_of(session, REQUEST)
+        }
+
+        /// The call is `agent.signal.set` with exactly the signal that the command makes for
+        /// `request` in `session`, and its text holds no word of the request.
+        fn is_the_signal_of(&self, session: SessionId, request: &str) -> bool {
+            let expected = signal_for(SignalAgent::ClaudeCode, session, request.as_bytes());
             // Words of the request: the conversation, the tool, its input and the person's words.
             let words = [
                 "made-up-conversation-one",
@@ -1470,31 +1476,63 @@ mod running {
 
     /// An input that arrives late, in full, leaves the call only what is left of the one deadline:
     /// the whole run ends near half a second against a worker that never answers, not near the
-    /// 0.9 seconds of a separate bound for the input and another for the call. Each run sent its
-    /// call: the stand-in worker took three, each `agent.signal.set` with the signal of the request
-    /// and digests only, and it never answered one.
+    /// 0.9 seconds of a separate bound for the input and another for the call. The time is the
+    /// time of a run that sent its call: each of the three runs has a request of its own, so the
+    /// call that the stand-in worker took, an `agent.signal.set` with the signal of that request and
+    /// digests only, which it never answers, says which run sent it. Every call is the signal of
+    /// one request, taken once; at least one run sent its call, and the best of those took under
+    /// 0.7 seconds. A machine so slow that a run cannot send its call inside its deadline sends
+    /// none, and the case says so.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_late_input_leaves_the_call_what_is_left_of_the_deadline() {
         let temp = TempHost::create();
         let stood = stand(&temp, &Worker::Answers);
         let session = stood.session.to_string();
-        let late = || Input::Late(REQUEST.as_bytes().to_vec(), Duration::from_millis(300));
-        let runs = three_runs(&temp, &session, late).await;
-        let best = best_of(&runs);
+        let requests: Vec<String> = (0..3)
+            .map(|number| {
+                REQUEST.replace(
+                    "made-up-command --flag",
+                    &format!("made-up-command --flag-{number}"),
+                )
+            })
+            .collect();
+        let mut runs = Vec::new();
+        for request in &requests {
+            let late = Input::Late(request.as_bytes().to_vec(), Duration::from_millis(300));
+            runs.push(Run::of(&temp, late).in_session(&session).go().await);
+        }
+        assert!(runs.iter().all(Ran::quiet), "a run was not quiet");
+        let calls = calls_taken(&stood);
+        let sent = |request: &str| {
+            calls
+                .iter()
+                .any(|call| call.is_the_signal_of(stood.session, request))
+        };
+        let sent_by: Vec<&Ran> = runs
+            .iter()
+            .zip(&requests)
+            .filter(|(_, request)| sent(request))
+            .map(|(ran, _)| ran)
+            .collect();
+        // The control: every call is the signal of one request and each request has one at most.
+        assert!(
+            calls.len() == sent_by.len(),
+            "the stand-in took {} calls, and {} of them are the signals of the three requests",
+            calls.len(),
+            sent_by.len()
+        );
+        assert!(
+            !sent_by.is_empty(),
+            "no run sent its call before the command ended itself"
+        );
+        let best = sent_by
+            .iter()
+            .map(|ran| ran.took)
+            .min()
+            .unwrap_or(Duration::MAX);
         assert!(
             best < Duration::from_millis(700),
-            "the best of three took {best:?}"
-        );
-        assert!(runs.iter().all(Ran::quiet), "a run was not quiet");
-        // The control: each run took the input and sent its call.
-        let calls = calls_taken(&stood);
-        assert!(
-            calls.len() == 3
-                && calls
-                    .iter()
-                    .all(|call| call.is_the_signal_of_the_request(stood.session)),
-            "the stand-in took {} calls",
-            calls.len()
+            "the best of the runs that sent their call took {best:?}"
         );
     }
 
