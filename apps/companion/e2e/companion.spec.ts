@@ -2306,12 +2306,18 @@ test.describe("the phone's tab bar", () => {
   /** Reads where the bar's words, glyphs and count are. */
   const readBar = (page: Page): Promise<BarLayout> =>
     page.evaluate(() => {
+      // The room is the style's own, read where the page is: it grows with the text size.
+      const probe = document.createElement('div')
+      probe.style.paddingLeft = 'var(--gap-2)'
+      document.body.append(probe)
+      const gap = parseFloat(getComputedStyle(probe).paddingLeft)
+      probe.remove()
       const bar = document.querySelector('.m-tabbar') as HTMLElement
       const edges = (box: DOMRect): Rect => ({ left: box.left, right: box.right, top: box.top, bottom: box.bottom })
       const tabs = Array.from(bar.querySelectorAll<HTMLElement>('.m-tab'))
       const badge = bar.querySelector<HTMLElement>('.m-tab-badge')
       return {
-        gap: 4,
+        gap,
         bar: edges(bar.getBoundingClientRect()),
         tabs: tabs.map((tab) => {
           const label = tab.querySelector('.m-tab-label') as HTMLElement
@@ -2383,6 +2389,19 @@ test.describe("the phone's tab bar", () => {
     }
     return problems
   }
+
+  /** Lets the page lay out and draw twice, so that what a change set going has had its turn. */
+  const laidOut = (page: Page): Promise<void> =>
+    page.evaluate(
+      () =>
+        new Promise<void>((done) => {
+          requestAnimationFrame(() => {
+            requestAnimationFrame(() => {
+              done()
+            })
+          })
+        })
+    )
 
   /** The root's text is the scale's size, 16 px at 100%: a sweep at some other size would prove nothing. */
   const expectRootSize = async (page: Page, scale: string): Promise<void> => {
@@ -2520,6 +2539,40 @@ test.describe("the phone's tab bar", () => {
           // its own word.
           const now = await readBar(page)
           expect.soft(crowding(now, seen.width, `${name} chosen`, false), 'where a label or the count is too close').toEqual([])
+          // A person at the end of a list stays there when the bar's own width changes by a pixel and
+          // back, which lays the bar out again and leaves the page above it alone; then the screen's
+          // width changes by a pixel and back. At each step the bar keeps its tabs where they are.
+          const holds = async (where: string) => {
+            for (const [place, each] of (await shape()).entries()) {
+              expect.soft(each.cut, `${where}: tab ${place + 1} is whole`).toBeLessThanOrEqual(1)
+              for (const key of ['left', 'top', 'width', 'height'] as const) {
+                expect.soft(each[key], `${where}: tab ${place + 1}'s ${key}`).toBeCloseTo(resting[place]?.[key] ?? -1, 0)
+              }
+            }
+          }
+          const list = page.locator('.m-main')
+          const end = await list.evaluate((element) => {
+            element.scrollTop = element.scrollHeight
+            return element.scrollTop
+          })
+          if (seen.scale === '200%' && at === 0) expect.soft(end, 'the list has an end to scroll to').toBeGreaterThan(0)
+          await page.evaluate(() => {
+            ;(document.querySelector('.m-tabbar') as HTMLElement).style.paddingLeft = '1px'
+          })
+          await laidOut(page)
+          await page.evaluate(() => {
+            ;(document.querySelector('.m-tabbar') as HTMLElement).style.removeProperty('padding-left')
+          })
+          await laidOut(page)
+          await holds(`on ${name} after the bar's width changed`)
+          expect
+            .soft(Math.abs((await list.evaluate((element) => element.scrollTop)) - end), `${name}: the list stays at its end`)
+            .toBeLessThanOrEqual(1.5)
+          await page.setViewportSize({ width: seen.width + 1, height: seen.height })
+          await laidOut(page)
+          await page.setViewportSize({ width: seen.width, height: seen.height })
+          await laidOut(page)
+          await holds(`on ${name} after the screen changed width`)
         }
         // The widest count a badge shows, 99+, stays clear of its own label.
         const badge = page.locator('.m-tab-badge')
@@ -2590,6 +2643,11 @@ test.describe("the phone's tab bar", () => {
             return { spacing: Number.parseFloat(style.letterSpacing), size: Number.parseFloat(style.fontSize) }
           })
           expect(set.spacing, 'the face is in force').toBeCloseTo(0.2 * set.size, 1)
+          // Every word keeps the style's room from the screen's edges and from the word beside it, the
+          // current tab's word in its bold included, and the count clear of its own word.
+          expect
+            .soft(crowding(await readBar(page), seen.width, `tab ${at + 1} chosen, in the wide bold`, false), 'where a label or the count is too close')
+            .toEqual([])
           for (const [place, each] of (await shape()).entries()) {
             expect.soft(each.cut, `tab ${place + 1} is whole when tab ${at + 1} is current`).toBeLessThanOrEqual(1)
             expect.soft(each.short, `tab ${place + 1} shows its whole word when tab ${at + 1} is current`).toBeLessThanOrEqual(0.05)
@@ -2601,6 +2659,57 @@ test.describe("the phone's tab bar", () => {
         }
       })
     }
+  }
+
+  // A face so wide that a word does not fit its tab at the cap: the label ends in an ellipsis inside its
+  // own tab and runs into no other tab and out of no edge of the screen, the bar stays one row of
+  // tabs that are the platform's target, and each tab is still named whole to a screen reader.
+  const WIDEST_RULE = ':root .m-tab-label { letter-spacing: 0.4em; }'
+  for (const surface of ['ios', 'android'] as const) {
+    test(`ends a label in an ellipsis inside its tab in a face wider than a tab holds on ${surface} at 320×720 with text at 200%`, async ({
+      page
+    }) => {
+      const seen = { width: 320, height: 720, scale: '200%' } as const
+      await onPhone(page, surface, seen)
+      await page.addStyleTag({ content: WIDEST_RULE })
+      const tabs = page.getByRole('navigation', { name: 'Sections' }).getByRole('button')
+      await expect(tabs).toHaveCount(3)
+      const names = ['Needs you', 'Sessions', 'Computers']
+      const target = surface === 'ios' ? 44 : 48
+      for (const [index, name] of names.entries()) {
+        await expect(tabs.nth(index)).toHaveAccessibleName(new RegExp(`^${name}(\\s*, \\d+ waiting for you)?$`))
+      }
+      const placed = await tabs.evaluateAll((buttons) =>
+        buttons.map((button) => {
+          const label = button.querySelector('.m-tab-label') as HTMLElement
+          const tab = button.getBoundingClientRect()
+          const box = label.getBoundingClientRect()
+          return {
+            text: label.textContent ?? '',
+            tab: { left: tab.left, right: tab.right, top: tab.top, bottom: tab.bottom },
+            label: { left: box.left, right: box.right },
+            ellipsis: getComputedStyle(label).textOverflow,
+            cut: label.scrollWidth - label.clientWidth
+          }
+        })
+      )
+      expect(
+        placed.some((each) => each.cut > 1),
+        'the face is wide enough that a word does not fit its tab'
+      ).toBe(true)
+      expect(new Set(placed.map((each) => Math.round(each.tab.top))).size, 'the tabs share one row').toBe(1)
+      for (const [index, each] of placed.entries()) {
+        expect.soft(each.ellipsis, `${each.text} ends in an ellipsis where it does not fit`).toBe('ellipsis')
+        expect.soft(each.label.left, `${each.text} starts inside its tab`).toBeGreaterThanOrEqual(each.tab.left - 0.5)
+        expect.soft(each.label.right, `${each.text} ends inside its tab`).toBeLessThanOrEqual(each.tab.right + 0.5)
+        expect.soft(each.tab.left, `${each.text}'s tab is inside the screen on the left`).toBeGreaterThanOrEqual(-0.5)
+        expect.soft(each.tab.right, `${each.text}'s tab is inside the screen on the right`).toBeLessThanOrEqual(seen.width + 0.5)
+        expect.soft(each.tab.bottom - each.tab.top, `${each.text}'s height`).toBeGreaterThanOrEqual(target - 0.5)
+        expect.soft(each.tab.right - each.tab.left, `${each.text}'s width`).toBeGreaterThanOrEqual(target - 0.5)
+        const next = placed[index + 1]
+        if (next !== undefined) expect.soft(next.label.left, `${each.text} does not run into ${next.text}`).toBeGreaterThanOrEqual(each.label.right - 0.5)
+      }
+    })
   }
 
   // A label that fills its tab touches the edge of the screen or the word beside it, and a count that
