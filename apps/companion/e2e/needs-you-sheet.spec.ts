@@ -278,15 +278,25 @@ for (const scale of [1, 1.5, LARGEST]) {
     await expect(page.getByTestId('needs-you-sheet')).toHaveAttribute('data-keyboard', 'up')
     await field.focus()
     // The caret's line is brought into the body's box once the engine has made its own scroll.
+    // The poll gives 'whole', or the boxes that stand when it gives up, so that a failure prints them.
     await expect
       .poll(
         async () => {
           const now = await questionLooks(page)
-          return within(now.line, now.body) && within(now.send, now.sheet)
+          if (within(now.line, now.body) && within(now.send, now.sheet)) return 'whole'
+          return JSON.stringify({
+            sheet: [now.sheet.top, now.sheet.bottom],
+            header: [now.header.top, now.header.bottom],
+            body: [now.body.top, now.body.bottom],
+            rows: [now.rows.top, now.rows.bottom],
+            field: [now.field.top, now.field.bottom],
+            line: [now.line.top, now.line.bottom],
+            send: [now.send.top, now.send.bottom]
+          })
         },
-        { message: "the caret's line lies whole inside the body's visible box" }
+        { message: "the caret's line lies whole inside the body's visible box, and Send answer inside the sheet" }
       )
-      .toBe(true)
+      .toBe('whole')
     const up = await questionLooks(page)
     await page.screenshot({
       path: screenshotPath(`needs-you-question-keyboard-${String(Math.round(scale * 100))}-light-${info.project.name}`)
@@ -353,6 +363,7 @@ test("the sheet of an approval is the same with the keyboard's measure set", asy
       }
       const sentence = box(need('[data-testid="approval-authority"]'))
       const rows = box(need('[data-testid="needs-you-foot-rows"]'))
+      const foot = box(need('[data-testid="needs-you-foot"]'))
       const lower = need('.sheet').getBoundingClientRect().bottom
       // Every answer of the foot, as high as it is and as far from the sheet's lower edge as it stands.
       const answers = Array.from(document.querySelectorAll<HTMLElement>('[data-testid="needs-you-foot"] [data-option]')).map(
@@ -362,7 +373,8 @@ test("the sheet of an approval is the same with the keyboard's measure set", asy
         state: need('[data-testid="needs-you-sheet"]').getAttribute('data-keyboard'),
         header: box(need('.sheet > .dialog-header')).height,
         rows: rows.height,
-        sentenceShown: sentence.top >= rows.top - 0.5 && sentence.bottom <= rows.bottom + 0.5,
+        // The sentence stands in the part of the foot that never scrolls: whole inside the foot and the sheet.
+        sentenceShown: sentence.top >= foot.top - 0.5 && sentence.bottom <= Math.min(foot.bottom, lower) + 0.5,
         answers
       }
     })
