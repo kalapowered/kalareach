@@ -5037,8 +5037,13 @@ fn a_bare_kr_at_a_terminal_creates_a_session_and_attaches_it() {
     drop(window);
 }
 
-/// What a parser says of a line that lacks a command, as the parser says it.
-const NEEDS_A_COMMAND: &str = "this command needs a subcommand";
+/// What the parser says of a line of no word at all: it would show the help for want of a command,
+/// and the usage says the line is not one the command takes.
+const A_BARE_LINE_IS_REFUSED: &str = "the command line is not one this command takes";
+
+/// What the parser ends every usage mistake with: the one thing a refusal of the command's own says
+/// and a refusal of `kr new` does not.
+const THE_PARSERS_HINT: &str = "try '--help'";
 
 /// A loopback address that only counts what asks it, for the case that must see whether the
 /// update pointer is asked. It ends with the case, and no wait of it outlasts two minutes.
@@ -5246,8 +5251,13 @@ fn a_bare_kr_without_three_terminals_is_refused_and_makes_nothing() {
             shown_between(&shown, earlier, marker)
         };
         assert!(
-            said.contains(NEEDS_A_COMMAND),
-            "{what} says the parser's words, and only those of a line that lacks a command: {}",
+            said.contains(THE_PARSERS_HINT),
+            "{what} says the parser's words: {}",
+            said.escape_debug()
+        );
+        assert!(
+            marker == "json-" || said.contains(A_BARE_LINE_IS_REFUSED),
+            "{what} is refused as a line of no word: {}",
             said.escape_debug()
         );
         assert!(
@@ -5330,7 +5340,7 @@ fn a_bare_kr_inside_a_session_is_refused_and_makes_nothing() {
             said.escape_debug()
         );
         assert!(
-            !said.contains(NEEDS_A_COMMAND) && !said.contains("are not terminals"),
+            !said.contains(A_BARE_LINE_IS_REFUSED) && !said.contains("are not terminals"),
             "{what} is refused by the sentence of the bare form alone: {}",
             said.escape_debug()
         );
