@@ -1469,8 +1469,15 @@ export function useModalSurface(
         }
       } else if (lost || element.contains(active)) {
         // What closed the surface said where the focus goes; a focus left inside it would be lost
-        // to the page's body as the surface is hidden.
-        ;(asked.returnTo.current ?? restoreFocus.current)?.focus()
+        // to the page's body as the surface is hidden. A control that has gone from the page since,
+        // or cannot hold the focus now, leaves the focus to where the page says it goes then.
+        const back = asked.returnTo.current
+        if (back !== null && back.isConnected) {
+          back.focus()
+          if (document.activeElement !== back) asked.whenGone?.()?.focus()
+        } else {
+          ;(asked.whenGone?.() ?? restoreFocus.current)?.focus()
+        }
       }
     }
   }, [mounted, surface])
@@ -1509,7 +1516,8 @@ export function Sheet({
   children,
   footer,
   messageAt = 'foot',
-  focusWhenGone
+  focusWhenGone,
+  returnTo
 }: {
   readonly open: boolean
   readonly title: string
@@ -1531,6 +1539,8 @@ export function Sheet({
   readonly messageAt?: 'foot' | 'head' | 'body'
   /** Where the focus goes as the surface closes when the control that opened it has gone from the page. */
   readonly focusWhenGone?: () => HTMLElement | null
+  /** The control the focus goes to as the surface closes, in place of the one that had it as it opened. */
+  readonly returnTo?: RefObject<HTMLElement | null>
 }): ReactNode {
   const sheetRef = useRef<HTMLDivElement | null>(null)
   const scrimRef = useRef<HTMLDivElement | null>(null)
@@ -1647,7 +1657,12 @@ export function Sheet({
 
   // The page behind is held while the sheet is open, and let go as it is dismissed: from then on it is
   // not modal, and what the focus is sent to as the sheet goes is a control of the page.
-  useModalSurface(sheetRef, mounted, close, { whenGone: focusWhenGone, inactive: open ? 'page' : undefined, still: open })
+  useModalSurface(sheetRef, mounted, close, {
+    whenGone: focusWhenGone,
+    returnTo,
+    inactive: open ? 'page' : undefined,
+    still: open
+  })
 
   if (!mounted) return null
 

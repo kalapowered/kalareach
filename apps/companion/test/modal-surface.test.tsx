@@ -628,3 +628,69 @@ describe('where the focus goes as a surface is removed', () => {
     expect(document.activeElement).toBe(view.getByTestId('page-opener'))
   })
 })
+
+describe('where the focus goes as a surface is removed, when it was told where', () => {
+  /** A page whose surface is told to return the focus to its opener, which can leave the page. */
+  function Told({
+    open,
+    hasOpener,
+    hasFallback
+  }: {
+    readonly open: boolean
+    readonly hasOpener: boolean
+    readonly hasFallback: boolean
+  }): ReactNode {
+    const opener = useRef<HTMLButtonElement | null>(null)
+    const fallback = useRef<HTMLParagraphElement | null>(null)
+    return (
+      <main>
+        {hasOpener ? (
+          <button type="button" ref={opener} data-testid="opener">
+            opener
+          </button>
+        ) : null}
+        <p ref={fallback} tabIndex={-1} data-testid="fallback">
+          state
+        </p>
+        <Surface
+          id="sheet"
+          open={open}
+          options={{ returnTo: opener, whenGone: hasFallback ? () => fallback.current : undefined }}
+        >
+          <button type="button" data-testid="inside">
+            inside
+          </button>
+        </Surface>
+      </main>
+    )
+  }
+
+  /** The surface open from a press on the opener, with the focus inside it. */
+  function openedInside(hasFallback: boolean): ReturnType<typeof render> {
+    const view = render(<Told open={false} hasOpener hasFallback={hasFallback} />)
+    view.getByTestId('opener').focus()
+    view.rerender(<Told open hasOpener hasFallback={hasFallback} />)
+    view.getByTestId('inside').focus()
+    return view
+  }
+
+  it('is the opener, while the opener is in the page', () => {
+    const view = openedInside(true)
+    view.rerender(<Told open={false} hasOpener hasFallback />)
+    expect(document.activeElement).toBe(view.getByTestId('opener'))
+  })
+
+  it('is the fallback, when the opener has left the page by the time the surface goes', () => {
+    const view = openedInside(true)
+    view.rerender(<Told open={false} hasOpener={false} hasFallback />)
+    expect(view.queryByTestId('opener')).toBeNull()
+    expect(document.activeElement).toBe(view.getByTestId('fallback'))
+  })
+
+  it('is as it is with no returnTo, when the opener has gone and the page names no fallback', () => {
+    const view = openedInside(false)
+    view.rerender(<Told open={false} hasOpener={false} hasFallback={false} />)
+    // The control that had the focus as the surface came is gone with the opener: nothing takes it.
+    expect(document.activeElement).toBe(document.body)
+  })
+})
