@@ -66,7 +66,15 @@ function firstLineEnd(sheet: HTMLElement): number | null {
 function decide(sheet: HTMLElement): Fit {
   const block = blockOf(sheet)
   if (block === null || !hasLayout()) return 'fits'
-  return block.offsetHeight + (firstLineEnd(sheet) ?? floorOf(sheet)) <= fitRoom(sheet) + TOLERANCE ? 'fits' : 'scrolls'
+  return formFor(block.offsetHeight, firstLineEnd(sheet) ?? floorOf(sheet), fitRoom(sheet))
+}
+
+/**
+ * The form for a block of this height with this much of the sheet above it, in this room: 'fits' where the two
+ * together come to no more than the room, within the declared tolerance.
+ */
+export function formFor(block: number, above: number, room: number): Fit {
+  return block + above <= room + TOLERANCE ? 'fits' : 'scrolls'
 }
 
 /**
