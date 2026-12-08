@@ -540,6 +540,7 @@ for (const size of [
     await page.mouse.down()
     await page.waitForTimeout(TAP)
     const held = await readAnswer(page)
+    expect(await refusedLine(page).count(), 'the line that the refusal left still stands while the next press is held').toBe(1)
     await page.mouse.up()
     const noted = await readNoted(page)
     const readings = { before, standing, start: noted.start, held, release: noted.release }
