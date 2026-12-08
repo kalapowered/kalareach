@@ -489,8 +489,8 @@ for (const phone of PHONES) {
   })
 }
 
-/** What the line of the send's state says after a press on Send that the change of the slot dropped. */
-const NOT_SENT = 'Not sent: the button had just changed. Press Send again.'
+/** What the screen says after a press on Send or Stop that the change of the slot dropped. */
+const DROPPED = 'That press did nothing: the button had just changed.'
 
 // A page cannot be built to show where a real click lands once the slot's control has been re-made under a
 // finger, so the engines show it: the press goes down on Send, the answer changes the slot, the finger lifts.
@@ -512,7 +512,7 @@ test(`a press that goes down on Send and lifts on Stop stops nothing, and a pres
   const stop = page.getByTestId('composer-interrupt')
   await expect(stop).toBeVisible()
   await page.mouse.up()
-  await expect(page.getByTestId('press-dropped')).toHaveText(NOT_SENT)
+  await expect(page.getByTestId('press-dropped')).toHaveText(DROPPED)
   await expect(stop, 'Stop after the finger lifted on it').toBeVisible()
   await expect(page.locator('.m-composer').getByText('Applied')).toHaveCount(0)
 
@@ -546,7 +546,7 @@ test(`a press that goes down on Send and slides to Stop before it lifts stops no
   if (over === null) return
   await page.mouse.move(over.x + over.width / 2, over.y + over.height / 2)
   await page.mouse.up()
-  await expect(page.getByTestId('press-dropped')).toHaveText(NOT_SENT)
+  await expect(page.getByTestId('press-dropped')).toHaveText(DROPPED)
   await expect(stop, 'Stop after the finger lifted on it').toBeVisible()
   await expect(page.locator('.m-composer').getByText('Applied')).toHaveCount(0)
 
@@ -1337,7 +1337,7 @@ for (const [phone, size, percent] of LINE_ROOMS) {
     await expect(stop).toBeVisible()
     const before = await roomOf(page)
     await page.mouse.up()
-    await expect(page.getByTestId('press-dropped')).toHaveText(NOT_SENT)
+    await expect(page.getByTestId('press-dropped')).toHaveText(DROPPED)
     const during = await roomOf(page)
 
     // The next press goes down and lifts on Stop with the line in place, and its commit takes the line away.
@@ -1355,5 +1355,214 @@ for (const [phone, size, percent] of LINE_ROOMS) {
     console.log(
       `${tag}: with the line the field moves ${moved(before.field, during.field)}, the row ${moved(before.row, during.row)}, the control ${moved(before.control, during.control)}; after the commit they stand ${moved(before.field, after.field)}, ${moved(before.row, after.row)} and ${moved(before.control, after.control)} from where they stood before the line (negative is up)`
     )
+  })
+}
+
+/** The box of an element, as the page draws it now. */
+interface Box {
+  readonly x: number
+  readonly y: number
+  readonly width: number
+  readonly height: number
+}
+
+/** The boxes of the controls that a finger meets in the composer: the field, the control in the slot, the small control and Attach. */
+interface Controls {
+  readonly field: Box
+  readonly slot: Box
+  readonly more: Box
+  readonly attach: Box
+}
+
+/** The composer's controls, read once their boxes have been the same over two frames in a row (at most 120 frames). */
+async function controlsOf(page: Page): Promise<Controls> {
+  return page.evaluate(
+    () =>
+      new Promise<Controls>((resolve, reject) => {
+        const box = (selector: string): Box => {
+          const found = document.querySelector(selector)
+          if (found === null) throw new Error(`no ${selector} in the page`)
+          const { x, y, width, height } = found.getBoundingClientRect()
+          return { x, y, width, height }
+        }
+        const read = (): Controls => ({
+          field: box('.m-composer textarea:not([data-program-keyboard])'),
+          slot: box('.ms-send > button'),
+          more: box('.ms-send-more'),
+          attach: box('.ms-attach-button')
+        })
+        try {
+          let latest = read()
+          let last = JSON.stringify(latest)
+          let still = 0
+          let frames = 0
+          const frame = (): void => {
+            try {
+              latest = read()
+              const now = JSON.stringify(latest)
+              still = now === last ? still + 1 : 0
+              last = now
+              frames += 1
+              if (still >= 2 || frames >= 120) resolve(latest)
+              else requestAnimationFrame(frame)
+            } catch (error) {
+              reject(error instanceof Error ? error : new Error(String(error)))
+            }
+          }
+          requestAnimationFrame(frame)
+        } catch (error) {
+          reject(error instanceof Error ? error : new Error(String(error)))
+        }
+      })
+  )
+}
+
+/** Where the words of a dropped press stand, and what a hit test finds at the words' corners and centre once they take a pointer. */
+interface Words {
+  readonly box: Box
+  readonly inView: boolean
+  readonly onTop: boolean
+  /** What a tap reaches at the middle of each control that lies under the words, by its name; false where something else is hit. */
+  readonly under: readonly { readonly name: string; readonly reached: boolean }[]
+}
+
+async function wordsOf(page: Page): Promise<Words> {
+  return page.evaluate(() => {
+    const words = document.querySelector<HTMLElement>('[data-testid="press-dropped"]')
+    if (words === null) throw new Error('no line of a dropped press in the page')
+    const at = words.getBoundingClientRect()
+    const height = window.visualViewport?.height ?? window.innerHeight
+    // Where the words must lie to be whole: inside the window, under the top bar and inside the scroll box that holds the page.
+    const top = Math.max(
+      document.querySelector('.m-topbar')?.getBoundingClientRect().bottom ?? 0,
+      document.querySelector('.m-main')?.getBoundingClientRect().top ?? 0
+    )
+    const inView =
+      at.width > 0 && at.height > 0 && at.top >= top - 0.5 && at.left >= -0.5 && at.right <= window.innerWidth + 0.5 && at.bottom <= height + 0.5
+    // The controls under the words, hit where the words and each control overlap, with the words as the page gives them (no pointer).
+    const hits = Array.from(
+      document.querySelectorAll<HTMLElement>(
+        'button, a[href], input, textarea, select, summary, [role="button"], [role="switch"], [role="tab"], [tabindex]:not([tabindex="-1"])'
+      )
+    ).flatMap((control) => {
+      if (words.contains(control)) return []
+      const box = control.getBoundingClientRect()
+      const left = Math.max(box.left, at.left)
+      const right = Math.min(box.right, at.right)
+      const upper = Math.max(box.top, at.top, 0)
+      const lower = Math.min(box.bottom, at.bottom, height)
+      if (box.width < 2 || box.height < 2 || right - left < 2 || lower - upper < 2) return []
+      const found = document.elementFromPoint((left + right) / 2, (upper + lower) / 2)
+      const name = control.getAttribute('aria-label') ?? control.textContent?.trim().slice(0, 40) ?? control.tagName
+      return [{ name, reached: found !== null && (found === control || control.contains(found)) }]
+    })
+    // The words take a pointer for the hit test alone: nothing may draw over them at the corners or the middle.
+    const kept = words.style.pointerEvents
+    words.style.pointerEvents = 'auto'
+    const points: readonly (readonly [number, number])[] = [
+      [at.left + 2, at.top + 2],
+      [at.right - 2, at.top + 2],
+      [at.left + 2, at.bottom - 2],
+      [at.right - 2, at.bottom - 2],
+      [at.left + at.width / 2, at.top + at.height / 2]
+    ]
+    const onTop = points.every(([x, y]) => {
+      const found = document.elementFromPoint(x, y)
+      return found !== null && words.contains(found)
+    })
+    words.style.pointerEvents = kept
+    return { box: { x: at.x, y: at.y, width: at.width, height: at.height }, inView, onTop, under: hits }
+  })
+}
+
+/** Whether two boxes are the same box, within half a pixel. */
+function sameBox(a: Box, b: Box): boolean {
+  return (['x', 'y', 'width', 'height'] as const).every((side) => Math.abs(a[side] - b[side]) <= 0.5)
+}
+
+// A press that goes down on Stop, with the slot re-made under the finger by a letter, drops and is said. The words
+// stand where no control moves and none is covered or kept from a tap: the field, the control in the slot, the
+// small control and Attach are where they stood before the words, while they stand and after they go; a tap at the
+// middle of each reaches it; the words are whole in view and nothing draws over them; and every control that lies
+// under them still takes a tap where they overlap.
+const WORDS_AT = [
+  [PHONES[0], 'the ordinary text size', '100%', false],
+  [PHONES[0], 'the ordinary text size with a keyboard up', '100%', true],
+  [PHONES[0], 'the largest text', '312%', false],
+  [PHONES[1], 'the largest text', '312%', false],
+  [PHONES[1], 'the largest text with a keyboard up', '312%', true]
+] as const
+
+for (const [phone, size, percent, up] of WORDS_AT) {
+  test(`says a dropped press where it moves no control and covers none, at ${size}, ${phone.label}`, async ({ page }) => {
+    await atTextSize(page, percent)
+    await openSession(page, phone)
+    if (up) await keyboard(page, phone.keyboard)
+    const field = page.getByLabel('Message this session')
+    const stop = page.getByTestId('composer-interrupt')
+    const send = page.getByRole('button', { name: 'Send', exact: true })
+    const more = page.getByRole('button', { name: 'More ways to send' })
+    const attach = page.locator('.ms-attach-button')
+    const words = page.getByTestId('press-dropped')
+    const draft = 'then run the linter'
+    await expect(stop).toBeVisible()
+    await page.waitForTimeout(SLOT_SETTLE_MS)
+
+    // Before the words: Send and the small control stand, with a draft in the field.
+    await field.fill(draft)
+    await expect(more).toBeVisible()
+    await send.scrollIntoViewIfNeeded()
+    const before = await controlsOf(page)
+
+    // The field empties and Stop takes the slot; a press goes down on Stop, a letter puts Send in its place under the
+    // finger, and the finger lifts on Send.
+    await field.fill('')
+    await expect(stop).toBeVisible()
+    await page.waitForTimeout(SLOT_SETTLE_MS)
+    const over = await stop.boundingBox()
+    expect(over, 'Stop has a box').not.toBeNull()
+    if (over === null) return
+    await page.mouse.move(over.x + over.width / 2, over.y + over.height / 2)
+    await page.mouse.down()
+    await field.fill(draft)
+    await expect(send).toBeVisible()
+    await expect(more).toBeVisible()
+    await page.mouse.up()
+    await expect(words).toHaveText(DROPPED)
+    const during = await controlsOf(page)
+
+    const said = await wordsOf(page)
+    const tag = `DROPPED-WORDS ${test.info().project.name}, ${phone.label}, ${size}`
+    console.log(`${tag}: the words stand at ${JSON.stringify(said.box)}, whole in view ${String(said.inView)}, on top ${String(said.onTop)}; ${String(said.under.length)} control(s) lie under them`)
+    for (const [name, now] of [
+      ['the field', 'field'],
+      ['the control in the slot', 'slot'],
+      ['the small control', 'more'],
+      ['Attach', 'attach']
+    ] as const) {
+      expect(sameBox(during[now], before[now]), `${name} with the words standing: ${JSON.stringify(during[now])} against ${JSON.stringify(before[now])} before them`).toBe(true)
+    }
+    expect(said.inView, `the words are whole in view: ${JSON.stringify(said.box)}`).toBe(true)
+    expect(said.onTop, 'nothing draws over the words at their corners and middle').toBe(true)
+    expect(said.under.filter((control) => !control.reached).map((control) => control.name), 'controls under the words that a tap at the overlap does not reach').toEqual([])
+    // A tap at the middle of each control of the composer reaches it (the check of the hit, which acts on nothing).
+    for (const control of [field, send, more, attach]) await control.click({ trial: true })
+    await page.screenshot({ path: shot(`dropped-words-${String(phone.width)}x${String(phone.height)}-${percent.replace('%', '')}${up ? '-keyboard' : ''}`) })
+
+    // The next change of the slot takes the words away, and the controls stand where they stood.
+    await field.fill('')
+    await expect(stop).toBeVisible()
+    await expect(words).toHaveText('')
+    await field.fill(draft)
+    await expect(more).toBeVisible()
+    const after = await controlsOf(page)
+    for (const [name, now] of [
+      ['the field', 'field'],
+      ['the control in the slot', 'slot'],
+      ['the small control', 'more'],
+      ['Attach', 'attach']
+    ] as const) {
+      expect(sameBox(after[now], before[now]), `${name} after the words have gone: ${JSON.stringify(after[now])} against ${JSON.stringify(before[now])} before them`).toBe(true)
+    }
   })
 }

@@ -165,6 +165,8 @@
 
 /* Under the conversation the row below the pane starts a little under the gap, so a touch in the gap is on nothing. */
 .m-session[data-pane='semantic'] > .m-composer.ms-composer {
+  /* The frame of the line of a dropped press, which stands on the composer's top edge. */
+  position: relative;
   padding-block-start: calc(var(--gap-1) - 1px);
 }
 
@@ -444,6 +446,32 @@
 
 .ms-state[data-state='applied'] {
   color: var(--success);
+}
+
+/*
+ * The words of a press that the change of the button dropped. They stand on the composer's top edge, out of the
+ * composer's flow and out of the reach of a finger, so that no control moves under a finger and none is covered
+ * or kept from a tap: the controls that lie under the words take the tap as they do without them. The element is
+ * always in the page, empty and with no box, so that a screen reader that watches it hears each drop.
+ */
+.ms-dropped {
+  position: absolute;
+  z-index: 4;
+  inset-inline: var(--gap-3);
+  inset-block-end: 100%;
+  margin: 0 0 var(--gap-1);
+  pointer-events: none;
+  font-size: var(--text-caption, 0.8125rem);
+  line-height: 1.4;
+  color: var(--text);
+}
+
+.ms-dropped:not(:empty) {
+  padding: var(--gap-2) var(--gap-3);
+  border: 1px solid var(--control-line);
+  border-radius: 9px;
+  background: var(--raised);
+  box-shadow: var(--shadow);
 }
 
 /* ---- Under the terminal ---------------------------------------------------------------------- */

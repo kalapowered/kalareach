@@ -195,11 +195,12 @@ const NO_IMAGES: ReadonlyMap<string, string> = new Map()
 /** What a submission of an interrupt is called where it is listed: it carries no text of its own. */
 const INTERRUPT_LABEL = 'Interrupt the turn'
 
-/** What the line of the send's state says of a press on Send or Stop that the button's change dropped. */
-const DROPPED_WORDS: Readonly<Record<Role, string>> = {
-  send: 'Not sent: the button had just changed. Press Send again.',
-  stop: 'Not stopped: the button had just changed. Press Stop again.'
-}
+/**
+ * What is said of a press on Send or Stop that the button's change dropped. It names no control and gives no
+ * instruction: the press may have been a double tap whose first tap was the one that counted, or it may have
+ * met a control that was gone by the release.
+ */
+const DROPPED_WORDS = 'That press did nothing: the button had just changed.'
 
 /** Actions made so far by this window, which keeps two apart even if the random source repeats itself. */
 let actionsMade = 0
@@ -327,9 +328,13 @@ export function MobileSession({
   // controls: a press that began in an earlier mount (another session shown under the finger) commits
   // nothing in the present one.
   const [sendPress] = useState(createPressRecord)
-  // Which press on Send or Stop was dropped, so that the line of the send's state says so. The control clears
-  // it at the next commit, where the next drop gives another line, at a change of its slot and at a key's start.
-  const [dropped, setDropped] = useState<Role | null>(null)
+  // How many presses on Send or Stop were dropped since the line of a dropped press was last empty (none when it
+  // is). The control clears it at the next commit, at a change of its slot and at a key's start. Each drop is a
+  // new count, and the words are drawn again under it, so a screen reader says each one.
+  const [dropped, setDropped] = useState(0)
+  const onDropped = useCallback((role: Role | null) => {
+    setDropped((count) => (role === null ? 0 : count + 1))
+  }, [])
   const [fit, setFit] = useState<{ readonly lines: number } | null>(null)
   // The fit of the field for the present form, for the one place that lays the text out again after a change of the mark.
   const refit = useRef<(() => void) | null>(null)
@@ -2063,19 +2068,19 @@ export function MobileSession({
                   onPress={guard.pressed}
                   typedRef={typedHere}
                   pressed={sendPress}
-                  onDropped={setDropped}
+                  onDropped={onDropped}
                   focusWhenGone={focusAfterSheet}
                 />
                 </div>
               </div>
               {lastState}
-              {/* Always drawn, so a screen reader that watches it hears the words once, when they arrive. */}
-              <p
-                className={dropped === null ? 'visually-hidden' : 'ms-state'}
-                role="status"
-                data-testid="press-dropped"
-              >
-                {dropped === null ? null : DROPPED_WORDS[dropped]}
+              {/*
+               * Always drawn, so a screen reader that watches it hears the words when they arrive. The words stand on
+               * the composer's top edge, out of its flow and out of the reach of a finger (session.css), so that
+               * they move and cover no control; each drop is a new element, which a screen reader says again.
+               */}
+              <p className="ms-dropped" role="status" data-testid="press-dropped">
+                {dropped === 0 ? null : <span key={dropped}>{DROPPED_WORDS}</span>}
               </p>
             </>
           ) : null}

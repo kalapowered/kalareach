@@ -11,7 +11,7 @@
  * A press is the control's own only if it began on the control that stands there at the release, and,
  * for Stop, only if it began a moment after Stop took the place: a second tap that was meant for Send
  * can land on Stop and end the turn, and one meant for Stop can land on Send and send a draft that
- * nobody meant to send. Such a press commits nothing, and the line of the send's state says so.
+ * nobody meant to send. Such a press commits nothing, and the screen says so where it moves and covers no control.
  */
 
 import {
@@ -386,7 +386,9 @@ export function SendControl({
           // The line of the press before stays: it leaves at the commit, and taking it away here would move the
           // controls under the finger that has just gone down on one of them.
           onPress()
-          if (event.isPrimary) {
+          // A disabled control takes no press, though an engine passes the pointer to it: a record of it would
+          // go on to drop, with words, a press that the control never took.
+          if (event.isPrimary && !slotProps.disabled) {
             pressed.write({
               mount,
               role,

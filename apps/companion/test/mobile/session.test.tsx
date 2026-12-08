@@ -443,9 +443,7 @@ describe("the phone's composer and the conversation it writes to (KR-REQ-13.12)"
     expect(screen.queryByText(/The conversation changed since this was written/)).toBeNull()
     expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()
     await person.click(screen.getByRole('button', { name: 'Send' }))
-    expect(screen.getByTestId('press-dropped').textContent).toBe(
-      'Not sent: the button had just changed. Press Send again.'
-    )
+    expect(screen.getByTestId('press-dropped').textContent).toBe('That press did nothing: the button had just changed.')
     expect(sent).toHaveLength(1)
     expect(field).toHaveValue('S')
 

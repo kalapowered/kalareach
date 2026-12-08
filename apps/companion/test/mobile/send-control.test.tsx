@@ -29,13 +29,16 @@ interface Calls {
   readonly stopped: string[]
   readonly steered: string[]
   readonly left: string[]
+  /** What the control told the screen of a dropped press, in order: the control that was dropped, or 'none'. */
+  readonly dropped: string[]
 }
 
 function Harness({
   empty,
   calls,
   typing = false,
-  mark
+  mark,
+  off = false
 }: {
   readonly empty: boolean
   readonly calls: Calls
@@ -43,13 +46,15 @@ function Harness({
   readonly typing?: boolean
   /** The field's own mark across drawings, where a case reads what the control does with it. */
   readonly mark?: { current: boolean }
+  /** Whether Send is disabled, as it is while a send waits. */
+  readonly off?: boolean
 }): ReactNode {
   const [pressed] = useState(createPressRecord)
   return (
     <SendControl
       sendId="send"
       describedBy={undefined}
-      sendDisabled={false}
+      sendDisabled={off}
       onSend={() => {
         calls.sent.push('send')
       }}
@@ -62,14 +67,16 @@ function Harness({
       onPress={() => undefined}
       typedRef={mark ?? { current: typing }}
       pressed={pressed}
-      onDropped={() => undefined}
+      onDropped={(role) => {
+        calls.dropped.push(role ?? 'none')
+      }}
       focusWhenGone={() => null}
     />
   )
 }
 
 function calls(): Calls {
-  return { sent: [], stopped: [], steered: [], left: [] }
+  return { sent: [], stopped: [], steered: [], left: [], dropped: [] }
 }
 
 /** A tap on `control`, as a finger makes it: the press, the release and the click. */
@@ -216,6 +223,40 @@ describe('Send and Stop, which stand in one place', () => {
     })
     tap(screen.getByRole('button', { name: 'Send' }))
     expect(seen.sent).toEqual(['send'])
+  })
+
+  it('keeps no record of a press on a Send that is disabled, so no press is said to be dropped when Stop takes its place', () => {
+    vi.useFakeTimers({ toFake: ['performance'] })
+    const seen = calls()
+    const view = render(<Harness empty={false} off calls={seen} />)
+    act(() => {
+      vi.advanceTimersByTime(2000)
+    })
+    // The finger goes down on the disabled Send (an engine passes the pointer to it), the host's answer empties the
+    // field and puts Stop under the finger, and the finger lifts on Stop (no click comes: the press began on
+    // another element).
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Send' }), POINTER)
+    view.rerender(<Harness empty calls={seen} />)
+    fireEvent.pointerUp(screen.getByRole('button', { name: 'Stop' }), POINTER)
+    expect(seen.dropped.filter((role) => role !== 'none')).toEqual([])
+    expect(seen.sent).toEqual([])
+    expect(seen.stopped).toEqual([])
+  })
+
+  it('tells the screen of each press that it drops, the same kind of press more than once', () => {
+    vi.useFakeTimers({ toFake: ['performance'] })
+    const seen = calls()
+    const view = render(<Harness empty={false} calls={seen} />)
+    act(() => {
+      vi.advanceTimersByTime(2000)
+    })
+    view.rerender(<Harness empty calls={seen} />)
+    const stop = screen.getByRole('button', { name: 'Stop' })
+    // Two taps inside the settle time of Stop: each is dropped, and the screen is told of each.
+    tap(stop)
+    tap(stop)
+    expect(seen.dropped.filter((role) => role !== 'none')).toEqual(['stop', 'stop'])
+    expect(seen.stopped).toEqual([])
   })
 
   it('commits nothing for a press that began on Send and ends on Stop', () => {
