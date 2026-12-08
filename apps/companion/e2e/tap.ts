@@ -11,9 +11,9 @@ export const TAP = 100
 /**
  * Presses an answer: with a pointer at its centre, held for the length of a tap, where the element at that
  * point is the answer; else as an activation with no pointer (what an assistive technology does for an
- * answer out of view).
+ * answer out of view). Says whether a pointer made the press.
  */
-export async function press(page: Page, answer: Locator): Promise<void> {
+export async function press(page: Page, answer: Locator): Promise<boolean> {
   const point = await answer.evaluate((element) => {
     const at = element.getBoundingClientRect()
     const x = at.left + at.width / 2
@@ -23,4 +23,5 @@ export async function press(page: Page, answer: Locator): Promise<void> {
   })
   if (point.lands) await page.mouse.click(point.x, point.y, { delay: TAP })
   else await answer.evaluate((element) => (element as HTMLElement).click())
+  return point.lands
 }
