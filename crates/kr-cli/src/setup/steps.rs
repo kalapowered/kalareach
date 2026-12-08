@@ -571,10 +571,30 @@ fn run_step(
         Step::Pair => pair(host, plan, surface),
         Step::Start => start::start_daemon(host, plan, surface),
         Step::Login => login::login_item(host, plan, surface),
+        // The boot start is read from the host's start, which makes the host's identity where none
+        // is recorded: that read is not made before a yes, and nothing has started yet.
+        Step::Boot if nothing_started(host, record) => {
+            surface.say(&Shown::said(
+                "   the host has not started yet, so there is no boot start to set up; run `kr setup` again after it has",
+            ));
+            Outcome::NotNeeded
+        }
+        Step::Linger if nothing_started(host, record) => {
+            surface.say(&Shown::said(
+                "   lingering matters only with the boot start, which is not chosen and enabled",
+            ));
+            Outcome::NotNeeded
+        }
         Step::Boot => login::boot_start(host, plan, surface),
         Step::Linger => login::lingering(host, plan, surface),
         Step::Power => login::keep_awake(host, plan, surface),
     }
+}
+
+/// Whether no identity is recorded and the start step has not made one in this run: on Linux, where
+/// the boot start is offered. The commands that read the boot start would make the identity.
+fn nothing_started(host: &Host, record: &Record) -> bool {
+    !host.macos && matches!(host.environment, Environment::Absent) && !record.holds(Step::Start)
 }
 
 fn check(host: &Host, surface: &dyn Surface) -> Outcome {

@@ -2734,7 +2734,11 @@ fn no_status_command_that_makes_the_identity_runs_before_a_yes() {
             Call::StartupShow | Call::SkillStatus(_) | Call::ProfileStatus
         )
     });
-    assert!(!asked_for_state, "{:?}", stand.calls());
+    assert!(
+        !asked_for_state,
+        "{:?}",
+        stand.calls().iter().map(Call::retry).collect::<Vec<_>>()
+    );
     // Under `--yes` the terminal step is declined, with words, and reads nothing.
     let stand = Stand::new(Answers::Always(true)).with_terminal("terminal");
     let results = run_yes(&host, &stand);
