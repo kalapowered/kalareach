@@ -6079,6 +6079,193 @@ mod native_bridges {
         );
     }
 
+    /// A binding that its repository's revocation has refused, on a release whose index then cannot
+    /// be read, still ends when a person disables the package. The state the host makes from its
+    /// own records carries the empty cap and the end and no revocation; the worker, here the
+    /// worker's own broker and admissions in this process, reads the absent revocation as cleared
+    /// and applies the end in the same step. No rich work is served after that state: the binding
+    /// is gone and nothing binds the release again. The control: after the revocation the binding
+    /// is held, refused and not ending. The worker's notices are printed: the one after the end
+    /// says that the revocation was cleared, which is the limit the documents name.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_revoked_binding_that_gets_the_end_while_an_index_cannot_be_read_stays_refused_and_ended()
+     {
+        use kr_protocol::admission::{AdmissionRevocation, FrameId, LiveRelease, RevocationPolicy};
+        use kr_protocol::attention::AdapterTransition;
+        use kr_protocol::broker::IntegrationMode;
+        use kr_protocol::ids::{
+            ApplicationInstanceId, BrokerBindingId, ControllerGeneration, SessionId,
+        };
+        use kr_protocol::scalars::{U64, Uuid};
+        use kr_worker::broker::Broker;
+        use kr_worker::broker::binder::MatchedExecutable;
+        use kr_worker::broker::catalogue::Admissions;
+        use kr_worker::broker::connectors::ConnectorSources;
+
+        let site = Site::new();
+        let home = tempfile::tempdir().expect("a temporary directory");
+        let host = tester_seeded(&site, home.path()).await;
+        let digest = seeded_digest(&host).await;
+        let _: wire::PluginInstallResult = ok(install_from(&host, "official", &digest, true).await);
+        let later = || tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+        let environment_id = host.environment_id;
+        let broker = Broker::open(
+            None,
+            SessionId::new(Uuid::from_bytes([1; 16])),
+            kr_worker::persistence::JournalHealth::shared(),
+        )
+        .expect("the worker's broker opens");
+        let admissions = Admissions::new();
+        let sources = ConnectorSources::new();
+        let hand_over = |snapshot: &kr_controller::catalogue::admissions::Snapshot, round: u64| {
+            let frame = FrameId {
+                generation: ControllerGeneration::new(1),
+                revision: U64::new(snapshot.revision),
+                round: U64::new(round),
+            };
+            let parts = snapshot.parts(environment_id, frame).expect("parts");
+            let prepared = admissions
+                .prepare(&parts)
+                .expect("a frame newer than the one held");
+            admissions.publish(prepared, &sources, &broker, kr_ipc::now_ms());
+            frame
+        };
+        let executable = || MatchedExecutable {
+            path: "/usr/local/bin/claude".to_owned(),
+            digest: Digest256::from_bytes([3; 32]),
+        };
+
+        let before = host
+            .module
+            .snapshot_within(&[], later())
+            .await
+            .expect("computed");
+        let frame = hand_over(&before, 1);
+        let package = before
+            .packages
+            .iter()
+            .find(|package| package.plugin_id == claude_code())
+            .expect("the package is admitted")
+            .clone();
+        let instance = ApplicationInstanceId::new(Uuid::from_bytes([2; 16]));
+        let binding = BrokerBindingId::new(Uuid::from_bytes([102; 16]));
+        broker
+            .register_instance(instance, IntegrationMode::NativeBridge, None, None)
+            .expect("the instance is registered");
+        broker
+            .bind(
+                binding,
+                instance,
+                package.package_digest,
+                frame,
+                executable(),
+                kr_ipc::now_ms(),
+            )
+            .expect("the package binds");
+
+        // The repository revokes the release, under the policy that refuses a binding's rich work.
+        let mut revoked = before.clone();
+        revoked.policy = RevocationPolicy::DisableAtNextAdmission;
+        let mut stated = 0;
+        for state in &mut revoked.releases {
+            if state.package_digest == package.package_digest {
+                state.revocation = Nullable::some(AdmissionRevocation {
+                    reason: "vulnerable".to_owned(),
+                    revoked_at: kr_ipc::now_ms(),
+                    statement: "Replaced by a later release".to_owned(),
+                });
+                stated += 1;
+            }
+        }
+        assert_eq!(stated, 1, "the release has one state");
+        hand_over(&revoked, 2);
+        let refused = broker
+            .binding_record(binding)
+            .expect("the control: the revoked binding is held");
+        assert!(
+            refused.rich_disabled.is_some() && refused.revocation_disabled && !refused.ending,
+            "the control: refused by the revocation, and not ending: {refused:?}"
+        );
+        let noticed = broker.take_notices();
+        assert!(
+            noticed
+                .iter()
+                .any(|notice| matches!(notice.transition, AdapterTransition::Revoked)),
+            "the control: the worker noticed the revocation: {noticed:?}"
+        );
+
+        // The index is damaged, a computation for another set of live releases takes the whole
+        // snapshot out of the cache, and the person disables the package.
+        assert!(spoil_every_index(&host) > 0, "the store holds an index");
+        let another = LiveRelease {
+            plugin_id: package.plugin_id.clone(),
+            publisher_id: package.publisher_id.clone(),
+            version: package.version.clone(),
+            package_digest: Digest256::from_bytes([9; 32]),
+            origin: package.origin.clone(),
+        };
+        let held_back = host
+            .module
+            .snapshot_within(std::slice::from_ref(&another), later())
+            .await
+            .expect("computed");
+        assert!(held_back.is_partial(), "{held_back:?}");
+        tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            host.module.catalogue().lock(),
+        )
+        .await
+        .expect("the catalogue's lock is free within the bound")
+        .set_enabled(environment_id, &claude_code(), false)
+        .await
+        .expect("disabled");
+
+        let after = host
+            .module
+            .snapshot_within(&[], later())
+            .await
+            .expect("computed");
+        assert!(after.is_partial(), "{after:?}");
+        assert!(after.packages.is_empty(), "{:?}", after.packages);
+        let ended = hand_over(&after, 3);
+        let state = admissions
+            .releases()
+            .into_iter()
+            .find(|state| state.package_digest == package.package_digest)
+            .expect("the worker holds a state for the release");
+        assert!(state.grant_cap.is_empty(), "{state:?}");
+        assert!(!state.revocation.is_present(), "{state:?}");
+        assert!(
+            broker.binding_record(binding).is_none(),
+            "the binding ended at the boundary and serves no rich work"
+        );
+        assert!(
+            broker.live_bindings().is_empty(),
+            "no binding of the release is live"
+        );
+        let again = broker
+            .bind(
+                BrokerBindingId::new(Uuid::from_bytes([103; 16])),
+                instance,
+                package.package_digest,
+                ended,
+                executable(),
+                kr_ipc::now_ms(),
+            )
+            .expect_err("nothing binds the release again");
+        assert!(
+            format!("{again:?}").contains("do not admit"),
+            "refused because the package is no longer admitted: {again:?}"
+        );
+        for notice in broker.take_notices() {
+            println!(
+                "the worker's notice after the end: {:?} {}: {}",
+                notice.transition, notice.plugin_id, notice.text
+            );
+        }
+    }
+
     /// A snapshot that holds a release back, computed for another set of live releases, removes
     /// the whole one the cache holds: the same releases asked again meet the index as it is, and
     /// are not given the set from before the index could not be read, whose packages and states
