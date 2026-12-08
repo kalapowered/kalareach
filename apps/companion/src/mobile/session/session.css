@@ -484,6 +484,25 @@
   box-shadow: var(--shadow);
 }
 
+/*
+ * Where the words do not fit between the top of what a person sees and the composer, no box is drawn over the screen:
+ * the line shrinks to a clipped point that a screen reader still says, as the empty status lines of this screen do.
+ */
+.ms-dropped[data-unseen] {
+  inset-inline: auto;
+  inset-inline-start: 0;
+  inline-size: 1px;
+  block-size: 1px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 /* ---- Under the terminal ---------------------------------------------------------------------- */
 
 /* One column as wide as the window: a line of words that is longer ends in an ellipsis and never widens the dock. */
