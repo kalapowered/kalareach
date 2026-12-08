@@ -712,6 +712,68 @@ fn the_remove_guide_gives_the_lingering_command_to_linux_alone() {
     );
 }
 
+/// The README lists setup's steps as the plan runs them: one numbered item for each step, in the
+/// plan's order, each beginning with the words that tell the step. A step added to the plan
+/// stops the `match` below until the README names it.
+#[test]
+fn the_readme_lists_setup_steps_as_the_plan_runs_them() {
+    use kr_cli::setup::plan::Step;
+    let words = |step: Step| match step {
+        Step::Check => "The system check",
+        Step::Path => "`kr` on your search path",
+        Step::Shell => "The shell entry",
+        Step::Startup => "How KalaReach starts",
+        Step::Network => "The network",
+        Step::Start => "The start of the daemon",
+        Step::Login => "Start at login",
+        Step::Boot => "On Linux, start at boot",
+        Step::Linger => "On Linux, the lingering setting",
+        Step::Power => "On a computer with a battery",
+        Step::Agents => "Claude Code and Codex",
+        Step::Terminal => "A terminal profile",
+        Step::Account => "Do you want to sign this computer in",
+        Step::Pair => "Pairing your phone",
+    };
+    let readme = std::fs::read_to_string(repository().join("README.md")).expect("the README");
+    let lines: Vec<&str> = readme.lines().collect();
+    let first = lines
+        .iter()
+        .position(|line| line.ends_with("in the listed order:"));
+    let mut items: Vec<(u32, String)> = Vec::new();
+    for line in lines[first.expect("the README introduces the list") + 2..]
+        .iter()
+        .take_while(|line| !line.is_empty())
+    {
+        match line
+            .split_once(". ")
+            .and_then(|(number, rest)| Some((number.parse().ok()?, rest)))
+        {
+            Some((number, rest)) => items.push((number, rest.to_owned())),
+            None => items
+                .last_mut()
+                .expect("an item")
+                .1
+                .push_str(&format!(" {}", line.trim())),
+        }
+    }
+    let wanted: Vec<(u32, &str)> = (1..)
+        .zip(Step::ALL)
+        .map(|(n, step)| (n, words(step)))
+        .collect();
+    assert_eq!(
+        items.len(),
+        wanted.len(),
+        "the README lists {} steps: {items:?}",
+        items.len()
+    );
+    for ((number, text), (at, begins)) in items.iter().zip(wanted) {
+        assert!(
+            *number == at && text.starts_with(begins),
+            "item {at} begins {begins:?}: {text}"
+        );
+    }
+}
+
 /// A text that tells a person to end a process by force says `kill -KILL`, or `taskkill /F`: a
 /// plain `kill` is a request that a daemon in the middle of a write does not obey.
 #[test]
