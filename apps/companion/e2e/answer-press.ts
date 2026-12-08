@@ -168,11 +168,43 @@ export const spareOf = (page: Page) =>
 const printed = new Set<string>()
 
 /**
- * Presses an answer that the case names the form and the way for. It asserts the form that the sheet reports
- * before the press, and says what made the press: `'a pointer'` (the answer is under a finger at its centre) or
- * `'no pointer'` (an activation, as an assistive technology makes it for an answer that lies out of view). The
- * first press of each case prints the form's figures (`FORM-ROW`: the size, the text size, the form and the room
- * left over for the first line above the block).
+ * Asserts the form that the sheet reports and, the first time in each case, prints the form's figures
+ * (`FORM-ROW`: the size, the text size, the form and the room left over for the first line above the block).
+ * It makes up to three calls to the page (the form, the text size and the room left over). A case whose press
+ * must begin inside the settle time calls it BEFORE the trigger that draws the answers, and presses with
+ * `pressBy` after the trigger: between the answers' drawing and the pointer's press there then stand three
+ * calls, the press's own reading of the answer and the pointer's move and its going down.
+ */
+export async function noteForm(page: Page, form: Form): Promise<void> {
+  expect(await formOf(page), `the sheet is in the form '${form}' when the press comes`).toBe(form)
+  const id = test.info().testId
+  if (printed.has(id)) return
+  printed.add(id)
+  const size = page.viewportSize()
+  const text = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--text-scale').trim() || '1')
+  const spare = await spareOf(page).then(
+    (pixels) => `${(Math.round(pixels * 100) / 100).toFixed(2)} px`,
+    (failure: unknown) => `not measured (${String(failure)})`
+  )
+  console.log(
+    `FORM-ROW ${test.info().project.name} ${String(size?.width)}x${String(size?.height)} text scale ${text}: ${form}, spare ${spare}: ${test.info().title}`
+  )
+}
+
+/**
+ * Presses an answer and says what made the press: `'a pointer'` (the answer is under a finger at its centre) or
+ * `'no pointer'` (an activation, as an assistive technology makes it for an answer that lies out of view). It
+ * reads nothing else from the page, so that a press that must begin inside the settle time begins as soon as the
+ * answer stands.
+ */
+export async function pressBy(page: Page, answer: Locator, by: 'a pointer' | 'no pointer' = 'a pointer'): Promise<void> {
+  expect(await press(page, answer), `the press was made by ${by}`).toBe(by === 'a pointer')
+}
+
+/**
+ * Presses an answer that the case names the form and the way for: the form that the sheet reports is asserted
+ * (and printed, see `noteForm`) before the press, which is made by `pressBy`. A press that must begin inside
+ * the settle time does not go through here (see `noteForm`).
  */
 export async function pressIn(
   page: Page,
@@ -180,21 +212,8 @@ export async function pressIn(
   form: Form,
   by: 'a pointer' | 'no pointer' = 'a pointer'
 ): Promise<void> {
-  expect(await formOf(page), `the sheet is in the form '${form}' when the press comes`).toBe(form)
-  const id = test.info().testId
-  if (!printed.has(id)) {
-    printed.add(id)
-    const size = page.viewportSize()
-    const text = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--text-scale').trim() || '1')
-    const spare = await spareOf(page).then(
-      (pixels) => `${(Math.round(pixels * 100) / 100).toFixed(2)} px`,
-      (failure: unknown) => `not measured (${String(failure)})`
-    )
-    console.log(
-      `FORM-ROW ${test.info().project.name} ${String(size?.width)}x${String(size?.height)} text scale ${text}: ${form}, spare ${spare}: ${test.info().title}`
-    )
-  }
-  expect(await press(page, answer), `the press was made by ${by}`).toBe(by === 'a pointer')
+  await noteForm(page, form)
+  await pressBy(page, answer, by)
 }
 
 /** Shows the answer to a press (see `showAnswer`), then presses it with a pointer, held for the length of a tap. */

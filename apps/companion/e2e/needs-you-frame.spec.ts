@@ -7,7 +7,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import type { PendingResource } from '@kalareach/protocol'
 
-import { bringIntoView, pressAnswer, pressIn, spareOf } from './answer-press'
+import { bringIntoView, formOf, noteForm, pressAnswer, pressBy, pressIn, spareOf } from './answer-press'
 import { PRESENTATION_DEADLINE } from './bounds'
 import { screenshotPath } from './evidence'
 import { keyboard } from './keyboard'
@@ -816,14 +816,19 @@ test('answers that come back with Try again take no press at once, and one that 
   await page.evaluate(() => {
     ;(window as unknown as { restoreReads: () => void }).restoreReads()
   })
+  // The form is asserted and its figures printed before the trigger, so that the press begins inside the settle
+  // time: between the answers' first frame and the pointer's press stand three calls (the press's reading of the
+  // answer, the pointer's move and its going down). The sheet is asserted to be in that form again after the press.
+  await noteForm(page, 'fits')
   await page.getByRole('button', { name: 'Try again' }).click()
   // The press comes in the first frame in which an answer stands, with a real pointer held for a tap's
   // length: the answers have not stood still, so it answers nothing and says so.
   const answerOnShow = page.locator('[data-testid="needs-you-foot"] [data-option]:not([disabled])').first()
-  await pressIn(page, answerOnShow, 'fits')
+  await pressBy(page, answerOnShow)
   await expect(page.getByTestId('needs-you-refused'), 'the press inside the time says why nothing was sent').toContainText(
     /the sheet had just moved/
   )
+  expect(await formOf(page), "the sheet was in the form 'fits' when the press came").toBe('fits')
   expect(await answersGiven(page), 'a press inside the time answered nothing').toHaveLength(0)
   await expect(page.getByTestId('needs-you-sheet')).toHaveAttribute('data-settled', 'true')
   await pressIn(page, answerOnShow, 'fits')
@@ -1026,14 +1031,19 @@ const committing = (page: Page, rule: Rule) =>
     ? page.getByTestId('question-send')
     : page.locator('[data-testid="needs-you-foot"] [data-option]').last()
 
-/** The heights of the sheet's head and of its block, as the form's key reads them (their `offsetHeight`). */
+/**
+ * The heights of the sheet's head and of its block (their `offsetHeight`) and the room, as the form's key reads
+ * them: the room is the sheet's own height cap or the visual viewport's height, whichever is the smaller.
+ */
 const keyedHeights = (page: Page) =>
   page.evaluate(() => {
     const sheet = document.querySelector<HTMLElement>('.sheet')
     const head = sheet?.querySelector<HTMLElement>(':scope > .dialog-header')
     const block = sheet?.querySelector<HTMLElement>(':scope > .dialog-footer')
-    if (!head || !block) throw new Error('the sheet is not drawn')
-    return { head: head.offsetHeight, block: block.offsetHeight }
+    if (!sheet || !head || !block) throw new Error('the sheet is not drawn')
+    const cap = Number.parseFloat(getComputedStyle(sheet).maxHeight)
+    const seen = window.visualViewport?.height ?? window.innerHeight
+    return { head: head.offsetHeight, block: block.offsetHeight, room: Number.isFinite(cap) ? Math.min(cap, seen) : seen }
   })
 
 /**
@@ -1114,9 +1124,25 @@ async function walkOver(page: Page, rule: Rule, scale: number, disturbance: Dist
   if (opened.form === 'scrolls') {
     const answer = committing(page, rule)
     const needs: Record<string, Locator> =
-      rule === 'attention.pending_approval' ? { 'the sentence': page.getByTestId('approval-authority') } : {}
+      rule === 'attention.pending_approval'
+        ? {
+            'the sentence': page.getByTestId('approval-authority'),
+            'the other answer': page.locator('[data-testid="needs-you-foot"] [data-option]').first()
+          }
+        : {}
+    // What this branch shows: in the form that scrolls a finger reaches the answer only by a scroll, and the scroll
+    // itself starts the answers' time, so the press that follows it at once is refused. The banner's move ALONE is
+    // shown by the form that fits (the walk's other branch). The form is asserted and printed before the scroll,
+    // so that the press begins inside the settle time: after the scroll stand three calls (the press's reading of
+    // the answer, the pointer's move and its going down). The sheet is asserted to be in that form again after it.
+    await noteForm(page, 'scrolls')
     await bringIntoView(page, answer, needs)
-    await pressIn(page, answer, 'scrolls')
+    await pressBy(page, answer)
+    await expect(
+      page.getByTestId('needs-you-refused'),
+      'the press that follows the scroll at once is refused for the sheet that had just moved'
+    ).toContainText(/the sheet had just moved/)
+    expect(await formOf(page), "the sheet was in the form 'scrolls' when the press came").toBe('scrolls')
     hasty = { sent: await answersSent(page, rule), said: await page.getByTestId('needs-you-refused').count() }
   }
   // Looked at, not only measured: an approval with the banner above it, in the form the sheet opened in.
@@ -1290,9 +1316,12 @@ async function makeEveryRequestUnreadable(page: Page): Promise<void> {
 }
 
 // A request that cannot be read draws no answer, so the block under it is the block of the ended view: the head, the
-// block, the room, the text size and the openings are the same before and after Next request, and only the request
-// that the sheet holds differs. The form that the sheet takes for the second request counts the banner above it, and
-// it is not the form that the ended view left.
+// block and the room (the three members of the form's key that a walk can move, asserted below at each step) are the
+// same before and after Next request, and only the request that the sheet holds differs. The case changes neither
+// the text size (it stays at 100%) nor the sheet's openings (the sheet is opened once): that no other member of the
+// key differs is shown by the kill of row h2, which takes the held request out of the key and dies at the last
+// assertion. The form that the sheet takes for the second request counts the banner above it, and it is not the
+// form that the ended view left.
 test('an unreadable approval that opens over a banner after Next request counts it, where the ended view left another form, 390 wide at text 100%', async ({
   page
 }) => {
@@ -1323,10 +1352,13 @@ test('an unreadable approval that opens over a banner after Next request counts 
   )
   expect(opened.form, "the sheet opened in 'fits' before the request ended").toBe('fits')
   expect(ended.form, "the ended view left the form 'fits'").toBe('fits')
-  expect(endedHeights, "the block and the head of the ended view are those of the unreadable request").toEqual(openedHeights)
-  expect(overHeights, 'the block and the head after Next request are those of the ended view: only the request differs').toEqual(
-    endedHeights
+  expect(endedHeights, 'the block, the head and the room of the ended view are those of the unreadable request').toEqual(
+    openedHeights
   )
+  expect(
+    overHeights,
+    'the block, the head and the room after Next request are those of the ended view: only the request differs'
+  ).toEqual(endedHeights)
   expect(over.form, "the form after Next request counts the banner above the second request: 'scrolls', not the ended view's").toBe(
     'scrolls'
   )
@@ -1344,16 +1376,27 @@ test('answers that come back after their request ended and returned take no pres
   const answers = page.locator('[data-testid="needs-you-foot"] [data-option]')
   const answerOnShow = page.locator('[data-testid="needs-you-foot"] [data-option]:not([disabled])').first()
   await expect(answerOnShow, 'the request draws its answers while it is held').toBeVisible()
+  // The form is asserted and its figures printed before the trigger, so that the press begins inside the settle
+  // time: between the answers' first frame and the pointer's press stand three calls (the press's reading of the
+  // answer, the pointer's move and its going down). The sheet is asserted to be in that form again after the press.
+  await noteForm(page, 'fits')
   await endTheHeldRequest(page, 'attention.pending_approval')
   await expect(page.getByTestId('needs-you-ended')).toBeVisible({ timeout: READ_BOUND })
   await expect(answers, 'the ended view draws no answer').toHaveCount(0)
+  // The clock that the answers' going started has run out before the request comes back, so a refusal after the
+  // return can come only from the return.
+  await expect(page.getByTestId('needs-you-sheet'), "the answers' time has run out in the ended view").toHaveAttribute(
+    'data-settled',
+    'true'
+  )
   await bringBackTheHeldRequest(page)
   await readNow(page)
   // The press comes in the first frame in which an answer stands, with a real pointer held for a tap's length.
-  await pressIn(page, answerOnShow, 'fits')
+  await pressBy(page, answerOnShow)
   await expect(page.getByTestId('needs-you-refused'), 'the press inside the time says why nothing was sent').toContainText(
     /the sheet had just moved/
   )
+  expect(await formOf(page), "the sheet was in the form 'fits' when the press came").toBe('fits')
   expect(await answersGiven(page), 'a press inside the time answered nothing').toHaveLength(0)
   await expect(page.getByTestId('needs-you-sheet')).toHaveAttribute('data-settled', 'true')
   await pressIn(page, answerOnShow, 'fits')
