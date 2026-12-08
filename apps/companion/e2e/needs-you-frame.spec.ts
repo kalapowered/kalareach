@@ -10,7 +10,6 @@ import type { PendingResource } from '@kalareach/protocol'
 import { bringIntoView, formOf, noteForm, pressAnswer, pressBy, pressIn, spareOf } from './answer-press'
 import { PRESENTATION_DEADLINE } from './bounds'
 import { screenshotPath } from './evidence'
-import { keyboard } from './keyboard'
 import { defineSeenRoom, NOT_SCROLLED, type SeenRoom } from './seen-room'
 
 const SESSION_MAIN = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
@@ -1494,7 +1493,12 @@ test('a keyboard decides the form again: a question in fits at the largest text 
   await withSystemTextScale(page, LARGEST)
   await openSheet(page, { width: 390, height: 844 }, 'attention.pending_input')
   const opened = await lookOfBlock(page)
-  await keyboard(page, 400)
+  // The keyboard's measure is set as the question's other keyboard cases set it: the stand-in keyboard of the
+  // phone cases stands only while a text field has the focus, and no field of this sheet has it here.
+  await page.evaluate(() => {
+    document.documentElement.style.setProperty('--keyboard', '400px')
+  })
+  await expect(theSheet(page), 'the sheet knows the keyboard is up').toHaveAttribute('data-keyboard', 'up')
   expect(opened.form, "the sheet opens in 'fits' with no keyboard").toBe('fits')
   await expect(theSheet(page), 'the form is decided again with the keyboard up').toHaveAttribute('data-fit', 'scrolls', {
     timeout: READ_BOUND
