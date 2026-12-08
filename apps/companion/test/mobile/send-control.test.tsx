@@ -168,6 +168,28 @@ describe('Send and Stop, which stand in one place', () => {
     expect(seen.sent).toEqual(['send'])
   })
 
+  it('keeps the settle time of a change after the mount through a letter that the person typed on the Send that stands', () => {
+    vi.useFakeTimers({ toFake: ['performance'] })
+    const seen = calls()
+    const view = render(<Harness empty calls={seen} />)
+    act(() => {
+      vi.advanceTimersByTime(2000)
+    })
+    // The place goes to Send for a reason that is not a letter (the host's answer), and a letter follows.
+    view.rerender(<Harness empty={false} calls={seen} />)
+    view.rerender(<Harness empty={false} typing calls={seen} />)
+    act(() => {
+      vi.advanceTimersByTime(100)
+    })
+    tap(screen.getByRole('button', { name: 'Send' }))
+    expect(seen.sent).toEqual([])
+    act(() => {
+      vi.advanceTimersByTime(SETTLE_MS)
+    })
+    tap(screen.getByRole('button', { name: 'Send' }))
+    expect(seen.sent).toEqual(['send'])
+  })
+
   it('clears the mark of a typed letter at the drawing that shows it, so a draft that arrives in the same task settles', () => {
     vi.useFakeTimers({ toFake: ['performance'] })
     const seen = calls()

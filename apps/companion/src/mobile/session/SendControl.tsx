@@ -192,7 +192,8 @@ export function SendControl({
   // place at the mount (another session, a new opening, the way back from the terminal view): a second tap
   // of a double tap that crosses the mount is dropped as it is at any other change. One kind of drawing has
   // no settle: a letter that the person wrote in the field, which is their own act (a 'y' and a tap on
-  // Send send), whether it made Send take the place or Send stood already. Send appearing because a draft
+  // Send send), whether it made Send take the place or Send stood since the mount (a Send that took the
+  // place at a later change keeps its settle through a letter). Send appearing because a draft
   // or a file arrived from elsewhere settles as any other change does, so a press meant for Stop sends no
   // text that the person did not write here.
   const [mounted] = useState(() => performance.now())
@@ -212,7 +213,8 @@ export function SendControl({
       const held = pressed.read()
       if (held !== null && held.by === 'key') pressed.write(null)
       onDropped(null)
-    } else if (typed && role === 'send') {
+    } else if (typed && role === 'send' && took.current.at === mounted) {
+      // A letter on a Send that has stood since the mount ends the quiet time of the mount alone.
       took.current = { role, at: Number.NEGATIVE_INFINITY }
     }
   })
