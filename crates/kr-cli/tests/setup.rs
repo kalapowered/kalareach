@@ -72,6 +72,11 @@ struct Stand {
     account: Vec<Ran>,
     /// How many times `kr account show --json` was read.
     account_reads: Cell<usize>,
+    /// The reading from which every read of `kr account show --json` hangs: it takes all the time
+    /// it is given on the stand-in's clock, and fails at the end of it.
+    account_hangs_from: usize,
+    /// The time each read of `kr account show --json` was given.
+    account_bounds: RefCell<Vec<Duration>>,
     /// The clock the stand-in gives the steps: where it started, and what the steps waited since.
     started: Instant,
     waited: Cell<Duration>,
@@ -105,6 +110,8 @@ impl Stand {
             enable: None,
             account: Vec::new(),
             account_reads: Cell::new(0),
+            account_hangs_from: usize::MAX,
+            account_bounds: RefCell::new(Vec::new()),
             started: Instant::now(),
             waited: Cell::new(Duration::ZERO),
             waits: Cell::new(0),
@@ -117,9 +124,20 @@ impl Stand {
         self
     }
 
+    /// A stand-in whose reads of `kr account show --json` hang from the `read`th on.
+    fn account_hanging_from(mut self, read: usize) -> Self {
+        self.account_hangs_from = read;
+        self
+    }
+
     /// How many times `kr account show --json` was read.
     fn account_reads(&self) -> usize {
         self.account_reads.get()
+    }
+
+    /// The time each read of `kr account show --json` was given, in order.
+    fn account_bounds(&self) -> Vec<Duration> {
+        self.account_bounds.borrow().clone()
     }
 
     /// How long the steps waited on the stand-in's clock.
@@ -289,7 +307,7 @@ impl Surface for Stand {
         }
     }
 
-    fn invoke(&self, call: &Call) -> Ran {
+    fn invoke_within(&self, call: &Call, bound: Duration) -> Ran {
         self.events.borrow_mut().push(Event::Ran(call.clone()));
         let status = matches!(
             call,
@@ -406,6 +424,12 @@ impl Surface for Stand {
                 // here and fails the case at what it observed.
                 if read >= 400 {
                     return account_document("signed_out");
+                }
+                self.account_bounds.borrow_mut().push(bound);
+                // A read that hangs takes all the time it is given, and fails at the end of it.
+                if read >= self.account_hangs_from {
+                    self.waited.set(self.waited.get() + bound);
+                    return Ran::default();
                 }
                 match self.account.get(read).or_else(|| self.account.last()) {
                     Some(answer) => answer.clone(),
@@ -2753,7 +2777,8 @@ fn the_wait_for_the_sign_in_ends_when_it_stands_and_at_its_bound_when_it_does_no
         assert!(words.contains(needle), "{needle}: {words}");
     }
     assert_eq!(stand.waited(), Duration::from_secs(300));
-    assert_eq!(stand.account_reads(), 1 + 151);
+    // A read every two seconds from the start, and none where the five minutes are spent.
+    assert_eq!(stand.account_reads(), 1 + 150);
     assert!(
         matches!(outcome(&results, Step::Pair), Outcome::Done),
         "the pairing follows"
@@ -2797,6 +2822,38 @@ fn the_wait_for_the_sign_in_ends_when_it_stands_and_at_its_bound_when_it_does_no
     );
     assert_eq!(stand.account_reads(), 1);
     assert_eq!(stand.waited(), Duration::ZERO);
+}
+
+#[test]
+fn a_read_in_the_wait_gets_only_the_time_that_is_left_so_the_wait_ends_at_its_bound() {
+    let world = World::new();
+    // Every read of the wait takes all the time it is given. One read may take two minutes, and
+    // the wait still ends at its five minutes: the last read gets only what is left.
+    let stand = Stand::new(Answers::Always(true))
+        .account_says(vec![account_document("signed_out")])
+        .account_hanging_from(1);
+    let results = execute(
+        &world.with_everything(),
+        &asking(),
+        &stand,
+        &mut Record::default(),
+    );
+    assert!(matches!(
+        outcome(&results, Step::Account),
+        Outcome::Pending(_)
+    ));
+    let bounds = stand.account_bounds();
+    let minutes = |count: u64| Duration::from_secs(count * 60);
+    assert!(
+        bounds[1..].iter().all(|bound| *bound <= minutes(2)),
+        "no read gets more than its own limit: {bounds:?}"
+    );
+    assert_eq!(
+        bounds.last().copied(),
+        Some(Duration::from_secs(56)),
+        "the last read gets what is left: {bounds:?}"
+    );
+    assert_eq!(stand.waited(), minutes(5), "the wait ends at its bound");
 }
 
 #[test]
