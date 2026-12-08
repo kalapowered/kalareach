@@ -260,6 +260,8 @@ struct Seen {
     /// How many of the writes that begin from now on fail.
     failing: usize,
     ended: Vec<Vec<u8>>,
+    /// The name of the thread that made each write, in the order the writes began.
+    writers: Vec<Option<String>>,
 }
 
 impl RecordingStore {
@@ -293,6 +295,11 @@ impl RecordingStore {
         self.seen.lock().expect("the store").started
     }
 
+    /// The name of the thread that made each write, in the order the writes began.
+    fn writers(&self) -> Vec<Option<String>> {
+        self.seen.lock().expect("the store").writers.clone()
+    }
+
     /// Makes the next `count` writes that begin fail, as a full disk does.
     fn fail_next(&self, count: usize) {
         self.seen.lock().expect("the store").failing = count;
@@ -313,7 +320,11 @@ impl RecordingStore {
 impl Store for RecordingStore {
     fn write(&self, _path: &Path, bytes: &[u8]) -> Result<(), String> {
         {
-            self.seen.lock().expect("the store").started += 1;
+            let mut seen = self.seen.lock().expect("the store");
+            seen.started += 1;
+            seen.writers
+                .push(std::thread::current().name().map(str::to_owned));
+            drop(seen);
             self.changed.notify_all();
         }
         self.gate.wait();
@@ -1391,13 +1402,17 @@ fn the_oldest_create_in_flight_goes_where_the_set_is_full() {
     let directory = tempfile::tempdir().expect("a directory");
     let restore = Restore::open(directory.path().join(RESTORE_FILE), seams(&probe, &clock));
 
-    // The set holds MOST_EARLY creates. One more marks, and the one marked first goes.
-    for number in 1..=u32::try_from(MOST_EARLY).expect("a small count") + 1 {
+    // The set holds MOST_EARLY creates. One more marks, and the one marked first goes. The marks
+    // are made from the largest id to the smallest, so that the oldest mark is the largest id and
+    // the newest the smallest: a set that drops the smallest id, or the first in its order, drops
+    // another create than the oldest.
+    let most = u32::try_from(MOST_EARLY).expect("a small count");
+    for number in (1..=most + 1).rev() {
         restore.expecting(session_numbered(number));
     }
     assert_eq!(restore.shared.lock().early.len(), MOST_EARLY);
-    let first = session_numbered(1);
-    let last = session_numbered(u32::try_from(MOST_EARLY).expect("a small count") + 1);
+    let first = session_numbered(most + 1);
+    let last = session_numbered(1);
 
     // A close of the oldest is not held, and its entry is made; a close of the newest is held.
     restore.closed(first, ClosureReason::CloseRequested, 100);
@@ -1576,6 +1591,29 @@ fn a_write_that_the_disk_holds_delays_no_path_that_changes_the_list() {
 }
 
 #[test]
+fn every_write_is_made_by_the_lists_own_writer_thread() {
+    let (probe, clock) = (Arc::new(FakeProbe::default()), TestClock::at(1_000));
+    // A store that answers at once: no case here depends on a held write, so a path that wrote on
+    // the caller's thread would still return, and only the thread's name tells.
+    let store = RecordingStore::open();
+    let restore = Restore::open(PathBuf::from("unused"), seams_on(&store, &probe, &clock));
+    restore.created(session(1), Some("relative/dir"));
+    restore.closed(session(1), ClosureReason::RootExit, 700);
+    restore.begin_boot(&boot(1), &BTreeSet::new());
+    restore.sweep();
+    written(&restore);
+
+    let writers = store.writers();
+    assert!(!writers.is_empty(), "control: the changes were written");
+    assert!(
+        writers
+            .iter()
+            .all(|name| name.as_deref() == Some("kr-restore-writer")),
+        "a write was made on another thread than the writer's: {writers:?}"
+    );
+}
+
+#[test]
 fn a_later_snapshot_is_written_last_and_one_it_overtook_is_never_written() {
     let (probe, clock) = (Arc::new(FakeProbe::default()), TestClock::at(1_000));
     let store = RecordingStore::held();
@@ -1703,8 +1741,20 @@ fn a_write_that_fails_is_tried_again_until_the_file_holds_the_boots_freeze() {
     // The disk refuses the freeze three times and then takes it.
     store.fail_next(3);
     restore.begin_boot(&boot(2), &BTreeSet::new());
+    // The writer tries again until the disk takes the freeze: wait, to a bound, for that write,
+    // so that every try has been made before the lines are counted.
+    for _ in 0..5_000 {
+        if store.lists().len() == ended + 1 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
     let said = restore.shared.outbox.wait_said(2, Duration::from_secs(20));
-    assert_eq!(said.len(), 2, "the failures and the mend");
+    assert_eq!(
+        said.len(),
+        2,
+        "a run of three failures and its mend is said twice, not once for each try"
+    );
 
     assert_eq!(store.started(), started + 4, "three refused tries and one");
     let lists = store.lists();
@@ -1724,11 +1774,6 @@ fn a_write_that_fails_is_tried_again_until_the_file_holds_the_boots_freeze() {
     assert!(
         said[0].contains("the disk is full"),
         "the first failure says why"
-    );
-    assert_eq!(
-        restore.shared.outbox.wait_said(2, Duration::ZERO).len(),
-        2,
-        "a run of three failures and its mend is said twice, not once for each try"
     );
 }
 

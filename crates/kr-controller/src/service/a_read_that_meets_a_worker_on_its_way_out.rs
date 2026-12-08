@@ -1445,18 +1445,25 @@ async fn replaced(world: Silent, descriptor: bool) -> Silent {
 /// had stopped waiting for the report does: nothing has read the worker since, and the
 /// reservation the create made is the registry's record of it.
 pub(super) async fn reported_late(script: &Arc<Scripted>) -> Silent {
-    reported(script, true).await
+    reported(script, true, "/").await
+}
+
+/// The same daemon and report as [`reported_late`], for a create that asked for the folder `cwd`.
+#[cfg(unix)]
+pub(super) async fn reported_late_in(script: &Arc<Scripted>, cwd: &str) -> Silent {
+    reported(script, true, cwd).await
 }
 
 /// The same daemon stopped part way through recording the worker's report: the registry holds the
 /// worker's row and its descriptor is published, as they are before a daemon admits the worker,
 /// and the daemon never reached the worker. They are all a daemon that starts has to go by.
 pub(super) async fn recorded_unreached(script: &Arc<Scripted>) -> Silent {
-    reported(script, false).await
+    reported(script, false, "/").await
 }
 
-/// A daemon the scripted worker reported to, which admitted the worker or stopped just before.
-async fn reported(script: &Arc<Scripted>, admitted: bool) -> Silent {
+/// A daemon the scripted worker reported to, which admitted the worker or stopped just before. The
+/// create it answers asked for the folder `cwd`.
+async fn reported(script: &Arc<Scripted>, admitted: bool, cwd: &str) -> Silent {
     let temp = kr_ipc::testing::TempHost::create();
     let environment = temp.environment();
     let environment_id = temp.environment_id();
@@ -1470,7 +1477,7 @@ async fn reported(script: &Arc<Scripted>, admitted: bool) -> Silent {
             presentation: kr_protocol::session::Presentation::Invisible,
             shell: Nullable::null(),
             shell_mode: kr_protocol::session::ShellMode::NativeCompat,
-            cwd: Nullable::some("/".to_owned()),
+            cwd: Nullable::some(cwd.to_owned()),
             dimensions: Nullable::null(),
             worker_profile: WorkerProfile::HeadlessUser,
             environment_snapshot: Vec::new(),

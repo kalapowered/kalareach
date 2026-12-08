@@ -17,29 +17,44 @@ async fn a_worker_that_reports_after_its_create_gave_up_has_its_session_listed_w
     use std::sync::Arc;
     use std::time::Duration;
 
-    use super::a_read_that_meets_a_worker_on_its_way_out::{Scripted, reported_late};
+    use super::a_read_that_meets_a_worker_on_its_way_out::{Scripted, reported_late_in};
 
+    // A folder other than the one a create with no folder gets, so that the entry's folder can only
+    // come from the recorded create.
+    let directory = tempfile::tempdir().expect("a directory");
+    let real = std::fs::canonicalize(directory.path()).expect("the folder's real path");
+    let asked = real.to_str().expect("a text path").to_owned();
     let script = Scripted::new();
-    let world = reported_late(&script).await;
+    let world = reported_late_in(&script, &asked).await;
     let controller = Arc::clone(&world.controller);
 
-    // The folder is read on a thread of the list's own: wait, to a bound, until it has answered.
-    let mut listed = Vec::new();
-    for _ in 0..5_000 {
-        listed = controller.restore.entries();
-        if controller.restore.live_threads() == 0 && !listed.is_empty() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(1)).await;
-    }
-
+    // The entry stands as soon as the report is recorded, with the path that was asked for.
+    let listed = controller.restore.entries();
     assert_eq!(listed.len(), 1, "the reported session has an entry");
     assert_eq!(listed[0].session_id, world.session_id);
     assert_eq!(
         listed[0].folder.as_ref().map(|folder| folder.path.as_str()),
-        Some("/"),
+        Some(asked.as_str()),
         "the entry holds the folder that the recorded create asked for"
     );
+
+    // The folder is read on a thread of the list's own: wait, to a bound, until it has answered.
+    for _ in 0..5_000 {
+        if controller.restore.live_threads() == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    let read = controller.restore.entries()[0]
+        .folder
+        .clone()
+        .expect("the entry has a folder");
+    assert_eq!(
+        std::path::Path::new(&read.path),
+        real,
+        "the look gives the folder's real path"
+    );
+    assert!(read.file_id.is_some(), "and the number the folder has");
     world.serving.abort();
 }
 

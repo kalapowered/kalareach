@@ -6901,7 +6901,13 @@ async fn a_create_session_node_creates_a_session_that_outlives_its_node() {
 /// The sessions on the restore list, from the file the daemon keeps it in once the daemon's writer
 /// has written every change made so far.
 async fn restore_listed(host: &Host) -> Vec<kr_protocol::ids::SessionId> {
-    host.controller.restore_settled().await;
+    // A bound that fails the case: a disk that holds a write must not stop the suite.
+    tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        host.controller.restore_settled(),
+    )
+    .await
+    .expect("the restore list's file did not settle");
     let path = host
         ._temp
         .environment()

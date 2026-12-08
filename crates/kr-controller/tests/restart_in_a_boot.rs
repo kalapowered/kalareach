@@ -337,6 +337,14 @@ async fn a_restart_in_the_boot_closes_a_worker_of_an_earlier_boot_as_the_hosts_r
     host.stop().await;
 }
 
+/// Waits until the restore list's file holds every change made so far, and fails the case at a
+/// bound: a disk that holds a write, or a daemon that never ends one, must not stop the suite.
+async fn restore_settled(host: &Host) {
+    tokio::time::timeout(PATIENCE, host.controller().restore_settled())
+        .await
+        .expect("the restore list's file did not settle");
+}
+
 fn restore_list(environment: &kr_ipc::paths::EnvironmentPaths) -> kr_controller::restore::List {
     let bytes = kr_ipc::paths::read_owner_only_file(
         &environment
@@ -406,7 +414,7 @@ async fn a_start_in_a_new_boot_freezes_the_list_once_and_after_the_closures() {
 
     let settings = stopped.settings().clone();
     let host = stopped.start(settings.clone()).await;
-    host.controller().restore_settled().await;
+    restore_settled(&host).await;
     let after_the_closures = restore_list(&environment);
     assert_eq!(after_the_closures.boot, Some(here.clone()));
     let offered: Vec<_> = after_the_closures
@@ -447,7 +455,7 @@ async fn a_start_in_a_new_boot_freezes_the_list_once_and_after_the_closures() {
     )
     .expect("the list is written");
     let host = stopped.start(settings).await;
-    host.controller().restore_settled().await;
+    restore_settled(&host).await;
     let again = restore_list(&environment);
     let state_of_each: Vec<_> = again
         .entries
@@ -554,7 +562,7 @@ async fn start_with_no_usable_boot_record(
 
     let settings = stopped.settings().clone();
     let host = stopped.start(settings).await;
-    host.controller().restore_settled().await;
+    restore_settled(&host).await;
     let after = restore_list(&environment);
     host.stop().await;
     (after, gone, worker.session_id)
@@ -671,7 +679,7 @@ async fn a_closure_that_the_registry_holds_and_the_list_lacks_is_applied_before_
 
     let settings = stopped.settings().clone();
     let host = stopped.start(settings).await;
-    host.controller().restore_settled().await;
+    restore_settled(&host).await;
     let after = restore_list(&environment);
     assert_eq!(
         states_of(&after),
