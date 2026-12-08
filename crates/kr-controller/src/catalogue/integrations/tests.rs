@@ -386,6 +386,7 @@ fn the_doctor_reports_each_integration_and_its_resolution() {
         reason: kr_protocol::catalogue::PluginLeftOutReason::Disabled,
         detail: "kalareach/left at 00 is installed and disabled".to_owned(),
         tester_not_trusted: false,
+        index_unread: false,
     };
     let reports = report(
         Some(&reading),
