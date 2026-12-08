@@ -387,7 +387,7 @@ fn repair(documents: &Documents) {
 }
 
 /// Two enrolments that this build honours, each holding one release of the package: `official`,
-/// the tester catalogue, and `hand-made`, the owner's own under the same root.
+/// the tester catalogue, and `hand-made`, the owner's own under a root of its own.
 struct Mixed {
     catalogue: Catalogue,
     official: RepositoryId,
@@ -439,7 +439,13 @@ async fn mixed_store(home: &std::path::Path, installed_from_official: bool) -> M
                 PluginCapability::DeclarativePresentation,
                 PluginCapability::BrokerSemanticEvents,
             ],
-            keys: Some(generation.keys()),
+            // A root that names a key of the tester set is the tester catalogue's, and its sync is
+            // refused: this root names keys of its own. The tester catalogue holds the package's
+            // publisher, which no other root may hold: this root is a later one that the tester
+            // root's keys signed over, as a rotation is, so it is the same lineage.
+            keys: None,
+            root_version: 2,
+            previous_keys: Some(generation.keys()),
             ..GenerationSpec::default()
         },
     )
