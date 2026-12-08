@@ -32,7 +32,10 @@
 //! A host that runs as the superuser writes no list. The file is read with the owner-checked
 //! reader, with every field named, and written by a durable replacement. A file that fails the
 //! reader or the layout is not used: the daemon starts with an empty list and keeps the reason in
-//! [`Restore::notice`].
+//! [`Restore::notice`]. Where the file's version or a member is unknown to this release (a newer
+//! release wrote it) the file stays as it is: nothing is written while it stands, the list is empty
+//! in memory, a restore is offered nothing, and the notice says why. Bytes that are no list at all
+//! are replaced by the first write.
 //!
 //! **No call that changes the list waits for the disk.** A change is made in memory, and a snapshot
 //! of the whole list goes to one writer thread that the list owns (see the outbox): the snapshot is
@@ -62,7 +65,7 @@ use kr_worker::privacy::KeptExplicitly;
 
 pub use folder::{Answer, Asked, Look, Probe, SystemProbe, Threads};
 pub use outbox::{Store, SystemStore};
-pub use record::{Entry, Folder, List, MAX_ENTRIES, MAX_PATH_BYTES, State};
+pub use record::{Entry, Folder, List, MAX_ENTRIES, MAX_PATH_BYTES, Refused, State};
 
 use outbox::Outbox;
 
@@ -209,7 +212,9 @@ pub struct Restore {
 /// What a thread that outlives a call holds: the list in memory and the way to the writer. It
 /// writes no file itself.
 struct Shared {
-    root: bool,
+    /// Whether this list writes its file: not the superuser's, and not one that stands on a file
+    /// of a newer release.
+    writes: bool,
     clock: Arc<dyn Clock>,
     inner: Mutex<Inner>,
     outbox: Arc<Outbox>,
@@ -238,24 +243,38 @@ impl Restore {
     /// Opens the list at `path`, or an empty list where there is none or it cannot be used.
     #[must_use]
     pub fn open(path: PathBuf, seams: Seams) -> Self {
-        let (list, refused) = if seams.root {
-            (List::empty(), None)
+        // `stands`: a file that a newer release may have written is left as it is, and nothing is
+        // written while it stands.
+        let (list, refused, stands) = if seams.root {
+            (List::empty(), None, false)
         } else {
             match kr_ipc::paths::read_owner_only_file(&path, record::FILE_LIMIT) {
-                Ok(None) => (List::empty(), None),
+                Ok(None) => (List::empty(), None, false),
                 Ok(Some(bytes)) => match List::parse(&bytes) {
-                    Ok(list) => (list, None),
-                    Err(reason) => (
+                    Ok(list) => (list, None, false),
+                    Err(refused) if refused.newer => (
                         List::empty(),
-                        Some(format!("the restore list was not used: {reason}")),
+                        Some(format!(
+                            "the restore list is of a newer release and is left as it is, with \
+                             nothing written while it stands: {}",
+                            refused.reason
+                        )),
+                        true,
+                    ),
+                    Err(refused) => (
+                        List::empty(),
+                        Some(format!("the restore list was not used: {}", refused.reason)),
+                        false,
                     ),
                 },
                 Err(error) => (
                     List::empty(),
                     Some(format!("the restore list was not used: {error}")),
+                    false,
                 ),
             }
         };
+        let writes = !seams.root && !stands;
         // An entry that closed before this daemon started has its ten minutes counted from here:
         // what fell due while no daemon ran is due now, and the first sweep takes it.
         let grace_ends = list
@@ -270,18 +289,15 @@ impl Restore {
             })
             .collect();
         let outbox = Arc::new(Outbox::new(path, seams.store));
-        // The superuser's host writes no list, so it has no writer.
-        let writer = if seams.root {
-            None
-        } else {
-            start_writer(&outbox)
-        };
+        // The superuser's host writes no list, and neither does a host that keeps a newer
+        // release's file as it is, so neither has a writer.
+        let writer = if writes { start_writer(&outbox) } else { None };
         Self {
             probe: seams.probe,
             threads: Threads::new(seams.most_threads),
             read_bound_ms: seams.read_bound_ms,
             shared: Arc::new(Shared {
-                root: seams.root,
+                writes,
                 clock: seams.clock,
                 inner: Mutex::new(Inner {
                     list,
@@ -563,7 +579,7 @@ impl Shared {
     /// Takes the list as it is, under the list's lock, and hands it to the writer. It encodes
     /// memory and puts a snapshot in the outbox: it never waits for the disk.
     fn snapshot(&self, inner: &mut Inner) {
-        if self.root {
+        if !self.writes {
             return;
         }
         match inner.list.encode() {

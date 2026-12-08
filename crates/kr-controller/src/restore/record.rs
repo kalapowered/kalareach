@@ -97,6 +97,17 @@ pub struct Entry {
     pub offered_at_ms: Option<u64>,
 }
 
+/// Why a file was not used as a list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refused {
+    /// Whether the file's version or one of its members is unknown to this release, so that a
+    /// newer release may have written it. Such a file is left as it is and nothing is written
+    /// while it stands; a file that is no list at all is replaced.
+    pub newer: bool,
+    /// What is wrong with it.
+    pub reason: String,
+}
+
 /// The whole file.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -129,27 +140,61 @@ impl List {
     ///
     /// Returns what is wrong when the bytes are not a list this host wrote: an unknown field, a
     /// version it does not know, too many entries, a session twice, or a path it does not keep.
-    pub fn parse(bytes: &[u8]) -> Result<Self, String> {
+    /// A version or a member that this release does not know is marked: a newer release may have
+    /// written it, and the file is then left as it is.
+    pub fn parse(bytes: &[u8]) -> Result<Self, Refused> {
+        let unusable = |reason: String| Refused {
+            newer: false,
+            reason,
+        };
         if bytes.len() as u64 > FILE_LIMIT {
-            return Err("the file is larger than a list this host writes".to_owned());
+            return Err(unusable(
+                "the file is larger than a list this host writes".to_owned(),
+            ));
         }
-        let list: Self = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+        let list: Self = match serde_json::from_slice(bytes) {
+            Ok(list) => list,
+            Err(error) => {
+                let message = error.to_string();
+                // The message of a member that no field of the layout names (serde's own wording).
+                let unknown_member =
+                    message.starts_with("unknown field") || message.starts_with("unknown variant");
+                // Only bytes that carry a version are a list of some release.
+                let version = serde_json::from_slice::<serde_json::Value>(bytes)
+                    .ok()
+                    .and_then(|value| value.get("version")?.as_u64());
+                return Err(Refused {
+                    newer: version
+                        .is_some_and(|version| unknown_member || version != u64::from(VERSION)),
+                    reason: message,
+                });
+            }
+        };
         if list.version != VERSION {
-            return Err(format!("the file has version {}", list.version));
+            return Err(Refused {
+                newer: true,
+                reason: format!("the file has version {}", list.version),
+            });
         }
         if list.entries.len() > MAX_ENTRIES {
-            return Err("the file has more entries than a list holds".to_owned());
+            return Err(unusable(
+                "the file has more entries than a list holds".to_owned(),
+            ));
         }
         let mut seen = std::collections::BTreeSet::new();
         for entry in &list.entries {
             if !seen.insert(entry.session_id) {
-                return Err("a session is on the list twice".to_owned());
+                return Err(unusable("a session is on the list twice".to_owned()));
             }
             if entry.folder.as_ref().is_some_and(|folder| !folder.valid()) {
-                return Err("an entry has a folder that this host would not keep".to_owned());
+                return Err(unusable(
+                    "an entry has a folder that this host would not keep".to_owned(),
+                ));
             }
             if entry.order >= list.next_order {
-                return Err("an entry is past the order the list has reached".to_owned());
+                return Err(unusable(
+                    "an entry is past the order the list has reached".to_owned(),
+                ));
             }
         }
         Ok(list)

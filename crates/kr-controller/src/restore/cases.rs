@@ -481,6 +481,85 @@ fn an_unknown_field_and_an_over_long_record_are_refused_and_the_list_starts_empt
 }
 
 #[test]
+fn a_list_of_a_newer_release_is_never_written_over() {
+    let (probe, clock) = (Arc::new(FakeProbe::default()), TestClock::at(1_000_000));
+    let directory = tempfile::tempdir().expect("a directory");
+    let path = directory.path().join(RESTORE_FILE);
+    let good = list_of(Some(boot(1)), vec![entry(1, 0, State::Offered)]);
+
+    // A newer release's file: one has a version that this release does not know, one a member at
+    // the top, and one a member in an entry.
+    let mut other_version = serde_json::to_value(&good).expect("a value");
+    other_version["version"] = serde_json::json!(2);
+    let mut top_member = serde_json::to_value(&good).expect("a value");
+    top_member["attempts"] = serde_json::json!(3);
+    let mut entry_member = serde_json::to_value(&good).expect("a value");
+    entry_member["entries"][0]["attempts"] = serde_json::json!(3);
+
+    for (what, value) in [
+        ("a version this release does not know", other_version),
+        ("a member at the top", top_member),
+        ("a member in an entry", entry_member),
+    ] {
+        let kept = value.to_string().into_bytes();
+        kr_ipc::paths::write_owner_only_file(&path, &kept).expect("write");
+        let store = RecordingStore::open();
+        let restore = Arc::new(Restore::open(
+            path.clone(),
+            seams_on(&store, &probe, &clock),
+        ));
+        assert!(
+            restore
+                .notice()
+                .is_some_and(|notice| notice.contains("newer release")),
+            "{what}: the notice says why"
+        );
+
+        // A start, a create and a close.
+        restore.begin_boot(&boot(2), &BTreeSet::new());
+        restore.created(session(5), Some("/work"));
+        settled(&restore);
+        restore.closed(session(5), ClosureReason::RootExit, clock.now_ms());
+        restore.closed(session(6), ClosureReason::CloseRequested, clock.now_ms());
+        restore.sweep();
+        written(&restore);
+        assert_eq!(
+            store.started(),
+            0,
+            "{what}: no write was begun while the file stands"
+        );
+        assert_eq!(
+            std::fs::read(&path).expect("the file"),
+            kept,
+            "{what}: the file's bytes are as the newer release left them"
+        );
+        assert!(
+            restore.offer().is_empty(),
+            "{what}: a restore is offered nothing"
+        );
+        assert!(
+            restore
+                .notice()
+                .is_some_and(|notice| notice.contains("newer release")),
+            "{what}: the notice stands after the start, the create and the close"
+        );
+    }
+
+    // Control: bytes that are no list at all are replaced by the first write, as before.
+    kr_ipc::paths::write_owner_only_file(&path, b"not a list").expect("bytes");
+    let restore = Arc::new(Restore::open(path.clone(), seams(&probe, &clock)));
+    assert!(restore.notice().is_some());
+    restore.created(session(7), Some("/work"));
+    settled(&restore);
+    written(&restore);
+    let replaced = std::fs::read(&path).expect("the file");
+    assert!(
+        List::parse(&replaced).is_ok(),
+        "bytes that are no list are replaced by a list"
+    );
+}
+
+#[test]
 fn a_requested_close_removes_the_entry_at_once_and_another_close_keeps_it_for_ten_minutes() {
     let (probe, clock) = (Arc::new(FakeProbe::default()), TestClock::at(1_000_000));
     let directory = tempfile::tempdir().expect("a directory");

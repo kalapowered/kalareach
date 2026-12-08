@@ -67,6 +67,11 @@ The file is owner-only and replaced durably. The host reads it with the owner-ch
 refuses a file that another account can read or write, a field it does not know, an over-long file
 and a path it does not keep. In each case the host starts with an empty list and says why.
 
+A file with a version or a member that this release does not know may come from a newer release. The
+host leaves such a file as it is: the list stays empty in memory, nothing is written while that file
+stands, a restore is offered nothing, and the reason is given as the notice. Bytes that are no list
+at all are replaced by the first write.
+
 No change to the list waits for the disk. The host changes the list in memory, and one writer thread
 writes the newest state to the file with no lock held; a state that a newer one overtakes before the
 writer takes it is never written. When the host stops, the writer writes the newest state and ends
