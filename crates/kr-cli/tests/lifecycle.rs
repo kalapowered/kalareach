@@ -1546,6 +1546,8 @@ struct Window {
     /// The terminal pair, held open for as long as the window is.
     _terminal: portable_pty::PtyPair,
     shell: Box<dyn portable_pty::Child + Send + Sync>,
+    /// The shell was ended through its handle and reaped: nothing signals it again.
+    shell_ended: bool,
     screen: Screen,
     keys: terminal::Keys,
 }
@@ -1603,6 +1605,7 @@ impl Window {
             Self {
                 _terminal: terminal,
                 shell,
+                shell_ended: false,
                 screen,
                 keys,
             },
@@ -1628,16 +1631,44 @@ impl Window {
     /// Waits for the window's shell to print `marker` and an exit status after `mark`, and returns
     /// the status.
     fn exit_status_after(&self, mark: usize, marker: &str, what: &str) -> i32 {
-        until(what, || {
-            let text = String::from_utf8_lossy(&self.screen.since(mark)).into_owned();
-            let rest = &text[text.find(marker)? + marker.len()..];
-            let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-            // Only once the line is whole: a status is followed by the end of its line.
-            rest[digits.len()..]
-                .starts_with(['\r', '\n'])
-                .then(|| digits.parse().ok())
-                .flatten()
-        })
+        until(what, || self.status_shown_after(mark, marker))
+    }
+
+    /// The status that the window's shell has printed after `marker` since `mark`, if the line that
+    /// holds it is whole. It waits for nothing.
+    fn status_shown_after(&self, mark: usize, marker: &str) -> Option<i32> {
+        let text = String::from_utf8_lossy(&self.screen.since(mark)).into_owned();
+        let rest = &text[text.find(marker)? + marker.len()..];
+        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        // Only once the line is whole: a status is followed by the end of its line.
+        rest[digits.len()..]
+            .starts_with(['\r', '\n'])
+            .then(|| digits.parse().ok())
+            .flatten()
+    }
+
+    /// Waits up to `bound` for `marker` to be sent to the terminal, and says whether it was.
+    fn shows_within(&self, marker: &[u8], bound: Duration) -> bool {
+        let started = Instant::now();
+        loop {
+            if self.screen.contains_since(0, marker) {
+                return true;
+            }
+            if started.elapsed() >= bound {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Ends the window's shell through its own handle and reaps it, once. The shell is the case's
+    /// own child, and nothing else is signalled.
+    fn end_the_shell(&mut self) {
+        if !self.shell_ended {
+            self.shell_ended = true;
+            let _ = self.shell.kill();
+            let _ = self.shell.wait();
+        }
     }
 
     /// Waits for the attachment in this window to end after `mark`, and requires the status it
@@ -1777,8 +1808,7 @@ impl Window {
 
 impl Drop for Window {
     fn drop(&mut self) {
-        let _ = self.shell.kill();
-        let _ = self.shell.wait();
+        self.end_the_shell();
     }
 }
 
@@ -5045,6 +5075,10 @@ const A_BARE_LINE_IS_REFUSED: &str = "the command line is not one this command t
 /// and a refusal of `kr new` does not.
 const THE_PARSERS_HINT: &str = "try '--help'";
 
+/// How long the line that runs in the background of the window's terminal has to end. A line that
+/// is refused ends at once; a faulty one can stop at its first read of the terminal.
+const A_LINE_IN_THE_BACKGROUND_ENDS_WITHIN: Duration = Duration::from_secs(60);
+
 /// A loopback address that only counts what asks it, for the case that must see whether the
 /// update pointer is asked. It ends with the case, and no wait of it outlasts two minutes.
 struct Counted {
@@ -5186,7 +5220,10 @@ fn shown_between(shown: &str, after: Option<&str>, marker: &str) -> String {
 /// `kr` typed alone where standard input, standard output and standard error are not all terminals
 /// starts nothing and makes nothing: it is a line that lacks a command, so it says so in the
 /// parser's own words and exits with the parser's status, and the update notice does not follow it.
-/// `kr --json` alone, at a terminal, is refused the same way.
+/// `kr --json` alone, at a terminal, is refused the same way, and so is a bare `kr` in the
+/// background of its terminal: the window's shell starts it under job control (`set -m`, then `&`
+/// and `wait`), so that it keeps the terminal as its input and another process group holds the
+/// terminal's foreground.
 ///
 /// Each line says the parser's words between its own marker and the one before it, and the world's
 /// folders are compared, name by name and byte by byte, before any status is read. One line takes
@@ -5205,7 +5242,7 @@ fn a_bare_kr_without_three_terminals_is_refused_and_makes_nothing() {
     );
 
     let bare = world.kr_with("");
-    let window = Window::open(
+    let mut window = Window::open(
         &host,
         &format!(
             "{bare} </dev/null; printf '\\nonly-output-%s\\n' \"$?\"; \
@@ -5213,7 +5250,12 @@ fn a_bare_kr_without_three_terminals_is_refused_and_makes_nothing() {
              {{ {bare} </dev/null; printf '\\nneither-%s\\n' \"$?\"; }} | cat; \
              {bare} <{}; printf '\\nfrom-a-file-%s\\n' \"$?\"; \
              {bare} 2>{}; printf '\\nerrors-in-a-file-%s\\n' \"$?\"; \
-             {bare} --json; printf '\\njson-%s\\n' \"$?\"",
+             {bare} --json; printf '\\njson-%s\\n' \"$?\"; \
+             printf '\\nforeground-lines-done\\n'; \
+             set -m; case $- in *m*) printf '\\njob-control-on\\n';; \
+             *) printf '\\njob-control-off\\n';; esac; \
+             {bare} & wait $!; printf '\\nin-the-background-%s\\n' \"$?\"; \
+             printf '\\nall-done\\n'",
             quoted(&input),
             quoted(&errors)
         ),
@@ -5225,11 +5267,21 @@ fn a_bare_kr_without_three_terminals_is_refused_and_makes_nothing() {
         ("from-a-file-", "kr with its input from a regular file"),
         ("errors-in-a-file-", "kr with its errors in a file"),
         ("json-", "kr --json alone at a terminal"),
+        ("in-the-background-", "kr in the background of its terminal"),
     ];
-    // The last line is over when its status is printed: wait for that, and look at the folders
-    // before any status is read.
-    let last = markers[markers.len() - 1];
-    let json_status = window.exit_status_after(0, last.0, last.1);
+    // The lines before the last one end by themselves. The last one runs in the background of the
+    // window's terminal, where a faulty kr can stop at its first read of the terminal and leave the
+    // shell waiting for it: it has a bound of its own, and at the bound the case ends its own shell
+    // through its handle and goes on to the same assertions, so that a fault is found in what the
+    // case reads and not in the wait alone. The folders are looked at before any status is read.
+    window.wait_for(
+        0,
+        b"foreground-lines-done",
+        "the lines that run in the window's foreground",
+    );
+    if !window.shows_within(b"all-done", A_LINE_IN_THE_BACKGROUND_ENDS_WITHIN) {
+        window.end_the_shell();
+    }
     assert_eq!(
         world.held(),
         before,
@@ -5242,9 +5294,21 @@ fn a_bare_kr_without_three_terminals_is_refused_and_makes_nothing() {
     );
 
     let shown = String::from_utf8_lossy(&window.screen.since(0)).into_owned();
+    assert!(
+        shown.contains("job-control-on"),
+        "the window's shell has job control, so its last line runs in the background of the \
+         terminal: {}",
+        shown.escape_debug()
+    );
     let in_the_file = std::fs::read_to_string(&errors).expect("the errors the line wrote");
     let mut earlier = None;
     for (marker, what) in markers {
+        let status = window.status_shown_after(0, marker);
+        assert!(
+            status.is_some(),
+            "{what} ended with a status within the window's bound: {}",
+            shown.escape_debug()
+        );
         let said = if marker == "errors-in-a-file-" {
             in_the_file.clone()
         } else {
@@ -5265,12 +5329,7 @@ fn a_bare_kr_without_three_terminals_is_refused_and_makes_nothing() {
             "{what} did not reach the path of kr new: {}",
             said.escape_debug()
         );
-        let status = if marker == "json-" {
-            json_status
-        } else {
-            window.exit_status_after(0, marker, what)
-        };
-        assert_eq!(status, 2, "{what} is a usage mistake");
+        assert_eq!(status, Some(2), "{what} is a usage mistake");
         earlier = Some(marker);
     }
 
