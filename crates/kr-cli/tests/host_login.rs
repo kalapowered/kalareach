@@ -67,6 +67,9 @@ case "$verb" in
     exit 0 ;;
   daemon-reload) exit 0 ;;
   is-enabled)
+    # The presence of this file makes the manager say that nothing is enabled, whatever an enable
+    # call did.
+    if [ -f "@NOTENABLED@" ]; then echo disabled; exit 1; fi
     if [ -L "@UNITS@/default.target.wants/$1" ]; then echo enabled; exit 0; fi
     echo disabled; exit 1 ;;
   enable)
@@ -165,7 +168,8 @@ impl World {
                 .replace("@REFUSE@", &world.refuse.display().to_string())
                 .replace("@LOGIND@", &world.logind.display().to_string())
                 .replace("@HALF@", &world.half.display().to_string())
-                .replace("@GATE@", &world.gate().display().to_string());
+                .replace("@GATE@", &world.gate().display().to_string())
+                .replace("@NOTENABLED@", &world.not_enabled().display().to_string());
             let file = world.tools.join(name);
             fs::write(&file, text).expect("a stand-in");
             fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).expect("a mode");
@@ -349,6 +353,11 @@ impl World {
     /// The named pipe that a program started by the stand-in `loginctl` waits on, where it is there.
     fn gate(&self) -> PathBuf {
         self.host.root().join("gate")
+    }
+
+    /// The file whose presence makes the stand-in manager say that no unit is enabled.
+    fn not_enabled(&self) -> PathBuf {
+        self.host.root().join("enable-has-no-effect")
     }
 
     fn marker(&self) -> PathBuf {
@@ -964,6 +973,37 @@ fn a_relative_link_to_another_file_is_left_though_the_unit_stands_in_the_current
         "a link that leads elsewhere does not fit and is left: {}",
         cleared.said
     );
+}
+
+#[test]
+fn an_enable_that_ends_well_but_leaves_the_unit_not_enabled_is_no_success() {
+    let world = World::new();
+    the_first_start_chose_the_directory(&world);
+    // The manager takes the enable call and ends it with success, and then says that the unit is
+    // not enabled.
+    fs::write(world.not_enabled(), "").expect("the marker");
+    let boot = world.kr(&["host", "startup", "--set", "service", "--boot"], &[]);
+    assert!(
+        !boot.success && boot.said.contains("does not show it as enabled"),
+        "the command fails and says what is true: {}",
+        boot.said
+    );
+    assert!(
+        world.called("systemctl is-enabled") >= 1,
+        "the manager's own answer was read: {:?}",
+        world.calls()
+    );
+    let (name, _) = world.unit().expect("the unit stays");
+    let link = world.units.join("default.target.wants").join(&name);
+    assert!(
+        link.symlink_metadata().is_ok(),
+        "the link stands as it is: {}",
+        boot.said
+    );
+    // The next run sees the true state: the manager says enabled, and the same command succeeds.
+    fs::remove_file(world.not_enabled()).expect("the marker goes");
+    let again = world.kr(&["host", "startup", "--set", "service", "--boot"], &[]);
+    assert!(again.success, "{}", again.said);
 }
 
 #[test]
