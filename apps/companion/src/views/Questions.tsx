@@ -584,7 +584,9 @@ export function QuestionRequests({
                 {blocked}
               </p>
             ) : null}
-            {pin === undefined || pin.foot === null ? sendAnswer : createPortal(sendAnswer, pin.foot)}
+            {pin === undefined || pin.foot === null
+              ? sendAnswer
+              : createPortal(sendAnswer, pin.pair ?? pin.foot)}
             {pin === undefined ? null : (
               <details className="question-details">
                 <summary>Details</summary>
