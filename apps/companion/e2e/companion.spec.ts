@@ -9,6 +9,8 @@
  * Every screenshot goes under the test artefact directory, and each one is named for the requirement row it closes.
  */
 
+import { platform } from 'node:os'
+
 import { expect, test, type Locator, type Page } from '@playwright/test'
 
 import { RECORD_VERSION, SUBMISSIONS_KEY } from '../src/mobile/model/store'
@@ -18,6 +20,15 @@ import { PRESENTATION_DEADLINE } from './bounds'
 import { screenshotPath } from './evidence'
 import { bringAboveKeyboard, expectCaretInView, keyboard } from './keyboard'
 import { overrunning, stopWrapping } from './layout'
+
+/**
+ * The keys of the platform's own Shift-Tab, which goes back to the control before the focus. WebKit on a Mac passes
+ * over a button that has no tab index unless Option is held, so the case holds it there, as the walks of the other
+ * specs do.
+ */
+function shiftTab(browserName: string): string {
+  return `${browserName === 'webkit' && platform() === 'darwin' ? 'Alt+' : ''}Shift+Tab`
+}
 
 /** Where a screenshot for the evidence goes. */
 function shot(name: string): string {
@@ -1700,7 +1711,8 @@ test.describe("the program's keyboard", () => {
   })
 
   test("the phone's draft field moves on with Control-Tab and back with Control-Shift-Tab while the view watches", async ({
-    page
+    page,
+    browserName
   }) => {
     await page.setViewportSize({ width: 390, height: 844 })
     await page.goto(`/harness.html?surface=android&session=${SESSION}`)
@@ -1714,7 +1726,7 @@ test.describe("the program's keyboard", () => {
     await expect(page.getByRole('button', { name: 'Attach a photo or file' })).toBeFocused()
     // Shift-Tab is the platform's and goes to the stop before the field; Control-Shift-Tab goes there too.
     await field.focus()
-    await page.keyboard.press('Shift+Tab')
+    await page.keyboard.press(shiftTab(browserName))
     await page.evaluate(() => {
       document.activeElement?.setAttribute('data-stop-before-the-field', '')
     })
@@ -2130,7 +2142,8 @@ test.describe('how the host presents a raw view', () => {
       [390, 844, false, true]
     ] as const) {
       test(`the host's statement takes one line of room and gives way to the controls under it, ${surface} at ${String(width)} by ${String(height)}${up ? ' with the keyboard up' : ''}${tight ? ' with the rows set against it' : ''}`, async ({
-        page
+        page,
+        browserName
       }) => {
         await page.setViewportSize({ width, height })
         await page.goto(`/harness.html?surface=${surface}&session=${SESSION_MAIN}`)
@@ -2223,7 +2236,7 @@ test.describe('how the host presents a raw view', () => {
         // The ring of a key's focus follows the line a person sees.
         await page.getByRole('switch', { name: 'Take control' }).focus()
         for (let press = 0; press < 4; press += 1) {
-          await page.keyboard.press('Shift+Tab')
+          await page.keyboard.press(shiftTab(browserName))
           if (await opener.evaluate((node) => node === document.activeElement)) break
         }
         const ring = await opener.evaluate((node) => {
