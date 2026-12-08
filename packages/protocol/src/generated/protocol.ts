@@ -14516,7 +14516,8 @@ export interface StorageSelection {
 export interface UpdatesSelection {
   /**
    * Whether this host's `kr` reads the update pointer once a day, to say that a newer
-   * release is out. Null or absent is `daily`; `off` stops every read.
+   * release is out. Null or absent is `daily`; `off` stops the daily read, and `kr host
+   * update` still reads the pointer when a person runs it.
    */
   check?: UpdateCheck | null
   /**
