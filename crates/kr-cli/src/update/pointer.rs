@@ -902,14 +902,14 @@ mod tests {
                  with: unset it before this case runs"
             );
         }
-        let place = locations()
-            .expect("this build reads from no place, though the address it should hold was given");
         // The address is written in the form that the reader keeps (a lower-case host, a path of
-        // plain segments), so the kept form is the line itself.
+        // plain segments), so the kept form is the line itself. A build that reads from no place
+        // fails here as one that reads from another.
+        let place = locations();
         assert_eq!(
-            place.pointer.as_str(),
-            expected.as_str(),
-            "this build reads from another place than the address it should hold"
+            place.as_ref().map(|place| place.pointer.as_str()),
+            Some(expected.as_str()),
+            "this build reads from no place, or from another place than the address it should hold"
         );
     }
 
