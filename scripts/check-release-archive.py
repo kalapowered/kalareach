@@ -2,7 +2,7 @@
 """Checks a release archive the way a host stages one, before it is signed for release or published.
 
     check-release-archive.py check --archive FILE [--sums SHA256SUMS]
-    check-release-archive.py self-test
+    check-release-archive.py self-test [CASE]
 
 A release archive is `kalareach-<target>-<release>.tar.gz` (a `.zip` on Windows): one top directory
 that holds `bin/`, `shells/`, `share/` and `release.json`. This refuses an archive that a host would
@@ -24,13 +24,18 @@ refuse, from the archive alone and never from a host:
   * a file the manifest in the archive does not list, a listed file that is missing, and a listed
     file whose length or SHA-256 digest differs;
   * a top directory that is not the one the manifest's target and release name;
-  * a `SHA256SUMS` that does not give the archive's own digest.
+  * a `SHA256SUMS` that does not give the archive's own digest;
+  * from the command line, an archive that does not carry `share/LICENSE` and
+    `share/THIRD-PARTY-NOTICES.txt` as files with something in them (every release tree has both,
+    from `scripts/build-release.sh`). A caller of `check()` in Python names the files it requires
+    with `required`: the tester pointer's maker gives none, and its own archives stand in for a
+    release.
 
 What it does not read is a signature: `kr-release verify` holds the manifest to the channel's root,
 and the host holds it again when it installs the release.
 
 `self-test` makes an archive that passes and then one with each fault above planted in it, and the
-check has to refuse every one and pass the first.
+check has to refuse every one and pass the first. Given the label of one case it runs that case alone.
 """
 
 import argparse
@@ -48,6 +53,8 @@ import zipfile
 import zlib
 
 MANIFEST = "release.json"
+# What every release tree carries beside its programs, and what the command line requires of an archive.
+CARRIED = ("share/LICENSE", "share/THIRD-PARTY-NOTICES.txt")
 
 
 class Refused(Exception):
@@ -181,8 +188,9 @@ def members(archive):
                 raise Refused(f"{member.name!r} is neither a file nor a directory")
 
 
-def check(archive, sums=None):
-    """Checks one archive, and returns the manifest's members as the archive holds them."""
+def check(archive, sums=None, required=()):
+    """Checks one archive, and returns the manifest's members as the archive holds them. Each path in
+    `required` (under the top directory) must be a file with something in it."""
     base = os.path.basename(archive)
     for suffix in (".tar.gz", ".zip"):
         if base.endswith(suffix):
@@ -237,6 +245,13 @@ def check(archive, sums=None):
     unlisted = sorted(path for path in files if path not in listed and path != MANIFEST)
     if unlisted:
         raise Refused(f"{unlisted[0]} is in the archive and the manifest does not list it")
+    for path in required:
+        if kinds.get(path) == "dir":
+            raise Refused(f"{path} is a directory, and the archive must carry it as a file")
+        if path not in files:
+            raise Refused(f"{path} is not in the archive")
+        if not files[path]:
+            raise Refused(f"{path} is empty")
 
     if sums is not None:
         digest = hashlib.sha256()
@@ -279,7 +294,17 @@ def manifest_for(files, target="x86_64-unknown-linux-gnu", release="0.1.0+aaaaaa
 
 
 def good_files():
-    return {"bin/kr": b"a program", "share/update-root.json": b"{}", "shells/zsh/current": b"abc"}
+    return {
+        "bin/kr": b"a program",
+        "share/update-root.json": b"{}",
+        "share/LICENSE": b"a licence",
+        "share/THIRD-PARTY-NOTICES.txt": b"the notices",
+        "shells/zsh/current": b"abc",
+    }
+
+
+def without(files, *paths):
+    return {path: data for path, data in files.items() if path not in paths}
 
 
 def write_tar(path, top, files, extra=(), manifest=None):
@@ -349,8 +374,10 @@ def four_bytes_with_checksum(target):
     return bytes(forged)
 
 
-def self_test():
+def self_test(only=None):
+    """Runs every case, or the one whose label is `only`, and returns the number of failures."""
     failures = 0
+    ran = 0
     with tempfile.TemporaryDirectory() as scratch:
         top = "kalareach-x86_64-unknown-linux-gnu-0.1.0+aaaaaaaaaaaa"
         target = os.path.join(scratch, top + ".tar.gz")
@@ -360,15 +387,27 @@ def self_test():
             write_tar(path, top_name or top, files if files is not None else good_files(), extra, manifest)
             return path
 
-        def expect(label, refused, build):
+        def selected(label):
+            nonlocal ran
+            if only is not None and only != label:
+                return False
+            ran += 1
+            return True
+
+        def expect(label, refused, build, says=None):
+            """`says` is a text that the refusal must hold: the name of the file it is about."""
             nonlocal failures
+            if not selected(label):
+                return
             path = build()
             try:
-                check(path)
+                check(path, required=CARRIED)
                 outcome = "passed"
             except Refused as error:
                 outcome = f"refused: {error}"
             ok = (outcome != "passed") if refused else (outcome == "passed")
+            if ok and says is not None and says not in outcome:
+                ok = False
             print(f"{'ok  ' if ok else 'FAIL'} {label}: {outcome}")
             if not ok:
                 failures += 1
@@ -433,6 +472,33 @@ def self_test():
         )
         expect("a top directory the manifest does not name", True, lambda: made(top_name="kalareach-other", name=top + ".tar.gz"))
 
+        # The licence and the notices that every release tree carries.
+        licence, notices = CARRIED
+        expect("an archive without share/LICENSE", True, lambda: made(files=without(good_files(), licence)), says=licence)
+        expect("an archive without share/THIRD-PARTY-NOTICES.txt", True, lambda: made(files=without(good_files(), notices)), says=notices)
+        expect("an archive with an empty share/LICENSE", True, lambda: made(files={**good_files(), licence: b""}), says=licence)
+        expect(
+            "an archive with an empty share/THIRD-PARTY-NOTICES.txt",
+            True,
+            lambda: made(files={**good_files(), notices: b""}),
+            says=notices,
+        )
+        expect(
+            "an archive that holds share/LICENSE as a link",
+            True,
+            lambda: made(
+                files=without(good_files(), licence),
+                extra=[(f"{top}/{licence}", tarfile.SYMTYPE, b"", lambda info: setattr(info, "linkname", "THIRD-PARTY-NOTICES.txt"))],
+            ),
+            says=licence,
+        )
+        expect(
+            "an archive that holds share/LICENSE as a directory",
+            True,
+            lambda: made(files=without(good_files(), licence), extra=[(f"{top}/{licence}/", tarfile.DIRTYPE, b"", None)]),
+            says=licence,
+        )
+
         # The same faults in a zip, which is what a Windows release is.
         ztop = "kalareach-x86_64-pc-windows-msvc-0.1.0+aaaaaaaaaaaa"
 
@@ -453,19 +519,30 @@ def self_test():
             many = {f"share/f{index}": b"" for index in range(0xFFFF)}
             return zipped(files={**good_files(), **many})
 
-        def expect_zip(label, refused, build):
+        def expect_zip(label, refused, build, says=None):
             nonlocal failures
+            if not selected(label):
+                return
             try:
-                check(build())
+                check(build(), required=CARRIED)
                 outcome = "passed"
             except Refused as error:
                 outcome = f"refused: {error}"
             ok = (outcome != "passed") if refused else (outcome == "passed")
+            if ok and says is not None and says not in outcome:
+                ok = False
             print(f"{'ok  ' if ok else 'FAIL'} {label}: {outcome}")
             if not ok:
                 failures += 1
 
         expect_zip("a zip release of regular files", False, lambda: zipped())
+        expect_zip(
+            "a zip without share/THIRD-PARTY-NOTICES.txt",
+            True,
+            lambda: zipped(files=without(good_files(), notices)),
+            says=notices,
+        )
+        expect_zip("a zip with an empty share/LICENSE", True, lambda: zipped(files={**good_files(), licence: b""}), says=licence)
         expect_zip("a zip with a link", True, lambda: zipped([(f"{ztop}/bin/link", 0o120777, b"kr")]))
         expect_zip("a zip with a file where the top directory is", True, lambda: zipped([(ztop, 0o100644, b"x")]))
         expect_zip("a zip with a file that is also a directory", True, lambda: zipped([(f"{ztop}/bin/kr/", 0o040755, b"")]))
@@ -525,10 +602,12 @@ def self_test():
             ("sums that give another digest", f"{'0' * 64}  {top}.tar.gz\n", True),
             ("sums that name no archive", f"{digest}  other.tar.gz\n", True),
         ):
+            if not selected(label):
+                continue
             with open(sums, "w", encoding="utf-8") as handle:
                 handle.write(content)
             try:
-                check(target, sums)
+                check(target, sums, required=CARRIED)
                 outcome = "passed"
             except Refused as error:
                 outcome = f"refused: {error}"
@@ -536,6 +615,9 @@ def self_test():
             print(f"{'ok  ' if ok else 'FAIL'} {label}: {outcome}")
             if not ok:
                 failures += 1
+    if only is not None and ran == 0:
+        print(f"FAIL no case is labelled {only!r}")
+        failures += 1
     return failures
 
 
@@ -545,12 +627,13 @@ def main(arguments):
     checking = commands.add_parser("check", help="check one archive")
     checking.add_argument("--archive", required=True)
     checking.add_argument("--sums")
-    commands.add_parser("self-test", help="check the check against archives made to fail")
+    testing = commands.add_parser("self-test", help="check the check against archives made to fail")
+    testing.add_argument("case", nargs="?", help="the label of one case, to run it alone")
     parsed = parser.parse_args(arguments)
     if parsed.command == "self-test":
-        return 1 if self_test() else 0
+        return 1 if self_test(parsed.case) else 0
     try:
-        check(parsed.archive, parsed.sums)
+        check(parsed.archive, parsed.sums, required=CARRIED)
     except Refused as error:
         print(f"check-release-archive: {error}", file=sys.stderr)
         return 1
