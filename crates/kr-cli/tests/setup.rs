@@ -49,6 +49,17 @@ enum Answers {
     YesToThenReturns(&'static [&'static str]),
 }
 
+/// What the person types while setup waits for a sign-in, and where it falls.
+#[derive(Clone, Copy)]
+enum Typed {
+    /// An Enter during the slice: a surface that can ask the terminal takes it and ends the wait.
+    EnterDuring,
+    /// Text during the slice, with no Enter after it.
+    TextDuring,
+    /// An Enter after the slice has ended, before the next read: nothing takes it.
+    EnterAfter,
+}
+
 /// The terminal and this program's own commands, recorded. The stand-in keeps a small world of
 /// what the commands have done, so that a status command answers what an earlier install did.
 struct Stand {
@@ -77,6 +88,22 @@ struct Stand {
     account_hangs_from: usize,
     /// The time each read of `kr account show --json` was given.
     account_bounds: RefCell<Vec<Duration>>,
+    /// Whether the stand-in can ask the terminal whether a line is ready. Where it cannot (the
+    /// Windows build), an Enter never ends a wait.
+    listens: bool,
+    /// What the person types during the waits, by the slice of the wait that it falls in (the
+    /// calls of `wait_or_enter`, counted from 0).
+    typed: BTreeMap<usize, Typed>,
+    /// How many slices of a wait the stand-in ran.
+    slices: Cell<usize>,
+    /// A line that was typed during a wait and that no wait and no question has read.
+    line_in_queue: Cell<bool>,
+    /// Text that was typed during a wait, with no Enter after it, and that no question has read.
+    text_in_queue: Cell<bool>,
+    /// Whether a question read what was typed during a wait.
+    typed_reached_a_question: Cell<bool>,
+    /// Whether the person presses Enter while the attached sign-in command runs.
+    enter_while_attached: bool,
     /// The clock the stand-in gives the steps: where it started, and what the steps waited since.
     started: Instant,
     waited: Cell<Duration>,
@@ -112,6 +139,13 @@ impl Stand {
             account_reads: Cell::new(0),
             account_hangs_from: usize::MAX,
             account_bounds: RefCell::new(Vec::new()),
+            listens: true,
+            typed: BTreeMap::new(),
+            slices: Cell::new(0),
+            line_in_queue: Cell::new(false),
+            text_in_queue: Cell::new(false),
+            typed_reached_a_question: Cell::new(false),
+            enter_while_attached: false,
             started: Instant::now(),
             waited: Cell::new(Duration::ZERO),
             waits: Cell::new(0),
@@ -138,6 +172,40 @@ impl Stand {
     /// The time each read of `kr account show --json` was given, in order.
     fn account_bounds(&self) -> Vec<Duration> {
         self.account_bounds.borrow().clone()
+    }
+
+    /// A stand-in whose person types `typed` in the `slice`th slice of the wait for a sign-in.
+    fn typing_in_slice(mut self, slice: usize, typed: Typed) -> Self {
+        self.typed.insert(slice, typed);
+        self
+    }
+
+    /// A stand-in whose person presses Enter while the attached sign-in command runs.
+    fn pressing_enter_while_attached(mut self) -> Self {
+        self.enter_while_attached = true;
+        self
+    }
+
+    /// A stand-in that cannot ask the terminal whether a line is ready.
+    fn without_a_timed_read(mut self) -> Self {
+        self.listens = false;
+        self
+    }
+
+    /// Whether a question read what the person typed during a wait.
+    fn typed_reached_a_question(&self) -> bool {
+        self.typed_reached_a_question.get()
+    }
+
+    /// What the terminal's input gives the next question: says whether a line typed during a wait
+    /// answers it by itself, and notes that a question read what was typed.
+    fn read_the_queue(&self) -> bool {
+        let line = self.line_in_queue.replace(false);
+        let text = self.text_in_queue.replace(false);
+        if line || text {
+            self.typed_reached_a_question.set(true);
+        }
+        line
     }
 
     /// How long the steps waited on the stand-in's clock.
@@ -293,6 +361,7 @@ impl Surface for Stand {
         self.events
             .borrow_mut()
             .push(Event::Asked(question.to_string(), default_yes));
+        self.read_the_queue();
         match self.answers {
             Answers::Defaults => default_yes,
             Answers::Always(answer) => answer,
@@ -497,7 +566,8 @@ impl Surface for Stand {
         self.events
             .borrow_mut()
             .push(Event::Paused(prompt.to_string()));
-        self.enter
+        // A line that stands in the terminal's input answers the pause by itself.
+        self.read_the_queue() || self.enter
     }
 
     fn attach(&self, call: &Call) -> Option<i32> {
@@ -508,6 +578,10 @@ impl Surface for Stand {
         // A sign-in that went well is a sign-in that stands for the reads after it.
         if *call == Call::AccountSignIn && code == 0 {
             self.world.borrow_mut().insert("signed-in".to_owned());
+        }
+        // The person pressed Enter while the command ran, and nothing read it.
+        if *call == Call::AccountSignIn && self.enter_while_attached {
+            self.line_in_queue.set(true);
         }
         Some(code)
     }
@@ -522,6 +596,36 @@ impl Surface for Stand {
         assert!(waits <= 1_000, "the step waits without end");
         self.waits.set(waits);
         self.waited.set(self.waited.get() + span);
+    }
+
+    fn enter_ends_waits(&self) -> bool {
+        self.listens
+    }
+
+    fn wait_or_enter(&self, span: Duration) -> bool {
+        let slice = self.slices.get();
+        self.slices.set(slice + 1);
+        let typed = self.typed.get(&slice).copied();
+        match typed {
+            Some(Typed::EnterDuring) => self.line_in_queue.set(true),
+            Some(Typed::TextDuring) => self.text_in_queue.set(true),
+            Some(Typed::EnterAfter) | None => {}
+        }
+        // A surface that asks the terminal takes a line that stands in it at once; any other
+        // leaves it there.
+        if self.listens && self.line_in_queue.replace(false) {
+            return true;
+        }
+        self.wait(span);
+        if matches!(typed, Some(Typed::EnterAfter)) {
+            self.line_in_queue.set(true);
+        }
+        false
+    }
+
+    fn discard_typed(&self) {
+        self.line_in_queue.set(false);
+        self.text_in_queue.set(false);
     }
 }
 
@@ -2770,6 +2874,7 @@ fn the_wait_for_the_sign_in_ends_when_it_stands_and_at_its_bound_when_it_does_no
     let words = account.detail().expect("words").to_string();
     for needle in [
         "not finished",
+        "still works until the host ends the sign-in",
         "kr account sign-in",
         "kr account show",
         "home network",
@@ -2807,21 +2912,63 @@ fn the_wait_for_the_sign_in_ends_when_it_stands_and_at_its_bound_when_it_does_no
             "{ending}"
         );
     }
-    // A sign-in command that does not start leaves the step pending, and no wait follows.
-    let stand = Stand::new(Answers::Always(true)).failing("kr account sign-in");
-    let results = execute(
-        &world.with_everything(),
-        &asking(),
-        &stand,
-        &mut Record::default(),
-    );
-    let account = outcome(&results, Step::Account);
-    assert!(
-        matches!(account, Outcome::Pending(_)) && !account.fails(),
-        "{account:?}"
-    );
-    assert_eq!(stand.account_reads(), 1);
-    assert_eq!(stand.waited(), Duration::ZERO);
+}
+
+#[test]
+fn a_sign_in_command_that_ends_without_success_is_followed_by_one_read() {
+    let world = World::new();
+    // The host says that no sign-in waits: nothing is claimed about whether one started, and no
+    // wait follows.
+    for after in [
+        account_document("signed_out"),
+        account_document("ended"),
+        Ran::default(),
+    ] {
+        let stand = Stand::new(Answers::Always(true))
+            .failing("kr account sign-in")
+            .account_says(vec![account_document("signed_out"), after]);
+        let results = execute(
+            &world.with_everything(),
+            &asking(),
+            &stand,
+            &mut Record::default(),
+        );
+        let account = outcome(&results, Step::Account);
+        assert!(
+            matches!(account, Outcome::Pending(_)) && !account.fails(),
+            "{account:?}"
+        );
+        let words = account.detail().expect("words").to_string();
+        assert!(words.contains("could not confirm"), "{words}");
+        assert!(words.contains("kr account show"), "{words}");
+        assert!(!words.contains("did not start"), "{words}");
+        assert_eq!(stand.account_reads(), 2);
+        assert_eq!(stand.waited(), Duration::ZERO);
+    }
+    // The host says that a sign-in waits or finishes: the page can still sign the host in, so
+    // setup waits for it, as it does after a command that ended with success.
+    for after in ["waiting_for_browser", "finishing"] {
+        let stand = Stand::new(Answers::Always(true))
+            .failing("kr account sign-in")
+            .account_says(vec![
+                account_document("signed_out"),
+                account_document(after),
+                account_document(after),
+                account_document("signed_in"),
+            ]);
+        let results = execute(
+            &world.with_everything(),
+            &asking(),
+            &stand,
+            &mut Record::default(),
+        );
+        assert!(
+            matches!(outcome(&results, Step::Account), Outcome::Done),
+            "{after}"
+        );
+        assert_eq!(stand.account_reads(), 4, "{after}");
+        assert_eq!(stand.waited(), Duration::from_secs(2), "{after}");
+    }
 }
 
 #[test]
@@ -2854,6 +3001,150 @@ fn a_read_in_the_wait_gets_only_the_time_that_is_left_so_the_wait_ends_at_its_bo
         "the last read gets what is left: {bounds:?}"
     );
     assert_eq!(stand.waited(), minutes(5), "the wait ends at its bound");
+}
+
+#[test]
+fn an_enter_ends_the_wait_as_not_done_yet_and_is_not_the_answer_to_the_next_question() {
+    let world = World::new();
+    // The person presses Enter in the third slice of the wait, and the input ends at the pairing's
+    // pause: that Enter is not the pairing's answer, so the pairing does not start.
+    let stand = Stand::new(Answers::Always(true))
+        .account_says(vec![
+            account_document("signed_out"),
+            account_document("waiting_for_browser"),
+        ])
+        .typing_in_slice(2, Typed::EnterDuring)
+        .at_the_end_of_input();
+    let results = execute(
+        &world.with_everything(),
+        &asking(),
+        &stand,
+        &mut Record::default(),
+    );
+    let account = outcome(&results, Step::Account);
+    assert!(
+        matches!(account, Outcome::Pending(_)) && !account.fails(),
+        "{account:?}"
+    );
+    let words = account.detail().expect("words").to_string();
+    for needle in [
+        "still works until the host ends the sign-in",
+        "kr account show",
+    ] {
+        assert!(words.contains(needle), "{needle}: {words}");
+    }
+    assert_eq!(
+        stand.waited(),
+        Duration::from_secs(4),
+        "the wait ends at the Enter"
+    );
+    assert!(!stand.typed_reached_a_question());
+    assert!(matches!(outcome(&results, Step::Pair), Outcome::Pending(_)));
+    assert_eq!(stand.attached(), [Call::AccountSignIn]);
+}
+
+#[test]
+fn what_is_typed_during_the_wait_reaches_no_later_question() {
+    let world = World::new();
+    // Text with no Enter after it in the first slice, and a whole line after the second, which no
+    // wait takes because the sign-in stands at the next read. The input ends at the pairing's
+    // pause: neither answers it.
+    let stand = Stand::new(Answers::Always(true))
+        .account_says(vec![
+            account_document("signed_out"),
+            account_document("waiting_for_browser"),
+            account_document("waiting_for_browser"),
+            account_document("signed_in"),
+        ])
+        .typing_in_slice(0, Typed::TextDuring)
+        .typing_in_slice(1, Typed::EnterAfter)
+        .at_the_end_of_input();
+    let results = execute(
+        &world.with_everything(),
+        &asking(),
+        &stand,
+        &mut Record::default(),
+    );
+    assert!(matches!(outcome(&results, Step::Account), Outcome::Done));
+    assert!(
+        !stand.typed_reached_a_question(),
+        "a question read what was typed during the wait"
+    );
+    assert!(matches!(outcome(&results, Step::Pair), Outcome::Pending(_)));
+    assert_eq!(stand.attached(), [Call::AccountSignIn]);
+}
+
+#[test]
+fn an_enter_pressed_before_the_wait_does_not_end_it() {
+    let world = World::new();
+    let stand = Stand::new(Answers::Always(true))
+        .account_says(vec![
+            account_document("signed_out"),
+            account_document("waiting_for_browser"),
+            account_document("signed_in"),
+        ])
+        .pressing_enter_while_attached();
+    let results = execute(
+        &world.with_everything(),
+        &asking(),
+        &stand,
+        &mut Record::default(),
+    );
+    assert!(matches!(outcome(&results, Step::Account), Outcome::Done));
+    assert_eq!(stand.waited(), Duration::from_secs(2));
+}
+
+#[test]
+fn the_line_before_the_wait_says_how_long_and_promises_an_enter_only_where_it_works() {
+    let world = World::new();
+    let said_line = |stand: &Stand| {
+        stand
+            .said()
+            .into_iter()
+            .find(|line| line.contains("Setup waits up to five minutes"))
+            .expect("the line before the wait")
+    };
+    let run = |stand: &Stand, plan: &Plan| {
+        execute(
+            &world.with_everything(),
+            plan,
+            stand,
+            &mut Record::default(),
+        )
+    };
+    // Where the surface asks the terminal, the line says that Enter goes on, and the pairing.
+    let stand = Stand::new(Answers::Always(true));
+    run(&stand, &asking());
+    let line = said_line(&stand);
+    assert!(line.contains("pair your phone"), "{line}");
+    assert!(
+        line.contains("Press Enter to go on without waiting"),
+        "{line}"
+    );
+    // With the pairing skipped the line does not name it.
+    let stand = Stand::new(Answers::Always(true));
+    run(&stand, &skipping(&["pair"]));
+    assert!(!said_line(&stand).contains("pair"));
+    // Where it cannot, the line promises no Enter, and an Enter does not end the wait: the wait
+    // goes to its bound, and what was typed in it answers no later question.
+    let stand = Stand::new(Answers::Always(true))
+        .account_says(vec![
+            account_document("signed_out"),
+            account_document("waiting_for_browser"),
+        ])
+        .without_a_timed_read()
+        .typing_in_slice(1, Typed::EnterDuring)
+        .at_the_end_of_input();
+    let results = run(&stand, &asking());
+    let line = said_line(&stand);
+    assert!(!line.contains("Enter"), "{line}");
+    assert_eq!(stand.waited(), Duration::from_secs(300));
+    assert!(matches!(
+        outcome(&results, Step::Account),
+        Outcome::Pending(_)
+    ));
+    assert!(!stand.typed_reached_a_question());
+    assert!(matches!(outcome(&results, Step::Pair), Outcome::Pending(_)));
 }
 
 #[test]

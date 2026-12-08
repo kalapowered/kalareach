@@ -272,6 +272,20 @@ pub trait Surface {
     fn wait(&self, span: Duration) {
         std::thread::sleep(span);
     }
+    /// Whether [`Surface::wait_or_enter`] ends at an Enter of the person. False where this surface
+    /// cannot ask the terminal whether a line is ready, so that no words promise an Enter.
+    fn enter_ends_waits(&self) -> bool {
+        false
+    }
+    /// Waits for `span`, or until the person presses Enter, and says whether Enter came. A surface
+    /// that cannot ask the terminal waits the whole `span`, and no Enter ends it.
+    fn wait_or_enter(&self, span: Duration) -> bool {
+        self.wait(span);
+        false
+    }
+    /// Throws away what the person typed and no question has read, so that it answers no later
+    /// question.
+    fn discard_typed(&self) {}
 }
 
 /// Whether this installation has an environment identity yet. Reading it creates nothing, and a
@@ -1135,11 +1149,23 @@ fn withheld() -> Outcome {
     ))
 }
 
-/// The words of a sign-in that ended without one, or did not end in the time setup waits.
+/// The words of a sign-in that ended without an account.
 fn not_finished() -> Outcome {
     Outcome::Pending(shown!(
         "the sign-in is not finished; run `{}` again at any time; `kr account show` says how it \
          ended; on your home network the phone works without it",
+        Call::AccountSignIn.retry()
+    ))
+}
+
+/// The words of a sign-in that setup stopped waiting for, at the time it waits or at an Enter: the
+/// host's own wait is longer, and the page in the browser works until it ends.
+fn still_open() -> Outcome {
+    Outcome::Pending(shown!(
+        "setup stopped waiting, and the sign-in is not finished here. The page in the browser still \
+         works until the host ends the sign-in, and a person who finishes it there is signed in \
+         with nothing more to do; `kr account show` says where it stands, and `{}` starts it \
+         again; on your home network the phone works without it",
         Call::AccountSignIn.retry()
     ))
 }
@@ -1218,24 +1244,55 @@ fn account(host: &Host, plan: &Plan, surface: &dyn Surface, record: &Record) -> 
     // The person must see the address that the command prints: it runs attached, as the pairing
     // does, and setup reads only how it ended.
     if surface.attach(&Call::AccountSignIn) != Some(0) {
-        return Outcome::Pending(shown!(
-            "the sign-in did not start: read what `{}` printed, and run it again at any time",
-            Call::AccountSignIn.retry()
-        ));
+        // The command can end without success after the host opened the sign-in (a signal, or its
+        // own time limit), and the page can still sign the host in: where the host says that a
+        // sign-in waits or finishes, setup waits for it as it does after a success.
+        return match standing(&surface.invoke(&Call::AccountShow)) {
+            Standing::Waiting | Standing::Finishing => wait_for_sign_in(plan, surface),
+            _ => Outcome::Pending(shown!(
+                "setup could not confirm the sign-in: `kr account show` says where it stands, and \
+                 `{}` starts it again",
+                Call::AccountSignIn.retry()
+            )),
+        };
     }
-    wait_for_sign_in(surface)
+    wait_for_sign_in(plan, surface)
+}
+
+/// Says how long setup waits for the sign-in and what ends the wait, and then waits. What the
+/// person typed before the wait is not an Enter that ends it, and what is typed during it answers
+/// no later question: both are thrown away, on every way out.
+fn wait_for_sign_in(plan: &Plan, surface: &dyn Surface) -> Outcome {
+    // The five minutes of the words are [`SIGN_IN_WAIT`].
+    surface.say(&shown!(
+        "   Setup waits up to five minutes for the sign-in in the browser, then {}.{}",
+        if plan.skips(Step::Pair) {
+            "goes on"
+        } else {
+            "goes on to pair your phone"
+        },
+        if surface.enter_ends_waits() {
+            " Press Enter to go on without waiting."
+        } else {
+            ""
+        }
+    ));
+    surface.discard_typed();
+    let outcome = look_until_it_ends(surface);
+    surface.discard_typed();
+    outcome
 }
 
 /// Reads how the sign-in stands every [`SIGN_IN_LOOK`], until it is signed in, ended without an
-/// account, or [`SIGN_IN_WAIT`] has passed on the surface's clock. An answer that cannot be read is
-/// no end: the wait goes on to its bound, and ends there as a sign-in that is not finished. The
-/// bound is tested before each read, and a read gets only the time that is left.
-fn wait_for_sign_in(surface: &dyn Surface) -> Outcome {
+/// account, [`SIGN_IN_WAIT`] has passed on the surface's clock, or the person presses Enter. An
+/// answer that cannot be read is no end: the wait goes on to its bound. The bound is tested before
+/// each read, and a read gets only the time that is left.
+fn look_until_it_ends(surface: &dyn Surface) -> Outcome {
     let started = surface.now();
     let left = || SIGN_IN_WAIT.saturating_sub(surface.now().saturating_duration_since(started));
     loop {
         if left().is_zero() {
-            return not_finished();
+            return still_open();
         }
         match standing(&surface.invoke_within(&Call::AccountShow, left())) {
             Standing::SignedIn => {
@@ -1250,7 +1307,9 @@ fn wait_for_sign_in(surface: &dyn Surface) -> Outcome {
             }
             Standing::Waiting | Standing::Finishing | Standing::Silent | Standing::Unread => {}
         }
-        surface.wait(SIGN_IN_LOOK.min(left()));
+        if surface.wait_or_enter(SIGN_IN_LOOK.min(left())) {
+            return still_open();
+        }
     }
 }
 
