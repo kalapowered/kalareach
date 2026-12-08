@@ -13,26 +13,26 @@ import { ANSWERS_SETTLE_MS } from './settle'
  * movement starts is void, and a scroll of the request that leaves an answer and what it needs where they
  * are starts no clock. This is the first line of defence; the list of causes that `useSettling` keeps is
  * the second, for the changes that no frame can see (another request, a new shape of the answers, the end
- * of a lock). A page with no layout has no frames to read.
+ * of a lock). A page with no layout has no frames to read. While the sheet is shut (`open` is false) no
+ * frame is asked for and none is pending; each opening starts the watch with no place stored.
  */
-export function useAnswerWatch(host: RefObject<HTMLElement | null>): {
+export function useAnswerWatch(
+  host: RefObject<HTMLElement | null>,
+  open: boolean
+): {
   /** Whether a press on `answer` that began at `began` follows the last movement of its place by the settle time. */
   readonly quiet: (began: number, answer: string) => boolean
 } {
   const movedAt = useRef(new Map<string, number>())
   useEffect(() => {
     const sheet = host.current?.closest<HTMLElement>('.sheet') ?? null
-    if (sheet === null || !hasLayout()) return
+    if (!open || sheet === null || !hasLayout()) return
     // Where each answer's parts stood when it last moved: a drift of less than the tolerance a frame
     // adds up against this place, so a slow move is seen once it has gone far enough.
     const places = new Map<string, readonly Frame[]>()
     let frame = 0
     const look = (time: number) => {
       frame = requestAnimationFrame(look)
-      if (sheet.getAttribute('data-open') !== 'true') {
-        places.clear()
-        return
-      }
       const present = new Set<string>()
       for (const control of Array.from(sheet.querySelectorAll<HTMLElement>(ANSWER))) {
         const answer = answerOf(control)
@@ -51,7 +51,7 @@ export function useAnswerWatch(host: RefObject<HTMLElement | null>): {
       cancelAnimationFrame(frame)
       moved.clear()
     }
-  }, [host])
+  }, [host, open])
   return useMemo(
     () => ({
       quiet: (began: number, answer: string) => began >= (movedAt.current.get(answer) ?? -Infinity) + ANSWERS_SETTLE_MS
