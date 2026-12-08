@@ -327,7 +327,7 @@ fn closing_words(results: &[(Step, Outcome)], recorded: &Recorded) -> Vec<Shown>
         words.push(Shown::said("Setup is done."));
     }
     if let Some(line) = plan::account_later(results) {
-        output::say(&line);
+        words.push(line);
     }
     // A new terminal reads the files that setup wrote for the search path and the shell entry.
     if results.iter().any(|(step, outcome)| {
