@@ -2113,7 +2113,20 @@ export function MobileSession({
                           focusAfterSheet()?.focus({ preventScroll: true })
                         }}
                       >
-                        {`${String(fit.lines)} lines`}
+                        {/*
+                          The count stands in a box of one width for its count of figures (a figure's width in this type
+                          times the figures), so the mark's width follows the count of figures and the text size, never
+                          the shape of the number. This is what lets the fit end: a wider label gives the text a narrower
+                          column, a narrower column never gives fewer lines, and more lines never give a narrower label,
+                          so each new count of figures (9 to 10, 99 to 100) costs one pass and the passes stop. The
+                          count and the word are one item of the button's grid.
+                        */}
+                        <span className="ms-field-more-label">
+                          <span className="ms-field-more-count" style={{ inlineSize: `${String(String(fit.lines).length)}ch` }}>
+                            {fit.lines}
+                          </span>
+                          {' lines'}
+                        </span>
                       </button>
                       <span className="visually-hidden" id={markHint}>
                         Closes the keyboard.
