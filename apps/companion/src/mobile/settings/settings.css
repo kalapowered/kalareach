@@ -70,14 +70,15 @@ button.ms-row:active {
   min-inline-size: 0;
 }
 
+/* A label breaks between words; a word breaks only where it is wider than a whole line of the row. */
 .ms-row-title {
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 
 .ms-row-detail {
   color: var(--muted);
   font-size: 0.875rem;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 
 .ms-row-value {
