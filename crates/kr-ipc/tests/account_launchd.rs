@@ -218,6 +218,7 @@ fn a_shipped_program_holds_none_of_the_launchd_refusal() {
     the_stand_in_seams_bytes_are_in_the_suites_programs_only(&held, &shipped);
     the_start_seam_is_in_the_suites_kr_only(&held, &shipped);
     the_login_start_seams_are_in_the_suites_kr_only(&held, &shipped);
+    the_agent_hook_seams_are_in_the_suites_kr_only(&held, &shipped);
 }
 
 /// The three inputs that a test build of `kr` takes from its environment for the start at login and
@@ -240,6 +241,34 @@ fn the_login_start_seams_are_in_the_suites_kr_only(held: &[String], shipped: &[S
             "KR_TESTING_ACCOUNT_NUMBER",
         ),
     ];
+    for program in held {
+        if is_named_kr(program) {
+            for (what, needle) in needles {
+                assert!(
+                    holds(program, needle),
+                    "{program} is built with the feature and does not hold {what}"
+                );
+            }
+        }
+    }
+    for program in shipped {
+        for (what, needle) in needles {
+            assert!(
+                !holds(program, needle),
+                "{program} is a shipped program and holds {what}"
+            );
+        }
+    }
+}
+
+/// The seams of `kr agent hook`: the names of the variables that make its test build fail the start
+/// of the thread of its deadline and panic in its work. The test build of `kr` holds them, so that a
+/// search which finds nothing is not one that cannot find; no shipped program holds either.
+fn the_agent_hook_seams_are_in_the_suites_kr_only(held: &[String], shipped: &[String]) {
+    let needles = [(
+        "the variable that fails the start of the thread of the deadline",
+        "KR_TEST_HOOK_NO_WATCHDOG",
+    )];
     for program in held {
         if is_named_kr(program) {
             for (what, needle) in needles {
