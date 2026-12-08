@@ -1449,6 +1449,52 @@ test(`a draft on the edge of the text's column comes to rest with labels of uneq
   expect(met.length, `the sweep crosses the edge between two counts: ${met.join('; ')}`).toBeGreaterThanOrEqual(2)
 })
 
+// KR-REQ-13.12, rule B: the window's height sets the composer's form (the short form where the session shows fewer lines
+// of the field's text than the style file's room says) and the form sets the composer's height, which can move what the
+// session shows. A window whose room lies near that line, in steps of two pixels across a range wider than the composer's
+// change of height, never leaves the form changing under a person's eyes: at each height, once the layout rests, the page
+// still stands and the form and the field's height are the same over a moment. Without a keyboard, and with one over the
+// field. The heights at which the form changed are printed under FORM-EDGE.
+for (const keyboardUp of [false, true]) {
+  test(`the form of the composer rests at each height of a window across the line of the low room, ${keyboardUp ? 'with' : 'without'} a keyboard, on ${PHONES[1].label}`, async ({
+    page
+  }) => {
+    test.setTimeout(240_000)
+    const phone = PHONES[1]
+    await openSession(page, phone)
+    const field = page.getByLabel('Message this session')
+    await field.fill(Array.from({ length: 6 }, (_, index) => `line ${String(index + 1)} of the draft`).join('\n'))
+    if (keyboardUp) {
+      await field.focus()
+      await keyboard(page, phone.keyboard)
+    }
+    const form = (): Promise<{ composer: string | null; field: number; mark: boolean } | null> =>
+      page.evaluate(() => {
+        const session = document.querySelector('.m-session')
+        const area = document.querySelector('.ms-composer-line .ms-field > textarea')
+        if (session === null || area === null) return null
+        return {
+          composer: session.getAttribute('data-composer'),
+          field: Math.round(area.getBoundingClientRect().height),
+          mark: document.querySelector('.ms-field-more') !== null
+        }
+      })
+    const met: string[] = []
+    for (let height = 500; height <= 700; height += 2) {
+      await page.setViewportSize({ width: phone.width, height })
+      await page.waitForTimeout(260)
+      const first = await form()
+      await page.waitForTimeout(150)
+      const second = await form()
+      expect(first !== null && second !== null, `the page still stands at a window of ${String(height)} px`).toBe(true)
+      expect(second, `the form and the field rest at a window of ${String(height)} px: ${JSON.stringify([first, second])}`).toEqual(first)
+      const said = `${second?.composer ?? 'whole'} form, field ${String(second?.field)} px${second?.mark === true ? ', mark' : ''}`
+      if (met.at(-1)?.split(' from ')[0] !== said) met.push(`${said} from ${String(height)} px`)
+    }
+    console.log(`FORM-EDGE ${test.info().project.name}, ${phone.label}, ${keyboardUp ? 'keyboard up' : 'no keyboard'}: ${met.join('; ')}`)
+  })
+}
+
 // KR-REQ-13.12, rule B: the mark of more lines stands beside the field's text inside the field's frame, never over
 // it: the text's box ends where the mark begins and the text wraps before it, and the mark is whole inside the frame
 // and a finger's size. A draft of six lines (more than the short form shows), with a keyboard up, at the ordinary
