@@ -2023,14 +2023,18 @@ test.describe('how the host presents a raw view', () => {
   // it keeps its rows, and its touch area (the platform's target) takes no room. Where that area reaches a control of
   // the rows under it, the control takes the tap: a hit test at each control's top edge finds the control, and one at
   // the statement's words and at its own area above and below the line finds the statement. Its focus ring is drawn
-  // around the line that a person sees, not around the touch area.
+  // around the line that a person sees, not around the touch area. The area reaches the row under it only where the
+  // layout leaves less room between them than the area needs (the gap is printed): where it does, the controls win;
+  // where it does not, the area ends above the row. One context sets the rows against each other (the dock's row gap
+  // taken to nothing by the case), so that the controls win over an area that certainly reaches them.
   for (const surface of ['ios', 'android'] as const) {
-    for (const [width, height, up] of [
-      [390, 844, false],
-      [320, 720, false],
-      [320, 720, true]
+    for (const [width, height, up, tight] of [
+      [390, 844, false, false],
+      [320, 720, false, false],
+      [320, 720, true, false],
+      [390, 844, false, true]
     ] as const) {
-      test(`the host's statement takes one line of room and gives way to the controls under it, ${surface} at ${String(width)} by ${String(height)}${up ? ' with the keyboard up' : ''}`, async ({
+      test(`the host's statement takes one line of room and gives way to the controls under it, ${surface} at ${String(width)} by ${String(height)}${up ? ' with the keyboard up' : ''}${tight ? ' with the rows set against it' : ''}`, async ({
         page
       }) => {
         await page.setViewportSize({ width, height })
@@ -2043,6 +2047,18 @@ test.describe('how the host presents a raw view', () => {
           await keyboard(page, 260)
         }
         const opener = page.getByTestId('terminal-presentation')
+        if (tight) {
+          await page.evaluate(() => {
+            const dock = document.querySelector<HTMLElement>('.ms-dock')
+            if (dock === null) throw new Error('no dock in the page')
+            // No gap between the rows, and no other line of the thin status under the statement (a keyboard takes those
+            // lines away too): the row of controls then lies directly under the statement.
+            dock.style.rowGap = '0px'
+            for (const line of Array.from(dock.querySelectorAll<HTMLElement>('.ms-thin > .ms-thin-line:not(.ms-thin-opener)'))) {
+              line.style.display = 'none'
+            }
+          })
+        }
         await opener.scrollIntoViewIfNeeded()
         const seen = await opener.evaluate((node) => {
           const dock = node.closest('.ms-dock')
@@ -2072,24 +2088,37 @@ test.describe('how the host presents a raw view', () => {
               found: takenBy(rect.left + rect.width / 2, rect.top + 1, control)
             })
           }
+          const gap = rowTop - box.bottom
           return {
             target,
             height: box.height,
             reach,
-            meetsRow: box.bottom + reach > rowTop,
+            gap,
+            meetsRow: reach > gap,
             words: takenBy(x, box.top + box.height / 2, node),
             above: reach >= 2 ? takenBy(x, box.top - 1, node) : null,
-            below: reach >= 2 && box.bottom + 1 < rowTop ? takenBy(x, box.bottom + 1, node) : null,
+            // Just inside the area below the line, where no control stands (the gap is wider than a pixel).
+            below: reach >= 2 && gap > 1 ? takenBy(x, box.bottom + 1, node) : null,
+            // Just past the ends of the area: the statement does not take a tap there.
+            aboveEnds: !takenBy(x, box.top - reach - 1, node),
+            belowEnds: !takenBy(x, box.bottom + reach + 1, node),
             controls
           }
         })
         const said = JSON.stringify(seen)
-        console.log(`STATEMENT-OPENER ${test.info().project.name}, ${surface}, ${String(width)}x${String(height)}${up ? ' keyboard up' : ''}: ${said}`)
+        console.log(`STATEMENT-OPENER ${test.info().project.name}, ${surface}, ${String(width)}x${String(height)}${up ? ' keyboard up' : ''}${tight ? ' rows set against it' : ''}: ${said}`)
         expect(seen.height, `the statement takes the room of one caption line, not of the target: ${said}`).toBeLessThan(seen.target)
-        expect(seen.meetsRow, `the statement's touch area reaches the row under it, so the proof below is not empty: ${said}`).toBe(true)
+        // The area reaches the row under it where the room between them is less than the area needs. With a keyboard up
+        // the thin status holds the statement alone and the row is one gap (8 px) under it, so the area reaches it; with
+        // none, another line of the status stands between them and the area ends above the row. The case that sets the
+        // rows against each other holds the proof for every size.
+        if (tight || up) expect(seen.meetsRow, `the area reaches the row under the statement, so the proof below is not empty: ${said}`).toBe(true)
+        if (!seen.meetsRow) expect(seen.gap, `the area ends above the row under it by the gap's number: ${said}`).toBeGreaterThanOrEqual(seen.reach)
         expect(seen.words, `a hit test at the statement's words finds the statement: ${said}`).toBe(true)
         expect(seen.above, `a hit test in the statement's area above its line finds the statement: ${said}`).toBe(true)
-        expect(seen.below, `a hit test in the statement's area below its line finds the statement: ${said}`).toBe(true)
+        expect(seen.below, `a hit test in the statement's area below its line finds the statement: ${said}`).not.toBe(false)
+        expect(seen.aboveEnds, `the area ends where the target ends, above the line: ${said}`).toBe(true)
+        expect(seen.belowEnds, `the area ends where the target ends, below the line: ${said}`).toBe(true)
         expect(seen.controls.length, `the controls of the rows under it that a hit test reached: ${said}`).toBeGreaterThanOrEqual(3)
         expect(
           seen.controls.filter((control) => !control.found).map((control) => control.name),
