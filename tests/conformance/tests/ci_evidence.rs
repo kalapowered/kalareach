@@ -13,10 +13,11 @@
 //! line by line, which holds its layout (jobs at two spaces, steps at six, a trigger or a key on a
 //! line of its own, no comment after a compared value, though a comment after a job's name is read
 //! as that job's header): a reformatting fails it loudly. What it does not read is what a step's
-//! command does, except for the step that runs the release tree's ignored cases and the two steps
-//! of the browser shards' check, whose keys and command blocks their cases hold whole: any other
-//! step that swallows its failure (`|| true`), runs no test (`--no-run`), leaves early or changes
-//! the shell it runs in is not looked for.
+//! command does, except for the step that runs the release tree's ignored cases, whose keys and
+//! command block the case for the shell-packages job holds whole, and the two steps of the browser
+//! shards' check, whose command blocks their cases hold whole: any other step that swallows its
+//! failure (`|| true`), runs no test (`--no-run`), leaves early or changes the shell it runs in is
+//! not looked for.
 
 #![cfg(unix)]
 
