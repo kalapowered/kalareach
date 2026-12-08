@@ -578,6 +578,11 @@ impl Controller {
             paths.state_dir().join(crate::restore::RESTORE_FILE),
             crate::restore::Seams::system(),
         ));
+        // Where the file could not be used, the notice stands until the daemon stops (a first
+        // write does not clear it), and the log says it once, here.
+        if let Some(notice) = restore.notice() {
+            eprintln!("kr-controller: {notice}");
+        }
         let recorded_revision = capability_revision(&paths);
         let started_at_ms = kr_ipc::now_ms();
         let authority_revision = registry.authority_revision()?;

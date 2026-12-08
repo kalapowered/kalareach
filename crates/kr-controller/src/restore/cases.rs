@@ -508,6 +508,37 @@ fn an_unknown_field_and_an_over_long_record_are_refused_and_the_list_starts_empt
 }
 
 #[test]
+fn the_notice_of_a_file_that_was_refused_stands_after_the_first_write_replaces_it() {
+    let (probe, clock) = (Arc::new(FakeProbe::default()), TestClock::at(1_000));
+    let directory = tempfile::tempdir().expect("a directory");
+    let path = directory.path().join(RESTORE_FILE);
+    kr_ipc::paths::write_owner_only_file(&path, b"these bytes are no list").expect("write");
+
+    let restore = Restore::open(path.clone(), seams(&probe, &clock));
+    let said = restore.notice().expect("the refusal is said at the start");
+    assert!(
+        said.contains("not used"),
+        "the notice says what happened: {said}"
+    );
+
+    // A start and a create write the file, and the write that succeeds is no reason to forget
+    // that the file was refused.
+    restore.begin_boot(&boot(1), &BTreeSet::new());
+    restore.created(session(1), Some("relative/dir"));
+    written(&restore);
+    let replaced = std::fs::read(&path).expect("the file");
+    assert!(
+        List::parse(&replaced).is_ok_and(|list| list.entries.len() == 1),
+        "control: the bytes that were no list are replaced by the first write"
+    );
+    assert_eq!(
+        restore.notice(),
+        Some(said),
+        "the notice of the refused file outlives the write that replaced it"
+    );
+}
+
+#[test]
 fn a_list_of_a_newer_release_is_never_written_over() {
     let (probe, clock) = (Arc::new(FakeProbe::default()), TestClock::at(1_000_000));
     let directory = tempfile::tempdir().expect("a directory");
