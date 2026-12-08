@@ -19,7 +19,7 @@ import { App } from '../src/App'
 import { AppProvider, type Place } from '../src/app/state'
 import { fakeHost, type HeldReads } from '../src/host/fake'
 import type { HostPort, HostRow } from '../src/host/port'
-import { MobileHosts, MobileSessions } from '../src/mobile/views/Places'
+import { MobileHosts, MobileSessions } from './mobile/with-reader'
 
 const SESSION_MAIN = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 const SESSIONS_FAILED = 'Could not load your sessions. They load again when your computer answers.'

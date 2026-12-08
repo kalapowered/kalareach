@@ -158,7 +158,8 @@ test('the one-line form of a waiting item wraps at the largest text size and run
     item.summary = 'A request that the host worded at some length, with scripts/release-candidate-publish.sh in it'
   })
   await readNow(page)
-  await expect(page.locator('.nu-line')).toHaveCount(3)
+  // Three waiting requests are the first as a card and the other two as lines.
+  await expect(page.locator('.nu-line')).toHaveCount(2)
   expect(await overrunning(page, '.nu-line'), 'lines of a waiting item that run past it or the screen').toEqual([])
   const across = await page.evaluate(() => ({
     page: document.documentElement.scrollWidth,
