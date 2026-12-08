@@ -44,7 +44,8 @@ function Clocked({ children }: { readonly children: (pin: PinnedRequest) => Reac
     onAsker: () => undefined,
     foot: null,
     takes: clock.takes,
-    shown: () => undefined
+    shown: () => undefined,
+    fit: 'fits'
   }
   return (
     <div data-testid="clocked" data-settled={String(clock.settled)}>

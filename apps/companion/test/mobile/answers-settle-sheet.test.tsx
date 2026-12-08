@@ -313,32 +313,22 @@ describe('the answers of the sheet after each cause that moves them', () => {
     })
   })
 
-  it('sends nothing for Send answer inside the time after a keyboard comes in a sheet that is already short, and the answer once after it', async () => {
+  it('sends nothing for Send answer inside the time after a keyboard comes, whatever the form, and the answer once after it', async () => {
     const { port, controls } = host()
     start(port)
     await userEvent.click(await screen.findByRole('button', { name: QUESTION_CARD }))
     const question = await screen.findByTestId('question')
     await userEvent.click(within(question).getByRole('radio', { name: 'main' }))
-    // A room too low for the ordinary form, as the style file declares it: the sheet is short already.
     const sheet = screen.getByTestId('needs-you-sheet')
-    sheet.style.setProperty('--nu-calm', '100px')
-    sheet.style.setProperty('--nu-line', '50px')
-    sheet.style.setProperty('--nu-short-lines', '7.5')
-    sheet.style.setProperty('--nu-short-room', '200px')
-    act(() => {
-      window.dispatchEvent(new Event('resize'))
-    })
-    await waitFor(() => {
-      expect(sheet).toHaveAttribute('data-form', 'short')
-    })
     await stoodStill()
     takeTheClock()
-    // The keyboard comes: the form stays short, so only the keyboard itself is the cause.
+    const form = sheet.getAttribute('data-fit')
+    // The keyboard comes: the form does not change, so only the keyboard itself is the cause.
     act(() => {
       document.documentElement.style.setProperty('--keyboard', '200px')
     })
     await flush()
-    expect(sheet, 'the keyboard does not change the form of a sheet that is short').toHaveAttribute('data-form', 'short')
+    expect(sheet.getAttribute('data-fit'), 'the keyboard does not change the form of the sheet').toBe(form)
     expect(sheet, 'the answer stands still no longer').toHaveAttribute('data-settled', 'false')
     pass(ANSWERS_SETTLE_MS - 1)
     // A click that no press led to counts as a press that begins when it comes: inside the time, nothing.
