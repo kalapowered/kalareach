@@ -130,8 +130,10 @@ fn start_stores_kr(store: &Store) -> CliError {
     // process knows nothing of it, and the command goes on in that program, as it does after any
     // line that standard error refuses.
     let mut command = std::process::Command::new(current.program(Program::Kr));
-    // The words the parser read, so that a release older than the rule that reads `kr` alone at a
-    // terminal as `kr new` is handed the word it needs.
+    // The words the parser took at the start of this run, held since then: the streams and the
+    // terminal are not asked again, so a bare `kr` that a person put into the background while the
+    // release was admitted still reaches a release older than the rule that reads `kr` alone at a
+    // terminal as `kr new` with the word that release needs.
     let words = match crate::cli::words_of_this_run() {
         Ok(words) => words,
         Err(sentence) => return CliError::Usage(Shown::said(sentence)),
