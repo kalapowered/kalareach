@@ -18,7 +18,10 @@
  *
  * The sheet measures the block's own height against the room that the screen leaves it, less what must
  * stand above the block for the request's first line to be whole as the sheet opens: the grip, the head,
- * the count line of a request among several, and that line (`useBlockFit`). It says so as
+ * the count line of a request among several as drawn when the sheet takes its form, and that line
+ * (`useBlockFit`). It decides when the request is first drawn and again only when the request, an opening,
+ * the head, the block, the room or the text size changes: a notice that comes above the request later
+ * never moves the block. It says so as
  * `data-fit` on the request. Where the block fits, it stands at the sheet's lower edge and the scroll
  * goes by above it; where it does not, it is the last part of the scroll, after the request, with the
  * sentence sticking at the top edge of what is seen while an answer of the block is in view. The
@@ -538,8 +541,9 @@ function Request({
   const keyboard = useKeyboardUp()
   const keyboardUp = keyboard && !asksApproval
   const textSize = useTextSize()
-  // Whether the block that commits fits the room, or goes by with the request.
-  const fit = useBlockFit(body, textSize)
+  // Whether the block that commits fits the room, or goes by with the request: decided when the request is
+  // first drawn, and again only when the request, an opening, the head, the block, the room or the text changes.
+  const fit = useBlockFit(body, held, opens, textSize)
   // What the answers say of themselves (see `AnswersStood`): whether any are drawn, and their shape.
   const [answersAre, setAnswersAre] = useState<{ readonly present: boolean; readonly shape: string }>({
     present: false,
