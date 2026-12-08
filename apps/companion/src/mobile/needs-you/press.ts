@@ -176,7 +176,7 @@ function bringIntoView(control: HTMLElement): void {
  * At the release: the same request, the same answer, the same rectangles, still whole. A press that
  * fails either sends nothing, now or later; it brings what the answer needs into view where a scroll
  * can, starts the clocks again (`onRefused`), and leaves one line in the block (`line`). The line changes
- * only where a press is refused and where the request changes, never at a press's start.
+ * where a press is refused, where the request changes and where a press commits, never at a press's start.
  */
 export function usePressGuard({
   request,
@@ -258,6 +258,9 @@ export function usePressGuard({
           refuse(control, false)
           return false
         }
+        // The press commits: an earlier refusal's line no longer says what became of the request. Where the
+        // host does not take the answer, cannot say, or follows it, the sheet stays open and says that.
+        setLine(null)
         return true
       }
     }),

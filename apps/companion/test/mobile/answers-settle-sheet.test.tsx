@@ -85,6 +85,8 @@ function host() {
     // The host keeps an answer until the case lets it go (`release`), and then does not take it.
     hold: false,
     refuse: false,
+    // The host answers with neither a receipt nor a result: what became of the answer is not known.
+    unknown: false,
     release: null as (() => void) | null
   }
   const sent: string[] = []
@@ -135,6 +137,7 @@ function host() {
       }
       // The host refuses the answer: the request stays pending, to be answered again.
       if (state.refuse) return { receipt: REFUSED, value: null, action_id: REFUSED.action_id, answer_lost: false }
+      if (state.unknown) return { receipt: null, value: null, action_id: null, answer_lost: false }
       return respond({ ...params, option_id: TAKEN_BY_THE_HOST })
     }
   }
@@ -447,5 +450,91 @@ describe('the answers of the sheet after each cause that moves them', () => {
     await until(() => controls.questions.sent.length > 0)
     expect(controls.questions.sent, 'a press after the time sends the answer, once').toHaveLength(1)
     expect(controls.questions.sent[0]?.question_id).toBe(QUESTION_SELECT)
+  })
+})
+
+/** What stands under a request whose answer the host cannot account for. */
+const MAY_HAVE_ARRIVED =
+  'Your answer may have reached the host. This request stays locked until the host confirms what happened.'
+/** What stands under a request that the host did not take the answer to. */
+const NOT_TAKEN = 'The host did not take your answer. You can answer again.'
+/** What stands under a request whose answer is kept on the phone. */
+const KEPT_HERE =
+  'A copy of your answer is kept on this phone. The host has not confirmed it. Review it under Answers kept on this device.'
+
+/** A keyboard comes and a press 1 ms short of the time is refused: its line stands, says so, and nothing is sent. */
+async function refusedByAMove(control: () => HTMLElement): Promise<void> {
+  takeTheClock()
+  act(() => {
+    document.documentElement.style.setProperty('--keyboard', '200px')
+  })
+  await flush()
+  pass(ANSWERS_SETTLE_MS - 1)
+  tap(control())
+  await flush()
+  expect(screen.getByTestId('needs-you-refused'), 'a press inside the time leaves its line').toHaveTextContent(
+    /the sheet had just moved/
+  )
+  expect(screen.getByTestId('needs-you-live'), 'the status region says that line').toHaveTextContent(
+    /the sheet had just moved/
+  )
+}
+
+/** The sheet stays open and says what became of the answer: no line of a refused press stands, and the status region says the lock's words. */
+function sayTheLockAlone(words: string): void {
+  expect(screen.queryByTestId('needs-you-refused'), 'no line of a refused press stands beside the answer that was sent').toBeNull()
+  expect(screen.getByTestId('needs-you-locked'), 'the sheet says what became of the answer').toHaveTextContent(words)
+  expect(screen.getByTestId('needs-you-live').textContent, 'the status region says the lock, not the line').toBe(words)
+}
+
+describe('the line of a refused press, after a press that commits and leaves the sheet open', () => {
+  it('goes when the host cannot say what became of the answer', async () => {
+    const world = host()
+    await openApproval(world.port)
+    await refusedByAMove(() => answer('Decline'))
+    expect(world.sent, 'the refused press sent nothing').toEqual([])
+    world.state.unknown = true
+    pass(ANSWERS_SETTLE_MS)
+    tap(answer('Decline'))
+    await until(() => screen.queryByTestId('needs-you-locked')?.textContent === MAY_HAVE_ARRIVED)
+    expect(world.sent, 'the press after the time sent the answer, once').toEqual(['decline'])
+    sayTheLockAlone(MAY_HAVE_ARRIVED)
+  })
+
+  it('goes when the host does not take the answer, and the request can be answered again', async () => {
+    const world = host()
+    await openApproval(world.port)
+    await refusedByAMove(() => answer('Decline'))
+    world.state.refuse = true
+    pass(ANSWERS_SETTLE_MS)
+    tap(answer('Decline'))
+    await until(() => screen.queryByTestId('needs-you-locked')?.textContent === NOT_TAKEN)
+    expect(world.sent, 'the press after the time sent the answer, once').toEqual(['decline'])
+    sayTheLockAlone(NOT_TAKEN)
+    await until(() => inFoot().queryByRole('button', { name: 'Decline' })?.hasAttribute('disabled') === false)
+    // The request is still waiting: the answer after the time that the end of the lock started sends it again.
+    world.state.refuse = false
+    pass(ANSWERS_SETTLE_MS)
+    tap(answer('Decline'))
+    await flush()
+    expect(world.sent, 'the request can be answered again').toEqual(['decline', 'decline'])
+  })
+
+  it("goes when a question's answer is kept on the phone", async () => {
+    const { port, controls } = host()
+    start(port)
+    await userEvent.click(await screen.findByRole('button', { name: QUESTION_CARD }))
+    const question = await screen.findByTestId('question')
+    await userEvent.click(within(question).getByRole('radio', { name: 'main' }))
+    await stoodStill()
+    const send = () => place(inFoot().getByRole('button', { name: 'Send answer' }))
+    await refusedByAMove(send)
+    expect(controls.questions.sent, 'the refused press sent nothing').toHaveLength(0)
+    // The host cannot be reached: the answer is kept on the phone and the question stays locked.
+    controls.questions.setReachable(false)
+    pass(ANSWERS_SETTLE_MS)
+    tap(send())
+    await until(() => screen.queryByTestId('needs-you-locked')?.textContent === KEPT_HERE)
+    sayTheLockAlone(KEPT_HERE)
   })
 })
