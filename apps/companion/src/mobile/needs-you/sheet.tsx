@@ -35,6 +35,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 
+import type { Frame } from '../../components/resting'
 import { Button, Sheet } from '../../components/ui'
 import { prefersReducedMotion } from '../../motion'
 import { ApprovalRequests } from '../../views/Approvals'
@@ -44,7 +45,7 @@ import type { CardFacts } from './cards'
 import { useBlockFit } from './fit'
 import { useKeptAnswerLocks, type LockBook, type LockState } from './locks'
 import { refusalsOf, usePressGuard, type RefusedLine } from './press'
-import { seenRoom, type Frame } from './room'
+import { seenRoom } from './room'
 import { useSettling } from './settle'
 import { useAnswerWatch } from './watch'
 

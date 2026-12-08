@@ -6,7 +6,8 @@
 
 import { describe, expect, it } from 'vitest'
 
-import { SAME_PLACE, samePlace, type Frame } from '../../src/mobile/needs-you/room'
+import type { Frame } from '../../src/components/resting'
+import { SAME_PLACE, samePlace } from '../../src/mobile/needs-you/room'
 
 const answer: Frame = { left: 41, top: 705, right: 349, bottom: 758.7 }
 

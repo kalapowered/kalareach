@@ -25,6 +25,7 @@ import { createPortal } from 'react-dom'
 import markLight from '../assets/kala-mark.svg'
 import markDark from '../assets/kala-mark-dark.svg'
 import { Announcer, AnnouncementScope, useAnnounced, useAnnouncedIn, useAnnouncer } from './announcements'
+import { frameOfElement } from './resting'
 import { failureMessage, type HostPort } from '../host/port'
 import { currentToastDock, offerToastDock, toastDwell, useToastDock } from './toast'
 import { applyMode, modeApplications, shownMode, type ColourMode } from '../theme-init'
@@ -200,8 +201,10 @@ export function CommitButton({
     setPressed(false)
   }, [])
 
+  // A pressed control is drawn a little smaller about its centre: a finger is inside it where it stands at
+  // rest, not where its pressed look is drawn, so a release in the outer band of it still commits.
   const inside = (event: { clientX: number; clientY: number }, element: HTMLElement) => {
-    const box = element.getBoundingClientRect()
+    const box = frameOfElement(element)
     return (
       event.clientX >= box.left &&
       event.clientX <= box.right &&
