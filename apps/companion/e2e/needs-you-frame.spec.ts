@@ -311,14 +311,24 @@ const answersGiven = (page: Page) =>
 test('a press at the place of Next request, at once after it, answers nothing of the request that comes', async ({ page }) => {
   await openSheet(page, { width: 390, height: 844 }, 'attention.pending_approval')
   await page.evaluate((session) => {
-    const agent = window.krTestHost?.records.agentOf(session) as unknown as
-      | { resources: PendingResource[]; ledger: Map<string, unknown> }
+    const records = window.krTestHost?.records as unknown as
+      | {
+          agentOf: (session: string) => { resources: PendingResource[] }
+          inspect: (params: { subject: { session_id: string; application_instance_id: string }; resource_id: string }) => object
+        }
       | undefined
+    const agent = records?.agentOf(session)
     const first = agent?.resources.find((each) => each.kind === 'approval' && each.state === 'pending')
-    if (agent === undefined || first === undefined) throw new Error('the session holds no approval')
+    if (records === undefined || agent === undefined || first === undefined) throw new Error('the session holds no approval')
     agent.resources.push({ ...first, resource_id: 'second-request', recorded_at: String(Number(first.recorded_at) + 1000) })
-    // The host can read the second request as it can the first: it holds the same interpretation of it.
-    agent.ledger.set('second-request', agent.ledger.get(first.resource_id))
+    // The host reads the second request as it reads the first: the same interpretation, waiting.
+    const subject = { session_id: session, application_instance_id: first.application_instance_id }
+    const reading = records.inspect({ subject, resource_id: first.resource_id })
+    const inspect = records.inspect.bind(records)
+    records.inspect = (params) =>
+      params.resource_id === 'second-request'
+        ? { ...reading, resource_id: 'second-request', state: 'pending' }
+        : inspect(params)
   }, SESSION_MAIN)
   await readNow(page)
   await expect(page.getByTestId('needs-you-step')).toHaveText('Request 1 of 2')
@@ -376,8 +386,11 @@ const sentLines = (page: Page) =>
         failures.push(`line ${String(index + 1)} is not drawn`)
         continue
       }
-      if (drawn.bottom > view.bottom) body.scrollTop += drawn.bottom - view.bottom
-      else if (drawn.top < view.top) body.scrollTop -= view.top - drawn.top
+      // The line is brought to the middle of the view, so that an engine that rounds the scroll to whole
+      // points still leaves it inside (the body's own end holds it where it cannot go further).
+      if (drawn.bottom > view.bottom || drawn.top < view.top) {
+        body.scrollTop += (drawn.top + drawn.bottom) / 2 - (view.top + view.bottom) / 2
+      }
       const view2 = body.getBoundingClientRect()
       const moved = linesNow()[index]
       if (moved === undefined || moved.top < view2.top - 0.5 || moved.bottom > view2.bottom + 0.5) {
