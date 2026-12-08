@@ -322,7 +322,7 @@ impl SeedTrust {
 /// the tester set, an enrolment the seed made under another set stands only where this build
 /// trusts its root: a kept development store gives no tester Allow and Deny. Everything else
 /// stands, as it did before the mark: the owner's enrolments and, in a build without the set,
-/// every seeded one.
+/// every seeded one, neither of which reads the enrolment's own record to say so.
 ///
 /// # Errors
 ///
@@ -333,7 +333,9 @@ pub(crate) fn honours(
     key: &EnrolmentKey,
 ) -> CatalogueResult<bool> {
     let origin = origin(records, key)?;
-    if origin == Origin::Owner {
+    // Nothing of the enrolment's own record is read where the answer does not depend on its root:
+    // the owner's enrolment, and a seeded one in a build with no tester set, as before the mark.
+    if origin == Origin::Owner || (origin == Origin::Seeded && trust.tester().is_none()) {
         return Ok(true);
     }
     let Some(enrolled) = records.enrolment_by_key(key)? else {
@@ -343,7 +345,7 @@ pub(crate) fn honours(
     Ok(match origin {
         Origin::Owner => true,
         Origin::Tester => trust.permits_tester(root),
-        Origin::Seeded => trust.tester().is_none() || trust.permit_met(root, Met::Rotation).is_ok(),
+        Origin::Seeded => trust.permit_met(root, Met::Rotation).is_ok(),
     })
 }
 
