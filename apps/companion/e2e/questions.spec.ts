@@ -178,7 +178,13 @@ for (const surface of ['ios', 'android'] as const) {
       const afterwards = await sheetBox()
       expect(afterwards.left, 'the sheet was not scrolled sideways to reach a control').toBe(0)
 
-      // The controls: with the text kept from wrapping, the same measure sees it run out of its box.
+      // The controls: with the text kept from wrapping, the same measure sees it run out of its box. The
+      // head's line under the title is short in this page, so it is given a long name to hold: an engine
+      // that sets it narrower must still have text that cannot fit.
+      await page.evaluate(() => {
+        const note = document.querySelector('.dialog-header p')
+        if (note !== null) note.textContent = `${'desk '.repeat(11)}lastword`
+      })
       await stopWrapping(page, ['[data-testid="question"]', '.dialog-header', '.nu-foot-pair'])
       // The part of the foot where Send answer stands holds its label on one line at its capped size,
       // so keeping the text from wrapping alone cannot overrun it: the fault forced there is a part

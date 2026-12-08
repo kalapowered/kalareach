@@ -431,8 +431,9 @@ test("a computer named by 63 characters at 320 by 568 and the largest text: one 
   expect(name.length, 'the name has 63 characters').toBe(63)
   await withSystemTextScale(page, LARGEST)
   await openSheet(page, { width: 320, height: 568 }, APPROVAL, async () => {
+    // The computer that the request is from is the host in use: the head names it.
     await page.evaluate((computer) => {
-      window.krTestHost?.reachAsPhone({ host: computer, rights: ['session.view', 'agent.approval.respond'] })
+      window.krTestHost?.setHostInUse({ kind: 'paired', reference: 'studio-reference', name: computer })
     }, name)
   })
   await defineSeenRoom(page)
