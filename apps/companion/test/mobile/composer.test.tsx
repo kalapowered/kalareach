@@ -16,6 +16,7 @@ import type { HostPort } from '../../src/host/port'
 import { receivedFailure } from '../../src/host/tauri'
 import { MobileSession } from '../../src/mobile/views/MobileSession'
 import { useLifecycle } from '../../src/mobile/useLifecycle'
+import { anyFileInput } from './attach'
 
 const SESSION_MAIN = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 
@@ -527,12 +528,7 @@ if (typeof File.prototype.arrayBuffer !== 'function') {
 
 /** The input that takes any file, in the picker the composer shows. */
 function filesInput(): HTMLInputElement {
-  const group = screen.getByRole('group', { name: 'Add an attachment', hidden: true })
-  const input = [...(group.parentElement?.querySelectorAll<HTMLInputElement>('input[type="file"]') ?? [])].find(
-    (each) => each.getAttribute('accept') === '*/*'
-  )
-  if (input === undefined) throw new Error('no file input')
-  return input
+  return anyFileInput()
 }
 
 describe("the phone's Steer with a file on the draft, on a host it is not paired with (KR-REQ-13.12)", () => {

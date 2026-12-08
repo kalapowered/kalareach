@@ -1,0 +1,255 @@
+/**
+ * The composer's Send and its sheets, each on its own: which control takes a press, when the sheet
+ * opens, and what holds while a pick is under way.
+ */
+
+import { type ReactNode } from 'react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import { AttachControl } from '../../src/mobile/session/AttachControl'
+import { LONG_PRESS_MS } from '../../src/mobile/session/long-press'
+import { SendControl, type SendAction } from '../../src/mobile/session/SendControl'
+import { SETTLE_MS } from '../../src/mobile/session/settle'
+
+afterEach(() => {
+  vi.useRealTimers()
+  cleanup()
+})
+
+// A page with no layout has every box at the origin, so the press stands on the control it is made on.
+const POINTER = { pointerId: 1, isPrimary: true, pointerType: 'touch', clientX: 0, clientY: 0 } as const
+
+function action(id: string, run: () => void): SendAction {
+  return { id, testId: id, disabled: false, run }
+}
+
+interface Calls {
+  readonly sent: string[]
+  readonly stopped: string[]
+  readonly steered: string[]
+  readonly left: string[]
+}
+
+function Harness({ empty, calls }: { readonly empty: boolean; readonly calls: Calls }): ReactNode {
+  return (
+    <SendControl
+      sendId="send"
+      describedBy={undefined}
+      sendDisabled={false}
+      onSend={() => {
+        calls.sent.push('send')
+      }}
+      fieldEmpty={empty}
+      steer={action('steer', () => calls.steered.push('steer'))}
+      queue={null}
+      stop={action('stop', () => calls.stopped.push('stop'))}
+      target={44}
+      leaveField={() => calls.left.push('left')}
+      focusWhenGone={() => null}
+    />
+  )
+}
+
+function calls(): Calls {
+  return { sent: [], stopped: [], steered: [], left: [] }
+}
+
+/** A tap on `control`, as a finger makes it: the press, the release and the click. */
+function tap(control: HTMLElement): void {
+  fireEvent.pointerDown(control, POINTER)
+  fireEvent.pointerUp(control, POINTER)
+  fireEvent.click(control, { detail: 1 })
+}
+
+describe('Send and Stop, which stand in one place', () => {
+  it('takes no press for the settle time after Stop has taken the place, and one after it', () => {
+    vi.useFakeTimers({ toFake: ['performance'] })
+    const seen = calls()
+    const view = render(<Harness empty={false} calls={seen} />)
+    act(() => {
+      vi.advanceTimersByTime(2000)
+    })
+    view.rerender(<Harness empty calls={seen} />)
+    const stop = screen.getByRole('button', { name: 'Stop' })
+    // The control is drawn ready at once: a press that began too early commits nothing.
+    expect(stop).toBeEnabled()
+    act(() => {
+      vi.advanceTimersByTime(100)
+    })
+    tap(stop)
+    expect(seen.stopped).toEqual([])
+    expect(seen.sent).toEqual([])
+    act(() => {
+      vi.advanceTimersByTime(SETTLE_MS)
+    })
+    tap(stop)
+    expect(seen.stopped).toEqual(['stop'])
+  })
+
+  it('commits nothing for a press that began on Send and ends on Stop', () => {
+    vi.useFakeTimers({ toFake: ['performance'] })
+    const seen = calls()
+    const view = render(<Harness empty={false} calls={seen} />)
+    act(() => {
+      vi.advanceTimersByTime(2000)
+    })
+    const send = screen.getByRole('button', { name: 'Send' })
+    fireEvent.pointerDown(send, POINTER)
+    // The host answers: the field clears and Stop takes the place under the finger.
+    view.rerender(<Harness empty calls={seen} />)
+    act(() => {
+      vi.advanceTimersByTime(SETTLE_MS + 100)
+    })
+    const stop = screen.getByRole('button', { name: 'Stop' })
+    fireEvent.pointerUp(stop, POINTER)
+    fireEvent.click(stop, { detail: 1 })
+    expect(seen.stopped).toEqual([])
+    expect(seen.sent).toEqual([])
+  })
+
+  it('commits nothing for a press that began on Stop and ends on Send', () => {
+    vi.useFakeTimers({ toFake: ['performance'] })
+    const seen = calls()
+    const view = render(<Harness empty calls={seen} />)
+    act(() => {
+      vi.advanceTimersByTime(2000)
+    })
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Stop' }), POINTER)
+    view.rerender(<Harness empty={false} calls={seen} />)
+    act(() => {
+      vi.advanceTimersByTime(SETTLE_MS + 100)
+    })
+    const send = screen.getByRole('button', { name: 'Send' })
+    fireEvent.pointerUp(send, POINTER)
+    fireEvent.click(send, { detail: 1 })
+    expect(seen.stopped).toEqual([])
+    expect(seen.sent).toEqual([])
+  })
+
+  it('treats a click that no press came before as a press that begins when it comes', () => {
+    vi.useFakeTimers({ toFake: ['performance'] })
+    const seen = calls()
+    const view = render(<Harness empty={false} calls={seen} />)
+    act(() => {
+      vi.advanceTimersByTime(2000)
+    })
+    view.rerender(<Harness empty calls={seen} />)
+    const stop = screen.getByRole('button', { name: 'Stop' })
+    fireEvent.click(stop)
+    expect(seen.stopped).toEqual([])
+    act(() => {
+      vi.advanceTimersByTime(SETTLE_MS)
+    })
+    fireEvent.click(stop)
+    expect(seen.stopped).toEqual(['stop'])
+  })
+
+  it('keeps the long press from sending across a change of the place', () => {
+    vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] })
+    const seen = calls()
+    const view = render(<Harness empty={false} calls={seen} />)
+    act(() => {
+      vi.advanceTimersByTime(2000)
+    })
+    const send = screen.getByRole('button', { name: 'Send' })
+    fireEvent.pointerDown(send, POINTER)
+    act(() => {
+      vi.advanceTimersByTime(LONG_PRESS_MS + 1)
+    })
+    view.rerender(<Harness empty calls={seen} />)
+    act(() => {
+      vi.advanceTimersByTime(SETTLE_MS + 100)
+    })
+    const stop = screen.getByRole('button', { name: 'Stop' })
+    fireEvent.pointerUp(stop, POINTER)
+    fireEvent.click(stop, { detail: 1 })
+    expect(seen.stopped).toEqual([])
+    expect(seen.sent).toEqual([])
+  })
+})
+
+describe('the sheet of the ways to send', () => {
+  it('opens at the release of a long press, not while the finger is down, and sends nothing', () => {
+    vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] })
+    const seen = calls()
+    render(<Harness empty={false} calls={seen} />)
+    const send = screen.getByRole('button', { name: 'Send' })
+    fireEvent.pointerDown(send, POINTER)
+    act(() => {
+      vi.advanceTimersByTime(LONG_PRESS_MS + 1)
+    })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(seen.left).toEqual([])
+    fireEvent.pointerUp(send, POINTER)
+    expect(seen.left).toEqual(['left'])
+    expect(screen.getByRole('dialog', { name: 'More ways to send' })).toBeInTheDocument()
+    fireEvent.click(send, { detail: 1 })
+    expect(seen.sent).toEqual([])
+  })
+
+  it('has an item commit only on a press that began on that item', async () => {
+    const seen = calls()
+    render(<Harness empty={false} calls={seen} />)
+    fireEvent.click(screen.getByRole('button', { name: 'More ways to send' }))
+    expect(seen.left).toEqual(['left'])
+    const steer = await screen.findByRole('button', { name: 'Steer' })
+    // A click that follows a press that began elsewhere (before the sheet stood) is no commit of this item.
+    fireEvent.click(steer, { detail: 1 })
+    expect(seen.steered).toEqual([])
+    tap(steer)
+    expect(seen.steered).toEqual(['steer'])
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: 'More ways to send' })).toBeNull()
+    })
+  })
+})
+
+describe('the sheet of the attach choices', () => {
+  function Attach({ left }: { readonly left: string[] }): ReactNode {
+    return (
+      <AttachControl
+        disabled={false}
+        target={44}
+        leaveField={() => left.push('left')}
+        focusWhenGone={() => null}
+      >
+        {(close) => (
+          <div role="group" aria-label="Add an attachment">
+            <input type="file" data-testid="field" hidden />
+            <button type="button" onClick={close}>
+              Pick done
+            </button>
+          </div>
+        )}
+      </AttachControl>
+    )
+  }
+
+  it('opens only on a press of its control, takes the focus from the field and holds the file field in the page', () => {
+    const left: string[] = []
+    render(<Attach left={left} />)
+    expect(screen.queryByTestId('field')).toBeNull()
+    const toggle = screen.getByRole('button', { name: 'Attach a photo or file' })
+    fireEvent.click(toggle)
+    expect(left).toEqual(['left'])
+    expect(screen.getByRole('dialog', { name: 'Attach a photo or file' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Close attach' })).toHaveFocus()
+    // A press inside the sheet that is no pick leaves it open, and its file field stays in the page.
+    fireEvent.click(screen.getByTestId('field'))
+    expect(screen.getByTestId('field')).toBeInTheDocument()
+    expect(screen.getByRole('dialog', { name: 'Attach a photo or file' })).toHaveAttribute('data-open', 'true')
+  })
+
+  it('closes when the pick returns, and the focus goes to its control and not to the field', async () => {
+    const left: string[] = []
+    render(<Attach left={left} />)
+    const toggle = screen.getByRole('button', { name: 'Attach a photo or file' })
+    fireEvent.click(toggle)
+    fireEvent.click(await screen.findByRole('button', { name: 'Pick done' }))
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).toBeNull()
+    })
+    expect(toggle).toHaveFocus()
+  })
+})

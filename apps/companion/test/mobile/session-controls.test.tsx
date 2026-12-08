@@ -96,7 +96,9 @@ describe("the phone's Send", () => {
         return port.composerSubmit(params, opening, supersedes, mark)
       }
     }))
-    await person.type(screen.getByLabelText('Message this session'), 'ls')
+    const field = screen.getByLabelText('Message this session')
+    await person.type(field, 'ls')
+    expect(field).toHaveFocus()
     const send = screen.getByRole('button', { name: 'Send' })
 
     longPress(send)
@@ -104,8 +106,15 @@ describe("the phone's Send", () => {
     expect(submitted).toEqual([])
     expect(screen.getByRole('button', { name: 'Steer' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Queue' })).toBeInTheDocument()
+    // The sheet takes the focus from the field, so no keyboard stands, and the draft stays.
+    expect(field).not.toHaveFocus()
+    expect(field).toHaveValue('ls')
 
     // A tap after it is a tap: the long press left nothing behind to swallow it.
+    await person.keyboard('{Escape}')
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: 'More ways to send' })).toBeNull()
+    })
     await person.click(send)
     await waitFor(() => {
       expect(submitted).toEqual(['ls'])
@@ -135,8 +144,14 @@ describe("the phone's Send", () => {
     expect(more).toHaveAttribute('aria-expanded', 'true')
     expect(screen.getByRole('button', { name: 'Steer' })).toHaveAccessibleDescription(/Change the running turn now/)
     expect(screen.getByRole('button', { name: 'Queue' })).toHaveAccessibleDescription(/Send after this turn ends/)
+    // The sheet has the dialog role and a name, and the focus is on its first control.
+    expect(screen.getByRole('dialog', { name: 'More ways to send' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Close more ways to send' })).toHaveFocus()
     await person.keyboard('{Escape}')
-    expect(screen.queryByRole('button', { name: 'Steer' })).toBeNull()
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: 'Steer' })).toBeNull()
+    })
+    // At the close the focus goes to the control that opened the sheet, never to the field.
     expect(more).toHaveFocus()
   })
 })
