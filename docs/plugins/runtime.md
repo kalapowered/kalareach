@@ -1101,7 +1101,8 @@ the owner's choices and raise no warning.
 
 A build decides whether it trusts the bundle's highest root from that root's key identifiers alone,
 and never from anything the root says about itself. A shipped build trusts only the production root
-keys it commits. None exist yet, so a shipped build refuses the bundle, writes nothing for it and
+keys it commits, and the tester root only where it is built with the tester set
+([The tester catalogue](#the-tester-catalogue)). None exist yet, so a shipped build refuses the bundle, writes nothing for it and
 says so at every start. A build with debug assertions also trusts the development lineage's root
 keys, which anybody can derive; the daemon built that way seeds only when it is started with
 `--seed`, so a test that starts it and expects an empty catalogue is not changed by it.
@@ -1149,6 +1150,70 @@ that a payload cannot be had, it says so before it makes room for it: a seeded i
 refused for a payload the bundle does not carry, and a host with no transport for its repository's
 address is refused for one that is neither cached nor in the bundle, so nothing is evicted for a
 package that cannot arrive. A cached file counts only when its bytes are the ones its name says.
+
+### The tester catalogue
+
+A build can trust one more signing root beside the production and the development roots: the tester
+root, which signs the two agent packages that a tester build carries. A build knows the tester set
+only when it is built with the feature `tester-trust`. Without the feature no tester key is compiled
+and the mark below is never written. The product's tester set is empty until the tester root
+exists. A production build never trusts the tester root automatically, and an owner's own enrolment
+of a repository stays the owner's act: the host does not read an enrolment's name, kind or address
+to decide that it belongs to the tester catalogue.
+
+**The mark.** Where the build trusts the bundle's root as the tester root, the seed gives the
+record that names the enrolment it made the value `tester`, in the commit that enrols it, and raises
+the catalogue's stored format from 2 to 3 in the same transaction. Every other enrolment keeps today's
+value, and a store with no mark stays at format 2. The code that reads the mark is in every build. A release from before the
+mark refuses a catalogue at format 3 with the catalogue's own refusal and changes nothing in it; the
+person's sessions and pairings stay. The record stays when its enrolment is removed, so what came
+through that enrolment stays left out; only a change of root deletes it.
+
+**What a build leaves out.** A build does not honour the mark where it knows no tester set, where
+its set does not permit the enrolment's root, and, in a build that has a tester set, for an
+enrolment that the development seed made under a root the build does not permit. Admission leaves
+out every release of such an enrolment, installed, retired or live, from its first pass, whether or
+not a seed has run: the reason is the standing of its enrolment, the cap is empty and the release
+ends at the next boundary. At the daemon's start, before the first pass and before any seed, the
+admission revision rises when what the build honours has changed, so a worker that outlived the
+daemon is sent the admissions again. A binding that held a grant loses it at its next boundary, and
+the session goes on by the terminal route. On the wire the reason is the protocol's word for a
+package the host does not allow; the doctor's catalogue check gives the true reason once, in the
+repository's own line: "this build does not trust the tester catalogue".
+
+**What is refused.** No repository sync runs for a marked enrolment, or for any enrolment whose
+present root names a key of the tester set that the build knows: not over the network, not from a
+file address, and not for a second enrolment. The refusal is made inside the sync, before
+reachability is checked and before a transport is chosen, and again at the commit; it reads no
+enrolment's name, kind, addresses or pin, so none of them turns it off. No payload is fetched from
+outside the build's own cut: an install, the preparation of a confirmation, an enable and an
+application's start take a tester package's payload from the store or the cut's own bundle, or not
+at all. The seeded enrolment names addresses that nobody serves, hosts under `.invalid`, which
+RFC 6761 reserves so that they never resolve. A successor root is never followed from a repository;
+a numbered root that a later cut's bundle carries is followed only where the build permits it, as
+the seed decides. Each refusal says why: the tester catalogue changes only with a new KalaReach
+release.
+
+**The pin.** A tester package is held to the pin that the build compiles from the tester bundle's
+own lock and index. The check compares the package's identifier, version and manifest digest, then
+the complete build records of its index entry as an unordered set of typed values, before any filter
+by platform; a record that is absent refuses, and so does one the pin does not name. The seed, the
+install and admission each hold the package to it, and at admission a package that differs gets an
+empty cap and an end at the next boundary. After a cut that changes a package's version the seed
+leaves the old installation and the pin refuses it: the doctor says to install it again, which takes
+one confirmation. Nothing is replaced automatically.
+
+**The change of root.** A build that carries a tester root that it permits replaces a marked
+enrolment whose root it does not permit (a cut with a new tester root, after a lost or copied key),
+before the seed checks its own bundle. First every installation of that enrolment is disabled, those
+the owner installed by hand too, with its grant kept in the disabled record and never carried to the
+new root; the caps of its retired releases are emptied; and the revision rises. Then the enrolment
+is removed, with the seed's records of it and of the packages it installed; the owner's own record of
+a removal stays. The same start seeds the new bundle. A restart between the two steps finds the
+enrolment still marked and not trusted with nothing left to disable, and goes on. The doctor says
+what was disabled and that one confirmation for each agent restores it, from the start that did it
+until the daemon's next start. A build with no tester set replaces nothing: the admission rule above
+acts alone.
 
 ### Granting a seeded bridge
 
