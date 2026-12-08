@@ -255,15 +255,16 @@ fn system_of(path: &str) -> System {
 /// the code that reads it is compiled for the program's system, so that a search which finds
 /// nothing is not one that cannot find; no shipped program of any system holds one.
 ///
-/// The check of who can write a unit is called on Linux alone, and the login manager's folder is
-/// read by the lingering command, which only Linux runs: a macOS program drops both. The account's
-/// number is read on both systems.
+/// The check of who can write a program's folders is called for a unit on Linux and for the login
+/// item on both systems, and its stopping folder is read wherever the check is compiled: a program
+/// of either system holds that name. The login manager's folder is read by the lingering command,
+/// which only Linux runs: a macOS program drops it. The account's number is read on both systems.
 fn the_login_start_seams_are_in_the_suites_kr_only(held: &[String], shipped: &[String]) {
     let needles = [
         (
             "the variable that stops the writers' check",
             "KR_TESTING_WRITERS_TOP",
-            &[System::Linux][..],
+            &[System::Linux, System::Mac][..],
         ),
         (
             "the variable that names the login manager's folder",
