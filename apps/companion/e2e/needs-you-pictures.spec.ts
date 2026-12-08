@@ -124,6 +124,31 @@ for (const scheme of ['light', 'dark'] as const) {
     expect(frame.sheetBottom, 'the sheet ends inside the screen').toBeLessThanOrEqual(box.screen + 0.5)
     expect(frame.footHeight, 'the foot takes no more than half of the sheet').toBeLessThanOrEqual(frame.sheetHeight / 2 + 1)
 
+    // With no keyboard the body keeps its floor, two fingers of room above its own padding, and the
+    // heading of the summary starts in the body's visible box, which lies inside the screen.
+    const floor = await page.evaluate(() => {
+      const body = document.querySelector<HTMLElement>('.sheet > .dialog-body')?.getBoundingClientRect()
+      const heading = document.querySelector<HTMLElement>('[data-testid="approval"] h3')?.getBoundingClientRect()
+      const target = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--target'))
+      return body === undefined || heading === undefined
+        ? null
+        : {
+            height: body.height,
+            least: 2 * target + 48,
+            headingTop: heading.top,
+            bodyTop: body.top,
+            bodyBottom: body.bottom,
+            screen: window.innerHeight
+          }
+    })
+    expect(floor, 'the sheet has its body and the summary its heading').not.toBeNull()
+    expect(floor?.height, 'the body keeps its floor').toBeGreaterThanOrEqual((floor?.least ?? 0) - 0.5)
+    expect(floor?.headingTop, "the summary's heading starts inside the body's visible box").toBeGreaterThanOrEqual(
+      (floor?.bodyTop ?? 0) - 0.5
+    )
+    expect(floor?.headingTop, "the summary's heading starts above the body's end").toBeLessThan(floor?.bodyBottom ?? 0)
+    expect(floor?.bodyBottom, 'the body ends inside the screen').toBeLessThanOrEqual((floor?.screen ?? 0) + 0.5)
+
     // At rest the whole of the safety sentence and the first answer begin inside the foot.
     const rows = () =>
       page.evaluate(() => {
