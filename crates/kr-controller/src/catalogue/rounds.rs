@@ -27,6 +27,10 @@ pub(crate) const ADMISSIONS_CADENCE: std::time::Duration = std::time::Duration::
 const ADAPTERS_NOT_PUT: &str =
     "the host could not confirm that the adapters its organisations allow are in force: ";
 
+/// What the doctor's note starts with while the admissions leave out a catalogue whose index
+/// cannot be read.
+const INDEX_UNREAD: &str = "the admissions leave out a catalogue whose index cannot be read: ";
+
 /// How many rounds one member is sent in a row while each answer discovers a release the round
 /// before did not cover.
 const DISCOVERY_ROUNDS: usize = 4;
@@ -50,7 +54,10 @@ impl Controller {
             .snapshot_within(&live, start + WORKER_EXCHANGE)
             .await
         {
-            Ok(snapshot) => Some(snapshot),
+            Ok(snapshot) => {
+                self.settle_index_note(&snapshot);
+                Some(snapshot)
+            }
             Err(error) => {
                 self.note_admissions(format!(
                     "the admissions could not be computed: {}",
@@ -58,6 +65,51 @@ impl Controller {
                 ));
                 None
             }
+        }
+    }
+
+    /// Brings the doctor's note about an index that cannot be read into line with `snapshot`:
+    /// one note for the whole run of snapshots that leave a catalogue out, replaced in place as
+    /// the fault changes and taken away by the first snapshot that leaves none out. The daemon's
+    /// own log says it once, when the run starts.
+    fn settle_index_note(&self, snapshot: &Snapshot) {
+        let started = {
+            let mut notes = self
+                .admission_notes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let at = notes.iter().position(|note| note.starts_with(INDEX_UNREAD));
+            if snapshot.unread.is_empty() {
+                if let Some(at) = at {
+                    notes.remove(at);
+                }
+                return;
+            }
+            let note = format!(
+                "{INDEX_UNREAD}{}; the admissions of the others are sent, and its packages return \
+                 when the index can be read",
+                snapshot
+                    .unread
+                    .iter()
+                    .map(|unread| format!("{} ({})", unread.repository, unread.detail))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            );
+            match at {
+                Some(at) => {
+                    notes[at] = note;
+                    None
+                }
+                None => {
+                    notes.push(note.clone());
+                    let excess = notes.len().saturating_sub(16);
+                    notes.drain(..excess);
+                    Some(note)
+                }
+            }
+        };
+        if let Some(note) = started {
+            eprintln!("kr-controller: {note}");
         }
     }
 
@@ -93,6 +145,8 @@ impl Controller {
                     // telling.
                     .filter(|left| left.reason != PluginLeftOutReason::Disabled)
                     .filter(|left| !(said_once && left.tester_not_trusted))
+                    // The note for the run says it once for the catalogue.
+                    .filter(|left| !left.index_unread)
                     .map(|left| format!("{}, so no new binding uses it", left.detail)),
             );
         }

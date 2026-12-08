@@ -1647,6 +1647,82 @@ async fn plugin_list_says_why_the_admissions_leave_an_installation_out() {
     );
 }
 
+/// Every document of every catalogue index in the store of `environment`, with its bytes.
+fn index_documents(environment: &kr_ipc::paths::EnvironmentPaths) -> Vec<(PathBuf, Vec<u8>)> {
+    let repositories = environment.state_dir().join("catalogue/repositories");
+    let mut documents = Vec::new();
+    for repository in std::fs::read_dir(&repositories).expect("the repositories directory") {
+        let index = repository.expect("an entry").path().join("index");
+        let Ok(entries) = std::fs::read_dir(&index) else {
+            continue;
+        };
+        for entry in entries {
+            let path = entry.expect("an entry").path();
+            let bytes = std::fs::read(&path).expect("a readable document");
+            documents.push((path, bytes));
+        }
+    }
+    documents
+}
+
+/// Replaces each document with bytes that are no index. A document may be kept read-only: it is
+/// replaced, not written through.
+fn damage(documents: &[(PathBuf, Vec<u8>)]) {
+    for (path, _) in documents {
+        std::fs::remove_file(path).expect("removable");
+        std::fs::write(path, b"not an index").expect("writable");
+    }
+}
+
+/// Puts each document back as it was.
+fn repair(documents: &[(PathBuf, Vec<u8>)]) {
+    for (path, bytes) in documents {
+        std::fs::remove_file(path).expect("removable");
+        std::fs::write(path, bytes).expect("writable");
+    }
+}
+
+/// While the index of a catalogue cannot be read, the doctor carries one note for it however
+/// many times it is asked, and no line of its own for each installation held back; the first
+/// snapshot made from a readable index takes the note away.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_doctor_says_once_that_a_catalogue_index_cannot_be_read() {
+    let mut hosted = Hosted::start_from(&fixture(), false).await;
+    let documents = index_documents(&hosted.tree.environment());
+    assert!(!documents.is_empty(), "the store holds an index");
+    // The index is read when the admissions are next computed, which a daemon that starts again
+    // does before it has any snapshot to serve.
+    hosted.restart_after(|_| damage(&documents)).await;
+    let said = |warnings: &[String]| {
+        (
+            warnings
+                .iter()
+                .filter(|warning| warning.contains("whose index cannot be read"))
+                .count(),
+            warnings
+                .iter()
+                .filter(|warning| warning.contains(plugin().as_str()))
+                .count(),
+        )
+    };
+    for ask in 1..=3 {
+        let warnings = hosted.controller().catalogue_warnings().await;
+        assert_eq!(
+            said(&warnings),
+            (1, 0),
+            "ask {ask}: one note for the catalogue, none for the package: {warnings:?}"
+        );
+    }
+
+    repair(&documents);
+    let warnings = hosted.controller().catalogue_warnings().await;
+    assert_eq!(
+        said(&warnings),
+        (0, 0),
+        "a readable index takes the note away: {warnings:?}"
+    );
+}
+
 /// KR-REQ-23.29: the environment check: an installation for another platform is left out of what
 /// new bindings on this host may use.
 ///
