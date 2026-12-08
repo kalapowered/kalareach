@@ -875,12 +875,12 @@ mod tests {
     /// nothing. The release workflow (`release-tree.yml`) runs this case alone, for the Linux x86-64
     /// target, with that variable set from `release/tester-channel/pointer-address` and the
     /// variable above set to the same line. The case then asks `locations()`, the function that
-    /// this program reads through, and holds the place it keeps to that line as text. A test build
-    /// has debug assertions, so the case runs the debug form of `locations()` alone: in that form a
-    /// build that reads from no place, or from another one, fails it and stops the release. The
-    /// release form has the same expression for the built-in value, and no case runs it. A build
-    /// with no value has nothing to check, and a run that gives no expected address checks the
-    /// built-in value alone.
+    /// this program reads through, and holds the place it keeps to that line as text. The
+    /// workflow's test build has debug assertions (a release test build would run the other form),
+    /// so the case runs the debug form of `locations()` alone: in that form a build that reads from
+    /// no place, or from another one, fails it and stops the release. The release form has the
+    /// same expression for the built-in value, and no case runs it. A build with no value has
+    /// nothing to check, and a run that gives no expected address checks the built-in value alone.
     #[test]
     fn the_address_this_build_holds_makes_a_place_to_read_from() {
         if let Some(address) = BUILT_IN_ADDRESS {

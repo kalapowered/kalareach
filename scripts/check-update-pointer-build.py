@@ -71,7 +71,8 @@ show it; each says below what it proves and what it does not:
     the built tree, and sets `KR_HOST_START_EXPECTS_UPDATE_POINTER` for the host start check. (3)
     Exactly one step runs that check's own self-test (`bash scripts/check-host-start.sh self-test`), so
     that a later edit that breaks the check's gated block cannot leave the install step green on every
-    target with no success line. In each, a step that is gone or doubled, a line that is changed, missing or out of order, and a
+    target with no success line. In
+    each, a step that is gone or doubled, a line that is changed, missing or out of order, and a
     `continue-on-error` are refused. What it does not see: a line added to a step, a condition on the
     job, a matrix without the target, another default shell, lines inside another key's block. The
     list of such forms has no end, and a check of text is no reader of what a workflow means. The
@@ -941,6 +942,8 @@ def case_the_sentences_that_the_doctor_documents_here_hold_are_the_doctors_own(s
 
 # The constant of the product's case that names the variable giving the address the case expects.
 EXPECTED_NAME = re.compile(r'const EXPECTED_ADDRESS: &str = "([A-Z][A-Z0-9_]*)";')
+# The case's read of the environment through that constant.
+READ_THROUGH_CONSTANT = re.compile(r"std::env::var\(\s*EXPECTED_ADDRESS\s*\)")
 
 
 def hold_case_variable(source):
@@ -948,10 +951,14 @@ def hold_case_variable(source):
     `EXPECTED_ADDRESS` names, and the workflow's step (`CASE_STEP`) sets and exports one: nothing else
     ties the two names. With either changed, the case finds no variable, returns early, prints its
     passed line and counts as one passed case, and the comparison is never made. The source holds the
-    constant once, and the step sets that name from the address file and exports it."""
+    constant once and reads the environment once through it (a case that reads a literal name is not
+    tied to the constant), and the step sets that name from the address file and exports it."""
     found = EXPECTED_NAME.findall(source)
     if len(found) != 1:
         raise Refused(f"the source of the product's case holds {len(found)} constants named EXPECTED_ADDRESS, and one must")
+    reads = READ_THROUGH_CONSTANT.findall(source)
+    if len(reads) != 1:
+        raise Refused(f"the source of the product's case reads the environment through EXPECTED_ADDRESS {len(reads)} times, and one must")
     name = found[0]
     if f'{name}="$(cat release/tester-channel/pointer-address)"' not in CASE_STEP or f"export {name}" not in CASE_STEP:
         raise Refused(f"the product's case reads the address it expects from {name}, and the lines of the workflow's step do not set and export it")
@@ -971,9 +978,11 @@ def case_the_variable_of_the_case_is_the_one_the_step_sets(scratch):
     refuses(lambda: hold_case_variable(source.replace(declared.group(0), other)), "do not set and export it")
     refuses(lambda: hold_case_variable(source.replace(declared.group(0), "")), "holds 0 constants")
     refuses(lambda: hold_case_variable(source + "\n    " + declared.group(0) + "\n"), "holds 2 constants")
+    refuses(lambda: hold_case_variable(READ_THROUGH_CONSTANT.sub('std::env::var("A_LITERAL_NAME")', source)), "through EXPECTED_ADDRESS 0 times")
+    refuses(lambda: hold_case_variable(source + "\n    let _ = std::env::var(EXPECTED_ADDRESS);\n"), "through EXPECTED_ADDRESS 2 times")
 
 
-CASES =[(name[len("case_") :], function) for name, function in sorted(globals().items()) if name.startswith("case_")]
+CASES = [(name[len("case_") :], function) for name, function in sorted(globals().items()) if name.startswith("case_")]
 
 
 def self_test(only=None):

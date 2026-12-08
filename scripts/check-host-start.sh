@@ -18,9 +18,10 @@
 # it also runs the installed program's doctor while the daemon is up and refuses a build whose doctor
 # says that it holds no update pointer (`scripts/check-update-pointer-build.py check-doctor`): the one
 # check that the shipped program itself reads its pointer. Without the variable it does not run it.
-# The doctor has a bound of KR_START_DOCTOR_SECONDS (60): one that is still running then is ended and
-# refused. Where it refuses, the script prints the doctor's exit status and the last 20 lines of its
-# error output.
+# The doctor has a bound of KR_START_DOCTOR_SECONDS (180, for the first doctor on a cold host, which
+# asks the daemon for launch probes): one that is still running then is ended and refused with words
+# on the bound, after the last 20 lines of its error output. Where the reader of its document
+# refuses, the script prints the doctor's exit status and those lines before its own refusal line.
 # `scripts/check-host-start.sh self-test` runs the check against a stand-in for `kr`, starts no real
 # host and needs none of that.
 
@@ -30,7 +31,7 @@ set -euo pipefail
 # installed program's doctor may run where the check asks for it. The self-test shortens all three.
 close_wait="${KR_START_CLOSE_SECONDS:-20}"
 stop_wait="${KR_START_STOP_SECONDS:-10}"
-doctor_wait="${KR_START_DOCTOR_SECONDS:-60}"
+doctor_wait="${KR_START_DOCTOR_SECONDS:-180}"
 
 # The process `kr new` names for the control daemon, whether it says it started it or says that the
 # one it started did not answer (`crates/kr-cli/src/startup.rs`).
@@ -146,6 +147,10 @@ start_and_check() {
             fi
             sleep 1
         done
+        # A doctor that ended in the last second of the wait is read as ended, and its document is read.
+        if [ "$doctor_status" = running ] && ! kill -0 "$doctor_process" 2> /dev/null; then
+            if wait "$doctor_process"; then doctor_status=0; else doctor_status=$?; fi
+        fi
         if [ "$doctor_status" = running ]; then
             kill "$doctor_process" 2> /dev/null || true
             for ((waited = 0; waited < 5; waited++)); do kill -0 "$doctor_process" 2> /dev/null || break; sleep 1; done
@@ -223,15 +228,19 @@ case "$1" in
     --version) echo "kr stand-in" ;;
     --json)
         case "$SCENARIO" in
-            doctor_fails) for line in $(seq 1 25); do echo "doctor stand-in error line $line" >&2; done; exit 3 ;;
+            doctor_fails)
+                for line in $(seq 1 25); do
+                    if [ "$line" = 24 ]; then echo "doctor stand-in error line 24 $(printf '%0400d' 0)" >&2; else echo "doctor stand-in error line $line" >&2; fi
+                done
+                exit 3 ;;
             doctor_hangs) echo "$$" > "$state/doctor-pid"; exec sleep 30 ;;
             *) cat "$state/doctor.json" ;;
         esac ;;
 esac
 KR
     chmod +x "$work/kr"
-    run_case() { # <scenario> <wanted exit: 0 or 1> <text the output must hold> <whether the daemon is gone afterwards: yes or no> <what it shows> [<a second text the output must hold>]
-        local out rc=0 gone=yes exit_ok asks=""
+    run_case() { # <scenario> <wanted exit: 0 or 1> <text the output must hold> <whether the daemon is gone afterwards: yes or no> <what it shows> [<a further text the output must hold, or "!" and a text it must not hold>...]
+        local out rc=0 gone=yes exit_ok asks="" also=yes i needle
         mkdir -p "$work/state" "$work/tmp"
         rm -f "$work/state/pid" "$work/state/open" "$work/state/closed" "$work/state/doctor.json" "$work/state/doctor-pid"
         # The two scenarios that ask for the doctor's answer: the stand-in prints the document that the
@@ -256,7 +265,14 @@ KR
         exit_ok=no
         if [ "$expected_exit" = 0 ] && [ "$rc" -eq 0 ]; then exit_ok=yes; fi
         if [ "$expected_exit" = 1 ] && [ "$rc" -ne 0 ]; then exit_ok=yes; fi
-        if [ "$exit_ok" = yes ] && grep -q -F -- "$3" <<< "$out" && grep -q -F -- "${6:-}" <<< "$out" && [ "$gone" = "$4" ]; then
+        for ((i = 6; i <= $#; i++)); do
+            needle="${!i}"
+            case "$needle" in
+                '!'*) if grep -q -F -- "${needle#!}" <<< "$out"; then also=no; fi ;;
+                *) if ! grep -q -F -- "$needle" <<< "$out"; then also=no; fi ;;
+            esac
+        done
+        if [ "$exit_ok" = yes ] && grep -q -F -- "$3" <<< "$out" && [ "$also" = yes ] && [ "$gone" = "$4" ]; then
             echo "self-test ok: $5"
         else
             echo "self-test FAILED: $5 (exit $rc, daemon gone: $gone)"
@@ -275,7 +291,7 @@ KR
     run_case stuck 1 "is still running" no "a daemon that ignores the stop is named and its directories stay"
     run_case pointer_held 0 "and the session closed" yes "where the variable asks, a doctor that does not say the build holds no update pointer passes"
     run_case no_pointer 1 "does not show that this build holds an update pointer" yes "where the variable asks, a doctor that says the build holds no update pointer fails, and the daemon is stopped"
-    run_case doctor_fails 1 "doctor stand-in error line 25" yes "a doctor that fails and writes no document: its status and the last lines of its error output are printed" "ended with status 3"
+    run_case doctor_fails 1 "doctor stand-in error line 25" yes "a doctor that fails and writes no document: its status and the last 20 of its 25 error lines are printed, each cut at 300 characters" "ended with status 3" "doctor stand-in error line 6" "!doctor stand-in error line 5" "line 24 $(printf '%0270d' 0)" "!$(printf '%0271d' 0)"
     run_case doctor_hangs 1 "was still running 2 seconds after it was started" yes "a doctor that does not end is ended at its bound and refused, and nothing of it is left running"
     [ "$status" -eq 0 ] && echo "check-host-start: the self-test passed"
     return "$status"
