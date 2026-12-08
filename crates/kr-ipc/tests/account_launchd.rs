@@ -265,10 +265,16 @@ fn the_login_start_seams_are_in_the_suites_kr_only(held: &[String], shipped: &[S
 /// of the thread of its deadline and panic in its work. The test build of `kr` holds them, so that a
 /// search which finds nothing is not one that cannot find; no shipped program holds either.
 fn the_agent_hook_seams_are_in_the_suites_kr_only(held: &[String], shipped: &[String]) {
-    let needles = [(
-        "the variable that fails the start of the thread of the deadline",
-        "KR_TEST_HOOK_NO_WATCHDOG",
-    )];
+    let needles = [
+        (
+            "the variable that fails the start of the thread of the deadline",
+            "KR_TEST_HOOK_NO_WATCHDOG",
+        ),
+        (
+            "the variable that makes the work panic",
+            "KR_TEST_HOOK_PANIC",
+        ),
+    ];
     for program in held {
         if is_named_kr(program) {
             for (what, needle) in needles {
