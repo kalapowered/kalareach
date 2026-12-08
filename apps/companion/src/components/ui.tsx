@@ -685,7 +685,6 @@ function HeldToast({
   const card = (
     <ToastCard
       message={message}
-      overPage={dock === null}
       onLeave={leave}
       onPointer={(on) => {
         setHolds((now) => ({ ...now, pointer: on }))
@@ -702,14 +701,11 @@ function HeldToast({
 /** What a message looks like, and what its controls do. */
 function ToastCard({
   message,
-  overPage,
   onLeave,
   onPointer,
   onFocus
 }: {
   readonly message: ToastMessage
-  /** Whether the card lies over the page, and not inside a surface that is open over it. */
-  readonly overPage: boolean
   /** Takes the message away, after `act` where the message's own action was pressed. */
   readonly onLeave: (act: (() => void) | undefined, hadFocus: boolean) => void
   readonly onPointer: (on: boolean) => void
@@ -736,23 +732,6 @@ function ToastCard({
   }, [message.text])
 
   const card = useRef<HTMLDivElement | null>(null)
-  // A message that lies over the page says how much room it takes, as the bars say theirs, so that
-  // what the page holds can be scrolled clear of it.
-  useLayoutEffect(() => {
-    const element = card.current
-    if (!overPage || element === null) return
-    const root = document.documentElement
-    const measure = () => {
-      root.style.setProperty('--toast-room', `${String(element.offsetHeight)}px`)
-    }
-    measure()
-    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
-    observer?.observe(element, { box: 'border-box' })
-    return () => {
-      observer?.disconnect()
-      root.style.removeProperty('--toast-room')
-    }
-  }, [overPage])
   const { action } = message
   const leave = (act?: () => void) => {
     onLeave(act, card.current?.contains(document.activeElement) ?? false)
