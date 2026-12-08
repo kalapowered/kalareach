@@ -71,7 +71,7 @@ function twoSessions(controls: ReturnType<typeof fakeHost>['controls']): readonl
   return [first, second]
 }
 
-const WORDS = 'Claude Code is waiting for you'
+const WORDS = 'Claude Code needs you'
 
 describe('an agent that waits for the person is one card with one control', () => {
   it('draws_the_hosts_words_the_session_a_wait_pill_and_one_open_terminal_button', async () => {
