@@ -13,11 +13,15 @@ use std::fs;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 
+use kr_cli::cli::SetupArguments;
+use kr_cli::error::CliError;
 use kr_cli::setup::path::{self, Added, Choice, Profile, Syntax};
 use kr_cli::setup::plan::{Loaded, Outcome, Plan, Record, Step, Wrote, acted};
 use kr_cli::setup::start::{Machine, battery_in, desktop_named};
 use kr_cli::setup::steps::{Agent, Call, Environment, Host, Ran, Surface, TerminalId, execute};
+use kr_cli::setup::{first_run, run_steps};
 use kr_client::shown::Shown;
+use kr_ipc::paths::HostPaths;
 use kr_shell_integration::host::startup::HomeLayout;
 
 /// What the stand-in saw, in order.
@@ -2603,6 +2607,68 @@ fn a_run_where_every_step_is_already_done_keeps_no_record() {
         .keep(&Loaded::Absent, &world.state(), acted(&results))
         .expect("kept");
     assert!(matches!(kept, Wrote::Unchanged));
+    assert!(!world.state().exists(), "no state folder is made");
+}
+
+/// The entry from a loose program (this test program is not named `kr`): the refusal comes before
+/// anything is read or made, so the case's own home, state and run folders stay as they were.
+#[tokio::test]
+async fn a_program_that_is_not_named_kr_is_refused_and_makes_nothing() {
+    let world = World::new();
+    let run = world.dir.path().join("run");
+    let paths = HostPaths::new(&run, world.state()).expect("the case's own roots");
+    let arguments = SetupArguments {
+        skip: Vec::new(),
+        yes: true,
+    };
+    match first_run(&paths, &arguments, false).await {
+        Err(CliError::Usage(words)) => assert!(
+            words.to_string().contains("only as the program named kr"),
+            "{words}"
+        ),
+        Err(_) => panic!("the refusal is a usage refusal"),
+        Ok(_) => panic!("a loose program is refused"),
+    }
+    for folder in [world.home(), world.state()] {
+        assert!(
+            fs::read_dir(&folder).expect("a folder").next().is_none(),
+            "nothing is made in {}",
+            folder.display()
+        );
+    }
+    assert!(!run.exists(), "no run folder is made");
+}
+
+/// The glue of the entry hands the acted flag and the record that was read to `Record::keep`: a
+/// run with `--yes` in which a step ran writes the record.
+#[test]
+fn a_run_with_yes_in_which_a_step_ran_writes_the_record() {
+    let world = World::new();
+    let host = world.with_everything();
+    let stand = Stand::new(Answers::Defaults);
+    let _completion = run_steps(&host, &yes(), &stand, false);
+    assert_eq!(
+        found(&world).path_files,
+        vec![world.zshrc()],
+        "the record names the file that holds the block"
+    );
+}
+
+/// ... and a run in which no step ran writes none, though the record differs from the one read.
+#[test]
+fn a_run_in_which_no_step_ran_writes_no_record() {
+    let world = World::new();
+    fs::remove_dir(world.state()).expect("the case's own empty folder");
+    let mut host = world.with_everything();
+    // This terminal's search path already finds a `kr` in the folder setup would write.
+    fs::create_dir_all(&host.kr_directory).expect("the folder of kr");
+    let program = host.kr_directory.join("kr");
+    fs::write(&program, "#!/bin/sh\n").expect("a program");
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("a mode");
+    host.search_path.push(host.kr_directory.clone());
+    let stand = Stand::new(Answers::Always(false));
+    let _completion = run_steps(&host, &skipping(&["pair"]), &stand, false);
+    assert!(stand.actions().is_empty(), "{:?}", stand.actions());
     assert!(!world.state().exists(), "no state folder is made");
 }
 
