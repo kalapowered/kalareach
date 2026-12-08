@@ -22,10 +22,16 @@ else, and these checks hold every step of that:
     the product's own rule for an address (`Locations::new`), so that an address the product takes
     but that makes no place to read from never reaches a build. The host is in lower case because the
     reader writes a host in lower case: the place it keeps is then the file's line, as text.
-  * `check-install-script`: the text `KR_SITE_URL=` or `KR_SITE_URL+=` occurs once in the whole install
-    script, in any form (after another command, after `export`, in quotes, in a here-document), and
-    its line is the constant for that address, byte for byte; the one fetch of the pointer reads
-    `"$KR_SITE_URL"` and names no site of its own; a script over the limit is refused, not read in part.
+  * `check-install-script`: tests of the install script's text. The text `KR_SITE_URL=` or
+    `KR_SITE_URL+=` occurs once in the whole script, in any form (after another command, after
+    `export`, in quotes, in a here-document), and its line is the constant for that address, byte for
+    byte; the one fetch of the pointer reads `"$KR_SITE_URL"` and names no site of its own. Then two
+    tests of the whole text. (a) No line holds `://` but the line of that constant and the line of the
+    fixed base of the archives. (b) Every occurrence of the name `KR_SITE_URL` is that constant's
+    line or a plain read of it (`$KR_SITE_URL` or `${KR_SITE_URL}`): so a `read`, a `printf -v`, a
+    `for`, an `unset`, a default expansion and an `export` of it all refuse. A script over the limit
+    is refused, not read in part. These tests read text and no more: a function that replaces a tool,
+    an address put together from pieces, and `eval` of built text are not seen.
   * `check`: the built program holds the address. Three things decide it, and each proves one thing.
     (a) The compiler's own record: the `# env-dep:KR_TESTER_POINTER_ADDRESS=` line that rustc writes
     into the dependency record of the crate that reads the variable (the one file `kr_cli-<hash>.d` in
@@ -78,6 +84,11 @@ LARGEST_RECORD = 16 * 1024 * 1024
 LARGEST_SCRIPT = 4 * 1024 * 1024
 # An assignment of the install script's site constant, in any form: the two texts that make one.
 SITE_ASSIGNMENT = re.compile(r"KR_SITE_URL\+?=")
+# Every occurrence of the site constant's name, and the line of the fixed base of the archives, which
+# is the only other line of the install script that holds an address (the product's own base, in
+# `crates/kr-cli/src/update/pointer.rs`).
+SITE_NAME = re.compile(r"KR_SITE_URL")
+RELEASE_BASE_LINE = "KR_RELEASE_BASE='https://github.com/kalapowered/kalareach/releases/download'"
 LARGEST_WORKFLOW = 1024 * 1024
 # The product's own case for the address a build holds, and the lines of the one workflow step that
 # runs it: for the Linux target alone, with the variable set from the file in that step, the case
@@ -166,7 +177,9 @@ def shown(data):
 def check_install_script(script, address):
     """The install script's one site constant is exactly the address, and its fetch of the pointer reads it.
     The text `KR_SITE_URL=` or `KR_SITE_URL+=` occurs once in the whole script, in whatever form (after
-    another command, after `export`, inside quotes or a here-document), and that line is the constant."""
+    another command, after `export`, inside quotes or a here-document), and that line is the constant.
+    Then (a) no line holds `://` but that line and the base's, and (b) every occurrence of the name is
+    that line or a plain read. A check of text: what it does not see is named in the head of this file."""
     raw = read_bytes(script, LARGEST_SCRIPT)
     if len(raw) > LARGEST_SCRIPT:
         raise Refused(f"{script} is larger than {LARGEST_SCRIPT} bytes, and a script is read whole or not at all")
@@ -184,6 +197,22 @@ def check_install_script(script, address):
         raise Refused(f"{script} holds {len(fetches)} fetches of the pointer, and one must")
     if fetches[0].split()[1] != '"$KR_SITE_URL"' or "://" in fetches[0]:
         raise Refused(f"the fetch of the pointer in {script} does not read only \"$KR_SITE_URL\": {fetches[0].strip()[:120]!r}")
+    lines = text.split("\n")
+    # (a) The two constants are the only lines with an address in them.
+    for number, line in enumerate(lines, 1):
+        if "://" in line and line not in (f"KR_SITE_URL='{address}'", RELEASE_BASE_LINE):
+            raise Refused(f"line {number} of {script} holds an address that is not one of its two constants: {line.strip()[:120]!r}")
+    # (b) Every occurrence of the site constant's name is its constant line or a plain read of it.
+    for number, line in enumerate(lines, 1):
+        for found in SITE_NAME.finditer(line):
+            before, after = line[: found.start()], line[found.end() :]
+            constant = line == f"KR_SITE_URL='{address}'" and not before
+            plain = (before.endswith("$") and not re.match(r"[A-Za-z0-9_]", after)) or (before.endswith("${") and after.startswith("}"))
+            if not (constant or plain):
+                raise Refused(
+                    f"line {number} of {script} uses KR_SITE_URL other than as its constant or a plain read of it "
+                    f"($KR_SITE_URL or ${{KR_SITE_URL}}): {line.strip()[:120]!r}"
+                )
 
 
 def check_workflow(path):
@@ -517,7 +546,8 @@ def install_script(site=SITE_LINE, fetch=POINTER_FETCH, tail=""):
     return (
         "#!/bin/sh\n# One field of latest.json, which the pointer's fetch below writes.\n{\n"
         + site
-        + "KR_RELEASE_BASE='https://example.test'\n}\n"
+        + RELEASE_BASE_LINE
+        + "\n}\n"
         + fetch
         + "    fetch \"$kr_sums_url\" \"$kr_tmp/SHA256SUMS\" 65536 120 'the checksum file'\n"
         + tail
@@ -526,6 +556,10 @@ def install_script(site=SITE_LINE, fetch=POINTER_FETCH, tail=""):
 
 def case_an_install_script_with_the_files_site_constant_passes(scratch):
     script = plant(os.path.join(scratch, "install.sh"), install_script().encode())
+    passes(lambda: check_install_script(script, ADDRESS))
+    # The plain reads of the constant, in both forms, and the base's line.
+    reads = 'say "A first install trusts $KR_SITE_URL and ${KR_SITE_URL}, and the archives come from $KR_RELEASE_BASE."\n'
+    script = plant(os.path.join(scratch, "install-reads.sh"), install_script(tail=reads).encode())
     passes(lambda: check_install_script(script, ADDRESS))
 
 
@@ -580,6 +614,42 @@ def case_an_install_script_that_does_not_fetch_the_pointer_from_its_constant_is_
     padded = install_script(tail="\n" * LARGEST_SCRIPT + f"KR_SITE_URL='{OTHER_ADDRESS}'\n")
     script = plant(os.path.join(scratch, "large"), padded.encode())
     refuses(lambda: check_install_script(script, ADDRESS), "larger than")
+
+
+def case_an_install_script_that_holds_an_address_outside_its_constants_is_refused(scratch):
+    # Each form puts an address into a line that is not one of the two constants, in a way that the
+    # lines of the constant and of the one fetch do not see.
+    other = "https://other.example/latest.json"
+    for name, tail in (
+        ("curl", f'curl -fsS {other} -o "$kr_tmp/latest.json"\n'),
+        ("wget", f'wget -q -O "$kr_tmp/latest.json" {other}\n'),
+        ("a fetch split by a backslash", f"    fetch \\\n    '{other}' \"$kr_tmp/latest.json\" 65536 120 'latest.json'\n"),
+        ("a second fetch from another site", "    fetch 'https://other.example/pointer' \"$kr_tmp/p\" 65536 120 'pointer'\n"),
+        ("a here-document", f"cat <<EOF\n{other}\nEOF\n"),
+        ("a read fed by a here-document", f"read -r KR_SITE_URL <<EOF\n{other}\nEOF\n"),
+        ("a comment", "# the notes are at https://other.example/notes\n"),
+        ("a second base", "KR_RELEASE_BASE='https://other.example/releases'\n"),
+    ):
+        script = plant(os.path.join(scratch, name), install_script(tail=tail).encode())
+        refuses(lambda script=script: check_install_script(script, ADDRESS), "holds an address that is not one of its two constants")
+
+
+def case_an_install_script_that_uses_the_site_variable_in_another_way_is_refused(scratch):
+    # Each form changes or reads the site constant in a way that is not a plain read, and holds no
+    # address of its own: only the test of the name sees it.
+    for name, tail in (
+        ("a read fed by a here-document", "read -r KR_SITE_URL <<EOF\n$kr_other\nEOF\n"),
+        ("a read from a file", 'read -r KR_SITE_URL < "$kr_tmp/site"\n'),
+        ("unset and a default expansion", 'unset KR_SITE_URL\n: "${KR_SITE_URL:=$kr_other}"\n'),
+        ("a default expansion", 'site="${KR_SITE_URL:-$kr_other}"\n'),
+        ("printf -v", "printf -v KR_SITE_URL '%s' \"$kr_other\"\n"),
+        ("for", 'for KR_SITE_URL in "$kr_other"; do :; done\n'),
+        ("export", "export KR_SITE_URL\n"),
+        ("a longer name", 'echo "$KR_SITE_URL_OTHER"\n'),
+        ("a name in a word", "echo WITH_KR_SITE_URL\n"),
+    ):
+        script = plant(os.path.join(scratch, name), install_script(tail=tail).encode())
+        refuses(lambda script=script: check_install_script(script, ADDRESS), "other than as its constant or a plain read")
 
 
 def step_of(name, lines=CASE_STEP, more=""):
