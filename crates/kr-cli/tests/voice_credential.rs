@@ -671,12 +671,13 @@ mod release_check {
         )
     }
 
-    /// The doctor of a host gives the release check three documents: of the build as it is, of the
-    /// build given an address of the ruled form, and of the build given no place to read from. The
-    /// last one is where the product's own words for a build that holds no pointer come from: the
-    /// case holds no copy of that sentence. The release check refuses a document exactly where its
-    /// sentence is that one, whichever of the three it is, and it refuses the third with the
-    /// sentence in its words, so its own copy of the sentence is the product's.
+    /// The doctor of a host gives the release check three documents, in the order in which the case
+    /// runs it: of the build given no place to read from, of the build given an address of the
+    /// ruled form, and of the build as it is. The first one is where the product's own words for a
+    /// build that holds no pointer come from: the case holds no copy of that sentence. The release
+    /// check refuses a document exactly where its sentence is that one, whichever of the three it
+    /// is, and it refuses the first with the sentence in its words, so its own copy of the
+    /// sentence is the product's.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn the_release_check_refuses_exactly_the_document_that_says_the_build_holds_no_pointer() {
         let host = Host::start().await;
