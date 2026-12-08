@@ -447,6 +447,15 @@ li:has(> .nu-line) {
   touch-action: pan-y;
 }
 
+/* Where the block sticks at the sheet's lower edge, it lies over the part of the scroll that goes by under
+   it, and a control that focus or a scroll to the nearest edge brings into view would rest under it. The
+   scroll padding at the end is the block's height, which the sheet's measure keeps in `--nu-block`, so
+   that control rests above the block. Where the block is the last part of the scroll, nothing lies over
+   the scroll and there is no padding. */
+.sheet:has(.nu-sheet[data-fit='fits']) {
+  scroll-padding-block-end: var(--nu-block, 0px);
+}
+
 .sheet:has(.nu-sheet) > .sheet-grip {
   position: sticky;
   inset-block-start: 0;
