@@ -128,7 +128,7 @@ fn error_stream() -> impl std::io::Write {
 /// failure on standard error, and standard error's as a line on standard output. A command that had
 /// already failed ends with its own failure; one that had not ends with the failure for the stream,
 /// because it could not give the person what it had to say. The one exception is a pairing the host
-/// committed ([`hold_committed_result`]): its status is that answer, and the failure to write is
+/// committed (`hold_committed_result`): its status is that answer, and the failure to write is
 /// said on the other stream beside it.
 ///
 /// Standard output that belongs to a `--json` document or to a protocol's frames
