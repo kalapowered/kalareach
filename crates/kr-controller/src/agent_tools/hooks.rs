@@ -33,9 +33,7 @@ use std::path::{Path, PathBuf};
 
 use kr_ipc::install::{Program, Store};
 use kr_protocol::scalars::Digest256;
-use kr_protocol::skill::{
-    AgentTarget, AgentToolsParams, ChangeManifest, ChangeOperation, InstallScope,
-};
+use kr_protocol::skill::{AgentTarget, AgentToolsParams, ChangeOperation, InstallScope};
 use serde_json::Value;
 
 use super::{
@@ -142,6 +140,12 @@ const ATTEMPTS: usize = 3;
 /// What follows a refusal of the hooks: what is not there, and what the person can do.
 const HOOKS_UNWRITTEN: &str = "no hook element is written, so the phone hears nothing of this \
                                agent's waits, until this is changed and `kr skill install` runs again";
+
+/// What follows a refusal of the hooks where elements of this host already stand: they stay and
+/// run, and nothing is changed or added.
+const HOOKS_UNCHANGED: &str = "the hook elements this host wrote there stand and keep running, \
+                               and none is changed or added until this is changed and `kr skill \
+                               install` runs again";
 
 /// The settings file that holds an agent's hook elements and the events hooked in it.
 #[derive(Clone, Debug)]
@@ -335,9 +339,25 @@ fn folder_refusal(path: &Path) -> Option<String> {
     }
 }
 
-/// The words of a refusal as the install result carries them.
+/// The words of a refusal as the install result carries them, where no element stands.
 fn not_written(why: &str) -> String {
     format!("{why}; {HOOKS_UNWRITTEN}")
+}
+
+/// The words of a refusal of the hooks and what follows from it: where elements that this host
+/// wrote stand in the document they keep running and are left as they are, and where none stands
+/// the phone hears nothing of the agent's waits.
+fn refusal_words(record: &InstallationRecord, path: &Path, why: &str) -> String {
+    if record
+        .manifest
+        .operations
+        .iter()
+        .any(|operation| hook_of(operation, path).is_some())
+    {
+        format!("{why}; {HOOKS_UNCHANGED}")
+    } else {
+        not_written(why)
+    }
 }
 
 /// A settings file as it was read: its text and which file it was.
@@ -827,14 +847,14 @@ fn refuse_foreign(
     path: &Path,
     document: &Value,
     record: &InstallationRecord,
-    table: &[Wanted],
+    hooked: &dyn Fn(&str) -> bool,
 ) -> Step<()> {
     let Some(hooks) = document.get("hooks").and_then(Value::as_object) else {
         return Ok(());
     };
     for event in hooks.keys() {
         let claims = claims_of(record, path, event);
-        if claims.recorded.is_some() && !table.iter().any(|wanted| wanted.event == event) {
+        if claims.recorded.is_some() && !hooked(event) {
             continue;
         }
         // A value that is not an array holds no element; the events this host writes are checked
@@ -967,7 +987,9 @@ fn plan_install(
             elements_of(path, &parsed, event)?;
         }
     }
-    refuse_foreign(path, &parsed, record, table)?;
+    refuse_foreign(path, &parsed, record, &|event| {
+        table.iter().any(|wanted| wanted.event == event)
+    })?;
     let hooks_stand = parsed.get("hooks").is_some();
     let operation =
         |event: &str, digest: Digest256, created: usize| ChangeOperation::AddConfigurationEntry {
@@ -1169,7 +1191,7 @@ impl Installer {
         match self.write_hooks(params, document, record) {
             Ok(notes) => Ok(notes),
             Err(Stop::Refused(why)) => Ok(HookNotes {
-                unresolved: vec![not_written(&why)],
+                unresolved: vec![refusal_words(record, document.path.as_path(), &why)],
                 next_steps: Vec::new(),
             }),
             Err(Stop::Failed(error)) => Err(error),
@@ -1355,7 +1377,9 @@ impl Installer {
     /// # Errors
     ///
     /// Returns an error when a file cannot be examined for a reason of the host's own.
-    pub(super) fn hooks_drift(&self, manifest: &ChangeManifest) -> Result<Vec<String>> {
+    pub(super) fn hooks_drift(&self, record: &InstallationRecord) -> Result<Vec<String>> {
+        let manifest = &record.manifest;
+        let table = document_for(&self.home, manifest.agent, manifest.scope);
         let mut drift = Vec::new();
         let mut paths: Vec<&str> = Vec::new();
         for operation in &manifest.operations {
@@ -1376,6 +1400,18 @@ impl Installer {
             let document: Option<Value> = read
                 .as_ref()
                 .and_then(|read| serde_json::from_str(&read.text).ok());
+            // An element that runs the hook command and that no record names may have appeared
+            // after the installation: the digests below still match once, so it is looked for here.
+            if let (Some(document), Some(table)) = (document.as_ref(), table.as_ref())
+                && let Err(Stop::Refused(why)) =
+                    refuse_foreign(settings, document, record, &|event| {
+                        table.events.iter().any(|(held, _)| *held == event)
+                    })
+            {
+                drift.push(format!(
+                    "the hook elements are not as this host wrote them: {why}"
+                ));
+            }
             for operation in &manifest.operations {
                 let ChangeOperation::AddConfigurationEntry { digest, .. } = operation else {
                     continue;
@@ -1422,14 +1458,15 @@ impl Installer {
     /// Says which hook elements this release would write that the record does not hold as this
     /// release writes them, and why this host writes none where it cannot: nothing for an agent
     /// whose settings this host does not hook.
-    pub(super) fn hook_gaps(&self, manifest: &ChangeManifest) -> Vec<String> {
+    pub(super) fn hook_gaps(&self, record: &InstallationRecord) -> Vec<String> {
+        let manifest = &record.manifest;
         let Some(document) = document_for(&self.home, manifest.agent, manifest.scope) else {
             return Vec::new();
         };
         let path = document.path.as_path();
         let program = match self.hook_program() {
             Ok(program) => program,
-            Err(why) => return vec![not_written(&why)],
+            Err(why) => return vec![refusal_words(record, path, &why)],
         };
         let recorded: Vec<(&str, Digest256)> = manifest
             .operations
@@ -1442,11 +1479,28 @@ impl Installer {
             })
             .collect();
         if recorded.is_empty() {
-            return vec![format!(
-                "no hook element is installed in {}, so the phone hears nothing of this agent's \
-                 waits; `kr skill install` writes them",
-                display(path)
-            )];
+            // The read and the plan an installation would make, with no write: the refusal that
+            // stopped the elements is the reason, in its own words, while it stands.
+            let refused = read_settings(path).and_then(|read| {
+                plan_install(
+                    path,
+                    read.as_ref().map(|read| read.text.as_str()),
+                    &wanted_elements(program, &document),
+                    record,
+                    false,
+                )
+            });
+            return vec![match refused {
+                Err(Stop::Refused(why)) => format!(
+                    "no hook element is installed in {}, and this host cannot write them: {why}",
+                    display(path)
+                ),
+                _ => format!(
+                    "no hook element is installed in {}, so the phone hears nothing of this \
+                     agent's waits; `kr skill install` writes them",
+                    display(path)
+                ),
+            }];
         }
         let mut gaps = Vec::new();
         for wanted in wanted_elements(program, &document) {
