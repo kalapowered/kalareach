@@ -20,7 +20,9 @@
  * other answer is quiet and stands above that row. The foot then has two parts: the rows (the safety
  * sentence, the other answers and the way to the session) scroll where the room is short, and the pair
  * stands under them and never scrolls, so both of its answers are in view whatever the rows show. The
- * focus never opens on an allowing answer.
+ * focus never opens on an allowing answer. "Send answer" of a question stands in that same part, so
+ * that a keyboard, which takes the rows first and then the body, never cuts it. While a field of the
+ * request has the focus, the line that holds the caret is kept inside the body's visible box.
  */
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
@@ -65,6 +67,100 @@ const WORDS: Record<LockState, string> = {
 /** The item a sheet is for, as the list keys it. */
 function keyOf(facts: CardFacts): string {
   return `${facts.computerKey}:${facts.entry.row.item.key}`
+}
+
+/** The kinds of input that a person types a line into. */
+const TYPED_INPUTS = new Set(['text', 'search', 'url', 'email', 'tel', 'number', 'password'])
+
+/** The field that an event's target is, where it is one that a person types in. */
+function typedFieldOf(target: EventTarget | null): HTMLTextAreaElement | HTMLInputElement | null {
+  if (target instanceof HTMLTextAreaElement) return target
+  if (target instanceof HTMLInputElement && TYPED_INPUTS.has(target.type)) return target
+  return null
+}
+
+/** The style that sets a field's text, which a copy of its words must share to wrap where it wraps. */
+const TEXT_STYLE = [
+  'font-family',
+  'font-size',
+  'font-weight',
+  'font-style',
+  'letter-spacing',
+  'word-spacing',
+  'line-height',
+  'text-indent',
+  'text-transform',
+  'tab-size',
+  'padding-top',
+  'padding-right',
+  'padding-bottom',
+  'padding-left'
+] as const
+
+/**
+ * Where the line of a field that holds the caret stands on the screen. A field of one line is its own
+ * line. In a field of several, the words before the caret are set in a copy of the field, wrapped as
+ * the field wraps them, and the line is where the copy's last word ends.
+ */
+function caretLine(field: HTMLTextAreaElement | HTMLInputElement): { readonly top: number; readonly bottom: number } {
+  const where = field.getBoundingClientRect()
+  if (field instanceof HTMLInputElement) return { top: where.top, bottom: where.bottom }
+  const style = getComputedStyle(field)
+  const border = Number.parseFloat(style.borderTopWidth) || 0
+  const line = Number.parseFloat(style.lineHeight) || (Number.parseFloat(style.fontSize) || 16) * 1.4
+  const copy = document.createElement('div')
+  const end = document.createElement('span')
+  for (const name of TEXT_STYLE) copy.style.setProperty(name, style.getPropertyValue(name))
+  copy.style.cssText += `;position:absolute;visibility:hidden;left:-9999px;top:0;box-sizing:border-box;width:${String(field.clientWidth)}px;white-space:pre-wrap;overflow-wrap:break-word`
+  copy.textContent = field.value.slice(0, field.selectionStart)
+  end.textContent = '​'
+  copy.append(end)
+  document.body.append(copy)
+  const down = end.offsetTop
+  copy.remove()
+  const top = where.top + border + down - field.scrollTop
+  return { top, bottom: top + line }
+}
+
+/**
+ * Scrolls `scroller` so that the line of `field` that holds the caret lies inside its visible box. A
+ * line taller than the box is aligned with the box's top, where the caret's first words are.
+ */
+function revealCaret(field: HTMLTextAreaElement | HTMLInputElement, scroller: HTMLElement): void {
+  const line = caretLine(field)
+  const visible = scroller.getBoundingClientRect()
+  let by = 0
+  if (line.bottom > visible.bottom) by = line.bottom - visible.bottom
+  if (line.top - by < visible.top) by = line.top - visible.top
+  // Whole pixels, towards the move, so that an engine that rounds a scroll offset never leaves the
+  // line a fraction out of the box.
+  if (by !== 0) scroller.scrollTop += by > 0 ? Math.ceil(by) : Math.floor(by)
+}
+
+/**
+ * Whether a software keyboard is up, from the measure that the shell keeps of it: the shell's
+ * `useKeyboardInset` writes what the keyboard takes (`--keyboard`) and how far the platform has
+ * panned the page (`--pan`) on the document, and a keyboard is up while the first is the greater.
+ */
+function useKeyboardUp(): boolean {
+  const [up, setUp] = useState(false)
+  useEffect(() => {
+    const root = document.documentElement
+    const read = () => {
+      const style = getComputedStyle(root)
+      const taken = Number.parseFloat(style.getPropertyValue('--keyboard')) || 0
+      const panned = Number.parseFloat(style.getPropertyValue('--pan')) || 0
+      setUp(taken > panned)
+    }
+    read()
+    // The shell sets both as styles of the document, so a change of either is a change of its style.
+    const watch = new MutationObserver(read)
+    watch.observe(root, { attributes: true, attributeFilter: ['style'] })
+    return () => {
+      watch.disconnect()
+    }
+  }, [])
+  return up
 }
 
 /** The sheet for one waiting item, shut while there is none. */
@@ -129,20 +225,23 @@ export function AnswerSheet({
           <div className="nu-foot" data-testid="needs-you-foot" inert={facts === null}>
             {/* The rows scroll where the foot has less room than they need. */}
             <div className="nu-foot-rows" data-testid="needs-you-foot-rows">
-              <div className="nu-foot-answers" ref={setAnswers} />
-              <button
-                type="button"
-                className="text-link nu-open"
-                disabled={facts === null}
-                onClick={() => {
-                  onClose()
-                  onOpenSession(sessionId)
-                }}
-              >
-                Open the session
-              </button>
+              <div className="nu-foot-flow">
+                <div className="nu-foot-answers" ref={setAnswers} />
+                <button
+                  type="button"
+                  className="text-link nu-open"
+                  disabled={facts === null}
+                  onClick={() => {
+                    onClose()
+                    onOpenSession(sessionId)
+                  }}
+                >
+                  Open the session
+                </button>
+              </div>
             </div>
-            {/* The pair of an approval stands under the rows and never scrolls with them. */}
+            {/* The answer that commits (the pair of an approval, "Send answer" of a question) stands
+                under the rows and never scrolls with them. */}
             <div className="nu-foot-pair" ref={setPair} />
           </div>
         )
@@ -211,6 +310,46 @@ function Request({
   const firstRead = useRef(true)
   const body = useRef<HTMLDivElement | null>(null)
   const headingNext = useRef(false)
+  // The keyboard is one explicit state of a question's sheet, never of an approval's.
+  const keyboardUp = useKeyboardUp() && !asksApproval
+
+  // While a field of the request has the focus, the line that holds the caret is kept inside the
+  // body's visible box: at the focus, at each change of the field, and whenever the body's size
+  // changes (the keyboard comes or goes). The engines' own scroll to a focused field runs after the
+  // focus event and centres the whole field, so the first reveal waits for the next frame.
+  useEffect(() => {
+    const root = body.current
+    const scroller = root?.closest<HTMLElement>('.dialog-body') ?? null
+    if (root === null || scroller === null) return
+    let field: HTMLTextAreaElement | HTMLInputElement | null = null
+    let frame = 0
+    const reveal = () => {
+      if (field !== null) revealCaret(field, scroller)
+    }
+    const watch = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(reveal)
+    const focused = (event: FocusEvent) => {
+      field = typedFieldOf(event.target)
+      if (field === null) return
+      reveal()
+      frame = requestAnimationFrame(reveal)
+      watch?.observe(scroller)
+    }
+    const left = () => {
+      field = null
+      cancelAnimationFrame(frame)
+      watch?.disconnect()
+    }
+    root.addEventListener('focusin', focused)
+    root.addEventListener('focusout', left)
+    root.addEventListener('input', reveal)
+    return () => {
+      root.removeEventListener('focusin', focused)
+      root.removeEventListener('focusout', left)
+      root.removeEventListener('input', reveal)
+      cancelAnimationFrame(frame)
+      watch?.disconnect()
+    }
+  }, [])
 
   const onListed = useCallback(
     (ids: readonly string[], fresh: boolean) => {
@@ -313,7 +452,12 @@ function Request({
   const steps = position >= 0 && more > 1 ? `Request ${position + 1} of ${more}` : null
 
   return (
-    <div className="nu-sheet" data-testid="needs-you-sheet" ref={body}>
+    <div
+      className="nu-sheet"
+      data-testid="needs-you-sheet"
+      data-keyboard={keyboardUp ? 'up' : undefined}
+      ref={body}
+    >
       {/* Spoken from the first draw, so a screen reader that hears the sheet open hears what changes. */}
       <div className="visually-hidden" role="status" data-testid="needs-you-live">
         {ended ? 'This request is no longer waiting.' : (lockWords ?? '')}
