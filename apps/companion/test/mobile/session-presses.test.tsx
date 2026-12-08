@@ -18,7 +18,7 @@ import { useCompositionGuard } from '../../src/mobile/session/composition-guard'
 import { LONG_PRESS_MS } from '../../src/mobile/session/long-press'
 import { AttachControl } from '../../src/mobile/session/AttachControl'
 import { SendControl, createPressRecord, type Role, type SendAction } from '../../src/mobile/session/SendControl'
-import { SETTLE_MS } from '../../src/mobile/session/settle'
+import { CLICK_WAIT_MS, SETTLE_MS } from '../../src/mobile/session/settle'
 import { MobileSession } from '../../src/mobile/views/MobileSession'
 import { useLifecycle } from '../../src/mobile/useLifecycle'
 
@@ -384,6 +384,52 @@ describe("the phone's record of a press on Send or Stop", () => {
     const wrapper = stop.closest('.ms-send')
     if (wrapper === null) throw new Error('no wrapper')
     fireEvent.click(wrapper, { detail: 1 })
+    fireEvent.click(stop)
+    expect(log.stopped).toEqual(['stop'])
+  })
+
+  it('drops an ended press that got no click after the click wait, never sooner, so a later activation acts', () => {
+    vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] })
+    // A press begun on Send with Stop in its place by the time the settle time has passed, on this case's own clock.
+    const begin = () => {
+      const log = logged()
+      const view = render(<Bare empty={false} log={log} />)
+      act(() => {
+        vi.advanceTimersByTime(2000)
+      })
+      fireEvent.pointerDown(screen.getByRole('button', { name: 'Send' }), FINGER)
+      view.rerender(<Bare empty log={log} />)
+      act(() => {
+        vi.advanceTimersByTime(SETTLE_MS + 100)
+      })
+      return { log, view, stop: screen.getByRole('button', { name: 'Stop' }) }
+    }
+
+    // The click comes as late as the wait allows: it is still the click of that press, which Send began, and stops nothing.
+    const late = begin()
+    fireEvent.pointerUp(late.stop, FINGER)
+    act(() => {
+      vi.advanceTimersByTime(CLICK_WAIT_MS - 1)
+    })
+    fireEvent.click(late.stop, { detail: 1 })
+    expect(late.log.stopped).toEqual([])
+    late.view.unmount()
+
+    // No click comes: once the wait has passed no record is left, and an activation that no pointer made acts.
+    const never = begin()
+    fireEvent.pointerUp(never.stop, FINGER)
+    act(() => {
+      vi.advanceTimersByTime(CLICK_WAIT_MS + 1)
+    })
+    fireEvent.click(never.stop)
+    expect(never.log.stopped).toEqual(['stop'])
+  })
+
+  it('drops an ended press that got no click at the next pointer start anywhere', () => {
+    const { log, stop } = pressedOnSendThenStop()
+    fireEvent.pointerUp(stop, FINGER)
+    // Another finger goes down elsewhere on the page, which is a later press than the one that ended.
+    fireEvent.pointerDown(document.body, SECOND)
     fireEvent.click(stop)
     expect(log.stopped).toEqual(['stop'])
   })
