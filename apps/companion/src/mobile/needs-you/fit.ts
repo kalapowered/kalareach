@@ -53,9 +53,24 @@ function decide(sheet: HTMLElement): Fit {
 }
 
 /**
+ * The custom property on the sheet that holds the block's own height as it is drawn. Where the block sticks
+ * at the sheet's lower edge, the sheet's scroll padding at its end is this height, so that a control that
+ * focus or a scroll to the nearest edge brings into view rests above the block and not under it.
+ */
+const BLOCK_HEIGHT = '--nu-block'
+
+/** Keeps the block's height in `BLOCK_HEIGHT`; a sheet with no block, or a page with no layout, holds none. */
+function keepBlockHeight(sheet: HTMLElement): void {
+  const block = blockOf(sheet)
+  if (block === null || !hasLayout()) sheet.style.removeProperty(BLOCK_HEIGHT)
+  else sheet.style.setProperty(BLOCK_HEIGHT, `${String(block.getBoundingClientRect().height)}px`)
+}
+
+/**
  * The state of the block that commits, read from the sheet that holds `host`. It is read again when the
  * block or the sheet changes size, the window or the visual viewport does, the document's style (the
- * keyboard's measure and the system's text scale) or class does, and when `textSize` changes.
+ * keyboard's measure and the system's text scale) or class does, and when `textSize` changes. Each read
+ * also keeps the block's height in `BLOCK_HEIGHT`, so that property follows every one of those changes.
  */
 export function useBlockFit(host: RefObject<HTMLElement | null>, textSize: string): Fit {
   const [fit, setFit] = useState<Fit>('fits')
@@ -64,6 +79,7 @@ export function useBlockFit(host: RefObject<HTMLElement | null>, textSize: strin
     if (sheet === null) return
     const read = () => {
       setFit(decide(sheet))
+      keepBlockHeight(sheet)
     }
     read()
     const resized = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(read)
@@ -79,6 +95,7 @@ export function useBlockFit(host: RefObject<HTMLElement | null>, textSize: strin
       window.visualViewport?.removeEventListener('resize', read)
       root.disconnect()
       resized?.disconnect()
+      sheet.style.removeProperty(BLOCK_HEIGHT)
     }
   }, [host, textSize])
   return fit

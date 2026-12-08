@@ -212,6 +212,66 @@ for (const where of [
   })
 }
 
+/**
+ * The last control of the sheet's body, brought into view from the sheet's start the way a keyboard or a
+ * screen reader does (focus) and the way a scroll to the nearest edge does: where it comes to rest against
+ * the block that commits, which sticks at the sheet's lower edge where it fits. `below` and `under` are the
+ * control's lower edge less the block's top edge, before and after: a positive figure is a control that
+ * lies under the block.
+ */
+const lastOfTheBody = (page: Page, how: 'focus' | 'nearest') =>
+  page.evaluate((way) => {
+    const { seen } = window as unknown as { seen: SeenRoom }
+    const sheet = document.querySelector<HTMLElement>('.sheet')
+    const block = document.querySelector<HTMLElement>('.sheet > .dialog-footer')
+    if (sheet === null || block === null) throw new Error('the sheet is not drawn')
+    const controls = Array.from(
+      sheet.querySelectorAll<HTMLElement>(':scope > .dialog-body :is(button, input, textarea, summary, [tabindex="0"])')
+    ).filter((each) => each.getBoundingClientRect().height > 0)
+    const control = controls[controls.length - 1]
+    if (control === undefined) throw new Error('the body holds no control')
+    sheet.scrollTop = 0
+    const below = control.getBoundingClientRect().bottom - block.getBoundingClientRect().top
+    if (way === 'focus') control.focus()
+    else control.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    return {
+      name: (control.textContent ?? control.tagName).trim().slice(0, 30),
+      stuck: getComputedStyle(block).position === 'sticky',
+      below,
+      under: control.getBoundingClientRect().bottom - block.getBoundingClientRect().top,
+      whole: seen.whole(control),
+      found: seen.found(control),
+      focused: way === 'focus' ? document.activeElement === control : true,
+      scrolled: seen.scrolled()
+    }
+  }, how)
+
+for (const where of [
+  { width: 390, height: 844, scale: LARGEST, words: 'the largest text' },
+  { width: 320, height: 568, scale: 1.5, words: 'text 150%' }
+]) {
+  test(`the last control of a question's body, brought into view by focus and by a scroll to the nearest edge, rests whole above the block that sticks at the sheet's lower edge, ${String(where.width)} by ${String(where.height)} at ${where.words}`, async ({
+    page
+  }) => {
+    await withSystemTextScale(page, where.scale)
+    await openSheet(page, { width: where.width, height: where.height }, 'attention.pending_input')
+    // The form where the block sticks: the case is about it alone.
+    await expect(page.getByTestId('needs-you-sheet')).toHaveAttribute('data-fit', 'fits')
+    for (const how of ['focus', 'nearest'] as const) {
+      const rest = await lastOfTheBody(page, how)
+      expect(rest.stuck, 'the block sticks at the sheet lower edge').toBe(true)
+      expect(rest.below, `${rest.name} lies under the block with the sheet at its start, so there is a scroll to make`).toBeGreaterThan(0)
+      expect(rest.focused, `${rest.name} has the focus`).toBe(true)
+      expect(rest.scrolled, 'only the sheet scrolled: not its body or the page').toEqual(NOT_SCROLLED)
+      expect(rest.under, `${rest.name} brought in by ${how} rests above the top edge of the block`).toBeLessThanOrEqual(1)
+      expect(rest, `${rest.name} brought in by ${how} is whole in the room that a person sees and found at its centre`).toMatchObject({
+        whole: true,
+        found: true
+      })
+    }
+  })
+}
+
 test('at the largest text on 320 by 568 the sentence stands above the answers and is reached with them', async ({
   page
 }, info) => {
