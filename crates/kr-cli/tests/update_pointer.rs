@@ -53,7 +53,25 @@ struct PointerServer {
     /// Whether a path that a `BodyChecking` route watches still existed when it was asked for.
     left_standing: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
-    serving: Option<std::thread::JoinHandle<()>>,
+    /// The accepting thread, which gives the threads of the connections when it ends.
+    serving: Option<std::thread::JoinHandle<Vec<std::thread::JoinHandle<()>>>>,
+}
+
+/// How long the end of the server waits for each thread of a connection, at most. A connection
+/// ends when the program that made it closes it, or at its own read, write or sending bound.
+const CONNECTION_END: Duration = Duration::from_secs(15);
+
+/// Waits for `thread` to end for `bound` at most; a thread that has not ended by then is left to
+/// end by itself.
+fn join_within(thread: std::thread::JoinHandle<()>, bound: Duration) {
+    let began = Instant::now();
+    while !thread.is_finished() {
+        if began.elapsed() >= bound {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let _ = thread.join();
 }
 
 impl PointerServer {
@@ -79,6 +97,7 @@ impl PointerServer {
             // Looks for a connection and for the flag every few milliseconds, for two minutes at
             // most, so that no wait of this server outlasts its case.
             let began = Instant::now();
+            let mut connections = Vec::new();
             while !stopped.load(Ordering::SeqCst) && began.elapsed() < Duration::from_secs(120) {
                 let Ok((connection, _)) = listener.accept() else {
                     std::thread::sleep(Duration::from_millis(20));
@@ -91,8 +110,11 @@ impl PointerServer {
                     Arc::clone(&counted),
                     Arc::clone(&noted),
                 );
-                std::thread::spawn(move || serve(connection, &seen, &known, (&counted, &noted)));
+                connections.push(std::thread::spawn(move || {
+                    serve(connection, &seen, &known, (&counted, &noted));
+                }));
             }
+            connections
         });
         Self {
             port,
@@ -149,9 +171,14 @@ impl PointerServer {
 impl Drop for PointerServer {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        // The accepting thread looks at the flag every few milliseconds, ends and closes the port.
-        if let Some(serving) = self.serving.take() {
-            let _ = serving.join();
+        // The accepting thread looks at the flag every few milliseconds, ends and closes the port;
+        // it gives the threads of the connections, which end with the flag or at their timeouts.
+        if let Some(serving) = self.serving.take()
+            && let Ok(connections) = serving.join()
+        {
+            for connection in connections {
+                join_within(connection, CONNECTION_END);
+            }
         }
     }
 }

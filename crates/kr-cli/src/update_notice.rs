@@ -444,15 +444,16 @@ fn read(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::Instant;
 
-    use kr_controller::service::net::platform_proxy::Reading;
+    use kr_controller::service::net::platform_proxy::{MacOsSettings, Raw, Reading};
     use kr_ipc::paths::{HostPaths, write_owner_only_file};
     use kr_protocol::hostinfo::configuration::{ConfigurationDocument, UpdateCheck, UpdatePolicy};
     use kr_protocol::scalars::Nullable;
 
     use super::*;
-    use crate::update::pointer::standin::{Reply, Standin};
+    use crate::update::pointer::standin::{Reply, Standin, join_within};
 
     const RELEASE: &str = "0.2.0+0123456789ab";
 
@@ -544,6 +545,17 @@ mod tests {
         fn read(&self) -> Reading {
             std::thread::sleep(Duration::from_secs(4));
             Reading::NotRead
+        }
+    }
+
+    /// Machine settings that name no proxy, after a third of a second, and say that the read ended.
+    struct Slow(Arc<AtomicBool>);
+
+    impl PlatformSettings for Slow {
+        fn read(&self) -> Reading {
+            std::thread::sleep(Duration::from_millis(300));
+            self.0.store(true, Ordering::SeqCst);
+            Reading::Read(Raw::MacOs(MacOsSettings::default()))
         }
     }
 
@@ -760,38 +772,46 @@ mod tests {
     }
 
     /// KR-REQ-26.09: the read is made in this process and ends inside two seconds against a server
-    /// that never answers, and it is done, with its record written, when the call returns.
+    /// that never answers, and it is done when the call returns: the settings reader has ended,
+    /// the request has been made and the record is written.
     #[test]
     fn the_read_ends_inside_two_seconds_and_is_not_detached() {
         let standin = Standin::start();
         let places = served(&standin, 5);
         standin.reply("/tester/latest.json", Reply::Silent);
-        let (_temp, paths) = host(|_| {});
+        let (_temp, paths) = host(|document| {
+            document.network.platform_proxy = Nullable::some(true);
+        });
         told(&paths);
 
         let (done, ended) = std::sync::mpsc::channel();
         let case_paths = paths.clone();
+        let flag = Arc::new(AtomicBool::new(false));
+        let reader = Arc::clone(&flag);
         let started = Instant::now();
         std::thread::spawn(move || {
             let before = own_children();
-            let lines = after(
-                &case_paths,
-                &places,
-                &at_a_terminal(10_000),
-                Instant::now(),
-                &|| standing(1),
-            );
-            let _ = done.send((lines.len(), before, own_children()));
+            let mut facts = at_a_terminal(10_000);
+            facts.settings = Arc::new(Slow(reader));
+            let lines = after(&case_paths, &places, &facts, Instant::now(), &|| {
+                standing(1)
+            });
+            let at_return = flag.load(Ordering::SeqCst);
+            let _ = done.send((lines.len(), before, own_children(), at_return));
         });
         let received = ended.recv_timeout(Duration::from_secs(8));
         let waited = started.elapsed();
+        let (lines, before, children, reader_ended) =
+            received.expect("the read ended within the case's own bound");
+        assert!(
+            reader_ended,
+            "the call came back after {waited:?} with the settings reader still running"
+        );
         assert!(waited < Duration::from_secs(3), "the read took {waited:?}");
         assert!(
             waited >= Duration::from_millis(1500),
             "the call came back after {waited:?}, before a read of a silent server could have ended"
         );
-        let (lines, before, children) =
-            received.expect("the read ended within the case's own bound");
         assert_eq!(lines, 0, "a silent server names no release");
         // Never detached: the thread that made the read has no child process when the read is over,
         // as it had none before. Only Linux says which children one thread made; where the kernel
@@ -849,27 +869,36 @@ mod tests {
         let (_temp, paths) = host(|_| {});
         told(&paths);
 
-        let start = std::sync::Barrier::new(4);
-        let said: Vec<usize> = std::thread::scope(|scope| {
-            let runs: Vec<_> = (0..4)
-                .map(|_| {
-                    scope.spawn(|| {
-                        start.wait();
-                        after(
-                            &paths,
-                            &places,
-                            &at_a_terminal(10_000),
-                            Instant::now(),
-                            &|| standing(1),
-                        )
-                        .len()
-                    })
+        // The four runs start together when the flag is set; none waits for it longer than the bound.
+        let go = Arc::new(AtomicBool::new(false));
+        let runs: Vec<_> = (0..4)
+            .map(|_| {
+                let (paths, places, go) = (paths.clone(), places.clone(), Arc::clone(&go));
+                std::thread::spawn(move || {
+                    let waiting = Instant::now();
+                    while !go.load(Ordering::SeqCst) && waiting.elapsed() < Duration::from_secs(5) {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    after(
+                        &paths,
+                        &places,
+                        &at_a_terminal(10_000),
+                        Instant::now(),
+                        &|| standing(1),
+                    )
+                    .len()
                 })
-                .collect();
-            runs.into_iter()
-                .map(|run| run.join().expect("a run"))
-                .collect()
-        });
+            })
+            .collect();
+        go.store(true, Ordering::SeqCst);
+        let said: Vec<usize> = runs
+            .into_iter()
+            .map(|run| {
+                join_within(run, Duration::from_secs(20))
+                    .expect("a run ended inside its bound")
+                    .expect("a run")
+            })
+            .collect();
         assert_eq!(
             standin.requests().len(),
             1,
@@ -887,8 +916,6 @@ mod tests {
     /// the record dated no later than its own time, and makes no request.
     #[test]
     fn a_command_that_began_earlier_and_reserves_later_makes_no_request() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-
         let standin = Standin::start();
         let places = served(&standin, 5);
         let (_temp, paths) = host(|_| {});
