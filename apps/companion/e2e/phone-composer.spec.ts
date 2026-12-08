@@ -9,7 +9,10 @@
  */
 
 import { expect, test, type Locator, type Page } from '@playwright/test'
+import { Buffer } from 'node:buffer'
 
+import { RECORD_VERSION, SUBMISSIONS_KEY } from '../src/mobile/model/store'
+import type { Submission } from '../src/model/receipts'
 import { screenshotPath } from './evidence'
 import { bringAboveKeyboard, expectCaretInView, keyboard } from './keyboard'
 import { overrunning } from './layout'
@@ -710,5 +713,356 @@ for (const motion of ['reduce', 'no-preference'] as const) {
       if (motion === 'reduce') expect(after.most, `how far a sheet lay off its place with reduced motion`).toBe(0)
       else expect(after.most, `how far a sheet lay off its place with full motion`).toBeGreaterThan(1)
     }
+  })
+}
+
+/** The longest a press must last to count as a long press on Send (`LONG_PRESS_MS` in the session's folder), with room to spare. */
+const LONG_PRESS_MS = 600
+
+/** Where a text field's selection lies. */
+async function selectionOf(field: Locator): Promise<[number, number]> {
+  return field.evaluate((node) => {
+    const area = node as HTMLTextAreaElement
+    return [area.selectionStart, area.selectionEnd] as [number, number]
+  })
+}
+
+/** What has the focus: its test id, else its accessible label, else its tag. */
+async function focusedOf(page: Page): Promise<string> {
+  return page.evaluate(() => {
+    const node = document.activeElement
+    if (node === null || node === document.body) return 'nothing'
+    return node.getAttribute('data-testid') ?? node.getAttribute('aria-label') ?? node.tagName
+  })
+}
+
+/** Every key, text and paste the newest raw view took for the program, in order. */
+async function programInputs(page: Page) {
+  return page.evaluate(() =>
+    (window.krTestHost?.terminalViews.at(-1)?.inputs ?? []).filter(
+      (input) => input.kind !== 'take' && input.kind !== 'release'
+    )
+  )
+}
+
+/** The ways a person opens a sheet from the composer, each as the page receives it. */
+const WAYS = ['a tap', 'Enter after Tab', "a screen reader's press", 'a long press'] as const
+
+// KR-REQ-13.12, rule A: every way to open a sheet ends with the focus out of the field, so that the
+// keyboard goes; the draft, its selection and its scroll stay. A long press on Send opens the send
+// sheet at the release, not while the finger is down.
+for (const phone of PHONES) {
+  for (const way of WAYS) {
+    test(`${way} on an opener leaves the field without the focus and the keyboard down, the draft kept, on ${phone.label}`, async ({
+      page
+    }) => {
+      await openSession(page, phone)
+      const field = page.getByLabel('Message this session')
+      const draft = 'use the other file, then run the whole suite again'
+      const openers =
+        way === 'a long press'
+          ? [{ control: page.getByRole('button', { name: 'Send', exact: true }), title: SEND_SHEET }]
+          : [
+              { control: page.getByRole('button', { name: ATTACH_SHEET }), title: ATTACH_SHEET },
+              { control: page.getByRole('button', { name: SEND_SHEET }), title: SEND_SHEET }
+            ]
+      for (const { control, title } of openers) {
+        await field.fill(draft)
+        await field.evaluate((node) => {
+          ;(node as HTMLTextAreaElement).setSelectionRange(4, 9)
+        })
+        await field.focus()
+        await keyboard(page, phone.keyboard)
+        expect(await keyboardIsDown(page), 'the keyboard before the press').toBe(false)
+        const dialog = page.getByRole('dialog', { name: title })
+        if (way === 'a tap') {
+          await control.click()
+        } else if (way === "a screen reader's press") {
+          // An activation with no pointer: the field keeps the focus until the control takes it away.
+          await control.dispatchEvent('click')
+        } else if (way === 'Enter after Tab') {
+          for (let tabs = 0; tabs < 6 && !(await control.evaluate((node) => node === document.activeElement)); tabs += 1) {
+            await page.keyboard.press('Tab')
+          }
+          await expect(control).toBeFocused()
+          await page.keyboard.press('Enter')
+        } else {
+          // A finger on the page does not move the focus from the field: only the press events come.
+          const touch = { pointerId: 7, isPrimary: true, pointerType: 'touch', button: 0 }
+          await control.dispatchEvent('pointerdown', touch)
+          await page.waitForTimeout(LONG_PRESS_MS)
+          await expect(dialog, 'the sheet while the finger is down').toHaveCount(0)
+          await expect(field).toBeFocused()
+          expect(await keyboardIsDown(page), 'the keyboard while the finger is down').toBe(false)
+          await control.dispatchEvent('pointerup', touch)
+          await control.dispatchEvent('click', { detail: 1 })
+        }
+        await sheetAtRest(page, title)
+        await expect(field).not.toBeFocused()
+        expect(await keyboardIsDown(page), `the keyboard once the ${title} sheet stands`).toBe(true)
+        await expect(field).toHaveValue(draft)
+        expect(await selectionOf(field), 'where the selection lies').toEqual([4, 9])
+        await page.keyboard.press('Escape')
+        await expect(dialog).toHaveCount(0, { timeout: SHEET_MS })
+      }
+    })
+  }
+}
+
+// KR-REQ-13.12, rule A: a sheet has the dialog role and a name, takes the focus at its first control,
+// keeps Tab and Shift-Tab inside, and at the close (Escape or its close control) gives the focus to its
+// opener, never to the field, so the keyboard does not come back.
+for (const phone of PHONES) {
+  test(`a sheet takes the focus at its first control, keeps it inside and gives it back to its opener, on ${phone.label}`, async ({
+    page
+  }) => {
+    await openSession(page, phone)
+    const field = page.getByLabel('Message this session')
+    await field.fill('use the other file')
+    for (const title of [ATTACH_SHEET, SEND_SHEET]) {
+      const opener = page.getByRole('button', { name: title })
+      const dialog = page.getByRole('dialog', { name: title })
+      for (const way of ['Escape', 'the close control'] as const) {
+        await field.focus()
+        await keyboard(page, phone.keyboard)
+        await opener.click()
+        await sheetAtRest(page, title)
+        expect(await focusedOf(page), 'where the focus goes as the sheet opens').toBe('Close')
+        for (const key of ['Tab', 'Shift+Tab']) {
+          for (let step = 1; step <= 6; step += 1) {
+            await page.keyboard.press(key)
+            expect(
+              await dialog.evaluate((node) => node.contains(document.activeElement)),
+              `the focus is inside the sheet after ${String(step)} presses of ${key}`
+            ).toBe(true)
+          }
+        }
+        if (way === 'Escape') await page.keyboard.press('Escape')
+        else await dialog.getByRole('button', { name: 'Close' }).click()
+        await expect(dialog).toHaveCount(0, { timeout: SHEET_MS })
+        expect(await focusedOf(page), `where the focus goes after ${way}`).toBe(title)
+        await expect(field).not.toBeFocused()
+        expect(await keyboardIsDown(page), `the keyboard after ${way}`).toBe(true)
+      }
+    }
+  })
+
+  test(`after Queue, with a turn running, the focus goes to the line of the send's state and the keyboard stays down, on ${phone.label}`, async ({
+    page
+  }) => {
+    await openSession(page, phone)
+    const field = page.getByLabel('Message this session')
+    await field.fill('then run the linter')
+    await field.focus()
+    await keyboard(page, phone.keyboard)
+    await page.getByRole('button', { name: SEND_SHEET }).click()
+    await sheetAtRest(page, SEND_SHEET)
+    await page.getByTestId('composer-queue').click()
+    await expect(page.getByRole('dialog', { name: SEND_SHEET })).toHaveCount(0, { timeout: SHEET_MS })
+    await expect.poll(() => focusedOf(page), { message: 'where the focus goes once the opener is gone' }).toBe('send-state')
+    await expect(field).not.toBeFocused()
+    expect(await keyboardIsDown(page), 'the keyboard after Queue').toBe(true)
+  })
+}
+
+// KR-REQ-13.12, rule A: both sheets stand whole through a turn of the phone, on a short window and at
+// the three text sizes, with every item and the close control reached by a hit test after a scroll
+// inside the sheet.
+for (const [size, percent] of SIZES) {
+  for (const phone of [PHONES[1], PHONES[3]]) {
+    test(`both sheets stay whole and reachable through a turn of the phone at ${size}, ${phone.label}`, async ({
+      page
+    }) => {
+      await atTextSize(page, percent)
+      await page.setViewportSize({ width: phone.width, height: phone.height })
+      await page.goto(`/harness.html?surface=${phone.surface}&session=${SESSION}`)
+      const field = page.getByLabel('Message this session')
+      await expect(field).toBeVisible()
+      await field.fill('use the other file')
+      for (const [title, names] of [
+        [ATTACH_SHEET, ['Photo library', 'Files']],
+        [SEND_SHEET, ['Steer', 'Queue', 'Stop']]
+      ] as const) {
+        await field.focus()
+        await keyboard(page, phone.keyboard)
+        await page.getByRole('button', { name: title }).click()
+        await sheetAtRest(page, title)
+        const sheet = page.getByRole('dialog', { name: title })
+        for (const [width, height] of [
+          [phone.height, phone.width],
+          [phone.width, phone.height]
+        ] as const) {
+          await page.setViewportSize({ width, height })
+          await sheetAtRest(page, title)
+          const box = await sheet.boundingBox()
+          expect(box?.x ?? -1, `the ${title} sheet's left edge at ${String(width)} by ${String(height)}`).toBeGreaterThanOrEqual(-0.5)
+          expect((box?.x ?? 0) + (box?.width ?? 0), `the ${title} sheet's right edge`).toBeLessThanOrEqual(width + 0.5)
+          expect(box?.y ?? -1, `the ${title} sheet's top edge`).toBeGreaterThanOrEqual(-0.5)
+          expect((box?.y ?? 0) + (box?.height ?? 0), `the ${title} sheet's foot`).toBeLessThanOrEqual(height + 0.5)
+          for (const name of names) {
+            const item = sheet.getByRole('button', { name })
+            expect(await reachedAtCentre(item), `a hit test at the centre of ${name}`).toBe(true)
+          }
+          expect(
+            await reachedAtCentre(sheet.getByRole('button', { name: 'Close' })),
+            'a hit test at the centre of the close control'
+          ).toBe(true)
+        }
+        await page.keyboard.press('Escape')
+        await expect(sheet).toHaveCount(0, { timeout: SHEET_MS })
+      }
+    })
+  }
+}
+
+// KR-REQ-13.12, rule A: a file picked from the photo library or from Files arrives, and the attach
+// sheet, which holds the page's file fields while the system's picker is open, closes only after the pick.
+for (const phone of [PHONES[0], PHONES[2]]) {
+  for (const choice of ['Photo library', 'Files']) {
+    test(`a file from ${choice} arrives and the attach sheet closes only after the pick, on ${phone.label}`, async ({
+      page
+    }) => {
+      await openSession(page, phone)
+      await page.getByRole('button', { name: ATTACH_SHEET }).click()
+      await sheetAtRest(page, ATTACH_SHEET)
+      const dialog = page.getByRole('dialog', { name: ATTACH_SHEET })
+      const opened = page.waitForEvent('filechooser')
+      await page.getByRole('button', { name: choice, exact: true }).click()
+      const chooser = await opened
+      // The picker stands over the page, and the sheet is still there with its file fields.
+      await expect(dialog).toBeVisible()
+      expect(await dialog.locator('input[type="file"]').count(), 'the file fields inside the sheet').toBeGreaterThan(0)
+      await chooser.setFiles({ name: 'notes.png', mimeType: 'image/png', buffer: Buffer.from('a picked file') })
+      await expect(page.locator('.toast')).toContainText('notes.png')
+      await expect(dialog).toHaveCount(0, { timeout: SHEET_MS })
+    })
+  }
+}
+
+// KR-REQ-13.12, rule A (the terminal's own keys are not a panel): in the terminal view a key and the
+// tray's opener leave the focus on the program's field, and only the key goes to the program.
+for (const phone of PHONES) {
+  test(`in the terminal view a key and the tray's opener leave the focus on the program's field, on ${phone.label}`, async ({
+    page
+  }) => {
+    await openSession(page, phone)
+    await page.getByRole('tab', { name: 'Terminal' }).click()
+    await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
+    await page.getByRole('switch', { name: 'Take control' }).click()
+    await expect(page.getByRole('switch', { name: 'Take control', checked: true })).toBeVisible()
+    const program = page.getByLabel('Type to the program')
+    await program.focus()
+    await keyboard(page, phone.keyboard)
+    const before = (await programInputs(page)).length
+    await page.getByRole('group', { name: 'Terminal keys' }).getByRole('button', { name: 'Tab' }).click()
+    await expect(program).toBeFocused()
+    const after = await programInputs(page)
+    expect(after.length - before, 'the inputs the program took for one key').toBe(1)
+    expect(after.at(-1)?.kind, 'what the program took').toBe('key')
+    await page.getByRole('button', { name: 'More keys and options' }).click()
+    await expect(program).toBeFocused()
+    expect((await programInputs(page)).length, 'the tray opener sends nothing').toBe(before + 1)
+    expect(await keyboardIsDown(page), 'the keyboard after the key and the opener').toBe(false)
+  })
+}
+
+// KR-REQ-13.12, rule B: the caret's line stays in the field through the change to the short form and
+// back, with the caret in the middle of a ten-line draft.
+for (const phone of PHONES) {
+  test(`the caret's line stays in the field through the short form and back, on ${phone.label}`, async ({ page }) => {
+    await openSession(page, phone)
+    const field = page.getByLabel('Message this session')
+    const draft = Array.from({ length: 10 }, (_, index) => `line ${String(index + 1)}`).join('\n')
+    const caret = draft.indexOf('line 5')
+    await field.fill(draft)
+    await field.evaluate((node, at) => {
+      ;(node as HTMLTextAreaElement).setSelectionRange(at, at)
+    }, caret)
+    await field.focus()
+    for (let again = 0; again < 2; again += 1) {
+      await keyboard(page, phone.keyboard)
+      await expect(page.locator('.m-session')).toHaveAttribute('data-composer', 'line')
+      await expectCaretInView(field, phone.keyboard)
+      expect(await selectionOf(field), 'the caret with the keyboard up').toEqual([caret, caret])
+      await keyboard(page, 0)
+      await expect(page.locator('.m-session')).not.toHaveAttribute('data-composer', 'line')
+      await expectCaretInView(field, 0)
+      expect(await selectionOf(field), 'the caret with the keyboard gone').toEqual([caret, caret])
+    }
+  })
+}
+
+// KR-REQ-13.12, rule B: while sending is held back, the first reason stands in one line above the
+// composer's row, in view above the keyboard, and Send's description names it.
+for (const phone of PHONES) {
+  test(`with Send held back, the first reason stands in view above the keyboard and Send's description names it, on ${phone.label}`, async ({
+    page
+  }) => {
+    const unconfirmed: Submission = {
+      localId: `local:${SESSION}:1`,
+      actionId: null,
+      label: 'cargo test',
+      text: 'cargo test',
+      state: 'unknown',
+      createdAtMs: 1,
+      error: null
+    }
+    await page.addInitScript(
+      ({ key, record }) => {
+        localStorage.setItem(key, JSON.stringify(record))
+      },
+      { key: SUBMISSIONS_KEY, record: { version: RECORD_VERSION, value: [unconfirmed] } }
+    )
+    await openSession(page, phone)
+    const field = page.getByLabel('Message this session')
+    await field.fill('keep going')
+    await field.focus()
+    await keyboard(page, phone.keyboard)
+    const reason = page.locator('.ms-reason-line .ms-reason')
+    await expect(reason).toContainText('no confirmed outcome yet')
+    await expectInView(page, [reason, field], phone.keyboard)
+    const send = page.getByRole('button', { name: 'Send', exact: true })
+    await expect(send).toBeDisabled()
+    const id = await reason.getAttribute('id')
+    expect(id, 'the reason has an id').not.toBeNull()
+    expect(await send.getAttribute('aria-describedby'), "Send's description").toContain(id ?? 'no id')
+    const reasonBox = await reason.boundingBox()
+    const lineBox = await page.locator('.ms-composer-line').boundingBox()
+    expect(
+      (reasonBox?.y ?? Infinity) + (reasonBox?.height ?? 0),
+      'the reason ends above the composer row'
+    ).toBeLessThanOrEqual((lineBox?.y ?? -Infinity) + 0.5)
+  })
+}
+
+// KR-REQ-13.12, rule B: a paste of twenty lines shows the mark of more lines at the field's edge, a
+// control of a finger's size; a press on it takes the focus from the field, the keyboard goes and the
+// whole field comes back, with nothing sent and nothing changed in the draft.
+for (const phone of PHONES) {
+  test(`a paste of twenty lines shows the mark of more lines, and the whole field comes back when the keyboard goes, on ${phone.label}`, async ({
+    page
+  }) => {
+    await openSession(page, phone)
+    const field = page.getByLabel('Message this session')
+    const twenty = Array.from({ length: 20 }, (_, index) => `line ${String(index + 1)}`).join('\n')
+    await field.focus()
+    await keyboard(page, phone.keyboard)
+    await field.fill(twenty)
+    const mark = page.getByRole('button', { name: /^\d+ lines, show the whole draft$/ })
+    await expect(mark).toBeVisible()
+    await expect(mark).toHaveText(/^\d+ lines$/)
+    await expectTouchTarget(mark, phone.target)
+    await expectInView(page, [mark], phone.keyboard)
+    const short = await field.boundingBox()
+    await mark.click()
+    await expect(field).not.toBeFocused()
+    expect(await keyboardIsDown(page), 'the keyboard after the press on the mark').toBe(true)
+    await expect(field).toHaveValue(twenty)
+    await expect(mark).toHaveCount(0)
+    const whole = await field.boundingBox()
+    expect(whole?.height ?? 0, "the field's height with the keyboard gone, against the short form's").toBeGreaterThan(
+      short?.height ?? Infinity
+    )
+    await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeVisible()
   })
 }
