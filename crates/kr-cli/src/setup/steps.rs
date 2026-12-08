@@ -8,6 +8,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use kr_client::services::account::RELAY_LEASE_SCOPE;
 use kr_client::shown;
 use kr_client::shown::Shown;
 use kr_protocol::hostinfo::configuration::{ControllerStartup, DocumentState};
@@ -1081,14 +1082,16 @@ const SIGN_IN_WAIT: Duration = Duration::from_secs(5 * 60);
 const SIGN_IN_LOOK: Duration = Duration::from_secs(2);
 
 /// What setup reads of the `account show` answer: that it says what the command always says, how
-/// the sign-in stands, and whether the host signs in nowhere. The account's own address and scopes
-/// are not read: setup neither keeps nor says them.
+/// the sign-in stands, whether the host signs in nowhere, and whether the account's scopes hold the
+/// relay's right. The account's own address and the scopes themselves are neither kept nor said.
 #[derive(Deserialize)]
 struct AccountDocument {
     ok: bool,
     state: String,
     #[serde(default)]
     unavailable: Option<String>,
+    #[serde(default)]
+    scopes: Vec<String>,
 }
 
 /// Where this computer's sign-in stands, from what `kr account show --json` said. Every state of
@@ -1096,8 +1099,13 @@ struct AccountDocument {
 /// a sign-in that stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Standing {
-    /// An account is signed in, and the host presents it.
+    /// An account is signed in, the host presents it, and the account holds the right to ask the
+    /// relay for a lease.
     SignedIn,
+    /// An account is signed in and the host presents it, without the right to ask the relay for a
+    /// lease: the host asks for that right only where its configuration names the account service
+    /// for the relay, as it read the configuration when it started.
+    NoRelayRight,
     /// An account is signed in, and the host presents none while its configuration is as it is.
     Withheld,
     /// No account is signed in.
@@ -1128,7 +1136,15 @@ fn standing(ran: &Ran) -> Standing {
         return Standing::Unread;
     }
     match (document.state.as_str(), document.unavailable.is_some()) {
-        ("signed_in", false) => Standing::SignedIn,
+        ("signed_in", false)
+            if document
+                .scopes
+                .iter()
+                .any(|scope| scope == RELAY_LEASE_SCOPE) =>
+        {
+            Standing::SignedIn
+        }
+        ("signed_in", false) => Standing::NoRelayRight,
         ("signed_in", true) => Standing::Withheld,
         ("signed_out" | "waiting_for_browser" | "finishing" | "ended", true) => {
             Standing::Unavailable
@@ -1146,6 +1162,19 @@ fn withheld() -> Outcome {
     Outcome::Pending(shown!(
         "this computer is signed in, but it presents no account while its configuration is as it \
          is; `kr account show` says why"
+    ))
+}
+
+/// The words of a step that found the account signed in, without the right to ask the relay for a
+/// lease: the host reads its configuration when it starts, so it restarts first, and then signs in
+/// again.
+fn no_relay_right() -> Outcome {
+    Outcome::Pending(shown!(
+        "this computer is signed in, but the relay will not serve it: the account does not hold the \
+         relay's right. Run `{}` so that the host reads its configuration again, then `{}` to sign \
+         in again; `kr account show` says more",
+        Call::Restart.retry(),
+        Call::AccountSignIn.retry()
     ))
 }
 
@@ -1196,11 +1225,14 @@ fn account(host: &Host, plan: &Plan, surface: &dyn Surface, record: &Record) -> 
             ));
             return Outcome::AlreadyDone;
         }
+        Standing::NoRelayRight => return no_relay_right(),
         Standing::Withheld => return withheld(),
         Standing::Unavailable => {
             return Outcome::Pending(shown!(
                 "this host's configuration lets it sign in nowhere; `kr account show` says why. \
-                 Run `{}` when that is put right",
+                 If the configuration was changed after the host started, run `{}` so that the host \
+                 reads it again. Run `{}` when that is put right",
+                Call::Restart.retry(),
                 Call::AccountSignIn.retry()
             ));
         }
@@ -1301,6 +1333,7 @@ fn look_until_it_ends(surface: &dyn Surface) -> Outcome {
                 ));
                 return Outcome::Done;
             }
+            Standing::NoRelayRight => return no_relay_right(),
             Standing::Withheld => return withheld(),
             Standing::SignedOut | Standing::Ended | Standing::Unavailable => {
                 return not_finished();
@@ -1558,6 +1591,83 @@ mod tests {
         for email in [Some("someone@example.com"), None] {
             let ran = account_written(&account_report(signed_in(email)));
             assert_eq!(standing(&ran), Standing::SignedIn, "{email:?}");
+        }
+    }
+
+    #[test]
+    fn the_reader_takes_a_signed_in_document_without_the_relays_right_as_not_served() {
+        for scopes in [Vec::new(), vec!["backup.write".to_owned()]] {
+            let state = AccountState::SignedIn {
+                origin: "https://account.example".to_owned(),
+                email: Nullable::null(),
+                scopes,
+            };
+            let ran = account_written(&account_report(state));
+            assert_eq!(standing(&ran), Standing::NoRelayRight);
+        }
+    }
+
+    /// The documents that the integration cases give to the stand-in are fixture texts. Each is
+    /// exactly what the command's own function writes for the report that is named beside it.
+    #[test]
+    fn the_fixture_documents_are_what_the_command_writes() {
+        let without_service = |state: AccountState| {
+            let mut report = account_report(state);
+            report.service = Nullable::null();
+            report.unavailable = Nullable::some(SignInUnavailable::NoManagedService);
+            report
+        };
+        let signed_in_with = |scopes: Vec<String>| AccountState::SignedIn {
+            origin: "https://account.example".to_owned(),
+            email: Nullable::null(),
+            scopes,
+        };
+        let fixtures = [
+            (
+                "signed_out",
+                include_str!("../../tests/fixtures/account_show/signed_out.json"),
+                account_report(AccountState::SignedOut),
+            ),
+            (
+                "waiting_for_browser",
+                include_str!("../../tests/fixtures/account_show/waiting_for_browser.json"),
+                account_report(waiting()),
+            ),
+            (
+                "finishing",
+                include_str!("../../tests/fixtures/account_show/finishing.json"),
+                account_report(AccountState::Finishing),
+            ),
+            (
+                "ended",
+                include_str!("../../tests/fixtures/account_show/ended.json"),
+                account_report(AccountState::Ended),
+            ),
+            (
+                "signed_in",
+                include_str!("../../tests/fixtures/account_show/signed_in.json"),
+                account_report(signed_in(None)),
+            ),
+            (
+                "signed_in_without_the_right",
+                include_str!("../../tests/fixtures/account_show/signed_in_without_the_right.json"),
+                account_report(signed_in_with(Vec::new())),
+            ),
+            (
+                "signed_in_withheld",
+                include_str!("../../tests/fixtures/account_show/signed_in_withheld.json"),
+                without_service(signed_in(None)),
+            ),
+            (
+                "unavailable",
+                include_str!("../../tests/fixtures/account_show/unavailable.json"),
+                without_service(AccountState::SignedOut),
+            ),
+        ];
+        for (name, fixture, report) in fixtures {
+            let written = serde_json::to_string_pretty(&account::document(&report).json())
+                .expect("a document");
+            assert_eq!(written, fixture, "{name}");
         }
     }
 

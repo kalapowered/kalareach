@@ -1,0 +1,6 @@
+{
+  "ok": true,
+  "scopes": [],
+  "service": "https://account.example",
+  "state": "signed_in"
+}
