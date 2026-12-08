@@ -489,7 +489,9 @@ pub type Written = BTreeMap<String, (u64, Digest256)>;
 /// What an archive may hold, in either form (`.tar.gz` on Unix, `.zip` on Windows): more than a
 /// release is made of, and not so much that reading it exhausts the host. An archive is read before
 /// any signature is checked, and on the pointer's path only a digest from an unsigned file vouches
-/// for it, so these bounds hold first.
+/// for it, so a bound is applied to what an entry declares before the bytes it declares are read:
+/// a `.tar.gz` entry that carries a long name or an extended header is refused by its declared size
+/// before its data is read into memory.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
     /// The most entries, directories among them.
@@ -501,10 +503,16 @@ pub struct Limits {
     /// The most bytes the directory of entries takes, which a `.zip` reads whole before any entry
     /// is looked at. A `.tar.gz` has no such directory and does not read this.
     pub directory_bytes: u64,
-    /// The longest an entry's name may be, in bytes.
+    /// The longest an entry's name may be, in bytes. A `.tar.gz` entry that carries a long name or
+    /// a long link name declares its size, and is refused when that is above this by more than the
+    /// terminator and a closing slash, before its data is read.
     pub name_bytes: usize,
     /// The most parts an entry's name may have.
     pub depth: usize,
+    /// The most bytes an extended header may hold, per file or for the whole archive. A `.tar.gz`
+    /// entry that carries one declares its size, and is refused when that is above this, before its
+    /// data is read. A `.zip` has no such header and does not read this.
+    pub extension_bytes: usize,
 }
 
 impl Limits {
@@ -517,6 +525,7 @@ impl Limits {
         directory_bytes: 64 * 1024 * 1024,
         name_bytes: 1024,
         depth: 32,
+        extension_bytes: 64 * 1024,
     };
 }
 
@@ -578,7 +587,8 @@ pub fn unpack(archive: &Path, staging: &Path) -> Result<(PathBuf, Written)> {
 
 /// [`unpack`] with the bounds `limits` sets: the count of entries, the length and depth of a name,
 /// the size of a file and the size of all of them are refused with the words the `.zip` reading
-/// uses. The entries are read as they come, so an archive that passes a bound has written what
+/// uses; the size that a long name or an extended header declares is refused before its data is
+/// read. The entries are read as they come, so an archive that passes a bound has written what
 /// came before it, which the caller removes with the staging directory; the manifest is never read.
 ///
 /// # Errors
@@ -612,7 +622,18 @@ pub fn unpack_within(
     let mut top: Option<String> = None;
     let mut written = Written::new();
     let (mut counted, mut total) = (0_usize, 0_u64);
-    for entry in entries.entries().map_err(|error| unreadable(&error))? {
+    // The long name and the extended header that were read and describe the entry that comes next.
+    let (mut long_name, mut extended): (Option<Vec<u8>>, Option<Vec<u8>>) = (None, None);
+    // The entries are read raw. The tar crate otherwise reads a long name, a long link name or an
+    // extended header whole into memory before it gives the entry that follows, whatever size the
+    // header declares, so one such entry of a few megabytes of compressed zeros would fill memory
+    // before any bound here was looked at. Here each of them is refused by its declared size, and
+    // only then is its data read, so what is read is never more than a bound.
+    for entry in entries
+        .entries()
+        .map_err(|error| unreadable(&error))?
+        .raw(true)
+    {
         let mut entry = entry.map_err(|error| unreadable(&error))?;
         counted += 1;
         if counted > limits.entries {
@@ -622,23 +643,74 @@ pub fn unpack_within(
             ));
         }
         let kind = entry.header().entry_type();
-        // A global extension header describes the archive, not a file, and names nothing.
-        if kind.is_pax_global_extensions() {
+        let declared = entry.size();
+        let name_body = kind.is_gnu_longname() || kind.is_gnu_longlink();
+        let extension = kind.is_pax_local_extensions() || kind.is_pax_global_extensions();
+        if name_body || extension {
+            // A name's data is the name, a terminator and perhaps a closing slash.
+            let bound = if name_body {
+                limits.name_bytes.saturating_add(2)
+            } else {
+                limits.extension_bytes
+            };
+            if !usize::try_from(declared).is_ok_and(|declared| declared <= bound) {
+                return Err(refused_archive(
+                    archive,
+                    if name_body {
+                        "has an entry name longer than any a release has"
+                    } else {
+                        "has an extended header larger than any a release has"
+                    },
+                ));
+            }
+            let mut body = Vec::new();
+            std::io::Read::read_to_end(&mut entry, &mut body)
+                .map_err(|error| unreadable(&error))?;
+            if !u64::try_from(body.len()).is_ok_and(|length| length == declared) {
+                return Err(unreadable(&std::io::ErrorKind::UnexpectedEof.into()));
+            }
+            // A global extension header describes the archive, not a file, and names nothing.
+            // The entry that follows a header of its own kind is described by neither.
+            if kind.is_pax_global_extensions() {
+                (long_name, extended) = (None, None);
+                continue;
+            }
+            let holder = if kind.is_gnu_longname() {
+                &mut long_name
+            } else if kind.is_pax_local_extensions() {
+                &mut extended
+            } else {
+                // A long link name names what a link points at, and a link is refused below.
+                continue;
+            };
+            if holder.replace(body).is_some() {
+                return Err(refused_archive(
+                    archive,
+                    "has two headers describing the same entry",
+                ));
+            }
             continue;
         }
+        let (long_name, extended) = (long_name.take(), extended.take());
         // A sparse entry is a file written with its holes left out, which the tar crate's builder
         // does of a file that has some, on the systems that say so. It is refused, and said to
         // be, rather than read as the link or device it is not: a release archive has every file
         // whole.
         // The POSIX form of a sparse file is a regular entry that carries `GNU.sparse.*` extension
-        // keys, which this reading does not expand either.
-        let sparse_by_extension = match entry.pax_extensions() {
-            Ok(Some(extensions)) => extensions
-                .flatten()
-                .any(|extension| extension.key_bytes().starts_with(b"GNU.sparse.")),
-            Ok(None) => false,
-            Err(error) => return Err(unreadable(&error)),
-        };
+        // keys, which this reading does not expand either. A `size` key is refused too: it
+        // overrides the size the header gives, which a raw reading cannot honour, and a file of the
+        // sizes a release holds never needs one.
+        let (sparse_by_extension, sets_size, extended_path) =
+            extended.as_deref().map_or((false, false, None), |body| {
+                let keys = || tar::PaxExtensions::new(body).flatten();
+                (
+                    keys().any(|key| key.key_bytes().starts_with(b"GNU.sparse.")),
+                    keys().any(|key| key.key_bytes() == b"size"),
+                    keys()
+                        .find(|key| key.key_bytes() == b"path")
+                        .map(|key| key.value_bytes().to_vec()),
+                )
+            });
         if kind.is_gnu_sparse() || sparse_by_extension {
             return Err(refused_archive(
                 archive,
@@ -646,10 +718,29 @@ pub fn unpack_within(
                  whole",
             ));
         }
+        if sets_size {
+            return Err(refused_archive(
+                archive,
+                "has an extended header that sets a file's size, which a release's archive does \
+                 not use",
+            ));
+        }
         if !kind.is_file() && !kind.is_dir() {
             return Err(refused_kind(archive, kind.as_byte()));
         }
-        let path = entry.path().map_err(|error| unreadable(&error))?;
+        // The name as the tar format gives it: a long name first, then an extended header's, then
+        // the header's own.
+        let named = match (long_name, extended_path) {
+            (Some(mut name), _) => {
+                if name.last() == Some(&0) {
+                    name.pop();
+                }
+                name
+            }
+            (None, Some(name)) => name,
+            (None, None) => entry.path_bytes().into_owned(),
+        };
+        let path = Path::new(std::ffi::OsStr::from_bytes(&named));
         let raw = path.as_os_str().as_bytes();
         let name = raw.strip_suffix(b"/").unwrap_or(raw);
         if name.len() > limits.name_bytes {
@@ -678,7 +769,7 @@ pub fn unpack_within(
                 "holds more bytes than a release does",
             ));
         }
-        let (entry_top, relative) = split_entry(&path).ok_or_else(|| {
+        let (entry_top, relative) = split_entry(path).ok_or_else(|| {
             refused_archive(archive, "has an entry whose path is not a release's")
         })?;
         match &top {
@@ -714,6 +805,12 @@ pub fn unpack_within(
         if written.insert(relative.join("/"), summary).is_some() {
             return Err(refused_archive(archive, "has the same file twice"));
         }
+    }
+    if long_name.is_some() || extended.is_some() {
+        return Err(refused_archive(
+            archive,
+            "ends with a header that describes no entry",
+        ));
     }
     let top = top.ok_or_else(|| refused_archive(archive, "is empty"))?;
     Ok((staging.join(top), written))
@@ -1605,6 +1702,171 @@ mod tests {
         assert!(
             words(&heavy, &small).contains("holds more bytes than a release does"),
             "the size of all the files"
+        );
+    }
+
+    /// KR-REQ-26.09: a long name or an extended header that declares more than its bound is refused
+    /// by its declared size before its data is read. Each archive here holds a few bytes of data
+    /// under a header that declares a gigabyte: a reader that took the data whole would meet the
+    /// end of the archive, and say it could not read it, and not the bound. A long name and an
+    /// extended header inside their bounds unpack; an extended header that sets a file's size, or
+    /// that holds a sparse file, is refused.
+    #[cfg(unix)]
+    #[test]
+    fn a_long_name_or_an_extended_header_is_refused_by_its_declared_size() {
+        use std::io::Write as _;
+
+        use tar::EntryType;
+
+        const GIGABYTE: u64 = 1 << 30;
+        const NAME_WORDS: &str = "has an entry name longer than any a release has";
+        const EXTENSION_WORDS: &str = "has an extended header larger than any a release has";
+        let directory = tempfile::tempdir().expect("a directory");
+        // One entry of a tar stream, made by hand: a header that declares `declared` bytes, and
+        // the `data` that follows it, which may be less.
+        let entry = |kind: EntryType, name: &str, declared: u64, data: &[u8]| {
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(kind);
+            header.set_path(name).expect("a name");
+            header.set_size(declared);
+            header.set_mode(0o644);
+            header.set_cksum();
+            let mut bytes = header.as_bytes().to_vec();
+            bytes.extend_from_slice(data);
+            bytes.resize(bytes.len().next_multiple_of(512), 0);
+            bytes
+        };
+        // One record of an extended header: its length, a space, the key, `=`, the value, a line end.
+        let record = |key: &str, value: &str| {
+            let rest = format!(" {key}={value}\n");
+            let mut length = rest.len() + 1;
+            while length.to_string().len() + rest.len() != length {
+                length = length.to_string().len() + rest.len();
+            }
+            format!("{length}{rest}").into_bytes()
+        };
+        let pax = |records: &[u8]| {
+            entry(
+                EntryType::XHeader,
+                "././@PaxHeader",
+                u64::try_from(records.len()).expect("a size"),
+                records,
+            )
+        };
+        let archive_of = |name: &str, parts: &[Vec<u8>]| {
+            let file = directory.path().join(name);
+            let mut encoder = flate2::write::GzEncoder::new(
+                std::fs::File::create(&file).expect("an archive"),
+                flate2::Compression::fast(),
+            );
+            for part in parts {
+                encoder.write_all(part).expect("a part");
+            }
+            encoder.write_all(&[0; 1024]).expect("the end");
+            encoder.finish().expect("done");
+            file
+        };
+        let staged = |name: &str| {
+            let staging = directory.path().join(name);
+            let _ = std::fs::remove_dir_all(&staging);
+            kr_ipc::paths::create_private_tree(&staging, &staging).expect("an owner-only staging");
+            staging
+        };
+        let refusal = |archive: &Path, name: &str, limits: &Limits| {
+            let outcome = unpack_within(archive, &staged(name), limits);
+            outcome.err().map_or_else(String::new, |refused| {
+                kr_client::shown::Said::said(&refused).to_string()
+            })
+        };
+        let small = Limits {
+            name_bytes: 20,
+            extension_bytes: 64,
+            ..Limits::DEFAULT
+        };
+        let file = entry(EntryType::Regular, "r/other", 3, b"abc");
+
+        // A long name that declares a gigabyte, and a long link name, an extended header and a
+        // global one: refused by the bound, under the default limits and the small ones.
+        for (kind, words) in [
+            (EntryType::GNULongName, NAME_WORDS),
+            (EntryType::GNULongLink, NAME_WORDS),
+            (EntryType::XHeader, EXTENSION_WORDS),
+            (EntryType::XGlobalHeader, EXTENSION_WORDS),
+        ] {
+            let archive = archive_of(
+                "declared.tar.gz",
+                &[entry(kind, "././@LongLink", GIGABYTE, &[b'a'; 16])],
+            );
+            for limits in [&Limits::DEFAULT, &small] {
+                let said = refusal(&archive, "declared", limits);
+                assert!(said.contains(words), "{kind:?} declares a gigabyte: {said}");
+                assert!(
+                    !said.contains("could not be read"),
+                    "{kind:?}: the data was read for its end: {said}"
+                );
+            }
+        }
+        // The bound is on the declared size: more than the name, its terminator and a closing
+        // slash is refused whatever the data is.
+        let over = archive_of(
+            "over.tar.gz",
+            &[entry(
+                EntryType::GNULongName,
+                "././@LongLink",
+                23,
+                &[b'a'; 23],
+            )],
+        );
+        assert!(refusal(&over, "over", &small).contains(NAME_WORDS));
+
+        // The controls: a long name of the longest length the limit allows, and an extended header
+        // that gives a name, are read and name the entry that follows.
+        let mut longest = b"r/".to_vec();
+        longest.extend_from_slice(&[b'b'; 18]);
+        longest.push(0);
+        let named = archive_of(
+            "named.tar.gz",
+            &[
+                entry(
+                    EntryType::GNULongName,
+                    "././@LongLink",
+                    u64::try_from(longest.len()).expect("a size"),
+                    &longest,
+                ),
+                file.clone(),
+            ],
+        );
+        let (_, written) = unpack_within(&named, &staged("named"), &small).expect("a name inside");
+        assert!(
+            written.contains_key(&"b".repeat(18)),
+            "the long name named the file: {:?}",
+            written.keys().collect::<Vec<_>>()
+        );
+        let given = archive_of(
+            "given.tar.gz",
+            &[pax(&record("path", "r/pax-named")), file.clone()],
+        );
+        let (_, written) =
+            unpack_within(&given, &staged("given"), &small).expect("a header inside its bound");
+        assert!(
+            written.contains_key("pax-named"),
+            "the extended header named the file: {:?}",
+            written.keys().collect::<Vec<_>>()
+        );
+
+        // A header that sets a file's size, or that holds a sparse file, is refused.
+        let sized = archive_of("sized.tar.gz", &[pax(&record("size", "3")), file.clone()]);
+        assert!(
+            refusal(&sized, "sized", &small).contains("sets a file's size"),
+            "a size in an extended header"
+        );
+        let sparse = archive_of(
+            "sparse.tar.gz",
+            &[pax(&record("GNU.sparse.major", "1")), file],
+        );
+        assert!(
+            refusal(&sparse, "sparse", &small).contains("has a sparse entry"),
+            "a sparse file by its extended header"
         );
     }
 }
