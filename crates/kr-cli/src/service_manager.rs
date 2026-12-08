@@ -375,7 +375,14 @@ fn link_for(unit: &Path) -> Option<PathBuf> {
 #[cfg(target_os = "linux")]
 fn points_at(link: &Path, unit: &Path) -> bool {
     std::fs::symlink_metadata(link).is_ok_and(|metadata| metadata.file_type().is_symlink())
-        && std::fs::read_link(link).is_ok_and(|target| target == unit || same_file(&target, unit))
+        && std::fs::read_link(link).is_ok_and(|target| {
+            // A relative target leads from the folder that holds the link, not from the folder this
+            // command runs in; an absolute one stands as it is.
+            let target = link
+                .parent()
+                .map_or_else(|| target.clone(), |folder| folder.join(&target));
+            target == unit || same_file(&target, unit)
+        })
 }
 
 /// What the store's record says about where this host keeps its keys, as the boot choice reads it.
