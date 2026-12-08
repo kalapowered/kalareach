@@ -9,7 +9,7 @@
  * host, and nothing here says otherwise.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 
 import type {
@@ -497,7 +497,9 @@ export function ApprovalRequests({
   // The sheet names the asker of the request it draws: the instance the request came from.
   const onAsker = pin?.onAsker
   const asker = requests?.[0]?.instance?.plugin_id ?? null
-  useEffect(() => {
+  // In the commit that draws the request, so that the header names the asker as soon as the request
+  // stands, and not a frame after it.
+  useLayoutEffect(() => {
     onAsker?.(asker)
   }, [asker, onAsker])
 
