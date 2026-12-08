@@ -1149,7 +1149,10 @@ fn keys_of(store: &kr_attention::Attention) -> Vec<String> {
 }
 
 /// Takes what the store holds, only the items whose keys `offered` names, as a pass under privacy
-/// mode does: the journal is fenced at generation one, and the host's alerts are the result.
+/// mode does: the journal is fenced, and the host's alerts are the result. The fence stands at
+/// generation zero, the one that the module's published state holds in a test, so that what the
+/// pass admits is what the dispatch may present: a pass that carried the fence to another
+/// generation would have every alert taken back before it left.
 fn take_under_privacy(
     environment: &Environment,
     store: &mut kr_attention::Attention,
@@ -1163,7 +1166,7 @@ fn take_under_privacy(
         .module
         .with(|producer| {
             if !producer.journal().is_fenced().expect("a read") {
-                producer.journal_mut().fence(1).expect("a fence");
+                producer.journal_mut().fence(0).expect("a fence");
             }
             Ok(producer
                 .take_from_attention(
@@ -1172,7 +1175,7 @@ fn take_under_privacy(
                     &Granted(BTreeSet::new()),
                     "session-1",
                     kr_delivery::producer::PrivacyView {
-                        generation: 1,
+                        generation: 0,
                         private: true,
                     },
                     NOW,

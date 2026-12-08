@@ -4585,7 +4585,7 @@ mod tests {
             .finish_pending(
                 std::slice::from_ref(&phone),
                 &Everything(BTreeSet::new()),
-                NOON,
+                1_000,
             )
             .expect("a production pass");
         let counted = pushes_and_collapses_of(&producer);
