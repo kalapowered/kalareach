@@ -1047,6 +1047,32 @@ test.describe('a passing message', () => {
     })
 
   /**
+   * One line of information: what places the card, in numbers. Where its top and foot lie, whether it is
+   * held, the room each bar, the keyboard and the composer publish for it, the top bar's foot, the
+   * composer's top, and the words box's heights and form.
+   */
+  const toastFigures = (page: Page) =>
+    page.evaluate(() => {
+      const toast = document.querySelector<HTMLElement>('.toast')
+      if (toast === null) return 'no toast'
+      const round = (value: number | undefined) => (value === undefined ? 'none' : String(Math.round(value * 10) / 10))
+      const style = getComputedStyle(toast)
+      const room = (name: string) => style.getPropertyValue(name).trim() || 'unset'
+      const box = toast.getBoundingClientRect()
+      const words = toast.querySelector<HTMLElement>('.toast-text')
+      const form = words === null ? null : getComputedStyle(words)
+      return [
+        `toast ${round(box.top)} to ${round(box.bottom)}`,
+        `held ${String(toast.hasAttribute('data-held'))}`,
+        `down ${toast.style.getPropertyValue('--toast-down') || 'unset'}`,
+        `rooms composer ${room('--toast-composer-room')}, tabbar ${room('--tabbar-room')}, topbar ${room('--topbar-room')}, keyboard ${room('--keyboard')}`,
+        `top bar foot ${round(document.querySelector('.m-topbar')?.getBoundingClientRect().bottom)}`,
+        `composer top ${round(document.querySelector('.m-session > .m-composer')?.getBoundingClientRect().top)}`,
+        `words ${String(words?.clientHeight ?? 'none')} high, text ${String(words?.scrollHeight ?? 'none')} high, ${form?.whiteSpace ?? 'none'}, ${form?.overflowY ?? 'none'}, limit ${form?.maxHeight ?? 'none'}`
+      ].join('; ')
+    })
+
+  /**
    * Waits until nothing the toast holds is still moving: its own arrival, and anything a press set going
    * on one of its controls (a control eases into its pressed size and back, `transform` over the press
    * time). A box read while that runs is off the control's size, by up to 3 % (1.44 px at 48), and the
@@ -1107,6 +1133,10 @@ test.describe('a passing message', () => {
       await toast.dispatchEvent('pointerover', { pointerType: 'mouse', pointerId: 1 })
 
       const layout = await settledToast(page)
+      // Information only: what places the card as it comes to rest, and again a moment on.
+      console.log(`TOAST-FIGURES ${test.info().project.name}, ${surface}, at rest: ${await toastFigures(page)}`)
+      await page.waitForTimeout(1500)
+      console.log(`TOAST-FIGURES ${test.info().project.name}, ${surface}, 1500 ms on: ${await toastFigures(page)}`)
       expect(layout?.height ?? 720, 'the toast takes under half of the screen').toBeLessThan(720 / 2)
       expect(layout?.scrolls, 'words too many for the box scroll inside it').toBe(true)
       await expect(toast.locator('.toast-text'), 'the words box takes the keyboard').toHaveAttribute('tabindex', '0')
