@@ -63,6 +63,8 @@ struct Stand {
     unreadable: BTreeSet<&'static str>,
     /// The status commands, by the same name, that end with success and say this document.
     replies: BTreeMap<&'static str, &'static str>,
+    /// What the command that turns lingering on printed and how it ended, where a case gives it.
+    enable: Option<Ran>,
 }
 
 impl Stand {
@@ -77,6 +79,7 @@ impl Stand {
             enter: true,
             unreadable: BTreeSet::new(),
             replies: BTreeMap::new(),
+            enable: None,
         }
     }
 
@@ -95,6 +98,12 @@ impl Stand {
     /// A stand-in whose input ends where setup waits for Enter.
     fn at_the_end_of_input(mut self) -> Self {
         self.enter = false;
+        self
+    }
+
+    /// Answers the call that turns lingering on with what a run of the command came to.
+    fn enabling(mut self, ran: Ran) -> Self {
+        self.enable = Some(ran);
         self
     }
 
@@ -353,21 +362,26 @@ impl Surface for Stand {
             Call::LoginItemInstall => make("login".to_owned()),
             Call::StartupBoot => make("boot".to_owned()),
             Call::LingerStatus => self.answer(
-                // What the system says after a request that failed differs from what it said
-                // before the request: the facts below show only once an enable was run.
                 if done("linger") {
                     r#"{"ok":true,"linger":"on","recorded":true}"#
-                } else if done("linger-left-on") && self.calls().contains(&Call::LingerEnable) {
-                    // On, and this command's record of turning it on is not there.
-                    r#"{"ok":true,"linger":"on","recorded":false}"#
-                } else if done("linger-unknown") && self.calls().contains(&Call::LingerEnable) {
-                    r#"{"ok":true,"linger":"unknown","recorded":false}"#
                 } else {
                     r#"{"ok":true,"linger":"off","recorded":false}"#
                 }
                 .to_owned(),
             ),
-            Call::LingerEnable => make("linger".to_owned()),
+            Call::LingerEnable => match &self.enable {
+                Some(ran) => {
+                    if ran.ok {
+                        self.world.borrow_mut().insert("linger".to_owned());
+                    }
+                    ran.clone()
+                }
+                None => Ran {
+                    output: br#"{"ok":true,"linger":"on","changed":true,"end":"turned_on_and_recorded"}"#
+                        .to_vec(),
+                    ..make("linger".to_owned())
+                },
+            },
         }
     }
 
@@ -936,7 +950,7 @@ fn call_argument_lists_are_fixed() {
         (Call::LoginItemInstall, "host login-item install"),
         (Call::StartupBoot, "host startup --set service --boot"),
         (Call::LingerStatus, "host linger --json"),
-        (Call::LingerEnable, "host linger --enable"),
+        (Call::LingerEnable, "host linger --enable --json"),
     ];
     for (call, words) in table {
         assert_eq!(call.arguments().join(" "), words, "{call:?}");
@@ -1558,13 +1572,274 @@ fn lingering_is_asked_only_where_the_boot_start_is_chosen() {
     assert!(!calls.contains(&Call::LingerEnable));
 }
 
+/// How a run of the real `kr host linger --enable --json` is brought to its end by the stand-in
+/// login manager of the run.
+#[derive(Clone, Copy, Debug)]
+enum Ending {
+    Recorded,
+    AlreadyOn,
+    Refused,
+    RecordNotWritten,
+    Unreadable,
+    TakingBackFailed,
+}
+
+/// The stand-in login manager: lingering is a word in a file of the run's folder, and files of the
+/// folder switch what it does. `refuse` makes an enable fail; `blind` makes the first answer after
+/// an enable that was carried out neither yes nor no; `stuck` makes a disable fail.
+const LOGINCTL: &str = r#"#!/bin/sh
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --no-pager|--no-ask-password) shift ;;
+    *) break ;;
+  esac
+done
+case "$1" in
+  show-user)
+    case "$*" in *--property=Name*) echo kruser; exit 0 ;; esac
+    if [ -f "@ROOT@/blind" ] && [ -f "@ROOT@/fresh" ]; then rm -f "@ROOT@/fresh"; echo "?"; exit 0; fi
+    read -r value < "@ROOT@/setting"; echo "$value"; exit 0 ;;
+  enable-linger)
+    if [ -f "@ROOT@/refuse" ]; then exit 1; fi
+    echo yes > "@ROOT@/setting"; : > "@ROOT@/logind/kruser"; : > "@ROOT@/fresh"; exit 0 ;;
+  disable-linger)
+    if [ -f "@ROOT@/stuck" ]; then exit 1; fi
+    echo no > "@ROOT@/setting"; rm -f "@ROOT@/logind/kruser"; exit 0 ;;
+  *) exit 1 ;;
+esac
+"#;
+
+/// Runs the real command `kr host linger --enable --json` against the stand-in login manager,
+/// ended as `ending` says, and gives what it printed and how it ended: the document that the
+/// command itself makes for that end. `None` where the case stands down.
+fn real_enable(ending: Ending) -> Option<Ran> {
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    if kr_ipc::paths::current_uid() == 0 {
+        kr_ipc::testing::stand_down("the command refuses the superuser");
+        return None;
+    }
+    let host = kr_ipc::testing::TempHost::create();
+    let root = host.root().to_path_buf();
+    let tools = root.join("tools");
+    for folder in ["tools", "logind", "home"] {
+        fs::create_dir_all(root.join(folder)).expect("a folder");
+    }
+    let stand_in = tools.join("loginctl");
+    fs::write(
+        &stand_in,
+        LOGINCTL.replace("@ROOT@", &root.display().to_string()),
+    )
+    .expect("the stand-in login manager");
+    fs::set_permissions(&stand_in, fs::Permissions::from_mode(0o755)).expect("a mode");
+    symlink("/usr/bin/rm", tools.join("rm")).expect("a link to a tool");
+    fs::write(
+        root.join("setting"),
+        if matches!(ending, Ending::AlreadyOn) {
+            "yes\n"
+        } else {
+            "no\n"
+        },
+    )
+    .expect("the setting");
+    let state = host.paths().state_root().to_path_buf();
+    match ending {
+        Ending::Recorded => {}
+        Ending::AlreadyOn => fs::write(root.join("logind/kruser"), "").expect("the login file"),
+        Ending::Refused => fs::write(root.join("refuse"), "").expect("the refusal"),
+        Ending::RecordNotWritten => {
+            fs::create_dir_all(&state).expect("the state folder");
+            fs::set_permissions(&state, fs::Permissions::from_mode(0o500)).expect("a mode");
+        }
+        Ending::Unreadable => fs::write(root.join("blind"), "").expect("the unreadable answer"),
+        Ending::TakingBackFailed => {
+            fs::write(root.join("blind"), "").expect("the unreadable answer");
+            fs::write(root.join("stuck"), "").expect("the refusal to turn off");
+        }
+    }
+    let answer = root.join("answer.json");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_kr"))
+        .args(["host", "linger", "--enable", "--json"])
+        .env_clear()
+        .env("HOME", root.join("home"))
+        .env("PATH", &tools)
+        .env("KR_TESTING_LOGIN_FOLDER", root.join("logind"))
+        .env("TMPDIR", std::env::var_os("TMPDIR").expect("TMPDIR is set"))
+        .env(
+            kr_ipc::paths::RUNTIME_DIR_VARIABLE,
+            host.paths().runtime_root(),
+        )
+        .env(kr_ipc::paths::STATE_DIR_VARIABLE, &state)
+        .stdin(Stdio::null())
+        .stdout(fs::File::create(&answer).expect("an answer file"))
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("the command starts");
+    let deadline = Instant::now() + Duration::from_secs(90);
+    let status = loop {
+        match child.try_wait().expect("the command can be waited for") {
+            Some(status) => break status,
+            None if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            None => {
+                // This case's own child, not collected yet.
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("the command did not end within its bound");
+            }
+        }
+    };
+    if state.exists() {
+        fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).expect("a mode");
+    }
+    Some(Ran {
+        ok: status.success(),
+        output: fs::read(&answer).unwrap_or_default(),
+    })
+}
+
+#[test]
+fn setup_says_one_sentence_for_each_end_that_the_command_itself_reports() {
+    let world = World::new();
+    let host = linux(&world, false, false);
+    for (ending, kind, says) in [
+        (Ending::Recorded, "Done", ""),
+        (Ending::AlreadyOn, "AlreadyDone", ""),
+        (
+            Ending::Refused,
+            "Pending",
+            "ask an administrator to run `sudo loginctl enable-linger 1000`",
+        ),
+        (
+            Ending::RecordNotWritten,
+            "Failed",
+            "could not write the record",
+        ),
+        (Ending::Unreadable, "Failed", "did not say whether it is on"),
+        (
+            Ending::TakingBackFailed,
+            "Failed",
+            "may be on with no record",
+        ),
+    ] {
+        let Some(ran) = real_enable(ending) else {
+            return;
+        };
+        let stand = Stand::new(Answers::Always(true))
+            .holding("boot")
+            .enabling(ran);
+        let results = execute(
+            &host,
+            &only(&[Step::Linger], false),
+            &stand,
+            &mut Record::default(),
+        );
+        let linger = outcome(&results, Step::Linger);
+        let found = match linger {
+            Outcome::Done => "Done",
+            Outcome::AlreadyDone => "AlreadyDone",
+            Outcome::Pending(_) => "Pending",
+            Outcome::Failed(_) => "Failed",
+            _ => "another",
+        };
+        assert_eq!(found, kind, "{ending:?}: {linger:?}");
+        let said = linger.detail().map(ToString::to_string).unwrap_or_default();
+        assert!(said.contains(says), "{ending:?}: {said}");
+    }
+}
+
+#[test]
+fn a_failed_enable_is_told_apart_from_a_refusal_by_the_end_the_command_names() {
+    let world = World::new();
+    let host = linux(&world, false, false);
+    for ending in [
+        Ending::RecordNotWritten,
+        Ending::Unreadable,
+        Ending::TakingBackFailed,
+    ] {
+        let Some(ran) = real_enable(ending) else {
+            return;
+        };
+        let stand = Stand::new(Answers::Always(true))
+            .holding("boot")
+            .enabling(ran);
+        let results = execute(
+            &host,
+            &only(&[Step::Linger], false),
+            &stand,
+            &mut Record::default(),
+        );
+        let linger = outcome(&results, Step::Linger);
+        assert!(linger.fails(), "{ending:?}: {linger:?}");
+        let said = linger.detail().expect("a detail").to_string();
+        assert!(
+            !said.contains("ask an administrator"),
+            "{ending:?}: it is not a refusal by the system: {said}"
+        );
+    }
+}
+
+#[test]
+fn a_document_that_setup_cannot_read_is_an_end_of_its_own() {
+    let world = World::new();
+    let host = linux(&world, false, false);
+    let answer = |ok: bool, text: &str| Ran {
+        ok,
+        output: text.as_bytes().to_vec(),
+    };
+    for (what, ran) in [
+        ("an empty answer after a success", answer(true, "")),
+        ("an empty answer after a failure", answer(false, "")),
+        (
+            "text that is no document",
+            answer(false, "the system refused"),
+        ),
+        (
+            "a document with no end",
+            answer(false, r#"{"ok":false,"linger":"off"}"#),
+        ),
+        (
+            "an end that no release names",
+            answer(true, r#"{"ok":true,"end":"done"}"#),
+        ),
+        (
+            "a success that names a failure",
+            answer(true, r#"{"ok":true,"end":"refused_by_the_system"}"#),
+        ),
+        (
+            "a failure that names a success",
+            answer(false, r#"{"ok":false,"end":"turned_on_and_recorded"}"#),
+        ),
+    ] {
+        let stand = Stand::new(Answers::Always(true))
+            .holding("boot")
+            .enabling(ran);
+        let results = execute(
+            &host,
+            &only(&[Step::Linger], false),
+            &stand,
+            &mut Record::default(),
+        );
+        let linger = outcome(&results, Step::Linger);
+        assert!(linger.fails(), "{what}: {linger:?}");
+        let said = linger.detail().expect("a detail").to_string();
+        assert!(
+            said.contains("could not read what") && !said.contains("ask an administrator"),
+            "{what}: {said}"
+        );
+    }
+}
+
 #[test]
 fn a_refusal_by_the_system_names_the_administrators_command() {
     let world = World::new();
     let host = linux(&world, false, false);
+    let Some(refused) = real_enable(Ending::Refused) else {
+        return;
+    };
     let stand = Stand::new(Answers::Always(true))
         .holding("boot")
-        .failing("kr host linger --enable");
+        .enabling(refused);
     let results = execute(
         &host,
         &only(&[Step::Linger], false),
