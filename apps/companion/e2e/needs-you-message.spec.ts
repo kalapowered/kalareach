@@ -9,9 +9,11 @@
  * is first brought into view by scrolling the box that holds it, as a finger or the focus does.
  */
 
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page } from '@playwright/test'
 
 import { PRESENTATION_DEADLINE } from './bounds'
+import { screenshotPath } from './evidence'
+import { raiseRequests } from './phone-sizes'
 
 /** The largest accessibility size's body text, 53 points, against 17 at the default setting. */
 const LARGEST = 53 / 17
@@ -137,4 +139,315 @@ for (const surface of ['ios', 'android'] as const) {
       expect(top.covered, "'Review' of the kept answers with something else at its centre").toEqual([])
     })
   }
+}
+
+/*
+ * The message stands at the foot of the place.
+ *
+ * Over the place, the message rests directly above the tab bar, inside the side gutters, below the
+ * header and the chips; it takes two fifths of the place at most; the list ends above it, so that the
+ * last card comes whole into view; a press that lands on it reaches nothing under it, while it stands
+ * and while it leaves; and it moves by `transform` and `opacity` only, in 200 ms at most, with the
+ * look's ease-out curve, and by `opacity` alone with reduced motion.
+ */
+
+/** The words of the message that a kept answer raises. */
+const KEPT = 'The host did not confirm that'
+
+/** The screens and text sizes whose geometry is read, and the narrowest one on the other surface. */
+const PLACES = [
+  { surface: 'ios', screen: SCREENS[0], scale: 1, text: 'the default text' },
+  { surface: 'ios', screen: SCREENS[0], scale: LARGEST, text: 'the largest text' },
+  { surface: 'ios', screen: SCREENS[1], scale: 1, text: 'the default text' },
+  { surface: 'ios', screen: SCREENS[1], scale: LARGEST, text: 'the largest text' },
+  { surface: 'android', screen: SCREENS[1], scale: LARGEST, text: 'the largest text' }
+] as const
+
+/** Opens the place with three decisions waiting, which it draws as compact lines. */
+async function openThreeWaiting(
+  page: Page,
+  surface: 'ios' | 'android',
+  screen: { readonly width: number; readonly height: number },
+  scale: number
+): Promise<void> {
+  await withSystemTextScale(page, scale)
+  await page.setViewportSize(screen)
+  await page.goto(`/harness.html?surface=${surface}&tab=attention`)
+  await page.locator('.nu-card').first().waitFor()
+  await raiseRequests(page, 1)
+  await expect(page.locator('.nu-line').first()).toBeVisible()
+}
+
+/**
+ * Gives an answer while the host cannot be reached, closes the sheet, and returns the message that
+ * then stands over the place, held where it is by the pointer resting on its words.
+ */
+async function keepAnAnswer(page: Page): Promise<Locator> {
+  await page.locator('[data-attention^="attention.pending_input"]').click()
+  await expect(page.getByTestId('question').first()).toBeVisible()
+  await expect(page.getByTestId('sheet')).toHaveAttribute('data-presentation', 'here', {
+    timeout: PRESENTATION_DEADLINE
+  })
+  await page.getByTestId('question').first().getByRole('radio').first().check()
+  await page.evaluate(() => {
+    window.krTestHost?.questions.setReachable(false)
+  })
+  await page.getByTestId('needs-you-foot').getByRole('button', { name: 'Send answer' }).click()
+  await expect(page.locator('.sheet .toast')).toContainText(KEPT)
+  await page.getByRole('button', { name: 'Close item' }).click()
+  await expect
+    .poll(() => page.evaluate(() => document.querySelector('[data-testid="sheet"]') === null), {
+      message: 'the question sheet is taken away after Close item',
+      timeout: PRESENTATION_DEADLINE
+    })
+    .toBe(true)
+  const over = page.locator('.m-shell > .toast')
+  await expect(over, 'the message stands over the place').toContainText(KEPT)
+  await over.locator('.toast-text').hover()
+  return over
+}
+
+/** Lets the page draw for a short, fixed time, so that what a press set going has had its turn. */
+function settle(page: Page): Promise<void> {
+  return page.evaluate(
+    () =>
+      new Promise<void>((done) => {
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            setTimeout(done, 400)
+          })
+        })
+      })
+  )
+}
+
+/** Waits, two seconds at most, until the message's entrance has run, so that a picture shows it at rest. */
+function atRest(page: Page): Promise<void> {
+  return page.evaluate(async () => {
+    const cut = new Promise<void>((done) => {
+      setTimeout(done, 2000)
+    })
+    const runs = (document.querySelector('.m-shell > .toast')?.getAnimations() ?? []).map((each) =>
+      each.finished.then(
+        () => undefined,
+        () => undefined
+      )
+    )
+    await Promise.race([Promise.all(runs), cut])
+  })
+}
+
+/**
+ * Where the message stands against the bars, the chips and the list: first with the chips brought to
+ * the top of the place (as far as the place scrolls), then with the place scrolled to its end.
+ */
+function readPlace(page: Page) {
+  return page.evaluate(() => {
+    const edges = (box: DOMRect) => ({ left: box.left, right: box.right, top: box.top, bottom: box.bottom })
+    const find = (selector: string): HTMLElement => {
+      const found = document.querySelector<HTMLElement>(selector)
+      if (found === null) throw new Error(`nothing matches ${selector}`)
+      return found
+    }
+    const toast = find('.m-shell > .toast')
+    const words = find('.m-shell > .toast .toast-text')
+    const main = find('.m-main')
+    const head = find('.m-topbar')
+    const bar = find('.m-tabbar')
+    const first = find('[data-testid="needs-you-list"] > li')
+    const chips = Array.from(document.querySelectorAll<HTMLElement>('.m-filter'))
+    const firstChip = chips[0]
+    if (firstChip === undefined) throw new Error('the place holds no chips')
+    const contentBottom = (): number =>
+      Math.max(
+        ...Array.from(main.children)
+          .filter((each) => each.getBoundingClientRect().height > 0 && !each.classList.contains('visually-hidden'))
+          .map((each) => each.getBoundingClientRect().bottom)
+      )
+    main.scrollTo({ top: main.scrollTop + firstChip.getBoundingClientRect().top - main.getBoundingClientRect().top, behavior: 'instant' })
+    const title = first.querySelector<HTMLElement>('.nu-title, .nu-line-title')
+    const inset = getComputedStyle(main)
+    const seen = {
+      head: edges(head.getBoundingClientRect()),
+      bar: edges(bar.getBoundingClientRect()),
+      place: edges(main.getBoundingClientRect()),
+      insetLeft: Number.parseFloat(inset.paddingLeft),
+      insetRight: Number.parseFloat(inset.paddingRight),
+      scrollbar: main.offsetWidth - main.clientWidth,
+      toast: edges(toast.getBoundingClientRect()),
+      sideways: words.scrollWidth - words.clientWidth,
+      chipsBottom: Math.max(...chips.map((each) => each.getBoundingClientRect().bottom)),
+      titleBottom: title === null ? null : title.getBoundingClientRect().bottom,
+      rem: Number.parseFloat(getComputedStyle(document.documentElement).fontSize),
+      endBottom: 0
+    }
+    main.scrollTo({ top: main.scrollHeight, behavior: 'instant' })
+    seen.endBottom = contentBottom()
+    return seen
+  })
+}
+
+for (const place of PLACES) {
+  const { width, height } = place.screen
+  test(`the message over the place rests above the tab bar, inside the gutters and clear of the list on ${place.surface} at ${String(width)} by ${String(height)} with ${place.text}`, async ({
+    page
+  }) => {
+    await openThreeWaiting(page, place.surface, place.screen, place.scale)
+    await keepAnAnswer(page)
+    const seen = await readPlace(page)
+    const room = seen.bar.top - seen.head.bottom
+
+    // Between the bars: never over the header or the last row of chips, never over the tab bar, and
+    // directly above it.
+    expect(seen.toast.top, 'the message lies below the header').toBeGreaterThanOrEqual(seen.head.bottom - 0.5)
+    expect(seen.toast.top, 'the message lies below the last row of chips').toBeGreaterThanOrEqual(seen.chipsBottom - 0.5)
+    expect(seen.toast.bottom, 'the message lies above the tab bar').toBeLessThanOrEqual(seen.bar.top + 0.5)
+    expect(seen.bar.top - seen.toast.bottom, 'the message rests directly above the tab bar').toBeLessThanOrEqual(1.5 * seen.rem)
+
+    // Not over the first card's title.
+    expect(seen.titleBottom, "the first card's title is found").not.toBeNull()
+    if (seen.titleBottom !== null) {
+      expect(seen.titleBottom, "the first card's title lies above the message").toBeLessThanOrEqual(seen.toast.top + 0.5)
+    }
+
+    // Its size: inside the side gutters, wrapping its words, two fifths of the place at most.
+    const slack = seen.scrollbar + 1
+    expect(Math.abs(seen.toast.left - (seen.place.left + seen.insetLeft)), 'the message starts at the left gutter').toBeLessThanOrEqual(slack)
+    expect(Math.abs(seen.toast.right - (seen.place.right - seen.insetRight)), 'the message ends at the right gutter').toBeLessThanOrEqual(slack)
+    expect(seen.sideways, 'the words wrap and are not cut at the side').toBeLessThanOrEqual(1)
+    expect(seen.toast.bottom - seen.toast.top, 'the message takes two fifths of the place at most').toBeLessThanOrEqual(0.4 * room + 0.5)
+
+    // The list ends above it: with the place scrolled to its end the last card lies whole above it.
+    expect(seen.endBottom, 'the last card lies above the message at the end of the place').toBeLessThanOrEqual(seen.toast.top + 0.5)
+  })
+}
+
+test('the message in passing lets no press through to the place', async ({ page }) => {
+  await openThreeWaiting(page, 'ios', SCREENS[1], LARGEST)
+  // The place ends above the message, so that no card lies under it while it stands. The case takes
+  // that room away to put a card under the message: the claim is what a press on the message reaches
+  // when a card does lie there.
+  await page.addStyleTag({ content: '.m-main { padding-block-end: 0 !important; }' })
+  const over = await keepAnAnswer(page)
+
+  // The centre of the message's words, with a card's Review control brought to lie under it.
+  const point = await page.evaluate(() => {
+    const words = document.querySelector('.m-shell > .toast .toast-text')
+    const main = document.querySelector<HTMLElement>('.m-main')
+    if (words === null || main === null) throw new Error('the message or the place is not drawn')
+    const at = words.getBoundingClientRect()
+    const x = at.left + at.width / 2
+    const y = at.top + at.height / 2
+    const reach = main.scrollHeight - main.clientHeight
+    for (const control of Array.from(main.querySelectorAll<HTMLElement>('[data-review]'))) {
+      const box = control.getBoundingClientRect()
+      const want = main.scrollTop + (box.top + box.height / 2 - y)
+      if (want < 0 || want > reach) continue
+      main.scrollTo({ top: want, behavior: 'instant' })
+      const now = control.getBoundingClientRect()
+      if (now.left <= x && x <= now.right && now.top <= y && y <= now.bottom) return { x, y }
+    }
+    return null
+  })
+  if (point === null) throw new Error('no Review control can be brought under the message')
+
+  const sheets = page.locator('[role="dialog"]')
+  await expect(sheets, 'no sheet is open before the press').toHaveCount(0)
+
+  // While the message stands.
+  await page.mouse.click(point.x, point.y)
+  await settle(page)
+  await expect(sheets, 'a press on the message while it stands opens no card and no sheet').toHaveCount(0)
+  await expect(over, 'the message goes on standing after the press').toContainText(KEPT)
+
+  // While it leaves: Dismiss starts the leaving, and its motion is made slow, so that it is drawn for
+  // as long as the presses take.
+  await page.addStyleTag({ content: '.m-shell > .toast { transition-duration: 4s !important; }' })
+  await over.getByRole('button', { name: 'Dismiss' }).click()
+  await expect(over, 'the message is leaving').toHaveAttribute('data-leaving', 'true')
+  await page.mouse.click(point.x, point.y)
+  await settle(page)
+  await expect(sheets, 'a press on the message while it leaves opens no card and no sheet').toHaveCount(0)
+
+  // The control: once the message is gone, the same press opens the card that lies under it.
+  await expect(over, 'the message is gone').toHaveCount(0, { timeout: 10_000 })
+  await page.mouse.click(point.x, point.y)
+  await expect
+    .poll(() => sheets.count(), { message: 'the same press opens a card once the message is gone', timeout: PRESENTATION_DEADLINE })
+    .toBeGreaterThan(0)
+})
+
+test('a press on a tab and on a card outside the message still works while the message stands', async ({ page }) => {
+  await openThreeWaiting(page, 'ios', SCREENS[0], 1)
+  const over = await keepAnAnswer(page)
+
+  for (const name of ['Sessions', 'Needs you']) {
+    const tab = page.locator('.m-tabbar .m-tab', { hasText: name })
+    await expect(over, `the message stands before the press on ${name}`).toContainText(KEPT)
+    await tab.click()
+    await expect(tab, `the press on ${name} is taken`).toHaveAttribute('aria-current', 'page')
+  }
+
+  // A card's Review control that lies whole between the header and the message.
+  await expect(over, 'the message stands before the press on a card').toContainText(KEPT)
+  const clear = await page.evaluate(() => {
+    const toast = document.querySelector('.m-shell > .toast')
+    const head = document.querySelector('.m-topbar')
+    if (toast === null || head === null) throw new Error('the message or the header is not drawn')
+    const above = toast.getBoundingClientRect().top
+    const below = head.getBoundingClientRect().bottom
+    return Array.from(document.querySelectorAll<HTMLElement>('.m-main [data-review]')).findIndex((control) => {
+      const box = control.getBoundingClientRect()
+      return box.top >= below && box.bottom <= above
+    })
+  })
+  expect(clear, 'a Review control lies whole between the header and the message').toBeGreaterThanOrEqual(0)
+  await page.locator('.m-main [data-review]').nth(clear).click()
+  await expect(page.getByTestId('sheet'), 'the press on the card opens it').toBeVisible({ timeout: PRESENTATION_DEADLINE })
+})
+
+for (const motion of ['no-preference', 'reduce'] as const) {
+  const moves = motion === 'reduce' ? 'opacity alone, with reduced motion' : 'transform and opacity'
+  test(`the message over the place moves by ${moves} in 200 ms at most`, async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: motion })
+    await openThreeWaiting(page, 'ios', SCREENS[0], 1)
+    const over = await keepAnAnswer(page)
+    const seen = await over.evaluate((element) => {
+      const style = getComputedStyle(element)
+      return {
+        properties: style.transitionProperty.split(',').map((each) => each.trim()),
+        seconds: style.transitionDuration.split(',').map((each) => {
+          const value = Number.parseFloat(each)
+          return each.trim().endsWith('ms') ? value / 1000 : value
+        }),
+        curves: style.transitionTimingFunction.replaceAll(' ', '')
+      }
+    })
+    expect([...seen.properties].sort(), 'the properties that move').toEqual(motion === 'reduce' ? ['opacity'] : ['opacity', 'transform'])
+    expect(Math.max(...seen.seconds), 'the longest motion, in seconds').toBeLessThanOrEqual(0.2 + 1e-6)
+    expect(Math.min(...seen.seconds), 'every motion has a time').toBeGreaterThan(0)
+    if (motion === 'no-preference') {
+      expect(seen.curves.split('cubic-bezier(0.23,1,0.32,1)').length - 1, "each motion keeps the look's ease-out curve").toBe(seen.properties.length)
+    }
+  })
+}
+
+for (const scheme of ['light', 'dark'] as const) {
+  test(`the place with three waiting items at 320 by 568 with the largest text, ${scheme}, without and with the message`, async ({
+    page
+  }, info) => {
+    await page.emulateMedia({ colorScheme: scheme })
+    await openThreeWaiting(page, 'ios', SCREENS[1], LARGEST)
+    await page.screenshot({ path: screenshotPath(`needs-you-place-largest-${scheme}-without-message-${info.project.name}`) })
+    await keepAnAnswer(page)
+    await atRest(page)
+    await page.screenshot({ path: screenshotPath(`needs-you-place-largest-${scheme}-with-message-${info.project.name}`) })
+    if (scheme === 'light') {
+      await page.evaluate(() => {
+        const main = document.querySelector<HTMLElement>('.m-main')
+        main?.scrollTo({ top: main.scrollHeight, behavior: 'instant' })
+      })
+      await page.screenshot({ path: screenshotPath(`needs-you-place-largest-light-with-message-at-end-${info.project.name}`) })
+    }
+  })
 }
