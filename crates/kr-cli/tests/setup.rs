@@ -376,11 +376,20 @@ impl Surface for Stand {
                     }
                     ran.clone()
                 }
-                None => Ran {
-                    output: br#"{"ok":true,"linger":"on","changed":true,"end":"turned_on_and_recorded"}"#
-                        .to_vec(),
-                    ..make("linger".to_owned())
-                },
+                None => {
+                    // A command that fails prints no document here; one that goes well prints
+                    // the document of the end that it reached.
+                    let made = make("linger".to_owned());
+                    if made.ok {
+                        Ran {
+                            output: br#"{"ok":true,"linger":"on","changed":true,"end":"turned_on_and_recorded"}"#
+                                .to_vec(),
+                            ..made
+                        }
+                    } else {
+                        made
+                    }
+                }
             },
         }
     }
@@ -1864,17 +1873,26 @@ fn a_refusal_by_the_system_names_the_administrators_command() {
 }
 
 #[test]
-fn a_failed_enable_is_told_apart_from_a_refusal_by_what_the_system_says_after_it() {
+fn a_failed_enable_is_said_by_the_end_the_command_names_and_setup_asks_the_system_nothing_after_it()
+{
     let world = World::new();
     let host = linux(&world, false, false);
-    for (fact, says) in [
-        ("linger-left-on", "no record that it turned it on"),
-        ("linger-unknown", "did not say whether lingering is on"),
+    for (ending, says) in [
+        (
+            Ending::TakingBackFailed,
+            "may be on with no record that kr host linger turned it on",
+        ),
+        (
+            Ending::Unreadable,
+            "because the system did not say whether it is on",
+        ),
     ] {
+        let Some(ran) = real_enable(ending) else {
+            return;
+        };
         let stand = Stand::new(Answers::Always(true))
             .holding("boot")
-            .holding(fact)
-            .failing("kr host linger --enable");
+            .enabling(ran);
         let results = execute(
             &host,
             &only(&[Step::Linger], false),
@@ -1882,14 +1900,46 @@ fn a_failed_enable_is_told_apart_from_a_refusal_by_what_the_system_says_after_it
             &mut Record::default(),
         );
         let linger = outcome(&results, Step::Linger);
-        assert!(linger.fails(), "{fact}: {linger:?}");
+        assert!(linger.fails(), "{ending:?}: {linger:?}");
         let said = linger.detail().expect("a detail").to_string();
-        assert!(said.contains(says), "{fact}: {said}");
+        assert!(said.contains(says), "{ending:?}: {said}");
         assert!(
             !said.contains("ask an administrator"),
-            "{fact}: it is not a refusal by the system: {said}"
+            "{ending:?}: it is not a refusal by the system: {said}"
+        );
+        assert_eq!(
+            stand.calls().last(),
+            Some(&Call::LingerEnable),
+            "{ending:?}: the enable is the last call: {:?}",
+            stand.calls()
         );
     }
+}
+
+#[test]
+fn an_enable_that_fails_and_prints_no_document_is_neither_a_refusal_nor_a_success() {
+    let world = World::new();
+    let host = linux(&world, false, false);
+    let stand = Stand::new(Answers::Always(true))
+        .holding("boot")
+        .failing("kr host linger --enable");
+    let results = execute(
+        &host,
+        &only(&[Step::Linger], false),
+        &stand,
+        &mut Record::default(),
+    );
+    let linger = outcome(&results, Step::Linger);
+    assert!(linger.fails(), "{linger:?}");
+    let said = linger.detail().expect("a detail").to_string();
+    assert!(
+        said.contains("could not read what `kr host linger --enable` did"),
+        "{said}"
+    );
+    assert!(
+        !said.contains("ask an administrator"),
+        "it is not a refusal by the system: {said}"
+    );
 }
 
 #[test]
