@@ -38,7 +38,7 @@ remove them: you run those. Without `--yes` it shows its plan and changes nothin
 | 4 | Lingering | Offered, never taken without a yes: `kr host linger --disable`, which acts only where the host's own record says that it turned lingering on. |
 | 5 | The control daemon | `kr host stop`. Afterwards the sessions are read again: none may still run. |
 | 6 | The shell entries | By the record `kr shell install` keeps: `kr shell remove`. |
-| 7 | The search path block | The two marked lines setup wrote, in the one profile file setup's record names. The file's other lines stay, and so does the file. |
+| 7 | The search path block | The block that setup writes for the folder this `kr` runs from, in each startup file that setup's record names. A file whose block is not that block, changed by hand or written for another folder, stays as it is, and the line says so. The files' other lines stay, and so do the files. |
 | 8 | The terminal profiles | By their record: `kr host terminal-profile remove`. |
 
 Each step says at once what went and what stays. A step that is refused (the terminal profile while
