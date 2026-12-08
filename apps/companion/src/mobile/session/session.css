@@ -460,13 +460,64 @@
   flex: none;
 }
 
+/*
+ * The row is the keys that scroll, with the control that opens the rest beside them and outside the
+ * scrolling part, so that control is whole in view at every width. Where keys lie past an edge of the
+ * scrolling part, a fade at that edge says so.
+ */
+.ms-keys-row {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+}
+
+.ms-keys-reach {
+  position: relative;
+  flex: 1 1 auto;
+  min-inline-size: 0;
+}
+
+.ms-keys-reach::before,
+.ms-keys-reach::after {
+  content: '';
+  position: absolute;
+  inset-block: 0;
+  inline-size: 1.5rem;
+  max-inline-size: 24px;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 120ms var(--ease-out);
+}
+
+.ms-keys-reach::before {
+  inset-inline-start: 0;
+  background: linear-gradient(to right, var(--bg), transparent);
+}
+
+.ms-keys-reach::after {
+  inset-inline-end: 0;
+  background: linear-gradient(to left, var(--bg), transparent);
+}
+
+.ms-keys-reach[data-more-before]::before,
+.ms-keys-reach[data-more-after]::after {
+  opacity: 1;
+}
+
 .ms-keys {
   display: grid;
   grid-auto-flow: column;
   grid-auto-columns: minmax(var(--target), 1fr);
   gap: 2px;
   overflow-x: auto;
+  scroll-padding-inline: 24px;
   scrollbar-width: none;
+}
+
+.ms-key-more {
+  flex: none;
+  min-inline-size: var(--target);
+  min-block-size: var(--target);
 }
 
 .ms-keys::-webkit-scrollbar {
