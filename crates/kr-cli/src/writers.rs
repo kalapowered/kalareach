@@ -40,16 +40,45 @@ pub struct Seen {
     pub mode: u32,
 }
 
+/// Why a place is not safe from other accounts.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Trouble {
+    /// Its owner is neither the user nor the superuser.
+    AnotherAccount,
+    /// Any account can write it.
+    AnyAccount,
+    /// A group can write it.
+    Group,
+}
+
+impl Trouble {
+    /// What is wrong with the place at `path`. For a group the words give the command that takes
+    /// the write permission away: a user whose own group has one member is refused too, since
+    /// proving that a group has one member means reading the system's group tables.
+    #[must_use]
+    pub fn said(&self, path: &Path) -> Shown {
+        match self {
+            Self::AnotherAccount => shown!("{} belongs to another account", Shown::root(path)),
+            Self::AnyAccount => shown!("{} can be written by any account", Shown::root(path)),
+            Self::Group => shown!(
+                "{} can be written by a group; chmod g-w {} takes that away",
+                Shown::root(path),
+                Shown::root(path)
+            ),
+        }
+    }
+}
+
 /// Why `seen` is not safe from other accounts of the user `uid`, where it is not. A group that
 /// `trusted_group` names may write it; any other group may not.
 #[must_use]
-pub fn trouble(seen: &Seen, uid: u32, trusted_group: Option<u32>) -> Option<&'static str> {
+pub fn trouble(seen: &Seen, uid: u32, trusted_group: Option<u32>) -> Option<Trouble> {
     if seen.owner != uid && seen.owner != 0 {
-        Some("belongs to another account")
+        Some(Trouble::AnotherAccount)
     } else if seen.mode & 0o002 != 0 {
-        Some("can be written by any account")
+        Some(Trouble::AnyAccount)
     } else if seen.mode & 0o020 != 0 && trusted_group != Some(seen.group) {
-        Some("can be written by a group")
+        Some(Trouble::Group)
     } else {
         None
     }
@@ -188,7 +217,7 @@ pub fn check(
             continue;
         }
         if let Some(why) = trouble(seen, uid, trusted_group) {
-            return Err(shown!("{} {}", Shown::root(&seen.path), why));
+            return Err(why.said(&seen.path));
         }
     }
     Ok(())
