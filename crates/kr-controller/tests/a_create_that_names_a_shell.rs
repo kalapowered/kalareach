@@ -4,8 +4,8 @@
 //! A create that names a shell names the program its session runs, so the network door refuses it
 //! to a device that may not type in terminals in every session, in either shell mode, before it
 //! claims the action identifier, reserves a session or records the request. A create that names
-//! none, a create from a device that may type and a create at the owner's local door are taken as
-//! they always were.
+//! none, a create from a device that may type in every session and a create at the owner's local
+//! door are taken as they always were.
 //!
 //! One real daemon on the loopback network and one real paired device over the transport. The
 //! directory the sessions' directories lie in is a file, so a create that gets past the door is
@@ -16,7 +16,11 @@
 
 mod net_support;
 
+use std::time::Duration;
+
+use iroh::endpoint::ConnectionError;
 use kr_controller::service::net::devices::DeviceRecord;
+use kr_controller::service::net::dispatch::WITHDRAWN;
 use kr_crypto::keys::DeviceKeys;
 use kr_protocol::envelope::{ActionTarget, ParamsValue};
 use kr_protocol::error::{ErrorCode, ProtocolError};
@@ -33,6 +37,9 @@ use net_support::{Device, Host, RawDevice, on_the_host, pair_with, proposal, ref
 
 /// What a person needs from the refusal: the right the device lacks.
 const THE_MISSING_RIGHT: &str = "right to type in terminals";
+
+/// How long a step of a case may take before the case fails: no wait in this file is without it.
+const PATIENCE: Duration = Duration::from_secs(30);
 
 /// A device that may create sessions and view them, and may not type.
 const WITHOUT_TYPING: &[ActionRight] = &[ActionRight::SessionView, ActionRight::SessionCreate];
@@ -133,20 +140,40 @@ impl World {
     }
 
     /// Submits the create as [`Self::create`] does, and returns what the host answered with, or
-    /// `None` when it ended the connection instead of answering.
+    /// `None` when it ended the connection instead of answering. The whole call, the send
+    /// included, is bound by [`PATIENCE`].
     async fn try_create(
         &self,
         action: ActionId,
         params: &SessionCreateParams,
     ) -> Option<Result<ParamsValue, ProtocolError>> {
-        self.device
-            .try_mutate(
+        tokio::time::timeout(
+            PATIENCE,
+            self.device.try_mutate(
                 Method::SessionCreate,
                 action,
                 on_the_host(&self.host),
                 params,
-            )
-            .await
+            ),
+        )
+        .await
+        .expect("the host answered the create or ended the connection in time")
+    }
+
+    /// Waits, for no longer than [`PATIENCE`], until the host has ended this device's connection,
+    /// and returns how it ended it. The device itself has not closed it: it is the host's own close
+    /// that this sees.
+    async fn ended_by_the_host(&self) -> ConnectionError {
+        tokio::time::timeout(PATIENCE, async {
+            loop {
+                if let Some(closed) = self.device.close_reason() {
+                    return closed;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the host ended the connection in time")
     }
 
     /// How many sessions the host's registry holds a reservation for.
@@ -171,16 +198,18 @@ fn a_new_action() -> ActionId {
     ActionId::new(kr_ipc::new_uuid())
 }
 
-/// Has the host's configuration keep paired devices to `rights`, as the owner's ceiling does.
+/// Has the host's configuration keep paired devices to `rights`, as the owner's ceiling does. The
+/// change is bound by [`PATIENCE`]: it waits on the host's barrier, which the case does not own.
 async fn keep_devices_to(host: &Host, rights: &[ActionRight]) {
-    host.controller()
-        .apply_configuration(&Change::GrantRights(Some(
-            rights
-                .iter()
-                .map(|right| right.as_str().to_owned())
-                .collect(),
-        )))
+    let change = Change::GrantRights(Some(
+        rights
+            .iter()
+            .map(|right| right.as_str().to_owned())
+            .collect(),
+    ));
+    tokio::time::timeout(PATIENCE, host.controller().apply_configuration(&change))
         .await
+        .expect("the host applied the ceiling in time")
         .expect("a ceiling this host accepts");
 }
 
@@ -372,6 +401,37 @@ async fn a_device_that_may_type_in_one_session_only_cannot_name_the_program_a_ne
     world.stop().await;
 }
 
+/// A device whose grant holds the right to type and selects no session at all, the third form of the
+/// selector, may not choose the program of a new session either: it is served as the device that
+/// may type in one session only is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_device_that_may_type_in_no_session_cannot_name_the_program_a_new_session_starts() {
+    let mut proposed = proposal(WITH_TYPING);
+    proposed.session_selector = SessionSelector::None;
+    let world = World::start_granted(proposed).await;
+
+    let unnamed = world
+        .create(a_new_action(), &world.params(None, ShellMode::NativeCompat))
+        .await;
+    assert_eq!(unnamed.code, ErrorCode::ResourceUnavailable, "{unnamed:?}");
+    let named = world
+        .create(
+            a_new_action(),
+            &world.params(Some(&world.program), ShellMode::NativeCompat),
+        )
+        .await;
+
+    assert_eq!(named.code, ErrorCode::PermissionDenied, "{named:?}");
+    assert!(named.message.contains(THE_MISSING_RIGHT), "{named:?}");
+    assert_eq!(
+        world.reservations(),
+        1,
+        "the refused create reserved no session of its own"
+    );
+
+    world.stop().await;
+}
+
 /// A grant that holds the right to type, under a ceiling that takes it away, holds it no more. The
 /// guard reads the rights the host decides the request under, which the configuration narrows, and
 /// not the rights the grant itself names.
@@ -397,6 +457,12 @@ async fn a_device_whose_ceiling_takes_typing_away_cannot_name_the_program_a_stoc
 /// host admitted before it, so the second request on the connection is not served; the device that
 /// connects again is decided under the narrower ceiling, and its create that names a shell is
 /// refused. The first request, made while the device could type, went on to its reservation.
+///
+/// What holds the claim that the old connection is served no create: the host's own close of it,
+/// which the case waits for, within a bound, before anything else; a request sent on it afterwards
+/// is answered with nothing, or with a refusal that is not the one that follows a reservation; and
+/// the reservations the registry holds, which are the last assertion, are still the first
+/// request's only.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_narrowing_between_two_creates_that_name_a_shell_refuses_the_second() {
     let mut world = World::start(WITH_TYPING).await;
@@ -405,9 +471,19 @@ async fn a_narrowing_between_two_creates_that_name_a_shell_refuses_the_second() 
     assert_eq!(first.code, ErrorCode::ResourceUnavailable, "{first:?}");
     keep_devices_to(&world.host, WITHOUT_TYPING).await;
 
+    let closed = world.ended_by_the_host().await;
+    assert!(
+        matches!(
+            closed,
+            ConnectionError::ApplicationClosed(ref close) if close.error_code == WITHDRAWN.into()
+        ),
+        "the host withdrew the connection admitted before the narrowing: {closed:?}"
+    );
     let second = world.try_create(a_new_action(), &named).await;
     assert!(
-        second.as_ref().is_none_or(Result::is_err),
+        second.as_ref().is_none_or(|answer| answer
+            .as_ref()
+            .is_err_and(|refusal| refusal.code != ErrorCode::ResourceUnavailable)),
         "the connection admitted before the narrowing is served no create: {second:?}"
     );
     world.reconnect().await;
@@ -424,26 +500,38 @@ async fn a_narrowing_between_two_creates_that_name_a_shell_refuses_the_second() 
     world.stop().await;
 }
 
-/// A create that does not parse is refused as it always was, by the host's refusal of its shape,
-/// whether or not the device may type: the guard adds nothing to it, and it names no missing right.
+/// A create that does not parse is refused as it always was, for its shape, whether or not the
+/// device may type: the guard lets it through, so it names no missing right. The door then claims
+/// the route, so this create spends its action identifier, as it did before the guard; the create
+/// service refuses the parameters, and reserves and starts nothing. The case shows both: the
+/// refusal is for the shape, and the same identifier is no longer free for another request.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_create_that_does_not_parse_is_refused_for_its_shape_and_not_for_its_shell() {
     let world = World::start(WITHOUT_TYPING).await;
+    let action = a_new_action();
 
     let refused = refusal(
         world
             .device
             .mutate(
                 Method::SessionCreate,
-                a_new_action(),
+                action,
                 on_the_host(&world.host),
                 &serde_json::json!({ "shell": world.program }),
             )
             .await,
     );
+    let reused = world
+        .create(action, &world.params(None, ShellMode::NativeCompat))
+        .await;
 
     assert_eq!(refused.code, ErrorCode::InvalidArgument, "{refused:?}");
     assert!(!refused.message.contains(THE_MISSING_RIGHT), "{refused:?}");
+    assert_eq!(
+        reused.code,
+        ErrorCode::IdConflict,
+        "the identifier the refused create spent is not free: {reused:?}"
+    );
     assert_eq!(
         world.reservations(),
         0,
