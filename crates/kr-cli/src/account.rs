@@ -262,12 +262,9 @@ pub async fn sign_in(selector: &EnvironmentSelector, json: bool, storage: bool) 
             Asked::text(Request::Account, authorise_url)
         ));
         output::line(&stdout_line!(
-            "The browser comes back to {} on this host. On a host with no display, forward the \
-             port from the machine that has the browser (ssh -L {}:127.0.0.1:{} <host>) and open \
-             the address there.",
+            "The browser comes back to {} on this host. {}",
             Asked::text(Request::Account, redirect_address),
-            FORWARDED_PORT,
-            FORWARDED_PORT
+            no_display_sentence()
         ));
         output::say(&shown!(
             "The host stops waiting at {} in UTC milliseconds. `kr account show` says how it \
@@ -276,6 +273,16 @@ pub async fn sign_in(selector: &EnvironmentSelector, json: bool, storage: bool) 
         ));
     }
     Ok(())
+}
+
+/// What a person at a host with no display does to reach the address the browser comes back to.
+pub(crate) fn no_display_sentence() -> shown::Shown {
+    shown!(
+        "On a host with no display, forward the port from the machine that has the browser (ssh \
+         -L {}:127.0.0.1:{} <host>) and open the address there.",
+        FORWARDED_PORT,
+        FORWARDED_PORT
+    )
 }
 
 /// Opens `address` in the person's browser, and says whether it could.
@@ -409,7 +416,7 @@ fn say(report: &AccountReport, which: Which, json: bool) {
 
 /// The report as a document. The address a sign-in is opened at is left out: it is the one answer
 /// of `sign-in` and is not repeated by a read.
-fn document(report: &AccountReport) -> Document {
+pub(crate) fn document(report: &AccountReport) -> Document {
     let mut document = Document::new().with("ok", true);
     document.merge(members(report));
     document
