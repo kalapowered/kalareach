@@ -3078,7 +3078,10 @@ async fn synchronised(host: &Host) -> String {
 /// release is revoked, and a catalogue list reads the enrolments. An index document or a record
 /// this host cannot read used to read as "no generation", which turned a disk fault into a
 /// confident answer built from fallbacks. It is refused instead, under the code that sends
-/// somebody to the disk.
+/// somebody to the disk. The one exception is the plugin list's answer for an index document that
+/// cannot be read: it lists the installation as not whole and says why, since every other
+/// installation is still known. A record that cannot be read is refused in the list as in every
+/// other answer.
 #[tokio::test]
 async fn a_record_this_host_cannot_read_is_a_storage_failure_in_every_answer() {
     let host = host();
@@ -3118,23 +3121,35 @@ async fn a_record_this_host_cannot_read_is_a_storage_failure_in_every_answer() {
         "{capabilities:?}"
     );
 
-    let plugins = refusal(
-        host.module
-            .read_frame(
-                ActorIngress::LocalIpc,
-                &request(
-                    Method::PluginList,
-                    &wire::PluginListParams {
-                        environment_id: host.environment_id,
-                    },
-                ),
-                None,
-            )
-            .await,
+    // The list answers where only an index cannot be read: the installation is listed as not
+    // whole, in words that name the cause, and the answer does not fail.
+    let listed: wire::PluginListResult = ok(host
+        .module
+        .read_frame(
+            ActorIngress::LocalIpc,
+            &request(
+                Method::PluginList,
+                &wire::PluginListParams {
+                    environment_id: host.environment_id,
+                },
+            ),
+            None,
+        )
+        .await);
+    assert!(
+        matches!(
+            &listed.plugins[0].admission,
+            Nullable(Some(wire::PluginAdmission::LeftOut {
+                reason: wire::PluginLeftOutReason::Incomplete,
+                detail,
+            })) if detail.contains("cannot be read")
+        ),
+        "{:?}",
+        listed.plugins[0].admission
     );
-    assert_eq!(plugins.code, ErrorCode::StorageUnavailable, "{plugins:?}");
 
-    // An enrolment record this build cannot read is refused the same way.
+    // An enrolment record this build cannot read is refused, and the list is refused with it: a
+    // record that cannot be read is no index that cannot be read.
     let database = host
         ._temp
         .environment()
@@ -3167,6 +3182,21 @@ async fn a_record_this_host_cannot_read_is_a_storage_failure_in_every_answer() {
         ErrorCode::StorageUnavailable,
         "{catalogues:?}"
     );
+    let plugins = refusal(
+        host.module
+            .read_frame(
+                ActorIngress::LocalIpc,
+                &request(
+                    Method::PluginList,
+                    &wire::PluginListParams {
+                        environment_id: host.environment_id,
+                    },
+                ),
+                None,
+            )
+            .await,
+    );
+    assert_eq!(plugins.code, ErrorCode::StorageUnavailable, "{plugins:?}");
 }
 
 // ---------------------------------------------------------------------------------------------
