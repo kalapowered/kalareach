@@ -68,10 +68,10 @@
           "kind": "sqlite_table",
           "table": "attention_schema"
         },
-        "version": 15,
+        "version": 16,
         "migrates_from": 9
       },
-      "digest": "aafaacb4ddf96eb8db42505fb5c2c9771f5dea6de4e684b8aca81a69928eb068",
+      "digest": "5be9e6d3dee79bcab6b1af0f61435041c665219d6b2ea88fcdcbff96dd3d37b3",
       "kept": [
         "AttentionAcknowledgeResult",
         "AttentionQuietHoursResult",
