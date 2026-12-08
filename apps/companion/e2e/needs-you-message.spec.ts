@@ -315,12 +315,30 @@ function watchWay(page: Page, under: string, same: readonly string[] = [], rows:
         }
         for (const each of fixed) {
           const element = document.querySelector(each)
-          const box = element?.getBoundingClientRect()
-          let height = box?.height ?? 0
-          if (element !== null && own !== null) {
-            for (const row of Array.from(element.querySelectorAll(own))) height -= row.getBoundingClientRect().height
+          const drawn = element?.getBoundingClientRect()
+          let left = drawn?.left ?? 0
+          let top = drawn?.top ?? 0
+          let width = drawn?.width ?? 0
+          let height = drawn?.height ?? 0
+          if (element !== null && drawn !== undefined) {
+            // The box that the layout gives the element, not the one it is drawn in: a control that is pressed is
+            // drawn smaller (a scale about its centre, which the press gives Send), and that is no move of it.
+            const transform = getComputedStyle(element).transform
+            const matrix = transform === 'none' ? new DOMMatrixReadOnly() : new DOMMatrixReadOnly(transform)
+            width = drawn.width / (matrix.a === 0 ? 1 : matrix.a)
+            height = drawn.height / (matrix.d === 0 ? 1 : matrix.d)
+            left = drawn.x + drawn.width / 2 - matrix.e - width / 2
+            top = drawn.y + drawn.height / 2 - matrix.f - height / 2
+            if (own !== null) {
+              for (const row of Array.from(element.querySelectorAll(own))) height -= row.getBoundingClientRect().height
+            }
           }
-          const text = box === undefined ? 'none' : [box.left, box.top, box.width, height].map((value) => value.toFixed(2)).join(',')
+          // The layout works in sixty-fourths of a pixel: the values are put on that grid, so that the division
+          // that takes a scale off cannot tip a value over a rounding edge.
+          const text =
+            drawn === undefined
+              ? 'none'
+              : [left, top, width, height].map((value) => (Math.round(value * 64) / 64).toFixed(2)).join(',')
           const values = (seen.boxes[each] ??= [])
           if (!values.includes(text)) values.push(text)
         }
@@ -889,9 +907,10 @@ test('the message stays clear of the composer and of Send when the place scrolls
   // The place is scrolled as far as keeps the message, with the gaps it keeps, under the top bar.
   const want = before.composer.top - (before.bar.bottom + before.toast.height + 3 * before.gap + 4)
   const by = Math.floor(Math.min(want, before.room - before.scrolled))
-  expect(by, 'the place scrolls by enough to move the composer with the message clear of the top bar').toBeGreaterThanOrEqual(
-    LEAST_SCROLL
-  )
+  expect(
+    by,
+    `the place scrolls by enough to move the composer with the message clear of the top bar: the composer's top ${before.composer.top}, the bar's foot ${before.bar.bottom}, the message ${before.toast.height} high, a gap ${before.gap}, the room ${before.room}, scrolled ${before.scrolled}`
+  ).toBeGreaterThanOrEqual(LEAST_SCROLL)
   await page.evaluate((distance) => {
     const place = document.querySelector<HTMLElement>('.m-main')
     if (place === null) throw new Error('the place is not drawn')
