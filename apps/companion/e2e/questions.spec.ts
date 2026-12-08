@@ -151,6 +151,17 @@ for (const surface of ['ios', 'android'] as const) {
       // The place only counts the kept answers: they are read, and sent, in a sheet of their own.
       await expect(page.getByTestId('kept-answers-summary')).toBeVisible()
       await page.getByRole('button', { name: 'Close item' }).click()
+      // The sheet leaves on a spring, and what stands under it can be pressed only once it is gone:
+      // the case waits for the sheet's own state, and a sheet that stays says how far it got.
+      await expect
+        .poll(
+          () =>
+            page.evaluate(
+              () => document.querySelector('[data-testid="sheet"]')?.getAttribute('data-presentation') ?? 'gone'
+            ),
+          { message: 'the question sheet after Close item', timeout: PRESENTATION_DEADLINE }
+        )
+        .toBe('gone')
       await page
         .getByTestId('kept-answers-summary')
         .getByRole('button', { name: 'Review' })
