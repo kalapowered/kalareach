@@ -86,9 +86,9 @@ def on_screen(nodes: list[dict], heading: str) -> bool:
 
 
 def leave_on_hosts(phone: Phone) -> None:
-    """Brings the application to the front, shows its Hosts screen and leaves it there, in the
-    background, as a person who has gone to another screen and then away is. A tap on the
-    notification is then shown to move the page to Attention, and not to open on it by default."""
+    """Brings the application to the front, shows its Computers place and leaves it there, in the
+    background, as a person who has gone to another place and then away is. A tap on the
+    notification is then shown to move the page to Needs you, and not to open on it by default."""
     phone.run("shell", "am", "start", "-n", f"{APPLICATION}/.MainActivity")
     # A sheet from an earlier question can still be open. It covers the tab bar, yet the web view
     # keeps the tab bar's buttons in the tree, and a tap at a covered button lands on the sheet (it
@@ -97,20 +97,20 @@ def leave_on_hosts(phone: Phone) -> None:
     if close is not None:
         phone.tap(close)
         phone.wait_screen(
-            lambda nodes: any(each["label"] == "Hosts" for each in nodes)
+            lambda nodes: any(each["label"] == "Computers" for each in nodes)
             and not any(each["label"] == "Close item" for each in nodes),
             "the sheet over the screen to close",
             30,
         )
-    tab = seen_within(phone, lambda each: each == "Hosts", 10)
+    tab = seen_within(phone, lambda each: each == "Computers", 10)
     if tab is None:
         # A sheet that has no such control is over the screen: the system's back key closes it.
         phone.run("shell", "input", "keyevent", "KEYCODE_BACK")
-        tab = phone.wait(lambda each: each == "Hosts", "the Hosts tab", 60)
+        tab = phone.wait(lambda each: each == "Computers", "the Computers tab", 60)
     phone.tap(tab)
-    phone.wait_screen(lambda nodes: on_screen(nodes, "Hosts"), "the Hosts screen", 45)
+    phone.wait_screen(lambda nodes: on_screen(nodes, "Computers"), "the Computers place", 45)
     phone.run("shell", "input", "keyevent", "KEYCODE_HOME")
-    print("PUSH-ON-HOSTS the application was left on its Hosts screen", flush=True)
+    print("PUSH-ON-HOSTS the application was left on its Computers place", flush=True)
 
 
 def tap_notification(phone: Phone, words: str) -> None:
@@ -119,8 +119,8 @@ def tap_notification(phone: Phone, words: str) -> None:
     node = phone.wait(lambda each: words in each, f"the notification that shows {words!r}", 45)
     phone.shot("notification")
     phone.tap(node)
-    # The page is on the Attention screen because the tap moved it there: the heading is the page's.
-    phone.wait_screen(lambda nodes: on_screen(nodes, "Attention"), "the Attention screen the tap opens", 45)
+    # The page is on the Needs you place because the tap moved it there: the heading is the page's.
+    phone.wait_screen(lambda nodes: on_screen(nodes, "Needs you"), "the Needs you place the tap opens", 45)
     phone.shot("tapped")
     print(f"PUSH-TAPPED {texts(phone)}", flush=True)
 
@@ -140,7 +140,8 @@ def tap_at(phone: Phone, place: tuple[int, int]) -> None:
 
 
 def choose(phone: Phone, words: str, choice: str, blind: bool) -> None:
-    item = phone.wait(lambda each: words in each, f"the Attention item that shows {words!r}", 60, nudging=True)
+    # The item is a card whose Review control carries its words; Review opens the answer sheet.
+    item = phone.wait(lambda each: words in each, f"the Needs you item that shows {words!r}", 60, nudging=True)
     phone.tap(item)
     wanted = lambda each: each.lower() == choice.lower()  # noqa: E731
     node = seen_within(phone, wanted, 8)
@@ -208,17 +209,17 @@ def observe(phone: Phone) -> None:
 
 
 def empty(phone: Phone) -> None:
-    """Waits for the Attention screen to say that no item there says that anything needs the person: no waiting question and
+    """Waits for the Needs you place to say that nothing needs the person: no waiting question card and
     nothing to send. The words are the page's own for an empty list."""
     def said(nodes: list[dict]) -> bool:
         labels = [each["label"] for each in nodes]
         return (
-            any(label == "No item here says that anything needs you." for label in labels)
-            and not any(label.startswith("A question is waiting") for label in labels)
+            any(label == "Nothing needs you." for label in labels)
+            and not any("A question is waiting" in label for label in labels)
             and not any(label == "Send answer" for label in labels)
         )
 
-    phone.wait_screen(said, "the Attention screen to say that no item there says that anything needs you", 60, nudging=True)
+    phone.wait_screen(said, "the Needs you place to say that nothing needs you", 60, nudging=True)
     phone.shot("empty")
     print(f"PUSH-EMPTY {texts(phone)}", flush=True)
 
