@@ -2067,6 +2067,59 @@ async fn the_seed_writes_the_mark_only_for_a_tester_root() {
     );
 }
 
+/// A release from before the mark reads formats up to the one a store with no mark records. It
+/// opens a store that holds no mark, and refuses one that holds the mark with the database's own
+/// words, leaving it as it was: this build then opens that store again with every record in place.
+#[tokio::test]
+async fn a_release_from_before_the_mark_refuses_a_marked_store_and_changes_nothing() {
+    use kr_plugin_catalogue::db::{Db, UNMARKED_SCHEMA_VERSION};
+    let older = |home: &std::path::Path| {
+        Db::open_as_an_older_release(&home.join("catalogue"), UNMARKED_SCHEMA_VERSION)
+    };
+    let scratch = tempfile::tempdir().expect("a temporary directory");
+    let generation = adapter(scratch.path()).await;
+
+    let plain = tempfile::tempdir().expect("a temporary directory");
+    let mut unmarked = offline(plain.path());
+    let outcome = unmarked
+        .seed(&seed_bundle(&generation), environment(), budgets())
+        .await;
+    assert!(outcome.failure.is_none(), "{}", outcome.report());
+    drop(unmarked);
+    assert!(
+        older(plain.path()).is_ok(),
+        "the control: that release opens a store that holds no mark"
+    );
+
+    let marked = tempfile::tempdir().expect("a temporary directory");
+    let mut catalogue = offline(marked.path());
+    let bundle = seed_bundle_trusting(
+        &generation,
+        support::tester_trust_of(&generation.root_bytes_highest()),
+    );
+    let outcome = catalogue.seed(&bundle, environment(), budgets()).await;
+    assert!(outcome.failure.is_none(), "{}", outcome.report());
+    let before = records(&catalogue);
+    drop(catalogue);
+
+    let said = older(marked.path())
+        .expect_err("a release from before the mark does not open a store that holds it")
+        .to_string();
+    assert!(
+        said.contains("records format 3") && said.contains("reads formats 0 to 2"),
+        "the refusal names the format the store records and the formats the release reads: {said}"
+    );
+    assert_eq!(recorded_format(marked.path()), 3, "the format is as it was");
+    let reopened = offline(marked.path());
+    assert_eq!(records(&reopened), before, "every record is as it was");
+    assert!(
+        reopened
+            .is_tester_enrolment(&seeded_record(&reopened).0)
+            .expect("records")
+    );
+    assert!(installed(&reopened).is_some(), "the installation is kept");
+}
+
 /// A build that has not been given a tester set trusts no tester root: nothing compiled here names
 /// one, with the feature or without it.
 #[test]
