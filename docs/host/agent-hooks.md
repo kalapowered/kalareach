@@ -73,9 +73,10 @@ elements as described below, and nothing else.
 This host writes elements only for a path that an installed release's store accepts as the stable
 path of `kr`. A build that runs outside a store writes none, and says so. Before it writes, it
 checks that the program, and every folder above it up to the person's home or the root, can be
-written by the person alone: no group or other write bit, and no owner but the person or the
-superuser. The line runs inside every tool call of the person's agent, so a program that another
-account could replace is not named. The path holds only letters, digits and `/ . _ + @ -` and the
+written by the person alone: no group or other write bit, no owner but the person or the
+superuser, and no access list. It does not check the person's home folder or the folders that a
+link's hops pass. The line runs inside every tool call of the person's agent, so a program that
+another account could replace is not named. The path holds only letters, digits and `/ . _ + @ -` and the
 space, so a shell reads each character as itself.
 
 ## What stays as it is
@@ -86,9 +87,12 @@ access mode, byte for byte. An element is added at the end of its event's array,
 separation the array's last element has. A file this host creates is readable by its owner only.
 
 Just before it replaces the file, this host reads the file again through a handle that refuses a
-link and compares it with the text it edited, and the file's identity, owner and access mode too.
-If the agent or the person saved the file in between, nothing is written: this host reads and plans
-again, three times at most, and then writes nothing and says so. A file that this host made is
+link and compares it with the text it edited, and the file's identity, owner and access mode too. It
+runs the same access check as at the first read, and looks at the path once more by its identity
+directly before the replacement. If the agent or the person saved the file in between, nothing is
+written: this host reads and plans again, three times at most, and then writes nothing and says so.
+One limit stays: a save of the same file by another program in the instant of this host's write can
+be lost, and this host writes only when a person runs `kr skill install` or `kr setup`. A file that this host made is
 deleted only when its bytes are still exactly what was read and nothing but the host's own elements
 was in it.
 
@@ -123,8 +127,8 @@ that an array the person emptied or deleted and this host added back still goes 
 - A later release finds an older element by its recorded digest and replaces it in place. This is
   the version step of the elements: it replaces nothing that is not recorded.
 - An element of an event that this release no longer hooks is taken out by the next installation
-  when it is unchanged, and named when the person changed it. `kr skill status` reports it until
-  then.
+  when it is unchanged. An element that the person changed stays until the person removes it, and
+  `kr skill status` reports it for as long as it stands.
 - Before it plans, an installation resolves what an installation that stopped left: a note whose
   element stands in the file is adopted with the members it made; a note whose element does not is
   dropped. A stop between the write and the record therefore never leaves a second element.
@@ -134,8 +138,9 @@ that an array the person emptied or deleted and this host added back still goes 
 Every refusal of the hook layer stops the hooks alone. The skill's files and the server entry are
 written as on a computer where no hook is asked for. No hook element is written, changed or removed;
 the reason stands in the install's `unresolved` list and in the status, in words about the hooks:
-what was not written, why, and that the phone then hears nothing of this agent's waits. A status
-never reads complete without the hooks.
+what was not written, why, and that the phone then hears nothing of this agent's waits where no
+element of this host stands. Where earlier elements stand, the words say that they stand and keep
+running and that none is changed or added. A status never reads complete without the hooks.
 
 - the settings file is a link, is not a regular file, is larger than 4 MiB or cannot be read;
 - the file starts with a byte order mark, or carries an access control list or another owner that a
@@ -149,8 +154,13 @@ never reads complete without the hooks.
 - the path of `kr` is not an absolute stable path, or another account could replace it;
 - the file changed under this host on each of three tries.
 
-A removal follows the same rule: it removes the rest, removes each recorded unchanged element and
-names each element that stays.
+A folder or a file of the hooks that this account cannot write, or an access refusal while the file
+is read, compared or replaced, is a refusal of the same kind and never ends the whole command. A
+removal follows the same rule: it removes the rest, removes each recorded unchanged element and
+names each element that stays, with the path of its file. This host keeps no record of an element
+that stays, so a later installation does not know that it wrote it: remove it by hand. The next
+steps that are the person's own, such as trusting Codex's hooks, are listed apart from what is
+unresolved, and an installation that has only those is finished.
 
 ## What the elements let an account do
 
