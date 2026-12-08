@@ -133,10 +133,6 @@ struct World {
 
 impl World {
     fn new() -> Self {
-        assert!(
-            std::env::var_os("TMPDIR").is_some(),
-            "a case that starts a kr runs with TMPDIR set"
-        );
         let host = TempHost::create();
         let root = host.root().to_path_buf();
         let world = Self {
@@ -261,7 +257,6 @@ impl World {
             // account can write, and a program outside the tree is not looked at.
             .env("KR_TESTING_WRITERS_TOP", self.host.root())
             .env("KR_TESTING_LOGIN_FOLDER", &self.logind)
-            .env("TMPDIR", std::env::var_os("TMPDIR").expect("TMPDIR is set"))
             .env(
                 kr_ipc::paths::RUNTIME_DIR_VARIABLE,
                 self.host.paths().runtime_root(),
@@ -270,6 +265,11 @@ impl World {
                 kr_ipc::paths::STATE_DIR_VARIABLE,
                 self.host.paths().state_root(),
             );
+        // The started `kr` gets the temporary folder this test program has, and none where this
+        // program has none (a hosted runner's temporary folder is `/tmp` itself).
+        if let Some(temporary) = std::env::var_os("TMPDIR") {
+            command.env("TMPDIR", temporary);
+        }
         for (name, value) in extra {
             command.env(name, value);
         }
