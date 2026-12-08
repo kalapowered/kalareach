@@ -323,19 +323,45 @@
  * Above a software keyboard the sheet rests on the keyboard's top edge, by the measure the phone
  * keeps (`--keyboard`, less what the platform has panned the page by), and is no taller than what is
  * left above it: the answer field and "Send answer" stay in view while a person types.
+ *
+ * Where that room is short, what gives way is, in this order: the body that scrolls (down to
+ * nothing), the foot (down to its first answer, whole), the header (down to the row of the close
+ * control). An answer is never cut by the sheet's edge.
  */
 .sheet:has(.nu-sheet) {
   --nu-lift: max(0px, calc(var(--keyboard, 0px) - var(--pan, 0px)));
-  /* What is left of the screen for the sheet: the foot's share is measured against it. */
-  --nu-room: min(88vh, 88dvh, calc(100dvh - var(--nu-lift) - 3rem));
+  /* What is left of the screen for the sheet: the foot's share is measured against it. The gap under
+     the top edge is in the bars' unit: a gap in the text's own unit would take the screen at the
+     largest size. */
+  --nu-room: min(88vh, 88dvh, calc(100dvh - var(--nu-lift) - var(--safe-top, 0px) - var(--gap-3)));
+  /* The foot's least: its padding and border, and one whole answer: a target high, or as high as the
+     words of an answer that wraps, which at the larger sizes take two lines. */
+  --nu-first: calc(
+    35px + max(max(54px, var(--target)), calc(18px + clamp(1, var(--text-scale, 1), 2) * 1.4 * var(--text-body)))
+  );
+  /* The grip, and the header's least: the row that holds the close control. */
+  --nu-top: calc(21px + 16px + var(--target) + 1px);
+  /* The body keeps two fingers of room above its own padding where the room allows it after the
+     header's least and the foot's first answer, so that the foot gives way before the request does;
+     where the room is short it gives way first. */
+  --nu-floor: max(
+    0px,
+    min(calc(2 * var(--target) + 48px), calc(var(--nu-room) - var(--nu-top) - var(--nu-first)))
+  );
   inset-block-end: var(--nu-lift);
   max-height: var(--nu-room);
 }
 
-/* The body that scrolls keeps two fingers of room above its own padding, so that the foot gives way
-   before the request does. */
 .sheet:has(.nu-sheet) > .dialog-body {
-  min-block-size: calc(2 * var(--target) + 48px);
+  min-block-size: var(--nu-floor);
+}
+
+/* The header gives way last, to the row of the close control: what its words lose is cut at the
+   header's edge, and the control stays whole. */
+.sheet:has(.nu-sheet) > .dialog-header {
+  flex-shrink: 0.001;
+  min-block-size: calc(16px + var(--target) + 1px);
+  overflow: hidden;
 }
 
 /*
@@ -354,6 +380,11 @@
   padding: 0;
 }
 
+/* Where answers stand in it, the foot is never less than its first answer, whole. */
+.dialog-footer:has(> .nu-foot > .nu-foot-answers:not(:empty)) {
+  min-block-size: var(--nu-first);
+}
+
 .nu-foot {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -362,7 +393,7 @@
   inline-size: 100%;
   min-inline-size: 0;
   min-block-size: 0;
-  max-block-size: calc(var(--nu-room) / 2);
+  max-block-size: max(calc(var(--nu-room) / 2), var(--nu-first));
   padding: 17px 24px;
   overflow-y: auto;
   overscroll-behavior: contain;
