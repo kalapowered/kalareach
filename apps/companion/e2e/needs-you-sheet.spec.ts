@@ -405,6 +405,121 @@ for (const scale of [1, 1.5, LARGEST]) {
 
 // An approval's sheet never has the state: with the keyboard variable set its head, its safety
 // sentence and its pair stand as they do with no keyboard.
+/**
+ * The line of the typed field that holds the caret, as the case knows it by construction (`index`, the
+ * line counted from the field's first), and the body's visible box, with the field's own scroll counted.
+ */
+const caretAt = (page: Page, index: number) =>
+  page.evaluate((line) => {
+    const field = document.querySelector<HTMLTextAreaElement>('.question-sheet textarea')
+    const body = document.querySelector<HTMLElement>('.sheet > .dialog-body')
+    if (field === null || body === null) throw new Error('the page draws no field or body')
+    const style = getComputedStyle(field)
+    const height = Number.parseFloat(style.lineHeight) || Number.parseFloat(style.fontSize) * 1.2
+    const where = field.getBoundingClientRect()
+    const top =
+      where.top + Number.parseFloat(style.borderTopWidth) + Number.parseFloat(style.paddingTop) + line * height - field.scrollTop
+    const view = body.getBoundingClientRect()
+    return { line: { top, bottom: top + height }, body: { top: view.top, bottom: view.bottom } }
+  }, index)
+
+/** Opens a question's field on a screen 320 by 568 with a keyboard up, the focus in the field. */
+async function questionFieldUp(page: Page): Promise<void> {
+  await openSheet(page, { width: 320, height: 568 }, 'attention.pending_input')
+  await expect(page.getByTestId('question').first()).toBeVisible()
+  await page.getByRole('radio', { name: 'Something else' }).last().check()
+  const field = page.getByLabel('What you would say instead')
+  await expect(field).toBeVisible()
+  await page.evaluate(() => {
+    document.documentElement.style.setProperty('--keyboard', '270px')
+  })
+  await expect(page.getByTestId('needs-you-sheet')).toHaveAttribute('data-keyboard', 'up')
+  await field.focus()
+}
+
+test("the caret's line is the line of the whole text when the caret stands inside a word that wraps", async ({ page }) => {
+  await questionFieldUp(page)
+  // A word that does not fit the line before it wraps whole, though a part of it would fit: the text up
+  // to a caret inside the word then ends on a line that the caret is not on. The case finds the least
+  // filler that wraps the word, and puts the caret two characters from the word's end.
+  const made = await page.evaluate(() => {
+    const field = document.querySelector<HTMLTextAreaElement>('.question-sheet textarea')
+    if (field === null) throw new Error('the page draws no field')
+    const style = getComputedStyle(field)
+    const height = Number.parseFloat(style.lineHeight) || Number.parseFloat(style.fontSize) * 1.2
+    const padding = Number.parseFloat(style.paddingTop) || 0
+    const mirror = document.createElement('div')
+    for (const name of ['font-family', 'font-size', 'font-weight', 'font-style', 'letter-spacing', 'word-spacing', 'line-height', 'padding-top', 'padding-right', 'padding-bottom', 'padding-left']) {
+      mirror.style.setProperty(name, style.getPropertyValue(name))
+    }
+    mirror.style.cssText += `;position:absolute;visibility:hidden;left:-9999px;top:0;box-sizing:border-box;width:${String(field.clientWidth)}px;white-space:pre-wrap;overflow-wrap:break-word`
+    document.body.append(mirror)
+    const lineOf = (text: string, at: number): number => {
+      mirror.textContent = text
+      const node = mirror.firstChild
+      if (node === null) throw new Error('the mirror holds no text')
+      const range = document.createRange()
+      range.setStart(node, at)
+      range.setEnd(node, at + 1)
+      const rect = range.getClientRects()[0]
+      if (rect === undefined) throw new Error('the character has no rectangle')
+      return Math.floor((rect.top + rect.height / 2 - mirror.getBoundingClientRect().top - padding) / height)
+    }
+    const word = 'internationalization'
+    let found: { text: string; caret: number; line: number } | null = null
+    for (let filler = 1; filler < 120 && found === null; filler += 1) {
+      const text = `${'x'.repeat(filler)} ${word}`
+      if (lineOf(text, filler + 1) === 1 && lineOf(text, 0) === 0) {
+        const caret = text.length - 2
+        found = { text, caret, line: lineOf(text, caret) }
+      }
+    }
+    mirror.remove()
+    return found
+  })
+  if (made === null) throw new Error('no filler makes the word wrap')
+  expect(made.line, 'the caret stands on the second line of the whole text').toBe(1)
+  await page.getByLabel('What you would say instead').fill(made.text)
+  // The body is read from its start, so that the caret's line has to be revealed; then the caret moves
+  // inside the word, a change of the selection alone.
+  await page.evaluate((caret) => {
+    const body = document.querySelector<HTMLElement>('.sheet > .dialog-body')
+    if (body !== null) body.scrollTop = 0
+    document.querySelector<HTMLTextAreaElement>('.question-sheet textarea')?.setSelectionRange(caret, caret)
+  }, made.caret)
+  await expect
+    .poll(
+      async () => {
+        const now = await caretAt(page, made.line)
+        return now.line.top >= now.body.top - 0.5 && now.line.bottom <= now.body.bottom + 0.5
+      },
+      { message: "the caret's line, the second of the field, lies whole inside the body's visible box" }
+    )
+    .toBe(true)
+})
+
+test("the caret's line is revealed on a later line of a field of several lines", async ({ page }) => {
+  await questionFieldUp(page)
+  const lines = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight']
+  await page.getByLabel('What you would say instead').fill(lines.join('\n'))
+  // The caret at the start of 'six', the sixth line: a change of the selection alone, with no input.
+  const caret = lines.slice(0, 5).join('\n').length + 1
+  await page.evaluate((at) => {
+    const body = document.querySelector<HTMLElement>('.sheet > .dialog-body')
+    if (body !== null) body.scrollTop = 0
+    document.querySelector<HTMLTextAreaElement>('.question-sheet textarea')?.setSelectionRange(at, at)
+  }, caret)
+  await expect
+    .poll(
+      async () => {
+        const now = await caretAt(page, 5)
+        return now.line.top >= now.body.top - 0.5 && now.line.bottom <= now.body.bottom + 0.5
+      },
+      { message: "the caret's line, the sixth of the field, lies whole inside the body's visible box" }
+    )
+    .toBe(true)
+})
+
 test("the sheet of an approval is the same with the keyboard's measure set", async ({ page }) => {
   await openSheet(page, { width: 390, height: 844 }, 'attention.pending_approval')
   await expect(page.getByTestId('approval')).toBeVisible()
