@@ -822,8 +822,19 @@ for (const phone of PHONES) {
           await expect(control).toBeFocused()
           await page.keyboard.press('Enter')
         } else {
-          // A finger on the page does not move the focus from the field: only the press events come.
-          const touch = { pointerId: 7, isPrimary: true, pointerType: 'touch', button: 0 }
+          // A finger on the page does not move the focus from the field: only the press events come, and a finger
+          // has a point: the centre of the control, where it goes down and where it lifts.
+          const box = await control.boundingBox()
+          expect(box, 'the control has a box').not.toBeNull()
+          if (box === null) return
+          const touch = {
+            pointerId: 7,
+            isPrimary: true,
+            pointerType: 'touch',
+            button: 0,
+            clientX: box.x + box.width / 2,
+            clientY: box.y + box.height / 2
+          }
           await control.dispatchEvent('pointerdown', touch)
           await page.waitForTimeout(LONG_PRESS_MS)
           await expect(dialog, 'the sheet while the finger is down').toHaveCount(0)
