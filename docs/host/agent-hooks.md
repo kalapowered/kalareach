@@ -112,8 +112,9 @@ element has changed, or if more than one element equals the recorded one, nothin
 that event, the others are removed, and the removal names each element that stays with its reason.
 `kr skill status` lists the removal in the order the removal uses.
 
-A host uninstall does not run this removal yet. It leaves the elements, and until the uninstall part
-runs it each line ends with status 0 at its event.
+Stopping the host or removing its programs does not run this removal: `kr skill remove` does, and
+[remove.md](remove.md) puts it before `kr host stop`. An element that stays after the programs are
+gone calls a program that is missing, and each line still ends with status 0 at its event.
 
 ## Finding its own elements again
 
