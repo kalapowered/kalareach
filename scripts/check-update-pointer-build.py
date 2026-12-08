@@ -308,7 +308,8 @@ def check_doctor(path):
     """The document that the installed program's `kr --json doctor` wrote says that the build holds an
     update pointer: it holds exactly one check named `update-check`, and that check's sentence is not
     the one that says this build holds none. Every arm of the doctor's check after the first is read
-    only when the build holds a pointer, so any other sentence, whatever its status, says that it does."""
+    only when the build holds a pointer, so any other sentence, whatever its status, says that it does,
+    but an empty one, which the doctor never writes and which is refused."""
     raw = read_bytes(path, LARGEST_DOCUMENT)
     if len(raw) > LARGEST_DOCUMENT:
         raise Refused(f"{path} is larger than {LARGEST_DOCUMENT} bytes")
@@ -326,6 +327,8 @@ def check_doctor(path):
     detail = found[0].get("detail")
     if not isinstance(detail, str):
         raise Refused(f"the check {DOCTOR_CHECK} in {path} has no sentence")
+    if not detail.strip():
+        raise Refused(f"the check {DOCTOR_CHECK} in {path} has an empty sentence, which the doctor never writes")
     if detail == NO_POINTER_SENTENCE:
         raise Refused(f"the installed program's doctor says: {detail} (the check {DOCTOR_CHECK}, status {found[0].get('status')!r})")
 
@@ -866,6 +869,8 @@ def case_a_doctor_document_of_a_build_with_no_pointer_is_refused(scratch):
         ("no such check", doctor_text("ok", SAID_NOT_TOLD, ("startup-definition",)), "holds 0 checks"),
         ("the check twice", doctor_text("ok", SAID_NOT_TOLD, (DOCTOR_CHECK, DOCTOR_CHECK)), "holds 2 checks"),
         ("no sentence", json.dumps({"doctor": {"checks": [{"id": DOCTOR_CHECK, "status": "ok"}]}}), "has no sentence"),
+        ("an empty sentence", doctor_text("ok", ""), "has an empty sentence"),
+        ("a sentence of white space", doctor_text("ok", " \t "), "has an empty sentence"),
         ("no checks", json.dumps({"doctor": {}}), "no list of checks"),
         ("not a document", json.dumps([]), "no list of checks"),
         ("empty", "", "not JSON"),
