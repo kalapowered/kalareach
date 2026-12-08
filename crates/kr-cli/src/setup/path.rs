@@ -216,7 +216,8 @@ pub enum Held {
     Yes,
     /// The file holds a whole block between setup's marks that is not the block for this
     /// directory. Setup writes nothing over it; the words name both directories, where the block
-    /// names one, and the one line to change.
+    /// names one, and the one line to change. A block for this directory whose line ends were
+    /// changed is here too, and the words say so.
     Another(Shown),
 }
 
@@ -254,6 +255,19 @@ fn find_block(bytes: &[u8], block: &str) -> Vec<(usize, usize)> {
     found
 }
 
+/// `bytes` without the carriage return that ends a line: one that is followed by a line feed, or
+/// that is the last byte.
+fn without_carriage_returns(bytes: &[u8]) -> Vec<u8> {
+    bytes
+        .iter()
+        .enumerate()
+        .filter(|(index, byte)| {
+            !(**byte == b'\r' && bytes.get(index + 1).is_none_or(|next| *next == b'\n'))
+        })
+        .map(|(_, byte)| *byte)
+        .collect()
+}
+
 /// What `bytes`, the content of `profile`, say of the block for `directory`: no block, the block of
 /// this directory, or a whole block that is another one.
 ///
@@ -277,6 +291,17 @@ pub fn holds(bytes: &[u8], profile: &Profile, directory: &Path) -> Result<Held, 
     let block = expected(profile, directory)?;
     if find_block(bytes, &block).len() == 1 {
         return Ok(Held::Yes);
+    }
+    // The block is whole but its lines end in a carriage return and a line feed, as an editor
+    // makes them: it names this directory, so the words must not set it against itself.
+    if find_block(&without_carriage_returns(bytes), &block).len() == 1 {
+        return Ok(Held::Another(shown!(
+            "{} holds setup's block for {}, but the line ends of the block were changed: set the \
+             line ends of the block's lines back to a line feed alone, or take the block out, then \
+             run setup again",
+            Shown::root(&profile.file),
+            Shown::root(directory)
+        )));
     }
     // The marks stand in order, but what they hold is not this directory's block.
     let inside: Vec<&[u8]> = bytes
