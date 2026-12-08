@@ -400,9 +400,17 @@ fn work(entry: Entry, deadline: Instant) {
     let Ok(running) = kr_ipc::install::this_process_without_waiting() else {
         return;
     };
-    // A copy that no store has admitted yet is the first command's to admit, and this is not one.
+    // A copy in a package manager's prefix never sends, admitted or not: its first command is the
+    // one that admits it, and this is not that command. A hook's line names the store's own
+    // path, which the installer writes. The directory that the release read is the place that
+    // decides: nothing reads the place again, so nothing waits.
     #[cfg(unix)]
-    if matches!(running, Running::Loose { .. }) && crate::update::admit::unadmitted().is_some() {
+    if let Running::Loose { directory } = &running
+        && directory
+            .parent()
+            .and_then(crate::update::admit::installer_of)
+            .is_some()
+    {
         return;
     }
     let named = match entry {
