@@ -12,11 +12,18 @@
 //! Nothing the agent wrote travels in it, and nothing is kept: the command writes no file, logs no
 //! input and starts no process.
 //!
-//! The command answers within [`DEADLINE`], counted from its first line, whatever is slow: the
-//! release hold, the input, the lookup of the worker, the connection and the call. A thread of its
-//! own ends the process at the deadline, so nothing that blocks, a read, a write or a lock, can
-//! hold the end. Every way the command ends, a missed deadline, a failure and a panic included,
-//! prints the one answer, [`NEUTRAL`], and exits with its status.
+//! On the plain line, the program's path, then `agent`, `hook` and the hook's own options, which is
+//! the one form that the host's installer writes, the command answers within [`DEADLINE`], counted
+//! from its first line, whatever is slow: the release hold, the input, the lookup of the worker,
+//! the connection and the call. A thread of its own ends the process at the deadline, so nothing
+//! that blocks, a read, a write or a lock, can hold the end. On that line every way the command
+//! ends, a missed deadline, a failure and a panic included, gives status 0, an empty error stream
+//! and the one answer, [`NEUTRAL`], or no output where no thread can bound a write.
+//!
+//! A line that reaches the parser first, with a word before `agent` such as `--json`, has no such
+//! contract. It can wait at the release hold, admit a package manager's copy and hand over to it,
+//! end with status 2 on a bad agent name, which one agent reads as an answer that blocks, and lose
+//! the answer at a full output.
 //!
 //! Without a `KR_SESSION` that parses, the command opens nothing, reads nothing and connects to
 //! nothing: it ends at once with the one answer. With one, it holds its release, reads the event and
