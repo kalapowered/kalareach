@@ -241,9 +241,16 @@ pub trait Surface {
     /// Asks a yes or no question, and gives the answer. `default_yes` is the answer a bare return
     /// gives.
     fn confirm(&self, question: &Shown, default_yes: bool) -> bool;
-    /// Runs one command of this program that only reads, and waits for it, within a bound. The
-    /// command's input is closed, its output is captured and its errors are dropped.
-    fn invoke(&self, call: &Call) -> Ran;
+    /// Runs one command of this program that only reads, and waits for it, within the bound that
+    /// every command has. The command's input is closed, its output is captured and its errors are
+    /// dropped.
+    fn invoke(&self, call: &Call) -> Ran {
+        self.invoke_within(call, super::COMMAND_BOUND)
+    }
+    /// Runs one command as [`Surface::invoke`] does, and ends it at `bound` where that is sooner
+    /// than the bound that every command has: a step that must end by a time of its own gives each
+    /// read the time that is left.
+    fn invoke_within(&self, call: &Call, bound: Duration) -> Ran;
     /// Runs one command of this program that changes something, and waits for it, within a bound.
     /// Its own summary lines go to the terminal as the command writes them. Says whether it ended
     /// with success.
@@ -1221,11 +1228,16 @@ fn account(host: &Host, plan: &Plan, surface: &dyn Surface, record: &Record) -> 
 
 /// Reads how the sign-in stands every [`SIGN_IN_LOOK`], until it is signed in, ended without an
 /// account, or [`SIGN_IN_WAIT`] has passed on the surface's clock. An answer that cannot be read is
-/// no end: the wait goes on to its bound, and ends there as a sign-in that is not finished.
+/// no end: the wait goes on to its bound, and ends there as a sign-in that is not finished. The
+/// bound is tested before each read, and a read gets only the time that is left.
 fn wait_for_sign_in(surface: &dyn Surface) -> Outcome {
     let started = surface.now();
+    let left = || SIGN_IN_WAIT.saturating_sub(surface.now().saturating_duration_since(started));
     loop {
-        match standing(&surface.invoke(&Call::AccountShow)) {
+        if left().is_zero() {
+            return not_finished();
+        }
+        match standing(&surface.invoke_within(&Call::AccountShow, left())) {
             Standing::SignedIn => {
                 surface.say(&Shown::said(
                     "   signed in; `kr account show` names the account",
@@ -1238,10 +1250,7 @@ fn wait_for_sign_in(surface: &dyn Surface) -> Outcome {
             }
             Standing::Waiting | Standing::Finishing | Standing::Silent | Standing::Unread => {}
         }
-        if surface.now().saturating_duration_since(started) >= SIGN_IN_WAIT {
-            return not_finished();
-        }
-        surface.wait(SIGN_IN_LOOK);
+        surface.wait(SIGN_IN_LOOK.min(left()));
     }
 }
 
