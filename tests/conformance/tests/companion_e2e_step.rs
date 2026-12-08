@@ -27,7 +27,7 @@ const UNIT_FILES: &str = "apps/companion/test/**";
 const UNIT_PACKAGES: [&str; 3] = ["apps/companion", "packages/protocol", "packages/plugin-sdk"];
 /// What a macOS run says of a keyed TypeScript test that no step it executed covers, whether the
 /// test is an end-to-end test or a unit test whose step stands in another part of the run.
-const MACOS_REASON: &str = "this macOS run executed no step that covers this test: the unit tests of a TypeScript package run in the part of a macOS run that holds their step, and the companion's end-to-end tests run in the Linux report; the landing workflow's companion job runs them on Linux and on macOS";
+const MACOS_REASON: &str = "this macOS run executed no step that covers this test: the unit tests of a TypeScript package run in the part of a macOS run that holds their step, and the companion's end-to-end tests run in the Linux report; the landing workflow's companion-e2e job runs them on Linux and on macOS";
 const WINDOWS_REASON: &str = "the TypeScript suites are qualified on Linux and macOS";
 
 fn repository() -> PathBuf {
