@@ -543,8 +543,8 @@ pub(crate) fn failure_words(failure: Option<&CapabilityChecksFailure>) -> Shown 
     match failure {
         Some(CapabilityChecksFailure::NoSession) => shown!(
             "No session of the kind this host creates is running. The checks run inside a \
-             session's own worker, which is the place an agent runs, so start a session and \
-             run them again."
+             session's own worker, which is the place an agent runs, so start a session with \
+             `kr` and run them again."
         ),
         Some(CapabilityChecksFailure::WorkerRefused) => shown!(
             "The session's worker answered with an error: it was already performing a run, \
@@ -1031,6 +1031,14 @@ mod tests {
             panic!("the run that ended was not reported");
         };
         assert_eq!(checks, current);
+    }
+
+    /// A host with no session of the kind the checks run in tells the person which command starts
+    /// one.
+    #[test]
+    fn the_words_for_no_session_name_the_command_that_starts_one() {
+        let words = failure_words(Some(&CapabilityChecksFailure::NoSession)).to_string();
+        assert!(words.contains("start a session with `kr`"), "{words}");
     }
 
     /// A run the host refused to begin ended in its first answer, and that failure is what the
