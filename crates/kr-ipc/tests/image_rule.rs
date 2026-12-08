@@ -82,10 +82,14 @@ const TEST_FEATURES: [&str; 5] = [
 
 /// The features of the host's crates that are not for tests, as `(crate, feature)`: each adds code
 /// or a dependency to the crate and none is a seam a test acts through.
-const PRODUCT_FEATURES: [(&str, &str); 3] = [
+const PRODUCT_FEATURES: [(&str, &str); 4] = [
     ("kr-client", "terminal"),
     ("kr-flush", "sqlite"),
     ("kr-term", "conformance"),
+    // A feature of the product for a tester cut alone: it compiles the tester set's root keys. A
+    // production build never sets it and no member of the workspace does; it is no seam a test
+    // acts through.
+    ("kr-plugin-catalogue", "tester-trust"),
 ];
 
 /// One token of a source, as far as this reading needs to tell them apart.
