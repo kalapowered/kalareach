@@ -14,9 +14,10 @@ fails when
   * a shard ran no case,
   * a record holds a case that the whole list does not,
   * the whole list is absent, cannot be read, holds no case or holds one case twice,
-  * a record holds a case that is no pass: one that failed or timed out, one that passed only on a
-    retry, or one that did not run (skipped, with no skip by the test itself, which is what a run
-    that stopped or was interrupted leaves; see `trouble`).
+  * a record holds a case that is no pass: one that failed, ran over its time limit or passed
+    although it is marked as known to fail, one that passed only on a retry, or one that did not
+    run (skipped, with no skip by the test itself, which is what a run that stopped or was
+    interrupted leaves; see `trouble`).
 
 A case is its project, its file and the sequence of its titles (the describe blocks and the test),
 kept as a sequence, so that a title that holds any separator cannot make two cases one. A shard
@@ -82,7 +83,8 @@ def trouble(status, expected):
     `status` is the outcome that the report gives the case over all its results, and `expected` the
     report's `expectedStatus` of it, the result that the case was meant to end in:
       expected    it ended as meant (also a case meant to fail that did);
-      unexpected  a result other than the expected one: the case failed or timed out;
+      unexpected  a result other than the expected one: the case failed, ran over its time limit, or
+                  passed although it is marked as known to fail;
       flaky       a retry gave it a result other than the one before;
       skipped     with an expected status of skipped, the test skipped itself (`test.skip`), which
                   is no fault; with any other expected status, the case did not run, because the
@@ -99,7 +101,7 @@ def trouble(status, expected):
 
 # What each case of a record that is no pass is called in the output.
 TROUBLE = {
-    "failed": "ended in failure, with a result other than the expected one (a failure or a timeout)",
+    "failed": "ended in a result other than the expected one: a failure, a time limit, or a pass of a case marked as known to fail",
     "flaky": "ended in a result other than the one before it, on a retry",
     "not run": "did not run: skipped, with no skip by the test itself (the run stopped or was interrupted)",
 }
@@ -463,7 +465,7 @@ def a_failed_case_fails_the_check():
         lay_division(directory, rows_of(["unexpected"]))
         status, out = run(directory)
         expect(case, status == 1, f"a record with a case that failed passed with {status}: {out}")
-        expect(case, "::error::shard 1/4: 1 case(s) ended in failure" in out, f"the failed case is not named as failed: {out}")
+        expect(case, "::error::shard 1/4: 1 case(s) ended in a result other than the expected one" in out, f"the failed case is not named as failed: {out}")
         expect(case, "chromium | first.spec.ts | a group > one" in out, f"the failed case is not shown: {out}")
         expect(
             case,
