@@ -757,4 +757,96 @@ mod tests {
             "login"
         ]));
     }
+
+    /// The documents that setup's cases give to their stand-in for `kr host network --json` are
+    /// what this command writes. For each state of the relay setting that setup tells apart (no
+    /// relay named, the account's own service, another service), the `network` member that this
+    /// file's function makes from a configuration is the fixture's, and the other members the
+    /// fixture holds are the ones a plain show gives for that configuration. The two members that
+    /// name the environment (`environment_id` and `document`) are in no fixture: no configuration
+    /// makes them, and setup reads neither.
+    #[test]
+    fn the_fixture_documents_of_the_relay_setting_are_what_the_command_writes() {
+        use kr_client::services::account::ACCOUNT_ORIGIN;
+        use kr_protocol::scalars::Nullable;
+
+        let origin = |text: &str| Nullable(Some(text.to_owned()));
+
+        // What a join of the account's service writes: the service's own address in the relay's
+        // place and in the two other places that join selects.
+        let mut account = ConfigurationDocument::empty();
+        account.revision = 1;
+        account.network.enabled = Nullable(Some(true));
+        account.authority.origin = origin(ACCOUNT_ORIGIN);
+        account.mailbox.origin = origin(ACCOUNT_ORIGIN);
+        account.relay.origin = origin(ACCOUNT_ORIGIN);
+
+        let mut another = ConfigurationDocument::empty();
+        another.revision = 1;
+        another.network.enabled = Nullable(Some(true));
+        another.relay.origin = origin("https://relay.example");
+
+        let none = ConfigurationDocument::empty();
+
+        for (name, text, document) in [
+            (
+                "account_relay",
+                include_str!("../tests/fixtures/network_show/account_relay.json"),
+                &account,
+            ),
+            (
+                "no_relay",
+                include_str!("../tests/fixtures/network_show/no_relay.json"),
+                &none,
+            ),
+            (
+                "another_relay",
+                include_str!("../tests/fixtures/network_show/another_relay.json"),
+                &another,
+            ),
+        ] {
+            let fixture: serde_json::Value =
+                serde_json::from_str(text).expect("the fixture is a document");
+            assert_eq!(
+                fixture["network"],
+                selection_document(document).json(),
+                "{name}: the network member is what the command writes"
+            );
+            assert_eq!(fixture["ok"], serde_json::json!(true), "{name}: ok");
+            assert_eq!(
+                fixture["changed"],
+                serde_json::json!(false),
+                "{name}: changed"
+            );
+            assert_eq!(
+                fixture["revision"],
+                serde_json::json!(document.revision),
+                "{name}: the revision of the document"
+            );
+            let mut members = fixture
+                .as_object()
+                .expect("the fixture is an object")
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>();
+            members.sort_unstable();
+            assert_eq!(
+                members,
+                ["changed", "network", "ok", "revision"],
+                "{name}: the members that no environment decides"
+            );
+        }
+
+        // An origin that is the empty text is not null: the command says it by its class and
+        // length, which is no address and not the account's, so the reader takes it for a service
+        // other than the account's.
+        let mut empty = ConfigurationDocument::empty();
+        empty.relay.origin = origin("");
+        let written = selection_document(&empty).json();
+        let said = written["relay.origin"]
+            .as_str()
+            .expect("an empty origin is said as text, not as null");
+        assert!(!said.is_empty());
+        assert_ne!(said, ACCOUNT_ORIGIN);
+    }
 }
