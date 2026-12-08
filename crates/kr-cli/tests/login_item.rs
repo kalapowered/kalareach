@@ -2560,7 +2560,7 @@ mod written {
 
     #[test]
     fn the_rule_of_the_check_takes_the_trusted_group_as_an_argument_of_the_platform() {
-        use kr_cli::writers::{ADMIN_GROUP, Seen, trouble};
+        use kr_cli::writers::{ADMIN_GROUP, Seen, Trouble, trouble};
 
         assert_eq!(ADMIN_GROUP, 80, "the administrators' group of a Mac");
         let me = kr_ipc::paths::current_uid();
@@ -2576,20 +2576,20 @@ mod written {
         assert_eq!(trouble(&seen(me, 80, 0o40775), me, admin), None);
         assert_eq!(
             trouble(&seen(me, 80, 0o40775), me, None),
-            Some("can be written by a group")
+            Some(Trouble::Group)
         );
         // Another group, or any account, or another account's folder, is refused either way.
         assert_eq!(
             trouble(&seen(me, 20, 0o40775), me, admin),
-            Some("can be written by a group")
+            Some(Trouble::Group)
         );
         assert_eq!(
             trouble(&seen(me, 80, 0o40777), me, admin),
-            Some("can be written by any account")
+            Some(Trouble::AnyAccount)
         );
         assert_eq!(
             trouble(&seen(me + 1, 80, 0o40775), me, admin),
-            Some("belongs to another account")
+            Some(Trouble::AnotherAccount)
         );
         // The superuser's own folder, and a folder nobody else can write, pass.
         assert_eq!(trouble(&seen(0, 80, 0o40775), me, admin), None);
