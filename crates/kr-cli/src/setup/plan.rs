@@ -150,7 +150,7 @@ impl Step {
                 "Runs `kr host terminal-profile install` for each supported terminal program you have: each new window becomes a session."
             }
             Self::Account => {
-                "Runs `kr account sign-in`, so that your phone reaches this computer away from your home network. You can skip it."
+                "Runs `kr account sign-in`, so that your phone reaches this computer from another network. You can skip it."
             }
             Self::Pair => {
                 "Shows how to get the phone app, waits for Enter, then runs `kr pair`: the pairing code and the value to compare."
@@ -269,7 +269,7 @@ pub fn account_later(results: &[(Step, Outcome)]) -> Option<Shown> {
         }
         match outcome {
             Outcome::Skipped | Outcome::Declined | Outcome::Pending(_) => Some(Shown::said(
-                "To use your phone away from your home network, run `kr account sign-in`.",
+                "To use your phone from another network, run `kr account sign-in`.",
             )),
             Outcome::Blocked(words) => Some(words.clone()),
             _ => None,
