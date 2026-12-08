@@ -2221,7 +2221,10 @@ test.describe("the phone's room for its terminal", () => {
       }, { message: what })
       .toMatch(/^shown (\d+)×(\d+), told \1×\2$/)
     const seen = await shownAndTold(page)
-    expect(seen?.shown.rows ?? 0, what).toBeGreaterThanOrEqual(rows)
+    // With a keyboard up the host's statement keeps its one line, and the terminal gives that line up:
+    // one row fewer where the statement stands.
+    const statement = what.includes('keyboard up') && (await page.locator('.ms-thin-statement:visible').count()) > 0
+    expect(seen?.shown.rows ?? 0, what).toBeGreaterThanOrEqual(statement ? rows - 1 : rows)
     expect(seen?.told, what).not.toContainEqual({ columns: 80, rows: 24 })
   }
 
@@ -2287,7 +2290,14 @@ test.describe("the phone's room for its terminal", () => {
           await expectRoom(page, FLOOR, 'on a page the keyboard made shorter')
           // Whole to the pixel: WebKit can leave a scrolled box's last fraction of a pixel out.
           const lowest = mode === 'control' ? page.getByLabel('Type to the program') : page.getByRole('group', { name: 'Terminal keys' })
-          expect(await hiddenPart(lowest)).toBeLessThanOrEqual(1)
+          // Where the statement stands, the lowest control follows by the statement's own height.
+          const taken = await page.evaluate(() => {
+            const thin = document.querySelector('.ms-thin')
+            if (thin === null || thin.querySelector('.ms-thin-statement') === null) return 0
+            const gap = parseFloat(getComputedStyle(thin.parentElement as Element).rowGap) || 0
+            return thin.getBoundingClientRect().height + gap
+          })
+          expect(await hiddenPart(lowest)).toBeLessThanOrEqual(1 + taken)
         })
       }
     }
