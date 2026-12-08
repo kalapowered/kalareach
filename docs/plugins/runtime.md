@@ -1166,7 +1166,8 @@ record that names the enrolment it made the value `tester`, in the commit that e
 the catalogue's stored format from 2 to 3 in the same transaction. Every other enrolment keeps today's
 value, and a store with no mark stays at format 2. The code that reads the mark is in every build. A release from before the
 mark refuses a catalogue at format 3 with the catalogue's own refusal and changes nothing in it; the
-person's sessions and pairings stay. The record stays when its enrolment is removed, so what came
+person's sessions and pairings stay. A catalogue at format 3 has no way back to an older release,
+only an update to a later one. The record stays when its enrolment is removed, so what came
 through that enrolment stays left out; only a change of root deletes it.
 
 **What a build leaves out.** A build does not honour the mark where it knows no tester set, where

@@ -482,3 +482,22 @@ pub(crate) fn refusal(what: &str) -> CatalogueError {
         detail: format!("{what} is refused: {REFUSAL}"),
     }
 }
+
+#[cfg(all(test, feature = "tester-trust"))]
+mod tests {
+    use super::compiled;
+
+    /// A cut that compiles tester keys compiles the pin of the packages they may sign with them: a
+    /// set with keys and no packages refuses every tester package. This holds while no key is
+    /// compiled, and fails the day a cut adds keys without the pin.
+    #[test]
+    fn a_compiled_tester_set_with_keys_names_the_packages_its_root_may_sign() {
+        if let Some(set) = compiled() {
+            assert!(!set.keys().is_empty());
+            assert!(
+                !set.pin().packages().is_empty(),
+                "the compiled keys come with the compiled pin"
+            );
+        }
+    }
+}
