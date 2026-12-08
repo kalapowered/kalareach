@@ -242,11 +242,12 @@ fails that system's check when no shard ran it, and the other system's check doe
 case is its project, its file and the sequence of its titles. The script fails when a case of the
 whole list ran in no shard or in two, when a shard's record is absent, unreadable or empty, when a
 record holds a case that the list does not, and when the list is absent from shard 1's artifact,
-cannot be read, holds no case or holds one case twice. It also fails
-for a case of a record that is no pass, by Playwright's own fields: the outcome `unexpected` (a
-failure or a timeout), the outcome `flaky`, and the outcome `skipped` with an expected status other
-than `skipped`, which is a case that did not run because the run stopped or was interrupted; a case
-that the test skips itself has the expected status `skipped` and is no fault. The gate's
+cannot be read, holds no case or holds one case twice. It also fails for a case of a record that is
+no pass, by Playwright's own fields: the outcome `unexpected` (a failure, a time limit, or a pass of
+a case that is marked as known to fail), the outcome `flaky`, and the outcome `skipped` with an
+expected status other than `skipped`, which is a case that did not run because the run stopped or
+was interrupted; a case that the test skips itself has the expected status `skipped` and is no
+fault. The gate's
 configuration allows no retry, so a flaky case cannot occur and that line is a guard. The script
 prints each shard's counts of passed, failed, skipped and flaky cases and their sum. No count of
 cases stands in a file, because the list is made in every run. A shard that is run again keeps its
