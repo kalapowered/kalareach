@@ -789,6 +789,8 @@
   inset-inline: 0;
   inset-block-end: 100%;
   display: grid;
+  /* One column as wide as the tray: the row of keys scrolls sideways inside it and never widens it past the window. */
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--gap-2);
   /* The smaller of its own limit and the room above the dock (written by the dock), so that it lies whole in the window. */
   max-block-size: min(60dvh, calc(var(--tray-room, 100dvh) - var(--gap-1)));

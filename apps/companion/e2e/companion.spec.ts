@@ -1975,8 +1975,10 @@ test.describe('how the host presents a raw view', () => {
           if (line !== undefined) tray.scrollTop += line.top - (tray.getBoundingClientRect().top + tray.clientTop)
         }
         const count = lines().length
-        const rect = (box: DOMRect | undefined) =>
-          box === undefined ? null : { top: Math.round(box.top), bottom: Math.round(box.bottom) }
+        const rect = (box: DOMRect | undefined): string =>
+          box === undefined
+            ? 'none'
+            : `y${String(Math.round(box.top))}-${String(Math.round(box.bottom))} x${String(Math.round(box.left))}-${String(Math.round(box.right))}`
         const start = tray.scrollTop
         const startBox = tray.getBoundingClientRect()
         const first = rect(lines()[0])
@@ -2000,18 +2002,22 @@ test.describe('how the host presents a raw view', () => {
           firstWhole,
           together,
           trayInWindow: startBox.top >= -0.5 && startBox.bottom <= window.innerHeight + 0.5,
-          numbers: `window ${String(window.innerWidth)}x${String(window.innerHeight)}, tray ${String(Math.round(startBox.top))} to ${String(Math.round(startBox.bottom))}, scrolls ${tray.scrollHeight > tray.clientHeight ? 'yes' : 'no'} (${String(tray.scrollHeight)} in ${String(tray.clientHeight)}), at ${String(Math.round(start))}, first line ${JSON.stringify(first)}, last line ${JSON.stringify(last)}`
+          // No part of the tray runs sideways: its text is whole, and the tray has no sideways scroll to reach it.
+          noSideways: tray.scrollWidth <= tray.clientWidth + 1,
+          // Short, with the rectangles first: the step that runs this case prints each message cut at 190 characters.
+          numbers: `tray y${String(Math.round(startBox.top))}-${String(Math.round(startBox.bottom))} x${String(Math.round(startBox.left))}-${String(Math.round(startBox.right))} in ${String(window.innerWidth)}x${String(window.innerHeight)}; first ${first}; last ${last}; at ${String(Math.round(start))} of ${String(tray.scrollHeight)} in ${String(tray.clientHeight)}; across ${String(tray.scrollWidth)} in ${String(tray.clientWidth)}`
         }
       })
       console.log(`TRAY ${test.info().project.name}, ${String(width)}x${String(height)}, ${size.percent}: ${held.numbers}, first line whole after the press ${String(held.firstWhole)}, all lines whole after the press ${String(held.together)}, unreached ${JSON.stringify(held.unreached)}`)
       expect(held.cut, 'elements of the tray that cut or hold the sentence on one line').toEqual([])
-      expect(held.trayInWindow, `the tray lies whole in the window: ${held.numbers}`).toBe(true)
-      expect(held.unreached, `lines of the sentence that the tray's scroll does not bring into the tray and the window (of ${String(held.lines)}): ${held.numbers}`).toEqual([])
-      expect(held.firstWhole, `right after the press the first line of the sentence is whole in the tray: ${held.numbers}`).toBe(true)
-      expect(held.together, `a sentence that is not taller than the tray lies whole in it right after the press: ${held.numbers}`).not.toBe(false)
+      expect(held.trayInWindow, `${held.numbers}: the tray lies whole in the window`).toBe(true)
+      expect(held.noSideways, `${held.numbers}: nothing of the tray runs sideways`).toBe(true)
+      expect(held.unreached, `${held.numbers}: lines of ${String(held.lines)} that the tray's scroll does not bring into view`).toEqual([])
+      expect(held.firstWhole, `${held.numbers}: right after the press the first line is whole in the tray`).toBe(true)
+      expect(held.together, `${held.numbers}: a sentence that is not taller than the tray lies whole in it right after the press`).not.toBe(false)
       // The ordinary text at 390 points holds the sentence in the tray whole, in one view, with no scroll of a finger.
       if (width === 390 && size.percent === '100%') {
-        expect(held.together, `the sentence fits the tray at this size: ${held.numbers}`).toBe(true)
+        expect(held.together, `${held.numbers}: the sentence fits the tray at this size`).toBe(true)
       }
       if (width === 320 && size.percent === '312%') {
         await page.screenshot({ path: shotFor(`terminal-presentation-tray-08.02-phone-${String(width)}-largest`) })
