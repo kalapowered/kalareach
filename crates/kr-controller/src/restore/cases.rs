@@ -157,9 +157,18 @@ fn seams(probe: &Arc<FakeProbe>, clock: &Arc<TestClock>) -> Seams {
     Seams {
         root: false,
         probe: Arc::clone(probe) as Arc<dyn Probe>,
+        store: Arc::new(SystemStore),
         clock: Arc::clone(clock) as Arc<dyn Clock>,
         most_threads: 4,
         read_bound_ms: READ_BOUND_MS,
+    }
+}
+
+/// The seams of a list whose bytes go to a stand-in store.
+fn seams_on(store: &Arc<RecordingStore>, probe: &Arc<FakeProbe>, clock: &Arc<TestClock>) -> Seams {
+    Seams {
+        store: Arc::clone(store) as Arc<dyn Store>,
+        ..seams(probe, clock)
     }
 }
 
@@ -174,8 +183,108 @@ fn settled(restore: &Restore) {
     panic!("a look at a folder did not end");
 }
 
+/// Waits, to a bound, until the writer has written every change made so far, so that the case
+/// reads the file as the list stands.
+fn written(restore: &Restore) {
+    wait_for(restore.settled());
+}
+
+/// Runs `future` to its end on a runtime of its own, and fails at a bound.
+fn wait_for(future: impl std::future::Future<Output = ()>) {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .expect("a runtime")
+        .block_on(async {
+            let settled = tokio::time::timeout(Duration::from_secs(20), future).await;
+            assert!(settled.is_ok(), "the writer did not settle");
+        });
+}
+
 fn entries(restore: &Restore) -> Vec<Entry> {
-    restore.lock().list.entries.clone()
+    restore.shared.lock().list.entries.clone()
+}
+
+/// A store that records each write, and holds each at a gate while the case says so.
+struct RecordingStore {
+    gate: Arc<Gate>,
+    seen: Mutex<Seen>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct Seen {
+    started: usize,
+    ended: Vec<Vec<u8>>,
+}
+
+impl RecordingStore {
+    /// A store whose writes stand at a closed gate until the case opens it.
+    fn held() -> Arc<Self> {
+        Arc::new(Self {
+            gate: Gate::closed(),
+            seen: Mutex::new(Seen::default()),
+            changed: Condvar::new(),
+        })
+    }
+
+    /// A store whose writes return at once.
+    fn open() -> Arc<Self> {
+        let store = Self::held();
+        store.gate.release();
+        store
+    }
+
+    /// Waits, to a bound, until `count` writes have begun.
+    fn wait_started(&self, count: usize) {
+        let seen = self.seen.lock().expect("the store");
+        let (seen, _) = self
+            .changed
+            .wait_timeout_while(seen, Duration::from_secs(20), |seen| seen.started < count)
+            .expect("the store");
+        assert!(seen.started >= count, "the write did not begin");
+    }
+
+    fn started(&self) -> usize {
+        self.seen.lock().expect("the store").started
+    }
+
+    /// The lists whose writes have ended, in the order they ended.
+    fn lists(&self) -> Vec<List> {
+        self.seen
+            .lock()
+            .expect("the store")
+            .ended
+            .iter()
+            .map(|bytes| List::parse(bytes).expect("a list this host wrote"))
+            .collect()
+    }
+}
+
+impl Store for RecordingStore {
+    fn write(&self, _path: &Path, bytes: &[u8]) -> Result<(), String> {
+        {
+            self.seen.lock().expect("the store").started += 1;
+            self.changed.notify_all();
+        }
+        self.gate.wait();
+        self.seen
+            .lock()
+            .expect("the store")
+            .ended
+            .push(bytes.to_vec());
+        self.changed.notify_all();
+        Ok(())
+    }
+}
+
+/// Opens a gate when it goes out of scope, so that a case that fails leaves no writer held.
+struct Releases(Arc<Gate>);
+
+impl Drop for Releases {
+    fn drop(&mut self) {
+        self.0.release();
+    }
 }
 
 fn entry(id: u8, order: u64, state: State) -> Entry {
@@ -228,6 +337,7 @@ fn a_created_session_is_listed_with_the_folder_it_started_in() {
     assert!(listed.windows(2).all(|pair| pair[0].order < pair[1].order));
 
     // What is on disk is what a daemon that starts again reads.
+    written(&restore);
     let again = Restore::open(path, seams(&probe, &clock));
     assert_eq!(entries(&again), listed);
     assert_eq!(again.notice(), None);
@@ -246,6 +356,7 @@ fn the_superuser_writes_no_list() {
     let account = Arc::new(Restore::open(normal.clone(), seams(&probe, &clock)));
     account.created(session(1), Some("/work"));
     settled(&account);
+    written(&account);
     assert!(normal.exists(), "control: an account's list is written");
 
     let mut as_root = seams(&probe, &clock);
@@ -255,6 +366,7 @@ fn the_superuser_writes_no_list() {
     settled(&superuser);
     superuser.begin_boot(&boot(1), &BTreeSet::new());
     superuser.closed(session(2), ClosureReason::RootExit, 5);
+    written(&superuser);
     assert!(!root.exists(), "the superuser's daemon writes no list");
 }
 
@@ -381,6 +493,7 @@ fn a_requested_close_removes_the_entry_at_once_and_another_close_keeps_it_for_te
     // A daemon that started after the ten minutes were up did not run through them: the entry
     // stays for the next boot to offer.
     restore.closed(session(3), ClosureReason::WorkerCrash, clock.now_ms());
+    written(&restore);
     clock.advance(GRACE_MS * 3);
     let later = Restore::open(path, seams(&probe, &clock));
     later.sweep();
@@ -675,4 +788,154 @@ fn a_look_that_answers_after_its_bound_leaves_the_entry_without_a_folder() {
     let listed = entries(&restore);
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].folder, None, "a late answer is not taken");
+}
+
+#[test]
+fn a_write_that_the_disk_holds_delays_no_path_that_changes_the_list() {
+    let (probe, clock) = (Arc::new(FakeProbe::default()), TestClock::at(1_000));
+    let store = RecordingStore::held();
+    let _frees = Releases(Arc::clone(&store.gate));
+    let restore = Arc::new(Restore::open(
+        PathBuf::from("unused"),
+        seams_on(&store, &probe, &clock),
+    ));
+    let (done, finished) = std::sync::mpsc::channel();
+    let paths = {
+        let restore = Arc::clone(&restore);
+        std::thread::spawn(move || {
+            restore.created(session(1), Some("relative/dir"));
+            restore.closed(session(1), ClosureReason::RootExit, 700);
+            restore.created(session(2), Some("relative/dir"));
+            restore.begin_boot(&boot(1), &BTreeSet::new());
+            restore.sweep();
+            restore.closed(session(2), ClosureReason::CloseRequested, 800);
+            let _ = done.send(());
+        })
+    };
+    let returned = finished.recv_timeout(Duration::from_secs(5)).is_ok();
+    store.gate.release();
+    paths.join().expect("the case's thread");
+    assert!(
+        returned,
+        "a create, a close, the start's freeze and the sweep returned while a write was held"
+    );
+
+    // Once the disk answers, the file holds the list as the last of those left it.
+    written(&restore);
+    let lists = store.lists();
+    let last = lists.last().expect("a write ended");
+    assert_eq!(last.boot, Some(boot(1)));
+    assert_eq!(
+        last.entries.len(),
+        1,
+        "the close that was asked for took session 2 off"
+    );
+    assert_eq!(last.entries[0].session_id, session(1));
+    assert_eq!(last.entries[0].closed_at_ms, Some(700));
+}
+
+#[test]
+fn a_later_snapshot_is_written_last_and_one_it_overtook_is_never_written() {
+    let (probe, clock) = (Arc::new(FakeProbe::default()), TestClock::at(1_000));
+    let store = RecordingStore::held();
+    let _frees = Releases(Arc::clone(&store.gate));
+    let restore = Restore::open(PathBuf::from("unused"), seams_on(&store, &probe, &clock));
+
+    // The writer takes the first snapshot and stands at the gate; the next two wait behind it.
+    restore.created(session(1), Some("relative/dir"));
+    store.wait_started(1);
+    restore.created(session(2), Some("relative/dir"));
+    restore.closed(session(1), ClosureReason::RootExit, 700);
+    store.gate.release();
+    written(&restore);
+
+    let lists = store.lists();
+    assert_eq!(
+        lists.len(),
+        2,
+        "the snapshot that a newer one overtook was never written"
+    );
+    assert_eq!(
+        lists[0].entries.len(),
+        1,
+        "control: the write that was under way is the first snapshot's"
+    );
+    assert_eq!(lists[1].entries.len(), 2);
+    assert_eq!(
+        lists[1].entries[0].closed_at_ms,
+        Some(700),
+        "the newest snapshot is the last one written"
+    );
+}
+
+#[test]
+fn nothing_that_a_thread_of_a_dropped_list_changes_reaches_the_file() {
+    let (probe, clock) = (Arc::new(FakeProbe::default()), TestClock::at(1_000));
+    let store = RecordingStore::open();
+    let restore = Restore::open(PathBuf::from("unused"), seams_on(&store, &probe, &clock));
+    restore.created(session(1), Some("relative/dir"));
+    written(&restore);
+    assert_eq!(
+        store.lists().len(),
+        1,
+        "control: a change made before the drop is written"
+    );
+
+    // A look that outlives the list holds what the list shares, and asks for a snapshot.
+    let stale = Arc::clone(&restore.shared);
+    drop(restore);
+    let before = store.started();
+    stale.fill(session(1), Some(saved("/work", VOLUME_A, 7)));
+    wait_for(stale.outbox.settled());
+
+    assert!(
+        stale.lock().list.entries[0].folder.is_some(),
+        "control: the late look changed the list in memory"
+    );
+    assert_eq!(
+        store.started(),
+        before,
+        "no write reaches the file after the list is dropped"
+    );
+}
+
+#[test]
+fn a_drop_waits_for_a_write_the_disk_holds_then_flushes_the_newest_snapshot_and_ends() {
+    let (probe, clock) = (Arc::new(FakeProbe::default()), TestClock::at(1_000));
+    let store = RecordingStore::held();
+    let _frees = Releases(Arc::clone(&store.gate));
+    let restore = Restore::open(PathBuf::from("unused"), seams_on(&store, &probe, &clock));
+    restore.created(session(1), Some("relative/dir"));
+    store.wait_started(1);
+    restore.closed(session(1), ClosureReason::RootExit, 700);
+
+    let outbox = Arc::clone(&restore.shared.outbox);
+    let (done, dropped) = std::sync::mpsc::channel();
+    let dropper = std::thread::spawn(move || {
+        drop(restore);
+        let _ = done.send(());
+    });
+    assert!(
+        outbox.wait_stopped(Duration::from_secs(5)),
+        "the drop stopped the writer's intake"
+    );
+    // A drop that did not wait would have returned by now; this wait can only end early.
+    assert!(
+        dropped.recv_timeout(Duration::from_millis(200)).is_err(),
+        "the drop waits for the write that the disk holds"
+    );
+    store.gate.release();
+    assert!(
+        dropped.recv_timeout(Duration::from_secs(10)).is_ok(),
+        "and returns once the disk answers"
+    );
+    dropper.join().expect("the case's thread");
+
+    let lists = store.lists();
+    assert_eq!(
+        lists.len(),
+        2,
+        "the write that was held, and the newest snapshot that the drop flushed"
+    );
+    assert_eq!(lists[1].entries[0].closed_at_ms, Some(700));
 }

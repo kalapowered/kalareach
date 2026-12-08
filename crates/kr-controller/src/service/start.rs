@@ -260,6 +260,13 @@ impl Controller {
         self.descriptions.apply_settings(settings);
     }
 
+    /// Waits until the restore list's file holds every change made so far, for a suite that reads
+    /// the file while the daemon runs. Nothing in the daemon waits for the file.
+    #[cfg(feature = "testing")]
+    pub async fn restore_settled(&self) {
+        self.restore.settled().await;
+    }
+
     /// Where the description process is, what it is told, which profiles it may choose from, and
     /// the clock and conditions the host reads: the shipped ones, unless a test placed others.
     fn description_placement(&self, state_dir: &std::path::Path) -> crate::describe::Placement {

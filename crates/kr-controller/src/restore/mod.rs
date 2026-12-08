@@ -28,8 +28,18 @@
 //! reader, with every field named, and written by a durable replacement. A file that fails the
 //! reader or the layout is not used: the daemon starts with an empty list and keeps the reason in
 //! [`Restore::notice`].
+//!
+//! **No call that changes the list waits for the disk.** A change is made in memory, and a snapshot
+//! of the whole list goes to one writer thread that the list owns (see the outbox): the snapshot is
+//! taken under the list's lock and written outside it, and a snapshot that a newer one overtakes
+//! before the writer takes it is skipped. The writer ends when the list is dropped, after it has
+//! written the newest snapshot, and a change made after that reaches no file. The one read of the
+//! file, at [`Restore::open`], stays on the start path: one owner-checked read of a file of at most
+//! about 4.5 million bytes in the state directory, the same read that the host's boot file beside it
+//! has. It waits as long as that directory's disk does.
 
 mod folder;
+mod outbox;
 mod record;
 
 #[cfg(test)]
@@ -46,7 +56,10 @@ use kr_protocol::session::ClosureReason;
 use kr_worker::privacy::KeptExplicitly;
 
 pub use folder::{Answer, Asked, Look, Probe, SystemProbe, Threads};
+pub use outbox::{Store, SystemStore};
 pub use record::{Entry, Folder, List, MAX_ENTRIES, MAX_PATH_BYTES, State};
+
+use outbox::Outbox;
 
 /// The name of the list's file in the state directory.
 pub const RESTORE_FILE: &str = "restore";
@@ -91,6 +104,8 @@ pub struct Seams {
     pub root: bool,
     /// The file system and its mounts.
     pub probe: Arc<dyn Probe>,
+    /// Where the list's bytes are written.
+    pub store: Arc<dyn Store>,
     /// The time.
     pub clock: Arc<dyn Clock>,
     /// The bound on the threads that looks at folders hold.
@@ -106,6 +121,7 @@ impl Seams {
         Self {
             root: running_as_root(),
             probe: Arc::new(SystemProbe),
+            store: Arc::new(SystemStore),
             clock: Arc::new(WallClock),
             most_threads: MOST_THREADS,
             read_bound_ms: READ_BOUND_MS,
@@ -148,22 +164,37 @@ pub fn kept() -> Vec<KeptExplicitly> {
 }
 
 /// The restore list of one environment.
+///
+/// The daemon holds the one handle. Dropping it ends the list's writer, so a daemon that is
+/// dropped has written its last before its singleton lock goes; what a thread of a look still holds
+/// changes memory only.
 pub struct Restore {
-    path: PathBuf,
-    root: bool,
     probe: Arc<dyn Probe>,
-    clock: Arc<dyn Clock>,
     threads: Threads,
     read_bound_ms: u64,
+    shared: Arc<Shared>,
+    /// The writer's thread, which the drop ends.
+    writer: Option<std::thread::JoinHandle<()>>,
+}
+
+/// What a thread that outlives a call holds: the list in memory and the way to the writer. It
+/// writes no file itself.
+struct Shared {
+    root: bool,
+    clock: Arc<dyn Clock>,
     /// When this daemon started: an entry that fell due before it was never seen to fall due by a
     /// daemon that ran, and stays.
     started_ms: u64,
     inner: Mutex<Inner>,
+    outbox: Arc<Outbox>,
 }
 
 struct Inner {
     list: List,
-    notice: Option<String>,
+    /// Why the file was not used at the start, where it was not.
+    refused: Option<String>,
+    /// Whether the last entry that was wanted found the list full.
+    full: bool,
     /// Closures that arrived before their session was on the list: a session whose shell ended
     /// between the worker's report and the entry. The entry takes the closure when it is made.
     early: BTreeMap<SessionId, (ClosureReason, u64)>,
@@ -177,7 +208,7 @@ impl Restore {
     /// Opens the list at `path`, or an empty list where there is none or it cannot be used.
     #[must_use]
     pub fn open(path: PathBuf, seams: Seams) -> Self {
-        let (list, notice) = if seams.root {
+        let (list, refused) = if seams.root {
             (List::empty(), None)
         } else {
             match kr_ipc::paths::read_owner_only_file(&path, record::FILE_LIMIT) {
@@ -195,47 +226,50 @@ impl Restore {
                 ),
             }
         };
+        let outbox = Arc::new(Outbox::new(path, seams.store));
+        // The superuser's host writes no list, so it has no writer.
+        let writer = if seams.root {
+            None
+        } else {
+            start_writer(&outbox)
+        };
         Self {
-            path,
-            root: seams.root,
             probe: seams.probe,
-            started_ms: seams.clock.now_ms(),
-            clock: seams.clock,
             threads: Threads::new(seams.most_threads),
             read_bound_ms: seams.read_bound_ms,
-            inner: Mutex::new(Inner {
-                list,
-                notice,
-                early: BTreeMap::new(),
+            shared: Arc::new(Shared {
+                root: seams.root,
+                started_ms: seams.clock.now_ms(),
+                clock: seams.clock,
+                inner: Mutex::new(Inner {
+                    list,
+                    refused,
+                    full: false,
+                    early: BTreeMap::new(),
+                }),
+                outbox,
             }),
+            writer,
         }
     }
 
-    fn lock(&self) -> MutexGuard<'_, Inner> {
-        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Writes the list. A write that fails keeps the list in memory and says so in the notice.
-    fn save(&self, inner: &mut Inner) {
-        if self.root {
-            return;
-        }
-        let written = inner
-            .list
-            .encode()
-            .and_then(|bytes| {
-                kr_ipc::paths::write_owner_only_file(&self.path, &bytes)
-                    .map_err(|error| error.to_string())
-            })
-            .err();
-        inner.notice = written.map(|reason| format!("the restore list was not written: {reason}"));
-    }
-
-    /// Why the list is empty or stale, where it is: a file that could not be used at the start, or
-    /// a write that failed since.
+    /// Why the list is empty or stale, where it is: a file that could not be used at the start, a
+    /// list that has no room, or a write that failed since.
     #[must_use]
     pub fn notice(&self) -> Option<String> {
-        self.lock().notice.clone()
+        let inner = self.shared.lock();
+        inner
+            .refused
+            .clone()
+            .or_else(|| inner.full.then(|| "the restore list is full".to_owned()))
+            .or_else(|| self.shared.outbox.failure())
+    }
+
+    /// Waits until the file holds every change made so far, or a newer one: for the suites that
+    /// read it. The daemon never calls it.
+    #[cfg(any(test, feature = "testing"))]
+    pub async fn settled(&self) {
+        self.shared.outbox.settled().await;
     }
 
     /// How many threads that look at folders are alive now.
@@ -249,10 +283,10 @@ impl Restore {
     /// `requested` is the folder the create asked for: none means the worker's own default, the
     /// root folder. The entry is on the list when this returns; its folder follows from a thread of
     /// the list's own.
-    pub fn created(self: &Arc<Self>, session_id: SessionId, requested: Option<&str>) {
+    pub fn created(&self, session_id: SessionId, requested: Option<&str>) {
         let requested = requested.unwrap_or("/");
         {
-            let mut inner = self.lock();
+            let mut inner = self.shared.lock();
             if inner
                 .list
                 .entries
@@ -266,9 +300,10 @@ impl Restore {
                 return;
             }
             if inner.list.entries.len() >= MAX_ENTRIES && !make_room(&mut inner.list) {
-                inner.notice = Some("the restore list is full".to_owned());
+                inner.full = true;
                 return;
             }
+            inner.full = false;
             let order = inner.list.next_order;
             inner.list.next_order = order.saturating_add(1);
             inner.list.entries.push(Entry {
@@ -279,7 +314,7 @@ impl Restore {
                 state: State::Listed,
                 offered_at_ms: None,
             });
-            self.save(&mut inner);
+            self.shared.snapshot(&mut inner);
         }
         if !record::path_is_kept(requested) {
             return;
@@ -287,31 +322,24 @@ impl Restore {
         let Some(place) = self.threads.take() else {
             return;
         };
-        let (me, path, began) = (Arc::clone(self), requested.to_owned(), self.clock.now_ms());
+        let (shared, probe) = (Arc::clone(&self.shared), Arc::clone(&self.probe));
+        let (path, began, bound) = (
+            requested.to_owned(),
+            self.shared.clock.now_ms(),
+            self.read_bound_ms,
+        );
         // The place goes into the thread and comes back when the look returns. A thread that
-        // cannot be started drops the closure, and the place with it.
+        // cannot be started drops the closure, and the place with it. The thread changes memory
+        // only: the writer owns the file.
         let _ = std::thread::Builder::new()
             .name("kr-restore-folder".to_owned())
             .spawn(move || {
                 let _place = place;
-                let look = me.probe.look(std::path::Path::new(&path));
-                if me.clock.now_ms() <= began.saturating_add(me.read_bound_ms) {
-                    me.fill(session_id, folder_of(&look));
+                let look = probe.look(std::path::Path::new(&path));
+                if shared.clock.now_ms() <= began.saturating_add(bound) {
+                    shared.fill(session_id, folder_of(&look));
                 }
             });
-    }
-
-    fn fill(&self, session_id: SessionId, folder: Option<Folder>) {
-        let mut inner = self.lock();
-        if let Some(entry) = inner
-            .list
-            .entries
-            .iter_mut()
-            .find(|entry| entry.session_id == session_id && entry.folder.is_none())
-        {
-            entry.folder = folder;
-            self.save(&mut inner);
-        }
     }
 
     /// A session's closure has been recorded.
@@ -319,7 +347,7 @@ impl Restore {
     /// A close that a person or a client asked for takes the entry off the list at once. Any other
     /// close gives the entry the time of the close, and it leaves the list ten minutes later.
     pub fn closed(&self, session_id: SessionId, reason: ClosureReason, closed_at_ms: u64) {
-        let mut inner = self.lock();
+        let mut inner = self.shared.lock();
         let Some(position) = inner
             .list
             .entries
@@ -337,7 +365,7 @@ impl Restore {
         } else {
             inner.list.entries[position].closed_at_ms = Some(closed_at_ms);
         }
-        self.save(&mut inner);
+        self.shared.snapshot(&mut inner);
     }
 
     /// The daemon of boot `boot` has recorded the earlier boot's closures.
@@ -346,8 +374,8 @@ impl Restore {
     /// is not in `alive` is offered. A start in the boot that last used the list freezes nothing,
     /// and neither does the first start on a list no boot has used.
     pub fn begin_boot(&self, boot: &BootIdentity, alive: &BTreeSet<SessionId>) {
-        let now = self.clock.now_ms();
-        let mut inner = self.lock();
+        let now = self.shared.clock.now_ms();
+        let mut inner = self.shared.lock();
         if inner.list.boot.as_ref() == Some(boot) {
             return;
         }
@@ -360,22 +388,25 @@ impl Restore {
             }
         }
         inner.list.boot = Some(boot.clone());
-        self.save(&mut inner);
+        self.shared.snapshot(&mut inner);
     }
 
     /// The daemon of boot `boot` has recorded the earlier boot's closures: freezes the list as the
     /// offer, and from here on removes what falls due.
-    pub fn begin(self: &Arc<Self>, boot: &BootIdentity, alive: &BTreeSet<SessionId>) {
+    pub fn begin(&self, boot: &BootIdentity, alive: &BTreeSet<SessionId>) {
         self.begin_boot(boot, alive);
-        let weak = Arc::downgrade(self);
-        // Owned by the list: it ends with the list, or with the daemon's runtime.
+        let weak = Arc::downgrade(&self.shared);
+        // Owned by the list: it ends when the list is dropped, or with the daemon's runtime.
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(SWEEP_PERIOD).await;
-                let Some(restore) = weak.upgrade() else {
+                let Some(shared) = weak.upgrade() else {
                     return;
                 };
-                restore.sweep();
+                if shared.outbox.is_stopped() {
+                    return;
+                }
+                shared.sweep();
             }
         });
     }
@@ -384,30 +415,16 @@ impl Restore {
     /// for, when this daemon ran at that moment, and an offered entry seven days after it was
     /// offered.
     pub fn sweep(&self) {
-        let now = self.clock.now_ms();
-        let started = self.started_ms;
-        let mut inner = self.lock();
-        let before = inner.list.entries.len();
-        inner.list.entries.retain(|entry| match entry.state {
-            State::Listed => entry.closed_at_ms.is_none_or(|closed| {
-                let due = closed.saturating_add(GRACE_MS);
-                now < due || due < started
-            }),
-            State::Offered | State::Restored | State::Dismissed => entry
-                .offered_at_ms
-                .is_none_or(|offered| now < offered.saturating_add(OFFER_LIFE_MS)),
-        });
-        if inner.list.entries.len() != before {
-            self.save(&mut inner);
-        }
+        self.shared.sweep();
     }
 
     /// The entries that a restart closed and the person has not yet seen through, by order: those
     /// offered, and those since marked, which stay to show their result.
     #[must_use]
     pub fn offer(&self) -> Vec<Entry> {
-        let now = self.clock.now_ms();
+        let now = self.shared.clock.now_ms();
         let mut offered: Vec<Entry> = self
+            .shared
             .lock()
             .list
             .entries
@@ -428,7 +445,7 @@ impl Restore {
     /// not offered, or has been marked, is left as it is, and the answer says whether it was
     /// marked.
     pub fn mark(&self, session_id: SessionId, mark: Mark) -> bool {
-        let mut inner = self.lock();
+        let mut inner = self.shared.lock();
         let Some(entry) = inner
             .list
             .entries
@@ -441,7 +458,7 @@ impl Restore {
             Mark::Restored => State::Restored,
             Mark::Dismissed => State::Dismissed,
         };
-        self.save(&mut inner);
+        self.shared.snapshot(&mut inner);
         true
     }
 
@@ -456,6 +473,85 @@ impl Restore {
         budget: Duration,
     ) -> Vec<(SessionId, Answer)> {
         folder::check_within(&self.probe, &self.threads, asked, host_has_desktop, budget).await
+    }
+}
+
+impl Drop for Restore {
+    /// Ends the writer: it writes the newest snapshot it holds and ends, and this returns when it
+    /// has. A write that the disk holds is waited for, with no bound: the daemon's stop has none
+    /// for its last writes either, and the system ends the process at its own stop deadline.
+    fn drop(&mut self) {
+        self.shared.outbox.stop();
+        if let Some(writer) = self.writer.take() {
+            let _ = writer.join();
+        }
+    }
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Takes the list as it is, under the list's lock, and hands it to the writer. It encodes
+    /// memory and puts a snapshot in the outbox: it never waits for the disk.
+    fn snapshot(&self, inner: &mut Inner) {
+        if self.root {
+            return;
+        }
+        match inner.list.encode() {
+            Ok(bytes) => self.outbox.put(bytes),
+            Err(reason) => self.outbox.fail(&reason),
+        }
+    }
+
+    fn fill(&self, session_id: SessionId, folder: Option<Folder>) {
+        let mut inner = self.lock();
+        if let Some(entry) = inner
+            .list
+            .entries
+            .iter_mut()
+            .find(|entry| entry.session_id == session_id && entry.folder.is_none())
+        {
+            entry.folder = folder;
+            self.snapshot(&mut inner);
+        }
+    }
+
+    fn sweep(&self) {
+        let now = self.clock.now_ms();
+        let started = self.started_ms;
+        let mut inner = self.lock();
+        let before = inner.list.entries.len();
+        inner.list.entries.retain(|entry| match entry.state {
+            State::Listed => entry.closed_at_ms.is_none_or(|closed| {
+                let due = closed.saturating_add(GRACE_MS);
+                now < due || due < started
+            }),
+            State::Offered | State::Restored | State::Dismissed => entry
+                .offered_at_ms
+                .is_none_or(|offered| now < offered.saturating_add(OFFER_LIFE_MS)),
+        });
+        if inner.list.entries.len() != before {
+            self.snapshot(&mut inner);
+        }
+    }
+}
+
+/// Starts the list's one writer thread on `outbox`. A thread that cannot be started leaves a list
+/// that is kept in memory only, and says so in the notice.
+fn start_writer(outbox: &Arc<Outbox>) -> Option<std::thread::JoinHandle<()>> {
+    let writer = Arc::clone(outbox);
+    match std::thread::Builder::new()
+        .name("kr-restore-writer".to_owned())
+        .spawn(move || writer.run())
+    {
+        Ok(handle) => Some(handle),
+        Err(error) => {
+            outbox.stop();
+            outbox.fail(&error.to_string());
+            None
+        }
     }
 }
 

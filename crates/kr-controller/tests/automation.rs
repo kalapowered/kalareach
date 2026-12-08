@@ -6898,8 +6898,10 @@ async fn a_create_session_node_creates_a_session_that_outlives_its_node() {
     host.clients.abort();
 }
 
-/// The sessions on the restore list, from the file the daemon keeps it in.
-fn restore_listed(host: &Host) -> Vec<kr_protocol::ids::SessionId> {
+/// The sessions on the restore list, from the file the daemon keeps it in once the daemon's writer
+/// has written every change made so far.
+async fn restore_listed(host: &Host) -> Vec<kr_protocol::ids::SessionId> {
+    host.controller.restore_settled().await;
     let path = host
         ._temp
         .environment()
@@ -6944,7 +6946,7 @@ async fn a_workflow_nodes_session_is_not_on_the_restore_list_and_a_clients_is() 
         panic!("the node names the session it created: {receipts:?}");
     };
 
-    let listed = restore_listed(&host);
+    let listed = restore_listed(&host).await;
     assert!(
         listed.contains(&own.session.session_id),
         "a session a client created is listed: {listed:?}"
@@ -6956,7 +6958,9 @@ async fn a_workflow_nodes_session_is_not_on_the_restore_list_and_a_clients_is() 
 
     close_session(&mut control, &host, &own).await;
     assert!(
-        !restore_listed(&host).contains(&own.session.session_id),
+        !restore_listed(&host)
+            .await
+            .contains(&own.session.session_id),
         "a close that was asked for takes the session off the list at once"
     );
     host.clients.abort();

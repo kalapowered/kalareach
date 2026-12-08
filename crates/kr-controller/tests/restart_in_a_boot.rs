@@ -405,6 +405,7 @@ async fn a_start_in_a_new_boot_freezes_the_list_once_and_after_the_closures() {
 
     let settings = stopped.settings().clone();
     let host = stopped.start(settings.clone()).await;
+    host.controller().restore_settled().await;
     let after_the_closures = restore_list(&environment);
     assert_eq!(after_the_closures.boot, Some(here.clone()));
     let offered: Vec<_> = after_the_closures
@@ -445,6 +446,7 @@ async fn a_start_in_a_new_boot_freezes_the_list_once_and_after_the_closures() {
     )
     .expect("the list is written");
     let host = stopped.start(settings).await;
+    host.controller().restore_settled().await;
     let again = restore_list(&environment);
     let state_of_each: Vec<_> = again
         .entries

@@ -60,5 +60,18 @@ The file is owner-only and replaced durably. The host reads it with the owner-ch
 refuses a file that another account can read or write, a field it does not know, an over-long file
 and a path it does not keep. In each case the host starts with an empty list and says why.
 
+No change to the list waits for the disk. The host changes the list in memory, and one writer thread
+writes the newest state to the file with no lock held; a state that a newer one overtakes before the
+writer takes it is never written. When the host stops, the writer writes the newest state and ends
+before the host lets go of its environment, so a host that has stopped writes nothing more, and a
+look at a folder that finishes late changes nothing on disk.
+
+Three limits follow. The host reads the file once, when it starts: one file of at most about 4.5
+million bytes in the state directory, read the same way as the host's boot file beside it, and the
+start waits as long as that disk takes. The file can lag behind the list while the disk is slow, and
+a crash of the host loses the changes that the writer has not yet written. A stop waits for a write
+that the disk holds and has no bound of its own for it; the system ends the process at its own stop
+deadline.
+
 Privacy mode does not remove the folders. The host lists them among what it keeps, because a
 session's summary keeps the same folder.
