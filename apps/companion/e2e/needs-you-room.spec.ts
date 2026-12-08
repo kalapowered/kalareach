@@ -205,11 +205,18 @@ for (const size of [
 /**
  * Cuts one part of the block out of the room that a person sees, by a visual viewport that excludes `by`
  * pixels of it (3 where the part is to be plainly cut, a fraction either side of the 1 pixel tolerance at
- * the exact stops).
+ * the exact stops). The refusal is the first of the pair and stands at the sentence's left edge, so a cut from
+ * the left would cut the sentence with it: the sentence is moved right of the cut (a transform, which leaves
+ * every other place where it was) and the refusal is the only part that the cut takes.
  */
 async function cutOut(page: Page, part: 'sentence' | 'allow' | 'refuse', by = 3): Promise<void> {
   await page.evaluate(
     ({ which, cut }) => {
+      if (which === 'refuse') {
+        const sentence = document.querySelector<HTMLElement>('[data-testid="approval-authority"]')
+        if (sentence === null) throw new Error('the sentence is not drawn')
+        sentence.style.transform = `translateX(${String(cut + 2)}px)`
+      }
       const target =
         which === 'sentence'
           ? document.querySelector('[data-testid="approval-authority"]')
@@ -324,6 +331,9 @@ test('a question whose sheet a keyboard covers with no change of the visual view
     if (sheet === null) throw new Error('the sheet is not drawn')
     sheet.style.setProperty('inset-block-end', '0px', 'important')
   })
+  // The keyboard's measure and the sheet's new place start the time again: the press comes after it, so the
+  // room alone can refuse it.
+  await page.waitForTimeout(AFTER_THE_TIME)
   await page.getByTestId('question-send').evaluate((element) => (element as HTMLElement).click())
   await expect(refusedLine(page), 'the refused press says so').toBeVisible()
   await expect(page.getByTestId('needs-you-locked'), 'nothing was sent').toHaveCount(0)
