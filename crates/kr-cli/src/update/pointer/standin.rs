@@ -28,12 +28,32 @@ const LIFETIME: Duration = Duration::from_secs(120);
 /// How often the server looks for a connection and for its end.
 const POLL: Duration = Duration::from_millis(20);
 
+/// How long the end of the server waits for each thread of a connection, at most. A connection ends
+/// when the flag is set, or at its own read or write timeout, which is shorter.
+const CONNECTION_END: Duration = Duration::from_secs(10);
+
+/// Waits for `thread` to end for `bound` at most and gives what it returned, or nothing where it
+/// has not ended by then (it is left to end by itself).
+pub(crate) fn join_within<T>(
+    thread: std::thread::JoinHandle<T>,
+    bound: Duration,
+) -> Option<std::thread::Result<T>> {
+    let began = Instant::now();
+    while !thread.is_finished() {
+        if began.elapsed() >= bound {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    Some(thread.join())
+}
+
 pub(crate) struct Standin {
     port: u16,
     asked: Arc<Mutex<Vec<String>>>,
     replies: Arc<Mutex<Vec<(String, Reply)>>>,
     stop: Arc<AtomicBool>,
-    serving: Option<std::thread::JoinHandle<()>>,
+    serving: Option<std::thread::JoinHandle<Vec<std::thread::JoinHandle<()>>>>,
 }
 
 impl Standin {
@@ -50,6 +70,7 @@ impl Standin {
         let (seen, known, stopped) = (Arc::clone(&asked), Arc::clone(&replies), Arc::clone(&stop));
         let serving = std::thread::spawn(move || {
             let started = Instant::now();
+            let mut connections = Vec::new();
             while !stopped.load(Ordering::SeqCst) && started.elapsed() < LIFETIME {
                 let Ok((connection, _)) = listener.accept() else {
                     std::thread::sleep(POLL);
@@ -58,8 +79,11 @@ impl Standin {
                 let _ = connection.set_nonblocking(false);
                 let (seen, known, stopped) =
                     (Arc::clone(&seen), Arc::clone(&known), Arc::clone(&stopped));
-                std::thread::spawn(move || answer(connection, &seen, &known, &stopped));
+                connections.push(std::thread::spawn(move || {
+                    answer(connection, &seen, &known, &stopped);
+                }));
             }
+            connections
         });
         Self {
             port,
@@ -91,9 +115,14 @@ impl Standin {
 impl Drop for Standin {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        // The accepting thread looks at the flag every few milliseconds, ends and closes the port.
-        if let Some(serving) = self.serving.take() {
-            let _ = serving.join();
+        // The accepting thread looks at the flag every few milliseconds, ends and closes the port;
+        // it gives the threads of the connections, which end with the flag or at their timeouts.
+        if let Some(serving) = self.serving.take()
+            && let Ok(connections) = serving.join()
+        {
+            for connection in connections {
+                let _ = join_within(connection, CONNECTION_END);
+            }
         }
     }
 }
