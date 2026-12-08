@@ -3211,6 +3211,18 @@ mod tests {
                 foreign,
                 "the foreign element and every other byte stay"
             );
+            assert_eq!(
+                result.unresolved.len(),
+                1,
+                "a foreign element is refused, with one line: {:?}",
+                result.unresolved
+            );
+            assert!(
+                result.unresolved[0]
+                    .contains("and that this host did not write; remove it by hand"),
+                "the refusal says that the element is not this host's: {:?}",
+                result.unresolved
+            );
             assert_hooks_stopped_alone(tree, &result, "this host did not write");
             // A removal does not take it either, and the rest of the removal is done.
             let removed = installer.remove(&claude_params()).expect("removes");
@@ -3416,24 +3428,44 @@ mod tests {
         std::fs::write(&real, HAND_WRITTEN).expect("writes");
         std::fs::create_dir_all(tree.home().join(".claude")).expect("a directory");
         std::os::unix::fs::symlink(&real, settings(&tree)).expect("a link");
+        let real_mode = std::fs::metadata(&real)
+            .expect("the file")
+            .permissions()
+            .mode();
         let result = tree
             .installer()
             .install(&claude_params())
             .expect("the rest installs");
+        // What the installation left: the link is still a link, and the file it names has its
+        // bytes and its mode as they were.
+        assert!(
+            std::fs::symlink_metadata(settings(&tree))
+                .expect("the link")
+                .file_type()
+                .is_symlink(),
+            "the link is still a link"
+        );
+        assert_eq!(std::fs::read_to_string(&real).expect("reads"), HAND_WRITTEN);
+        assert_eq!(
+            std::fs::metadata(&real)
+                .expect("the file")
+                .permissions()
+                .mode(),
+            real_mode,
+            "the file the link names keeps its mode"
+        );
         assert_eq!(
             result.unresolved.len(),
             1,
             "a link is refused, with one line: {:?}",
             result.unresolved
         );
-        assert_eq!(std::fs::read_to_string(&real).expect("reads"), HAND_WRITTEN);
-        assert_hooks_stopped_alone(&tree, &result, "is a link");
         assert!(
-            std::fs::symlink_metadata(settings(&tree))
-                .expect("the link")
-                .file_type()
-                .is_symlink()
+            result.unresolved[0].contains("is a link, and this host does not write through a link"),
+            "the refusal says that the file is a link: {:?}",
+            result.unresolved
         );
+        assert_hooks_stopped_alone(&tree, &result, "is a link");
 
         // Invalid JSON, and JSON this host cannot edit exactly.
         for (text, why) in [
