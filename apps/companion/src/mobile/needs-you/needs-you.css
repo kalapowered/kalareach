@@ -414,7 +414,7 @@ li:has(> .nu-line) {
  * The sheet measures the block's own height against that room, less a floor of the grip, one row of the
  * head and one line of the request, and says what it found as `data-fit` on the request. 'fits': the
  * block sticks at the sheet's lower edge and the scroll goes by above it, and neither scrolls nor
- * shrinks. 'scrolls': the block is the last part of the scroll, after the request. Its box is the same
+ * shrinks. 'scrolls': the block is the last part of the scroll, after the request. Its rectangle is the same
  * in both states (the same width, padding and parts), so the measure cannot change at one size; only
  * where it stands, and the tone of the allowing answer, change.
  */
@@ -464,7 +464,7 @@ li:has(> .nu-line) {
 
 /*
  * The block that commits. It sticks at the sheet's lower edge where it fits; where it does not it is
- * the last part of the scroll. It has one box in both states.
+ * the last part of the scroll. Its rectangle is the same in both states.
  */
 .dialog-footer:has(> .nu-foot) {
   display: block;
