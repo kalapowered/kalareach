@@ -44,19 +44,22 @@ else, and these checks hold every step of that:
     host's job builds in a new, empty one). This proves that neither is a leftover or came from a
     cache; it does not prove that the build step used the file's address. (c) The address occurs in
     the program's bytes. This proves that the bytes are in the program; it does not prove that `kr`
-    reads that copy. None of the three proves which constant the program reads. The bytes beside the
-    address are not tested: a Rust string constant has no terminator, and the linker lays constants
-    one after another in an order that differs by target, so what stands beside a copy is the
-    neighbour's.
+    reads that copy. None of the three proves which constant the program reads: the library case of
+    `kr-cli` named below does, where it runs. The bytes beside the address are not tested: a Rust
+    string constant has no terminator, and the linker lays constants one after another in an order
+    that differs by target, so what stands beside a copy is the neighbour's.
   * `check --none`: a build that must hold no pointer. It decides as the cut's path does: no record
     line has a value (the variable was not set for the crate that reads it), and the program holds no
     copy of the address itself. The text of the address's folder is not refused: other constants of
     the program may hold it.
-  * `check-workflow`: the release workflow has exactly one step that runs the library case above,
-    for the Linux target alone, with the variable set from the file in that step and exported, the
-    case listed before it is run (a filter that matches no case passes) and then run alone with
-    `--exact`, and no `continue-on-error`. The check reads the step's lines and runs nothing. A step
-    taken out of the workflow, or a line of it changed, is refused.
+  * `check-workflow`: the release workflow has exactly one step that runs the library case of
+    `kr-cli`, `the_address_this_build_holds_makes_a_place_to_read_from`: for the Linux target alone,
+    with the variable that the build reads and the variable that gives the address the case expects
+    (`KR_TEST_EXPECTED_POINTER_ADDRESS`) each set from the file in that step and exported, the case
+    listed before it is run (a filter that matches no case passes) and then run alone with
+    `--exact`, and no `continue-on-error`. The case asks `locations()`, the function that `kr` reads
+    through, and holds the place it keeps to the file's line as text. The check reads the step's
+    lines and runs nothing. A step taken out of the workflow, or a line of it changed, is refused.
 
 The program is read and never run: a program whose address makes no place to read from reads nothing
 and says nothing, so a run of it would show nothing. Only Python's standard library is used and nothing
@@ -100,6 +103,8 @@ CASE_STEP = (
     "if: matrix.target == 'x86_64-unknown-linux-gnu'",
     'KR_TESTER_POINTER_ADDRESS="$(cat release/tester-channel/pointer-address)"',
     "export KR_TESTER_POINTER_ADDRESS",
+    'KR_TEST_EXPECTED_POINTER_ADDRESS="$(cat release/tester-channel/pointer-address)"',
+    "export KR_TEST_EXPECTED_POINTER_ADDRESS",
     f"case_name={CASE}",
     'cases="$(cargo test --locked -p kr-cli --lib -- --list)"',
     'grep -qx "$case_name: test" <<<"$cases"',

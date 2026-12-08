@@ -243,14 +243,18 @@ jobs:
       # The product's own case for the address a build holds: `kr` makes a place to read from out of
       # the value (`Locations::new`), and a value that makes none builds a program that reads nothing
       # and says nothing. The case runs here with the variable set from the file in this step alone,
-      # and a failure stops the release. One target runs it, since the case reads the value and no
-      # program. Each variable the case reads is set by one line of its own, so a second one is one
-      # more line. A filter that matches no case runs none and passes, so the case is listed first.
+      # together with the address the case should find, which it holds to the place that `kr` reads
+      # through (`locations()`), and a failure stops the release. One target runs it, since the case
+      # reads the value and no program. Each variable the case reads is set by one line of its own,
+      # so a second one is one more line. A filter that matches no case runs none and passes, so the
+      # case is listed first.
       - name: Make a place to read from out of the update pointer's address
         if: matrix.target == 'x86_64-unknown-linux-gnu'
         run: |
           KR_TESTER_POINTER_ADDRESS="$(cat release/tester-channel/pointer-address)"
           export KR_TESTER_POINTER_ADDRESS
+          KR_TEST_EXPECTED_POINTER_ADDRESS="$(cat release/tester-channel/pointer-address)"
+          export KR_TEST_EXPECTED_POINTER_ADDRESS
           case_name=update::pointer::tests::the_address_this_build_holds_makes_a_place_to_read_from
           cases="$(cargo test --locked -p kr-cli --lib -- --list)"
           grep -qx "$case_name: test" <<<"$cases"
