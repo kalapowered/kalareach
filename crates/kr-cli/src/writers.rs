@@ -1,11 +1,13 @@
 //! Who can change what starts by itself.
 //!
-//! A unit that the user's service manager starts at login or at boot runs a program as this user.
-//! Another account that can replace that program, or a folder above it, or the folder the unit is
-//! written into, gets its own program started as this user. [`check`] walks the path the way the
-//! system does, resolves each link on the way and looks at every folder it passes through and at
-//! the last item: each must belong to this user or to the superuser, and none may be writable by a
-//! group or by others.
+//! A unit that the user's service manager starts at login or at boot, and a login entry that a
+//! desktop session runs, start a program as this user. Another account that can replace that
+//! program, or a folder above it, or the folder the unit or entry is written into, gets its own
+//! program started as this user. [`check`] walks the path the way the system does, resolves each
+//! link on the way and looks at every folder it passes through and at the last item: each must
+//! belong to this user or to the superuser, and none may be writable by a group or by others. On a
+//! Mac the group of administrators ([`ADMIN_GROUP`]) is the one exception, since its members can
+//! already act as the superuser.
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
@@ -21,20 +23,32 @@ pub const ROOT: &str = "/";
 /// The most links one walk resolves before it gives up.
 const LINKS_AT_MOST: usize = 40;
 
+/// The group that holds the administrators of a Mac. Its members can already act as the superuser,
+/// so a folder that only this group can write is no more open than one that only the superuser
+/// can.
+pub const ADMIN_GROUP: u32 = 80;
+
 /// What the walk saw of one folder or file on the way.
-struct Seen {
-    path: PathBuf,
-    owner: u32,
-    mode: u32,
+pub struct Seen {
+    /// Where it is.
+    pub path: PathBuf,
+    /// The account number of its owner.
+    pub owner: u32,
+    /// The number of its group.
+    pub group: u32,
+    /// Its mode.
+    pub mode: u32,
 }
 
-/// Why `seen` is not safe from other accounts, where it is not.
-fn trouble(seen: &Seen, uid: u32) -> Option<&'static str> {
+/// Why `seen` is not safe from other accounts of the user `uid`, where it is not. A group that
+/// `trusted_group` names may write it; any other group may not.
+#[must_use]
+pub fn trouble(seen: &Seen, uid: u32, trusted_group: Option<u32>) -> Option<&'static str> {
     if seen.owner != uid && seen.owner != 0 {
         Some("belongs to another account")
     } else if seen.mode & 0o002 != 0 {
         Some("can be written by any account")
-    } else if seen.mode & 0o020 != 0 {
+    } else if seen.mode & 0o020 != 0 && trusted_group != Some(seen.group) {
         Some("can be written by a group")
     } else {
         None
@@ -77,6 +91,7 @@ fn walk(path: &Path) -> std::result::Result<Walk, Shown> {
     let mut seen = vec![Seen {
         path: root.to_path_buf(),
         owner: metadata.uid(),
+        group: metadata.gid(),
         mode: metadata.mode(),
     }];
     let mut resolved = root.to_path_buf();
@@ -127,6 +142,7 @@ fn walk(path: &Path) -> std::result::Result<Walk, Shown> {
         seen.push(Seen {
             path: next.clone(),
             owner: metadata.uid(),
+            group: metadata.gid(),
             mode: metadata.mode(),
         });
         resolved = next;
@@ -147,8 +163,9 @@ fn walk(path: &Path) -> std::result::Result<Walk, Shown> {
 
 /// Checks that no other account can change `path`: it, every folder above it up to `stop`, and the
 /// target of every link on the way, with the folders above each target, belong to the user `uid` or
-/// to the superuser, and none is writable by a group or by others. The folders above `stop` are
-/// left out where `path` lies inside it; a path that leaves it is checked up to the root.
+/// to the superuser, and none is writable by a group or by others. The one group that
+/// `trusted_group` names, where it names one, may write a place. The folders above `stop` are left
+/// out where `path` lies inside it; a path that leaves it is checked up to the root.
 ///
 /// A place that does not exist yet is not looked at: what is made there is the caller's own.
 ///
@@ -156,7 +173,12 @@ fn walk(path: &Path) -> std::result::Result<Walk, Shown> {
 ///
 /// Returns words that name the first place that fails, nearest to `path` first, and what is wrong
 /// with it; or what stopped the walk.
-pub fn check(path: &Path, stop: &Path, uid: u32) -> std::result::Result<(), Shown> {
+pub fn check(
+    path: &Path,
+    stop: &Path,
+    uid: u32,
+    trusted_group: Option<u32>,
+) -> std::result::Result<(), Shown> {
     let walked = walk(path)?;
     let stop = std::fs::canonicalize(stop).unwrap_or_else(|_| stop.to_path_buf());
     let inside = walked.last.starts_with(&stop);
@@ -165,7 +187,7 @@ pub fn check(path: &Path, stop: &Path, uid: u32) -> std::result::Result<(), Show
         if above_stop {
             continue;
         }
-        if let Some(why) = trouble(seen, uid) {
+        if let Some(why) = trouble(seen, uid, trusted_group) {
             return Err(shown!("{} {}", Shown::root(&seen.path), why));
         }
     }
@@ -199,20 +221,49 @@ pub fn refuse_unit(
     home: Option<&Path>,
     uid: u32,
 ) -> std::result::Result<(), Shown> {
+    refuse("unit", program, unit.parent(), home, uid, None)
+}
+
+/// Refuses to write a login entry that starts `program` where another account could change
+/// `program` or `folder`, the folder the entry is written into, with nothing written. The rule is
+/// the unit's; `trusted_group` names the one group that may write a place besides the user and the
+/// superuser, where there is one.
+///
+/// # Errors
+///
+/// Returns words that name the first place that fails and what is wrong with it.
+pub fn refuse_entry(
+    program: &Path,
+    folder: &Path,
+    home: Option<&Path>,
+    uid: u32,
+    trusted_group: Option<u32>,
+) -> std::result::Result<(), Shown> {
+    refuse("entry", program, Some(folder), home, uid, trusted_group)
+}
+
+fn refuse(
+    what: &'static str,
+    program: &Path,
+    folder: Option<&Path>,
+    home: Option<&Path>,
+    uid: u32,
+    trusted_group: Option<u32>,
+) -> std::result::Result<(), Shown> {
     let refused = |why: Shown| {
         shown!(
-            "{}: another account could change what this unit starts as you, so nothing was \
-             written",
-            why
+            "{}: another account could change what this {} starts as you, so nothing was written",
+            why,
+            what
         )
     };
     if let Some(stop) = stop_for(program, Path::new(ROOT)) {
-        check(program, &stop, uid).map_err(refused)?;
+        check(program, &stop, uid, trusted_group).map_err(refused)?;
     }
-    if let Some(folder) = unit.parent() {
+    if let Some(folder) = folder {
         let bound = home.unwrap_or_else(|| Path::new(ROOT));
         if let Some(stop) = stop_for(folder, bound) {
-            check(folder, &stop, uid).map_err(refused)?;
+            check(folder, &stop, uid, trusted_group).map_err(refused)?;
         }
     }
     Ok(())
