@@ -494,11 +494,25 @@ fn a_host_that_keeps_its_keys_in_the_keyring_gets_no_boot_start() {
         assert_eq!(opened.kind, StoreKind::Platform);
     }
     assert_eq!(recorded(&world), Some(StoreKind::Platform));
+    let state = world.host.paths().state_root().to_path_buf();
+    let (state_before, home_before) = (tree_of(&state), tree_of(&world.home));
     let done = world.kr(&["host", "startup", "--set", "service", "--boot"], &[]);
     assert!(
         !done.success,
         "a keyring host has no boot start: {}",
         done.said
+    );
+    // The refusal comes before anything is made: not a lock, not a folder, not a file.
+    assert_eq!(
+        tree_of(&state),
+        state_before,
+        "nothing was made in the state root: {}",
+        done.said
+    );
+    assert_eq!(
+        tree_of(&world.home),
+        home_before,
+        "nothing was written in the home"
     );
     assert!(world.unit().is_none(), "no unit was written");
     assert!(world.calls().is_empty(), "no outside tool was started");
@@ -508,11 +522,9 @@ fn a_host_that_keeps_its_keys_in_the_keyring_gets_no_boot_start() {
 fn a_host_whose_first_start_chose_the_directory_gets_the_install_section_and_one_enable() {
     let world = World::new();
     let _daemon = world.first_start();
-    if recorded(&world) != Some(StoreKind::FileFallback) {
-        // This machine's first start found a keyring: the boot start is refused there, as the
-        // other case shows.
-        let done = world.kr(&["host", "startup", "--set", "service", "--boot"], &[]);
-        assert!(!done.success);
+    // Where this machine's first start found a keyring, the boot start is refused, as the case above
+    // shows, and this one stands down with a notice.
+    if !chose_the_directory(&world) {
         return;
     }
     let plain = world.kr(&["host", "startup", "--set", "service"], &[]);
@@ -1078,6 +1090,14 @@ fn a_plain_choice_over_a_boot_unit_takes_the_enable_back_first() {
 fn lingering_is_read_first_and_turned_on_without_sudo_and_recorded() {
     let world = World::new();
     let done = world.kr(&["host", "linger", "--enable"], &[]);
+    // The forbidden call first: where the command asks the superuser's tool, the stand-in fails, and
+    // the command's failure would otherwise be what the case reports.
+    assert_eq!(
+        world.called("sudo"),
+        0,
+        "no call used sudo: {:?}",
+        world.calls()
+    );
     assert!(done.success, "{}", done.said);
     let calls = world.calls();
     let number = uid();
@@ -1307,11 +1327,10 @@ impl Drop for Release {
 #[test]
 fn a_program_that_keeps_the_pipe_open_does_not_hold_the_command() {
     let world = World::new();
-    let made = Command::new("/usr/bin/mkfifo")
-        .arg(world.gate())
-        .status()
-        .expect("a named pipe");
-    assert!(made.success(), "a named pipe is made");
+    let mut make = Command::new("/usr/bin/mkfifo");
+    make.arg(world.gate());
+    let made = world.bounded(make);
+    assert!(made.success, "a named pipe is made: {}", made.said);
     let _release = Release(world.gate());
     // The stand-in starts a program that keeps the answer's pipe open until the case ends. A
     // command that waited for the pipe's end would not return within the case's own bound.
@@ -1465,6 +1484,246 @@ fn lingering_is_turned_off_again_where_its_record_cannot_be_made() {
         done.said
     );
     assert_eq!(world.called("loginctl disable-linger"), 1);
+}
+
+/// The stand-in for `loginctl` of the cases that name the end an enable reached: lingering is a
+/// word in a file as before, and two files change what it does. While `@BLIND@` stands, the first
+/// answer after an enable that was carried out is neither yes nor no; while `@STUCK@` stands, a
+/// disable fails and changes nothing.
+const LOGINCTL_ENDS: &str = r#"#!/bin/sh
+echo "loginctl $*" >> "@CALLS@"
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --no-pager|--no-ask-password) shift ;;
+    *) break ;;
+  esac
+done
+case "$1" in
+  show-user)
+    case "$*" in *--property=Name*) echo kruser; exit 0 ;; esac
+    if [ -f "@BLIND@" ] && [ -f "@FRESH@" ]; then rm -f "@FRESH@"; echo "?"; exit 0; fi
+    read -r value < "@LINGER@"; echo "$value"; exit 0 ;;
+  enable-linger)
+    echo yes > "@LINGER@"; : > "@LOGIND@/kruser"; : > "@FRESH@"; exit 0 ;;
+  disable-linger)
+    if [ -f "@STUCK@" ]; then exit 1; fi
+    echo no > "@LINGER@"; rm -f "@LOGIND@/kruser"; exit 0 ;;
+  *) exit 1 ;;
+esac
+"#;
+
+/// The two files that switch the stand-in of [`LOGINCTL_ENDS`].
+struct Ends {
+    blind: PathBuf,
+    stuck: PathBuf,
+}
+
+/// Puts the stand-in of [`LOGINCTL_ENDS`] in the place of the world's `loginctl`.
+fn with_ends(world: &World) -> Ends {
+    let root = world.host.root();
+    let ends = Ends {
+        blind: root.join("linger-blind"),
+        stuck: root.join("linger-stuck"),
+    };
+    let text = LOGINCTL_ENDS
+        .replace("@CALLS@", &world.calls.display().to_string())
+        .replace("@LINGER@", &world.linger.display().to_string())
+        .replace("@LOGIND@", &world.logind.display().to_string())
+        .replace("@BLIND@", &ends.blind.display().to_string())
+        .replace("@STUCK@", &ends.stuck.display().to_string())
+        .replace("@FRESH@", &root.join("linger-fresh").display().to_string());
+    let file = world.tools.join("loginctl");
+    fs::write(&file, text).expect("a stand-in");
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).expect("a mode");
+    ends
+}
+
+/// What `kr host linger --enable --json` printed: the document, and its field `end`.
+fn end_of(done: &Done) -> (serde_json::Value, String) {
+    let document: serde_json::Value = serde_json::from_str(&done.said)
+        .unwrap_or_else(|error| panic!("the command printed a document: {error}: {}", done.said));
+    let end = document["end"].as_str().unwrap_or_default().to_owned();
+    (document, end)
+}
+
+#[test]
+fn the_document_of_an_enable_names_the_end_it_reached_where_the_system_answers_plainly() {
+    // Turned on and recorded.
+    let world = World::new();
+    let done = world.kr(&["host", "linger", "--enable", "--json"], &[]);
+    let (document, end) = end_of(&done);
+    assert!(done.success && document["ok"] == true, "{}", done.said);
+    assert_eq!(end, "turned_on_and_recorded", "{}", done.said);
+    assert!(world.marker().exists());
+
+    // On already: left alone, and not recorded.
+    let world = World::new();
+    fs::write(&world.linger, "yes\n").expect("the setting");
+    let done = world.kr(&["host", "linger", "--enable", "--json"], &[]);
+    let (document, end) = end_of(&done);
+    assert!(done.success && document["ok"] == true, "{}", done.said);
+    assert_eq!(end, "already_on_and_left_alone", "{}", done.said);
+    assert!(!world.marker().exists());
+
+    // Refused by the system: a failure, with the end beside it.
+    let world = World::new();
+    fs::write(&world.refuse, "").expect("the refusal");
+    let done = world.kr(&["host", "linger", "--enable", "--json"], &[]);
+    let (document, end) = end_of(&done);
+    assert!(!done.success && document["ok"] == false, "{}", done.said);
+    assert_eq!(end, "refused_by_the_system", "{}", done.said);
+    assert_eq!(document["linger"], "off", "{}", done.said);
+}
+
+#[test]
+fn lingering_whose_value_cannot_be_read_back_is_turned_off_again_and_the_document_says_so() {
+    let world = World::new();
+    let ends = with_ends(&world);
+    fs::write(&ends.blind, "").expect("the unreadable answer");
+    let done = world.kr(&["host", "linger", "--enable", "--json"], &[]);
+    let (document, end) = end_of(&done);
+    assert_eq!(
+        setting(&world),
+        "no",
+        "lingering is not left on where its value cannot be read back: {}",
+        done.said
+    );
+    assert!(!done.success && document["ok"] == false, "{}", done.said);
+    assert_eq!(end, "taken_back_value_unreadable", "{}", done.said);
+    assert_eq!(world.called("loginctl disable-linger"), 1);
+    assert!(!world.marker().exists(), "nothing is recorded");
+    assert!(
+        done.said.contains("turned off again"),
+        "the words say so: {}",
+        done.said
+    );
+}
+
+#[test]
+fn a_record_that_cannot_be_made_is_the_end_that_the_document_names() {
+    if uid() == 0 {
+        kr_ipc::testing::stand_down("the superuser can write where a mode forbids");
+        return;
+    }
+    let world = World::new();
+    let state = world.host.paths().state_root().to_path_buf();
+    fs::create_dir_all(&state).expect("the state folder");
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o500)).expect("a mode");
+    let done = world.kr(&["host", "linger", "--enable", "--json"], &[]);
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).expect("a mode");
+    let (document, end) = end_of(&done);
+    assert!(!done.success && document["ok"] == false, "{}", done.said);
+    assert_eq!(end, "taken_back_record_not_written", "{}", done.said);
+    assert_eq!(setting(&world), "no", "{}", done.said);
+}
+
+#[test]
+fn a_taking_back_that_the_system_refuses_leaves_lingering_on_and_the_document_says_so() {
+    if uid() == 0 {
+        kr_ipc::testing::stand_down("the superuser can write where a mode forbids");
+        return;
+    }
+    // The record cannot be made, and the system refuses to turn lingering off again.
+    let world = World::new();
+    let ends = with_ends(&world);
+    fs::write(&ends.stuck, "").expect("the refusal to turn off");
+    let state = world.host.paths().state_root().to_path_buf();
+    fs::create_dir_all(&state).expect("the state folder");
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o500)).expect("a mode");
+    let done = world.kr(&["host", "linger", "--enable", "--json"], &[]);
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).expect("a mode");
+    let (document, end) = end_of(&done);
+    assert!(!done.success && document["ok"] == false, "{}", done.said);
+    assert_eq!(end, "taking_back_failed", "{}", done.said);
+    assert_eq!(setting(&world), "yes", "{}", done.said);
+    assert!(
+        done.said
+            .contains(&format!("loginctl disable-linger {}", uid())),
+        "the plain command that turns it off is named: {}",
+        done.said
+    );
+
+    // The value cannot be read back, and the system refuses to turn lingering off again.
+    let world = World::new();
+    let ends = with_ends(&world);
+    fs::write(&ends.blind, "").expect("the unreadable answer");
+    fs::write(&ends.stuck, "").expect("the refusal to turn off");
+    let done = world.kr(&["host", "linger", "--enable", "--json"], &[]);
+    let (document, end) = end_of(&done);
+    assert!(!done.success && document["ok"] == false, "{}", done.said);
+    assert_eq!(end, "taking_back_failed", "{}", done.said);
+    assert_eq!(setting(&world), "yes", "{}", done.said);
+}
+
+#[test]
+fn a_record_with_another_device_number_still_names_the_login_managers_file() {
+    let world = World::new();
+    assert!(world.kr(&["host", "linger", "--enable"], &[]).success);
+    // The device's number can change at a reboot: the file number and the change time are the
+    // same, and the device number is not.
+    let text = fs::read_to_string(world.marker()).expect("the record");
+    let other: String = text
+        .lines()
+        .map(|line| match line.strip_prefix("device ") {
+            Some(number) => format!(
+                "device {}\n",
+                number.parse::<u64>().expect("a device number") + 1
+            ),
+            None => format!("{line}\n"),
+        })
+        .collect();
+    assert_ne!(other, text, "the record's device number is changed");
+    fs::write(world.marker(), &other).expect("the changed record");
+    let status = world.kr(&["host", "linger", "--json"], &[]);
+    assert!(
+        status
+            .said
+            .replace([' ', '\n'], "")
+            .contains("\"recorded\":true"),
+        "{}",
+        status.said
+    );
+    let off = world.kr(&["host", "linger", "--disable"], &[]);
+    assert!(off.success, "{}", off.said);
+    assert_eq!(
+        setting(&world),
+        "no",
+        "lingering that this command turned on is turned off: {}",
+        off.said
+    );
+    assert_eq!(world.called("loginctl disable-linger"), 1);
+    assert!(!world.marker().exists(), "the record is taken away");
+}
+
+#[test]
+fn taking_the_boot_start_back_says_that_lingering_stays_on_only_while_the_record_fits() {
+    // The record fits: lingering is on and the login manager's file is the recorded one.
+    let world = World::new();
+    assert!(world.kr(&["host", "linger", "--enable"], &[]).success);
+    let set = world.kr(&["host", "startup", "--set", "service"], &[]);
+    assert!(set.success, "{}", set.said);
+    let cleared = world.kr(&["host", "startup", "--clear"], &[]);
+    assert!(cleared.success, "{}", cleared.said);
+    assert!(
+        cleared.said.contains("lingering stays on"),
+        "a record that fits is said: {}",
+        cleared.said
+    );
+
+    // The record is stale: lingering was turned off by hand, and the record still parses.
+    let world = World::new();
+    assert!(world.kr(&["host", "linger", "--enable"], &[]).success);
+    fs::write(&world.linger, "no\n").expect("the setting");
+    assert!(world.marker().exists(), "the record is there");
+    let set = world.kr(&["host", "startup", "--set", "service"], &[]);
+    assert!(set.success, "{}", set.said);
+    let cleared = world.kr(&["host", "startup", "--clear"], &[]);
+    assert!(cleared.success, "{}", cleared.said);
+    assert!(
+        !cleared.said.contains("lingering stays on"),
+        "a record that does not fit is not said: {}",
+        cleared.said
+    );
 }
 
 /// A `kr` in `folder`: a link to this build's own, or a copy where the two are on different file
@@ -1631,9 +1890,14 @@ fn a_units_program_is_checked_up_to_the_real_root_when_no_test_input_is_set() {
     );
     let by_the_unit =
         kr_cli::writers::refuse_unit(&program, &units.join("kr.service"), Some(top), uid());
-    assert_eq!(
-        by_the_unit.is_ok(),
-        to_the_root.is_ok(),
+    // Where no folder that others can write stands above the case's tree, both answers are Ok and
+    // the case holds nothing: it stands down, with a notice, and does not pass.
+    if to_the_root.is_ok() {
+        kr_ipc::testing::stand_down("no open folder stands above the case's temporary folder");
+        return;
+    }
+    assert!(
+        by_the_unit.is_err(),
         "the unit's check of its program does not run to the root: {by_the_unit:?} against {to_the_root:?}"
     );
 }
