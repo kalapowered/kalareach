@@ -7,8 +7,16 @@
 //! the host computes it, so a new version of a package, whatever it does with its decision names,
 //! gets no strong look until a person reads this table again. This case is that reading: it fails
 //! for a bundled package that the table does not name, for an entry whose digest is not the
-//! package's, and for an answer that the upstream's own pinned response schema does not show to be
-//! the single-request approval or the plain refusal.
+//! package's, for an answer that the upstream's own pinned response schema does not show to be
+//! the single-request approval or the plain refusal, and for a method that the table lists with a
+//! request that carries a member nobody has read: the answer's strength rests on what the request
+//! can ask for, as much as on what the response can say.
+//!
+//! The Codex file-change method is not in the table. Its request can carry `grantRoot`, which the
+//! pinned request schema describes as the agent asking for writes under a root for the rest of the
+//! session, and says that it is unclear whether the agent honours it. A strong `accept` for that
+//! method needs a pinned fixture, or the upstream's source, that shows what `accept` does with
+//! `grantRoot`; until one is pinned the method stays out of the table.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -22,10 +30,11 @@ const TABLE: &str = "apps/companion/src/mobile/approval-emphasis/answers.json";
 const BUNDLED: &str = "bundled-plugins/targets/packages";
 const RELEASED: &str = "fixtures/plugins/released";
 
-/// One approval method of one upstream and what the upstream's own pinned response schema says each
-/// wire value of its answer does. The lists are written here, by a person reading that schema; the
-/// case checks that every value in them is a member of the schema's own enumeration, so a change of
-/// the schema breaks the case.
+/// One approval method of one upstream, what the upstream's own pinned response schema says each wire
+/// value of its answer does, and which members of its pinned request were read. The lists are written
+/// here, by a person reading those schemas; the case checks that every value in them is a member of
+/// the schema's own enumeration, and that every member of the request's parameters is one that was
+/// read, so a change of either schema breaks the case.
 struct Upstream {
     /// The name of the package that speaks for this upstream.
     package: &'static str,
@@ -33,6 +42,13 @@ struct Upstream {
     method: &'static str,
     /// The pinned schema of the response, from the repository's root.
     schema: &'static str,
+    /// The pinned schema that holds the request's parameters, from the repository's root, and the
+    /// name of the definition of this method's parameters in it.
+    request_schema: &'static str,
+    request_parameters: &'static str,
+    /// Each member of the request's parameters that was read, with the reason that it does not widen
+    /// what the single-request answer grants. A member that is not here fails the case until it is.
+    reviewed_members: &'static [(&'static str, &'static str)],
     /// Values that approve this one request and nothing wider.
     single_request: &'static [&'static str],
     /// Values that approve more than this request: the session, a policy, a prefix.
@@ -51,24 +67,51 @@ const UPSTREAMS: &[Upstream] = &[
         package: "codex",
         method: "item/commandExecution/requestApproval",
         schema: "tests/support/codex-stand-in/schemas/CommandExecutionRequestApprovalResponse.json",
+        request_schema: "tests/support/codex-stand-in/schemas/ServerRequest.json",
+        request_parameters: "CommandExecutionRequestApprovalParams",
+        reviewed_members: &[
+            (
+                "approvalId",
+                "names the one callback that the answer settles; a subcommand's approval is a callback of its own",
+            ),
+            (
+                "command",
+                "the command under review, which the person reads",
+            ),
+            (
+                "commandActions",
+                "the best-effort parse of the command, for display",
+            ),
+            ("cwd", "the folder the command runs in, for display"),
+            ("environmentId", "the environment the command runs in"),
+            ("itemId", "names the item under review"),
+            (
+                "kind",
+                "tells a command from input sent to a terminal; the answer settles the one request of either kind",
+            ),
+            (
+                "networkApprovalContext",
+                "names the host and protocol of a network prompt; `accept` is one approval, and the answers that last are `acceptForSession` and the amendments",
+            ),
+            (
+                "proposedExecpolicyAmendment",
+                "a proposal that only the `acceptWithExecpolicyAmendment` answer takes up",
+            ),
+            (
+                "proposedNetworkPolicyAmendments",
+                "proposals that only the `applyNetworkPolicyAmendment` answer takes up",
+            ),
+            ("reason", "words that explain the request, for display"),
+            ("startedAtMs", "when the request began"),
+            ("threadId", "names the thread of the request"),
+            ("turnId", "names the turn of the request"),
+        ],
         single_request: &["accept"],
         wider: &[
             "acceptForSession",
             "acceptWithExecpolicyAmendment",
             "applyNetworkPolicyAmendment",
         ],
-        plain_refusal: &["decline"],
-        stopping_refusal: &["cancel"],
-    },
-    // The file change's response schema offers `accept` ("User approved the file changes."),
-    // `acceptForSession`, `decline` ("The agent will continue the turn.") and `cancel` ("The turn
-    // will also be immediately interrupted.").
-    Upstream {
-        package: "codex",
-        method: "item/fileChange/requestApproval",
-        schema: "tests/support/codex-stand-in/schemas/FileChangeRequestApprovalResponse.json",
-        single_request: &["accept"],
-        wider: &["acceptForSession"],
         plain_refusal: &["decline"],
         stopping_refusal: &["cancel"],
     },
@@ -315,14 +358,36 @@ fn the_table_of_strong_answers_holds_each_bundled_package_to_its_pinned_schemas(
         let connector = read_json(&folder.join("connector.json"));
         let offered = offered_names(&manifest);
         for (method, answers) in methods {
-            let upstream = UPSTREAMS
+            let listed = UPSTREAMS
                 .iter()
-                .find(|upstream| upstream.package == name && upstream.method == method)
-                .unwrap_or_else(|| {
-                    panic!(
-                        "{relative} {method}: no pinned response schema is listed for this method"
-                    )
-                });
+                .find(|upstream| upstream.package == name && upstream.method == method);
+            assert!(
+                listed.is_some(),
+                "{relative} {method}: this case lists no pinned response schema and no reviewed request for this method, so the table cannot give it a strong answer"
+            );
+            let upstream = listed.expect("the method is listed");
+
+            // The request: every member of its parameters is one that a person read.
+            let request = read_json(&root.join(upstream.request_schema));
+            let parameters = request["definitions"][upstream.request_parameters]["properties"]
+                .as_object()
+                .map(|members| members.keys().cloned().collect::<Vec<String>>())
+                .unwrap_or_default();
+            assert!(
+                !parameters.is_empty(),
+                "{relative} {method}: the pinned request schema {} holds no parameters named {}",
+                upstream.request_schema,
+                upstream.request_parameters
+            );
+            for member in &parameters {
+                assert!(
+                    upstream
+                        .reviewed_members
+                        .iter()
+                        .any(|(reviewed, reason)| reviewed == member && !reason.trim().is_empty()),
+                    "{relative} {method}: the request has the member {member}, which nobody has read for what it asks of the strong answer; add it to this case's reviewed members with the reason that it does not widen what accept grants, or take the method out of the table"
+                );
+            }
             let members = answers.as_object().expect("a method holds an object");
             assert_eq!(
                 members.len(),
