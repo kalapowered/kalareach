@@ -14,7 +14,7 @@ import { Buffer } from 'node:buffer'
 import { RECORD_VERSION, SUBMISSIONS_KEY } from '../src/mobile/model/store'
 import type { Submission } from '../src/model/receipts'
 import { screenshotPath } from './evidence'
-import { bringAboveKeyboard, expectCaretInView, keyboard } from './keyboard'
+import { bringAboveKeyboard, expectCaretInView, expectKeyboardDown, keyboard } from './keyboard'
 import { overrunning } from './layout'
 
 // A control that is not there fails its case at once, at the line that asks for it.
@@ -568,7 +568,7 @@ for (const phone of [PHONES[1], PHONES[3]]) {
         const sheet = page.getByRole('dialog', { name: each.title })
         // No keyboard stands while a sheet is open: the press took the focus from the field.
         await expect(field).not.toBeFocused()
-        expect(await keyboardIsDown(page), `the keyboard while the ${each.name} sheet stands`).toBe(true)
+        await expectKeyboardDown(page, `the keyboard while the ${each.name} sheet stands`)
         const box = await sheet.boundingBox()
         expect(box?.x ?? -1, `the ${each.name} sheet's left edge`).toBeGreaterThanOrEqual(-0.5)
         expect((box?.x ?? 0) + (box?.width ?? 0), `the ${each.name} sheet's right edge`).toBeLessThanOrEqual(
@@ -799,7 +799,7 @@ for (const phone of PHONES) {
         }
         await sheetAtRest(page, title)
         await expect(field).not.toBeFocused()
-        expect(await keyboardIsDown(page), `the keyboard once the ${title} sheet stands`).toBe(true)
+        await expectKeyboardDown(page, `the keyboard once the ${title} sheet stands`)
         await expect(field).toHaveValue(draft)
         expect(await selectionOf(field), 'where the selection lies').toEqual([4, 9])
         await page.keyboard.press('Escape')
@@ -842,7 +842,7 @@ for (const phone of PHONES) {
         await expect(dialog).toHaveCount(0, { timeout: SHEET_MS })
         expect(await focusedOf(page), `where the focus goes after ${way}`).toBe(title)
         await expect(field).not.toBeFocused()
-        expect(await keyboardIsDown(page), `the keyboard after ${way}`).toBe(true)
+        await expectKeyboardDown(page, `the keyboard after ${way}`)
       }
     }
   })
@@ -861,7 +861,7 @@ for (const phone of PHONES) {
     await expect(page.getByRole('dialog', { name: SEND_SHEET })).toHaveCount(0, { timeout: SHEET_MS })
     await expect.poll(() => focusedOf(page), { message: 'where the focus goes once the opener is gone' }).toBe('send-state')
     await expect(field).not.toBeFocused()
-    expect(await keyboardIsDown(page), 'the keyboard after Queue').toBe(true)
+    await expectKeyboardDown(page, 'the keyboard after Queue')
   })
 }
 
