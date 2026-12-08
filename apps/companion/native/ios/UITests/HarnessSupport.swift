@@ -45,19 +45,21 @@ class HarnessTestCase: DeviceTestCase {
 
     // MARK: Starting
 
-    /// Starts the harness build and waits for its shell and its control strip.
+    /// Starts the harness build and waits for its shell and its control strip. The harness page has
+    /// no first launch: it opens on the tab bar, on Needs you.
     func launchHarness(_ arguments: [String] = []) {
         launch(arguments)
         XCTAssertTrue(
             app.buttons["Controls"].waitForExistence(timeout: 60),
             "no control strip: this is not the harness build"
         )
-        XCTAssertTrue(app.buttons["Sessions"].waitForExistence(timeout: 30), "the shell did not appear")
+        XCTAssertTrue(tab(.sessions).waitForExistence(timeout: 30), "the shell did not appear")
     }
 
-    /// Opens the first session.
+    /// Opens the first session from the Sessions place, whose row has the session's number on its
+    /// second line.
     func openFirstSession() {
-        app.buttons["Sessions"].tap()
+        openPlace(.sessions)
         let row = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Session 1'")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 20), "no first session in the list")
         row.tap()
@@ -103,11 +105,11 @@ class HarnessTestCase: DeviceTestCase {
     /// Clears what the page keeps of drafts and sends and starts the page again.
     func resetPage() {
         strip("Reset")
-        // The old page goes and the new one comes: its first screen is the one with the sections.
+        // The old page goes and the new one comes: its first screen is the one with the tab bar.
         // Nothing the page or the system says tells when a navigation inside the web view ended,
-        // so this waits a fixed time, and the waits for the sections and the strip decide the rest.
+        // so this waits a fixed time, and the waits for the tab bar and the strip decide the rest.
         Thread.sleep(forTimeInterval: 2)
-        XCTAssertTrue(app.buttons["Sessions"].waitForExistence(timeout: 30), "the page did not come back")
+        XCTAssertTrue(tab(.sessions).waitForExistence(timeout: 30), "the page did not come back")
         XCTAssertTrue(app.buttons["Controls"].waitForExistence(timeout: 30))
     }
 
