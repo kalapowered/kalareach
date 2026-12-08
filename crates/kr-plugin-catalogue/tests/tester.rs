@@ -287,6 +287,17 @@ async fn a_live_release_the_pin_does_not_hold_keeps_no_retired_cap() {
         "an empty cap for a release the pin does not hold: {elsewhere:?}"
     );
     assert!(elsewhere[0].ends_at_next_boundary, "{elsewhere:?}");
+
+    // A build with no tester set does not honour the enrolment at all: the cap that the release's
+    // retirement recorded, which the first read of the case shows it held, is gone as well.
+    catalogue.trust_as(no_tester_set());
+    let untrusted = states(&catalogue, &live);
+    assert_eq!(untrusted.len(), 1, "{untrusted:?}");
+    assert!(
+        untrusted[0].grant_cap.is_empty(),
+        "an empty cap for a release of an enrolment not honoured: {untrusted:?}"
+    );
+    assert!(untrusted[0].ends_at_next_boundary, "{untrusted:?}");
 }
 
 /// In a build WITH a tester set, an enrolment the development seed made, whose root the build does
@@ -379,8 +390,8 @@ async fn a_tester_enrolment_is_never_synchronised() {
             Enrolment::new(
                 second.clone(),
                 RepositoryKind::Community,
-                url::Url::parse("https://example.invalid/metadata/").expect("an address"),
-                url::Url::parse("https://example.invalid/targets/").expect("an address"),
+                generation.metadata_url(),
+                generation.targets_url(),
                 generation.root_bytes_highest(),
                 RepositoryBudgets::defaults(),
                 CapabilityCeiling::default_ceiling(),
@@ -393,6 +404,17 @@ async fn a_tester_enrolment_is_never_synchronised() {
     assert!(
         matches!(&refused, CatalogueError::Untrusted { detail } if detail.contains(tester::REFUSAL)),
         "{refused}"
+    );
+
+    // The control: its addresses are the generation's own, which this host reads from disk, so
+    // the same enrolment synchronises where the build has no tester set. The refusal above is the
+    // rule's, not an unreachable host's.
+    catalogue.trust_as(no_tester_set());
+    let synchronised = catalogue.sync(&second).await;
+    assert!(
+        synchronised.is_ok(),
+        "the same enrolment synchronises where no tester set stands: {:?}",
+        synchronised.as_ref().err()
     );
 }
 
@@ -1021,6 +1043,14 @@ async fn the_pin_compares_the_builds_as_a_set_and_refuses_what_differs() {
         pin_with(vec![a.clone(), b.clone()]).check(&with_builds(vec![a.clone()])),
         Err(tester::PinRefusal::BuildAbsent { .. })
     ));
+    // An entry that repeats one record of the pin does not stand for the record it displaces: the
+    // two lists are as long as each other, and every record the entry holds is one the pin holds.
+    assert!(
+        pin_with(vec![a.clone(), b.clone()])
+            .check(&with_builds(vec![a.clone(), a.clone()]))
+            .is_err(),
+        "a repeated record is no substitute for a required one"
+    );
     assert!(matches!(
         pin_with(vec![a.clone()]).check(&with_builds(vec![a.clone(), b.clone()])),
         Err(tester::PinRefusal::BuildUnpinned { .. })
