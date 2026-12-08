@@ -180,7 +180,10 @@ impl Steps for Recorded {
     fn show_device(&mut self, _lines: &[Line]) -> Result<()> {
         self.calls.push(Call::Show);
         if self.show_fails {
-            return Err(CliError::Other(shown!("the terminal could not be written")));
+            // What the real terminal gives for every write and read that fails.
+            return Err(CliError::Terminal(shown!(
+                "the terminal could not be written"
+            )));
         }
         Ok(())
     }
@@ -1189,8 +1192,9 @@ fn a_refusal_that_keeps_the_note_names_its_file_and_says_when_removing_it_is_saf
     );
 }
 
-/// A device that cannot be shown to the person is never confirmed: the run ends with the failure
-/// before any confirmation, and its invitation stays open and noted for the next run.
+/// A device that cannot be shown to the person is never confirmed: the run ends with the terminal's
+/// failure, exit status 6, before any confirmation, and its invitation stays open and noted for the
+/// next run.
 #[tokio::test]
 async fn a_device_that_cannot_be_shown_is_not_confirmed() {
     let mut host = recorded(vec![Standing::Waiting(Vec::new())], vec![]);
@@ -1201,7 +1205,7 @@ async fn a_device_that_cannot_be_shown_is_not_confirmed() {
         "a device that was not shown was confirmed: {:?}",
         host.calls
     );
-    assert_eq!(exit_of(&ended), Some(1), "{:?}", host.calls);
+    assert_eq!(exit_of(&ended), Some(6), "{:?}", host.calls);
     assert_eq!(
         host.noted,
         host.issued.first().copied(),
