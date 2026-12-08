@@ -535,7 +535,10 @@
   min-block-size: var(--target);
   min-inline-size: var(--target);
   overflow-wrap: break-word;
-  padding: var(--gap-2) var(--gap-4);
+  /* At the largest text the root is about three times its size, and so is a gap: the chips keep a
+     slim block padding, and the target's own minimum sets their height where the words are small, so
+     that their rows leave room under them for a message. */
+  padding: var(--gap-1) var(--gap-4);
   border: 1px solid var(--line);
   border-radius: 999px;
   background: var(--surface);
