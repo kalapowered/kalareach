@@ -1172,15 +1172,25 @@ for (const phone of PHONES) {
     await field.focus()
     await keyboard(page, phone.keyboard)
     await field.fill(twenty)
-    const mark = page.getByRole('button', { name: /^\d+ lines, show the whole draft$/ })
+    const mark = page.getByRole('button', { name: /^\d+ lines\. Show more of the draft$/ })
     await expect(mark).toBeVisible()
     await expect(mark).toHaveText(/^\d+ lines$/)
     await expectTouchTarget(mark, phone.target)
     await expectInView(page, [mark], phone.keyboard)
+    // The mark says what its press does: the keyboard goes, and the field then shows more of the draft.
+    await expect(mark).toHaveAccessibleDescription('Closes the keyboard.')
     const short = await field.boundingBox()
     await mark.click()
     await expect(field).not.toBeFocused()
     await expectKeyboardDown(page, 'the keyboard after the press on the mark')
+    // The mark goes with the keyboard, and the focus goes to the composer's line where it goes after a sheet, never to the page's body.
+    expect(
+      await page.evaluate(() => {
+        const active = document.activeElement
+        return active !== null && active !== document.body && active.closest('.m-composer') !== null
+      }),
+      "the focus stands inside the composer once the mark has gone"
+    ).toBe(true)
     await expect(field).toHaveValue(twenty)
     await expect(mark).toHaveCount(0)
     const whole = await field.boundingBox()
@@ -1208,7 +1218,7 @@ for (const [phone, percent] of [
     await field.focus()
     await keyboard(page, phone.keyboard)
     await field.fill(Array.from({ length: 6 }, (_, index) => `line ${String(index + 1)} of the draft`).join('\n'))
-    const mark = page.getByRole('button', { name: /^\d+ lines, show the whole draft$/ })
+    const mark = page.getByRole('button', { name: /^\d+ lines\. Show more of the draft$/ })
     await expect(mark).toBeVisible()
     await expect(mark).toHaveText(/^\d+ lines$/)
     await expectCaretInView(field, phone.keyboard)
@@ -1251,6 +1261,67 @@ for (const [phone, percent] of [
     await page.screenshot({ path: shot(`lines-mark-${String(phone.width)}x${String(phone.height)}-${percent.replace('%', '')}`) })
   })
 }
+
+// KR-REQ-13.12, rule B: the text's room follows the mark's own size. A change of the text size on a standing draft
+// makes the mark wider with the count of lines unchanged, and the text must still end where the mark begins.
+test(`the text still ends where the mark begins after the text size grows on a standing draft, on ${PHONES[0].label}`, async ({
+  page
+}) => {
+  await openSession(page, PHONES[0])
+  const field = page.getByLabel('Message this session')
+  await field.focus()
+  await keyboard(page, PHONES[0].keyboard)
+  await field.fill(Array.from({ length: 6 }, (_, index) => `line ${String(index + 1)} of the draft`).join('\n'))
+  const mark = page.getByRole('button', { name: /^\d+ lines\. Show more of the draft$/ })
+  await expect(mark).toBeVisible()
+  /** How far the mark's start lies beyond the text's end: negative where the mark lies over the text. */
+  const clearance = (): Promise<number> =>
+    field.evaluate((area) => {
+      const found = area.parentElement?.querySelector('.ms-field-more')
+      if (found === null || found === undefined) return Number.NaN
+      const style = getComputedStyle(area)
+      const textRight = area.getBoundingClientRect().right - parseFloat(style.borderInlineEndWidth) - parseFloat(style.paddingInlineEnd)
+      return found.getBoundingClientRect().left - textRight
+    })
+  expect(await clearance(), 'the mark against the text before the text grows').toBeGreaterThanOrEqual(-0.5)
+  await page.evaluate(() => {
+    document.documentElement.style.fontSize = '312%'
+  })
+  await page.waitForTimeout(500)
+  await expect(mark).toBeVisible()
+  expect(await clearance(), 'the mark against the text after the text grows').toBeGreaterThanOrEqual(-0.5)
+})
+
+// KR-REQ-13.12, rule B: a press on the mark takes the composition guard's snapshot, as every press that takes the
+// focus from the field does: marked text that the engine drops at the blur is put back.
+test(`marked text that the engine drops at the press on the mark is put back, on ${PHONES[0].label}`, async ({ page }) => {
+  await openSession(page, PHONES[0])
+  const field = page.getByLabel('Message this session')
+  const twenty = Array.from({ length: 20 }, (_, index) => `line ${String(index + 1)}`).join('\n')
+  await field.focus()
+  await keyboard(page, PHONES[0].keyboard)
+  await field.fill(twenty)
+  const mark = page.getByRole('button', { name: /^\d+ lines\. Show more of the draft$/ })
+  await expect(mark).toBeVisible()
+  // The input method marks the last six letters.
+  await field.evaluate((area) => {
+    if (!(area instanceof HTMLTextAreaElement)) throw new Error('the field is not a text area')
+    area.setSelectionRange(area.value.length, area.value.length)
+    area.dispatchEvent(new CompositionEvent('compositionstart', { data: '' }))
+  })
+  await field.pressSequentially('mornin')
+  await field.evaluate((area) => {
+    area.dispatchEvent(new CompositionEvent('compositionupdate', { data: 'mornin' }))
+  })
+  await mark.click()
+  // The engine drops the marked text at the blur and says the composition has ended.
+  await field.fill(twenty)
+  await field.evaluate((area) => {
+    area.dispatchEvent(new CompositionEvent('compositionend', { data: '' }))
+  })
+  await page.waitForTimeout(700)
+  expect(await field.inputValue(), 'the draft after the engine dropped the marked text').toBe(`${twenty}mornin`)
+})
 
 /** What a finger meets in the composer: the tops of the field, of the controls' row and of the control in the slot, and the height of the line of a dropped press. */
 interface Room {
