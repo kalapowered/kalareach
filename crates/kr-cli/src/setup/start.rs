@@ -148,9 +148,9 @@ pub(super) fn start_daemon(host: &Host, plan: &Plan, surface: &dyn Surface) -> O
         Outcome::Done
     } else {
         Outcome::Failed(Shown::said(
-            "`kr host restart` did not finish, so no daemon runs now; the sessions that were \
-             running keep running, and `kr new` starts a daemon; run `kr host restart` yourself \
-             to see why",
+            "`kr host restart` did not finish, so setup does not know whether a daemon runs now; \
+             run `kr host restart` yourself to see why, and `kr host power` to see whether a \
+             daemon answers",
         ))
     }
 }
