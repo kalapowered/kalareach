@@ -202,6 +202,7 @@ fn seams(probe: &Arc<FakeProbe>, clock: &Arc<TestClock>) -> Seams {
         clock: Arc::clone(clock) as Arc<dyn Clock>,
         most_threads: 4,
         read_bound_ms: READ_BOUND_MS,
+        write_retry_ms: 5,
     }
 }
 
@@ -256,6 +257,8 @@ struct RecordingStore {
 #[derive(Default)]
 struct Seen {
     started: usize,
+    /// How many of the writes that begin from now on fail.
+    failing: usize,
     ended: Vec<Vec<u8>>,
 }
 
@@ -290,6 +293,11 @@ impl RecordingStore {
         self.seen.lock().expect("the store").started
     }
 
+    /// Makes the next `count` writes that begin fail, as a full disk does.
+    fn fail_next(&self, count: usize) {
+        self.seen.lock().expect("the store").failing = count;
+    }
+
     /// The lists whose writes have ended, in the order they ended.
     fn lists(&self) -> Vec<List> {
         self.seen
@@ -309,11 +317,15 @@ impl Store for RecordingStore {
             self.changed.notify_all();
         }
         self.gate.wait();
-        self.seen
-            .lock()
-            .expect("the store")
-            .ended
-            .push(bytes.to_vec());
+        let mut seen = self.seen.lock().expect("the store");
+        if seen.failing > 0 {
+            seen.failing -= 1;
+            drop(seen);
+            self.changed.notify_all();
+            return Err("the disk is full".to_owned());
+        }
+        seen.ended.push(bytes.to_vec());
+        drop(seen);
         self.changed.notify_all();
         Ok(())
     }
@@ -1481,6 +1493,148 @@ fn a_drop_waits_for_a_write_the_disk_holds_then_flushes_the_newest_snapshot_and_
         "the write that was held, and the newest snapshot that the drop flushed"
     );
     assert_eq!(lists[1].entries[0].closed_at_ms, Some(700));
+}
+
+/// A list that stands on one earlier boot, listing one session, ready to be frozen by the next.
+fn list_with_a_session_in_the_boot_before(restore: &Restore) {
+    restore.created(session(1), Some("relative/dir"));
+    restore.begin_boot(&boot(1), &BTreeSet::new());
+    written(restore);
+}
+
+#[test]
+fn a_write_that_fails_is_tried_again_until_the_file_holds_the_boots_freeze() {
+    let (probe, clock) = (Arc::new(FakeProbe::default()), TestClock::at(1_000));
+    let store = RecordingStore::open();
+    let restore = Restore::open(PathBuf::from("unused"), seams_on(&store, &probe, &clock));
+    list_with_a_session_in_the_boot_before(&restore);
+    let (ended, started) = (store.lists().len(), store.started());
+    assert!(
+        ended >= 1,
+        "control: the list before the freeze was written"
+    );
+
+    // The disk refuses the freeze three times and then takes it.
+    store.fail_next(3);
+    restore.begin_boot(&boot(2), &BTreeSet::new());
+    let said = restore.shared.outbox.wait_said(2, Duration::from_secs(20));
+    assert_eq!(said.len(), 2, "the failures and the mend");
+
+    assert_eq!(store.started(), started + 4, "three refused tries and one");
+    let lists = store.lists();
+    assert_eq!(lists.len(), ended + 1);
+    let last = lists.last().expect("a write ended");
+    assert_eq!(
+        last.boot,
+        Some(boot(2)),
+        "the file holds the new boot's stamp"
+    );
+    assert_eq!(last.entries[0].state, State::Offered, "and the freeze");
+    assert_eq!(
+        restore.notice(),
+        None,
+        "the write that mended it clears the notice"
+    );
+    assert!(
+        said[0].contains("the disk is full"),
+        "the first failure says why"
+    );
+    assert_eq!(
+        restore.shared.outbox.wait_said(2, Duration::ZERO).len(),
+        2,
+        "a run of three failures and its mend is said twice, not once for each try"
+    );
+}
+
+#[test]
+fn a_newer_snapshot_ends_the_wait_for_a_retry_and_takes_the_place_of_the_one_that_failed() {
+    let (probe, clock) = (Arc::new(FakeProbe::default()), TestClock::at(1_000));
+    let store = RecordingStore::open();
+    store.fail_next(1);
+    // A first wait of a minute: only the newer snapshot can end it inside the case's bound.
+    let seams = Seams {
+        write_retry_ms: 60_000,
+        ..seams_on(&store, &probe, &clock)
+    };
+    let restore = Restore::open(PathBuf::from("unused"), seams);
+    restore.created(session(1), Some("relative/dir"));
+    written(&restore);
+    assert!(
+        restore.notice().is_some(),
+        "control: the write that failed is said, and the retry waits"
+    );
+    assert!(store.lists().is_empty(), "control: nothing was written yet");
+
+    restore.created(session(2), Some("relative/dir"));
+    written(&restore);
+    let lists = store.lists();
+    assert_eq!(lists.len(), 1, "the newer snapshot is the one written");
+    assert_eq!(lists[0].entries.len(), 2);
+    assert_eq!(
+        store.started(),
+        2,
+        "the snapshot that failed is not tried again"
+    );
+    assert_eq!(restore.notice(), None);
+}
+
+#[test]
+fn a_stop_gives_the_snapshot_that_waits_for_its_retry_one_last_try() {
+    let (probe, clock) = (Arc::new(FakeProbe::default()), TestClock::at(1_000));
+    let store = RecordingStore::open();
+    store.fail_next(1);
+    let seams = Seams {
+        write_retry_ms: 60_000,
+        ..seams_on(&store, &probe, &clock)
+    };
+    let restore = Restore::open(PathBuf::from("unused"), seams);
+    restore.begin_boot(&boot(1), &BTreeSet::new());
+    written(&restore);
+    assert!(store.lists().is_empty(), "control: the first write failed");
+
+    // The drop ends the minute's wait at once, and the writer's last try writes the stamp.
+    let (done, dropped) = std::sync::mpsc::channel();
+    let dropper = std::thread::spawn(move || {
+        drop(restore);
+        let _ = done.send(());
+    });
+    assert!(
+        dropped.recv_timeout(Duration::from_secs(10)).is_ok(),
+        "the stop ended the wait for the retry at once"
+    );
+    dropper.join().expect("the case's thread");
+    let lists = store.lists();
+    assert_eq!(lists.len(), 1);
+    assert_eq!(lists[0].boot, Some(boot(1)));
+    assert_eq!(store.started(), 2);
+}
+
+#[test]
+fn a_write_that_fails_at_the_stop_is_not_tried_again() {
+    let (probe, clock) = (Arc::new(FakeProbe::default()), TestClock::at(1_000));
+    let store = RecordingStore::open();
+    store.fail_next(2);
+    let seams = Seams {
+        write_retry_ms: 60_000,
+        ..seams_on(&store, &probe, &clock)
+    };
+    let restore = Restore::open(PathBuf::from("unused"), seams);
+    restore.begin_boot(&boot(1), &BTreeSet::new());
+    written(&restore);
+    let outbox = Arc::clone(&restore.shared.outbox);
+
+    drop(restore);
+    assert_eq!(
+        store.started(),
+        2,
+        "the last try failed and nothing tried again"
+    );
+    assert!(store.lists().is_empty());
+    assert_eq!(
+        outbox.wait_said(1, Duration::ZERO).len(),
+        1,
+        "the two failures are one run, said once"
+    );
 }
 
 /// The identity that a volume with none of its own shows on some platforms.

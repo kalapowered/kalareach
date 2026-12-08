@@ -127,6 +127,16 @@ writer takes it is never written. When the host stops, the writer writes the new
 before the host lets go of its environment, so a host that has stopped writes nothing more, and a
 look at a folder that finishes late changes nothing on disk.
 
+A write that fails is tried again, so that a change the disk refused (the freeze at a new boot above
+all, which the host makes once) reaches the file when the disk takes it. The first new try comes a
+second after the failure and each wait after it doubles, to a minute at most. A newer state ends the
+wait at once and is written in place of the one that failed, and a stop ends it at once and gives
+the state that waited one last try; a write that fails after the stop is not tried again. The log
+says it once when a run of failed writes begins, with the reason, and once when a write succeeds
+again; the tries between say nothing. A host that stops with the freeze still unwritten leaves the
+file as the earlier boot had it, and the next start in the same boot freezes it again and dates the
+offers anew.
+
 Three limits follow. The host reads the file once, when it starts: one file of at most about 4.5
 million bytes in the state directory, read the same way as the host's boot file beside it, and the
 start waits as long as that disk takes. The file can lag behind the list while the disk is slow, and

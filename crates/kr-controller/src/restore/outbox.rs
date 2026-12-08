@@ -6,6 +6,15 @@
 //! snapshot and writes it through the [`Store`], with no lock of the list held across the write,
 //! the syncs or the rename, so a slow disk delays the file and nothing else.
 //!
+//! A write that fails is tried again, so that a change the disk refused (the boot's freeze above
+//! all, which a daemon makes once in a boot) reaches the file when the disk takes it. The wait
+//! before the first new try is [`FIRST_RETRY`] and each further wait doubles, to [`LONGEST_RETRY`]
+//! at most. A wait ends at once when a newer snapshot is put, which replaces the one that failed,
+//! and when the outbox is stopped, which makes one last try of the snapshot that was waiting for
+//! its retry. A write that fails once the outbox has stopped is not tried again. A run of failed
+//! writes is said once in the daemon's log, when it begins, and once when a write succeeds again:
+//! the tries between say nothing.
+//!
 //! The list owns the thread. When the list is dropped the outbox stops taking snapshots, the
 //! thread writes the newest it already holds, and the drop returns when the thread has ended. A
 //! snapshot put after that is dropped, so nothing that a thread of the dropped list still holds can
@@ -13,6 +22,18 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+/// The wait before the first new try of a write that failed.
+const FIRST_RETRY: Duration = Duration::from_secs(1);
+
+/// The longest wait between two tries of a write that fails.
+const LONGEST_RETRY: Duration = Duration::from_secs(60);
+
+/// The shortest first wait that a case may ask for, so that a wait of nothing cannot make the
+/// writer spin.
+#[cfg(any(test, feature = "testing"))]
+const SHORTEST_RETRY: Duration = Duration::from_millis(1);
 
 /// Where the bytes of the list go.
 pub trait Store: Send + Sync + 'static {
@@ -46,12 +67,17 @@ struct State {
     failure: Option<String>,
     /// No snapshot is accepted from now on.
     stopped: bool,
+    /// The lines the writer has said in the log, for the cases.
+    #[cfg(test)]
+    said: Vec<String>,
 }
 
 /// The snapshots waiting for the writer, and the writer's loop.
 pub struct Outbox {
     path: PathBuf,
     store: Arc<dyn Store>,
+    /// The wait before the first new try of a write that failed: [`FIRST_RETRY`] in the host.
+    first_retry: Duration,
     state: Mutex<State>,
     changed: Condvar,
     ended: tokio::sync::Notify,
@@ -64,10 +90,41 @@ impl Outbox {
         Self {
             path,
             store,
+            first_retry: FIRST_RETRY,
             state: Mutex::new(State::default()),
             changed: Condvar::new(),
             ended: tokio::sync::Notify::new(),
         }
+    }
+
+    /// The same outbox with a first wait of its own, which the cases and the suites ask for so that
+    /// a retry does not take a second. The wait is at least a millisecond and at most
+    /// [`LONGEST_RETRY`]. The host has no such call: its wait is [`FIRST_RETRY`].
+    #[cfg(any(test, feature = "testing"))]
+    #[must_use]
+    pub fn with_first_retry(mut self, first: Duration) -> Self {
+        self.first_retry = first.clamp(SHORTEST_RETRY, LONGEST_RETRY);
+        self
+    }
+
+    /// Says a line in the daemon's log.
+    fn say(&self, line: &str) {
+        eprintln!("kr-controller: {line}");
+        #[cfg(test)]
+        {
+            self.lock().said.push(line.to_owned());
+            self.changed.notify_all();
+        }
+    }
+
+    /// Waits, to a bound, until the writer has said `count` lines, and returns what it has said.
+    #[cfg(test)]
+    pub fn wait_said(&self, count: usize, bound: Duration) -> Vec<String> {
+        let (state, _) = self
+            .changed
+            .wait_timeout_while(self.lock(), bound, |state| state.said.len() < count)
+            .unwrap_or_else(PoisonError::into_inner);
+        state.said.clone()
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -112,7 +169,14 @@ impl Outbox {
 
     /// The writer's loop: takes the newest snapshot and writes it, until the outbox is stopped and
     /// holds none. No lock is held while the store writes.
+    ///
+    /// A write that fails is tried again after a wait that doubles from [`FIRST_RETRY`] to
+    /// [`LONGEST_RETRY`]. The wait is a wait on the outbox's own condition with that bound, so a
+    /// newer snapshot or a stop ends it at once: a newer snapshot is taken in its place, and a stop
+    /// lets the snapshot have one last try. A write that fails after the stop is not tried again.
+    /// The log hears of a run of failures twice: at its first failure, and when a write succeeds.
     pub fn run(&self) {
+        let mut failing = false;
         loop {
             let (number, bytes) = {
                 let mut state = self.lock();
@@ -129,19 +193,47 @@ impl Outbox {
                         .unwrap_or_else(PoisonError::into_inner);
                 }
             };
-            let result = self.store.write(&self.path, &bytes);
-            {
-                let mut state = self.lock();
-                state.written = number;
-                state.failure = result
-                    .err()
-                    .map(|reason| format!("the restore list was not written: {reason}"));
+            let mut delay = self.first_retry;
+            loop {
+                let result = self.store.write(&self.path, &bytes);
+                let try_again = {
+                    let mut state = self.lock();
+                    state.written = number;
+                    state.failure = result
+                        .as_ref()
+                        .err()
+                        .map(|reason| format!("the restore list was not written: {reason}"));
+                    result.is_err() && !state.stopped
+                };
+                match &result {
+                    Err(reason) if !failing => {
+                        self.say(&format!("the restore list was not written: {reason}"));
+                    }
+                    Ok(()) if failing => self.say("the restore list is written again"),
+                    _ => {}
+                }
+                failing = result.is_err();
+                self.ended.notify_waiters();
+                if !try_again {
+                    break;
+                }
+                let (state, _) = self
+                    .changed
+                    .wait_timeout_while(self.lock(), delay, |state| {
+                        state.waiting.is_none() && !state.stopped
+                    })
+                    .unwrap_or_else(PoisonError::into_inner);
+                if state.waiting.is_some() {
+                    break;
+                }
+                drop(state);
+                delay = delay.saturating_mul(2).min(LONGEST_RETRY);
             }
-            self.ended.notify_waiters();
         }
     }
 
-    /// Waits until every snapshot accepted so far is written or overtaken by one that is.
+    /// Waits until every snapshot accepted so far has had its write end, well or not, or is
+    /// overtaken by one that has.
     #[cfg(any(test, feature = "testing"))]
     pub async fn settled(&self) {
         let target = self.lock().made;

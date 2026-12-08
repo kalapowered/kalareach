@@ -50,6 +50,10 @@
 //! file, at [`Restore::open`], stays on the start path: one owner-checked read of a file of at most
 //! about 4.5 million bytes in the state directory, the same read that the host's boot file beside it
 //! has. It waits as long as that directory's disk does.
+//!
+//! A write that fails is tried again by the writer, to a wait of a minute at most, until it
+//! succeeds, a newer snapshot replaces it, or the list is dropped, which gives it one last try. The
+//! log hears of a run of failed writes once when it begins and once when it ends.
 
 mod folder;
 mod outbox;
@@ -149,6 +153,10 @@ pub struct Seams {
     pub most_threads: usize,
     /// How long a read at a create is taken to answer, in milliseconds.
     pub read_bound_ms: u64,
+    /// How long the writer waits before it tries a write that failed again, in milliseconds. The
+    /// host has no such seam: its wait is a second, and doubles to a minute at most.
+    #[cfg(any(test, feature = "testing"))]
+    pub write_retry_ms: u64,
 }
 
 impl Seams {
@@ -162,6 +170,8 @@ impl Seams {
             clock: Arc::new(HostClock),
             most_threads: MOST_THREADS,
             read_bound_ms: READ_BOUND_MS,
+            #[cfg(any(test, feature = "testing"))]
+            write_retry_ms: 1_000,
         }
     }
 }
@@ -321,7 +331,10 @@ impl Restore {
                 ))
             })
             .collect();
-        let outbox = Arc::new(Outbox::new(path, seams.store));
+        let outbox = Outbox::new(path, seams.store);
+        #[cfg(any(test, feature = "testing"))]
+        let outbox = outbox.with_first_retry(Duration::from_millis(seams.write_retry_ms));
+        let outbox = Arc::new(outbox);
         // The superuser's host writes no list, and neither does a host that keeps a newer
         // release's file as it is, so neither has a writer.
         let writer = if writes { start_writer(&outbox) } else { None };
