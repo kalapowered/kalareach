@@ -14,6 +14,8 @@ use kr_protocol::question::{
     QuestionKind, QuestionReadParams, QuestionState, QuietItem,
 };
 use kr_protocol::scalars::{Nullable, TimestampMs, Uuid};
+use kr_worker::privacy::subsystems::ItemAddresses;
+use kr_worker::privacy::{PrivacyGeneration, PrivacySubsystem};
 use kr_worker::questions::error::QuestionError;
 use kr_worker::questions::{Now, Questions, VerifiedSource};
 
@@ -550,4 +552,42 @@ fn an_address_that_breaks_the_form_is_refused_without_being_repeated() {
     }
     assert!(listed(&questions, 1_100).is_empty());
     assert_eq!(held(&questions), 0);
+}
+
+/// Privacy mode lets go of every address when it fences, before anything else is done, and ends
+/// every open item when it removes what is retained; a step that is taken again ends nothing more.
+#[test]
+fn privacy_mode_lets_go_of_every_address_and_ends_every_open_item() {
+    let directory = tempfile::tempdir().expect("a directory on the internal disk");
+    let questions = std::sync::Arc::new(open(&directory.path().join("journal.sqlite")));
+    let first = raise(&questions, &link("p-1", "https://example.com/p-1"), 1_000);
+    let second = raise(&questions, &link("p-2", "https://example.com/p-2"), 1_001);
+    let generation = PrivacyGeneration::new(1);
+    let mut subsystem = ItemAddresses::over(std::sync::Arc::clone(&questions), now(5_000));
+
+    let fenced = subsystem.fence(generation).expect("the fence is raised");
+    assert_eq!(fenced.items, 2);
+    assert_eq!(
+        held(&questions),
+        0,
+        "no address is held once the fence stands"
+    );
+    for item in [&first.item, &second.item] {
+        let read = questions.question(item.question_id).expect("in the ledger");
+        assert_eq!(read.state, QuestionState::Pending, "the fence ends nothing");
+    }
+
+    let removed = subsystem
+        .remove_retained(generation)
+        .expect("the items end");
+    assert_eq!(removed.records, 2);
+    for item in [&first.item, &second.item] {
+        let read = questions.question(item.question_id).expect("in the ledger");
+        assert_eq!(read.state, QuestionState::Expired);
+    }
+    let again = subsystem
+        .remove_retained(generation)
+        .expect("a second time");
+    assert_eq!(again.records, 0);
+    assert_eq!(subsystem.outstanding().expect("it says"), 0);
 }

@@ -565,6 +565,10 @@ pub struct WorkerService {
     /// replaced. It is compiled away in every shipped build.
     #[cfg(feature = "testing")]
     hold_next_delivery: std::sync::atomic::AtomicBool,
+    /// Where this host's own tests stop an answer that carries a quiet item's address, after it is
+    /// made and before it is sent. It is compiled away in every shipped build.
+    #[cfg(feature = "testing")]
+    item_reply_stall: crate::testing::Stall,
     /// The method and parameters of every request and mutation this service has been sent, in
     /// the order they arrived, which this host's own tests read to count what a client asked for.
     /// A helper renewing one long poll sends requests that nothing outside the worker sees. It is
@@ -1604,6 +1608,8 @@ impl WorkerService {
             presentation_pause: Mutex::new(None),
             #[cfg(feature = "testing")]
             hold_next_delivery: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(feature = "testing")]
+            item_reply_stall: crate::testing::Stall::default(),
             #[cfg(feature = "testing")]
             received: Mutex::new(Vec::new()),
             output_reasons: crate::diagnostics::OutputReasons::default(),
@@ -3614,6 +3620,22 @@ impl WorkerService {
             .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
+    /// Stops the next answer that carries a quiet item's address after it is made and before the
+    /// check that stands at its send, for this host's own tests.
+    ///
+    /// Returns the end that says the answer has arrived and the end that lets it go. The stop
+    /// fires once.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn stall_the_next_item_reply(
+        &self,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        std::sync::mpsc::Sender<()>,
+    ) {
+        self.item_reply_stall.arm()
+    }
+
     /// Waits at the pause above, where one is armed, and returns what says the replacement has
     /// happened. Compiled away in every shipped build.
     #[cfg(feature = "testing")]
@@ -4116,6 +4138,11 @@ impl WorkerService {
         // here even when nobody is reading them, so the feed the daemon's attention store reads
         // and every client that follows it hear of it on this tick rather than at the next read.
         let _ = self.questions.sweep(self.question_clock());
+        // A session that ended some other way than a close request, as its shell exiting does,
+        // ends its quiet items too.
+        if closed {
+            let _ = self.questions.end_items(self.question_clock());
+        }
         self.say_output_reason(&output);
         MaintenancePass {
             closed,
@@ -4735,6 +4762,7 @@ impl WorkerService {
                     sent
                 });
             }
+            let reply = reply.map(|reply| self.without_an_address_under_privacy(&state, reply));
             if let Some(reply) = reply {
                 // A close that was admitted happens, whether or not its acceptance can be written.
                 // What the two bounds here separate is the write and the delivery: the write gets
@@ -7554,6 +7582,10 @@ impl WorkerService {
         let mut attention = self.attention_privacy();
         let mut semantic =
             crate::broker::semantic::SemanticPrivacy::over(Arc::clone(self.broker()));
+        let mut item_addresses = crate::privacy::subsystems::ItemAddresses::over(
+            Arc::clone(&self.questions),
+            self.question_clock(),
+        );
         let applied = if !notice.enabled {
             off_the_executor(|| {
                 self.runtime
@@ -7570,6 +7602,7 @@ impl WorkerService {
                     &mut [
                         &mut attention as &mut dyn crate::privacy::PrivacySubsystem,
                         &mut semantic,
+                        &mut item_addresses,
                     ],
                 );
                 enabled.map(|_| session.deferred_discard_watch())
@@ -7583,6 +7616,7 @@ impl WorkerService {
                     &mut [
                         &mut attention as &mut dyn crate::privacy::PrivacySubsystem,
                         &mut semantic,
+                        &mut item_addresses,
                     ],
                 );
                 enabled.map(|_| session.deferred_discard_watch())
@@ -7607,6 +7641,7 @@ impl WorkerService {
         let completion = session.reconcile_privacy(&[
             &attention as &dyn crate::privacy::PrivacySubsystem,
             &semantic,
+            &item_addresses,
         ]);
         let privacy = session.privacy();
         let session_id = session.id();
@@ -12515,6 +12550,40 @@ impl WorkerService {
         }
     }
 
+    /// Returns `reply` as it is sent: an answer that carries the address of a quiet item is
+    /// replaced by a refusal when privacy mode is on at the moment it is sent.
+    ///
+    /// A read that filled an address in marks its connection, and the mark is taken here, where
+    /// the answer is written, so an answer that was made before privacy mode turned on does not
+    /// leave with an address after it. A mark that meets another kind of frame stays for its own.
+    fn without_an_address_under_privacy(
+        &self,
+        state: &ConnectionState,
+        reply: ControlFrame,
+    ) -> ControlFrame {
+        let ControlFrame::Response(response) = &reply else {
+            return reply;
+        };
+        if !state
+            .item_in_reply
+            .swap(false, std::sync::atomic::Ordering::AcqRel)
+        {
+            return reply;
+        }
+        #[cfg(feature = "testing")]
+        self.item_reply_stall.stand();
+        if !self.runtime.session().privacy().is_enabled() {
+            return reply;
+        }
+        failure(
+            response.request_id,
+            &ProtocolError::new(
+                ErrorCode::PermissionDenied,
+                "privacy mode is on for this session, so it offers no link to a phone",
+            ),
+        )
+    }
+
     /// Reads one question back to the source that created it.
     ///
     /// The source is bound again on every call, from what the kernel says about this connection.
@@ -12586,6 +12655,18 @@ impl WorkerService {
         let answer = kr_protocol::question::QuestionReadResult {
             questions: result.questions.into_iter().filter(admitted).collect(),
         };
+        // The answer is checked again where it is sent, if it carries an address: privacy mode may
+        // turn on between this read and that send.
+        if answer.questions.iter().any(|question| {
+            matches!(
+                question.item.0.as_ref(),
+                Some(kr_protocol::question::QuietItem::Link { address }) if address.0.is_some()
+            )
+        }) {
+            state
+                .item_in_reply
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
         Self::within_the_frame(state, &answer)?;
         encode(&answer)
     }
@@ -13289,6 +13370,10 @@ impl WorkerService {
                 let (acceptance, gate) = self
                     .runtime
                     .close_locked(session, ClosureReason::CloseRequested);
+                // A quiet item ends with its session: no item stays pending for a closed one, and
+                // none keeps an address. A ledger that cannot be written has let the addresses go
+                // all the same, and its items end at the next sweep.
+                let _ = self.questions.end_items(self.question_clock());
                 // The record travels once: when the answer carries it, the summary leaves its own
                 // copy out, because a record sent twice can be too large for the frame it is
                 // answered in.
@@ -14494,6 +14579,10 @@ pub struct ConnectionState {
     /// the mutation takes the session, and the checks that run while the session is held read the
     /// answer from here. Set for each mutation, and read only by the ones that bind their caller.
     pub(crate) binding: Option<crate::questions::binding::Binding>,
+    /// Set by a read that filled the address of a quiet item into its answer, and taken where the
+    /// answer is sent: an answer that carries an address is replaced by a refusal if privacy mode
+    /// turned on between the read and the send.
+    pub(crate) item_in_reply: std::sync::atomic::AtomicBool,
     next_request: u64,
 }
 
@@ -14556,6 +14645,7 @@ impl ConnectionState {
             peer_watch: None,
             ended: false,
             binding: None,
+            item_in_reply: std::sync::atomic::AtomicBool::new(false),
             next_request: 0,
         }
     }

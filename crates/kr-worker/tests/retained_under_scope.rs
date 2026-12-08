@@ -1751,3 +1751,90 @@ async fn a_dismissal_kept_while_its_reader_could_see_the_item_is_not_served_afte
     assert_eq!(again.state, QuestionState::Cancelled);
     assert_eq!(again.question_id, item.question_id);
 }
+
+/// While privacy mode is on no read shows an item, whatever the reader may see and whatever the
+/// worker still holds: the guard on the read stands apart from the purge that privacy mode makes.
+/// Here the purge is not made, so the address is still in memory, and no reader is shown it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn no_read_shows_an_item_while_privacy_mode_is_on() {
+    let host = host().await;
+    let mut daemon = daemon(&host).await;
+    let phone = device("phone");
+    let wide = reaching(0);
+    let item = raise_item(&host, "private-read");
+    host.service
+        .runtime()
+        .session()
+        .enable_privacy(kr_worker::privacy::PrivacyGeneration::new(1), &mut [])
+        .expect("privacy mode is turned on");
+    assert_eq!(
+        host.service
+            .questions()
+            .item_addresses_held()
+            .expect("reads"),
+        1,
+        "the address is still held"
+    );
+
+    let list: QuestionReadResult = forward_read_as(
+        &mut daemon,
+        &phone,
+        &wide,
+        Method::QuestionRead,
+        &every_question_of(&host),
+        true,
+    )
+    .await
+    .expect("the list reads")
+    .to_typed()
+    .expect("decodes");
+    assert!(list.questions.is_empty(), "{list:?}");
+    let refused = forward_read_as(
+        &mut daemon,
+        &phone,
+        &wide,
+        Method::QuestionRead,
+        &named_question_of(&host, item.question_id),
+        true,
+    )
+    .await
+    .expect_err("a named item is not read");
+    assert!(!words(&refused).contains(ITEM_ADDRESS), "{refused}");
+}
+
+/// An answer that was made while privacy mode was off and is sent after it turned on does not
+/// carry the address: the check stands at the send, and the reader is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_answer_made_before_privacy_mode_turned_on_does_not_leave_with_an_address_after_it() {
+    let host = host().await;
+    let mut daemon = daemon(&host).await;
+    let phone = device("phone");
+    let wide = reaching(0);
+    let _item = raise_item(&host, "private-send");
+    let (arrived, release) = host.service.stall_the_next_item_reply();
+
+    let params = every_question_of(&host);
+    let read = forward_read_as(
+        &mut daemon,
+        &phone,
+        &wide,
+        Method::QuestionRead,
+        &params,
+        true,
+    );
+    let turning_on = async {
+        within("the answer reaching its send", arrived)
+            .await
+            .expect("the answer arrives at the stop");
+        host.service
+            .runtime()
+            .session()
+            .enable_privacy(kr_worker::privacy::PrivacyGeneration::new(1), &mut [])
+            .expect("privacy mode is turned on");
+        release.send(()).expect("the answer is let go");
+    };
+    let (outcome, ()) = tokio::join!(read, turning_on);
+    let refused = outcome.expect_err("the answer that carries an address is refused");
+    assert_eq!(refused.code, ErrorCode::PermissionDenied, "{refused}");
+    assert!(!words(&refused).contains(ITEM_ADDRESS), "{refused}");
+}

@@ -3047,6 +3047,67 @@ async fn an_uncertain_request_whose_identity_cannot_be_read_holds_back_every_req
     }
 }
 
+/// A link item is raised by the link program and by no other program of the session, and by none
+/// while privacy mode is on: both refusals are fixed sentences that repeat no address, and nothing
+/// is raised.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_link_item_is_refused_from_any_other_program_and_while_privacy_mode_is_on() {
+    let host = host().await;
+    bound_to_the_session(&host);
+    let mut client = cli(&host).await;
+
+    // The caller is bound to the session, and is not the link program.
+    host.service
+        .questions()
+        .take_this_for_the_link_program(std::path::Path::new("/nonexistent/kr-open-link"));
+    let other = Sourced::Item.request(
+        &client,
+        &host,
+        &identity(&host, "other-program"),
+        ParamsValue::empty(),
+    );
+    let Outcome::Error(error) = send_mutation(&mut client, other).await else {
+        panic!("a program that is not the link program is refused");
+    };
+    assert_eq!(error.code, ErrorCode::PermissionDenied, "{}", error.message);
+    assert!(!error.message.contains("example.com"), "{}", error.message);
+    assert_eq!(
+        host.service
+            .questions()
+            .item_addresses_held()
+            .expect("reads"),
+        0
+    );
+
+    // The caller is the link program, and privacy mode is on.
+    host.service
+        .questions()
+        .take_this_for_the_link_program(&std::env::current_exe().expect("this test's program"));
+    host.service
+        .runtime()
+        .session()
+        .enable_privacy(kr_worker::privacy::PrivacyGeneration::new(1), &mut [])
+        .expect("privacy mode is turned on");
+    let private = Sourced::Item.request(
+        &client,
+        &host,
+        &identity(&host, "private"),
+        ParamsValue::empty(),
+    );
+    let Outcome::Error(error) = send_mutation(&mut client, private).await else {
+        panic!("a link is refused while privacy mode is on");
+    };
+    assert_eq!(error.code, ErrorCode::PermissionDenied, "{}", error.message);
+    assert!(!error.message.contains("example.com"), "{}", error.message);
+    assert_eq!(
+        host.service
+            .questions()
+            .item_addresses_held()
+            .expect("reads"),
+        0
+    );
+}
+
 /// A request of `method` that carries no parameters.
 fn malformed_request(client: &Client<impl Codec>, host: &Host, method: Method) -> MutationRequest {
     MutationRequest {

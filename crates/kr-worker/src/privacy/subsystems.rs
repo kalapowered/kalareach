@@ -607,6 +607,74 @@ impl PrivacySubsystem for Recording {
     }
 }
 
+/// The addresses of the session's quiet link items, which stand in the worker's memory alone.
+///
+/// Fencing lets go of every address at once, so nothing that reads an item can be shown one after
+/// the fence; removing ends every open item, so the controller's inbox entry for each ends with
+/// it. No address is on any disk, so there is nothing else to remove, and nothing is in flight
+/// when either step has answered.
+#[derive(Debug)]
+pub struct ItemAddresses {
+    questions: std::sync::Arc<crate::questions::Questions>,
+    now: crate::questions::Now,
+}
+
+impl ItemAddresses {
+    /// Builds the hook over one session's questions, the instant its steps are taken at.
+    #[must_use]
+    pub const fn over(
+        questions: std::sync::Arc<crate::questions::Questions>,
+        now: crate::questions::Now,
+    ) -> Self {
+        Self { questions, now }
+    }
+}
+
+impl PrivacySubsystem for ItemAddresses {
+    fn name(&self) -> &'static str {
+        "item_addresses"
+    }
+
+    fn fence(&mut self, _generation: PrivacyGeneration) -> Result<Fenced, Unavailable> {
+        let held = self
+            .questions
+            .item_addresses_held()
+            .map_err(|error| Unavailable::new(error.to_string()))?;
+        self.questions
+            .purge_item_addresses()
+            .map_err(|error| Unavailable::new(error.to_string()))?;
+        Ok(Fenced {
+            queues: 1,
+            items: u64::try_from(held).unwrap_or(u64::MAX),
+        })
+    }
+
+    fn cancel_undispatched(
+        &mut self,
+        _generation: PrivacyGeneration,
+    ) -> Result<Cancelled, Unavailable> {
+        // A request to raise an item that was admitted and not dispatched is refused at its
+        // dispatch while privacy mode is on, so nothing is left to take back.
+        Ok(Cancelled::default())
+    }
+
+    fn remove_retained(&mut self, _generation: PrivacyGeneration) -> Result<Removed, Unavailable> {
+        let ended = self
+            .questions
+            .end_items(self.now)
+            .map_err(|error| Unavailable::new(error.to_string()))?;
+        Ok(Removed {
+            bytes: 0,
+            records: u64::try_from(ended.len()).unwrap_or(u64::MAX),
+        })
+    }
+
+    fn outstanding(&self) -> Result<u64, Unavailable> {
+        // Both steps are synchronous, and one that failed said so in its own answer.
+        Ok(0)
+    }
+}
+
 /// Builds an exported copy this host holds a reference it can delete through.
 ///
 /// `deletable` is a fact about the reference rather than about the copy: it says this host has a
