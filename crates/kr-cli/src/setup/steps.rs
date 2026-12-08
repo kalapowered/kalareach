@@ -832,10 +832,6 @@ fn connect_agents(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
     let (mut found, mut connected, mut already, mut declined) = (0_u32, 0_u32, 0_u32, 0_u32);
     let mut failed = None;
     let mut unread_call = None;
-    // What the person does next, where an install wrote Codex's hook elements: Codex runs them only
-    // after it is trusted. The sentence is the one that `kr skill install` says (the controller's
-    // `CODEX_TRUST`); setup says it itself, because the child's output is not shown under `--json`.
-    let mut trust = None;
     for agent in Agent::ALL {
         if host.on_path(agent.program()).is_none() {
             surface.say(&shown!(
@@ -888,9 +884,6 @@ fn connect_agents(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
             _ => {
                 surface.say(&shown!("   {}: connected", agent.label()));
                 connected += 1;
-                if agent == Agent::Codex {
-                    trust = Some(Shown::said(kr_controller::agent_tools::CODEX_TRUST));
-                }
             }
         }
     }
@@ -899,7 +892,7 @@ fn connect_agents(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
     } else if let Some(call) = unread_call {
         unread(&call)
     } else if connected > 0 {
-        trust.map_or(Outcome::Done, Outcome::DoneThen)
+        Outcome::Done
     } else if declined > 0 {
         Outcome::Declined
     } else if already > 0 {
