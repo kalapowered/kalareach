@@ -1,6 +1,7 @@
 //! What the program and its guides tell a person to type: each `kr host` command a text names is
 //! one the program has, each command that ends a process by force is the forced one, and each
-//! command line of the remove guide is one the command line's parser takes.
+//! command line of the remove guide is one the command line's parser takes, in the order the guide
+//! needs, with every line that removes a folder guarded.
 //!
 //! The scan reads the product's own strings, the `///` lines that become a command's help, and the
 //! guides. It does not judge whether a remedy works; a remedy's accuracy is read in review.
@@ -208,6 +209,170 @@ fn every_command_the_remove_guide_gives_is_one_this_build_takes() {
         refused.is_empty(),
         "the remove guide gives commands this build does not take:\n{}",
         refused.join("\n")
+    );
+}
+
+/// The remove guide, read whole.
+fn remove_guide() -> String {
+    std::fs::read_to_string(repository().join("docs/host/remove.md"))
+        .expect("the remove guide is there")
+}
+
+/// The lines of the guide's code blocks, without the fences.
+fn code_lines(guide: &str) -> Vec<&str> {
+    let mut inside = false;
+    let mut found = Vec::new();
+    for line in guide.lines() {
+        if line.starts_with("```") {
+            inside = !inside;
+        } else if inside {
+            found.push(line);
+        }
+    }
+    found
+}
+
+/// The guide quotes the search path block as setup writes it: both marks and the one line between
+/// them, for bash and zsh and for fish, each as a whole line, so a change to what setup writes
+/// fails here and the guide is changed with it.
+#[test]
+fn the_remove_guide_quotes_the_search_path_block_as_setup_writes_it() {
+    use kr_cli::setup::path::{BEGIN, END, Syntax, line};
+
+    let guide = remove_guide();
+    let lines: Vec<&str> = guide.lines().collect();
+    let folder = Path::new("/FOLDER");
+    let wanted = [
+        BEGIN.to_owned(),
+        END.to_owned(),
+        line(Syntax::Posix, folder).expect("a line for a startup file of bash and zsh"),
+        line(Syntax::Fish, folder).expect("a line for fish"),
+    ];
+    for expected in &wanted {
+        assert!(
+            lines.contains(&expected.as_str()),
+            "the guide holds no whole line {expected:?}"
+        );
+    }
+}
+
+/// The required steps stand in the required order: the agents' entries and the sign-out before the
+/// stop, the start, login item, lingering, shell and profile steps before the store's line, and the
+/// store's line before the state's. A step that is taken out, or moved past the one that needs it,
+/// fails here.
+#[test]
+fn the_remove_guide_keeps_its_required_steps_in_order() {
+    let guide = remove_guide();
+    let lines: Vec<&str> = guide.lines().collect();
+    let required = [
+        "kr host paths",
+        "kr skill remove --agent claude-code --scope user",
+        "kr skill remove --agent codex --scope user",
+        "kr account sign-out",
+        "kr host stop",
+        "kr host startup --clear",
+        "kr host login-item remove",
+        "kr host linger --disable",
+        "kr shell remove",
+        "kr host terminal-profile remove",
+    ];
+    let mut before = None;
+    for step in required {
+        let at = lines.iter().position(|line| *line == step);
+        assert!(at.is_some(), "the guide has no line {step:?}");
+        assert!(
+            at > before,
+            "the guide gives {step:?} before a step that it must follow"
+        );
+        before = at;
+    }
+    let store = format!("/{}\"", kr_ipc::install::STORE_RECORD);
+    let state = "/environment-id\"";
+    let first_store = lines.iter().position(|line| line.contains(&store));
+    let last_store = lines.iter().rposition(|line| line.contains(&store));
+    let first_state = lines.iter().position(|line| line.contains(state));
+    assert!(first_store.is_some(), "the guide has no line for the store");
+    assert!(first_state.is_some(), "the guide has no line for the state");
+    assert!(
+        first_store > before,
+        "the store's line comes before a step that it must follow"
+    );
+    assert!(
+        first_state > last_store,
+        "the state's line comes before the store's"
+    );
+}
+
+/// Every line of a code block that removes a folder has the one guarded form: `sh -c` with one chain
+/// of `&&` that tests that the user is not root, that `HOME` is an absolute path other than the
+/// root folder, that the folder is no link and that it holds the file only `kr` writes there, and
+/// that ends in the removal; the folder is written from `HOME` alone, and no variable but `HOME`
+/// and the folder's own appears. No code block holds a word in angle brackets, which a shell reads
+/// as a redirection.
+#[test]
+fn every_line_of_the_remove_guide_that_removes_a_folder_is_guarded() {
+    let guide = remove_guide();
+    let code = code_lines(&guide);
+    let mut guarded = 0;
+    for line in &code {
+        let brackets: Vec<&str> = line.split('<').skip(1).collect();
+        assert!(
+            brackets
+                .iter()
+                .all(|after| !after.starts_with(|first: char| first.is_ascii_alphabetic())),
+            "a code line holds a word in angle brackets: {line}"
+        );
+        let removes = line
+            .split(|character: char| !character.is_ascii_alphanumeric() && character != '-')
+            .any(|word| word == "rm");
+        if !removes {
+            continue;
+        }
+        guarded += 1;
+        let ending = "rm -rf -- \"$d\"'";
+        assert!(
+            line.starts_with("sh -c 'd=\"$HOME/") && line.ends_with(ending),
+            "a line that removes a folder is not the guarded form: {line}"
+        );
+        let before_removal = &line[..line.len() - ending.len()];
+        let marker = if before_removal.contains("/host\" &&") {
+            kr_ipc::install::STORE_RECORD
+        } else {
+            "environment-id"
+        };
+        for test in [
+            "[ \"$(id -u)\" -ne 0 ]".to_owned(),
+            "[ \"${HOME#/}\" != \"$HOME\" ]".to_owned(),
+            "[ \"$HOME\" != / ]".to_owned(),
+            "[ ! -L \"$d\" ]".to_owned(),
+            format!("[ -f \"$d/{marker}\" ]"),
+        ] {
+            assert!(
+                before_removal.contains(&test),
+                "a line that removes a folder lacks the test {test}: {line}"
+            );
+        }
+        assert!(
+            !before_removal.contains(';') && !before_removal.contains('|'),
+            "a line that removes a folder stands in a chain that is not `&&` alone: {line}"
+        );
+        let names = before_removal
+            .replace("$(id -u)", "")
+            .replace("${HOME#/}", "$HOME");
+        for after in names.split('$').skip(1) {
+            let name: String = after
+                .chars()
+                .take_while(|character| character.is_ascii_alphanumeric() || *character == '_')
+                .collect();
+            assert!(
+                name == "HOME" || name == "d",
+                "a line that removes a folder holds the variable ${name}: {line}"
+            );
+        }
+    }
+    assert_eq!(
+        guarded, 4,
+        "the guide has a guarded line for the store and one for the state, on macOS and on Linux"
     );
 }
 
