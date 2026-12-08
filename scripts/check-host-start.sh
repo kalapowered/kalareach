@@ -18,15 +18,19 @@
 # it also runs the installed program's doctor while the daemon is up and refuses a build whose doctor
 # says that it holds no update pointer (`scripts/check-update-pointer-build.py check-doctor`): the one
 # check that the shipped program itself reads its pointer. Without the variable it does not run it.
+# The doctor has a bound of KR_START_DOCTOR_SECONDS (60): one that is still running then is ended and
+# refused. Where it refuses, the script prints the doctor's exit status and the last 20 lines of its
+# error output.
 # `scripts/check-host-start.sh self-test` runs the check against a stand-in for `kr`, starts no real
 # host and needs none of that.
 
 set -euo pipefail
 
-# How long a closed session may stay listed, and how long a daemon may take to stop. The self-test
-# shortens both.
+# How long a closed session may stay listed, how long a daemon may take to stop, and how long the
+# installed program's doctor may run where the check asks for it. The self-test shortens all three.
 close_wait="${KR_START_CLOSE_SECONDS:-20}"
 stop_wait="${KR_START_STOP_SECONDS:-10}"
+doctor_wait="${KR_START_DOCTOR_SECONDS:-60}"
 
 # The process `kr new` names for the control daemon, whether it says it started it or says that the
 # one it started did not answer (`crates/kr-cli/src/startup.rs`).
@@ -89,6 +93,16 @@ start_and_check() {
         exit "$status"
     }
     trap cleanup EXIT
+    # The last 20 lines of what the installed kr's doctor wrote on its error output, each cut at 300
+    # characters: a doctor that fails on a runner shows nothing else, and the folder is removed after.
+    show_doctor_error() {
+        if [ -s "$work/doctor.err" ]; then
+            echo "check-host-start: the last lines of the doctor's error output:" >&2
+            tail -n 20 "$work/doctor.err" | cut -c1-300 | awk '{ print "    " $0 }' >&2
+        else
+            echo "check-host-start: the doctor wrote nothing on its error output" >&2
+        fi
+    }
 
     "$kr" host startup --set standalone
     "$kr" shell install
@@ -120,8 +134,31 @@ start_and_check() {
     # doctor must not say that this build holds no update pointer. Without the variable nothing here runs.
     if [ -n "${KR_HOST_START_EXPECTS_UPDATE_POINTER:-}" ]; then
         checker="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/check-update-pointer-build.py"
-        "$kr" --json doctor > "$work/doctor.json" 2> "$work/doctor.err" || true
+        # The doctor runs with a bound of its own, in the background, so that one that hangs on a runner
+        # does not hold the step until the job's limit. It is ended by its own process number.
+        "$kr" --json doctor > "$work/doctor.json" 2> "$work/doctor.err" &
+        doctor_process=$!
+        doctor_status=running
+        for ((waited = 0; waited < doctor_wait; waited++)); do
+            if ! kill -0 "$doctor_process" 2> /dev/null; then
+                if wait "$doctor_process"; then doctor_status=0; else doctor_status=$?; fi
+                break
+            fi
+            sleep 1
+        done
+        if [ "$doctor_status" = running ]; then
+            kill "$doctor_process" 2> /dev/null || true
+            for ((waited = 0; waited < 5; waited++)); do kill -0 "$doctor_process" 2> /dev/null || break; sleep 1; done
+            if kill -0 "$doctor_process" 2> /dev/null; then kill -9 "$doctor_process" 2> /dev/null || true; fi
+            { wait "$doctor_process"; } 2> /dev/null || true
+            echo "check-host-start: the installed kr's doctor was still running $doctor_wait seconds after it was started, and was ended" >&2
+            show_doctor_error
+            failed=1
+            exit 1
+        fi
         if ! python3 -I -B "$checker" check-doctor --document "$work/doctor.json"; then
+            echo "check-host-start: the installed kr's doctor ended with status $doctor_status" >&2
+            show_doctor_error
             echo "check-host-start: the installed kr's doctor does not show that this build holds an update pointer" >&2
             failed=1
             exit 1
@@ -184,31 +221,42 @@ case "$1" in
         if [ -e "$state/open" ]; then echo "1 running"; else echo "no sessions"; fi ;;
     close) : > "$state/closed"; [ "$SCENARIO" = never_closes ] || [ "$SCENARIO" = list_fails_after_close ] || rm -f "$state/open" ;;
     --version) echo "kr stand-in" ;;
-    --json) cat "$state/doctor.json" ;;
+    --json)
+        case "$SCENARIO" in
+            doctor_fails) for line in $(seq 1 25); do echo "doctor stand-in error line $line" >&2; done; exit 3 ;;
+            doctor_hangs) echo "$$" > "$state/doctor-pid"; exec sleep 30 ;;
+            *) cat "$state/doctor.json" ;;
+        esac ;;
 esac
 KR
     chmod +x "$work/kr"
-    run_case() { # <scenario> <wanted exit: 0 or 1> <text the output must hold> <whether the daemon is gone afterwards: yes or no>
+    run_case() { # <scenario> <wanted exit: 0 or 1> <text the output must hold> <whether the daemon is gone afterwards: yes or no> <what it shows> [<a second text the output must hold>]
         local out rc=0 gone=yes exit_ok asks=""
         mkdir -p "$work/state" "$work/tmp"
-        rm -f "$work/state/pid" "$work/state/open" "$work/state/closed" "$work/state/doctor.json"
+        rm -f "$work/state/pid" "$work/state/open" "$work/state/closed" "$work/state/doctor.json" "$work/state/doctor-pid"
         # The two scenarios that ask for the doctor's answer: the stand-in prints the document that the
         # real doctor writes for the check, of a build that holds a pointer (read turned off here) and
         # of one that holds none.
         case "$1" in
             pointer_held) asks=1; printf '%s\n' '{"doctor":{"checks":[{"id":"update-check","status":"ok","detail":"KR_NO_UPDATE_CHECK is set, so kr reads no update pointer"}]}}' > "$work/state/doctor.json" ;;
             no_pointer) asks=1; printf '%s\n' '{"doctor":{"checks":[{"id":"update-check","status":"not_applicable","detail":"this build holds no update pointer, so kr reads none"}]}}' > "$work/state/doctor.json" ;;
+            doctor_fails | doctor_hangs) asks=1 ;;
         esac
-        out="$(SCENARIO="$1" KR_HOST_START_EXPECTS_UPDATE_POINTER="$asks" KR_STAND_IN_STATE="$work/state" TMPDIR="$work/tmp" KR_START_CLOSE_SECONDS=2 KR_START_STOP_SECONDS=2 bash -c 'set -euo pipefail; . "$1"; start_and_check "$2"' check-host-start "${BASH_SOURCE[0]}" "$work/kr" 2>&1)" || rc=$?
+        out="$(SCENARIO="$1" KR_HOST_START_EXPECTS_UPDATE_POINTER="$asks" KR_STAND_IN_STATE="$work/state" TMPDIR="$work/tmp" KR_START_CLOSE_SECONDS=2 KR_START_STOP_SECONDS=2 KR_START_DOCTOR_SECONDS=2 bash -c 'set -euo pipefail; . "$1"; start_and_check "$2"' check-host-start "${BASH_SOURCE[0]}" "$work/kr" 2>&1)" || rc=$?
         if [ -f "$work/state/pid" ] && kill -0 "$(cat "$work/state/pid")" 2> /dev/null; then
             gone=no
             kill -9 "$(cat "$work/state/pid")" 2> /dev/null || true
+        fi
+        # A doctor stand-in that does not end is no daemon, but it counts as one that is not gone. It is
+        # only looked at: it ends by itself, since it was started to sleep for a short time.
+        if [ -f "$work/state/doctor-pid" ] && kill -0 "$(cat "$work/state/doctor-pid")" 2> /dev/null; then
+            gone=no
         fi
         expected_exit="$2"
         exit_ok=no
         if [ "$expected_exit" = 0 ] && [ "$rc" -eq 0 ]; then exit_ok=yes; fi
         if [ "$expected_exit" = 1 ] && [ "$rc" -ne 0 ]; then exit_ok=yes; fi
-        if [ "$exit_ok" = yes ] && grep -q -F -- "$3" <<< "$out" && [ "$gone" = "$4" ]; then
+        if [ "$exit_ok" = yes ] && grep -q -F -- "$3" <<< "$out" && grep -q -F -- "${6:-}" <<< "$out" && [ "$gone" = "$4" ]; then
             echo "self-test ok: $5"
         else
             echo "self-test FAILED: $5 (exit $rc, daemon gone: $gone)"
@@ -227,6 +275,8 @@ KR
     run_case stuck 1 "is still running" no "a daemon that ignores the stop is named and its directories stay"
     run_case pointer_held 0 "and the session closed" yes "where the variable asks, a doctor that does not say the build holds no update pointer passes"
     run_case no_pointer 1 "does not show that this build holds an update pointer" yes "where the variable asks, a doctor that says the build holds no update pointer fails, and the daemon is stopped"
+    run_case doctor_fails 1 "doctor stand-in error line 25" yes "a doctor that fails and writes no document: its status and the last lines of its error output are printed" "ended with status 3"
+    run_case doctor_hangs 1 "was still running 2 seconds after it was started" yes "a doctor that does not end is ended at its bound and refused, and nothing of it is left running"
     [ "$status" -eq 0 ] && echo "check-host-start: the self-test passed"
     return "$status"
 }
