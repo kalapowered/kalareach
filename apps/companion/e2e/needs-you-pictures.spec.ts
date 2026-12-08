@@ -156,10 +156,12 @@ for (const scheme of ['light', 'dark'] as const) {
     await expect(waits.locator('.nu-title')).toHaveText('Claude Code needs you')
     await expect(done.locator('.nu-title')).toHaveText('Codex finished a turn')
     await expect(done.locator('.nu-wait')).toHaveText(/^\d+ (second|minute|hour|day)s? ago$/)
-    // Two controls, one on each card, and each is the way to its terminal.
+    // The agent that waits has the one way to its terminal. The finished turn has the same and, beside
+    // it, a quiet Dismiss: a wait is not dismissed.
     await expect(waits.getByRole('button')).toHaveText(['Open terminal'])
-    await expect(done.getByRole('button')).toHaveText(['Open terminal'])
-    await expect(page.locator('[data-testid="needs-you-list"] button')).toHaveCount(2)
+    await expect(done.getByRole('button')).toHaveText(['Open terminal', 'Dismiss'])
+    await expect(page.locator('[data-testid="needs-you-list"] button')).toHaveCount(3)
+    await expect(done.locator('.btn-quiet')).toHaveCount(1)
     // The agent that waits comes first and has the one filled control; the finished turn's is tonal.
     await expect(page.locator('[data-testid="needs-you-list"] > li').first().getByTestId('needs-you-agent-card')).toBeVisible()
     await expect(waits.locator('.btn-primary')).toHaveCount(1)
@@ -170,14 +172,27 @@ for (const scheme of ['light', 'dark'] as const) {
     await expect(page.getByRole('button', { name: /^Needs you\s*, 2 waiting for you$/ })).toBeVisible()
     await expect(page.getByRole('button', { name: /^Needs you \(2\)$/ })).toBeVisible()
     await expect(page.getByTestId('needs-you-quiet')).toHaveCount(0)
-    // Both cards lie inside the screen.
+    // Both cards and every control in them lie inside the screen, and the controls keep the touch size.
     for (const card of [waits, done]) {
       const box = await card.boundingBox()
       expect(box).not.toBeNull()
       expect(box?.x ?? -1).toBeGreaterThanOrEqual(0)
       expect((box?.x ?? 0) + (box?.width ?? 0)).toBeLessThanOrEqual(390)
+      for (const button of await card.getByRole('button').all()) {
+        const around = await button.boundingBox()
+        expect(around?.height ?? 0).toBeGreaterThanOrEqual(43.5)
+        expect(around?.width ?? 0).toBeGreaterThanOrEqual(43.5)
+        expect((around?.x ?? -1) + (around?.width ?? 0)).toBeLessThanOrEqual(390)
+      }
     }
     await page.screenshot({ path: screenshotPath(`kr-needs-you-finished-turn-${scheme}-${info.project.name}`) })
+
+    // Dismiss sends the finished turn away through the host: its card goes, and the number says one.
+    await done.getByRole('button', { name: /^Dismiss/ }).click()
+    await expect(done).toHaveCount(0)
+    await expect(waits).toBeVisible()
+    await expect(page.locator('.m-tab-badge')).toHaveText('1')
+    await expect(page.getByRole('button', { name: /^Needs you \(1\)$/ })).toBeVisible()
   })
 
   test(`the sheet of an approval keeps every answer in view at 390 by 844, ${scheme}`, async ({ page }, info) => {

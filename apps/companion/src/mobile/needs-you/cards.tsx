@@ -141,7 +141,7 @@ interface AgentCardProps {
  * The body of the cards of an agent's items: the host's own words and how long, the session, and the
  * way to its terminal, where the person answers the agent's own prompt or reads what it did. Nothing
  * on the card answers or decides, and nothing on the phone ends it: it goes when the host's item
- * goes. Without a way to the terminal the card has no control.
+ * goes. Without a way to the terminal the card has no control for it.
  */
 function AgentCard({
   facts,
@@ -149,13 +149,29 @@ function AgentCard({
   primary,
   pill,
   onOpenTerminal,
+  onDismiss,
   testId,
   time
 }: AgentCardProps & {
   readonly testId: string
   /** How long the item has been there, in the words of its kind. */
   readonly time: string
+  /** Sends the item away for this person, where its kind may be sent away; the card then has a quiet second control. */
+  readonly onDismiss: (() => void) | undefined
 }): ReactNode {
+  const openTerminal =
+    onOpenTerminal === undefined ? null : (
+      <button
+        type="button"
+        className={actionClass(primary)}
+        data-open-terminal=""
+        style={{ minBlockSize: minTarget, minInlineSize: minTarget }}
+        aria-label={`Open terminal. ${facts.entry.row.announcement} ${facts.where}.`}
+        onClick={onOpenTerminal}
+      >
+        Open terminal
+      </button>
+    )
   return (
     <article className="nu-card nu-agent" data-testid={testId} {...marks(facts)}>
       <div className="nu-head">
@@ -172,38 +188,47 @@ function AgentCard({
           </span>
         ) : null}
       </div>
-      {onOpenTerminal === undefined ? null : (
-        <button
-          type="button"
-          className={actionClass(primary)}
-          data-open-terminal=""
-          style={{ minBlockSize: minTarget, minInlineSize: minTarget }}
-          aria-label={`Open terminal. ${facts.entry.row.announcement} ${facts.where}.`}
-          onClick={onOpenTerminal}
-        >
-          Open terminal
-        </button>
+      {onDismiss === undefined ? (
+        openTerminal
+      ) : (
+        <div className="nu-actions">
+          {openTerminal}
+          <Button
+            tone="quiet"
+            data-dismiss=""
+            style={{ minBlockSize: minTarget, minInlineSize: minTarget }}
+            aria-label={`Dismiss. ${facts.entry.row.announcement} ${facts.where}.`}
+            onClick={onDismiss}
+          >
+            Dismiss
+          </Button>
+        </div>
       )}
     </article>
   )
 }
 
-/** One agent that waits for the person, and for how long it has waited. */
+/** One agent that waits for the person, and for how long it has waited. A wait is not dismissed. */
 export function AgentWaitingCard(props: AgentCardProps): ReactNode {
   return (
     <AgentCard
       {...props}
       testId="needs-you-agent-card"
       time={describeElapsed(props.facts.waitingMs)}
+      onDismiss={undefined}
     />
   )
 }
 
 /**
  * One agent that finished a turn in a session, and how long ago. It waits for nobody, so the card
- * never says 'Needs you'; it is there so that the way to the terminal stands beside what waits.
+ * never says 'Needs you'; it is there so that the way to the terminal stands beside what waits. The
+ * host ends the item when an agent of the session goes on, so after an agent has exited the person
+ * sends the card away with Dismiss, the quiet second control.
  */
-export function FinishedTurnCard(props: Omit<AgentCardProps, 'pill'>): ReactNode {
+export function FinishedTurnCard(
+  props: Omit<AgentCardProps, 'pill'> & { readonly onDismiss: () => void }
+): ReactNode {
   return (
     <AgentCard
       {...props}

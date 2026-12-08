@@ -5,13 +5,15 @@
  * the host's item goes. An item with no session is no card, and a line that is empty is no heading.
  */
 
+import type { ReactNode } from 'react'
+
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it } from 'vitest'
 
-import type { AttentionItem, AttentionReadResult } from '@kalareach/protocol'
+import type { AttentionAcknowledgeParams, AttentionItem, AttentionReadResult } from '@kalareach/protocol'
 
-import { AppProvider } from '../../src/app/state'
+import { AppProvider, useApp } from '../../src/app/state'
 import { fakeHost } from '../../src/host/fake'
 import type { HostPort } from '../../src/host/port'
 import { count } from '../../src/model/attention'
@@ -111,8 +113,13 @@ describe('an agent that finished a turn is one card with the way to its terminal
     )
     expect(card.querySelector('.nu-pill'), 'a finished turn says nothing of needing the person').toBeNull()
     const buttons = within(card).getAllByRole('button')
-    expect(buttons).toHaveLength(1)
-    expect(buttons[0]?.textContent).toBe('Open terminal')
+    expect(
+      buttons.map((each) => each.textContent),
+      'the way to the terminal, and a quiet Dismiss beside it'
+    ).toEqual(['Open terminal', 'Dismiss'])
+    expect(buttons[1]?.classList.contains('btn-quiet'), 'the second control is quiet').toBe(true)
+    expect(buttons[1]?.classList.contains('btn-primary')).toBe(false)
+    expect(buttons[1]?.classList.contains('nu-tonal')).toBe(false)
     expect(card.querySelectorAll('input, textarea, select, [role="radio"], [role="checkbox"]')).toHaveLength(0)
 
     // After the waiting agent's card, in the same list, and the filled look is the first card's alone.
@@ -123,6 +130,9 @@ describe('an agent that finished a turn is one card with the way to its terminal
       'needs-you-finished-card'
     ])
     expect(within(waits).getByRole('button').classList.contains('btn-primary')).toBe(true)
+    // A wait is not dismissed: the agent's card has the one control and no second.
+    expect(within(waits).getAllByRole('button')).toHaveLength(1)
+    expect(within(waits).queryByRole('button', { name: /^Dismiss/ })).toBeNull()
     expect(buttons[0]?.classList.contains('btn-primary')).toBe(false)
     expect(buttons[0]?.classList.contains('nu-tonal')).toBe(true)
     expect(screen.queryByText('Nothing needs you.'), 'a card stands where the quiet words would').toBeNull()
@@ -137,8 +147,10 @@ describe('an agent that finished a turn is one card with the way to its terminal
     const button = within(card).getByRole('button', { name: /^Open terminal/ })
     expect(button.classList.contains('btn-primary')).toBe(true)
     expect(screen.queryByText('Nothing needs you.')).toBeNull()
-    // The place holds no second control for it, and a tap on the card itself does nothing.
-    expect(card.querySelectorAll('button')).toHaveLength(1)
+    // The strong control is the one filled shape; the other is the quiet Dismiss. A tap on the card
+    // itself does nothing.
+    expect(card.querySelectorAll('button')).toHaveLength(2)
+    expect(card.querySelectorAll('.btn-primary')).toHaveLength(1)
     await userEvent.click(card.querySelector('.nu-title') as HTMLElement)
     expect(screen.queryByTestId('sheet')).toBeNull()
   })
@@ -335,5 +347,151 @@ describe('an agent that finished a turn is one card with the way to its terminal
     for (const heading of Array.from(document.querySelectorAll('.nu-title'))) {
       expect((heading.textContent ?? '').trim().length, 'no card has an empty heading').toBeGreaterThan(0)
     }
+  })
+})
+
+/** What the passing message says, which the shell draws in the app and these cases do without. */
+function Said(): ReactNode {
+  const { toast } = useApp()
+  return <p data-testid="said">{toast?.text ?? ''}</p>
+}
+
+describe('a finished turn is sent away with Dismiss, for this person, through the host', () => {
+  const KEY = 'attention.review_ready|~dismiss'
+
+  /** The card of the finished turn that these cases raise, by the host's words. */
+  const cardOf = (): HTMLElement | undefined =>
+    screen
+      .queryAllByTestId('needs-you-finished-card')
+      .find((each) => each.querySelector('.nu-title')?.textContent === CODEX_DONE)
+
+  /** The port that remembers what it was asked to acknowledge, and answers as `answer` says. */
+  function acknowledging(
+    port: HostPort,
+    calls: AttentionAcknowledgeParams[],
+    answer: (() => ReturnType<HostPort['attentionAcknowledge']>) | null = null
+  ): HostPort {
+    return {
+      ...port,
+      attentionAcknowledge: (params) => {
+        calls.push(params)
+        return answer === null ? port.attentionAcknowledge(params) : answer()
+      }
+    }
+  }
+
+  it('asks_the_host_to_acknowledge_the_items_key_and_the_card_and_its_count_go_with_the_next_read', async () => {
+    const { port, controls } = fakeHost()
+    const [session] = twoSessions(controls)
+    controls.records.raiseFinishedTurn(session, 'dismiss', CODEX_DONE)
+    const calls: AttentionAcknowledgeParams[] = []
+    render(
+      <AppProvider port={acknowledging(port, calls)}>
+        <MobileApp surface="ios" storage={null} />
+      </AppProvider>
+    )
+    await waitFor(() => {
+      expect(cardOf()).toBeDefined()
+    })
+    const chip = (): number => {
+      const words = within(screen.getByRole('group', { name: 'Filter the inbox' })).getByRole('button', {
+        name: /^Needs you/
+      }).textContent
+      return Number(/\((\d+)\)/.exec(words ?? '')?.[1] ?? 0)
+    }
+    const before = chip()
+    expect(before).toBeGreaterThan(0)
+    const cards = screen.getAllByTestId('needs-you-finished-card').length
+
+    await userEvent.click(within(cardOf() as HTMLElement).getByRole('button', { name: /^Dismiss/ }))
+
+    // The host's own call, for the item the person looked at, once.
+    await waitFor(() => {
+      expect(calls).toHaveLength(1)
+    })
+    expect(calls[0]?.items.map((each) => each.key)).toEqual([KEY])
+    expect(calls[0]?.items[0]?.revision).toMatch(/^\d+$/)
+    // The host's read leaves out what this person acknowledged: the card and the count follow it.
+    await waitFor(() => {
+      expect(cardOf()).toBeUndefined()
+    })
+    await waitFor(() => {
+      expect(chip()).toBe(before - 1)
+    })
+    // Any other finished turn stays.
+    expect(screen.getAllByTestId('needs-you-finished-card')).toHaveLength(cards - 1)
+  })
+
+  it('leaves_the_card_and_says_the_hosts_words_where_the_call_fails', async () => {
+    const { port, controls } = fakeHost()
+    const [session] = twoSessions(controls)
+    controls.records.raiseFinishedTurn(session, 'dismiss', CODEX_DONE)
+    const calls: AttentionAcknowledgeParams[] = []
+    const failing = acknowledging(port, calls, () => Promise.reject(new Error('The host is busy.')))
+    render(
+      <AppProvider port={failing}>
+        <Inbox surface="ios" onOpenSession={() => undefined} onOpenTerminal={() => undefined} />
+        <Said />
+      </AppProvider>
+    )
+    await waitFor(() => {
+      expect(cardOf()).toBeDefined()
+    })
+    await userEvent.click(within(cardOf() as HTMLElement).getByRole('button', { name: /^Dismiss/ }))
+    await waitFor(() => {
+      expect(screen.getByTestId('said').textContent).toBe('The host is busy.')
+    })
+    expect(cardOf(), 'a failed call never hides the card').toBeDefined()
+    // The press is free again: the person can try once more.
+    await userEvent.click(within(cardOf() as HTMLElement).getByRole('button', { name: /^Dismiss/ }))
+    await waitFor(() => {
+      expect(calls).toHaveLength(2)
+    })
+  })
+
+  it('leaves_the_card_and_says_so_where_the_item_moved_on_since_it_was_read', async () => {
+    const { port, controls } = fakeHost()
+    const [session] = twoSessions(controls)
+    controls.records.raiseFinishedTurn(session, 'dismiss', CODEX_DONE)
+    const calls: AttentionAcknowledgeParams[] = []
+    const moved = acknowledging(port, calls, () =>
+      Promise.resolve({
+        receipt: null,
+        value: { actor_id: 'owner:local', acknowledged: [], stale: [KEY], revision: '9' },
+        action_id: null
+      })
+    )
+    render(
+      <AppProvider port={moved}>
+        <Inbox surface="ios" onOpenSession={() => undefined} onOpenTerminal={() => undefined} />
+        <Said />
+      </AppProvider>
+    )
+    await waitFor(() => {
+      expect(cardOf()).toBeDefined()
+    })
+    await userEvent.click(within(cardOf() as HTMLElement).getByRole('button', { name: /^Dismiss/ }))
+    await waitFor(() => {
+      expect(screen.getByTestId('said').textContent).toBe(
+        'That changed since you saw it, so it was not dismissed. It is shown as it is now.'
+      )
+    })
+    expect(cardOf(), 'an item that moved on is still listed').toBeDefined()
+  })
+
+  it('names_the_card_in_the_dismiss_controls_spoken_name_and_keeps_the_touch_size', async () => {
+    const { port, controls } = fakeHost()
+    const [session] = twoSessions(controls)
+    controls.records.raiseFinishedTurn(session, 'dismiss', CODEX_DONE)
+    placeOf(port)
+    await waitFor(() => {
+      expect(cardOf()).toBeDefined()
+    })
+    const dismiss = within(cardOf() as HTMLElement).getByRole('button', { name: /^Dismiss\. / })
+    // It starts with the word on the control, and says which finished turn it sends away and where.
+    expect(dismiss.getAttribute('aria-label')).toContain(CODEX_DONE)
+    expect(dismiss.getAttribute('aria-label')).toMatch(/Session \d+\.$|A session\.$/)
+    expect(Number.parseInt(dismiss.style.minBlockSize || '0', 10)).toBeGreaterThanOrEqual(44)
+    expect(Number.parseInt(dismiss.style.minInlineSize || '0', 10)).toBeGreaterThanOrEqual(44)
   })
 })
