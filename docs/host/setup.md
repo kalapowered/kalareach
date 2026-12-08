@@ -188,7 +188,10 @@ setup wrote; if another program appended meanwhile, the file is left, and setup 
 hold a partial block, with its path. A second run finds the block and writes nothing. The block
 counts as this installation's only when it equals the block that setup would write for this
 directory. A block for another directory, or other lines between the marks, gets no write: setup
-names both directories and the one line to put there. A file with one mark alone, two marks, or
+names both directories and the one line to put there. A block for this directory whose line ends
+were changed (a carriage return before each line feed, as some editors make them) gets no write
+either: setup says that the line ends were changed, and that they go back to a line feed alone or
+the block comes out. A file with one mark alone, two marks, or
 marks in the wrong order gets no write either, and setup says why. A profile that is a link into
 the home folder is followed. A profile, or a folder above it, that is a link out of the home
 folder, or a link whose target is missing, is refused, and nothing is created below it. A directory
