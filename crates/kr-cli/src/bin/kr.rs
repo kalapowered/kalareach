@@ -7,7 +7,7 @@ use std::process::ExitCode;
 use clap::Parser as _;
 use kr_cli::bridge::environments::Selected;
 use kr_cli::cli::{
-    AccountCommand, Cli, Command, HostCommand, ShellArguments, ShellCommand, parser_words,
+    AccountCommand, Cli, Command, HostCommand, ShellArguments, ShellCommand, words_of_this_run,
 };
 use kr_cli::error::{CliError, Result};
 use kr_cli::output::{self, Asked, Document, Request};
@@ -109,8 +109,17 @@ fn command() -> ExitCode {
         }
         return ExitCode::from(failure.exit_code());
     }
-    // `kr` typed alone at a terminal is `kr new`; the line is read as typed everywhere else.
-    let cli = match Cli::try_parse_from(parser_words(std::env::args_os(), stdio_is_terminal())) {
+    // `kr` typed alone at a terminal is `kr new`, and is refused inside a session and for root; the
+    // line is read as typed everywhere else.
+    let words = match words_of_this_run() {
+        Ok(words) => words,
+        Err(sentence) => {
+            let failure = CliError::Usage(Shown::said(sentence));
+            report::failed(&failure);
+            return ExitCode::from(failure.exit_code());
+        }
+    };
+    let cli = match Cli::try_parse_from(words) {
         Ok(cli) => cli,
         Err(error) => return usage(&error, json),
     };
