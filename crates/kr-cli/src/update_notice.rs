@@ -633,7 +633,7 @@ mod tests {
     /// KR-REQ-26.09: the configuration value `off` and the variable each stop the daily read, and so
     /// does a run that is not at a terminal or whose output belongs to a document.
     #[test]
-    fn the_value_and_the_variable_each_stop_every_read() {
+    fn the_value_and_the_variable_each_stop_the_daily_read() {
         let (lines, requests) = lines_and_requests(|_| {}, |_| {});
         assert_eq!(
             requests, 1,
