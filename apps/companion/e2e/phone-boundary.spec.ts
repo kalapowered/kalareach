@@ -53,7 +53,9 @@ for (const scheme of ['light', 'dark'] as const) {
     await expect(page.getByRole('heading', { level: 1, name: 'Sessions' })).toBeVisible()
     await expect(page.getByRole('button', { name: 'Settings' })).toBeVisible()
     await expect(page.getByRole('navigation', { name: 'Sections' }).getByRole('button')).toHaveCount(3)
-    await expect(page.getByText('Your sessions keep running on the computer.')).toBeVisible()
+    await expect(page.getByTestId('screen-fault').getByText('Your sessions keep running on the computer.')).toBeVisible()
+    // The words are said to a screen reader once, through the page's live region.
+    await expect(page.locator('[data-announcements] p', { hasText: TITLE })).toHaveCount(1)
     await page.screenshot({ path: screenshotPath(`kr-boundary-place-${scheme}-${test.info().project.name}`) })
   })
 }
