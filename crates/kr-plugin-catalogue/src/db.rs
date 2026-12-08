@@ -828,6 +828,19 @@ impl Records<'_> {
             .map_err(|source| self.failure(&source))
     }
 
+    /// Whether an installation or a retired release came through the enrolment whose key reads
+    /// `key`: asked of the key column alone, so no row is read as a record.
+    fn holds_key(&self, key: &str) -> CatalogueResult<bool> {
+        self.transaction
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM installations WHERE enrolment_key = ?1)
+                     OR EXISTS (SELECT 1 FROM retired_releases WHERE enrolment_key = ?1)",
+                params![key],
+                |row| row.get(0),
+            )
+            .map_err(|source| self.failure(&source))
+    }
+
     /// Returns the format the database records.
     ///
     /// # Errors
@@ -1450,19 +1463,10 @@ impl Changes<'_> {
     ///
     /// Returns [`CatalogueError::StorageUnavailable`] when it cannot be read or written.
     pub fn forget_unused_tester_origins(&self) -> CatalogueResult<()> {
-        let kept = self.settings_with_prefix(crate::seed::LEFT_TESTER)?;
-        if kept.is_empty() {
-            return Ok(());
-        }
-        let installations = self.installations()?;
-        let retired = self.retired_where(None)?;
-        for (name, _) in kept {
-            let key = EnrolmentKey::parse(&name[crate::seed::LEFT_TESTER.len()..])?;
-            let held = installations
-                .iter()
-                .any(|installation| installation.enrolment == key)
-                || retired.iter().any(|row| row.origin.enrolment_key == key);
-            if !held {
+        // Only the rows of the kept keys are asked for, and by the key's text: a row of another key,
+        // or a kept name that is no key, cannot stop a change that has nothing to do with them.
+        for (name, _) in self.settings_with_prefix(crate::seed::LEFT_TESTER)? {
+            if !self.holds_key(&name[crate::seed::LEFT_TESTER.len()..])? {
                 self.delete_setting(&name)?;
             }
         }
