@@ -14,6 +14,10 @@
 # store, which on macOS is the login keychain of the account that runs it, and on macOS the startup
 # entries go into that account's shell startup files.
 # On macOS this script needs KR_ALLOW_ACCOUNT_LAUNCHD=1: it starts a daemon and sessions, which load jobs into the account's own launchd, and it refuses to start without it.
+# With KR_HOST_START_EXPECTS_UPDATE_POINTER set, which the release workflow's install step alone sets,
+# it also runs the installed program's doctor while the daemon is up and refuses a build whose doctor
+# says that it holds no update pointer (`scripts/check-update-pointer-build.py check-doctor`): the one
+# check that the shipped program itself reads its pointer. Without the variable it does not run it.
 # `scripts/check-host-start.sh self-test` runs the check against a stand-in for `kr`, starts no real
 # host and needs none of that.
 
@@ -111,6 +115,18 @@ start_and_check() {
     case "$listed" in
         *"no sessions"* | "") echo "check-host-start: the host lists no session after it created one" >&2; failed=1; exit 1 ;;
     esac
+    # Only where KR_HOST_START_EXPECTS_UPDATE_POINTER is set, which the release workflow's install step
+    # alone sets: the control daemon is up here, which the doctor needs, and the installed program's own
+    # doctor must not say that this build holds no update pointer. Without the variable nothing here runs.
+    if [ -n "${KR_HOST_START_EXPECTS_UPDATE_POINTER:-}" ]; then
+        checker="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/check-update-pointer-build.py"
+        "$kr" --json doctor > "$work/doctor.json" 2> "$work/doctor.err" || true
+        if ! python3 -I -B "$checker" check-doctor --document "$work/doctor.json"; then
+            echo "check-host-start: the installed kr's doctor does not show that this build holds an update pointer" >&2
+            failed=1
+            exit 1
+        fi
+    fi
     "$kr" close 1
     # A close is asked for and takes a moment: the daemon is stopped once no session is left.
     closed=no
@@ -168,14 +184,22 @@ case "$1" in
         if [ -e "$state/open" ]; then echo "1 running"; else echo "no sessions"; fi ;;
     close) : > "$state/closed"; [ "$SCENARIO" = never_closes ] || [ "$SCENARIO" = list_fails_after_close ] || rm -f "$state/open" ;;
     --version) echo "kr stand-in" ;;
+    --json) cat "$state/doctor.json" ;;
 esac
 KR
     chmod +x "$work/kr"
     run_case() { # <scenario> <wanted exit: 0 or 1> <text the output must hold> <whether the daemon is gone afterwards: yes or no>
-        local out rc=0 gone=yes exit_ok
+        local out rc=0 gone=yes exit_ok asks=""
         mkdir -p "$work/state" "$work/tmp"
-        rm -f "$work/state/pid" "$work/state/open" "$work/state/closed"
-        out="$(SCENARIO="$1" KR_STAND_IN_STATE="$work/state" TMPDIR="$work/tmp" KR_START_CLOSE_SECONDS=2 KR_START_STOP_SECONDS=2 bash -c 'set -euo pipefail; . "$1"; start_and_check "$2"' check-host-start "${BASH_SOURCE[0]}" "$work/kr" 2>&1)" || rc=$?
+        rm -f "$work/state/pid" "$work/state/open" "$work/state/closed" "$work/state/doctor.json"
+        # The two scenarios that ask for the doctor's answer: the stand-in prints the document that the
+        # real doctor writes for the check, of a build that holds a pointer (read turned off here) and
+        # of one that holds none.
+        case "$1" in
+            pointer_held) asks=1; printf '%s\n' '{"doctor":{"checks":[{"id":"update-check","status":"ok","detail":"KR_NO_UPDATE_CHECK is set, so kr reads no update pointer"}]}}' > "$work/state/doctor.json" ;;
+            no_pointer) asks=1; printf '%s\n' '{"doctor":{"checks":[{"id":"update-check","status":"not_applicable","detail":"this build holds no update pointer, so kr reads none"}]}}' > "$work/state/doctor.json" ;;
+        esac
+        out="$(SCENARIO="$1" KR_HOST_START_EXPECTS_UPDATE_POINTER="$asks" KR_STAND_IN_STATE="$work/state" TMPDIR="$work/tmp" KR_START_CLOSE_SECONDS=2 KR_START_STOP_SECONDS=2 bash -c 'set -euo pipefail; . "$1"; start_and_check "$2"' check-host-start "${BASH_SOURCE[0]}" "$work/kr" 2>&1)" || rc=$?
         if [ -f "$work/state/pid" ] && kill -0 "$(cat "$work/state/pid")" 2> /dev/null; then
             gone=no
             kill -9 "$(cat "$work/state/pid")" 2> /dev/null || true
@@ -201,6 +225,8 @@ KR
     run_case never_closes 1 "still listed" yes "a session that stays listed after it is closed fails"
     run_case startup_fails 1 "" yes "a startup step that fails fails the check"
     run_case stuck 1 "is still running" no "a daemon that ignores the stop is named and its directories stay"
+    run_case pointer_held 0 "and the session closed" yes "where the variable asks, a doctor that does not say the build holds no update pointer passes"
+    run_case no_pointer 1 "does not show that this build holds an update pointer" yes "where the variable asks, a doctor that says the build holds no update pointer fails, and the daemon is stopped"
     [ "$status" -eq 0 ] && echo "check-host-start: the self-test passed"
     return "$status"
 }
