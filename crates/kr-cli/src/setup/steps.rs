@@ -1268,11 +1268,13 @@ fn account(host: &Host, plan: &Plan, surface: &dyn Surface, record: &Record) -> 
     for line in [
         "   Away from your home network the phone reaches this computer through the KalaReach relay.",
         "   The relay serves a computer that is signed in.",
-        "   The sign-in opens a browser, where you type an email address and the code that the mail brings.",
+        "   The sign-in opens a browser, or prints the address to open, and there you type an email address and the code that the mail brings.",
     ] {
         surface.say(&Shown::said(line));
     }
-    if !host.machine.desktop {
+    // A Mac reached over a remote shell has a desktop, and the browser would open on its own
+    // screen: the person's terminal is what counts.
+    if !host.machine.desktop || host.machine.remote {
         surface.say(&shown!("   {}", no_display_sentence()));
     }
     let question = Shown::said("   Sign this computer in to a KalaReach account now?");
