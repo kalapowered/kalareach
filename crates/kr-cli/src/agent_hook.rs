@@ -267,6 +267,11 @@ pub async fn run(
 /// before the thread of the deadline ends the process.
 const WRITE_ROOM: Duration = Duration::from_millis(20);
 
+/// The variable that makes a build with the `testing` feature fail the start of the thread of the
+/// deadline, so that a case can show that the command then writes nothing. No other build reads it.
+#[cfg(feature = "testing")]
+const NO_WATCHDOG_VARIABLE: &str = "KR_TEST_HOOK_NO_WATCHDOG";
+
 /// Starts the deadline, does the work, and hands the one answer to the thread that writes it.
 ///
 /// Three threads end the command. The thread of the deadline ends the process at the deadline and
@@ -274,14 +279,16 @@ const WRITE_ROOM: Duration = Duration::from_millis(20);
 /// it writes when the work is over, or [`WRITE_ROOM`] before the deadline when the work is not, and
 /// then ends the process. The work has a thread of its own, which no runtime drives: a line that
 /// reaches the parser comes here from inside the command's runtime, and a runtime cannot be started
-/// on a thread that drives one. The caller's thread waits for the end that the others bring.
+/// on a thread that drives one. The caller's thread waits for the end that the others bring. When the
+/// thread of the deadline or the writer cannot be started, nothing bounds a write: the command
+/// writes nothing and ends at once with status 0.
 fn take_over(entry: Entry) -> ! {
     let deadline = Instant::now() + DEADLINE;
     let (hand_over, answer) = mpsc::channel::<Ending>();
     if !(start_watchdog(deadline) && start_writer(deadline, answer)) {
-        // Without the threads the command has no bound: it gives the answer at once and does
-        // nothing else.
-        crate::output::write_through_a_copy(NEUTRAL.text);
+        // No thread of the deadline, no write: an output that nobody reads would hold a write
+        // that nothing bounds, and so it would hold the agent. The command ends at once with
+        // status 0 and an empty output, which both agents read as no opinion.
         std::process::exit(i32::from(NEUTRAL.status));
     }
     // A panic says nothing anywhere: the one answer is all that the agent gets.
@@ -321,6 +328,11 @@ pub fn ending_after(body: impl FnOnce()) -> Ending {
 /// the standard output, which only tries its lock and flushes a buffer that is empty, because the
 /// command never writes through the library's standard output.
 fn start_watchdog(deadline: Instant) -> bool {
+    // A build with the `testing` feature fails this start when a case asks for it.
+    #[cfg(feature = "testing")]
+    if std::env::var_os(NO_WATCHDOG_VARIABLE).is_some() {
+        return false;
+    }
     std::thread::Builder::new()
         .name("hook-deadline".to_owned())
         .spawn(move || {
