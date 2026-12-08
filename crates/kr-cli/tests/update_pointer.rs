@@ -486,6 +486,8 @@ fn a_stopped_download_is_removed_before_the_next_one_starts() {
 /// KR-REQ-26.09: the removal before a download looks at each entry without following a link. A link
 /// of such a name that leads to a folder outside the staging area is left as it is, and so is the
 /// folder and the file in it, whose mode is the one the case gave it; the run says it left the link.
+/// A real download folder that holds a link to the same folder is removed, and the link with it,
+/// without a step into the folder it leads to.
 #[cfg(unix)]
 #[test]
 fn a_link_among_the_abandoned_downloads_is_left_and_not_followed() {
@@ -505,6 +507,19 @@ fn a_link_among_the_abandoned_downloads_is_left_and_not_followed() {
         .staging()
         .join(format!("{}.channel", kr_ipc::new_uuid()));
     symlink(&outside, &link).expect("a link named like a download's folder");
+    // A real download folder, which the removal takes, that holds a link to the same outside folder.
+    let real = host
+        .store
+        .staging()
+        .join(format!("{}.channel", kr_ipc::new_uuid()));
+    kr_ipc::paths::create_private_tree(host.store.root(), &real)
+        .expect("a folder like the one a download leaves");
+    symlink(&outside, real.join("inside")).expect("a link inside a download's folder");
+    assert!(
+        std::fs::symlink_metadata(real.join("inside"))
+            .is_ok_and(|about| about.file_type().is_symlink()),
+        "the control: the link stands inside the real folder"
+    );
     // What the run is held to, as plain values: a path that is gone reads as none.
     let mode_of = |path: &std::path::Path| {
         std::fs::metadata(path)
@@ -522,6 +537,10 @@ fn a_link_among_the_abandoned_downloads_is_left_and_not_followed() {
     let link_stands =
         std::fs::symlink_metadata(&link).is_ok_and(|about| about.file_type().is_symlink());
     assert!(link_stands, "the link is left");
+    assert!(
+        std::fs::symlink_metadata(&real).is_err(),
+        "the real download folder is removed"
+    );
     assert_eq!(
         std::fs::read(&sentinel).ok().as_deref(),
         Some(&b"not a download"[..]),
