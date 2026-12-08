@@ -1303,3 +1303,95 @@ fn a_store_kr_that_cannot_start_its_library_ends_an_offer_without_a_refusal_of_i
         Some(one.name().clone())
     );
 }
+
+/// A package manager's `kr` hands the store's `kr` the words the parser read, not the line as it
+/// was typed: `kr` alone at a terminal is `kr new`, so a release that is older than that rule and
+/// takes no bare line is handed the word it needs. Every other line goes on as it was typed, at a
+/// terminal and away from one.
+///
+/// The store's `kr` is a program that writes down the words it was started with.
+#[test]
+fn a_package_managers_kr_hands_the_store_s_kr_the_words_the_parser_read() {
+    let home = Home::new();
+    let one = Assembled::at_this_level("0.1.0+aaaaaaaaaaaa", 1);
+    let first = home.prefix("Cellar", &one);
+    assert!(home.first_command(&kr(&first)).0.status.success());
+    let directory = home.store.release_directory(one.name());
+    writable(&directory);
+    let program = home.store.release_program(one.name(), Program::Kr);
+    std::fs::remove_file(&program).expect("the release's kr goes");
+    let record = home.host.scratch("handover").join("words");
+    kr_ipc::testing::place_script(
+        &program,
+        format!(
+            "#!/bin/sh\nprintf 'count=%s\\n' \"$#\" > '{path}'\n\
+             for word in \"$@\"; do printf 'word=%s\\n' \"$word\" >> '{path}'; done\n",
+            path = record.display()
+        ),
+    );
+
+    // The words the stand-in was started with, after a run of the package manager's `kr` on `line`
+    // at a terminal, or with its standard streams away from one.
+    let handed = |line: &[&str], at_a_terminal: bool| -> String {
+        let _ = std::fs::remove_file(&record);
+        if at_a_terminal {
+            let command = home.command(&kr(&first), line);
+            let terminal = portable_pty::native_pty_system()
+                .openpty(portable_pty::PtySize {
+                    rows: 24,
+                    cols: 80,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                })
+                .expect("opens a terminal");
+            let mut reader = terminal.master.try_clone_reader().expect("a reader");
+            std::thread::spawn(move || {
+                let mut sink = Vec::new();
+                let _ = std::io::Read::read_to_end(&mut reader, &mut sink);
+            });
+            let mut started = portable_pty::CommandBuilder::new(command.get_program());
+            started.args(command.get_args());
+            started.env_clear();
+            for (name, value) in command.get_envs() {
+                if let Some(value) = value {
+                    started.env(name, value);
+                }
+            }
+            started.cwd(command.get_current_dir().expect("a working folder"));
+            let mut child = terminal
+                .slave
+                .spawn_command(started)
+                .expect("the package manager's kr starts");
+            drop(terminal.slave);
+            let began = Instant::now();
+            while child.try_wait().expect("asks").is_none() {
+                assert!(
+                    began.elapsed() < Duration::from_secs(120),
+                    "the package manager's kr did not end"
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            drop(terminal.master);
+        } else {
+            let output = home.run(&kr(&first), line);
+            assert!(output.status.success(), "{}", said(&output));
+        }
+        std::fs::read_to_string(&record).expect("the store's kr was started and wrote its words")
+    };
+
+    assert_eq!(
+        handed(&[], true),
+        "count=1\nword=new\n",
+        "kr alone at a terminal is handed over as kr new"
+    );
+    assert_eq!(
+        handed(&["host", "paths"], true),
+        "count=2\nword=host\nword=paths\n",
+        "a line of two words is handed over as it was typed, at a terminal"
+    );
+    assert_eq!(
+        handed(&["host", "paths"], false),
+        "count=2\nword=host\nword=paths\n",
+        "and away from one"
+    );
+}
