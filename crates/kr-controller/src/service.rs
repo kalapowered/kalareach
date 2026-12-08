@@ -2482,6 +2482,10 @@ mod a_link_a_later_connection_displaced;
 #[cfg(test)]
 mod a_create_whose_session_closed;
 
+/// A worker that reports itself with no create waiting for it.
+#[cfg(test)]
+mod a_worker_that_reports_after_its_create_gave_up;
+
 /// A session that closed, described from the journal its worker left.
 #[cfg(test)]
 mod a_closed_session_read_back;

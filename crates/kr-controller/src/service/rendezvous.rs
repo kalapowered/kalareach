@@ -586,6 +586,7 @@ impl Controller {
         // to know which desktop each worker belongs to.
         registry.record_worker(reservation_id, &record, &ready.session.desktop)?;
         drop(registry);
+        self.list_a_reported_session(&reservation);
 
         let descriptor = WorkerDescriptor {
             session_id: reservation.session_id,

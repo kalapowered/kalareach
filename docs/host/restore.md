@@ -16,6 +16,13 @@ nothing else. It holds no command line, no environment, no shell, no terminal ou
 conversation of an agent. How a session was launched is read from the host's record of its create
 when a restore needs it, so a changed list cannot change how a session is started.
 
+A session is listed when its worker reports itself, whether the create that asked for it was still
+waiting, had stopped waiting, or was asked again. A session that closes before the worker's report
+has made its entry has its closure held for the entry, but only for a shell's create that is in
+flight: the host marks at most 256 such creates, a create that never reports keeps its mark until
+newer ones push it out, and the oldest goes first. A closure of any other session, such as a
+workflow node's, is not held.
+
 A session leaves the list in one of three ways:
 
 - At once, when a person or a client asked it to close.

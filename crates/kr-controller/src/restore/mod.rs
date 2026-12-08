@@ -233,9 +233,20 @@ struct Inner {
     /// The sessions whose folder was never read, because no thread was free to start the look
     /// when their entry was made. The notice says so while one of them is still on the list.
     unread: BTreeSet<SessionId>,
-    /// Closures that arrived before their session was on the list: a session whose shell ended
-    /// between the worker's report and the entry. The entry takes the closure when it is made.
-    early: BTreeMap<SessionId, (ClosureReason, u64)>,
+    /// The shells' creates in flight: a session that has been reserved and has no entry yet. A
+    /// session whose shell ended between the worker's report and the entry has its closure held
+    /// here, and the entry takes it when it is made. A session that is not here (a workflow node's,
+    /// or one that was never reserved) holds no closure.
+    early: BTreeMap<SessionId, Early>,
+    /// The number the next create in flight is marked with.
+    next_early: u64,
+}
+
+/// A create in flight, and the closure that came before its entry, if one did.
+struct Early {
+    /// When it was marked, so that the oldest is the one that goes where the set is full.
+    marked: u64,
+    closure: Option<(ClosureReason, u64)>,
 }
 
 impl Inner {
@@ -248,8 +259,7 @@ impl Inner {
     }
 }
 
-/// How many early closures are held. A closure of a session that is never listed (a workflow
-/// node's) is held too, and the oldest goes first.
+/// How many creates in flight are marked. The oldest goes where the set is full.
 const MOST_EARLY: usize = 256;
 
 impl Restore {
@@ -319,6 +329,7 @@ impl Restore {
                     full: false,
                     unread: BTreeSet::new(),
                     early: BTreeMap::new(),
+                    next_early: 0,
                 }),
                 outbox,
             }),
@@ -357,6 +368,14 @@ impl Restore {
         self.threads.live()
     }
 
+    /// The entries as they stand in memory, for the suites that read them. The daemon never calls
+    /// it.
+    #[cfg(any(test, feature = "testing"))]
+    #[must_use]
+    pub fn entries(&self) -> Vec<Entry> {
+        self.shared.lock().list.entries.clone()
+    }
+
     /// The sessions that stand listed, in the order they were made: the ones that a start asks the
     /// registry about before it freezes the list.
     #[must_use]
@@ -370,6 +389,43 @@ impl Restore {
             .collect();
         listed.sort_by_key(|entry| entry.order);
         listed.into_iter().map(|entry| entry.session_id).collect()
+    }
+
+    /// A create of a shell has reserved the session `session_id`, and its worker has not reported
+    /// itself yet. A closure of the session that comes before its entry is held until the entry is
+    /// made, and a closure of any session that was not marked is not held.
+    ///
+    /// At most [`MOST_EARLY`] creates are marked at once. A create that never reports leaves its
+    /// mark until newer ones push it out, oldest first.
+    pub fn expecting(&self, session_id: SessionId) {
+        let mut inner = self.shared.lock();
+        if inner.early.contains_key(&session_id)
+            || inner
+                .list
+                .entries
+                .iter()
+                .any(|entry| entry.session_id == session_id)
+        {
+            return;
+        }
+        if inner.early.len() >= MOST_EARLY
+            && let Some(oldest) = inner
+                .early
+                .iter()
+                .min_by_key(|(_, early)| early.marked)
+                .map(|(session_id, _)| *session_id)
+        {
+            inner.early.remove(&oldest);
+        }
+        let marked = inner.next_early;
+        inner.next_early = marked.saturating_add(1);
+        inner.early.insert(
+            session_id,
+            Early {
+                marked,
+                closure: None,
+            },
+        );
     }
 
     /// A session has been made and its worker has reported itself, and its root is a shell.
@@ -389,7 +445,10 @@ impl Restore {
             {
                 return;
             }
-            let early = inner.early.remove(&session_id);
+            let early = inner
+                .early
+                .remove(&session_id)
+                .and_then(|early| early.closure);
             if early.is_some_and(|(reason, _)| reason == ClosureReason::CloseRequested) {
                 return;
             }
@@ -456,10 +515,11 @@ impl Restore {
             .iter()
             .position(|entry| entry.session_id == session_id && entry.state == State::Listed)
         else {
-            if inner.early.len() >= MOST_EARLY {
-                inner.early.pop_first();
+            // A closure of a session with no entry is held for the entry only where the session
+            // is a shell's create in flight.
+            if let Some(early) = inner.early.get_mut(&session_id) {
+                early.closure = Some((reason, closed_at_ms));
             }
-            inner.early.insert(session_id, (reason, closed_at_ms));
             return;
         };
         if reason == ClosureReason::CloseRequested {

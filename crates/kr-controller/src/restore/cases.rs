@@ -1118,6 +1118,8 @@ fn a_close_that_arrives_before_its_entry_is_applied_when_the_entry_is_made() {
 
     // A shell that ended at once: its closure is recorded between the worker's report and the
     // entry. One close was asked for, the other was not.
+    restore.expecting(session(1));
+    restore.expecting(session(2));
     restore.closed(session(1), ClosureReason::CloseRequested, 500);
     restore.closed(session(2), ClosureReason::RootExit, 600);
     restore.created(session(1), Some("/work"));
@@ -1135,6 +1137,79 @@ fn a_close_that_arrives_before_its_entry_is_applied_when_the_entry_is_made() {
         listed[0].closed_at_ms,
         Some(600),
         "the other waits its ten minutes"
+    );
+}
+
+/// A session id that is not one of `session`'s: `number` is any count.
+fn session_numbered(number: u32) -> SessionId {
+    let mut bytes = [0xa5_u8; 16];
+    bytes[..4].copy_from_slice(&number.to_be_bytes());
+    SessionId::new(Uuid::from_bytes(bytes))
+}
+
+#[test]
+fn closes_of_sessions_that_are_no_shells_create_in_flight_push_no_close_out() {
+    let (probe, clock) = (Arc::new(FakeProbe::default()), TestClock::at(1_000));
+    let directory = tempfile::tempdir().expect("a directory");
+    let restore = Restore::open(directory.path().join(RESTORE_FILE), seams(&probe, &clock));
+
+    // A shell's create is in flight, and three hundred sessions that no shell's create made (a
+    // workflow's nodes) close before it: none of them is held.
+    restore.expecting(session(1));
+    for number in 1..=300 {
+        restore.closed(session_numbered(number), ClosureReason::CloseRequested, 100);
+    }
+    assert_eq!(
+        restore.shared.lock().early.len(),
+        1,
+        "only the create in flight is held"
+    );
+
+    // Its own close was asked for, and comes before its entry: no entry is made.
+    restore.closed(session(1), ClosureReason::CloseRequested, 500);
+    restore.created(session(1), Some("/work"));
+    settled(&restore);
+    assert!(
+        entries(&restore).is_empty(),
+        "a session closed on request is never listed, whatever other sessions closed before it"
+    );
+
+    // Control: a create in flight whose close was not asked for is listed with its close time.
+    restore.expecting(session(2));
+    restore.closed(session(2), ClosureReason::RootExit, 600);
+    restore.created(session(2), Some("/work"));
+    settled(&restore);
+    assert_eq!(entries(&restore)[0].closed_at_ms, Some(600));
+}
+
+#[test]
+fn the_oldest_create_in_flight_goes_where_the_set_is_full() {
+    let (probe, clock) = (Arc::new(FakeProbe::default()), TestClock::at(1_000));
+    let directory = tempfile::tempdir().expect("a directory");
+    let restore = Restore::open(directory.path().join(RESTORE_FILE), seams(&probe, &clock));
+
+    // The set holds MOST_EARLY creates. One more marks, and the one marked first goes.
+    for number in 1..=u32::try_from(MOST_EARLY).expect("a small count") + 1 {
+        restore.expecting(session_numbered(number));
+    }
+    assert_eq!(restore.shared.lock().early.len(), MOST_EARLY);
+    let first = session_numbered(1);
+    let last = session_numbered(u32::try_from(MOST_EARLY).expect("a small count") + 1);
+
+    // A close of the oldest is not held, and its entry is made; a close of the newest is held.
+    restore.closed(first, ClosureReason::CloseRequested, 100);
+    restore.closed(last, ClosureReason::CloseRequested, 100);
+    restore.created(first, Some("/work"));
+    restore.created(last, Some("/work"));
+    settled(&restore);
+    let listed: Vec<SessionId> = entries(&restore)
+        .iter()
+        .map(|entry| entry.session_id)
+        .collect();
+    assert_eq!(
+        listed,
+        vec![first],
+        "the oldest was pushed out and its close was lost, the newest kept its close"
     );
 }
 

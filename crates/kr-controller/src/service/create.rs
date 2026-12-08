@@ -766,6 +766,13 @@ impl Controller {
             }));
         }
 
+        // A shell's create is in flight from here: a closure of its session that comes before the
+        // worker's report has made the session's entry is held for the entry. A workflow node's
+        // session is never listed, so none is held for it.
+        if !for_a_node {
+            self.restore.expecting(reservation.session_id);
+        }
+
         // A desktop-bound session needs a desktop, and this host does not manufacture one: an SSH
         // connection is a transport rather than a graphical login, and a request bound to a
         // desktop that is not there would be given a session bound to nothing. The desktop's own
@@ -1112,14 +1119,6 @@ impl Controller {
             }
         };
 
-        // The session is made and its worker is up. A session whose root is a shell is one a
-        // restore can start again; one a workflow's node made runs a command and is not.
-        if !for_a_node {
-            self.restore.created(
-                reservation.session_id,
-                create.cwd.as_ref().map(String::as_str),
-            );
-        }
         self.answer_a_created_session(&create, &reservation, ready.endpoint)
             .await
             .map(Created::Made)
@@ -1663,4 +1662,33 @@ pub(super) fn qualified_package(root: Option<&Path>, requested: Option<&str>) ->
 pub(super) fn recorded_create(recorded: &[u8]) -> std::result::Result<SessionCreateParams, String> {
     kr_cbor::from_canonical_slice::<SessionCreateParams>(recorded, &kr_cbor::Limits::DEFAULT)
         .map_err(|error| error.to_string())
+}
+
+/// Whether a session was made for a workflow's node, which asks under the principal that
+/// `kr_automation::resources::session_principal` names. A node's session runs what the definition
+/// names and is never listed for a restore.
+pub(super) fn made_for_a_node(actor: &ActorId) -> bool {
+    actor.as_str().starts_with("workflow:")
+}
+
+impl Controller {
+    /// Lists the session of a worker that has just reported itself, when its root is a shell.
+    ///
+    /// This is the one place that lists a session, so every create that makes a session lists it
+    /// whether its worker reported before the create stopped waiting, after it gave up, or while the
+    /// same create was asked again. The folder is the one the recorded create asked for. The list
+    /// changes memory only: it writes nothing here.
+    pub(super) fn list_a_reported_session(&self, reservation: &crate::registry::Reservation) {
+        if made_for_a_node(&reservation.actor_id) {
+            return;
+        }
+        let create = reservation
+            .create_intent
+            .as_deref()
+            .and_then(|recorded| recorded_create(recorded).ok());
+        let requested = create
+            .as_ref()
+            .and_then(|create| create.cwd.as_ref().map(String::as_str));
+        self.restore.created(reservation.session_id, requested);
+    }
 }
