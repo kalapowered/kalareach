@@ -1962,6 +1962,9 @@ test.describe('how the host presents a raw view', () => {
       })
       expect(held.cut, 'elements of the tray that cut or hold the sentence on one line').toEqual([])
       expect(held.outside, `lines of the sentence outside the tray or the window (of ${String(held.lines)})`).toBe(0)
+      if (width === 320 && size.percent === '312%') {
+        await page.screenshot({ path: shotFor(`terminal-presentation-tray-08.02-phone-${String(width)}-largest`) })
+      }
     })
   }
 
