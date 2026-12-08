@@ -12,7 +12,7 @@
 import { expect, test, type Page } from '@playwright/test'
 
 import { PRESENTATION_DEADLINE } from './bounds'
-import { nameTheRequest } from './named-request'
+import { moveTheRequestOutOfTheTable, nameTheRequest } from './named-request'
 import { defineSeenRoom, type SeenRoom } from './seen-room'
 
 const APPROVAL = 'attention.pending_approval'
@@ -327,4 +327,50 @@ test('a press at the settle time after a refusal, with nothing moved, commits', 
   await page.waitForTimeout(AFTER)
   await pressAllow(page)
   await expect.poll(() => sent(page), { message: 'a person who waits is never refused twice for one movement' }).toBe(1)
+})
+
+test('the end of a lock on the request: a press inside the time sends nothing, and one after it sends one', async ({ page }) => {
+  await openSheet(page, { width: 390, height: 844 }, APPROVAL)
+  await recordAnswers(page)
+  // The host does not take the first answer: the request locks while the answer is on its way and unlocks at the reply.
+  await page.evaluate(() => {
+    const records = window.krTestHost?.records as unknown as
+      | { respond: (params: unknown, unconfirmed: boolean) => { receipt: { state: string } | null } }
+      | undefined
+    if (records === undefined) throw new Error('the host is not held')
+    const respond = records.respond.bind(records)
+    let refusing = true
+    records.respond = (params, unconfirmed) => {
+      const done = respond(params, unconfirmed)
+      if (!refusing || done.receipt === null) return done
+      refusing = false
+      return { ...done, receipt: { ...done.receipt, state: 'refused' } }
+    }
+  })
+  await pressAllow(page)
+  await expect.poll(() => sent(page), { message: 'the first press reached the host' }).toBe(1)
+  await expect(page.locator('.approval-pair [data-option]').last(), 'the answers are free again at the reply').toBeEnabled()
+  await page.waitForTimeout(INSIDE)
+  await pressAllow(page)
+  await expect(refusedLine(page), 'the press inside the time after the lock ended says why nothing was sent').toContainText(MOVED)
+  expect(await sent(page), 'a press inside the time after the lock ended sent nothing more').toBe(1)
+  await page.waitForTimeout(AFTER)
+  await pressAllow(page)
+  await expect.poll(() => sent(page), { message: 'the press after the time sends the pressed answer once more' }).toBe(2)
+})
+
+test('a new shape of the same request: a press inside the time sends nothing, and one after it sends one', async ({ page }) => {
+  await openSheet(page, { width: 390, height: 844 }, APPROVAL)
+  await recordAnswers(page)
+  await expect(page.locator('.approval-pair'), 'the table names the request: a pair').toHaveCount(1)
+  await moveTheRequestOutOfTheTable(page)
+  await expect(page.locator('.approval-pair'), 'the same answers now stand all alike').toHaveCount(0)
+  const first = page.locator('[data-option="accept"]')
+  await page.waitForTimeout(INSIDE)
+  await first.evaluate((element) => (element as HTMLElement).click())
+  await expect(refusedLine(page), 'the press inside the time says why nothing was sent').toContainText(MOVED)
+  expect(await sent(page), 'the press inside the time sent nothing').toBe(0)
+  await page.waitForTimeout(AFTER)
+  await first.evaluate((element) => (element as HTMLElement).click())
+  await expect.poll(() => sent(page), { message: 'the press after the time sends the pressed answer once' }).toBe(1)
 })

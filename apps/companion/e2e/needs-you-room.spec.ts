@@ -353,6 +353,25 @@ test('a press that begins on a whole set and ends after the set was cut sends no
   expect(await sent(page), 'nothing was sent').toBe(0)
 })
 
+test('a press that begins on a cut set and ends after the set is whole again sends nothing', async ({ page }) => {
+  await openSheet(page, { width: 390, height: 844 }, APPROVAL)
+  await recordAnswers(page)
+  await page.waitForTimeout(AFTER_THE_TIME)
+  const at = await page.locator('.approval-pair [data-option]').last().boundingBox()
+  if (at === null) throw new Error('the allowing answer has no box')
+  // The allowing answer's lower edge lies out of the room that a person sees when the press begins.
+  await cutOut(page, 'allow')
+  await page.mouse.move(at.x + at.width / 2, at.y + at.height / 2)
+  await page.mouse.down()
+  // Between the press and its release the room is whole again: what the release alone sees is complete.
+  await page.evaluate(() => {
+    delete (window as unknown as { visualViewport?: unknown }).visualViewport
+  })
+  await page.mouse.up()
+  expect(await sent(page), 'a press that began on a cut set sends nothing, whatever its release sees').toBe(0)
+  await expect(refusedLine(page), 'the refused press says so').toBeVisible()
+})
+
 for (const size of [
   { width: 320, height: 568, scale: LARGEST },
   { width: 390, height: 844, scale: 1 }
