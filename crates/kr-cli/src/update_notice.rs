@@ -130,6 +130,13 @@ pub(crate) fn last_read(paths: &HostPaths) -> Option<Last> {
     serde_json::from_slice(&bytes).ok()
 }
 
+/// Keeps `last` as the record of the last read, by the notice's own writer, and says whether it
+/// stands: for the cases of the doctor's line, which need the record of a read that named a release.
+#[cfg(test)]
+pub(crate) fn keep(paths: &HostPaths, last: &Last) -> bool {
+    folder_of(paths).is_some_and(|folder| write_record(&folder, last))
+}
+
 /// The folder of the notice's files, made when it is not there.
 fn folder_of(paths: &HostPaths) -> Option<PathBuf> {
     let folder = paths.state_root().join(FOLDER);
