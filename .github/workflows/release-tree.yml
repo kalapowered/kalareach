@@ -208,10 +208,13 @@ jobs:
       # The address of the update pointer, which a tester's `kr` is built to read, comes from one file
       # of the tree and from nothing else: no input, variable or secret carries it. A tree without the
       # file is not a tester cut, and the run stops here. The checks here read text, and the guard of
-      # this workflow is a guard against an accident: it reads the lines of two steps (the one that
-      # runs the product's own case, and the one that installs and starts the built tree) and nothing
-      # of the job around them. What holds the property is the case in the Linux leg, the installed
-      # program's own doctor on every target, and the log of the run, which is read at each cut.
+      # this workflow is a guard against an accident: it reads the lines of three steps (the one that
+      # runs the product's own case, the one that installs and starts the built tree, and the one
+      # that runs the host start check's own self-test) and nothing of the job around them. What
+      # holds the property is the case in the Linux leg, which holds the ADDRESS (in the debug form
+      # of the function that gives the place), the installed program's own doctor on every target,
+      # which holds only that the program holds A pointer, and the log of the run, which is read
+      # at each cut.
       - name: Hold the update pointer's address to its one file
         run: |
           address_file=release/tester-channel/pointer-address
