@@ -308,6 +308,12 @@ fn after(
     if !was_told(paths) {
         return Vec::new();
     }
+    // A system that the pointer has no archive for is never told of a release, so nothing is read
+    // there: this is settled before the day's read is reserved.
+    let host = standing();
+    if host.as_ref().is_some_and(|host| !host.has_an_archive()) {
+        return Vec::new();
+    }
     // The day's read is reserved before the request: the record says `now` first.
     let (mut last, reads) = reserve(paths, facts.now);
     if reads {
@@ -334,8 +340,8 @@ fn after(
         .release
         .as_deref()
         .and_then(|name| ReleaseName::new(name).ok());
-    match (named, last.sequence, standing()) {
-        (Some(release), Some(sequence), Some(host)) if host.would_take(sequence) => {
+    match (named, last.sequence, host) {
+        (Some(release), Some(sequence), Some(host)) if host.worth_a_line(sequence) => {
             vec![shown!(
                 "A newer KalaReach host is out ({}). Run: kr host update",
                 crate::shown::release(&release)
@@ -909,11 +915,12 @@ mod tests {
         );
     }
 
-    /// KR-REQ-26.09: the line comes only where `kr host update` would take the release from the
-    /// pointer: with an update channel named it does not, without an archive for this target it does
-    /// not, and it never names a release at or below the one that this host rolled back from.
+    /// KR-REQ-26.09: nothing is read, and no line comes, where `kr host update` does not take its
+    /// release from the pointer (an update channel is named) or the pointer has no archive for this
+    /// target. A host that rolled back reads, and the line never names a release at or below the one
+    /// it left.
     #[test]
-    fn the_line_comes_only_where_the_update_would_take_the_release() {
+    fn the_line_comes_only_where_the_pointer_serves_this_host_and_the_release_is_new() {
         let run = |edit: &dyn Fn(&mut ConfigurationDocument), stands: Standing| {
             let standin = Standin::start();
             let places = served(&standin, 5);
@@ -951,14 +958,28 @@ mod tests {
             target: "x86_64-pc-windows-msvc",
         };
         assert_eq!(
-            run(&|_| {}, elsewhere).0,
-            0,
-            "the pointer has no archive for this target"
+            run(&|_| {}, elsewhere),
+            (0, 0),
+            "the pointer has no archive for this target: no line, and no read"
         );
 
-        assert_eq!(run(&|_| {}, plain(1, Some(5))).0, 0, "at the release left");
-        assert_eq!(run(&|_| {}, plain(1, Some(6))).0, 0, "below it");
-        assert_eq!(run(&|_| {}, plain(1, Some(4))).0, 1, "above it");
+        // A host that rolled back still reads, as `kr host update` run by hand would take the
+        // release; only the line is held back, at and below the release it left.
+        assert_eq!(
+            run(&|_| {}, plain(1, Some(5))),
+            (0, 1),
+            "at the release left: a read, no line"
+        );
+        assert_eq!(
+            run(&|_| {}, plain(1, Some(6))),
+            (0, 1),
+            "below it: a read, no line"
+        );
+        assert_eq!(
+            run(&|_| {}, plain(1, Some(4))),
+            (1, 1),
+            "above it: a read and a line"
+        );
     }
 
     /// KR-REQ-26.09: the machine's proxy settings stand under the deadline too: a store that does
