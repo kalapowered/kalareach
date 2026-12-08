@@ -55,6 +55,18 @@ export async function defineSeenRoom(page: Page): Promise<void> {
       if (block !== null && getComputedStyle(block).position === 'sticky' && !block.contains(element)) {
         bottom = Math.min(bottom, block.getBoundingClientRect().top)
       }
+      // The safety sentence sticks at the top edge of what is seen while any answer of its block is in view,
+      // and covers what goes by under it: a part of the block under it is out of the room that a person sees.
+      const sentence = document.querySelector<HTMLElement>('[data-testid="approval-authority"]')
+      if (
+        sentence !== null &&
+        block !== null &&
+        block.contains(element) &&
+        !sentence.contains(element) &&
+        getComputedStyle(sentence).position === 'sticky'
+      ) {
+        top = Math.max(top, sentence.getBoundingClientRect().bottom)
+      }
       return { left, top, right, bottom }
     }
     const inside = (at: { left: number; top: number; right: number; bottom: number }, element: Element): boolean => {
