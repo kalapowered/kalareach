@@ -487,7 +487,7 @@ mod running {
     use std::sync::{Arc, Mutex, OnceLock};
     use std::time::{Duration, Instant};
 
-    use kr_cli::agent_hook::INPUT_LIMIT;
+    use kr_cli::agent_hook::{DEADLINE, INPUT_LIMIT};
     use kr_ipc::endpoint::{Connection, Listener};
     use kr_ipc::framed::split;
     use kr_ipc::install::Program;
@@ -1760,6 +1760,34 @@ mod running {
             "printed {:?}, said {:?}",
             control.printed,
             control.errors
+        );
+    }
+
+    /// A thread that writes the answer and is late for the deadline loses the agent nothing: the
+    /// thread of the deadline writes the empty object itself, once, and ends the command with
+    /// status 0. The build with the `testing` feature holds the writing thread for two deadlines
+    /// when the variable is set. The control: the same run, which has no session and so has its
+    /// answer at once, ended only at the deadline, so it was the held writer that it waited for.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_writer_that_is_late_leaves_the_empty_object_to_the_thread_of_the_deadline() {
+        let temp = TempHost::create();
+        let ran = Run::of(&temp, request())
+            .with_variable("KR_TEST_HOOK_HOLD_WRITER", "1")
+            .go()
+            .await;
+        assert!(
+            ran.quiet(),
+            "printed {:?}, said {:?}, status {:?}, finished {} after {:?}",
+            ran.printed,
+            ran.errors,
+            ran.status,
+            ran.finished,
+            ran.took
+        );
+        assert!(
+            ran.took >= DEADLINE,
+            "the run ended after {:?}, before the deadline: the writer was not held",
+            ran.took
         );
     }
 

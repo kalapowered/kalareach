@@ -284,6 +284,12 @@ const NO_WATCHDOG_VARIABLE: &str = "KR_TEST_HOOK_NO_WATCHDOG";
 #[cfg(feature = "testing")]
 const PANIC_VARIABLE: &str = "KR_TEST_HOOK_PANIC";
 
+/// The variable that makes a build with the `testing` feature hold the thread that writes the answer
+/// for two deadlines before it does anything, so that a case can show what the command gives when
+/// that thread is late. No other build reads it.
+#[cfg(feature = "testing")]
+const HOLD_WRITER_VARIABLE: &str = "KR_TEST_HOOK_HOLD_WRITER";
+
 /// Starts the deadline, does the work, and hands the one answer to the thread that writes it.
 ///
 /// Three threads end the command. The thread of the deadline ends the process at the deadline and
@@ -367,6 +373,11 @@ fn start_writer(deadline: Instant, answer: mpsc::Receiver<Ending>) -> bool {
     std::thread::Builder::new()
         .name("hook-answer".to_owned())
         .spawn(move || {
+            // A build with the `testing` feature holds this thread when a case asks for it.
+            #[cfg(feature = "testing")]
+            if std::env::var_os(HOLD_WRITER_VARIABLE).is_some() {
+                std::thread::sleep(DEADLINE * 2);
+            }
             let wait = deadline
                 .saturating_duration_since(Instant::now())
                 .saturating_sub(WRITE_ROOM);
