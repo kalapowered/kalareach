@@ -285,9 +285,16 @@ for (const [width, height] of PHONE_WINDOWS) {
 for (const [width, height] of PHONE_WINDOWS) {
   for (const [size, ratio] of PHONE_SIZES) {
     test(`keeps the colour mode row whole at the ${size} text size, ${width} px wide`, async ({ page }) => {
-      await openPhoneCard(page, width, height, ratio, 'off')
+      const card = await openPhoneCard(page, width, height, ratio, 'off')
       expect.soft(await brokenWords(page, '[data-testid="settings-sync-colour"]'), 'words cut in two').toEqual([])
       expect.soft(await overrunning(page, '[data-testid="settings-sync-colour"]')).toEqual([])
+      // The row is drawn at the narrowest screen with the largest text and at the usual one with the
+      // default text, to be looked at.
+      if ((width === 320 && size === 'largest') || (width === 390 && size === 'default')) {
+        const held = Math.ceil((await card.boundingBox())?.height ?? 0)
+        await page.setViewportSize({ width, height: height + held })
+        await card.screenshot({ path: shot(`phone-colour-${size}-${String(width)}`) })
+      }
     })
   }
 }
