@@ -6,7 +6,7 @@
  * engine.
  */
 
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Page } from './page-errors'
 
 import { screenshotPath } from './evidence'
 import { overrunning } from './layout'

@@ -12,7 +12,7 @@
 
 import { Buffer } from 'node:buffer'
 
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Page } from './page-errors'
 
 import { screenshotPath } from './evidence'
 import { underPointer } from './hover'

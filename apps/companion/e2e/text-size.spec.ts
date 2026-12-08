@@ -12,7 +12,7 @@
 
 import { Buffer } from 'node:buffer'
 
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Page } from './page-errors'
 
 import { PHONE_SHOWS } from '../src/mobile/hidden-features'
 import { PRESENTATION_DEADLINE } from './bounds'

@@ -10,7 +10,7 @@
  * own, and its suites prove it. Every screenshot goes in the run's evidence directory.
  */
 
-import { expect, test } from '@playwright/test'
+import { expect, test } from './page-errors'
 
 import { PRESENTATION_DEADLINE } from './bounds'
 import { screenshotPath } from './evidence'

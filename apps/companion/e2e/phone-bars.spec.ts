@@ -5,7 +5,7 @@
  * and no sideways scroll. Each case keeps a picture of the largest text.
  */
 
-import { expect, test } from '@playwright/test'
+import { expect, test } from './page-errors'
 
 import { screenshotPath } from './evidence'
 import { LARGEST, SCREENS, TARGET, TEXTS, raiseRequests, withSystemTextScale } from './phone-sizes'

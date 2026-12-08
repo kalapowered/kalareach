@@ -13,7 +13,7 @@
 
 import { platform } from 'node:os'
 
-import { expect, test, type Locator, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page } from './page-errors'
 
 import { PRESENTATION_DEADLINE } from './bounds'
 

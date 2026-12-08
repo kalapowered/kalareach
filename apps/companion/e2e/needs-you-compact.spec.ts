@@ -5,7 +5,7 @@
  * the words, at the right edge of the line. Each case keeps a picture.
  */
 
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Page } from './page-errors'
 
 import { screenshotPath } from './evidence'
 import { LARGEST, raiseRequests, withSystemTextScale } from './phone-sizes'

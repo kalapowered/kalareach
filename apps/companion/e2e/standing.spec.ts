@@ -8,7 +8,7 @@
  * its buttons a finger tall at the largest size. Screenshots go to the test artefact directory.
  */
 
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Page } from './page-errors'
 
 import { screenshotPath } from './evidence'
 import { overrunning, stopWrapping } from './layout'

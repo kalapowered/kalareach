@@ -16,7 +16,7 @@
  * shows two, whatever text lies beyond the cut.
  */
 
-import { expect, test, type Locator, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page } from './page-errors'
 
 import { brokenWords, overrunning } from './layout'
 

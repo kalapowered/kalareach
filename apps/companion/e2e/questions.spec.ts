@@ -8,7 +8,7 @@
  * circle.
  */
 
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Page } from './page-errors'
 
 import { pressAnswer } from './answer-press'
 import { PRESENTATION_DEADLINE } from './bounds'

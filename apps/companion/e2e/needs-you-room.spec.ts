@@ -6,7 +6,7 @@
  * was given, and the line.
  */
 
-import { expect, test, type Locator, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page } from './page-errors'
 
 import { pressAnswer, pressIn, showAnswer, type Form } from './answer-press'
 import { PRESENTATION_DEADLINE } from './bounds'

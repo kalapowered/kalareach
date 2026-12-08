@@ -9,7 +9,7 @@
  * that the host was given, and the line.
  */
 
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Page } from './page-errors'
 
 import { PRESENTATION_DEADLINE } from './bounds'
 import { moveTheRequestOutOfTheTable, nameTheRequest } from './named-request'

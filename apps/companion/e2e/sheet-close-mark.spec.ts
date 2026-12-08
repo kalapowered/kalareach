@@ -11,7 +11,7 @@
  * Every screenshot goes under the test artefact directory, named for the engine and the case.
  */
 
-import { expect, test, type Locator, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page } from './page-errors'
 
 import { pressAnswer } from './answer-press'
 import { PRESENTATION_DEADLINE } from './bounds'

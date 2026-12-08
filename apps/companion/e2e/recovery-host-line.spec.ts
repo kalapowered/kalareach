@@ -13,7 +13,7 @@
  * Every screenshot goes under the test artefact directory, named for the case and the engine.
  */
 
-import { expect, test, type Locator, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page } from './page-errors'
 
 import { screenshotPath } from './evidence'
 import { brokenWords, overrunning } from './layout'

@@ -8,7 +8,7 @@
  * code takes behind the row are proved on the phones themselves, in `scripts/e2e-push-device.sh`.
  */
 
-import { expect, test } from '@playwright/test'
+import { expect, test } from './page-errors'
 
 import { screenshotPath } from './evidence'
 import { overrunning } from './layout'

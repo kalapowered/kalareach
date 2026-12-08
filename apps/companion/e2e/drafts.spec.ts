@@ -9,7 +9,7 @@
 
 import { Buffer } from 'node:buffer'
 
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Page } from './page-errors'
 
 import { PRESENTATION_DEADLINE } from './bounds'
 import { overrunning, stopWrapping } from './layout'

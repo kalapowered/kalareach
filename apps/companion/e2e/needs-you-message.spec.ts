@@ -11,7 +11,7 @@
 
 import { Buffer } from 'node:buffer'
 
-import { expect, test, type Locator, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page } from './page-errors'
 
 import { pressAnswer } from './answer-press'
 import { PRESENTATION_DEADLINE } from './bounds'

@@ -6,7 +6,7 @@
  * layout, is that the rows asked about are the rows on the screen.
  */
 
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Page } from './page-errors'
 
 /** The margin the page allows beyond the screen's edge, and a little for a pixel rounded either way. */
 const MARGIN = 160

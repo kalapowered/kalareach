@@ -21,7 +21,7 @@
  * three lines, and holds the whole of it, inside the bar, with the content below the bar.
  */
 
-import { expect, test, type Locator, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page } from './page-errors'
 
 import { screenshotPath } from './evidence'
 import { overrunning } from './layout'

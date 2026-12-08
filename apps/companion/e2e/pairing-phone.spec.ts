@@ -10,7 +10,7 @@
  * phones themselves, in `scripts/e2e-pairing-device.sh`.
  */
 
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Page } from './page-errors'
 
 import { screenshotPath } from './evidence'
 import { underPointer } from './hover'

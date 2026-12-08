@@ -8,7 +8,7 @@
  * size, and read the drawn text itself: the lines each word is laid on, not a picture.
  */
 
-import { expect, test, type BrowserContext, type Page } from '@playwright/test'
+import { expect, test, type BrowserContext, type Page } from './page-errors'
 
 /** The largest accessibility size's body text, 53 points, against 17 at the default setting. */
 const LARGEST = 53 / 17

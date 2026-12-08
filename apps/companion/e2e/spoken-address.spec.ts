@@ -9,7 +9,7 @@
  * syncs this device.
  */
 
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Page } from './page-errors'
 
 /** Opens the page of the phone's Advanced settings that a row names. */
 async function openAdvancedPage(page: Page, row: string): Promise<void> {

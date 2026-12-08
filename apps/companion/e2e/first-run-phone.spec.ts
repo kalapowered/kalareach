@@ -4,7 +4,7 @@
  * after it follow, and every control is a finger tall. The scripted host stands in for native code.
  */
 
-import { expect, test, type Locator, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page } from './page-errors'
 
 import { screenshotPath } from './evidence'
 import { overrunning } from './layout'

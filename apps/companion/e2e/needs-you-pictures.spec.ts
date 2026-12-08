@@ -6,7 +6,7 @@
  * picture, in light and dark.
  */
 
-import { expect, test, type Locator, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page } from './page-errors'
 
 import { pressIn, showAnswer } from './answer-press'
 import { PRESENTATION_DEADLINE } from './bounds'

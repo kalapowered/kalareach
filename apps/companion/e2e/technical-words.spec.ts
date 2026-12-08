@@ -17,7 +17,7 @@
  * part fits a line and the whole word does not, rather than naming one.
  */
 
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Page } from './page-errors'
 
 import { PRESENTATION_DEADLINE } from './bounds'
 

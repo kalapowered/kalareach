@@ -4,7 +4,7 @@
  * text size, and the sheet that holds a question stays above a software keyboard.
  */
 
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Page } from './page-errors'
 import type { PendingResource } from '@kalareach/protocol'
 
 import { PRESENTATION_DEADLINE } from './bounds'

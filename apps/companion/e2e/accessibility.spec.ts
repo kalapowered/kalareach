@@ -9,7 +9,7 @@
 import { Buffer } from 'node:buffer'
 import { platform } from 'node:os'
 
-import { expect, test, type CDPSession, type Page } from '@playwright/test'
+import { expect, test, type CDPSession, type Page } from './page-errors'
 
 import { CLICK_AWAY } from '../src/markdown/link-target'
 
