@@ -558,3 +558,43 @@ describe('a passing message is said to a screen reader', () => {
     expect(timesHeard(regions(), MESSAGE.text)).toBe(0)
   })
 })
+
+describe("the phone shell's message, which leaves by a motion", () => {
+  const SECOND: ToastMessage = { id: 2, text: 'A second message.', tone: 'danger' }
+  const nothing = (): void => undefined
+
+  it('is one card, and a newer message replaces its words where they are', () => {
+    const { rerender } = render(<Toast message={MESSAGE} onDismiss={nothing} leaves />)
+    const card = cardOf(MESSAGE)
+    rerender(<Toast message={SECOND} onDismiss={nothing} leaves />)
+    expect(cardOf(SECOND), 'the same card, so the entrance does not play again').toBe(card)
+    expect(card.getAttribute('data-leaving')).toBeNull()
+  })
+
+  it('stays in the page and commits nothing while it leaves, and goes when its motion is over', () => {
+    const acted = vi.fn()
+    const { rerender } = render(
+      <Toast message={{ ...MESSAGE, action: { label: 'Undo', act: acted } }} onDismiss={nothing} leaves />
+    )
+    rerender(<Toast message={null} onDismiss={nothing} leaves />)
+    const card = cardOf(MESSAGE)
+    expect(card.getAttribute('data-leaving'), 'the card is still drawn, leaving').toBe('true')
+    const controls = within(card).getAllByRole('button', { hidden: true })
+    expect(controls.length).toBeGreaterThanOrEqual(2)
+    for (const control of controls) {
+      expect((control as HTMLButtonElement).disabled, 'a control of a leaving card is off').toBe(true)
+      fireEvent.click(control)
+    }
+    expect(acted).not.toHaveBeenCalled()
+    act(() => {
+      vi.advanceTimersByTime(200)
+    })
+    expect(screen.queryByText(MESSAGE.text), 'taken away when its motion is over').toBeNull()
+  })
+
+  it('is taken away at once where it does not leave by a motion', () => {
+    const { rerender } = render(<Toast message={MESSAGE} onDismiss={nothing} />)
+    rerender(<Toast message={null} onDismiss={nothing} />)
+    expect(screen.queryByText(MESSAGE.text)).toBeNull()
+  })
+})
