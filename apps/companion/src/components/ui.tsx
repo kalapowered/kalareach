@@ -685,6 +685,7 @@ function HeldToast({
   const card = (
     <ToastCard
       message={message}
+      overPage={dock === null}
       onLeave={leave}
       onPointer={(on) => {
         setHolds((now) => ({ ...now, pointer: on }))
@@ -701,11 +702,14 @@ function HeldToast({
 /** What a message looks like, and what its controls do. */
 function ToastCard({
   message,
+  overPage,
   onLeave,
   onPointer,
   onFocus
 }: {
   readonly message: ToastMessage
+  /** Whether the card lies over the page, and not inside a surface that is open over it. */
+  readonly overPage: boolean
   /** Takes the message away, after `act` where the message's own action was pressed. */
   readonly onLeave: (act: (() => void) | undefined, hadFocus: boolean) => void
   readonly onPointer: (on: boolean) => void
@@ -732,6 +736,23 @@ function ToastCard({
   }, [message.text])
 
   const card = useRef<HTMLDivElement | null>(null)
+  // A message that lies over the page says how much room it takes, as the bars say theirs, so that
+  // what the page holds can be scrolled clear of it.
+  useLayoutEffect(() => {
+    const element = card.current
+    if (!overPage || element === null) return
+    const root = document.documentElement
+    const measure = () => {
+      root.style.setProperty('--toast-room', `${String(element.offsetHeight)}px`)
+    }
+    measure()
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
+    observer?.observe(element, { box: 'border-box' })
+    return () => {
+      observer?.disconnect()
+      root.style.removeProperty('--toast-room')
+    }
+  }, [overPage])
   const { action } = message
   const leave = (act?: () => void) => {
     onLeave(act, card.current?.contains(document.activeElement) ?? false)
@@ -1270,9 +1291,12 @@ export function Sheet({
    * Where a message in passing is drawn while this surface is open: inside it, in a row of its own
    * under the body and above the footer, where what the surface asks of the person is, so that nothing
    * is under it and the body gives it the room. A surface whose decisions are at the foot of its body,
-   * above a footer that only leads elsewhere, puts it above the body instead, away from them.
+   * above a footer that only leads elsewhere, puts it above the body instead, away from them. A
+   * surface whose header, body and footer all hold controls that nothing may cover, at any size of
+   * text, puts it first in the body: it is part of what scrolls, takes its own room there, and lies
+   * over nothing.
    */
-  readonly messageAt?: 'foot' | 'head'
+  readonly messageAt?: 'foot' | 'head' | 'body'
   /** Where the focus goes as the surface closes when the control that opened it has gone from the page. */
   readonly focusWhenGone?: () => HTMLElement | null
 }): ReactNode {
@@ -1573,6 +1597,7 @@ export function Sheet({
             banners in the dialog, and a message drawn in its row, say their words to a region of
             its own. */}
         <div className="dialog-body">
+          {messageAt === 'body' ? <div className="toast-dock" ref={dockRef} /> : null}
           <AnnouncementScope announcer={announcements}>{children}</AnnouncementScope>
         </div>
         {messageAt === 'foot' ? <div className="toast-dock" ref={dockRef} /> : null}
