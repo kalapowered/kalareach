@@ -1100,7 +1100,8 @@ async fn install_the_example(temp: &kr_ipc::testing::TempHost, published: &Path)
 
 /// `kr plugin list` prints an installation whose catalogue's index cannot be read, from the
 /// document the daemon's own `plugin.list` makes: the person reads that it is not whole in this
-/// host's store, and the document carries the cause and no revocation. The daemon starts on a store
+/// host's store, and the document carries the cause as a kind, its sentence said as its class and
+/// its length, and no revocation. The daemon starts on a store
 /// whose index was damaged, so the admissions it computes are the ones made without it. The
 /// fixture carries one package, so there is one enrolment here and not a readable one beside it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1143,9 +1144,22 @@ async fn plugin_list_prints_an_installation_whose_index_cannot_be_read_as_not_wh
     let listed = host.kr_json(&["plugin", "list"]);
     let plugin = &listed["plugins"][0];
     assert_eq!(plugin["revoked"], Value::Bool(false), "{listed}");
+    // The document gives the cause as a kind. The host's own sentence about it is said as its
+    // class and its length, as every sentence the host wrote is in this form.
+    assert_eq!(
+        plugin["admission"]["state"],
+        Value::String("left_out".to_owned()),
+        "{listed}"
+    );
+    assert_eq!(
+        plugin["admission"]["reason"],
+        Value::String("incomplete".to_owned()),
+        "the document names the cause as a kind: {listed}"
+    );
+    let detail = plugin["admission"]["detail"].as_str().unwrap_or_default();
     assert!(
-        plugin["admission"].to_string().contains("cannot be read"),
-        "the document names the cause: {listed}"
+        detail.starts_with("[message withheld, ") && !detail.contains("cannot be read"),
+        "the host's own sentence is said by its class and its length: {listed}"
     );
 }
 
