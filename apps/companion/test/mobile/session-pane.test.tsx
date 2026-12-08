@@ -13,7 +13,7 @@ import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 import { AppProvider, useSession } from '../../src/app/state'
-import { fakeHost } from '../../src/host/fake'
+import { fakeHost, type FakeHostControls } from '../../src/host/fake'
 import type { HostPort } from '../../src/host/port'
 import { MobileApp } from '../../src/mobile/MobileApp'
 import { MobileSession } from '../../src/mobile/views/MobileSession'
@@ -170,37 +170,64 @@ describe('the pane the phone session screen opens on', () => {
 })
 
 describe('the words of a session with no agent bound, opened from an address', () => {
-  const REASON = 'Messages from the phone do not reach this agent. Use the Terminal tab.'
-  const PANE =
-    'The phone does not show this agent’s conversation. Open the Terminal tab to see it and answer.'
+  const REASON = 'Messages from the phone do not reach this session. Use the Terminal tab.'
+  const PANE = 'No conversation to show for this session. Use the Terminal tab.'
+  const GONE = [
+    'No agent is running in this session.',
+    'Nothing in this conversation yet.',
+    'Messages from the phone do not reach this agent.',
+    'The phone does not show this agent’s conversation.'
+  ]
 
-  it('says_that_the_phone_does_not_reach_an_agent_the_host_knows_is_working', async () => {
+  /** A session of the host's list that holds no agent's conversation, opened from its address. */
+  async function openedOnTheConversation(
+    session: (port: HostPort, controls: FakeHostControls) => Promise<string> | string
+  ): Promise<void> {
     const person = userEvent.setup()
     const { port, controls } = fakeHost()
-    openFromAddress(port, controls.addWorkingSession())
+    openFromAddress(port, await session(port, controls))
     await waitFor(() => {
       expect(paneShown()).toBe('terminal')
     })
     await person.click(screen.getByRole('tab', { name: 'Conversation' }))
-    expect(await screen.findByText(PANE)).toBeInTheDocument()
-    expect(screen.getByText(REASON)).toBeInTheDocument()
-    // The pane stays where the person put it: nothing the host says later moves it.
-    expect(paneShown()).toBe('semantic')
-  })
+  }
 
-  it('keeps_the_sentences_for_a_session_in_which_no_agent_is_known', async () => {
-    const person = userEvent.setup()
-    const { port, controls } = fakeHost()
+  /** The id of a plain shell session that the host lists, in which no agent is known. */
+  async function aShell(port: HostPort, controls: FakeHostControls): Promise<string> {
     controls.addSessions(1)
     const listed = await port.sessionList({ environment_id: null, include_closed: false })
-    const shell = listed.sessions.at(-1)?.session_id ?? ''
-    openFromAddress(port, shell)
-    await waitFor(() => {
-      expect(paneShown()).toBe('terminal')
+    return listed.sessions.at(-1)?.session_id ?? ''
+  }
+
+  function expectTheOneSentenceEach(): void {
+    expect(screen.getByText(PANE)).toBeInTheDocument()
+    expect(screen.getByText(REASON)).toBeInTheDocument()
+    for (const old of GONE) expect(document.body).not.toHaveTextContent(old)
+    // The pane stays where the person put it: nothing the host says later moves it.
+    expect(paneShown()).toBe('semantic')
+  }
+
+  it('says_the_one_sentence_each_for_a_session_in_which_the_host_says_an_agent_works', async () => {
+    await openedOnTheConversation((_port, controls) => controls.addWorkingSession())
+    expect(await screen.findByText(PANE)).toBeInTheDocument()
+    expectTheOneSentenceEach()
+  })
+
+  it('says_the_one_sentence_each_for_a_session_in_which_no_agent_is_known', async () => {
+    await openedOnTheConversation(aShell)
+    expect(await screen.findByText(PANE)).toBeInTheDocument()
+    expectTheOneSentenceEach()
+  })
+
+  it('says_the_one_sentence_each_after_a_finished_turn_with_no_state_left_to_read', async () => {
+    // The host's push has said that the agent finished a turn; the session's listing then holds no
+    // application state, and no agent's conversation is bound.
+    await openedOnTheConversation(async (port, controls) => {
+      const shell = await aShell(port, controls)
+      controls.records.raiseAgentWaiting(shell, 'finished', 'Claude Code finished a turn')
+      return shell
     })
-    await person.click(screen.getByRole('tab', { name: 'Conversation' }))
-    expect(await screen.findByText('Nothing in this conversation yet.')).toBeInTheDocument()
-    expect(screen.getByText('No agent is running in this session.')).toBeInTheDocument()
-    expect(screen.queryByText(REASON)).toBeNull()
+    expect(await screen.findByText(PANE)).toBeInTheDocument()
+    expectTheOneSentenceEach()
   })
 })

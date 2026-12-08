@@ -155,7 +155,6 @@ import '../session/session.css'
 import { useCameraControl } from '../model/camera'
 import { afterKey, held as holds, NO_LATCH, type Latch } from '../model/accessory'
 import { ask } from '../model/call'
-import { useAgentSignalled } from '../model/needs-you-reader'
 import { describeMode } from '../model/gestures'
 import { putBack, restOn, type Position } from '../model/keyboard'
 import { readHanded } from '../model/handover'
@@ -204,10 +203,14 @@ const INTERRUPT_LABEL = 'Interrupt the turn'
 const DROPPED_WORDS = 'That press did nothing: the button had just changed.'
 
 /**
- * What the conversation says where the host knows an agent is in the session and no conversation is
- * read from it: the way on is the terminal, by the tab that is always there.
+ * What the composer says where no agent's conversation is read from the session, in every state of
+ * the session: the phone cannot tell whether an agent runs there, and the way on is the terminal, by
+ * the tab that is always there.
  */
-const AGENT_NOT_REACHED_WORDS = 'The phone does not show this agent’s conversation. Open the Terminal tab to see it and answer.'
+const NO_BINDING_REASON = 'Messages from the phone do not reach this session. Use the Terminal tab.'
+
+/** What the conversation says in the same case, where it has nothing to show. */
+const NO_BINDING_PANE_WORDS = 'No conversation to show for this session. Use the Terminal tab.'
 
 /** Actions made so far by this window, which keeps two apart even if the random source repeats itself. */
 let actionsMade = 0
@@ -284,8 +287,6 @@ export function MobileSession({
   const [pane, setPane] = useState<Pane>(
     () => initialPane ?? (session.agent.binding === null ? 'terminal' : 'semantic')
   )
-  // Whether the host's own signals say that an agent is in this session.
-  const agentSignalled = useAgentSignalled(sessionId)
   // The host opens the session for this screen, under the share it names or the pairing, and says
   // what it allows. Everything this screen asks about the session carries the opening's token.
   const { record: opened, retry } = useSessionOpening(sessionId, grantId)
@@ -545,12 +546,12 @@ export function MobileSession({
       binding: liveBinding,
       capabilities,
       rights: rights === null ? null : new Set(rights),
-      signalled: agentSignalled
+      noBindingReason: NO_BINDING_REASON
     })
     if (!over) return asked
     const closed = { offered: false, reason: 'Nothing more can be sent to this session from here.' }
     return { ...asked, submit: closed, queue: closed, steer: closed, interrupt: closed }
-  }, [over, session.agent.instances, liveInstance, liveBinding, capabilities, rights, agentSignalled])
+  }, [over, session.agent.instances, liveInstance, liveBinding, capabilities, rights])
   const submitOffer = offers.submit
   // The commands the draft asks for while it starts with a slash.
   const offeredCommands = useMemo(() => slashCommandsFor(commands, draft.text), [commands, draft.text])
@@ -1054,7 +1055,7 @@ export function MobileSession({
         }
         if (instance === null || revision === null) {
           // eslint-disable-next-line @typescript-eslint/only-throw-error -- refused as a command's failure is: data
-          throw { code: 'UNSUPPORTED_CAPABILITY', message: 'No agent is running in this session.' }
+          throw { code: 'UNSUPPORTED_CAPABILITY', message: NO_BINDING_REASON }
         }
         const target = { subject: subjectOf(sessionId, instance), binding_revision: revision }
         if (action === 'interrupt') return await marked.composerInterrupt({ target, turn_id: turn }, opening)
@@ -1751,8 +1752,8 @@ export function MobileSession({
                 // empty: the view says which it knows.
                 <p className="m-empty">
                   {read
-                    ? liveBinding === null && agentSignalled
-                      ? AGENT_NOT_REACHED_WORDS
+                    ? liveBinding === null
+                      ? NO_BINDING_PANE_WORDS
                       : 'Nothing in this conversation yet.'
                     : over
                       ? 'None of this conversation was read.'

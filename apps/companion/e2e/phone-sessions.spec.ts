@@ -131,11 +131,9 @@ for (const scheme of ['light', 'dark'] as const) {
 
     // The pane stays where it opened. The conversation is one tap away and says why nothing is sent.
     await page.getByRole('tab', { name: 'Conversation' }).click()
+    await expect(page.getByText('No conversation to show for this session. Use the Terminal tab.')).toBeVisible()
     await expect(
-      page.getByText('The phone does not show this agent’s conversation. Open the Terminal tab to see it and answer.')
-    ).toBeVisible()
-    await expect(
-      page.getByText('Messages from the phone do not reach this agent. Use the Terminal tab.')
+      page.getByText('Messages from the phone do not reach this session. Use the Terminal tab.')
     ).toBeVisible()
     await page.screenshot({ path: shot('session-conversation', scheme) })
   })

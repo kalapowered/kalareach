@@ -360,16 +360,13 @@ export interface ComposerFacts {
   /** The rights this device holds, or null while it has not been told. */
   readonly rights: ReadonlySet<string> | null
   /**
-   * Whether the host's own signals say that an agent is in the session, busy or waiting. A view that
-   * has not read them passes nothing, and where no binding stands that says no agent is known.
+   * The one sentence that says why nothing is offered where no binding stands. A view that passes
+   * none gets 'No agent is running in this session.'
    */
-  readonly signalled?: boolean
+  readonly noBindingReason?: string
 }
 
 const OFFERED: Offer = { offered: true, reason: null }
-
-/** Why nothing is offered for an agent that the host knows from its signals and that no conversation is read from. */
-export const SIGNALLED_NOT_REACHED = 'Messages from the phone do not reach this agent. Use the Terminal tab.'
 
 /**
  * What the composer offers, action by action.
@@ -387,16 +384,14 @@ export function composerOffers({
   binding,
   capabilities,
   rights,
-  signalled = false
+  noBindingReason = 'No agent is running in this session.'
 }: ComposerFacts): ComposerOffers {
   const offer = (action: keyof typeof COMPOSER_CAPABILITIES): Offer => {
     if (!known) return { offered: false, reason: 'Reading this session’s agent…' }
     if (instance !== null && instance.plugin_id === null) {
       return { offered: false, reason: unboundBecause(instance) }
     }
-    if (binding === null) {
-      return { offered: false, reason: signalled ? SIGNALLED_NOT_REACHED : 'No agent is running in this session.' }
-    }
+    if (binding === null) return { offered: false, reason: noBindingReason }
     if (binding.rich_mutations_suspended) {
       return { offered: false, reason: suspensionOf(binding) }
     }

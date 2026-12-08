@@ -187,31 +187,37 @@ describe('what the composer offers (KR-REQ-13.12, 11.03)', () => {
     expect(unread.submit).toEqual({ offered: false, reason: 'Reading this session’s agent…' })
   })
 
-  it('says that the phone does not reach an agent the host knows from its signals, and offers nothing', () => {
-    const signalled = composerOffers({
+  it('says the sentence a view passes where no binding stands, for every action, and offers nothing', () => {
+    const words = 'Messages from the phone do not reach this session. Use the Terminal tab.'
+    const said = composerOffers({
       known: true,
       instance: null,
       binding: null,
       capabilities: capabilities(),
       rights: EVERY_RIGHT,
-      signalled: true
+      noBindingReason: words
     })
-    for (const offer of Object.values(signalled)) {
-      expect(offer).toEqual({
-        offered: false,
-        reason: 'Messages from the phone do not reach this agent. Use the Terminal tab.'
-      })
-    }
-    // A binding that stands is judged as before, whatever the signals say.
+    for (const offer of Object.values(said)) expect(offer).toEqual({ offered: false, reason: words })
+    // A binding that stands is judged as before: the sentence is for no binding alone.
     const bound = composerOffers({
       known: true,
       instance: null,
       binding: binding(),
       capabilities: capabilities(),
       rights: EVERY_RIGHT,
-      signalled: true
+      noBindingReason: words
     })
-    expect(bound.submit.reason).not.toBe('Messages from the phone do not reach this agent. Use the Terminal tab.')
+    expect(bound.submit.reason).not.toBe(words)
+    // The agent is not read yet: that is said first, whatever sentence is passed.
+    const unread = composerOffers({
+      known: false,
+      instance: null,
+      binding: null,
+      capabilities: null,
+      rights: null,
+      noBindingReason: words
+    })
+    expect(unread.submit).toEqual({ offered: false, reason: 'Reading this session’s agent…' })
   })
 
   it('offers nothing while the binding is unverified, in the host’s words where it gave any', () => {
