@@ -822,7 +822,7 @@ describe('the words for a failure', () => {
       'not a failure shape',
       null
     ]) {
-      expect(failureMessage(wordless)).toBe('Something went wrong.')
+      expect(failureMessage(wordless)).toBe('That did not work. Try again.')
     }
   })
 })

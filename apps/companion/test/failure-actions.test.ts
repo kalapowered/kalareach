@@ -143,13 +143,13 @@ describe('the words for a failure, through the boundary', () => {
     // A refusal with no words after the code is a failure with no words.
     expect(
       failureMessage(await rejectedWith(native('SESSION_CLOSED', 'SESSION_CLOSED: ', 'nothing')))
-    ).toBe('Something went wrong.')
+    ).toBe('That did not work. Try again.')
   })
 
   it('offer the action of a failure that came with no words of its own too', async () => {
     expect(
       failureMessage(await rejectedWith(native('PAIRING_EXPIRED', ' ', 'pair_again')))
-    ).toBe('Something went wrong. Pair this device with the host again.')
+    ).toBe('That did not work. Try again. Pair this device with the host again.')
   })
 
   it('keep the words alone for an action that asks nothing of the person, and for one it does not know', async () => {
@@ -174,7 +174,7 @@ describe('the words for a failure, through the boundary', () => {
     expect(failureMessage(error)).toBe('The call failed.')
     expect(await rejectedWith('the bridge said no')).toBe('the bridge said no')
     expect(await rejectedWith(null)).toBeNull()
-    expect(failureMessage(await rejectedWith('the bridge said no'))).toBe('Something went wrong.')
+    expect(failureMessage(await rejectedWith('the bridge said no'))).toBe('That did not work. Try again.')
   })
 
   it('hand on the code, the retry category and the words, and nothing else of what native code sent', async () => {
