@@ -399,10 +399,14 @@ li:has(> .nu-line) {
      the top edge is in the bars' unit: a gap in the text's own unit would take the screen at the
      largest size. */
   --nu-room: min(88vh, 88dvh, calc(100dvh - var(--nu-lift) - var(--safe-top, 0px) - var(--gap-3)));
+  /* Every answer of the foot, the pair and the others and the one that sends a question, takes this
+     one size, which grows with the person's setting only up to one and a half times the base size,
+     the cap that the safety sentence above them has. The body keeps the person's whole size. */
+  --pair-text: min(var(--text-body), calc(var(--chrome-unit) * 1.0625));
   /* The foot's least: its padding and border, and one whole answer: a target high, or as high as the
      words of an answer that wraps, which at the larger sizes take two lines. */
   --nu-first: calc(
-    35px + max(max(54px, var(--target)), calc(18px + clamp(1, var(--text-scale, 1), 2) * 1.4 * var(--text-body)))
+    35px + max(max(54px, var(--target)), calc(18px + clamp(1, var(--text-scale, 1), 2) * 1.4 * var(--pair-text)))
   );
   /* The grip, and the header's least: the row that holds the close control. */
   --nu-top: calc(21px + 16px + var(--target) + 1px);
@@ -432,27 +436,36 @@ li:has(> .nu-line) {
 /*
  * The foot: always in view at the sheet's bottom, above the safe area that the sheet keeps. The
  * answers stand first and the way to the session last. The foot takes up to half of the sheet; where
- * its rows need more (the largest text, three answers) the foot itself scrolls inside that half, from
- * its first row, and the body above it, where the whole of the request is, keeps its room. The foot
- * is the scroller, so that its own box is the one that stays inside the screen.
+ * its rows need more (the largest text, three answers) the rows scroll inside that half, from their
+ * first row, and the body above, where the whole of the request is, keeps its room. The foot has two
+ * parts: the rows, which scroll, and under them the pair of an approval that the reviewed table names,
+ * which never scrolls, so that both of its answers are in view whatever the rows show. The rows clip
+ * at their own edge and stand on the sheet's own surface: nothing of them is drawn over the body.
  */
 .dialog-footer:has(> .nu-foot) {
   display: flex;
   flex-direction: column;
   flex-wrap: nowrap;
+  justify-content: flex-start;
   align-items: stretch;
   min-block-size: 0;
   padding: 0;
 }
 
 /* Where answers stand in it, the foot is never less than its first answer, whole. */
-.dialog-footer:has(> .nu-foot > .nu-foot-answers:not(:empty)) {
+.dialog-footer:has(> .nu-foot > .nu-foot-rows > .nu-foot-answers:not(:empty)) {
   min-block-size: var(--nu-first);
 }
 
+/* Where a pair stands, the first answer of the foot is the pair: two answers, one above the other
+   where they do not fit side by side. */
+.sheet:has(.nu-foot-pair > .approval-pair) {
+  --nu-first: calc(35px + 2 * max(48px, var(--target)) + var(--gap-2));
+}
+
 .nu-foot {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
+  display: flex;
+  flex-direction: column;
   gap: var(--gap-2);
   box-sizing: border-box;
   inline-size: 100%;
@@ -460,8 +473,30 @@ li:has(> .nu-line) {
   min-block-size: 0;
   max-block-size: max(calc(var(--nu-room) / 2), var(--nu-first));
   padding: 17px 24px;
+}
+
+.nu-foot-rows {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--gap-2);
+  flex: 0 1 auto;
+  min-block-size: 0;
+  min-inline-size: 0;
+  /* Room for the focus ring of a control at the rows' edge, which the scroller would clip. */
+  margin: -4px;
+  padding: 4px;
   overflow-y: auto;
   overscroll-behavior: contain;
+  background: var(--raised);
+}
+
+.nu-foot-pair {
+  flex: none;
+  min-inline-size: 0;
+}
+
+.nu-foot-pair:empty {
+  display: none;
 }
 
 /* The safety sentence grows with the text up to one and a half times the base size and holds there,
@@ -501,27 +536,23 @@ li:has(> .nu-line) {
   gap: var(--gap-2);
 }
 
-.nu-foot .approval-decisions .btn {
+.nu-foot .approval-decisions .btn,
+.nu-foot .approval-pair .btn {
   inline-size: 100%;
   min-block-size: 48px;
-  font-size: var(--text-body);
+  font-size: var(--pair-text);
 }
 
 /*
  * Where the reviewed table names the request's answers: every other answer stands above, at the
- * foot's full width, in the quiet form; the refusal and the one answer that allows this request are
- * the last row, the refusal first and the allowing answer last. They are equal in size, in width and
- * in height, in either form of the row: two columns of one share each where both fit, else one column
- * with two equal rows, the refusal above. The least width of a column is a measure of the text size
- * (the pair's own font size), so the row wraps by itself as the text grows and nothing is measured in
- * code. The pair keeps the height of the other answers at least.
- *
- * Both answers of the pair are in view at once at every text size, so their two labels share ONE
- * size, which grows with the person's setting only up to one and a half times the base size, the cap
- * that the safety sentence above them has. The other answers and the body keep the person's whole size.
+ * foot's full width, in the quiet form, in the rows; the refusal and the one answer that allows this
+ * request are the pair under them, the refusal first and the allowing answer last. They are equal in
+ * size, in width and in height, in either form of the pair: two columns of one share each where both
+ * fit, else one column with two equal rows, the refusal above. The least width of a column is a
+ * measure of the text size (the pair's own font size), so the pair wraps by itself as the text grows
+ * and nothing is measured in code. The pair keeps the height of the other answers at least.
  */
 .nu-foot .approval-pair {
-  --pair-text: min(var(--text-body), calc(var(--chrome-unit) * 1.0625));
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 7em), 1fr));
   grid-auto-rows: 1fr;
@@ -530,23 +561,22 @@ li:has(> .nu-line) {
   font-size: var(--pair-text);
 }
 
-.nu-foot .approval-pair .btn {
-  font-size: var(--pair-text);
-}
-
 /* The one strong control of a question: the look's large button, in its disabled form until an
    answer stands. */
 .nu-foot .question-send .btn {
   inline-size: 100%;
   min-block-size: max(54px, var(--target));
-  font-size: var(--text-body);
+  font-size: var(--pair-text);
   font-weight: 700;
 }
 
-/* The way to the session: the look's text button, centred, as the last row of the foot. */
+/* The way to the session: the look's text button, centred, as the last row of the rows. Its type
+   grows with the text up to one and a half times the base size and holds there, as the safety
+   sentence's does, and its box is one line of it: it never reaches over an answer. */
 .nu-open {
   justify-self: center;
-  font-size: var(--text-small);
+  font-size: min(var(--text-small), calc(var(--chrome-unit) * 0.875));
+  line-height: 1.25;
 }
 
 .nu-sheet .question-choice {

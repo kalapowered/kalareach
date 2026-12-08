@@ -181,8 +181,8 @@ for (const scheme of ['light', 'dark'] as const) {
     )
     await page.screenshot({ path: screenshotPath(`needs-you-approval-largest-${scheme}-${info.project.name}`) })
 
-    // The foot scrolls on to the last answer and the way to the session.
-    await page.locator('[data-testid="needs-you-foot"]').evaluate((element) => {
+    // The rows of the foot scroll on to the last answer and the way to the session.
+    await page.getByTestId('needs-you-foot-rows').evaluate((element) => {
       element.scrollTop = element.scrollHeight
     })
     const end = await rows()
