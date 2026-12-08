@@ -233,8 +233,10 @@ The browser run is cut into four shards on each runner. The `companion-e2e` job 
 `playwright test --shard=<i>/4` for each i from 1 to 4, one shard on a runner of its own with the
 configuration's single worker, and keeps Playwright's JSON report of the shard's cases as
 `companion-e2e-record.json` in the shard's evidence. The `companion-e2e-check` job, one for each
-runner, makes the whole list of cases with `playwright test --list` and runs
-`scripts/check-e2e-shards.py`. That script fails when a case of the whole list ran in no shard or in
+system and both on the Linux runner, makes the whole list of cases with `playwright test --list`
+there and runs `scripts/check-e2e-shards.py` over the records of its system's shards. A case that
+only one system defines is therefore lost or foreign for the other system and fails the check: the
+remedy is to define the case on both systems and skip it at run time. That script fails when a case of the whole list ran in no shard or in
 two, when a shard's record is absent, unreadable or empty, or when a record holds a case that the
 list does not; it prints each shard's counts of passed, failed, skipped and flaky cases and their
 sum. No count of cases stands in a file, because the list is made in every run. A shard that is run

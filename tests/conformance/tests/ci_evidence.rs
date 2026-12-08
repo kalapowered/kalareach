@@ -1261,9 +1261,10 @@ fn each_class_of_test_has_a_job_that_runs_its_tool_on_a_runner_that_has_it() {
 /// KR-REQ-21.01, the browser tests in shards: the job that holds the four shards of each system to
 /// the whole list is part of the gate and never reads as skipped where the shards ran. It waits
 /// for the shard job, it runs whenever the run is not cancelled (a failed, skipped or cancelled
-/// leg of the shard job does not skip it), it takes the runners that the shards take, it has a
-/// limit of its own, it holds the shards to the whole list for the number of shards that the shard
-/// job divides by, and its last step fails it when a leg of the shard job did not succeed.
+/// leg of the shard job does not skip it), it takes the systems that the shards take and reads the
+/// records of each on the Linux runner, it has a limit of its own, it holds the shards to the
+/// whole list for the number of shards that the shard job divides by, both of its steps that do so
+/// are switched on, and its last step fails it when a leg of the shard job did not succeed.
 #[test]
 fn the_check_of_the_browser_shards_runs_unless_the_run_is_cancelled_and_fails_with_a_leg_that_did_not_succeed()
  {
@@ -1289,7 +1290,14 @@ fn the_check_of_the_browser_shards_runs_unless_the_run_is_cancelled_and_fails_wi
     assert_eq!(
         value_at(&check, 8, "os").map(|runners| compact(&runners)),
         value_at(&shards, 8, "os").map(|runners| compact(&runners)),
-        "the check of the shards takes other runners than the shards do"
+        "the check of the shards takes other systems than the shards do"
+    );
+    // Each leg reads the records of its system and runs on Linux, so that a macOS leg never waits
+    // for a macOS runner after the last macOS shard has ended.
+    assert_eq!(
+        value_at(&head, 4, "runs-on").as_deref(),
+        Some("ubuntu-24.04"),
+        "the check of the shards does not run on the Linux runner for both systems"
     );
     assert!(
         value_at(&head, 4, "timeout-minutes").is_some(),
