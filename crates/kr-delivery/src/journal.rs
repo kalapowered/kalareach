@@ -854,11 +854,53 @@ impl DeliveryJournal {
     /// the one place version 11 kept it. A delivery that has settled needs none, since nothing of it
     /// can leave. This and [`crate::producer::signal_of_stored_notice`] go when version 11 is no
     /// longer opened.
+    ///
+    /// The step can be repeated. The transaction takes the write lock before it reads anything, so
+    /// two openers that both read version 11 take turns, and the second finds version 12 and changes
+    /// nothing. A file that is labelled 11 and already holds the column, which only a change of the
+    /// file from outside makes, gets the version and keeps every row as it was.
     fn bring_forward_from_11(connection: &Connection) -> Result<()> {
-        let transaction = connection
-            .unchecked_transaction()
-            .map_err(DeliveryError::from)?;
-        transaction.execute_batch("ALTER TABLE delivery_notifications ADD COLUMN signal BLOB;")?;
+        let transaction = rusqlite::Transaction::new_unchecked(
+            connection,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        let recorded: Option<i64> = transaction
+            .query_row("SELECT version FROM delivery_schema LIMIT 1", [], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        match recorded {
+            Some(version) if version == SCHEMA_VERSION => return Ok(()),
+            Some(version) if version == OLDEST_SCHEMA_VERSION => {}
+            _ => {
+                return Err(DeliveryError::JournalUnreadable(
+                    "the delivery journal was written by another schema version",
+                ));
+            }
+        }
+        let columns: i64 = transaction.query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('delivery_notifications') WHERE name = 'signal'",
+            [],
+            |row| row.get(0),
+        )?;
+        if columns == 0 {
+            transaction
+                .execute_batch("ALTER TABLE delivery_notifications ADD COLUMN signal BLOB;")?;
+            Self::record_the_signals_of_unsettled_deliveries(&transaction)?;
+        }
+        transaction.execute(
+            "UPDATE delivery_schema SET version = ?1",
+            params![SCHEMA_VERSION],
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Gives each delivery that has not settled and that a signal caused the record of it, from the
+    /// notice of its event, in the transaction that adds the column.
+    fn record_the_signals_of_unsettled_deliveries(
+        transaction: &rusqlite::Transaction<'_>,
+    ) -> Result<()> {
         let held: Vec<(String, String, String, Vec<u8>)> = {
             let mut statement = transaction.prepare(
                 "SELECT n.notification_id, n.event_key, n.state, e.notice
@@ -894,11 +936,6 @@ impl DeliveryJournal {
                 )?;
             }
         }
-        transaction.execute(
-            "UPDATE delivery_schema SET version = ?1",
-            params![SCHEMA_VERSION],
-        )?;
-        transaction.commit()?;
         Ok(())
     }
 
@@ -4969,6 +5006,116 @@ mod tests {
                 .expect("a version"),
             SCHEMA_VERSION,
             "a journal that is at version 12 is not brought forward again"
+        );
+    }
+
+    /// The version a file records, and each delivery's identifier with its `signal` value.
+    type Snapshot = (i64, Vec<(String, Option<Vec<u8>>)>);
+
+    /// The step to version 12 can be repeated: a file that is labelled 11 and already holds the
+    /// column, as one changed from outside is, opens at version 12 with every row and every value
+    /// of `signal` as it was, and the step run again changes nothing.
+    #[test]
+    fn the_step_to_version_12_is_repeatable_over_a_file_that_holds_the_column() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let path = directory.path().join("delivery.sqlite3");
+        let session = SessionId::new(uuid(9));
+        let waiting = EventKey::announcement(Some(session), "a-wait", 1);
+        let approval = EventKey::announcement(Some(session), "an-approval", 2);
+        // A value that the step would not make from the event's notice, which says 5_000: a step
+        // that wrote it again over the column would change it.
+        let kept = kr_cbor::to_canonical_vec(&crate::signal_limits::SignalPush {
+            item: "a-wait".to_owned(),
+            session,
+            first_seen_ms: 7_000,
+            class: crate::signal_limits::Class::Waiting,
+        })
+        .expect("a record");
+        {
+            let mut journal = DeliveryJournal::open(&path).expect("a journal");
+            journal
+                .register_consumer(&consumer(), 1)
+                .expect("registration");
+            let hook = destination("hook");
+            journal.configure_destination(&hook).expect("a destination");
+            for (cursor, (event, rule)) in [
+                (&waiting, "attention.agent_waiting"),
+                (&approval, "attention.pending_approval"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let cursor = u64::try_from(cursor).expect("a small index") + 1;
+                journal
+                    .take_events(
+                        &consumer(),
+                        &[TakenEvent {
+                            key: event.clone(),
+                            source_cursor: cursor,
+                            session_id: Some(session),
+                            recorded_at_ms: TimestampMs::new(5_000),
+                            notice: notice_as_version_11_kept_it(rule, event, 5_000),
+                        }],
+                        cursor,
+                    )
+                    .expect("a page");
+            }
+            journal
+                .admit(&DeliveryRecord {
+                    signal: Some(kept.clone()),
+                    ..delivery_for(1, waiting.clone(), &hook)
+                })
+                .expect("admitted");
+            journal
+                .admit(&delivery_for(2, approval.clone(), &hook))
+                .expect("admitted");
+        }
+        let connection = Connection::open(&path).expect("the file");
+        connection
+            .execute("UPDATE delivery_schema SET version = 11", [])
+            .expect("the file is labelled 11");
+        let snapshot = |connection: &Connection| -> Snapshot {
+            let version = connection
+                .query_row("SELECT version FROM delivery_schema", [], |row| row.get(0))
+                .expect("a version");
+            let mut statement = connection
+                .prepare("SELECT notification_id, signal FROM delivery_notifications ORDER BY 1")
+                .expect("a statement");
+            let rows = statement
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                .expect("a read")
+                .collect::<std::result::Result<_, _>>()
+                .expect("rows");
+            (version, rows)
+        };
+        let (_, rows_before) = snapshot(&connection);
+        assert_eq!(rows_before.len(), 2);
+        assert_eq!(rows_before[0].1.as_deref(), Some(kept.as_slice()));
+        assert_eq!(rows_before[1].1, None);
+
+        drop(connection);
+        let opened =
+            DeliveryJournal::open(&path).expect("a journal labelled 11 that holds the column");
+        let (version, rows) = snapshot(&opened.connection);
+        assert_eq!(version, SCHEMA_VERSION, "the file ends at version 12");
+        assert_eq!(rows, rows_before, "every row keeps the value it held");
+
+        // The step again over a file at 12 changes nothing, and so does a second run of it over
+        // a file that is labelled 11 again.
+        DeliveryJournal::bring_forward_from_11(&opened.connection).expect("a step at version 12");
+        assert_eq!(snapshot(&opened.connection), (SCHEMA_VERSION, rows.clone()));
+        opened
+            .connection
+            .execute("UPDATE delivery_schema SET version = 11", [])
+            .expect("the file is labelled 11 again");
+        DeliveryJournal::bring_forward_from_11(&opened.connection).expect("the step");
+        let once = snapshot(&opened.connection);
+        assert_eq!(once, (SCHEMA_VERSION, rows));
+        DeliveryJournal::bring_forward_from_11(&opened.connection).expect("the step again");
+        assert_eq!(
+            snapshot(&opened.connection),
+            once,
+            "the second run changes nothing"
         );
     }
 
