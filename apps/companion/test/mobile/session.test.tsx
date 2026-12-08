@@ -252,14 +252,40 @@ describe("the phone's composer and the conversation it writes to (KR-REQ-13.12)"
     )
     const field = await screen.findByLabelText('Message this session')
     await person.type(field, 'ls')
+    // The stops after the field, in the page's order: the controls of the composer's row.
+    const stops = [
+      screen.getByRole('button', { name: 'Attach a photo or file' }),
+      screen.getByRole('button', { name: 'Send' }),
+      ...screen.queryAllByRole('button', { name: 'More ways to send' })
+    ]
+    // The page's order is the platform's own: Tab walks every stop forward, and Shift-Tab every stop back.
+    field.focus()
+    for (const stop of stops) {
+      await person.tab()
+      expect(stop).toHaveFocus()
+    }
+    for (const stop of stops.slice(0, -1).reverse()) {
+      await person.tab({ shift: true })
+      expect(stop).toHaveFocus()
+    }
+    await person.tab({ shift: true })
+    expect(field).toHaveFocus()
+    // The stop before the field, where the platform's Shift-Tab goes (a stop that stands earlier in the page).
+    await person.tab({ shift: true })
+    const before = document.activeElement as HTMLElement
+    expect(before).not.toBe(field)
+    expect(stops).not.toContain(before)
+    expect(before.compareDocumentPosition(field)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+
     // The chord's default is prevented and the field moves the focus itself; a browser does
-    // nothing with Control-Tab in a field.
+    // nothing with Control-Tab in a field. Control-Tab goes to the first stop after the field, as Tab does.
     field.focus()
     expect(fireEvent.keyDown(field, { key: 'Tab', code: 'Tab', ctrlKey: true })).toBe(false)
-    expect(screen.getByRole('button', { name: 'Send' })).toHaveFocus()
+    expect(stops[0]).toHaveFocus()
+    // Control-Shift-Tab goes to the stop before the field, as Shift-Tab does.
     field.focus()
     expect(fireEvent.keyDown(field, { key: 'Tab', code: 'Tab', ctrlKey: true, shiftKey: true })).toBe(false)
-    expect(screen.getByRole('button', { name: 'Attach a photo or file' })).toHaveFocus()
+    expect(before).toHaveFocus()
     // Tab and Shift-Tab are the platform's.
     field.focus()
     expect(fireEvent.keyDown(field, { key: 'Tab', code: 'Tab' })).toBe(true)
