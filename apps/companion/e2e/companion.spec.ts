@@ -6026,6 +6026,7 @@ test.describe("the phone's settings over a live session", () => {
       page
     }) => {
       await onPhone(page, surface, { width: 390, height: 844, scale: '100%' }, `&session=${SESSION}`)
+      await page.getByRole('tab', { name: 'Conversation' }).click()
       await page.getByRole('button', { name: 'Settings' }).click()
       await expect(page.getByTestId('sheet')).toHaveAttribute('data-presentation', 'here', {
         timeout: PRESENTATION_DEADLINE
@@ -6204,10 +6205,12 @@ test.describe('the harness control strip', () => {
     // The page writes what it holds as it goes, so a reset that only cleared the store would be undone.
     await page.locator('#kr-strip-toggle').click()
     await Promise.all([page.waitForEvent('load'), page.locator('#kr-strip-reset').click()])
+    await page.getByRole('tab', { name: 'Conversation' }).click()
     await expect(page.getByLabel('Message this session')).toHaveValue('')
     // The reset is done once: what is typed after it is kept across another reload.
     await page.getByLabel('Message this session').fill('a draft written after')
     await page.reload()
+    await page.getByRole('tab', { name: 'Conversation' }).click()
     await expect(page.getByLabel('Message this session')).toHaveValue('a draft written after')
   })
 })
