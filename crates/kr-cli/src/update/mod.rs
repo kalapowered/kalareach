@@ -1416,11 +1416,29 @@ async fn run(
     // lock is held, and a read of the channel or of the pointer is the one thing that makes such a
     // directory under it. The pointer's download is the larger, so what an earlier one left goes
     // BEFORE this run downloads another archive: stops in a row cannot pile archives up.
+    // Each entry is looked at without following a link: a real folder is removed, and a link, a
+    // file or anything else of the name is left as it is, since removing a link's target would
+    // change what the staging area does not hold.
     let removal_failure = |directory: &std::path::PathBuf| {
-        remove_staging(directory).err().map(|error| NotRemoved {
+        let failed = |reason| NotRemoved {
             what: Remains::Staging,
-            reason: shown!("{}: {}", Shown::root(directory), Shown::io(&error)),
-        })
+            reason,
+        };
+        match std::fs::symlink_metadata(directory) {
+            Ok(about) if about.file_type().is_dir() => remove_staging(directory)
+                .err()
+                .map(|error| failed(shown!("{}: {}", Shown::root(directory), Shown::io(&error)))),
+            Ok(_) => Some(failed(shown!(
+                "{}: left as it is, since it is not the folder of a download",
+                Shown::root(directory)
+            ))),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => Some(failed(shown!(
+                "{}: {}",
+                Shown::root(directory),
+                Shown::io(&error)
+            ))),
+        }
     };
     let mut left_over = Vec::new();
     let mut staging_left: Vec<NotRemoved> = Vec::new();
