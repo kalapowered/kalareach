@@ -2032,7 +2032,12 @@ test.describe('how the host presents a raw view', () => {
         await page.goto(`/harness.html?surface=${surface}&session=${SESSION_MAIN}`)
         await page.getByRole('tab', { name: 'Terminal' }).click()
         await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
-        if (where.covered > 0) await keyboard(page, where.covered)
+        if (where.covered > 0) {
+          // A keyboard stands only for a text field: here the program's own, once the person has taken control.
+          await takeControl(page)
+          await page.getByLabel('Type to the program').focus()
+          await keyboard(page, where.covered)
+        }
         const control = page.getByRole('button', { name: 'Show the conversation' })
         // A person scrolls the session to bring the control above the keyboard: the page's own scroll
         // only brings it into the window, which a keyboard covers the foot of.
@@ -2069,6 +2074,9 @@ test.describe('how the host presents a raw view', () => {
       await page.goto(`/harness.html?surface=${surface}&session=${SESSION_MAIN}`)
       await page.getByRole('tab', { name: 'Terminal' }).click()
       await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
+      // A keyboard stands only for a text field: here the program's own, once the person has taken control.
+      await takeControl(page)
+      await page.getByLabel('Type to the program').focus()
       await keyboard(page, 260)
       const control = page.getByRole('button', { name: 'Show the conversation' })
       const seen = await bringAboveKeyboard(control, 260)
@@ -2360,10 +2368,12 @@ test.describe("the phone's room for its terminal", () => {
           expect(past).toEqual([])
           // A keyboard over the page, as a phone's browser measures it: the thin line yields all but the
           // host's statement, and the switch and the keys keep their place above the keyboard. In control mode the program's
-          // keyboard is a field that sits on the keyboard's top edge.
+          // keyboard is a field that sits on the keyboard's top edge. A keyboard stands only while a text field has
+          // the focus: in view mode there is none, so the stand-in leaves the keyboard down and the room is the same.
+          if (mode === 'control') await page.getByLabel('Type to the program').focus()
           await keyboard(page, phone.keyboard)
-          await expect(page.locator('.ms-thin-line:visible')).toHaveCount(1)
-          await expectRoom(page, phone.typing, 'with the keyboard up')
+          if (mode === 'control') await expect(page.locator('.ms-thin-line:visible')).toHaveCount(1)
+          await expectRoom(page, phone.typing, mode === 'control' ? 'with the keyboard up' : 'with no field to type in')
           const edge = phone.height - phone.keyboard
           if (mode === 'control') {
             const field = page.getByLabel('Type to the program')
@@ -2577,6 +2587,7 @@ test.describe("the phone's room for its terminal", () => {
         await takeControl(page)
         await expectRoom(page, phone.rows, 'control mode')
         await still(page, `terminal-room-13.19-phone-${size}-control-${theme}`)
+        await page.getByLabel('Type to the program').focus()
         await keyboard(page, phone.keyboard)
         await expectRoom(page, phone.typing, 'the keyboard up')
         await still(page, `terminal-room-13.19-phone-${size}-keyboard-${theme}`)
