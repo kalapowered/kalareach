@@ -362,16 +362,32 @@ fn read_settings(path: &Path) -> Step<Option<Snapshot>> {
         ));
     }
     json::Document::read(&text).map_err(|reason| inexact(path, &reason))?;
-    guard_access_controls(path, HOOKS_UNWRITTEN).map_err(|error| match error {
+    check_access(path).map_err(|error| match error {
         ControllerError::PermissionDenied { detail } => Stop::Refused(detail),
         other => Stop::Refused(format!("{}: {other}", display(path))),
     })?;
     Ok(Some(Snapshot { text, identity }))
 }
 
+/// Refuses a settings file whose protection the replacement could not carry across: an access
+/// list, or an owner or group that the new file would not have. The read and the last look before
+/// the replacement run this same check, so a protection that appeared in between is refused too.
+fn check_access(path: &Path) -> Result<()> {
+    #[cfg(test)]
+    if let Some(answer) = SEAMS.with(|seams| seams.borrow().access.as_ref().map(|seam| seam(path)))
+    {
+        return answer;
+    }
+    guard_access_controls(path, HOOKS_UNWRITTEN)
+}
+
 /// A step that a case puts into the writer: it is given the path and may end the step with an error.
 #[cfg(test)]
 pub(super) type Seam = Box<dyn Fn(&Path) -> Result<()>>;
+
+/// A step that a case puts between the comparison and the replacement: it is given the path.
+#[cfg(test)]
+pub(super) type Between = Box<dyn Fn(&Path)>;
 
 /// What a case may put between two steps of the writer. It exists in a test build only.
 #[cfg(test)]
@@ -379,6 +395,12 @@ pub(super) type Seam = Box<dyn Fn(&Path) -> Result<()>>;
 pub(super) struct Seams {
     /// Called first in the last look with the path; an error ends the look with that error.
     pub(super) before: Option<Seam>,
+    /// Stands for the access check of a settings file, at the read and at the last look: its
+    /// answer is the check's.
+    pub(super) access: Option<Seam>,
+    /// Called in the last look after the file was compared and before the path is looked at once
+    /// more, with the path: it is where a case puts a new file at the path.
+    pub(super) between: Option<Between>,
 }
 
 #[cfg(test)]
@@ -388,7 +410,9 @@ thread_local! {
 
 /// Returns true when the file is no longer what was read: other bytes, another file, another owner
 /// or mode, or a file where there was none. A link or a file that is not a regular file now is a
-/// refusal. This is the last look before a rename or a deletion.
+/// refusal, and so is an access control that the read's own check refuses. This is the last look
+/// before a rename or a deletion; the path is looked at by its identity once more after the file
+/// was compared, directly before the caller acts.
 fn superseded(path: &Path, read: Option<&Snapshot>) -> Result<bool> {
     #[cfg(test)]
     SEAMS.with(|seams| {
@@ -414,6 +438,9 @@ fn superseded(path: &Path, read: Option<&Snapshot>) -> Result<bool> {
     let Some(read) = read else {
         return Ok(true);
     };
+    // The protection is looked at as the read looked at it: an access list or an owner that
+    // appeared since would be lost in the replacement.
+    check_access(path)?;
     let mut file = match kr_ipc::install::open_regular_file(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
@@ -422,7 +449,8 @@ fn superseded(path: &Path, read: Option<&Snapshot>) -> Result<bool> {
         }
         Err(error) => return Err(super::storage(error)),
     };
-    if identity_of(&file.metadata().map_err(super::storage)?) != read.identity {
+    let held = identity_of(&file.metadata().map_err(super::storage)?);
+    if held != read.identity {
         return Ok(true);
     }
     let mut bytes = Vec::new();
@@ -430,7 +458,26 @@ fn superseded(path: &Path, read: Option<&Snapshot>) -> Result<bool> {
         .take(SETTINGS_LIMIT + 1)
         .read_to_end(&mut bytes)
         .map_err(super::storage)?;
-    Ok(bytes != read.text.as_bytes())
+    if bytes != read.text.as_bytes() {
+        return Ok(true);
+    }
+    #[cfg(test)]
+    SEAMS.with(|seams| {
+        if let Some(between) = seams.borrow().between.as_ref() {
+            between(path);
+        }
+    });
+    // The file that was compared is the one the path names now: a program may have put a new file
+    // at the path since the path was opened, and the replacement would destroy it. Another
+    // attempt reads the path again.
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => Err(changed_to(
+            "is a link now, and this host does not write through a link",
+        )),
+        Ok(metadata) => Ok(identity_of(&metadata)[..2] != held[..2]),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(error) => Err(super::storage(error)),
+    }
 }
 
 /// What a replacement of the settings file did.
@@ -1628,6 +1675,142 @@ mod tests {
             Some(Replaced::Done)
         );
         assert!(!path.exists());
+        std::fs::remove_dir_all(&folder).expect("cleans up");
+    }
+
+    /// Empties the seams of the writer when a case ends, even by a failed assertion.
+    struct SeamsReset;
+
+    impl Drop for SeamsReset {
+        fn drop(&mut self) {
+            SEAMS.with(|seams| *seams.borrow_mut() = Seams::default());
+        }
+    }
+
+    /// The last look runs the read's own access check. Here the check is a seam that passes at the
+    /// read and refuses at the last look, as it does for a protection put on the file in between.
+    #[test]
+    fn a_protection_that_appeared_after_the_read_stops_the_replacement() {
+        let folder = folder();
+        let path = folder.join("settings.json");
+        std::fs::write(&path, "{\"a\": 1}\n").expect("writes");
+        let _reset = SeamsReset;
+        let calls = std::rc::Rc::new(std::cell::Cell::new(0_usize));
+        let counted = std::rc::Rc::clone(&calls);
+        SEAMS.with(|seams| {
+            seams.borrow_mut().access = Some(Box::new(move |path: &Path| {
+                counted.set(counted.get() + 1);
+                if counted.get() < 2 {
+                    return Ok(());
+                }
+                Err(ControllerError::PermissionDenied {
+                    detail: format!("{} has an access list now", display(path)),
+                })
+            }));
+        });
+        let read = read_settings(&path).ok().flatten().expect("a file");
+        assert_eq!(calls.get(), 1, "the read ran the check once");
+        let outcome = replace_settings(&path, Some(&read), "{\"a\": 1, \"hooks\": {}}\n");
+        assert!(
+            matches!(&outcome, Err(Stop::Refused(words)) if words.contains("access list")),
+            "the replacement is refused with the check's words"
+        );
+        assert_eq!(calls.get(), 2, "the last look ran the same check");
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("reads"),
+            "{\"a\": 1}\n",
+            "the file is as it was"
+        );
+        assert_eq!(
+            std::fs::read_dir(&folder).expect("lists").count(),
+            1,
+            "no copy is left beside it"
+        );
+        std::fs::remove_dir_all(&folder).expect("cleans up");
+    }
+
+    /// Where an access list can be set with the system's own call: a list put on the file after
+    /// the read stops the replacement. This platform's case has not been run on the build host.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_access_list_set_after_the_read_stops_the_replacement() {
+        /// The list that the case put on the file, taken off when this is dropped.
+        struct Lifted(PathBuf);
+
+        impl Drop for Lifted {
+            fn drop(&mut self) {
+                let _ = exacl::setfacl(&[&self.0], &[], None);
+            }
+        }
+
+        let folder = folder();
+        let path = folder.join("settings.json");
+        std::fs::write(&path, "{\"a\": 1}\n").expect("writes");
+        let lifted = Lifted(path.clone());
+        let _reset = SeamsReset;
+        SEAMS.with(|seams| {
+            seams.borrow_mut().before = Some(Box::new(|path: &Path| {
+                exacl::setfacl(
+                    &[path],
+                    &[exacl::AclEntry::deny_group(
+                        "everyone",
+                        exacl::Perm::DELETE,
+                        None,
+                    )],
+                    None,
+                )
+                .expect("restricts the file");
+                Ok(())
+            }));
+        });
+        let read = read_settings(&path).ok().flatten().expect("a file");
+        let outcome = replace_settings(&path, Some(&read), "{\"a\": 1, \"hooks\": {}}\n");
+        assert!(
+            matches!(&outcome, Err(Stop::Refused(words)) if words.contains("access-control list")),
+            "the replacement is refused"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("reads"),
+            "{\"a\": 1}\n",
+            "the file is as it was"
+        );
+        drop(lifted);
+        std::fs::remove_dir_all(&folder).expect("cleans up");
+    }
+
+    /// The path is looked at by its identity once more after the file was compared: a new file put
+    /// at the path in between is not replaced, and the next attempt reads it.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_put_at_the_path_after_the_comparison_is_not_replaced() {
+        let folder = folder();
+        let path = folder.join("settings.json");
+        std::fs::write(&path, "{\"a\": 1}\n").expect("writes");
+        let _reset = SeamsReset;
+        SEAMS.with(|seams| {
+            seams.borrow_mut().between = Some(Box::new(|path: &Path| {
+                let beside = path.with_extension("theirs");
+                std::fs::write(&beside, "{\"theirs\": 1}\n").expect("writes");
+                std::fs::rename(&beside, path).expect("puts it at the path");
+            }));
+        });
+        let read = read_settings(&path).ok().flatten().expect("a file");
+        let outcome = replace_settings(&path, Some(&read), "{\"ours\": 1}\n").ok();
+        assert_eq!(
+            outcome,
+            Some(Replaced::Superseded),
+            "the replacement is not made"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("reads"),
+            "{\"theirs\": 1}\n",
+            "the new file stays"
+        );
+        assert_eq!(
+            std::fs::read_dir(&folder).expect("lists").count(),
+            1,
+            "no copy is left beside it"
+        );
         std::fs::remove_dir_all(&folder).expect("cleans up");
     }
 }
