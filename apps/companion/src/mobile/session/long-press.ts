@@ -2,11 +2,20 @@
  * A long press on a control, as a shortcut to what a visible control beside it opens.
  *
  * The press counts as long once its time has passed with the finger still on the control and nearly
- * where it began, and what it opens opens at the release, not while the finger is down: what it opens
- * may move the control from under the finger. The press that counted is not also a tap: the click that
- * follows its release is swallowed, so the control's own action runs once or not at all. The system's
- * own answers to a long press (the text selection and the callout) are held back by the control's
- * style and by the context menu event.
+ * where it began. What it opens opens at the release, not while the finger is down: what it opens may
+ * move the control from under the finger. The release counts only if it is the press's own pointer, its
+ * point lies inside the box of the element that took the press's start (read at the size that element has
+ * at rest: a pressed control shrinks, and a finger at its edge is still on it), and that element still
+ * stands in the page. A control that was re-made under the press is a release elsewhere, and opens nothing.
+ *
+ * A long press that had something to open when it began owns its whole press: the click that its release
+ * makes is swallowed wherever the pointer went meanwhile, so the control's own action does not run at all,
+ * whether the choices were still there at the release or not. A long press that had nothing to open when it
+ * began is a slow tap. The mark of an owned click is taken by the first click after the release, whatever made
+ * that click, and ends at the next pointer's or key's start anywhere, since some engines make no click after a
+ * long press: a release whose click went unswallowed would send the draft. The system's own answers to a long
+ * press (the text selection and the callout) are held back by the control's style and by the context menu
+ * event.
  */
 
 import { useCallback, useEffect, useRef, type PointerEvent as ReactPointerEvent, type SyntheticEvent } from 'react'
@@ -17,89 +26,160 @@ export const LONG_PRESS_MS = 450
 /** How far a finger may drift, in pixels, before it is a drag and not a press. */
 const DRIFT = 10
 
+export interface LongPressOptions {
+  /** Whether something could be opened now. Read when a press begins. */
+  readonly canOpen: () => boolean
+  /** Opens it at the release of a long press, and answers whether it did. */
+  readonly open: () => boolean
+}
+
 export interface LongPress {
   readonly handlers: {
     readonly onPointerDown: (event: ReactPointerEvent<HTMLElement>) => void
     readonly onPointerMove: (event: ReactPointerEvent<HTMLElement>) => void
-    readonly onPointerUp: () => void
-    readonly onPointerCancel: () => void
-    readonly onPointerLeave: () => void
     readonly onContextMenu: (event: SyntheticEvent) => void
   }
-  /** True once for the click that ends a press that fired: that click must do nothing. */
+  /** True once, for the first click after the release of a press that owned its click. */
   readonly swallowClick: () => boolean
 }
 
-/** Runs `onLongPress` at the release of a press on the control that outlasted `LONG_PRESS_MS`. */
-export function useLongPress(onLongPress: () => void): LongPress {
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const reset = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const fired = useRef(false)
-  const origin = useRef<{ readonly x: number; readonly y: number } | null>(null)
-  const action = useRef(onLongPress)
-  useEffect(() => {
-    action.current = onLongPress
-  })
+/** A press under way. */
+interface Under {
+  readonly pointer: number
+  readonly element: HTMLElement
+  readonly x: number
+  readonly y: number
+  /** Whether something could be opened when the press began. */
+  readonly could: boolean
+  long: boolean
+  timer: ReturnType<typeof setTimeout> | null
+}
 
-  const stop = useCallback(() => {
-    if (timer.current !== null) clearTimeout(timer.current)
-    timer.current = null
-    origin.current = null
+/**
+ * Whether a point lies inside the box of `element` at its resting size. A pressed control is drawn smaller
+ * about its centre by its own scale, so the box that is read from the page is grown back by that scale.
+ */
+function inside(point: { readonly clientX: number; readonly clientY: number }, element: HTMLElement): boolean {
+  const box = element.getBoundingClientRect()
+  const matrix = /^matrix\(([^)]*)\)$/.exec(getComputedStyle(element).transform)
+  const [across = 1, , , down = 1] = matrix?.[1]?.split(',').map(Number) ?? []
+  const wide = box.width / (Math.abs(across) > 0 && Number.isFinite(across) ? Math.abs(across) : 1) / 2
+  const high = box.height / (Math.abs(down) > 0 && Number.isFinite(down) ? Math.abs(down) : 1) / 2
+  const centreX = box.left + box.width / 2
+  const centreY = box.top + box.height / 2
+  return (
+    point.clientX >= centreX - wide &&
+    point.clientX <= centreX + wide &&
+    point.clientY >= centreY - high &&
+    point.clientY <= centreY + high
+  )
+}
+
+/** Runs `options.open` at the release of a press on the control that outlasted `LONG_PRESS_MS`. */
+export function useLongPress(options: LongPressOptions): LongPress {
+  const latest = useRef(options)
+  useEffect(() => {
+    latest.current = options
+  })
+  const under = useRef<Under | null>(null)
+  const owned = useRef(false)
+  // What listens on the document: for the press's own end, and for the end of the owned click's mark.
+  const heardEnd = useRef<(() => void) | null>(null)
+  const heardMark = useRef<(() => void) | null>(null)
+
+  const forgetPress = useCallback(() => {
+    const press = under.current
+    if (press?.timer != null) clearTimeout(press.timer)
+    under.current = null
+    heardEnd.current?.()
+    heardEnd.current = null
+  }, [])
+  const forgetMark = useCallback(() => {
+    owned.current = false
+    heardMark.current?.()
+    heardMark.current = null
   }, [])
   useEffect(
     () => () => {
-      stop()
-      if (reset.current !== null) clearTimeout(reset.current)
+      forgetPress()
+      forgetMark()
     },
-    [stop]
+    [forgetPress, forgetMark]
   )
 
-  // The click that ends a long press comes straight after its release. If the finger left the
-  // control first, no click comes, and the mark must not outlive the press to swallow a later tap.
-  const settle = useCallback(() => {
-    stop()
-    if (!fired.current) return
-    if (reset.current !== null) clearTimeout(reset.current)
-    reset.current = setTimeout(() => {
-      fired.current = false
-    }, 100)
-  }, [stop])
+  // A long press that had something to open owns its click: the mark is set BEFORE the sheet opens, and
+  // it ends at the first click, at the next pointer's start and at the next key's start, anywhere.
+  const own = useCallback(() => {
+    owned.current = true
+    if (heardMark.current !== null) return
+    const end = () => {
+      forgetMark()
+    }
+    document.addEventListener('pointerdown', end, true)
+    document.addEventListener('keydown', end, true)
+    heardMark.current = () => {
+      document.removeEventListener('pointerdown', end, true)
+      document.removeEventListener('keydown', end, true)
+    }
+  }, [forgetMark])
 
   const handlers: LongPress['handlers'] = {
     onPointerDown: (event) => {
       // Only a primary press counts: a second finger or a right button is not the start of one.
       if (!event.isPrimary || (event.pointerType === 'mouse' && event.button !== 0)) return
-      stop()
-      if (reset.current !== null) clearTimeout(reset.current)
-      fired.current = false
-      origin.current = { x: event.clientX, y: event.clientY }
-      timer.current = setTimeout(() => {
-        timer.current = null
-        fired.current = true
+      forgetPress()
+      forgetMark()
+      const press: Under = {
+        pointer: event.pointerId,
+        element: event.currentTarget,
+        x: event.clientX,
+        y: event.clientY,
+        could: latest.current.canOpen(),
+        long: false,
+        timer: null
+      }
+      press.timer = setTimeout(() => {
+        press.timer = null
+        press.long = true
       }, LONG_PRESS_MS)
+      under.current = press
+      // The end of the press is heard on the document, wherever the pointer is by then.
+      const end = (ended: PointerEvent) => {
+        if (ended.pointerId !== press.pointer || under.current !== press) return
+        const released = ended.type === 'pointerup'
+        forgetPress()
+        // A cancelled press makes no click, and a press that was no long press or had nothing to open is a tap.
+        if (!released || !press.long || !press.could) return
+        own()
+        if (!press.element.isConnected || !inside(ended, press.element)) return
+        latest.current.open()
+      }
+      document.addEventListener('pointerup', end)
+      document.addEventListener('pointercancel', end)
+      heardEnd.current = () => {
+        document.removeEventListener('pointerup', end)
+        document.removeEventListener('pointercancel', end)
+      }
     },
     onPointerMove: (event) => {
-      const start = origin.current
-      if (start === null) return
-      if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > DRIFT) stop()
+      const press = under.current
+      if (press === null || event.pointerId !== press.pointer) return
+      // A drag is no press: its time stops, and it is a tap or nothing.
+      if (Math.hypot(event.clientX - press.x, event.clientY - press.y) > DRIFT && press.timer !== null) {
+        clearTimeout(press.timer)
+        press.timer = null
+      }
     },
-    onPointerUp: () => {
-      const counted = fired.current
-      settle()
-      if (counted) action.current()
-    },
-    onPointerCancel: settle,
-    onPointerLeave: settle,
     onContextMenu: (event) => {
       event.preventDefault()
     }
   }
 
   const swallowClick = useCallback((): boolean => {
-    const was = fired.current
-    fired.current = false
-    return was
-  }, [])
+    if (!owned.current) return false
+    forgetMark()
+    return true
+  }, [forgetMark])
 
   return { handlers, swallowClick }
 }

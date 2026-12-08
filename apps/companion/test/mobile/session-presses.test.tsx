@@ -91,6 +91,10 @@ async function open(
 }
 
 const FINGER = { pointerId: 1, isPrimary: true, pointerType: 'touch', clientX: 10, clientY: 10 } as const
+// A page with no layout has every box at the origin: a finger at ON stands on a control, one at OFF does not.
+const ON = { ...FINGER, clientX: 0, clientY: 0 } as const
+const OFF = { ...FINGER, clientX: 300, clientY: 300 } as const
+const MORE = { name: 'More ways to send' }
 
 /** A finger that rests on `target` and lifts again, and the click that the browser makes of it. */
 function tap(target: Element): void {
@@ -267,8 +271,21 @@ function actionOf(id: string, run: () => void): SendAction {
   return { id, testId: id, disabled: false, run }
 }
 
-/** The send control on its own, with a record of what it was asked to do. */
-function Bare({ empty, log }: { readonly empty: boolean; readonly log: Log }): ReactNode {
+/**
+ * The send control on its own, with a record of what it was asked to do. With `choices` off nothing stands
+ * behind Send, and `onLeave` runs where the sheet takes the focus from the field.
+ */
+function Bare({
+  empty,
+  log,
+  choices = true,
+  onLeave
+}: {
+  readonly empty: boolean
+  readonly log: Log
+  readonly choices?: boolean
+  readonly onLeave?: () => void
+}): ReactNode {
   const [record] = useState(createPressRecord)
   return (
     <SendControl
@@ -278,10 +295,10 @@ function Bare({ empty, log }: { readonly empty: boolean; readonly log: Log }): R
       onSend={() => log.sent.push('send')}
       fieldEmpty={empty}
       steer={null}
-      queue={actionOf('queue', () => undefined)}
-      stop={actionOf('stop', () => log.stopped.push('stop'))}
+      queue={choices ? actionOf('queue', () => undefined) : null}
+      stop={choices || empty ? actionOf('stop', () => log.stopped.push('stop')) : null}
       target={44}
-      leaveField={() => undefined}
+      leaveField={() => onLeave?.()}
       onPress={() => log.pressed.push('press')}
       typedRef={{ current: false }}
       pressed={record}
@@ -388,15 +405,17 @@ describe("the phone's long press on Send", () => {
     const send = screen.getByRole('button', { name: 'Send' })
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
 
-    fireEvent.pointerDown(send, FINGER)
+    fireEvent.pointerDown(send, ON)
     act(() => {
       vi.advanceTimersByTime(LONG_PRESS_MS + 1)
     })
-    fireEvent.pointerLeave(send, FINGER)
+    // The finger leaves the control, stays away, and comes back before it lifts: the press is one press.
+    fireEvent.pointerMove(send, OFF)
     act(() => {
       vi.advanceTimersByTime(5000)
     })
-    fireEvent.pointerUp(send, FINGER)
+    fireEvent.pointerMove(send, ON)
+    fireEvent.pointerUp(send, ON)
     fireEvent.click(send, { detail: 1 })
     await turns(50)
     expect(seen.submitted).toEqual([])
@@ -413,11 +432,12 @@ describe("the phone's long press on Send", () => {
     act(() => {
       vi.advanceTimersByTime(LONG_PRESS_MS + 1)
     })
-    // The pointer is released over the page, and the click goes to what holds both ends of the press.
-    fireEvent.pointerUp(document.body, FINGER)
-    fireEvent.click(document.body, { detail: 1 })
+    // The pointer is released over the page, and the click goes to the control that holds both ends of the press.
+    fireEvent.pointerUp(document.body, OFF)
+    fireEvent.click(send, { detail: 1 })
     await turns(50)
     expect(seen.submitted).toEqual([])
+    expect(screen.queryByRole('dialog', MORE)).toBeNull()
 
     tap(send)
     await until(() => seen.submitted.length > 0)
@@ -443,9 +463,152 @@ describe("the phone's long press on Send", () => {
     expect(seen.submitted).toEqual(['ls'])
     expect(screen.queryByRole('button', { name: 'Steer' })).toBeNull()
   })
-})
 
-const MORE = { name: 'More ways to send' }
+  /** Fakes the clocks that the control reads, and lets a long press's time pass after its start. */
+  function holdLong(send: HTMLElement, at: PointerEventInit = ON): void {
+    fireEvent.pointerDown(send, at)
+    act(() => {
+      vi.advanceTimersByTime(LONG_PRESS_MS + 1)
+    })
+  }
+  const fakeClocks = () => {
+    vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] })
+  }
+
+  it('cancels a press whose choices are gone at the release: no sheet, no tap, nothing sent', () => {
+    fakeClocks()
+    const log = logged()
+    const view = render(<Bare empty={false} log={log} />)
+    const send = screen.getByRole('button', { name: 'Send' })
+    holdLong(send)
+    view.rerender(<Bare empty={false} log={log} choices={false} />)
+    fireEvent.pointerUp(send, ON)
+    fireEvent.click(send, { detail: 1 })
+    expect(log.sent).toEqual([])
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('opens nothing where the control was re-made under the press, and the next tap acts', () => {
+    fakeClocks()
+    const log = logged()
+    const view = render(<Bare empty={false} log={log} />)
+    act(() => {
+      vi.advanceTimersByTime(2000)
+    })
+    holdLong(screen.getByRole('button', { name: 'Send' }))
+    // The host's answer empties the field under the finger and Stop takes the slot.
+    view.rerender(<Bare empty log={log} />)
+    act(() => {
+      vi.advanceTimersByTime(SETTLE_MS + 100)
+    })
+    const stop = screen.getByRole('button', { name: 'Stop' })
+    fireEvent.pointerUp(stop, ON)
+    fireEvent.click(stop, { detail: 1 })
+    expect(log.stopped).toEqual([])
+    expect(log.sent).toEqual([])
+    expect(screen.queryByRole('dialog')).toBeNull()
+    tap(stop)
+    expect(log.stopped).toEqual(['stop'])
+  })
+
+  it('blocks the click of the release before the sheet opens, so a click that comes at once sends nothing', () => {
+    fakeClocks()
+    const log = logged()
+    const here = () => screen.getByRole('button', { name: 'Send' })
+    render(
+      <Bare
+        empty={false}
+        log={log}
+        onLeave={() => {
+          fireEvent.click(here(), { detail: 1 })
+        }}
+      />
+    )
+    holdLong(here())
+    fireEvent.pointerUp(here(), ON)
+    expect(log.sent).toEqual([])
+    expect(screen.getByRole('dialog', MORE)).toBeInTheDocument()
+  })
+
+  it('takes the first click after the release whatever made it, and the next click acts', () => {
+    fakeClocks()
+    const log = logged()
+    render(<Bare empty={false} log={log} />)
+    const send = screen.getByRole('button', { name: 'Send' })
+    holdLong(send)
+    fireEvent.pointerUp(document.body, OFF)
+    // An engine may give the release a click with no count: it is still the press's click.
+    fireEvent.click(send)
+    expect(log.sent).toEqual([])
+    fireEvent.click(send)
+    expect(log.sent).toEqual(['send'])
+  })
+
+  it('ends the mark of a click that never came at the next pointer start, and a click with no press then acts', () => {
+    fakeClocks()
+    const log = logged()
+    render(<Bare empty={false} log={log} />)
+    const send = screen.getByRole('button', { name: 'Send' })
+    holdLong(send)
+    fireEvent.pointerUp(document.body, OFF)
+    fireEvent.pointerDown(document.body, SECOND)
+    fireEvent.click(send)
+    expect(log.sent).toEqual(['send'])
+  })
+
+  it('reads the control at its resting size: a release at its edge opens, one beyond it opens nothing', () => {
+    fakeClocks()
+    const log = logged()
+    render(<Bare empty={false} log={log} />)
+    const send = screen.getByRole('button', { name: 'Send' })
+    // At rest the control is 100 by 44 points with its corner at (100, 100); pressed it is drawn 3 per cent
+    // smaller about its centre, as the look's pressed scale does.
+    vi.spyOn(send, 'getBoundingClientRect').mockReturnValue({
+      x: 101.5,
+      y: 100.66,
+      left: 101.5,
+      top: 100.66,
+      right: 198.5,
+      bottom: 143.34,
+      width: 97,
+      height: 42.68,
+      toJSON: () => ({})
+    })
+    send.style.transform = 'matrix(0.97, 0, 0, 0.97, 0, 0)'
+    const at = (clientX: number) => ({ ...FINGER, clientX, clientY: 120 })
+
+    holdLong(send, at(150))
+    fireEvent.pointerUp(send, at(99.5))
+    fireEvent.click(send, { detail: 1 })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(log.sent).toEqual([])
+
+    // 100.2 is inside the resting box and 1.3 points outside the drawn one.
+    holdLong(send, at(150))
+    fireEvent.pointerUp(send, at(100.2))
+    expect(screen.getByRole('dialog', MORE)).toBeInTheDocument()
+    expect(log.sent).toEqual([])
+  })
+
+  it('takes its snapshot again at the release, before the sheet takes the focus from the field', () => {
+    fakeClocks()
+    const log = logged()
+    const order: string[] = []
+    render(
+      <Bare
+        empty={false}
+        log={log}
+        onLeave={() => {
+          order.push(`left after ${String(log.pressed.length)} snapshots`)
+        }}
+      />
+    )
+    const send = screen.getByRole('button', { name: 'Send' })
+    holdLong(send)
+    fireEvent.pointerUp(send, ON)
+    expect(order).toEqual(['left after 2 snapshots'])
+  })
+})
 
 /** Whether the composer on the screen is the one of `session`. */
 const shows = (session: string) =>
