@@ -273,6 +273,19 @@ async fn the_storage_sign_in_names_its_service_before_the_browser_opens_and_sign
         .parse()
         .expect("the address is a socket address");
     assert!(comes_back.ip().is_loopback(), "{comes_back}");
+    // The address is checked against the host and not only against the line that names it: while
+    // the sign-in waits, the daemon holds a listener there, so a connection to it is accepted, and
+    // the port that answered is the one the line printed.
+    let answered = std::net::TcpStream::connect_timeout(
+        &comes_back,
+        std::time::Duration::from_secs(5),
+    )
+    .and_then(|stream| stream.peer_addr())
+    .unwrap_or_else(|error| {
+        panic!("no listener answers at {comes_back}, where the sign-in waits: {error}: {printed}")
+    });
+    assert!(answered.ip().is_loopback(), "{answered}");
+    assert_eq!(answered.port(), comes_back.port(), "{printed}");
     let expected = format!(
         "The browser comes back to {comes_back} on this host. On a host with no display, forward \
          the port from the machine that has the browser (ssh -L 8765:127.0.0.1:8765 <host>) and \
