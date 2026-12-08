@@ -207,9 +207,12 @@ impl Controller {
                     .unwrap_or(0),
             ),
         };
-        let frame =
-            self.plugin_bridge
-                .first_frame(session_id, snapshot.revision, snapshot.covered());
+        let frame = self.plugin_bridge.first_frame(
+            session_id,
+            snapshot.revision,
+            snapshot.covered(),
+            snapshot.withheld.clone(),
+        );
         let environment_id = self.paths.environment_id();
         match snapshot.parts(environment_id, frame) {
             Ok(parts) => parts,
@@ -223,10 +226,14 @@ impl Controller {
     }
 
     /// Sends one recorded member a round at the current revision and uses its answer, and sends it
-    /// the next round at once while its answers discover releases the round did not cover.
-    pub(crate) async fn admissions_round(&self, session_id: SessionId) {
+    /// the next round at once while its answers discover releases the round did not cover. The
+    /// first round uses `first` where a pass already computed the snapshot for every member it
+    /// sends; a round that follows a discovery computes its own, for the releases that were
+    /// reported live since.
+    pub(crate) async fn admissions_round(&self, session_id: SessionId, first: Option<Snapshot>) {
+        let mut given = first;
         for _ in 0..DISCOVERY_ROUNDS {
-            if self.one_round(session_id).await != Some(Acceptance::Discovered) {
+            if self.one_round(session_id, given.take()).await != Some(Acceptance::Discovered) {
                 return;
             }
         }
@@ -237,11 +244,21 @@ impl Controller {
     /// It runs on a task of its own and is never cut part way by a caller that stopped waiting:
     /// every step is bounded by itself, and a client whose exchange did not finish is retired, so
     /// the next round opens a connection whose position is known.
-    async fn one_round(&self, session_id: SessionId) -> Option<Acceptance> {
-        let snapshot = self.current_snapshot(tokio::time::Instant::now()).await?;
-        let frame =
-            self.plugin_bridge
-                .next_frame(session_id, snapshot.revision, snapshot.covered())?;
+    async fn one_round(
+        &self,
+        session_id: SessionId,
+        given: Option<Snapshot>,
+    ) -> Option<Acceptance> {
+        let snapshot = match given {
+            Some(snapshot) => snapshot,
+            None => self.current_snapshot(tokio::time::Instant::now()).await?,
+        };
+        let frame = self.plugin_bridge.next_frame(
+            session_id,
+            snapshot.revision,
+            snapshot.covered(),
+            snapshot.withheld.clone(),
+        )?;
         let parts = match snapshot.parts(self.paths.environment_id(), frame) {
             Ok(parts) => parts,
             Err(why) => {
@@ -299,12 +316,18 @@ impl Controller {
     }
 
     /// Sends each of `members` a round, each on a task of its own, and waits for them all, or
-    /// until `deadline` where there is one.
+    /// until `deadline` where there is one. Each first round is made from `snapshot` where there
+    /// is one, and from a computation of its own where there is not.
     ///
     /// A round still running at the deadline is left to finish rather than cut part way: each
     /// exchange is bounded by itself, and one cut between two frames would leave the connection
     /// at a position nothing knows.
-    async fn rounds_to(&self, members: Vec<SessionId>, deadline: Option<tokio::time::Instant>) {
+    async fn rounds_to(
+        &self,
+        members: Vec<SessionId>,
+        deadline: Option<tokio::time::Instant>,
+        snapshot: Option<Snapshot>,
+    ) {
         let Some(controller) = self.me.upgrade() else {
             return;
         };
@@ -315,7 +338,8 @@ impl Controller {
             .into_iter()
             .map(|session_id| {
                 let controller = Arc::clone(&controller);
-                tokio::spawn(async move { controller.admissions_round(session_id).await })
+                let snapshot = snapshot.clone();
+                tokio::spawn(async move { controller.admissions_round(session_id, snapshot).await })
             })
             .collect();
         drop(controller);
@@ -354,7 +378,7 @@ impl Controller {
             .into_iter()
             .filter(|session_id| !self.plugin_bridge.in_flight(*session_id))
             .collect();
-        self.rounds_to(asked, Some(deadline)).await;
+        self.rounds_to(asked, Some(deadline), None).await;
         while !self.plugin_bridge.answered_since(mark) && tokio::time::Instant::now() < deadline {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
@@ -369,7 +393,18 @@ impl Controller {
     /// One pass of the cadence: a round to every recorded member that is pending, reports a
     /// release no installation describes or reports a binding due to end, and a question to the
     /// kernel about every member whose end is not confirmed.
+    ///
+    /// The snapshot is computed once for the whole pass and handed to each member's round: a
+    /// snapshot that holds a release back is never kept between passes, and one computation for
+    /// every member is what keeps a fault that lasts from costing each member's round a
+    /// computation of its own.
     pub(crate) async fn admissions_pass(&self) {
+        self.run_admissions_pass().await;
+        #[cfg(feature = "testing")]
+        self.plugin_bridge.pass_done();
+    }
+
+    async fn run_admissions_pass(&self) {
         // The kernel first: letting go of an ended member waits for nothing else.
         self.check_unconfirmed_members();
         let deadline = tokio::time::Instant::now() + WORKER_EXCHANGE;
@@ -398,7 +433,13 @@ impl Controller {
                     })
             })
             .collect();
-        self.rounds_to(due, None).await;
+        if due.is_empty() {
+            return;
+        }
+        let Some(snapshot) = self.current_snapshot(tokio::time::Instant::now()).await else {
+            return;
+        };
+        self.rounds_to(due, None, Some(snapshot)).await;
     }
 
     /// Asks the kernel about every member whose end is not confirmed, and lets go of each whose
@@ -603,6 +644,23 @@ impl Controller {
     #[must_use]
     pub fn passes_asked(&self) -> u64 {
         self.plugin_bridge.passes_asked()
+    }
+
+    /// Returns how many passes of the cadence have run to their end. For this host's own tests,
+    /// which wait on it for a pass they asked for: [`Self::passes_asked`] counts requests, and
+    /// a request that comes while a pass runs may be covered by it.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn passes_done(&self) -> u64 {
+        self.plugin_bridge.passes_done()
+    }
+
+    /// Returns how many frames the bridge has taken for a member, the first snapshot's included.
+    /// For this host's own tests.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn frames_sent(&self) -> u64 {
+        self.plugin_bridge.frames_sent()
     }
 
     /// Asks the cadence for a pass now, as a change does. For this host's own tests.
