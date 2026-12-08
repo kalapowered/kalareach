@@ -21,7 +21,6 @@ use kr_plugin_sdk::version::PackageVersion;
 
 use crate::db::Records;
 use crate::error::{CatalogueError, CatalogueResult};
-use crate::install::Installation;
 use crate::repository::EnrolmentKey;
 use crate::seed::{LEFT_TESTER, Permitted, SEEDED, SeedTrust, root_role};
 use crate::trust::Met;
@@ -409,10 +408,11 @@ pub(crate) fn refuse(
     Ok(())
 }
 
-/// Why a release of an enrolment this build honours is not the one its pin holds, for an
-/// installation that came through the tester catalogue; nothing else is held to the pin. `entry` is
-/// the current generation's entry for the release, `None` where the generation no longer carries
-/// it, as after a cut that changed the package's version.
+/// Why a release of an enrolment this build honours is not the one its pin holds, for a release
+/// that came through the tester catalogue, installed or only held by a binding; nothing else is
+/// held to the pin. The release is the package `plugin_id` at `version` and `package_digest`, of
+/// the enrolment `key`; `entry` is the current generation's entry for it, `None` where the
+/// generation no longer carries it, as after a cut that changed the package's version.
 ///
 /// # Errors
 ///
@@ -420,24 +420,23 @@ pub(crate) fn refuse(
 pub(crate) fn unpinned(
     trust: &SeedTrust,
     records: &Records<'_>,
-    installation: &Installation,
+    key: &EnrolmentKey,
+    plugin_id: &PluginId,
+    version: &PackageVersion,
+    package_digest: PayloadDigest,
     entry: Option<&IndexEntry>,
 ) -> CatalogueResult<Option<PinRefusal>> {
     let Some(set) = trust.tester() else {
         return Ok(None);
     };
-    if origin(records, &installation.enrolment)? != Origin::Tester {
+    if origin(records, key)? != Origin::Tester {
         return Ok(None);
     }
     Ok(match entry {
         Some(entry) => set.pin().check(entry).err(),
         None => set
             .pin()
-            .check_without_entry(
-                &installation.plugin_id,
-                &installation.version,
-                installation.package_digest,
-            )
+            .check_without_entry(plugin_id, version, package_digest)
             .err(),
     })
 }
