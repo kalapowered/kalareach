@@ -806,7 +806,7 @@ impl RelayKeeper {
                     }
                 }
                 Standing::Refused(ErrorCode::PermissionDenied) => {
-                    "Check that this host is signed in (`kr account status`), that the account has \
+                    "Check that this host is signed in (`kr account show`), that the account has \
                      not withdrawn what it gave this host's key, that `relay.origin` is the \
                      service you mean, and that this machine's clock is right. The daemon's log \
                      has the code the service answered with. This host asks the service again by \
