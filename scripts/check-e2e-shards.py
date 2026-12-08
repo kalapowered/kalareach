@@ -13,7 +13,7 @@ fails when
   * a record is absent or cannot be read as Playwright's JSON report,
   * a shard ran no case,
   * a record holds a case that the whole list does not,
-  * the whole list holds one case twice.
+  * the whole list is absent, cannot be read, holds no case or holds one case twice.
 
 A case is its project, its file and the sequence of its titles (the describe blocks and the test),
 kept as a sequence, so that a title that holds any separator cannot make two cases one. A shard that was run again has an artifact for
@@ -385,6 +385,27 @@ def a_shard_run_again_is_read_from_its_newest_attempt():
         expect(case, status == 1, f"a newest record that cannot be read was replaced by an older one: {status}: {out}")
 
 
+def an_absent_or_unreadable_whole_list_fails():
+    case = "an_absent_or_unreadable_whole_list_fails"
+    broken = {
+        "absent": None,
+        "empty": "",
+        "truncated": '{"suites": [{"title": "first.spec.ts", "specs": [',
+        "another shape": '{"unrelated": 1}',
+        "a list of no case": json.dumps(report([])),
+    }
+    for kind, text in broken.items():
+        with tempfile.TemporaryDirectory() as directory:
+            lay_division(directory, rows_of())
+            whole = os.path.join(directory, "whole.json")
+            if text is not None:
+                with open(whole, "w", encoding="utf-8") as handle:
+                    handle.write(text)
+            status, out = run_over(directory, whole)
+            expect(case, status == 1, f"four readable records passed with a whole list that is {kind}: {status}: {out}")
+            expect(case, "::error::the whole list" in out, f"a whole list that is {kind} is not named: {out}")
+
+
 # Two cases whose titles read alike once they are joined with " > ": the group `a > b` with the test
 # `c`, and the group `a` with the test `b > c`.
 ALIKE = [
@@ -430,6 +451,7 @@ CASES = {
         a_shard_that_ran_no_case_fails,
         a_case_the_whole_list_lacks_fails,
         a_shard_run_again_is_read_from_its_newest_attempt,
+        an_absent_or_unreadable_whole_list_fails,
         two_cases_whose_titles_join_alike_stay_two,
         a_case_twice_in_the_whole_list_is_a_fault,
     )
