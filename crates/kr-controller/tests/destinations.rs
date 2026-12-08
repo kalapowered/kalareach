@@ -2227,6 +2227,7 @@ impl Deliveries {
                 sessions: vec![session()],
                 at_ms: now,
             },
+            signal: None,
         };
         self.module
             .with(|producer| {

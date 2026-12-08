@@ -76,14 +76,17 @@ use crate::error::{DeliveryError, Result};
 /// may have left this host in an object placed in a device's mailbox, which is a copy that left
 /// whether or not the push that refers to it ever did. Version 11 is version 10 without the
 /// `signed_authority_object` payload type of a sealed envelope, which nothing produced, and
-/// nothing else: its tables, columns and rows are version 10's. A journal written under any
-/// other version is refused rather than read with the columns of another shape, matched against
-/// bindings this build no longer computes the same way, or trusted to hold no request it should
-/// not.
-pub const SCHEMA_VERSION: i64 = 11;
+/// nothing else: its tables, columns and rows are version 10's. Version 12 adds to each
+/// notification the record of what an agent's signal caused it to be about, so that the dispatch
+/// reads it from the delivery and not from the notice of its event; a journal of version 11 is
+/// brought forward once as it is opened, and each delivery that had not settled takes the record
+/// from its event's notice. A journal written under any other version is refused rather than read
+/// with the columns of another shape, matched against bindings this build no longer computes the
+/// same way, or trusted to hold no request it should not.
+pub const SCHEMA_VERSION: i64 = 12;
 
-/// The oldest schema version this build opens: it reads no other.
-pub const OLDEST_SCHEMA_VERSION: i64 = SCHEMA_VERSION;
+/// The oldest schema version this build opens: it brings that one forward and reads no other.
+pub const OLDEST_SCHEMA_VERSION: i64 = 11;
 
 /// The binding a notification is given when its destination is removed while an attempt is on the
 /// wire. A destination's digest is 64 hexadecimal characters, so no destination configured under
@@ -509,6 +512,13 @@ pub struct DeliveryRecord {
     ///
     /// Once true it stays true: the attempt that set it cannot be unmade by a later one.
     pub dispatched: bool,
+    /// What an agent's signal caused this delivery to be about, encoded by the producer, or none
+    /// for a delivery no signal caused.
+    ///
+    /// It is written when the delivery is made, in privacy mode too, and holds nothing of any
+    /// content. The journal reads none of it: the dispatch asks the producer, which decodes it, and a
+    /// record that is there and cannot be decoded is a push that must not leave.
+    pub signal: Option<Vec<u8>>,
 }
 
 /// One attempt at one delivery.
@@ -791,6 +801,14 @@ impl DeliveryJournal {
                 journal.check_schema()?;
                 Ok(journal)
             }
+            // The one older version this build brings forward, once, as it is opened. The arm goes
+            // when `OLDEST_SCHEMA_VERSION` rises.
+            Some(version) if version == OLDEST_SCHEMA_VERSION => {
+                Self::bring_forward_from_11(&connection)?;
+                let journal = Self { connection };
+                journal.check_schema()?;
+                Ok(journal)
+            }
             Some(_) => Err(DeliveryError::JournalUnreadable(
                 "the delivery journal was written by another schema version",
             )),
@@ -828,6 +846,60 @@ impl DeliveryJournal {
                 Ok(journal)
             }
         }
+    }
+
+    /// Brings a journal written under schema version 11 to version 12, in one transaction: the
+    /// column that keeps what an agent's signal caused a delivery to be about is added, and each
+    /// delivery that has not settled and was caused by a signal gets it from the notice of its event,
+    /// the one place version 11 kept it. A delivery that has settled needs none, since nothing of it
+    /// can leave. This and [`crate::producer::signal_of_stored_notice`] go when version 11 is no
+    /// longer opened.
+    fn bring_forward_from_11(connection: &Connection) -> Result<()> {
+        let transaction = connection
+            .unchecked_transaction()
+            .map_err(DeliveryError::from)?;
+        transaction.execute_batch("ALTER TABLE delivery_notifications ADD COLUMN signal BLOB;")?;
+        let held: Vec<(String, String, String, Vec<u8>)> = {
+            let mut statement = transaction.prepare(
+                "SELECT n.notification_id, n.event_key, n.state, e.notice
+                   FROM delivery_notifications n
+                   JOIN delivery_events e ON e.event_key = n.event_key
+                  WHERE e.notice IS NOT NULL AND length(e.notice) > 0",
+            )?;
+            let rows = statement.query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })?;
+            rows.collect::<std::result::Result<_, _>>()?
+        };
+        for (identifier, event_key, state, notice) in held {
+            let unsettled =
+                DeliveryState::from_stored(&state).is_some_and(|state| !state.is_settled());
+            let Some((source, identity)) = event_key.split_once(':') else {
+                continue;
+            };
+            let Some(source) = EventSource::from_stored(source) else {
+                continue;
+            };
+            let event = EventKey {
+                source,
+                identity: identity.to_owned(),
+            };
+            if !unsettled {
+                continue;
+            }
+            if let Some(push) = crate::producer::signal_of_stored_notice(&notice, &event) {
+                transaction.execute(
+                    "UPDATE delivery_notifications SET signal = ?2 WHERE notification_id = ?1",
+                    params![identifier, kr_cbor::to_canonical_vec(&push)?],
+                )?;
+            }
+        }
+        transaction.execute(
+            "UPDATE delivery_schema SET version = ?1",
+            params![SCHEMA_VERSION],
+        )?;
+        transaction.commit()?;
+        Ok(())
     }
 
     /// Refuses a store that is missing a table or a singleton row this build depends on.
@@ -1917,24 +1989,6 @@ impl DeliveryJournal {
         generation
             .map(as_u64)
             .ok_or_else(|| DeliveryError::NoUnderlyingEvent(event.stored()))
-    }
-
-    /// Returns the encoded notice one taken event holds, or none when the event has none: it was
-    /// taken with nothing to produce, or privacy mode took its notice back.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DeliveryError::JournalUnavailable`] when the read fails.
-    pub fn event_notice(&self, event: &EventKey) -> Result<Option<Vec<u8>>> {
-        let notice: Option<Option<Vec<u8>>> = self
-            .connection
-            .query_row(
-                "SELECT notice FROM delivery_events WHERE event_key = ?1",
-                params![event.stored()],
-                |row| row.get(0),
-            )
-            .optional()?;
-        Ok(notice.flatten().filter(|bytes| !bytes.is_empty()))
     }
 
     /// Returns how many events this journal took and has produced nothing from.
@@ -3764,7 +3818,7 @@ const DESTINATION_COLUMNS: &str = "SELECT destination_id, kind, enabled, configu
 const NOTIFICATION_COLUMNS: &str = "SELECT notification_id, event_key, destination_id, state, \
      privacy_generation, content, payload_bytes, expires_at_ms, admitted_at_ms, attempts, \
      suppression_reason, suppression_into, suppression_count, suppression_next_ms, detail, \
-     destination_digest, authority_digest, dispatched FROM delivery_notifications";
+     destination_digest, authority_digest, dispatched, signal FROM delivery_notifications";
 
 type DestinationRow = (
     String,
@@ -3932,6 +3986,7 @@ fn decode_delivery(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<DeliveryR
     let destination_digest: String = row.get(15)?;
     let authority_digest: String = row.get(16)?;
     let dispatched: i64 = row.get(17)?;
+    let signal: Option<Vec<u8>> = row.get(18)?;
     Ok((|| {
         let source = event
             .split_once(':')
@@ -3982,6 +4037,7 @@ fn decode_delivery(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<DeliveryR
             suppression,
             detail,
             dispatched: dispatched != 0,
+            signal,
         })
     })())
 }
@@ -4165,9 +4221,9 @@ fn insert_notification(
               content, payload_bytes, expires_at_ms, admitted_at_ms, attempts,
               suppression_reason, suppression_into, suppression_count,
               suppression_next_ms, detail, destination_digest, authority_digest,
-              destination_kind)
+              destination_kind, signal)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, ?11, ?12, ?13, ?14, ?10, ?15, ?16,
-                 (SELECT kind FROM delivery_destinations WHERE destination_id = ?3))",
+                 (SELECT kind FROM delivery_destinations WHERE destination_id = ?3), ?17)",
         params![
             record.notification_id.to_string(),
             record.event.stored(),
@@ -4185,6 +4241,7 @@ fn insert_notification(
             next,
             record.destination_digest.as_str(),
             record.authority_digest.as_str(),
+            record.signal.as_deref(),
         ],
     );
     match written {
@@ -4526,6 +4583,10 @@ const SCHEMA: &str = "
         -- mailbox. It is a copy that left this host whether or not the push ever did, so it is a
         -- fact of its own and not a reading of `dispatched`, which is about the push.
         detail_left INTEGER NOT NULL DEFAULT 0,
+        -- What an agent's signal caused this delivery to be about, or null for any other delivery:
+        -- the item, the session, when the item was first seen and the class. Nothing of any
+        -- content. The dispatch reads it where the push is to leave.
+        signal BLOB,
         UNIQUE (event_key, destination_id),
         -- A request exists only on a record that may still present it: admitted, on the wire, or
         -- waiting to be presented again. Every settlement takes it, whatever the settlement is,
@@ -4757,6 +4818,7 @@ mod tests {
             suppression: None,
             detail: None,
             dispatched: false,
+            signal: None,
         }
     }
 
@@ -4780,6 +4842,134 @@ mod tests {
             .configure_destination(&destination("hook"))
             .expect("a destination");
         journal
+    }
+
+    /// The encoded production of one notice, as a journal of version 11 kept it: with no record of
+    /// what a signal caused it.
+    fn notice_as_version_11_kept_it(rule: &str, event: &EventKey, at_ms: u64) -> Vec<u8> {
+        let session = SessionId::new(uuid(9));
+        kr_cbor::to_canonical_vec(&crate::producer::Production {
+            notice: crate::producer::Notice {
+                event: event.clone(),
+                alert: kr_protocol::push::PushAlert::SessionNeedsAttention,
+                urgency: kr_protocol::push::PushUrgency::Attention,
+                rule: rule.to_owned(),
+                summary: String::new(),
+                session_id: Some(session),
+                environment_id: None,
+                observed_at_ms: TimestampMs::new(at_ms),
+                collapse_group: format!("{session}/{rule}"),
+                expires_at_ms: TimestampMs::new(at_ms + 100_000),
+                audience: crate::producer::Audience::Sessions {
+                    sessions: vec![session],
+                    at_ms,
+                },
+                signal: None,
+            },
+            lines: Vec::new(),
+        })
+        .expect("a production")
+    }
+
+    /// A journal of version 11 is brought forward as it opens: the delivery of a waiting agent that
+    /// has not settled takes the record of what the signal caused it from its event's notice, and
+    /// the version is 12. A delivery that has settled and a delivery that no signal caused take
+    /// none.
+    #[test]
+    fn a_journal_of_version_11_is_brought_forward_with_the_record_of_each_unsettled_signal_push() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let path = directory.path().join("delivery.sqlite3");
+        let session = SessionId::new(uuid(9));
+        let waiting = EventKey::announcement(Some(session), "a-wait", 1);
+        let settled = EventKey::announcement(Some(session), "an-old-wait", 2);
+        let approval = EventKey::announcement(Some(session), "an-approval", 3);
+        {
+            let mut journal = DeliveryJournal::open(&path).expect("a journal");
+            journal
+                .register_consumer(&consumer(), 1)
+                .expect("registration");
+            let hook = destination("hook");
+            journal.configure_destination(&hook).expect("a destination");
+            for (cursor, (event, rule)) in [
+                (&waiting, "attention.agent_waiting"),
+                (&settled, "attention.agent_waiting"),
+                (&approval, "attention.pending_approval"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let cursor = u64::try_from(cursor).expect("a small index") + 1;
+                journal
+                    .take_events(
+                        &consumer(),
+                        &[TakenEvent {
+                            key: event.clone(),
+                            source_cursor: cursor,
+                            session_id: Some(session),
+                            recorded_at_ms: TimestampMs::new(5_000),
+                            notice: notice_as_version_11_kept_it(rule, event, 5_000),
+                        }],
+                        cursor,
+                    )
+                    .expect("a page");
+            }
+            journal
+                .admit(&delivery_for(1, waiting.clone(), &hook))
+                .expect("admitted");
+            journal
+                .admit(&DeliveryRecord {
+                    state: DeliveryState::Collapsed,
+                    content: None,
+                    payload_bytes: 0,
+                    ..delivery_for(2, settled.clone(), &hook)
+                })
+                .expect("admitted");
+            journal
+                .admit(&delivery_for(3, approval.clone(), &hook))
+                .expect("admitted");
+        }
+        // Make the file read as version 11 wrote it: no such column, and its version.
+        {
+            let connection = Connection::open(&path).expect("the file");
+            connection
+                .execute_batch(
+                    "ALTER TABLE delivery_notifications DROP COLUMN signal;
+                     UPDATE delivery_schema SET version = 11;",
+                )
+                .expect("the form before");
+        }
+
+        let journal = DeliveryJournal::open(&path).expect("the journal is brought forward");
+        let version: i64 = journal
+            .connection
+            .query_row("SELECT version FROM delivery_schema", [], |row| row.get(0))
+            .expect("a version");
+        assert_eq!(version, SCHEMA_VERSION);
+        let record_of = |byte: u8| {
+            journal
+                .delivery(NotificationId::new(uuid(byte)))
+                .expect("a read")
+                .expect("the delivery")
+                .signal
+        };
+        let carried = record_of(1).expect("the unsettled wait's push is carried forward");
+        let push: crate::signal_limits::SignalPush =
+            kr_cbor::from_canonical_slice(&carried, &kr_cbor::Limits::DEFAULT).expect("a record");
+        assert_eq!(push.session, session);
+        assert_eq!(push.first_seen_ms, 5_000);
+        assert_eq!(push.class, crate::signal_limits::Class::Waiting);
+        assert!(!push.item.is_empty());
+        assert_eq!(record_of(2), None, "a settled delivery needs none");
+        assert_eq!(record_of(3), None, "an approval's push is no signal's");
+        assert_eq!(
+            DeliveryJournal::open(&path)
+                .expect("opened again")
+                .connection
+                .query_row::<i64, _, _>("SELECT version FROM delivery_schema", [], |row| row.get(0))
+                .expect("a version"),
+            SCHEMA_VERSION,
+            "a journal that is at version 12 is not brought forward again"
+        );
     }
 
     /// The request of an alert privacy mode lets through: no preview.

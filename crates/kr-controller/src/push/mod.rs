@@ -53,6 +53,7 @@ use kr_delivery::journal::{
 use kr_delivery::preview;
 use kr_delivery::producer::{Producer, RecipientAuthority};
 use kr_delivery::push::{DeliveryStatus, NextAction, PushSender, SenderCredentials, StatusAnswer};
+use kr_delivery::signal_limits::{SignalCause, SignalPush};
 use kr_ipc::paths::EnvironmentPaths;
 use kr_protocol::delivery::DestinationSecret;
 use kr_protocol::ids::PushSenderRecordId;
@@ -62,6 +63,15 @@ use kr_protocol::push::{PushDeliveryCredential, PushDeliveryRequest};
 use kr_protocol::scalars::{NotificationPreviewKey, TimestampMs};
 
 use crate::error::{ControllerError, Result};
+
+/// What the tests before a claimed delivery leaves found.
+enum Leave {
+    /// The delivery was settled as cancelled, and nothing leaves.
+    No,
+    /// The delivery may leave: the signal that caused it, when one did, so that the wait it is for
+    /// is asked about once more directly before the send.
+    Yes(Option<SignalPush>),
+}
 
 pub mod authority;
 pub mod chat;
@@ -1006,6 +1016,19 @@ impl DeliveryModule {
         }
     }
 
+    /// Gives the producer the reading of the process's steady clock that the pass about to be made
+    /// tests the session limits of an agent's signals at: the clock the dispatch counts them on.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ControllerError::Storage`] when the producer cannot be reached.
+    pub fn observe_steady(&self, steady_ms: u64) -> Result<()> {
+        self.with(|producer| {
+            producer.observe_steady(steady_ms);
+            Ok(())
+        })
+    }
+
     /// Produces from every event this journal took and has not produced from, which is how a
     /// notification is built from an announcement the producer took: the take commits the event
     /// with its notice, and this builds from the notice, so a pass that stopped between the two
@@ -1439,16 +1462,20 @@ impl DeliveryModule {
             // An agent's signal decided this push when its announcement was taken, and the push
             // may have waited in the outbox for a transport since. Where it leaves, the wait is
             // asked about again, and the session's limits are counted.
-            if claimed.next != NextAction::Receipt
-                && !self.signal_push_may_leave(&claimed, now_ms, clock)?
-            {
-                continue;
-            }
+            let signal = if claimed.next == NextAction::Receipt {
+                None
+            } else {
+                match self.signal_push_may_leave(&claimed, now_ms, clock)? {
+                    Leave::No => continue,
+                    Leave::Yes(signal) => signal,
+                }
+            };
             attempted += 1;
             if record.as_push().is_some() {
                 self.attempt_push(
                     &claimed,
                     &record,
+                    signal.as_ref(),
                     sender,
                     status,
                     credentials,
@@ -1757,59 +1784,74 @@ impl DeliveryModule {
     }
 
     /// Whether a claimed delivery that an agent's signal caused may leave now, and settles it as
-    /// cancelled when it may not. Any other delivery may.
+    /// cancelled when it may not. An ordinary delivery may.
     ///
-    /// Three short steps, none inside another: the journal says what the delivery is for, the
+    /// Three short steps, none inside another: the delivery's own row says what it is for, the
     /// attention store says whether that wait still stands as the same occurrence and is still
     /// routed to the owner's phones, and the session's limits count the push. The store is asked
-    /// outside the producer's lock, so no lock is held across the two. The count is made at the
-    /// first attempt only, so a retry of the same push is not a second one; an attempt that fails
-    /// before anything leaves has spent its count.
+    /// outside the producer's lock, so no lock is held across the two. A row that says a signal
+    /// caused the delivery and cannot be read is a push that does not leave. The count is made for
+    /// every push that has not left yet, whatever its attempt's number, so a push that comes back
+    /// after a failed attempt, or after a settlement that was not written, meets the same limit; a
+    /// push whose gateway holds it already is read, never counted, and does not come here.
     ///
-    /// What is left is the time between the second step and the send: a wait that ends in it is
-    /// not recalled, as a push already on the wire is not.
+    /// The wait is asked about once more, directly before the send, by [`Self::signal_still_stands`]:
+    /// the renewal of the credential and the placement of the detail wait in between. What is left
+    /// is the send itself: a wait that ends in it is not recalled, as a push already on the wire is
+    /// not.
     fn signal_push_may_leave(
         &self,
         delivery: &ClaimedDelivery,
         now_ms: u64,
         clock: &dyn Clock,
-    ) -> Result<bool> {
-        let Some(push) = self.with(|producer| {
+    ) -> Result<Leave> {
+        let push = match self.with(|producer| {
             producer
-                .signal_push_of(delivery.notification_id)
+                .signal_cause_of(delivery.notification_id)
                 .map_err(unavailable)
-        })?
-        else {
-            return Ok(true);
+        })? {
+            SignalCause::None => return Ok(Leave::Yes(None)),
+            SignalCause::Unreadable => {
+                self.settle(
+                    delivery,
+                    DeliveryState::Cancelled,
+                    "the record of the signal that caused this push cannot be read",
+                    now_ms,
+                )?;
+                return Ok(Leave::No);
+            }
+            SignalCause::Signal(push) => push,
         };
-        let stands = self
-            .standing
-            .get()
-            .is_some_and(|standing| standing.still_waits(&push.item, push.first_seen_ms));
-        if !stands {
+        if !self.signal_still_stands(&push) {
             self.settle(
                 delivery,
                 DeliveryState::Cancelled,
                 "the wait this push was for no longer stands",
                 now_ms,
             )?;
-            return Ok(false);
+            return Ok(Leave::No);
         }
-        if delivery.attempt == 1 {
-            let counted = self.with(|producer| {
-                Ok(producer.count_signal_push(push.session, push.class, clock.steady_ms()))
-            })?;
-            if !counted {
-                self.settle(
-                    delivery,
-                    DeliveryState::Cancelled,
-                    "the session has pushed as often as the limits for an agent's signals allow",
-                    now_ms,
-                )?;
-                return Ok(false);
-            }
+        let counted = self.with(|producer| {
+            Ok(producer.count_signal_push(push.session, push.class, clock.steady_ms()))
+        })?;
+        if !counted {
+            self.settle(
+                delivery,
+                DeliveryState::Cancelled,
+                "the session has pushed as often as the limits for an agent's signals allow",
+                now_ms,
+            )?;
+            return Ok(Leave::No);
         }
-        Ok(true)
+        Ok(Leave::Yes(Some(push)))
+    }
+
+    /// Whether the wait that a signal's push is for still stands as the same occurrence and is still
+    /// routed to the owner's phones.
+    fn signal_still_stands(&self, push: &SignalPush) -> bool {
+        self.standing
+            .get()
+            .is_some_and(|standing| standing.still_waits(&push.item, push.first_seen_ms))
     }
 
     /// Settles a claimed delivery privacy mode took back before it was presented. Nothing was
@@ -1828,6 +1870,7 @@ impl DeliveryModule {
         &self,
         delivery: &ClaimedDelivery,
         record: &DestinationRecord,
+        signal: Option<&SignalPush>,
         sender: &dyn PushSender,
         status: &dyn DeliveryStatus,
         credentials: &dyn SenderCredentials,
@@ -1961,6 +2004,19 @@ impl DeliveryModule {
                 DeliveryState::Expired,
                 "the notification expired while its detail was being placed or its recipient's \
                  authority was being asked",
+                now_ms,
+            );
+        }
+        // The wait that a signal's push is for is asked about once more, directly before the send:
+        // the renewal, the placement and the admission above wait, and the wait may have ended in
+        // them.
+        if let Some(push) = signal
+            && !self.signal_still_stands(push)
+        {
+            return self.settle(
+                delivery,
+                DeliveryState::Cancelled,
+                "the wait this push was for no longer stands",
                 now_ms,
             );
         }
