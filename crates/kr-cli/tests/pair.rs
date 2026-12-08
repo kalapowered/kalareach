@@ -988,16 +988,22 @@ async fn a_second_guided_pairing_is_refused_while_the_first_runs() {
     assert_eq!(code, 10, "{printed}");
 }
 
-/// How long the command is given to end against a host that says nothing: the bound on a read
+/// How long the command is given to end against a host that answers late: the bound on a read
 /// (thirty seconds) with room to spare. A command that is still running then was never bounded.
-const SILENT_HOST_BOUND: Duration = Duration::from_secs(90);
+const SLOW_HOST_GUARD: Duration = Duration::from_secs(90);
+
+/// How long the stand-in host takes to answer the first request: after the bound on a read, and
+/// before the guard.
+const LATE_ANSWER: Duration = Duration::from_secs(45);
 
 /// The first read of the host's status in `kr pair confirm` is bounded: a host that answers the
-/// opening exchange and then says nothing ends the command with words for a status read, and does
-/// not hold it, its lock or `kr setup` for ever. The command runs in this test, against a stand-in
-/// host of the case's own temporary folder.
+/// opening exchange and then answers the status read after the bound ends the command at the bound,
+/// with the code and the words for a host that did not answer in time, and does not hold it, its lock
+/// or `kr setup` for the late answer, let alone for ever. The command runs in this test, against a
+/// stand-in host of the case's own temporary folder. The late answer is a refusal, so that a command
+/// that waited for it would end with the refusal's code and words instead.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_host_that_never_answers_the_first_status_read_does_not_hold_the_confirmation() {
+async fn a_host_that_answers_the_first_status_read_late_does_not_hold_the_confirmation() {
     let temp = kr_ipc::testing::TempHost::create();
     let paths =
         kr_ipc::paths::HostPaths::new(temp.root().join("r"), temp.root().join("s")).expect("roots");
@@ -1007,10 +1013,10 @@ async fn a_host_that_never_answers_the_first_status_read_does_not_hold_the_confi
         .controller_endpoint()
         .expect("an endpoint path");
     let listener = Listener::bind(&endpoint).expect("a local endpoint");
-    let silent = tokio::spawn(answer_the_opening_and_say_nothing(listener, environment_id));
+    let slow = tokio::spawn(answer_the_first_request_late(listener, environment_id));
     let invitation = kr_protocol::ids::InvitationId::new(kr_ipc::new_uuid());
     let ended = tokio::time::timeout(
-        SILENT_HOST_BOUND,
+        SLOW_HOST_GUARD,
         kr_cli::pair::run(
             &paths,
             kr_cli::cli::PairCommand::Confirm(kr_cli::cli::PairInvitationArguments {
@@ -1020,29 +1026,30 @@ async fn a_host_that_never_answers_the_first_status_read_does_not_hold_the_confi
             false,
         ),
     )
-    .await;
-    silent.abort();
+    .await
+    .map_err(|_| "still waiting");
+    slow.abort();
+    // What the command ended with, as values: the guard only labels a command that was never bounded.
+    let (code, words) = match &ended {
+        Ok(Err(error)) => (Some(error.exit_code()), error.to_string()),
+        Ok(Ok(_)) => (None, "the confirmation was taken".to_owned()),
+        Err(waiting) => (None, (*waiting).to_owned()),
+    };
+    assert_eq!(code, Some(3), "the command ended with: {words}");
     assert!(
-        ended.is_ok(),
-        "the confirmation was still waiting after {SILENT_HOST_BOUND:?} for a host that says nothing"
+        words.contains("the read of invitation"),
+        "the words are those of a status read: {words}"
     );
-    let error = ended
-        .expect("the command ended")
-        .expect_err("a host that says nothing gives no status");
-    assert!(
-        error.to_string().contains("the read of invitation"),
-        "the words are those of a status read: {error}"
-    );
-    assert_eq!(error.exit_code(), 3, "{error}");
 }
 
-/// A stand-in host that answers one caller's opening exchange and then reads every request without
-/// answering any.
-async fn answer_the_opening_and_say_nothing(
+/// A stand-in host that answers one caller's opening exchange, reads its first request, and answers
+/// that request with a refusal after [`LATE_ANSWER`]. It reads every later request without answering.
+async fn answer_the_first_request_late(
     listener: Listener,
     environment_id: kr_protocol::ids::EnvironmentId,
 ) {
-    use kr_protocol::envelope::ControlFrame;
+    use kr_protocol::envelope::{ControlFrame, Outcome, Response};
+    use kr_protocol::error::{ErrorCode, ProtocolError};
 
     let Ok((connection, peer)) = listener.accept().await else {
         return;
@@ -1084,6 +1091,24 @@ async fn answer_the_opening_and_say_nothing(
     {
         return;
     }
-    // Every request is read and none is answered, until the caller lets go of the connection.
+    let Ok(ControlFrame::Request(request)) = reader.read_message::<ControlFrame>().await else {
+        return;
+    };
+    tokio::time::sleep(LATE_ANSWER).await;
+    let late = Response {
+        request_id: request.request_id,
+        outcome: Outcome::Error(ProtocolError::new(
+            ErrorCode::PermissionDenied,
+            "this host does not know the invitation",
+        )),
+    };
+    if writer
+        .write_message(&ControlFrame::Response(late))
+        .await
+        .is_err()
+    {
+        return;
+    }
+    // Every later request is read and none is answered, until the caller lets go of the connection.
     while reader.read_message::<ControlFrame>().await.is_ok() {}
 }
