@@ -41,7 +41,10 @@ function usePointersDown(): { readonly current: ReadonlySet<number> } {
   const down = useRef(new Set<number>())
   useEffect(() => {
     const set = down.current
+    // A new press replaces what was heard before it, so a pointer whose end was never heard
+    // cannot make a later press look as if it was already down.
     const press = (event: PointerEvent) => {
+      set.clear()
       set.add(event.pointerId)
     }
     const end = (event: PointerEvent) => {
