@@ -933,19 +933,18 @@
 /*
  * While a keyboard is up, or on a window too low for the whole composer under the conversation's
  * three lines, the composer has its short form (`data-composer='line'`): the line of the field with
- * its controls, and above it the first reason sending is held back. It scrolls when it holds more
- * than the room it has, from its top, so the line stays in view and what is above it goes out of view
- * first. As under the terminal, its room is never less than the line, with the lift over a keyboard
- * added. The field grows with its text to the style file's most lines (see session.css).
+ * its controls, and above it the first reason sending is held back and the state of the newest
+ * send. Its room is what it holds, whole (the list of commands is bounded by its own most, and the
+ * field by the style file's most lines, see session.css), with the lift over a keyboard added: a
+ * grid row that took less would cut the foot of the line, or push the reason out of view. Where the
+ * screen cannot hold the composer and the conversation's three lines, the page scrolls, as it does
+ * for the whole form.
  */
 .m-session[data-pane='semantic'][data-composer='line'] > .m-composer {
   overflow-y: auto;
   overscroll-behavior-y: contain;
   box-sizing: content-box;
-  min-block-size: max(
-    var(--target),
-    calc(var(--field-size) * var(--field-leading) + 2 * var(--gap-2) + 2px)
-  );
+  min-block-size: min-content;
 }
 
 /* The field in the whole composer: laid out as the composer's other rows are. */
