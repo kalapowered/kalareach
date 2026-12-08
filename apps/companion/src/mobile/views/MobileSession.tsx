@@ -341,6 +341,43 @@ export function MobileSession({
   // The fit of the field for the present form, for the one place that lays the text out again after a change of the mark.
   const refit = useRef<(() => void) | null>(null)
   const sessionRef = useRef<HTMLDivElement | null>(null)
+  // The words of a dropped press are drawn only where they are whole in view, between the top of what a person sees and
+  // the composer's top edge. Where they do not fit (the smallest screen at the largest text with a keyboard up leaves a
+  // room of about 20 px for words that are 108 px high) no box is drawn: the line stays in the page for a screen reader
+  // and the press does nothing once, as it does everywhere. The words are drawn to be measured and put away in the same
+  // task, before anything is painted.
+  const droppedRef = useRef<HTMLParagraphElement | null>(null)
+  const fitDropped = useCallback(() => {
+    const words = droppedRef.current
+    if (words === null) return
+    words.removeAttribute('data-unseen')
+    if (words.textContent === '') return
+    const box = words.getBoundingClientRect()
+    const top = Math.max(0, words.closest('.m-main')?.getBoundingClientRect().top ?? 0)
+    const bottom = window.visualViewport?.height ?? window.innerHeight
+    const whole =
+      box.top >= top - 0.5 && box.bottom <= bottom + 0.5 && box.left >= -0.5 && box.right <= window.innerWidth + 0.5
+    if (!whole) words.setAttribute('data-unseen', '')
+  }, [])
+  useLayoutEffect(() => {
+    fitDropped()
+  }, [dropped, fitDropped])
+  // While the words stand the room can change under them: a keyboard, the window, the page's scroll, the text's size.
+  useEffect(() => {
+    if (dropped === 0) return undefined
+    const element = sessionRef.current
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(fitDropped)
+    if (element !== null) observer?.observe(element)
+    window.addEventListener('resize', fitDropped)
+    window.visualViewport?.addEventListener('resize', fitDropped)
+    document.addEventListener('scroll', fitDropped, { capture: true, passive: true })
+    return () => {
+      observer?.disconnect()
+      window.removeEventListener('resize', fitDropped)
+      window.visualViewport?.removeEventListener('resize', fitDropped)
+      document.removeEventListener('scroll', fitDropped, { capture: true })
+    }
+  }, [dropped, fitDropped])
   // Where the focus goes as one of the composer's sheets closes when the control that opened it has
   // gone: the line of the newest send's state, or the composer's line while nothing has been sent. Never
   // the field, whose focus raises the keyboard.
@@ -2123,7 +2160,7 @@ export function MobileSession({
                * the composer's top edge, out of its flow and out of the reach of a finger (session.css), so that
                * they move and cover no control; each drop is a new element, which a screen reader says again.
                */}
-              <p className="ms-dropped" role="status" data-testid="press-dropped">
+              <p ref={droppedRef} className="ms-dropped" role="status" data-testid="press-dropped">
                 {dropped === 0 ? null : <span key={dropped}>{DROPPED_WORDS}</span>}
               </p>
             </>

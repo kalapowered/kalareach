@@ -1661,6 +1661,20 @@ async function controlsOf(page: Page): Promise<Controls> {
 
 /** Where the words of a dropped press stand, and what a hit test finds at the words' corners and centre once they take a pointer. */
 interface Words {
+  /** Whether the page draws the words as a box, and what it draws where it does not: a clipped point for a screen reader. */
+  readonly drawn: boolean
+  readonly standing: {
+    readonly width: number
+    readonly height: number
+    readonly clipped: boolean
+    readonly border: string
+    readonly shadow: string
+    readonly background: string
+    readonly display: string
+    readonly visibility: string
+    readonly ariaHidden: boolean
+  }
+  /** Where the words stand, or would stand if they were drawn. */
   readonly box: Box
   readonly inView: boolean
   /** Whether the words lie wholly above the composer's top edge, and the room between that edge and the top of what a person sees. */
@@ -1681,6 +1695,23 @@ async function wordsOf(page: Page): Promise<Words> {
   return page.evaluate(() => {
     const words = document.querySelector<HTMLElement>('[data-testid="press-dropped"]')
     if (words === null) throw new Error('no line of a dropped press in the page')
+    // What the page draws now: a box, or (where the words do not fit) a clipped point that holds the line for a screen reader.
+    const unseen = words.hasAttribute('data-unseen')
+    const shown = getComputedStyle(words)
+    const standing = {
+      width: words.getBoundingClientRect().width,
+      height: words.getBoundingClientRect().height,
+      clipped: shown.clipPath.startsWith('inset(50%'),
+      border: shown.borderTopWidth,
+      shadow: shown.boxShadow,
+      background: shown.backgroundColor,
+      display: shown.display,
+      visibility: shown.visibility,
+      ariaHidden: words.closest('[aria-hidden="true"]') !== null
+    }
+    // The words as they would be drawn, to read where they would stand and how high they are: drawn for this reading
+    // alone and put away again before it ends.
+    words.removeAttribute('data-unseen')
     const at = words.getBoundingClientRect()
     const height = window.visualViewport?.height ?? window.innerHeight
     // Where the words must lie to be whole: inside the window, under the top bar and inside the scroll box that holds the page.
@@ -1714,6 +1745,8 @@ async function wordsOf(page: Page): Promise<Words> {
       const name = control.getAttribute('aria-label') ?? control.textContent?.trim().slice(0, 40) ?? control.tagName
       return [{ name, reached: found !== null && (found === control || control.contains(found)) }]
     })
+    // Put away again where the page had put them away: the hit test below is of what the page draws.
+    if (unseen) words.setAttribute('data-unseen', '')
     // The words take a pointer for the hit test alone: nothing may draw over them at the corners or the middle.
     const kept = words.style.pointerEvents
     words.style.pointerEvents = 'auto'
@@ -1731,6 +1764,8 @@ async function wordsOf(page: Page): Promise<Words> {
     const hitsSaid = found.map((node, index) => `${String(index)}:${words.contains(node) ? 'the words' : label(node)}`).join(' ')
     words.style.pointerEvents = kept
     return {
+      drawn: !unseen,
+      standing,
       box: { x: at.x, y: at.y, width: at.width, height: at.height },
       inView,
       aboveComposer: at.bottom <= composerTop + 0.5,
@@ -1793,15 +1828,19 @@ async function layoutOf(page: Page): Promise<Layout> {
 // small control and Attach are where they stood before the words, while they stand and after they go; a tap at the
 // middle of each reaches it; the words are whole in view and nothing draws over them; and every control that lies
 // under them still takes a tap where they overlap.
+//
+// The last context is the limit: on the smallest screen at the largest text with a keyboard up, the room between the
+// top of what a person sees and the composer is less than the words' height, so no box is drawn there; the line stays
+// in the page for a screen reader, nothing is drawn or covered, and the controls take their taps.
 const WORDS_AT = [
-  [PHONES[0], 'the ordinary text size', '100%', false],
-  [PHONES[0], 'the ordinary text size with a keyboard up', '100%', true],
-  [PHONES[0], 'the largest text', '312%', false],
-  [PHONES[1], 'the largest text', '312%', false],
-  [PHONES[1], 'the largest text with a keyboard up', '312%', true]
+  [PHONES[0], 'the ordinary text size', '100%', false, true],
+  [PHONES[0], 'the ordinary text size with a keyboard up', '100%', true, true],
+  [PHONES[0], 'the largest text', '312%', false, true],
+  [PHONES[1], 'the largest text', '312%', false, true],
+  [PHONES[1], 'the largest text with a keyboard up', '312%', true, false]
 ] as const
 
-for (const [phone, size, percent, up] of WORDS_AT) {
+for (const [phone, size, percent, up, fits] of WORDS_AT) {
   test(`says a dropped press where it moves no control and covers none, at ${size}, ${phone.label}`, async ({ page }) => {
     await atTextSize(page, percent)
     await openSession(page, phone)
@@ -1855,14 +1894,36 @@ for (const [phone, size, percent, up] of WORDS_AT) {
     ] as const) {
       expect(sameBox(during[now], before[now]), `${name} with the words standing: ${JSON.stringify(during[now])} against ${JSON.stringify(before[now])} before them`).toBe(true)
     }
-    expect(said.inView, `the words are whole in view: ${JSON.stringify(said.box)}, the room above the composer ${said.room.toFixed(1)}`).toBe(true)
-    expect(said.aboveComposer, `the words lie above the composer's top edge: ${JSON.stringify(said.box)}`).toBe(true)
-    expect(said.wide, `the words are as wide as the composer: ${JSON.stringify(said.box)}`).toBe(true)
-    expect(said.whole, 'the whole sentence is drawn: no cut, no ellipsis').toBe(true)
-    // The type grows with the text up to one and a half times the ordinary 13 px and no further.
-    expect(said.fontSize, 'the size of the words').toBeLessThanOrEqual(19.5 + 0.05)
-    expect(said.onTop, `nothing draws over the words at their corners and middle: ${said.hits}`).toBe(true)
-    expect(said.under.filter((control) => !control.reached).map((control) => control.name), 'controls under the words that a tap at the overlap does not reach').toEqual([])
+    const numbers = `the words' height ${said.box.height.toFixed(1)}, the room above the composer ${said.room.toFixed(1)}: ${JSON.stringify(said.box)}`
+    console.log(`${tag}: drawn by the page ${String(said.drawn)}, ${numbers}, as the page stands now ${JSON.stringify(said.standing)}`)
+    if (fits) {
+      expect(said.drawn, `the page draws the words as a box, since they fit: ${numbers}`).toBe(true)
+      expect(said.inView, `the words are whole in view: ${numbers}`).toBe(true)
+      expect(said.aboveComposer, `the words lie above the composer's top edge: ${JSON.stringify(said.box)}`).toBe(true)
+      expect(said.wide, `the words are as wide as the composer: ${JSON.stringify(said.box)}`).toBe(true)
+      expect(said.whole, 'the whole sentence is drawn: no cut, no ellipsis').toBe(true)
+      // The type grows with the text up to one and a half times the ordinary 13 px and no further.
+      expect(said.fontSize, 'the size of the words').toBeLessThanOrEqual(19.5 + 0.05)
+      expect(said.onTop, `nothing draws over the words at their corners and middle: ${said.hits}`).toBe(true)
+      expect(said.under.filter((control) => !control.reached).map((control) => control.name), 'controls under the words that a tap at the overlap does not reach').toEqual([])
+    } else {
+      // The limit: the words are higher than the room, so no box is drawn, and nothing of the words is drawn or covered.
+      expect(said.inView, `the words would not be whole in view here, so this context is the limit: ${numbers}`).toBe(false)
+      expect(said.room, `the room is less than the words' height: ${numbers}`).toBeLessThan(said.box.height)
+      expect(said.drawn, `no box is drawn where the words do not fit: ${numbers}`).toBe(false)
+      expect(said.standing.width, 'the line holds no box with a size: width').toBeLessThanOrEqual(1.5)
+      expect(said.standing.height, 'the line holds no box with a size: height').toBeLessThanOrEqual(1.5)
+      expect(said.standing.clipped, 'the line is clipped to nothing').toBe(true)
+      expect(said.standing.border, 'the line has no border').toBe('0px')
+      expect(said.standing.shadow, 'the line has no shadow').toBe('none')
+      expect(said.standing.background, 'the line has no background').toBe('rgba(0, 0, 0, 0)')
+      expect(said.onTop, `no part of the words is at the points where their box would stand: ${said.hits}`).toBe(false)
+      // The line stays in the page for a screen reader: the status line holds the sentence, and nothing hides it.
+      await expect(words).toHaveAttribute('role', 'status')
+      expect(said.standing.display, 'the line is in the page').not.toBe('none')
+      expect(said.standing.visibility, 'the line is in the accessibility tree').toBe('visible')
+      expect(said.standing.ariaHidden, 'nothing hides the line from a screen reader').toBe(false)
+    }
     // A tap at the middle of each control of the composer reaches it (the check of the hit, which acts on nothing).
     for (const control of [field, send, more, attach]) await control.click({ trial: true })
     await page.screenshot({ path: shot(`dropped-words-${String(phone.width)}x${String(phone.height)}-${percent.replace('%', '')}${up ? '-keyboard' : ''}`) })
