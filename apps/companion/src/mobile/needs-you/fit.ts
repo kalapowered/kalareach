@@ -1,4 +1,4 @@
-import { useLayoutEffect, useState, type RefObject } from 'react'
+import { useLayoutEffect, useRef, useState, type RefObject } from 'react'
 
 import { fitRoom, hasLayout, TOLERANCE } from './room'
 
@@ -44,9 +44,10 @@ function floorOf(sheet: HTMLElement): number {
 /**
  * Where the lower edge of the request's first line lies, from the top of the sheet's scroll: the grip, the
  * head, the body's padding and whatever the body holds above that line (the count line of a request among
- * several, with its gap), all as drawn, so it follows the text size and the size of the head. For the first
- * line to stand whole above the block when the sheet opens, the room must hold this and the block. Null
- * where the body draws no request (it has ended, or nothing is held): `floorOf` is the least it keeps then.
+ * several, with its gap), all as drawn when the sheet takes its form, so it follows the text size and the
+ * size of the head. For the first line to stand whole above the block when the sheet opens, the room must
+ * hold this and the block. Null where the body draws no request (it has ended, or nothing is held):
+ * `floorOf` is the least it keeps then.
  */
 function firstLineEnd(sheet: HTMLElement): number | null {
   const heading = sheet.querySelector<HTMLElement>('[data-testid="approval"] h3, [data-testid="question-text"]')
@@ -93,25 +94,65 @@ function keepBlockHeight(sheet: HTMLElement): void {
 }
 
 /**
- * The state of the block that commits, read from the sheet that holds `host`. It is read again when the
- * sheet or any part of it (the head, the body, the block) changes size, the window or the visual viewport does, the document's style (the
- * keyboard's measure and the system's text scale) or class does, and when `textSize` changes. Each read
- * also keeps the block's height in `BLOCK_HEIGHT`, so that property follows every one of those changes.
+ * What the form rests on, as a key: the request that the sheet holds, how many times the sheet has been
+ * opened, the text size, the head's height (a question's asker joins the head after the request), the
+ * block's own height (answers arrive or change their shape) and the room (a turn of the phone, the
+ * keyboard, the visual viewport). The block has the same height in both forms, and the head and the room
+ * do not depend on the form, so deciding the form never changes the key. What the body holds above or
+ * below the request (the banner of a failed read, the count line, a message of the app) is not in it.
  */
-export function useBlockFit(host: RefObject<HTMLElement | null>, textSize: string): Fit {
+function keyOf(sheet: HTMLElement, held: string | null, opens: number, textSize: string): string {
+  const block = blockOf(sheet)
+  if (block === null || !hasLayout()) return ''
+  const head = sheet.querySelector<HTMLElement>(':scope > .dialog-header')
+  return JSON.stringify({
+    held,
+    opens,
+    textSize,
+    head: head?.offsetHeight ?? 0,
+    block: block.offsetHeight,
+    room: fitRoom(sheet)
+  })
+}
+
+/**
+ * The state of the block that commits, read from the sheet that holds `host`. The form is decided when a
+ * request is first drawn in the open sheet, and decided again only where the key (`keyOf`) differs from the
+ * one it was last decided from: a change of the request, an opening of the sheet, the text size, the
+ * head's or the block's height, or the room. Content that comes above or below the request alone never
+ * changes the form: the block keeps its place while one request stands, and the request's first line may
+ * slide under it until the person scrolls, as after any scroll of the body where the block fits. A sheet
+ * that opens with a banner already above the request counts it, and keeps that form when the banner goes.
+ * The key is read again when the sheet or any part of it (the head, the body, the block) changes size, the
+ * window or the visual viewport does, the document's style (the keyboard's measure and the system's text
+ * scale) or class does, and when the request, the opening or `textSize` changes. Each read also keeps the
+ * block's height in `BLOCK_HEIGHT`, so that property follows every one of those changes.
+ */
+export function useBlockFit(
+  host: RefObject<HTMLElement | null>,
+  held: string | null,
+  opens: number,
+  textSize: string
+): Fit {
   const [fit, setFit] = useState<Fit>('fits')
+  // The key that the form was last decided from; it outlives the effect's runs.
+  const decidedFrom = useRef<string | null>(null)
   useLayoutEffect(() => {
     const sheet = host.current?.closest<HTMLElement>('.sheet') ?? null
     if (sheet === null) return
     const read = () => {
-      setFit(decide(sheet))
+      const key = keyOf(sheet, held, opens, textSize)
+      if (key !== decidedFrom.current) {
+        decidedFrom.current = key
+        setFit(decide(sheet))
+      }
       keepBlockHeight(sheet)
     }
     read()
     const resized = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(read)
     resized?.observe(sheet)
-    // Each part of the sheet: a count line that comes or goes, or a head that grows, moves the request's first
-    // line while the sheet itself, at its greatest height, keeps its size.
+    // Each part of the sheet: a head that grows, or a block whose answers arrive or change shape, changes the
+    // key while the sheet itself, at its greatest height, keeps its size.
     for (const part of Array.from(sheet.children)) resized?.observe(part)
     window.addEventListener('resize', read)
     window.visualViewport?.addEventListener('resize', read)
@@ -124,6 +165,6 @@ export function useBlockFit(host: RefObject<HTMLElement | null>, textSize: strin
       resized?.disconnect()
       sheet.style.removeProperty(BLOCK_HEIGHT)
     }
-  }, [host, textSize])
+  }, [host, held, opens, textSize])
   return fit
 }
