@@ -18,9 +18,14 @@ own would not change.
   gives the same answer.
 - It never suggests automatic login. A Mac host serves only while someone is signed in, and setup
   says so.
-- It never writes a file outside the person's home folder, and it follows no link that leaves it. A
-  link whose target is missing is refused, not followed.
-- It writes nothing before a yes. A run in which every question is declined, skipped or already
+- It writes the startup file's block only in the person's home folder, and it follows no link that
+  leaves it. A link whose target is missing is refused, not followed. The one other file it writes,
+  the record, is in the host's state folder, which `KR_STATE_DIR` or `XDG_STATE_HOME` can put
+  outside the home folder; the record is checked for its owner and for links, not for the home
+  folder.
+- It writes nothing before a yes, with one exception that is not setup's own: a `kr` that a package
+  manager installed is admitted to its store by its first command, before setup starts. A run in
+  which every question is declined, skipped or already
   done, on a host with no record, creates no file, no directory and no record: the record is kept
   only when at least one step ran by a yes, or by `--yes`, in this run. A status command that would
   create the host's identity (`kr host startup`, `kr skill status` and `kr host terminal-profile
@@ -77,13 +82,14 @@ The step prints one line, "Install the KalaReach app on your phone: open
 pairing, and an Enter is a whole line, one that ends with a line feed. Text that the end of the
 input follows with no line feed (a lone `y`, or a space), the end of the input itself (Ctrl-D), a
 read error and an interrupt leave the step "not done yet" and start nothing. A question counts an
-answer the same way: text with no line feed is no yes and not the default answer, and gives no. Then it runs `kr pair` as one child that holds this terminal's own input, output
-and errors, and reads only the code it exited with: 0 is done; 10 (you cancelled) and 11 (the
-invitation ended and you asked for no new one) mean nothing is paired and the step is not done yet,
-with `kr pair` as the command to run later; 1 means the outcome is not known, so the phone may be
-paired, and the words say to run `kr pair status` to look; every other code is a failure. The word you type and the value the phone shows are
-typed in `kr pair`, never in setup: nothing is piped, no pseudo-terminal stands between, and no
-output is captured. With `--yes` or `--json`, and inside a KalaReach session (`KR_SESSION` or
+answer the same way: text with no line feed is no yes and not the default answer, and gives no.
+Then it runs `kr pair` as one child that holds this terminal's own input, output and errors, and
+reads only the code it exited with: 0 is done; 10 (you cancelled) and 11 (the invitation ended and
+you asked for no new one) mean nothing is paired and the step is not done yet, with `kr pair` as
+the command to run later; 1 means the outcome is not known, so the phone may be paired, and the
+words say to run `kr pair status` to look; every other code is a failure. The word you type and the
+value the phone shows are typed in `kr pair`, never in setup: nothing is piped, no pseudo-terminal
+stands between, and no output is captured. With `--yes` or `--json`, and inside a KalaReach session (`KR_SESSION` or
 `KR_ATTACHMENT` is set), setup stops before the step and prints `kr pair` as the command to run.
 
 A command that outlasts its limit gets a request to end, by its own process number, then five
@@ -223,7 +229,9 @@ owner only, and setup says so. A record of a newer format, and a record larger t
 format cannot be read, are never rewritten: setup says so and keeps them as they are. A record that
 cannot be used otherwise (damaged, a link) is said with its path and treated as absent. Only a
 success word of a step counts as done. A record that could not be written is said, with its path
-and the cause, before the run says anything is done.
+and the cause, in the closing words, and the closing line "Setup is done." is held back. Each step
+has already said its own outcome by then, "done" included. Under `--json` the same failure is in
+`record.failure`, and `ok` is false.
 
 A status answer that lacks a field which its step needs, or that is an empty object, is not
 "nothing chosen": the step is "not done yet" and changes nothing, also under `--yes`. The start
@@ -236,6 +244,7 @@ These limits stay in the first tester build. A folder that a process of the same
 between the check and the creation can direct where the first, empty file is made; the opened file
 is refused before any block is written, and no other account can do it in a home with the usual
 access modes. The same holds for the directory of the record: handles for every step are a rework.
-A host identity that disappears during a run is not noticed. A reader thread that holds a command's
-output stays until its pipe closes, and setup ends soon after. No check starts a real new login
+A host identity that disappears during a run is not noticed. After the end by force setup waits for
+the command with no bound of its own: if the end cannot take effect, setup waits. A reader thread
+that holds a command's output stays until its pipe closes, and setup ends soon after. No check starts a real new login
 shell. The terminal and the process runner of setup have no case beyond the reader of answers.
