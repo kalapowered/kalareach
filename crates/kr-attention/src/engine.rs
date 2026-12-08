@@ -1016,7 +1016,8 @@ impl Engine {
     /// inferred. A request ends when the session it names has ended, and when the session whose
     /// records it came from has, because no answer can arrive from either. A wait ends here whether
     /// or not its worker wrote a last row, since a worker that was killed writes none, and the
-    /// finished turn of a signal ends with the agent's record as the wait does.
+    /// finished turn of a signal ends here, at the session's close, though it does not end at the
+    /// end of the agent's record.
     /// Review work from the worker's own record of a turn, failed commands, notices and gaps stay:
     /// completed work awaiting review outlives the session that produced it. Records of the
     /// session that arrive afterwards change nothing.

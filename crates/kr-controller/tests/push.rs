@@ -1798,6 +1798,52 @@ fn an_attended_wait_drops_its_push_and_another_conversations_push_leaves() {
     );
 }
 
+/// A finished turn whose agent exited at once: the row of its `done` and then the row of the end of
+/// its record go through the host's own map into the real store. The turn's item still stands, so
+/// where its push is to leave the real store says it stands, and the push leaves: the notice of a
+/// turn whose agent exited is delivered. (The rig has no form for a host's restart, so none is
+/// built here; a restart reads the same rows through the same map.)
+#[test]
+fn the_push_of_a_turn_whose_agent_exited_at_once_still_leaves() {
+    use kr_protocol::signal::AgentSignalChange as Change;
+    let (_temp, attention) = attention_module();
+    observe_rows(&attention, &[signal_row(1, NOW, 1, Change::Done)]);
+    let held = held_waits(&attention);
+    assert_eq!(held.len(), 1, "the finished turn's item");
+    let (first_seen, item) = held[0].clone();
+    let (environment, destination) = environment_asking(&attention);
+    let push = Notice {
+        rule: "attention.review_ready".to_owned(),
+        alert: PushAlert::WorkComplete,
+        collapse_group: "a-session/attention.review_ready/signal".to_owned(),
+        signal: Some(kr_delivery::signal_limits::SignalPush {
+            item: item.clone(),
+            session: session(),
+            first_seen_ms: first_seen,
+            class: kr_delivery::signal_limits::Class::Done,
+        }),
+        ..waiting_notice_seen_at(1, &item, session(), first_seen)
+    };
+    take_and_produce(&environment, &push, std::slice::from_ref(&destination), 1);
+
+    // The agent exits at once: the end of its record is the next row.
+    observe_rows(&attention, &[signal_row(2, NOW + 250, 1, Change::Ended)]);
+    assert_eq!(
+        held_waits(&attention),
+        held,
+        "the end of the record leaves the finished turn's item standing"
+    );
+    assert_eq!(
+        one_pass(&environment).sent().len(),
+        1,
+        "the notice of the turn leaves"
+    );
+    assert_eq!(
+        standing_of(&environment, &push.event).0,
+        DeliveryState::Accepted
+    );
+}
+
 /// A wait that ended and began again is a new occurrence of the same item: where the push of the
 /// first occurrence is to leave, the real store says the item was first seen at another time, so
 /// that push is dropped unsent, and the push of the occurrence that stands now leaves.

@@ -996,7 +996,20 @@ fn a_finished_turn_ends_at_the_next_signal_and_nothing_else_does() {
             1,
         ),
         ("a person's input arrives", agent_attended_of(2), 0),
+        (
+            "another turn finishes, and its item is the newer",
+            agent_done_in(1, 2, "Claude Code"),
+            1,
+        ),
     ];
+    // The lines of the items that belong to session two.
+    let session_two = |attention: &Attention| -> Vec<String> {
+        whole_inbox(attention)
+            .into_iter()
+            .filter(|item| item.session_id.0 == Some(session(2)))
+            .map(|item| item.summary.0.unwrap_or_default())
+            .collect()
+    };
     for (what, next, standing) in next_signals {
         let mut attention = engine();
         // Another session's finished turn: a signal of session one is not its signal.
@@ -1006,7 +1019,11 @@ fn a_finished_turn_ends_at_the_next_signal_and_nothing_else_does() {
         attention
             .apply(&agent_done_in(1, 1, "Claude Code"), reading(1_000))
             .expect("the store records the decision");
-        assert_eq!(lines_of(&attention, AttentionRule::ReviewReady).len(), 2);
+        assert_eq!(
+            whole_inbox(&attention).len(),
+            2,
+            "a done of session one leaves session two's finished turn standing"
+        );
         let outcomes = attention
             .apply(&next, reading(2_000))
             .expect("the store records the decision");
@@ -1017,12 +1034,34 @@ fn a_finished_turn_ends_at_the_next_signal_and_nothing_else_does() {
             "{what}: the finished turn ends"
         );
         assert_eq!(
-            lines_of(&attention, AttentionRule::ReviewReady),
+            session_two(&attention),
             ["Codex finished a turn"],
-            "{what}: the other session's finished turn stands, and this session's does not"
+            "{what}: session two's finished turn survives a signal of session one"
         );
         assert_eq!(whole_inbox(&attention).len(), standing + 1, "{what}");
     }
+
+    // The end of the record ends no finished turn, in either session.
+    let mut attention = engine();
+    attention
+        .apply(&agent_done_in(2, 1, "Codex"), reading(500))
+        .expect("the store records the decision");
+    attention
+        .apply(&agent_done_in(1, 1, "Claude Code"), reading(1_000))
+        .expect("the store records the decision");
+    attention
+        .apply(&agent_record_ended_of(2), reading(2_000))
+        .expect("the store records the decision");
+    assert_eq!(
+        session_two(&attention),
+        ["Codex finished a turn"],
+        "the end of session one's record leaves session two's finished turn"
+    );
+    assert_eq!(
+        whole_inbox(&attention).len(),
+        2,
+        "the end of the record ends neither turn"
+    );
 }
 
 /// A turn that finished and one that finished after it are one item, the newer, and the push that
