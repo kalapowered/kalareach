@@ -34,12 +34,15 @@ interface Calls {
 function Harness({
   empty,
   calls,
-  typing = false
+  typing = false,
+  mark
 }: {
   readonly empty: boolean
   readonly calls: Calls
   /** Whether the change being drawn was made by a letter that the person typed in the field. */
   readonly typing?: boolean
+  /** The field's own mark across drawings, where a case reads what the control does with it. */
+  readonly mark?: { current: boolean }
 }): ReactNode {
   return (
     <SendControl
@@ -56,7 +59,7 @@ function Harness({
       target={44}
       leaveField={() => calls.left.push('left')}
       onPress={() => undefined}
-      typedHere={{ current: typing }}
+      typedRef={mark ?? { current: typing }}
       focusWhenGone={() => null}
     />
   )
@@ -126,6 +129,34 @@ describe('Send and Stop, which stand in one place', () => {
       vi.advanceTimersByTime(100)
     })
     // A press meant for Stop must not send a text that the person did not write here, nor stop anything.
+    tap(screen.getByRole('button', { name: 'Send' }))
+    expect(seen.sent).toEqual([])
+    expect(seen.stopped).toEqual([])
+    act(() => {
+      vi.advanceTimersByTime(SETTLE_MS)
+    })
+    tap(screen.getByRole('button', { name: 'Send' }))
+    expect(seen.sent).toEqual(['send'])
+  })
+
+  it('clears the mark of a typed letter at the drawing that shows it, so a draft that arrives in the same task settles', () => {
+    vi.useFakeTimers({ toFake: ['performance'] })
+    const seen = calls()
+    const mark = { current: false }
+    const view = render(<Harness empty calls={seen} mark={mark} />)
+    act(() => {
+      vi.advanceTimersByTime(2000)
+    })
+    // The field's handler sets the mark; the drawing that shows the letter's change clears it.
+    mark.current = true
+    view.rerender(<Harness empty={false} calls={seen} mark={mark} />)
+    expect(mark.current).toBe(false)
+    // In the same task, with no timer run, the host answers (the field clears) and a draft arrives.
+    view.rerender(<Harness empty calls={seen} mark={mark} />)
+    view.rerender(<Harness empty={false} calls={seen} mark={mark} />)
+    act(() => {
+      vi.advanceTimersByTime(100)
+    })
     tap(screen.getByRole('button', { name: 'Send' }))
     expect(seen.sent).toEqual([])
     expect(seen.stopped).toEqual([])

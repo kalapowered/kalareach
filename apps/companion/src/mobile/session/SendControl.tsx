@@ -61,7 +61,7 @@ export function SendControl({
   target,
   leaveField,
   onPress,
-  typedHere,
+  typedRef,
   focusWhenGone
 }: {
   readonly sendId: string
@@ -80,7 +80,7 @@ export function SendControl({
   /** Called at the start of every press on Send, Stop and the small control, before the focus leaves the field. */
   readonly onPress: () => void
   /** True while the change being drawn was made by a letter that the person typed in the field. */
-  readonly typedHere: RefObject<boolean>
+  readonly typedRef: RefObject<boolean>
   /** Where the focus goes at the close when the small control has gone or cannot hold it. */
   readonly focusWhenGone: () => HTMLElement | null
 }): ReactNode {
@@ -113,12 +113,15 @@ export function SendControl({
   // tap on Send send). Send appearing because a draft or a file arrived from elsewhere settles as any
   // other change does, so a press meant for Stop sends no text that the person did not write here.
   const took = useRef<{ readonly role: Role; readonly at: number }>({ role, at: Number.NEGATIVE_INFINITY })
+  // The mark of a typed letter is read and cleared at every drawing, by the step that sees the change of the
+  // slot: no timer decides which change a letter made.
   useLayoutEffect(() => {
+    const typed = typedRef.current
+    typedRef.current = false
     if (took.current.role !== role) {
-      const own = role === 'send' && typedHere.current
-      took.current = { role, at: own ? Number.NEGATIVE_INFINITY : performance.now() }
+      took.current = { role, at: role === 'send' && typed ? Number.NEGATIVE_INFINITY : performance.now() }
     }
-  }, [role, typedHere])
+  })
   const pressed = useRef<Press | null>(null)
 
   const press = useLongPress(() => {
