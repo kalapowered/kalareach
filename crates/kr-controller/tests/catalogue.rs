@@ -6266,6 +6266,131 @@ mod native_bridges {
         }
     }
 
+    /// `plugin.list`, answered with `view` as what the workers reported and the admissions in
+    /// force.
+    #[cfg(unix)]
+    async fn listed_with(
+        host: &Host,
+        view: &kr_controller::catalogue::bridge::LiveView,
+    ) -> wire::PluginListResult {
+        ok(host
+            .module
+            .read_frame(
+                ActorIngress::LocalIpc,
+                &request(
+                    Method::PluginList,
+                    &wire::PluginListParams {
+                        environment_id: host.environment_id,
+                    },
+                ),
+                Some(view),
+            )
+            .await)
+    }
+
+    /// What `plugin.list` says of a release that a worker reports live and no installation
+    /// describes, while the index of its catalogue cannot be read. A release that the host's own
+    /// records do not end is listed with no state: not revoked, and not ending, though the
+    /// worker's report says it is ending, which is the limit the documents name. Once the person
+    /// disables the package the records end the release, and the list says it is ending and
+    /// the installation is disabled.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn plugin_list_says_only_what_the_records_decide_of_a_live_release_whose_index_cannot_be_read()
+     {
+        use kr_controller::catalogue::bridge::{LiveView, key_of};
+        use kr_protocol::admission::LiveRelease;
+
+        let site = Site::new();
+        let home = tempfile::tempdir().expect("a temporary directory");
+        let host = tester_seeded(&site, home.path()).await;
+        let digest = seeded_digest(&host).await;
+        let _: wire::PluginInstallResult = ok(install_from(&host, "official", &digest, true).await);
+        let later = || tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+        let whole = host
+            .module
+            .snapshot_within(&[], later())
+            .await
+            .expect("computed");
+        let package = whole
+            .packages
+            .iter()
+            .find(|package| package.plugin_id == claude_code())
+            .expect("the package is admitted")
+            .clone();
+        // An older release of the installed package, which a worker still holds and reports as
+        // ending: no installation describes it.
+        let older = LiveRelease {
+            plugin_id: package.plugin_id.clone(),
+            publisher_id: package.publisher_id.clone(),
+            version: package.version.clone(),
+            package_digest: Digest256::from_bytes([9; 32]),
+            origin: package.origin.clone(),
+        };
+        let reported = LiveView {
+            live: BTreeMap::from([(key_of(&older), (older.clone(), true))]),
+            ..LiveView::default()
+        };
+        assert!(
+            listed_with(&host, &reported).await.live_releases[0].ending,
+            "the control: with the index readable the release is listed as ending"
+        );
+
+        assert!(spoil_every_index(&host) > 0, "the store holds an index");
+        let listed = listed_with(&host, &reported).await;
+        println!("what the list prints while the index cannot be read: {listed:#?}");
+        assert_eq!(listed.live_releases.len(), 1, "{listed:?}");
+        let release = &listed.live_releases[0];
+        assert!(!release.ending, "no state: not ending: {release:?}");
+        assert!(!release.revoked, "no state: not revoked: {release:?}");
+        assert!(
+            matches!(
+                &listed.plugins[0].admission,
+                Nullable(Some(wire::PluginAdmission::LeftOut {
+                    reason: wire::PluginLeftOutReason::Incomplete,
+                    ..
+                }))
+            ),
+            "the installation is listed as not whole: {:?}",
+            listed.plugins[0].admission
+        );
+
+        tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            host.module.catalogue().lock(),
+        )
+        .await
+        .expect("the catalogue's lock is free within the bound")
+        .set_enabled(host.environment_id, &claude_code(), false)
+        .await
+        .expect("disabled");
+        let after = host
+            .module
+            .snapshot_within(&[], later())
+            .await
+            .expect("computed");
+        let reported = LiveView {
+            admissions: Some(after),
+            ..reported
+        };
+        let listed = listed_with(&host, &reported).await;
+        println!("what the list prints once the package is disabled: {listed:#?}");
+        let release = &listed.live_releases[0];
+        assert!(release.ending, "the records end it: {release:?}");
+        assert!(!release.revoked, "{release:?}");
+        assert!(
+            matches!(
+                &listed.plugins[0].admission,
+                Nullable(Some(wire::PluginAdmission::LeftOut {
+                    reason: wire::PluginLeftOutReason::Disabled,
+                    ..
+                }))
+            ),
+            "the installation is listed as disabled: {:?}",
+            listed.plugins[0].admission
+        );
+    }
+
     /// A snapshot that holds a release back, computed for another set of live releases, removes
     /// the whole one the cache holds: the same releases asked again meet the index as it is, and
     /// are not given the set from before the index could not be read, whose packages and states
