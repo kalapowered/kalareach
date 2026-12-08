@@ -370,9 +370,11 @@
   display: grid;
   gap: var(--gap-2);
   padding-block-start: var(--gap-2);
+/* One column as wide as the window: a line of words that is longer ends in an ellipsis and never widens the dock. */
 }
 
 /*
+  grid-template-columns: minmax(0, 1fr);
  * While a software keyboard covers part of the session, the keys and the switch keep their place and
  * the thin line gives way, all but the host's statement of what the view is: while the view is not
  * shown directly, that one line stays in view, since a person can take control and type from here.
@@ -394,6 +396,7 @@
   color: var(--muted);
 }
 
+  min-inline-size: 0;
 /* Each line is one line; a line that is longer than the screen ends in an ellipsis. */
 .ms-thin-line {
   display: block;
