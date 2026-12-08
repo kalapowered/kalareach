@@ -93,6 +93,7 @@ pub mod tokens;
 pub mod volatile;
 pub mod websocket;
 pub mod window;
+pub mod words;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -409,6 +410,12 @@ pub struct Instance {
     pub thread_id: Option<AgentThreadId>,
     /// The turn currently running, where one is.
     pub turn_id: Option<AgentTurnId>,
+    /// Where privacy mode stood when the stream said that turn began, for the turn it names.
+    ///
+    /// The agent's words of that turn are kept only when privacy mode has not changed since, as an
+    /// entry a hook reported is. A turn that something else reported has none, and its words are
+    /// not kept.
+    turn_privacy: Option<(AgentTurnId, crate::broker::observation::PrivacyMark)>,
     /// How this instance is integrated.
     pub mode: IntegrationMode,
     /// The profile it was launched under.
@@ -938,6 +945,9 @@ struct BrokerState {
     /// capabilities leave it where it is, so a session that was served stays served; the moment it
     /// holds says when, so a caller whose history begins later is not told of service from before.
     words_served_at: Option<TimestampMs>,
+    /// How many frames of a qualified connector's route of the agent's own words gave no line, for
+    /// each fixed reason ([`words::NoLine`]). It holds counts and no text.
+    words_no_line: BTreeMap<words::NoLine, u64>,
     /// Every observer of this broker's transitions.
     ///
     /// One registry, the broker's own. A gateway asks for it rather than supplying one, so a
@@ -1200,6 +1210,7 @@ impl Broker {
                 pinned_tables: BTreeMap::new(),
                 connection_packages,
                 words_served_at: None,
+                words_no_line: BTreeMap::new(),
                 watchers: crate::broker::duplex::Observatory::new(),
                 announced,
                 next_event,
@@ -5137,6 +5148,7 @@ impl BrokerState {
                 source_generation: SourceGeneration::new(1),
                 thread_id: None,
                 turn_id: None,
+                turn_privacy: None,
                 mode,
                 profile_id,
                 rich_suspension: None,

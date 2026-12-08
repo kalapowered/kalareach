@@ -895,6 +895,8 @@ impl Broker {
             .and_then(|instance| instance.thread_id.as_ref().map(ToString::to_string));
         // A clone shares the clock and reads no counter: the instance below borrows the state.
         let clock = state.order_clock.clone();
+        // Where privacy mode stands as a turn starts, which the words of that turn are held to.
+        let privacy = self.observation.privacy_mark();
         // The conversations this notification names that the terminal is not bound to, and the one
         // it ends.
         let mut mentioned: Vec<String> = Vec::new();
@@ -919,6 +921,7 @@ impl Broker {
             };
             if started {
                 let text = turn.to_string();
+                instance.turn_privacy = Some((turn.clone(), privacy));
                 instance.turn_id = Some(turn);
                 instance.note(HistoryKind::TurnStarted, &text, now);
                 state.component_changes.notify_one();

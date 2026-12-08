@@ -42,7 +42,7 @@ use std::sync::Arc;
 use crate::broker::observation::{ObservationLane, PrivacyMark};
 
 use kr_protocol::agent::AgentSnapshotEntry;
-use kr_protocol::ids::{AgentBindingRevision, AgentTurnId, StreamCursor};
+use kr_protocol::ids::{AgentBindingRevision, AgentThreadId, AgentTurnId, StreamCursor};
 use kr_protocol::scalars::{Nullable, TimestampMs, U64};
 use kr_protocol::semantic::{
     MAX_SEMANTIC_SNAPSHOT_BYTES, MAX_SEMANTIC_TREE_NODES, SemanticBudget, SemanticContinuation,
@@ -391,6 +391,10 @@ pub struct SemanticLog {
     entries: VecDeque<(StreamCursor, AgentSnapshotEntry)>,
     first_retained: StreamCursor,
     next: u64,
+    /// The conversation and the connector's identifier of each agent's message the log kept, the
+    /// newest last and at most as many as the budget of that kind, so that one item completed
+    /// twice is written once. It holds no words, and is cleared with the entries.
+    words_seen: VecDeque<(AgentThreadId, String)>,
     /// The lane that knows whether privacy mode is on.
     lane: Arc<ObservationLane>,
 }
@@ -403,6 +407,7 @@ impl SemanticLog {
             entries: VecDeque::new(),
             first_retained: StreamCursor::new(1),
             next: 1,
+            words_seen: VecDeque::new(),
             lane,
         }
     }
@@ -419,6 +424,7 @@ impl SemanticLog {
                 .sum(),
         };
         self.entries.clear();
+        self.words_seen.clear();
         self.first_retained = StreamCursor::new(self.next);
         discarded
     }
@@ -704,6 +710,7 @@ mod tests {
             entries: VecDeque::new(),
             first_retained: StreamCursor::new(next),
             next,
+            words_seen: VecDeque::new(),
             lane: lane(),
         }
     }

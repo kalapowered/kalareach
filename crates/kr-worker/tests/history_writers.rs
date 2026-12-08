@@ -12,10 +12,10 @@ use std::path::{Path, PathBuf};
 /// The files, below the worker's `src`, that may call the one decoder of an agent's words, by
 /// path from `src`. The router that joins a qualified connector's stream to the history is the one
 /// entry to add, and no second.
-const DECODER_CALLERS: &[&str] = &[];
+const DECODER_CALLERS: &[&str] = &["broker/words.rs"];
 
 /// The files that may call the one writer of an agent's words, by path from `src`.
-const WRITER_CALLERS: &[&str] = &[];
+const WRITER_CALLERS: &[&str] = &["broker/words.rs"];
 
 /// The file that holds the decoder and the writer.
 const THE_MODULE: &str = "broker/semantic/agent_words.rs";
