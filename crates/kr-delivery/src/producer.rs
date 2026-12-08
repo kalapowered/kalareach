@@ -92,6 +92,34 @@ pub struct Notice {
     pub expires_at_ms: TimestampMs,
     /// Who it is about, which decides which recipients may be told of it.
     pub audience: Audience,
+    /// What an agent's signal caused it to be about, when a signal did: the item, the session, when
+    /// the item was first seen and the class, and nothing of any content. The delivery made from it
+    /// keeps the same record, which the dispatch reads.
+    // Read as none where an event taken under schema version 11 holds no such field; the default
+    // goes when that version is no longer opened.
+    #[serde(default)]
+    pub signal: Option<crate::signal_limits::SignalPush>,
+}
+
+/// What an agent's signal caused an announcement to be about: none for any other announcement, and
+/// none where the announcement names no session.
+fn signal_of(
+    announcement: &Announcement,
+    audience: &Audience,
+) -> Option<crate::signal_limits::SignalPush> {
+    if !announcement.is_agent_signal() {
+        return None;
+    }
+    Some(crate::signal_limits::SignalPush {
+        item: announcement.key.as_str().to_owned(),
+        session: announcement.session_id?,
+        first_seen_ms: audience.at_ms(),
+        class: if announcement.rule == AttentionRule::ReviewReady {
+            crate::signal_limits::Class::Done
+        } else {
+            crate::signal_limits::Class::Waiting
+        },
+    })
 }
 
 /// Who a notice is about.
@@ -218,8 +246,7 @@ impl Notice {
     /// Whether an agent's signal caused this notice: a waiting agent, or a finished turn that the
     /// host raised from a signal. A signal may use half of a phone's allowance and no more.
     fn is_agent_signal(&self) -> bool {
-        self.rule == AttentionRule::AgentWaiting.as_str()
-            || self.collapse_group.ends_with(SIGNAL_GROUP_SUFFIX)
+        self.signal.is_some()
     }
 
     /// Builds a notice from one attention announcement.
@@ -237,7 +264,9 @@ impl Notice {
     #[must_use]
     pub fn from_announcement(announcement: &Announcement, audience: Audience, now_ms: u64) -> Self {
         let session = announcement.session_id;
+        let signal = signal_of(announcement, &audience);
         Self {
+            signal,
             event: EventKey::announcement(session, announcement.key.as_str(), announcement.number),
             alert: alert_for(announcement.rule),
             urgency: urgency_for(announcement.level),
@@ -283,7 +312,9 @@ impl Notice {
         now_ms: u64,
     ) -> Self {
         let session = announcement.session_id;
+        let signal = signal_of(announcement, &audience);
         Self {
+            signal,
             event: EventKey::announcement(session, announcement.key.as_str(), announcement.number),
             alert: alert_for(announcement.rule),
             urgency: urgency_for(announcement.level),
@@ -768,7 +799,38 @@ fn refused_record(
         suppression: None,
         detail: Some(error.to_string()),
         dispatched: false,
+        signal: None,
     }
+}
+
+/// What an agent's signal caused a delivery to be about, read from the notice of an event that was
+/// taken under schema version 11, which kept it nowhere else. It is used once, as a journal of that
+/// version is brought forward, and goes with that version.
+pub(crate) fn signal_of_stored_notice(
+    bytes: &[u8],
+    event: &EventKey,
+) -> Option<crate::signal_limits::SignalPush> {
+    let notice = kr_cbor::from_canonical_slice::<Production>(bytes, &kr_cbor::Limits::DEFAULT)
+        .ok()?
+        .notice;
+    if notice.signal.is_some() {
+        return notice.signal;
+    }
+    if notice.rule != AttentionRule::AgentWaiting.as_str()
+        && !notice.collapse_group.ends_with(SIGNAL_GROUP_SUFFIX)
+    {
+        return None;
+    }
+    Some(crate::signal_limits::SignalPush {
+        item: event.announced_item()?.to_owned(),
+        session: notice.session_id?,
+        first_seen_ms: notice.audience.at_ms(),
+        class: if notice.rule == AttentionRule::ReviewReady.as_str() {
+            crate::signal_limits::Class::Done
+        } else {
+            crate::signal_limits::Class::Waiting
+        },
+    })
 }
 
 /// Whether `destination` is the device a pairing's event names: the one device a pairing does not
@@ -820,6 +882,7 @@ impl PairingEvent {
             session_id: None,
             environment_id: None,
             observed_at_ms: TimestampMs::new(self.committed_at_ms),
+            signal: None,
             collapse_group: format!("pairing/{}", self.invitation_id),
             expires_at_ms: TimestampMs::new(
                 self.committed_at_ms
@@ -864,6 +927,12 @@ pub struct Producer {
     /// ([`Producer::count_signal_push`]). It is kept in memory, so a restart of the host starts
     /// the counts again: see [`crate::signal_limits`].
     limits: crate::signal_limits::SignalLimits,
+    /// The reading of the process's steady clock that the pass being made tests the limits at.
+    steady_ms: u64,
+    /// The pushes of each session that the pass being made has produced and that have not left,
+    /// counted beside those that have when a wait is tested against its session's cap. A pass starts
+    /// with none.
+    waiting: std::collections::BTreeMap<SessionId, crate::signal_limits::Waiting>,
 }
 
 /// How many unproduced events one page of recovery reads.
@@ -891,6 +960,8 @@ impl Producer {
             mailbox_key,
             collapse_secret,
             limits: crate::signal_limits::SignalLimits::default(),
+            steady_ms: 0,
+            waiting: std::collections::BTreeMap::new(),
         })
     }
 
@@ -905,45 +976,45 @@ impl Producer {
         preview::detail_object_id(&self.collapse_secret, notification_id)
     }
 
-    /// What the dispatch asks about one delivery when an agent's signal caused it, or none when
-    /// none did, or when the journal holds no notice of it to say.
+    /// What the dispatch asks about one delivery: whether an agent's signal caused it, read from
+    /// the delivery's own row.
+    ///
+    /// Three answers, and the third is not a guess: no signal caused it; a signal did, and the
+    /// record says which item, session, occurrence and class; or the record is there and cannot be
+    /// read, which is a push that must not leave. A delivery that the journal no longer holds is
+    /// none of a signal's.
     ///
     /// # Errors
     ///
     /// Returns [`DeliveryError::JournalUnavailable`] when the journal cannot be read.
-    pub fn signal_push_of(
+    pub fn signal_cause_of(
         &self,
         notification_id: NotificationId,
-    ) -> Result<Option<crate::signal_limits::SignalPush>> {
+    ) -> Result<crate::signal_limits::SignalCause> {
+        use crate::signal_limits::SignalCause;
         let Some(delivery) = self.journal.delivery(notification_id)? else {
-            return Ok(None);
+            return Ok(SignalCause::None);
         };
-        let Some(bytes) = self.journal.event_notice(&delivery.event)? else {
-            return Ok(None);
+        let Some(bytes) = delivery.signal else {
+            return Ok(SignalCause::None);
         };
-        let Ok(production) =
-            kr_cbor::from_canonical_slice::<Production>(&bytes, &kr_cbor::Limits::DEFAULT)
-        else {
-            return Ok(None);
-        };
-        let notice = production.notice;
-        let (Some(session), Some(item)) = (notice.session_id, delivery.event.announced_item())
-        else {
-            return Ok(None);
-        };
-        if !notice.is_agent_signal() {
-            return Ok(None);
-        }
-        Ok(Some(crate::signal_limits::SignalPush {
-            item: item.to_owned(),
-            session,
-            first_seen_ms: notice.audience.at_ms(),
-            class: if notice.rule == AttentionRule::ReviewReady.as_str() {
-                crate::signal_limits::Class::Done
-            } else {
-                crate::signal_limits::Class::Waiting
-            },
-        }))
+        Ok(
+            kr_cbor::from_canonical_slice::<crate::signal_limits::SignalPush>(
+                &bytes,
+                &kr_cbor::Limits::DEFAULT,
+            )
+            .map_or(SignalCause::Unreadable, SignalCause::Signal),
+        )
+    }
+
+    /// Begins a pass: sets the reading of the process's steady clock that the pass about to be made
+    /// tests the session limits at, and forgets the pushes that the pass before it produced. The
+    /// host's own clock gives the reading before each pass, and it is the same clock that the
+    /// dispatch counts the pushes on. A push that an earlier pass produced and that has not left
+    /// yet is counted where it leaves and not here.
+    pub fn observe_steady(&mut self, steady_ms: u64) {
+        self.steady_ms = steady_ms;
+        self.waiting.clear();
     }
 
     /// Counts one push of an agent's signal against its session's limits, as it leaves, at
@@ -1536,11 +1607,62 @@ impl Producer {
             .map_or_else(|| Budget::fresh(now_ms), |stored| Budget::restored(&stored));
         // An agent's signal may use half of the phone's allowance and no more, so that an approval
         // or a question always finds the other half.
+        let signal = notice
+            .signal
+            .as_ref()
+            .map(kr_cbor::to_canonical_vec)
+            .transpose()?;
+        if let Some(push) = &notice.signal {
+            // A wait over its session's cap is tested before the phone's half is touched, and the
+            // pushes of the session that this pass has produced count beside those that have left:
+            // a session that raises more waits than its cap allows spends none of the half for the
+            // rest, and every other session's waits find it.
+            let waiting = self.waiting.get(&push.session).copied().unwrap_or_default();
+            if !self
+                .limits
+                .allows(push.session, push.class, self.steady_ms, waiting)
+            {
+                return Ok(Some((
+                    DeliveryRecord {
+                        notification_id,
+                        event: notice.event.clone(),
+                        destination_id: destination.id.clone(),
+                        state: DeliveryState::Collapsed,
+                        privacy_generation: generation,
+                        destination_digest,
+                        authority_digest,
+                        content: None,
+                        payload_bytes: 0,
+                        expires_at_ms: notice.expires_at_ms,
+                        admitted_at_ms: TimestampMs::new(now_ms),
+                        attempts: 0,
+                        suppression: None,
+                        detail: Some(
+                            "the session has already pushed, or has pushes on their way, as often \
+                             as the limits for an agent's signals allow, so nothing was sent and \
+                             none of the phone's allowance was used"
+                                .to_owned(),
+                        ),
+                        dispatched: false,
+                        signal,
+                    },
+                    None,
+                    None,
+                )));
+            }
+        }
         let decision = if notice.is_agent_signal() {
             budget.admit_signal(now_ms, preview::fresh_notification_id)
         } else {
             budget.admit(now_ms, preview::fresh_notification_id)
         };
+        if let (Some(push), Admission::Send | Admission::OpenUpdate { .. }) =
+            (&notice.signal, &decision)
+        {
+            let waiting = self.waiting.entry(push.session).or_default();
+            waiting.pushes += 1;
+            waiting.done += usize::from(push.class == crate::signal_limits::Class::Done);
+        }
 
         let (identifier, suppression) = match decision {
             Admission::Send => (notification_id, None),
@@ -1577,6 +1699,7 @@ impl Producer {
                         suppression,
                         detail: Some(detail.to_owned()),
                         dispatched: false,
+                        signal,
                     },
                     Some(budget.stored()),
                     None,
@@ -1628,6 +1751,7 @@ impl Producer {
                 suppression,
                 detail: None,
                 dispatched: false,
+                signal,
             },
             Some(budget.stored()),
             staged,
@@ -1802,6 +1926,11 @@ impl Producer {
         let content = serde_json::to_vec(&message_json(&message))
             .map_err(|error| DeliveryError::Encoding(error.to_string()))?;
         let payload_bytes = content.len() as u64;
+        let signal = notice
+            .signal
+            .as_ref()
+            .map(kr_cbor::to_canonical_vec)
+            .transpose()?;
         Ok(Some(DeliveryRecord {
             notification_id,
             event: notice.event.clone(),
@@ -1818,6 +1947,7 @@ impl Producer {
             suppression: None,
             detail: None,
             dispatched: false,
+            signal,
         }))
     }
 
@@ -2160,6 +2290,7 @@ mod tests {
             collapse_group: "session-1/attention.pending_approval".to_owned(),
             expires_at_ms: TimestampMs::new(now_ms + DEFAULT_NOTIFICATION_LIFETIME_MS),
             audience: audience(0),
+            signal: None,
         }
     }
 
@@ -4069,6 +4200,17 @@ mod tests {
         sequence: u64,
         wall_ms: u64,
     ) {
+        raise_agent_waiting_from(attention, in_session, sequence, wall_ms, "aa");
+    }
+
+    /// The same, from a named source: another source of the same session is another item.
+    fn raise_agent_waiting_from(
+        attention: &mut Attention,
+        in_session: SessionId,
+        sequence: u64,
+        wall_ms: u64,
+        source: &str,
+    ) {
         attention
             .apply(
                 &SourceEvent::new(
@@ -4078,7 +4220,7 @@ mod tests {
                         session_id: in_session,
                         pid: 41,
                         start_value: 9,
-                        source: "aa".to_owned(),
+                        source: source.to_owned(),
                         product: "Claude Code".to_owned(),
                     },
                 ),
@@ -4354,10 +4496,10 @@ mod tests {
         let (mut waits, mut others) = (0, 0);
         for delivery in &deliveries {
             let asked = producer
-                .signal_push_of(delivery.notification_id)
+                .signal_cause_of(delivery.notification_id)
                 .expect("a read");
             match asked {
-                Some(push) => {
+                crate::signal_limits::SignalCause::Signal(push) => {
                     waits += 1;
                     assert_eq!(push.session, session(1));
                     assert_eq!(push.class, crate::signal_limits::Class::Waiting);
@@ -4367,11 +4509,179 @@ mod tests {
                     );
                     assert!(!push.item.is_empty(), "the item that must still stand");
                 }
-                None => others += 1,
+                crate::signal_limits::SignalCause::None => others += 1,
+                crate::signal_limits::SignalCause::Unreadable => {
+                    panic!("a record that the producer wrote reads")
+                }
             }
         }
         assert_eq!(waits, 2, "the wait, once for each phone");
         assert_eq!(others, 2, "the approval is no signal's push");
+    }
+
+    /// What a session's deliveries came to: how many of them are pushes with a request to send,
+    /// and how many were collapsed by the session's limits or the phone's allowance, each read from
+    /// the record of the signal that caused it.
+    fn pushes_and_collapses_of(
+        producer: &Producer,
+    ) -> std::collections::BTreeMap<SessionId, (usize, usize)> {
+        let mut counted = std::collections::BTreeMap::new();
+        for delivery in producer.journal().deliveries().expect("a read") {
+            let crate::signal_limits::SignalCause::Signal(push) = producer
+                .signal_cause_of(delivery.notification_id)
+                .expect("a read")
+            else {
+                continue;
+            };
+            let (pushes, collapsed): &mut (usize, usize) = counted.entry(push.session).or_default();
+            if delivery.content.is_some() {
+                *pushes += 1;
+            } else {
+                assert_eq!(delivery.state, DeliveryState::Collapsed);
+                *collapsed += 1;
+            }
+        }
+        counted
+    }
+
+    /// A session that raises more waits than its cap allows spends none of the phone's half on the
+    /// extra ones, so that another session's wait still finds the half whole: the cap is tested before
+    /// the half is charged. Raised in a pass with one phone, a session's waits past the cap are
+    /// collapsed rows that say so, and the second session's wait is a push.
+    #[test]
+    fn the_extra_waits_of_one_session_spend_none_of_the_phones_half() {
+        let half = usize::try_from(kr_protocol::push::FREE_PUSH_BURST / 2).expect("a small burst");
+        let mut producer = producer();
+        let phone = push_destination("phone-a", true);
+        producer
+            .journal_mut()
+            .configure_destination(&phone)
+            .expect("a destination");
+        let mut attention = store();
+        // More waits than the half holds, so that charging each would leave the half empty.
+        let noisy = half + 2;
+        for number in 1..=noisy {
+            raise_agent_waiting_from(
+                &mut attention,
+                session(1),
+                u64::try_from(number).expect("a small number"),
+                NOON,
+                &format!("{number:02x}"),
+            );
+        }
+        raise_agent_waiting_from(&mut attention, session(2), 1, NOON, "ff");
+        let view = PrivacyView {
+            generation: 0,
+            private: false,
+        };
+        let taken = take(
+            &mut producer,
+            &mut attention,
+            &Everything(BTreeSet::new()),
+            view,
+        );
+        assert_eq!(taken.taken, noisy + 1);
+        producer
+            .finish_pending(
+                std::slice::from_ref(&phone),
+                &Everything(BTreeSet::new()),
+                NOON,
+            )
+            .expect("a production pass");
+        let counted = pushes_and_collapses_of(&producer);
+        assert_eq!(
+            counted[&session(1)],
+            (
+                crate::signal_limits::SHORT_LIMIT,
+                noisy - crate::signal_limits::SHORT_LIMIT
+            ),
+            "the noisy session has its cap's pushes, and the rest are collapsed unsent"
+        );
+        assert_eq!(
+            counted[&session(2)],
+            (1, 0),
+            "the other session's wait finds the half whole"
+        );
+        for delivery in producer.journal().deliveries().expect("a read") {
+            if delivery.content.is_none() {
+                let detail = delivery.detail.as_deref().expect("a reason");
+                assert!(
+                    detail.contains("none of the phone's allowance was used"),
+                    "the row says why: {detail}"
+                );
+            }
+        }
+    }
+
+    /// In privacy mode the delivery's row records that a signal caused it, with the item, the
+    /// session, the time and the class and nothing of any content, and the alert of a session's wait
+    /// over its cap is no push: the same cap holds where nothing is said of the wait. An approval's
+    /// alert records no signal.
+    #[test]
+    fn privacy_mode_records_what_a_signal_caused_and_holds_a_session_to_its_cap() {
+        let mut producer = producer();
+        let phone = push_destination("phone-a", true);
+        producer
+            .journal_mut()
+            .configure_destination(&phone)
+            .expect("a destination");
+        let mut attention = store();
+        let waits = crate::signal_limits::SHORT_LIMIT + 2;
+        for number in 1..=waits {
+            raise_agent_waiting_from(
+                &mut attention,
+                session(1),
+                u64::try_from(number).expect("a small number"),
+                NOON,
+                &format!("{number:02x}"),
+            );
+        }
+        raise_approval(&mut attention, 1, NOON, "req-1");
+        producer.journal_mut().fence(1).expect("a fence");
+        let private = PrivacyView {
+            generation: 1,
+            private: true,
+        };
+        let taken = take(
+            &mut producer,
+            &mut attention,
+            &Everything(BTreeSet::new()),
+            private,
+        );
+        assert_eq!(taken.alerts, waits + 1, "a row for each announcement");
+        let counted = pushes_and_collapses_of(&producer);
+        assert_eq!(
+            counted[&session(1)],
+            (
+                crate::signal_limits::SHORT_LIMIT,
+                waits - crate::signal_limits::SHORT_LIMIT
+            ),
+            "the cap holds in privacy mode"
+        );
+        let mut approvals = 0;
+        for delivery in producer.journal().deliveries().expect("a read") {
+            match producer
+                .signal_cause_of(delivery.notification_id)
+                .expect("a read")
+            {
+                crate::signal_limits::SignalCause::Signal(push) => {
+                    assert_eq!(push.session, session(1));
+                    assert_eq!(push.class, crate::signal_limits::Class::Waiting);
+                    assert_eq!(push.first_seen_ms, NOON);
+                    assert!(!push.item.is_empty());
+                    let stored = delivery.signal.as_deref().expect("a record");
+                    assert!(
+                        !String::from_utf8_lossy(stored).contains("Claude"),
+                        "no product's name is in the record"
+                    );
+                }
+                crate::signal_limits::SignalCause::None => approvals += 1,
+                crate::signal_limits::SignalCause::Unreadable => {
+                    panic!("a record that the producer wrote reads")
+                }
+            }
+        }
+        assert_eq!(approvals, 1, "the approval's alert records no signal");
     }
 
     /// While privacy mode is on, a pending approval still owes an alert, with no preview and a
