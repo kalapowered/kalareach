@@ -13,14 +13,17 @@ fails when
   * a record is absent or cannot be read as Playwright's JSON report,
   * a shard ran no case,
   * a record holds a case that the whole list does not,
-  * the whole list is absent, cannot be read, holds no case or holds one case twice.
+  * the whole list is absent, cannot be read, holds no case or holds one case twice,
+  * a record holds a case that is no pass: one that failed or timed out, one that passed only on a
+    retry, or one that did not run (skipped, with no skip by the test itself, which is what a run
+    that stopped or was interrupted leaves; see `trouble`).
 
 A case is its project, its file and the sequence of its titles (the describe blocks and the test),
-kept as a sequence, so that a title that holds any separator cannot make two cases one. A shard that was run again has an artifact for
-each attempt; the record of the highest attempt is the one read, and one that cannot be read is not
-replaced by an older one. For each shard and in sum it prints the counts of passed, failed,
-skipped and flaky cases; a skipped case is one that the tests skip themselves, and counts for the
-case it is.
+kept as a sequence, so that a title that holds any separator cannot make two cases one. A shard
+that was run again has an artifact for each attempt; the record of the highest attempt is the one
+read, and one that cannot be read is not replaced by an older one. For each shard and in sum it
+prints the counts of passed, failed, skipped and flaky cases, by the outcome that the report gives
+each case; a case that the test skips itself is a skipped case and counts for the case it is.
 
   scripts/check-e2e-shards.py check --whole FILE --directory DIR --prefix PREFIX --shards N
   scripts/check-e2e-shards.py self-test [CASE]
@@ -66,13 +69,42 @@ def walk(suite, titles, found, top):
             if status not in STATUS:
                 raise Unreadable(f"holds the outcome {status!r}, which Playwright does not report")
             key = (test["projectName"], spec["file"], tuple(here + [spec["title"]]))
-            found.append((key, status))
+            found.append((key, status, test.get("expectedStatus")))
     for child in suite.get("suites") or []:
         walk(child, here, found, False)
 
 
+def trouble(status, expected):
+    """What a case of a shard's record is that is no pass, or None where it is none.
+
+    `status` is the outcome that the report gives the case over all its results, and `expected` the
+    report's `expectedStatus` of it, the result that the case was meant to end in:
+      expected    it ended as meant (also a case meant to fail that did);
+      unexpected  a result other than the expected one: the case failed or timed out;
+      flaky       a retry gave it a result other than the one before;
+      skipped     with an expected status of skipped, the test skipped itself (`test.skip`), which
+                  is no fault; with any other expected status, the case did not run, because the
+                  run stopped or was interrupted before it or an earlier case of its group failed.
+    """
+    if status == "unexpected":
+        return "failed"
+    if status == "flaky":
+        return "flaky"
+    if status == "skipped" and expected != "skipped":
+        return "not run"
+    return None
+
+
+# What each case of a record that is no pass is called in the output.
+TROUBLE = {
+    "failed": "ended in failure, with a result other than the expected one (a failure or a timeout)",
+    "flaky": "ended in a result other than the one before it, on a retry",
+    "not run": "did not run: skipped, with no skip by the test itself (the run stopped or was interrupted)",
+}
+
+
 def cases_of(path):
-    """The cases of one JSON report, as (project, file, titles) with the outcome of each."""
+    """The cases of one JSON report, as ((project, file, titles), outcome, expected status) of each."""
     try:
         with open(path, encoding="utf-8") as handle:
             report = json.load(handle)
@@ -115,7 +147,7 @@ def check(whole, directory, prefix, shards, say):
     """Reads the whole list and the shards' records; returns the faults found."""
     faults = []
     try:
-        listed = Counter(key for key, _ in cases_of(whole))
+        listed = Counter(key for key, _, _ in cases_of(whole))
     except Unreadable as error:
         listed = None
         faults.append(f"the whole list {error}")
@@ -143,12 +175,16 @@ def check(whole, directory, prefix, shards, say):
             faults.append(f"{label}: the record {name}/{RECORD} {error}")
             say(f"{label}: the record of {name} cannot be read")
             continue
-        counts = Counter(STATUS[status] for _, status in cases)
+        counts = Counter(STATUS[status] for _, status, _ in cases)
         total.update(counts)
-        seen.update(key for key, _ in cases)
+        seen.update(key for key, _, _ in cases)
         say(f"{label}: {name}: {len(cases)} cases: " + ", ".join(f"{counts[word]} {word}" for word in WORDS))
         if not cases:
             faults.append(f"{label} ran no case")
+        for kind, what in TROUBLE.items():
+            keys = sorted(key for key, status, expected in cases if trouble(status, expected) == kind)
+            if keys:
+                faults.append(f"{label}: {len(keys)} case(s) {what}:\n" + "\n".join(named(keys)))
     say(
         f"sum: {sum(total.values())} cases: "
         + ", ".join(f"{total[word]} {word}" for word in WORDS)
@@ -224,7 +260,13 @@ def report(rows):
         if spec is None:
             spec = {"title": title, "ok": True, "tests": [], "file": file, "line": 1, "column": 1}
             suite["specs"].append(spec)
-        spec["tests"].append({"projectName": project, "status": status, "results": []})
+        # A case that the test skips itself is expected to be skipped; `not-run` is the outcome of a
+        # case that a list or an interrupted run leaves, which was expected to run.
+        expected = "skipped" if status == "skipped" else "passed"
+        outcome = "skipped" if status == "not-run" else status
+        spec["tests"].append(
+            {"projectName": project, "expectedStatus": expected, "status": outcome, "results": []}
+        )
     return {"config": {}, "suites": list(files.values()), "errors": []}
 
 
@@ -260,7 +302,7 @@ def run(directory, shards=4, listed=UNIVERSE):
     """Makes the whole list of `listed`, runs the check over `directory`, and returns its exit status and output."""
     whole = os.path.join(directory, "whole.json")
     with open(whole, "w", encoding="utf-8") as handle:
-        json.dump(report([(*case, "skipped") for case in listed]), handle)
+        json.dump(report([(*case, "not-run") for case in listed]), handle)
     return run_over(directory, whole, shards)
 
 
@@ -273,12 +315,12 @@ def lay_division(directory, rows, shards=4, skip=()):
 def a_full_division_passes():
     case = "a_full_division_passes"
     with tempfile.TemporaryDirectory() as directory:
-        lay_division(directory, rows_of(["skipped", "flaky", "unexpected"]))
+        lay_division(directory, rows_of(["skipped", "expected", "skipped"]))
         status, out = run(directory)
         expect(case, status == 0, f"a division that runs every case once failed with {status}: {out}")
         expect(
             case,
-            "sum: 12 cases: 9 passed, 1 failed, 1 skipped, 1 flaky; the whole list: 12" in out,
+            "sum: 12 cases: 10 passed, 0 failed, 2 skipped, 0 flaky; the whole list: 12" in out,
             f"the counts are not the division's: {out}",
         )
         expect(case, "shard 4/4" in out, f"the output does not name each shard: {out}")
@@ -385,6 +427,42 @@ def a_shard_run_again_is_read_from_its_newest_attempt():
         expect(case, status == 1, f"a newest record that cannot be read was replaced by an older one: {status}: {out}")
 
 
+def a_failed_case_fails_the_check():
+    case = "a_failed_case_fails_the_check"
+    with tempfile.TemporaryDirectory() as directory:
+        lay_division(directory, rows_of(["unexpected"]))
+        status, out = run(directory)
+        expect(case, status == 1, f"a record with a case that failed passed with {status}: {out}")
+        expect(case, "::error::shard 1/4: 1 case(s) ended in failure" in out, f"the failed case is not named as failed: {out}")
+        expect(case, "chromium | first.spec.ts | a group > one" in out, f"the failed case is not shown: {out}")
+        expect(case, "every case of the whole list ran once" not in out, f"the last line stands above a failure: {out}")
+
+
+def a_flaky_case_fails_the_check():
+    case = "a_flaky_case_fails_the_check"
+    with tempfile.TemporaryDirectory() as directory:
+        lay_division(directory, rows_of(["expected", "flaky"]))
+        status, out = run(directory)
+        expect(case, status == 1, f"a record with a flaky case passed with {status}: {out}")
+        expect(case, "::error::shard 2/4: 1 case(s) ended in a result other than the one before it" in out, f"the flaky case is not named: {out}")
+
+
+def an_interrupted_case_fails_the_check_and_a_skip_by_the_test_does_not():
+    case = "an_interrupted_case_fails_the_check_and_a_skip_by_the_test_does_not"
+    # An interrupted run leaves its cases skipped, with the expected status that they had: passed.
+    with tempfile.TemporaryDirectory() as directory:
+        lay_division(directory, rows_of(["not-run"]))
+        status, out = run(directory)
+        expect(case, status == 1, f"a record with a case that an interrupted run left unrun passed with {status}: {out}")
+        expect(case, "::error::shard 1/4: 1 case(s) did not run" in out, f"the unrun case is not named: {out}")
+    # A case that the test skips itself is skipped with the expected status skipped, and is no fault.
+    with tempfile.TemporaryDirectory() as directory:
+        lay_division(directory, rows_of(["skipped"]))
+        status, out = run(directory)
+        expect(case, status == 0, f"a case that the test skips itself failed the check with {status}: {out}")
+        expect(case, "1 skipped" in out, f"the skip is not counted: {out}")
+
+
 def an_absent_or_unreadable_whole_list_fails():
     case = "an_absent_or_unreadable_whole_list_fails"
     broken = {
@@ -452,6 +530,9 @@ CASES = {
         a_case_the_whole_list_lacks_fails,
         a_shard_run_again_is_read_from_its_newest_attempt,
         an_absent_or_unreadable_whole_list_fails,
+        a_failed_case_fails_the_check,
+        a_flaky_case_fails_the_check,
+        an_interrupted_case_fails_the_check_and_a_skip_by_the_test_does_not,
         two_cases_whose_titles_join_alike_stay_two,
         a_case_twice_in_the_whole_list_is_a_fault,
     )
