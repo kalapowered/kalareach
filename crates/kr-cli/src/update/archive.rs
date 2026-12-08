@@ -24,12 +24,9 @@ use kr_ipc::install::names::{NameFault, PathFault, PathRules};
 use zip::ZipArchive;
 
 use super::release::{
-    Written, create_directories, ensure_space, refused_archive, write_failure, write_new,
+    Limits, Written, create_directories, ensure_space, refused_archive, write_failure, write_new,
 };
 use crate::error::Result;
-
-/// The bounds of an archive are one definition for both forms, in the `release` module.
-pub use super::release::Limits;
 
 /// One entry to be written, as the first look found it.
 struct Planned {
