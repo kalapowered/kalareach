@@ -585,6 +585,26 @@ describe('a file picked on a phone paired with a host', () => {
   })
 })
 
+describe('the attach sheet while the system picker is open', () => {
+  it('stays open with its file field in the page at the press of a choice, and the picked file arrives', async () => {
+    const { controls, person } = await open()
+    const field = filesInput()
+    const sheet = () => screen.getByRole('dialog', { name: 'Attach a photo or file' })
+    expect(sheet()).toHaveAttribute('data-open', 'true')
+    // A press on a choice hands the page to the system's picker: the sheet that holds the field stays.
+    await person.click(screen.getByRole('button', { name: 'Files' }))
+    expect(sheet()).toHaveAttribute('data-open', 'true')
+    expect(field.isConnected).toBe(true)
+    // The pick returns with a file: it arrives, and the sheet closes after it.
+    await person.upload(field, new File([new Uint8Array(12)], 'report.pdf', { type: 'application/pdf' }))
+    await started(controls)
+    expect(controls.pairedUploads.started[0]).toMatchObject({ name: 'report.pdf', byteLen: 12 })
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: 'Attach a photo or file' })).toBeNull()
+    })
+  })
+})
+
 describe('the draft the application keeps across a restart', () => {
   const handleOf = (id: string) => ({
     transfer_id: id,
