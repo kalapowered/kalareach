@@ -14,3 +14,6 @@ export const NOTICES_HIDE = 'Hide notices'
 /** While the text is read, and when it cannot be. */
 export const NOTICES_READING = 'Reading the notices.'
 export const NOTICES_FAILED = 'The notices could not be read. Open them again to try once more.'
+
+/** The same, on the phone's page of licences. */
+export const PHONE_NOTICES_FAILED = 'Could not load the notices. Open the page again to retry.'
