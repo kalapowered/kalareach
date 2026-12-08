@@ -418,7 +418,7 @@ impl Restore {
     /// itself yet. A closure of the session that comes before its entry is held until the entry is
     /// made, and a closure of any session that was not marked is not held.
     ///
-    /// At most [`MOST_EARLY`] creates are marked at once. A create that never reports leaves its
+    /// At most `MOST_EARLY` (256) creates are marked at once. A create that never reports leaves its
     /// mark until newer ones push it out, oldest first.
     pub fn expecting(&self, session_id: SessionId) {
         let mut inner = self.shared.lock();
