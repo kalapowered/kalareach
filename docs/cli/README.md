@@ -87,12 +87,17 @@ output and standard error are all terminals. It is a request for a session from 
 gives its commands a terminal, such as an editor's task, a recorder or a remote login with a forced
 terminal. The session outlives the terminal that made it: `exit` in its shell or `kr close` ends it.
 
-Where one of the three is not a terminal, or `kr` runs in the background of its terminal, it starts
-nothing and exits 2 with the usage, as any line that lacks a command does; `kr --json` alone is such
-a line. That holds once the check of the installed release has passed: a failure of that check ends
-the command first, with its own status. Inside a session (`KR_SESSION` or `KR_ATTACHMENT` is set)
-and for the root account, `kr` alone starts nothing and exits 2 with one sentence that names
-`kr new`, which is not refused there.
+Where one of the three is not a terminal, `kr` alone starts nothing and exits 2 with the usage, as
+any line that lacks a command does; `kr --json` alone is such a line. On macOS and Linux, where the
+terminal answers which process group is in front, the same holds for a `kr` alone that runs in the
+background of its terminal. All of this holds once the check of the installed release has passed: a
+failure of that check ends the command first, with its own status.
+
+At a terminal, inside a session (`KR_SESSION` or `KR_ATTACHMENT` is set) and for the root account,
+`kr` alone starts nothing and exits 2 with one sentence that names `kr new`, which is not refused
+there. A window or an editor that you start from a session's shell has the session's variable too,
+so a bare `kr` there is refused in the same way. Inside a session, a bare `kr` whose input, output
+or error is not a terminal gets the usage, not that sentence.
 
 The presentation flags are mutually exclusive:
 
