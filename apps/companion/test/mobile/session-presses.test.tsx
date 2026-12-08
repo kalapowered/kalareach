@@ -47,7 +47,13 @@ interface Seen {
 async function open(
   prepare: (host: Host) => void = () => undefined,
   sessionId: string = SESSION_MAIN
-): Promise<{ host: Host; seen: Seen; person: ReturnType<typeof userEvent.setup> }> {
+): Promise<{
+  host: Host
+  seen: Seen
+  person: ReturnType<typeof userEvent.setup>
+  /** Shows another session in the same screen, as the app does: no new mount. */
+  rerender: (sessionId: string) => void
+}> {
   const host = fakeHost()
   prepare(host)
   const seen: Seen = { submitted: [], interrupted: [] }
@@ -63,14 +69,22 @@ async function open(
     }
   }
   const person = userEvent.setup()
-  render(
+  const under = (id: string) => (
     <AppProvider port={port}>
-      <OnSession sessionId={sessionId} />
+      <OnSession sessionId={id} />
     </AppProvider>
   )
+  const view = render(under(sessionId))
   if (sessionId === SESSION_MAIN) await screen.findByText('Find why the reconnect test is flaky.')
   else await screen.findByLabelText('Message this session')
-  return { host, seen, person }
+  return {
+    host,
+    seen,
+    person,
+    rerender: (next) => {
+      view.rerender(under(next))
+    }
+  }
 }
 
 const FINGER = { pointerId: 1, isPrimary: true, pointerType: 'touch', clientX: 10, clientY: 10 } as const
@@ -289,5 +303,92 @@ describe("the phone's long press on Send", () => {
     await until(() => seen.submitted.length > 0)
     expect(seen.submitted).toEqual(['ls'])
     expect(screen.queryByRole('button', { name: 'Steer' })).toBeNull()
+  })
+})
+
+const MORE = { name: 'More ways to send' }
+
+/** The one input that takes any file, in the picker of the composer. */
+function filesInput(): HTMLInputElement {
+  const group = screen.getByRole('group', { name: 'Add an attachment', hidden: true })
+  const input = [...(group.parentElement?.querySelectorAll<HTMLInputElement>('input[type="file"]') ?? [])].find(
+    (each) => each.getAttribute('accept') === '*/*'
+  )
+  if (input === undefined) throw new Error('no file input')
+  return input
+}
+
+describe("the phone's panels behind Send and Attach", () => {
+  it('stays shut when the field empties and fills again', async () => {
+    const { person } = await open()
+    const field = screen.getByLabelText('Message this session')
+    await person.type(field, 'ls')
+    await person.click(screen.getByRole('button', MORE))
+    expect(screen.queryAllByRole('group', MORE)).toHaveLength(1)
+
+    // The field empties, Stop takes the slot and the panel cannot show; a letter after it is no press.
+    await person.clear(field)
+    await person.type(field, 'x')
+    expect(screen.queryAllByRole('group', MORE)).toHaveLength(0)
+    expect(screen.getByRole('button', MORE)).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.getByRole('button', MORE)).not.toHaveAttribute('aria-haspopup')
+  })
+
+  it('does not cross into the next session', async () => {
+    // Both sessions are idle and offer Queue behind Send, so a panel could show in either.
+    const { person, rerender } = await open((host) => {
+      host.controls.records.endTurn(SESSION_MAIN)
+      host.controls.records.setCapability(SESSION_BUILD, 'agent.prompt.queue', 'qualified_available')
+    }, SESSION_BUILD)
+    await screen.findByRole('button', MORE)
+    const shows = (session: string) =>
+      screen.getByLabelText('Message this session').getAttribute('id') === `composer-${session}`
+
+    rerender(SESSION_MAIN)
+    await waitFor(() => {
+      expect(shows(SESSION_MAIN)).toBe(true)
+    })
+    await screen.findByText('Find why the reconnect test is flaky.')
+    await person.click(await screen.findByRole('button', MORE))
+    expect(screen.queryAllByRole('group', MORE)).toHaveLength(1)
+
+    rerender(SESSION_BUILD)
+    await waitFor(() => {
+      expect(shows(SESSION_BUILD)).toBe(true)
+    })
+    await act(async () => {
+      await new Promise<void>((done) => setTimeout(done, 0))
+    })
+    expect(screen.queryAllByRole('group', MORE)).toHaveLength(0)
+  })
+
+  it('puts the focus back on the control that opened the Send panel after a choice', async () => {
+    const { person } = await open()
+    await person.type(screen.getByLabelText('Message this session'), 'ls')
+    const more = screen.getByRole('button', MORE)
+    await person.click(more)
+    await person.click(screen.getByRole('button', { name: 'Steer' }))
+    expect(document.activeElement).toBe(more)
+  })
+
+  it('puts the focus on the field when a choice takes the control that opened the panel away', async () => {
+    const { person } = await open()
+    const field = screen.getByLabelText('Message this session')
+    await person.type(field, 'ls')
+    await person.click(screen.getByRole('button', MORE))
+    await person.click(screen.getByRole('button', { name: 'Queue' }))
+    // The host takes the queued text, the field empties, and Stop takes Send's place with its control.
+    await waitFor(() => {
+      expect(screen.queryByRole('button', MORE)).toBeNull()
+    })
+    expect(document.activeElement).toBe(field)
+  })
+
+  it('puts the focus on the attach control after the picker returns a file', async () => {
+    const { person } = await open()
+    const attach = screen.getByRole('button', { name: 'Attach a photo or file' })
+    await person.click(attach)
+    await person.upload(filesInput(), new File(['notes'], 'notes.txt', { type: 'text/plain' }))
+    expect(document.activeElement).toBe(attach)
   })
 })
