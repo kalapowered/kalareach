@@ -1126,14 +1126,22 @@ for (const phone of PHONES) {
   })
 }
 
-// KR-REQ-13.12, rule B: on the narrowest and shortest phone the window is low by the style file's
-// measure, so the composer has its short form with no keyboard too: the caret's line stays in the
-// field with the keyboard up and after it has gone, and the form stays the short one.
-test(`the caret's line stays in the field in the short form that a low window keeps, on ${PHONES[1].label}`, async ({
+/**
+ * The height of a window on the narrowest phone that is low by the style file's measure. The top bar and the tab bar
+ * take 162.5 points of any window, so the session is 405.5 points high in one 568 high, 11.6 over the 17 lines of
+ * 23.2 points (394.4) that the style file counts as low; in a window of 548 it is 385.5, 8.9 under.
+ */
+const LOW_WINDOW = 548
+
+// KR-REQ-13.12, rule B: on the narrowest phone a window that is low by the style file's measure gives the
+// composer its short form with no keyboard too: the caret's line stays in the field with the keyboard up and
+// after it has gone, and the form stays the short one.
+test(`the caret's line stays in the field in the short form that a low window keeps, on iOS 320 by ${String(LOW_WINDOW)}`, async ({
   page
 }) => {
   const phone = PHONES[1]
   await openSession(page, phone)
+  await page.setViewportSize({ width: phone.width, height: LOW_WINDOW })
   await expect(page.locator('.m-session')).toHaveAttribute('data-composer', 'line')
   const { field, caret } = await draftWithCaretInTheMiddle(page)
   for (let again = 0; again < 2; again += 1) {
