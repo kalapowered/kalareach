@@ -82,6 +82,7 @@ for (const surface of ['ios', 'android'] as const) {
       await field.fill('half a thought')
       // The page writes it as it goes: a reload is the application being started again.
       await page.reload()
+      await page.getByRole('tab', { name: 'Conversation' }).click()
       await expect(page.getByLabel('Message this session')).toHaveValue('half a thought')
       expect(await page.evaluate(() => window.krTestHost?.submissions)).toBe(0)
     })
