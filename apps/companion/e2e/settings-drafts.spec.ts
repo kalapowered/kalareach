@@ -196,23 +196,28 @@ const PHONE_SIZES = [
   ['largest', LARGEST]
 ] as const
 
-/** Opens the phone's Settings sync page, from the settings and Advanced, at a size and a window. */
-async function openPhoneCard(page: Page, width: number, height: number, ratio: number) {
+/**
+ * Opens the phone's Settings sync page, from the settings and Advanced, at a size and a window, with
+ * settings sync on (the drafts switch is offered only then) or off (the colour mode switch is).
+ */
+async function openPhoneCard(page: Page, width: number, height: number, ratio: number, sync: 'on' | 'off' = 'on') {
   await withTextScale(page, ratio)
   await withWideFace(page)
   await page.setViewportSize({ width, height })
   await page.goto('/harness.html?surface=ios')
   await page.waitForSelector('.m-shell')
-  // The drafts switch is offered only once settings sync is on.
-  await page.evaluate(() => {
-    window.krTestHost?.settings.change({ sync: { state: 'on', kept_at: 'reach.kala.to' } })
-  })
+  if (sync === 'on') {
+    await page.evaluate(() => {
+      window.krTestHost?.settings.change({ sync: { state: 'on', kept_at: 'reach.kala.to' } })
+    })
+  }
   await page.getByRole('button', { name: 'Settings' }).click()
   await page.getByTestId('settings-advanced').click()
   await page.getByTestId('settings-advanced-settings-sync').click()
   const card = page.getByTestId('settings-sync-page')
-  await expect(card.getByTestId('drafts-sync')).toBeVisible()
-  await card.getByTestId('drafts-sync').scrollIntoViewIfNeeded()
+  const row = card.getByTestId(sync === 'on' ? 'drafts-sync' : 'settings-sync-colour')
+  await expect(row).toBeVisible()
+  await row.scrollIntoViewIfNeeded()
   return card
 }
 
@@ -271,6 +276,18 @@ for (const [width, height] of PHONE_WINDOWS) {
       const held = Math.ceil((await card.boundingBox())?.height ?? 0)
       await page.setViewportSize({ width, height: height + held })
       await card.screenshot({ path: shot(`phone-${size}-${String(width)}`) })
+    })
+  }
+}
+
+// KR-REQ-13.19, KR-REQ-20.13: the colour mode row, drawn while settings sync is off, keeps its words
+// whole beside its switch or above it, and nothing runs past the page.
+for (const [width, height] of PHONE_WINDOWS) {
+  for (const [size, ratio] of PHONE_SIZES) {
+    test(`keeps the colour mode row whole at the ${size} text size, ${width} px wide`, async ({ page }) => {
+      await openPhoneCard(page, width, height, ratio, 'off')
+      expect.soft(await brokenWords(page, '[data-testid="settings-sync-colour"]'), 'words cut in two').toEqual([])
+      expect.soft(await overrunning(page, '[data-testid="settings-sync-colour"]')).toEqual([])
     })
   }
 }
