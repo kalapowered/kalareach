@@ -95,10 +95,10 @@ The guided form has no `--json`. A script runs the plain commands, each with `--
 | Code | Meaning |
 | --- | --- |
 | 0 | A device was paired: the host committed the pairing, whether this run or an earlier one issued the invitation. A line that could not be written afterwards does not change it |
-| 1 | The run could not finish, and its words say which: the host could not say whether a device was paired (it may be), an invitation still stands after a withdrawal failed, an earlier invitation's state is not known, or a note or the terminal failed |
+| 1 | The run could not finish, and its words say which: the host could not say whether a device was paired (it may be), an invitation still stands after a withdrawal failed, an earlier invitation's state is not known, or a note failed |
 | 2 | `--json` was given |
 | 3 | The host did not answer in time, or the connection to it failed: nothing was confirmed by this call, the invitation stays open and noted, and the next run ends it |
-| 6 | No terminal, as for the plain commands |
+| 6 | No terminal, as for the plain commands, or the terminal failed during the run (a device could not be shown, or a question could not be asked or its answer read): the device was not confirmed, the invitation may stay open and noted, and the next `kr pair` reads it |
 | 8 | A refusal before a pairing: the run is inside a session, another guided run works here, the host already offers an invitation, the host refused a step, or the person typed a no, as for the plain commands |
 | 10 | The pairing was cancelled: the invitation was withdrawn, or the device was denied, and nothing was paired |
 | 11 | The person did not ask for a new invitation: the invitation ended, or an earlier run's invitation was left open or has ended |
@@ -106,4 +106,5 @@ The guided form has no `--json`. A script runs the plain commands, each with `--
 
 A program that starts `kr pair` as a child with all three streams inherited reads only its exit
 status: 0 means a device is paired, 10 and 11 mean none is, and the other codes name a refusal
-before a pairing (6, 8, 2), a host that did not answer (3), or an outcome that is not known (1).
+before a pairing (6, 8, 2), a terminal that failed during the run (6), a host that did not answer
+(3), or an outcome that is not known (1).

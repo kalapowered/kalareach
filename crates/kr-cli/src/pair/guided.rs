@@ -14,8 +14,10 @@
 //! committed, said in one line, and a line that could not be written afterwards does not change
 //! it. 10 is an invitation that was withdrawn or a device that was denied, and 11 an invitation
 //! that ended and was not renewed. A refusal by a guard keeps the exit code that the plain
-//! subcommands give for it (6 without a terminal, 8 inside a session). When the host's word on how
-//! the pairing ended cannot be had, the run ends with 1 and says so: the device may be paired.
+//! subcommands give for it (6 without a terminal, 8 inside a session). A terminal that fails during
+//! the run ends it with 6 as well, and leaves the invitation open and noted. When the host's word
+//! on how the pairing ended cannot be had, the run ends with 1 and says so: the device may be
+//! paired.
 
 use std::fs::TryLockError;
 use std::io::IsTerminal as _;
