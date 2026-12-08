@@ -12606,19 +12606,21 @@ async fn no_file_of_a_state_root_goes_unnamed() {
         let port = listener.local_addr().expect("its address").port();
         format!("http://127.0.0.1:{port}/tester/latest.json")
     };
-    let said = std::thread::scope(|scope| {
-        scope
-            .spawn(|| {
-                kr_cli::update_notice::run_described(
-                    host.tree.paths(),
-                    &refused,
-                    (true, true),
-                    1_000,
-                )
-            })
-            .join()
-            .expect("the notice ran")
+    // The notice runs on a thread of its own, so that a run that does not end fails the case and
+    // does not hang it.
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let notice_paths = host.tree.paths().clone();
+    std::thread::spawn(move || {
+        let _ = sender.send(kr_cli::update_notice::run_described(
+            &notice_paths,
+            &refused,
+            (true, true),
+            1_000,
+        ));
     });
+    let said = receiver.recv_timeout(Duration::from_secs(20)).expect(
+        "no_file_of_a_state_root_goes_unnamed: the notice's run did not end inside 20 seconds",
+    );
     assert_eq!(said, 0, "a read that nothing answers says nothing");
     let notice = root.join("update-notice");
     for file in ["told", "last.json", "last.lock"] {
