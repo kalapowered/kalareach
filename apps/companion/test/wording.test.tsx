@@ -27,10 +27,10 @@ describe('Wording', () => {
   })
 
   it('names the account as a word where the address is known, and as no word where it is not', () => {
-    const known = describeAccount({ state: 'signed_in', email: 'sam@example.com' } as never)
+    const known = describeAccount({ state: 'signed_in', email: 'sam@example.com' } as never, 'computer')
     expect(words(known)).toEqual(['sam@example.com'])
     expect(wordingText(known)).toBe('Signed in as sam@example.com.')
-    expect(words(describeAccount({ state: 'signed_in', email: null } as never))).toEqual([])
+    expect(words(describeAccount({ state: 'signed_in', email: null } as never, 'computer'))).toEqual([])
   })
 
   it('names the address a deletion code went to as a word, sent or maybe sent', () => {
