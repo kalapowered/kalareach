@@ -12,6 +12,7 @@ use std::sync::{Condvar, Mutex};
 use kr_protocol::identity::{BootIdentity, BootIdentitySource};
 use kr_protocol::scalars::{Bytes, Uuid};
 
+use super::folder::mounted_answer;
 use super::record::FILE_LIMIT;
 use super::*;
 
@@ -109,7 +110,7 @@ impl Gate {
 #[derive(Default)]
 struct FakeProbe {
     looks: Mutex<BTreeMap<String, Look>>,
-    mounted: Mutex<Option<BTreeSet<String>>>,
+    mounted: Mutex<Option<kr_ipc::volume::Mounted>>,
     gate: Mutex<Option<Arc<Gate>>>,
 }
 
@@ -121,9 +122,19 @@ impl FakeProbe {
             .insert(path.to_owned(), look);
     }
 
+    /// A whole table with each volume once.
     fn mount(&self, volumes: &[&str]) {
+        self.mount_table(volumes, true);
+    }
+
+    /// A table that shows `volumes` (one volume for each name, so a name twice is two volumes) and
+    /// was read whole or not.
+    fn mount_table(&self, volumes: &[&str], whole: bool) {
+        let found = volumes
+            .iter()
+            .map(|volume| kr_ipc::volume::VolumeId::new(volume).expect("an identity"));
         *self.mounted.lock().expect("the mounts") =
-            Some(volumes.iter().map(|volume| (*volume).to_owned()).collect());
+            Some(kr_ipc::volume::Mounted::new(found, whole));
     }
 
     fn hold_looks_at(&self, gate: &Arc<Gate>) {
@@ -146,11 +157,8 @@ impl Probe for FakeProbe {
     }
 
     fn mounted(&self, volume: &str) -> Option<bool> {
-        self.mounted
-            .lock()
-            .expect("the mounts")
-            .as_ref()
-            .map(|volumes| volumes.contains(volume))
+        let table = self.mounted.lock().expect("the mounts");
+        mounted_answer(table.as_ref()?, volume)
     }
 }
 
@@ -1207,4 +1215,141 @@ fn a_drop_waits_for_a_write_the_disk_holds_then_flushes_the_newest_snapshot_and_
         "the write that was held, and the newest snapshot that the drop flushed"
     );
     assert_eq!(lists[1].entries[0].closed_at_ms, Some(700));
+}
+
+/// The identity that a volume with none of its own shows on some platforms.
+const NIL_VOLUME: &str = "00000000-0000-0000-0000-000000000000";
+
+#[tokio::test]
+async fn an_identity_of_all_zeros_reads_as_no_identity() {
+    let (probe, clock) = (Arc::new(FakeProbe::default()), TestClock::at(1_000));
+    let directory = tempfile::tempdir().expect("a directory");
+    let restore = Arc::new(Restore::open(
+        directory.path().join(RESTORE_FILE),
+        seams(&probe, &clock),
+    ));
+    probe.mount(&[VOLUME_A]);
+    probe.put("/work", present("/work", 5, NIL_VOLUME, 7));
+    probe.put("/real", present("/real", 5, VOLUME_A, 8));
+    restore.created(session(1), Some("/work"));
+    restore.created(session(2), Some("/real"));
+    settled(&restore);
+    let listed = entries(&restore);
+    assert_eq!(
+        listed[0].folder,
+        Some(Folder {
+            path: "/work".to_owned(),
+            volume: None,
+            file_id: Some(7)
+        }),
+        "an identity of all zeros is not kept: the entry says the volume is unknown"
+    );
+    assert_eq!(
+        listed[1].folder,
+        Some(saved("/real", VOLUME_A, 8)),
+        "control: a real identity is kept"
+    );
+
+    // A saved folder that names the all-zero identity, and a volume under the path that shows it,
+    // is not the same folder: neither is an identity.
+    let answers = restore
+        .check(
+            &[asked(3, Some(saved("/work", NIL_VOLUME, 7)), false)],
+            true,
+            Duration::from_secs(5),
+        )
+        .await;
+    assert_eq!(answers, vec![(session(3), Answer::CannotCheck)]);
+    probe.put("/gone", Look::Missing);
+    let answers = restore
+        .check(
+            &[asked(4, Some(saved("/gone", NIL_VOLUME, 7)), false)],
+            true,
+            Duration::from_secs(5),
+        )
+        .await;
+    assert_eq!(
+        answers,
+        vec![(session(4), Answer::CannotCheck)],
+        "an all-zero identity is not 'not there yet' either"
+    );
+}
+
+#[tokio::test]
+async fn an_identity_that_two_mounted_volumes_show_answers_cannot_check() {
+    let (probe, clock) = (Arc::new(FakeProbe::default()), TestClock::at(1_000));
+    let directory = tempfile::tempdir().expect("a directory");
+    let restore = Restore::open(directory.path().join(RESTORE_FILE), seams(&probe, &clock));
+    probe.put("/work", present("/work", 5, VOLUME_A, 7));
+    probe.put("/gone", Look::Missing);
+    let (here, missing) = (
+        asked(1, Some(saved("/work", VOLUME_A, 7)), false),
+        asked(2, Some(saved("/gone", VOLUME_A, 7)), false),
+    );
+
+    probe.mount_table(&[VOLUME_A, INTERNAL], true);
+    let answers = restore
+        .check(
+            &[here.clone(), missing.clone()],
+            true,
+            Duration::from_secs(5),
+        )
+        .await;
+    assert_eq!(
+        answers,
+        vec![(session(1), Answer::Same), (session(2), Answer::Gone)],
+        "control: one volume shows the identity"
+    );
+
+    // A disk was cloned: two mounted volumes show the identity, and it tells neither from the other.
+    probe.mount_table(&[VOLUME_A, VOLUME_A], true);
+    let answers = restore
+        .check(&[here, missing], true, Duration::from_secs(5))
+        .await;
+    assert_eq!(
+        answers,
+        vec![
+            (session(1), Answer::CannotCheck),
+            (session(2), Answer::CannotCheck)
+        ],
+        "two volumes with one identity are not 'the same', and not 'gone' either"
+    );
+}
+
+#[tokio::test]
+async fn a_table_of_mounts_that_was_cut_never_proves_that_a_volume_is_absent() {
+    let (probe, clock) = (Arc::new(FakeProbe::default()), TestClock::at(1_000));
+    let directory = tempfile::tempdir().expect("a directory");
+    let restore = Restore::open(directory.path().join(RESTORE_FILE), seams(&probe, &clock));
+    probe.put("/ext/proj", Look::Missing);
+    let saved_on_ext = asked(1, Some(saved("/ext/proj", EXTERNAL, 9)), false);
+
+    probe.mount_table(&[INTERNAL], true);
+    let answers = restore
+        .check(
+            std::slice::from_ref(&saved_on_ext),
+            true,
+            Duration::from_secs(5),
+        )
+        .await;
+    assert_eq!(
+        answers,
+        vec![(session(1), Answer::NotThereYet)],
+        "control: a whole table that does not show the volume says it is not there yet"
+    );
+
+    probe.mount_table(&[INTERNAL], false);
+    let answers = restore
+        .check(&[saved_on_ext], true, Duration::from_secs(5))
+        .await;
+    assert_eq!(
+        answers,
+        vec![(session(1), Answer::CannotCheck)],
+        "a table that was cut or read in part proves nothing of what is not on it"
+    );
+    assert_eq!(
+        probe.mounted(INTERNAL),
+        Some(true),
+        "and what the cut table shows is still there"
+    );
 }

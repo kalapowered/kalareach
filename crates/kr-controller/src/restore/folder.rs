@@ -42,7 +42,8 @@ pub trait Probe: Send + Sync + 'static {
     /// Looks at a path.
     fn look(&self, path: &Path) -> Look;
 
-    /// Whether a volume of this identity is mounted now, or nothing where that cannot be told.
+    /// Whether a volume of this identity is mounted now, or nothing where that cannot be told: the
+    /// table of mounts could not be read whole, or two mounted volumes show the identity.
     fn mounted(&self, volume: &str) -> Option<bool>;
 }
 
@@ -79,9 +80,21 @@ impl Probe for SystemProbe {
     }
 
     fn mounted(&self, volume: &str) -> Option<bool> {
-        kr_ipc::volume::mounted_volumes()
-            .ok()
-            .map(|mounted| mounted.iter().any(|mounted| mounted.as_str() == volume))
+        let mounted = kr_ipc::volume::mounted_volumes().ok()?;
+        mounted_answer(&mounted, volume)
+    }
+}
+
+/// What a table of mounts says of one volume: yes where exactly one volume shows the identity, no
+/// only where the whole table was read and none shows it, and nothing otherwise. Two volumes that
+/// show one identity (a disk that was cloned) cannot be told apart by it, and a table that was cut
+/// or read in part proves nothing of what is not on it.
+#[must_use]
+pub fn mounted_answer(mounted: &kr_ipc::volume::Mounted, volume: &str) -> Option<bool> {
+    match mounted.shown(volume) {
+        0 => mounted.is_whole().then_some(false),
+        1 => Some(true),
+        _ => None,
     }
 }
 
@@ -102,9 +115,15 @@ fn numbers(_metadata: &std::fs::Metadata) -> (u64, Option<u64>) {
 #[must_use]
 pub fn identity_of(look: &Look) -> (Option<String>, Option<u64>) {
     match look {
+        // An identity of all zeros is none: the volume carries nothing that tells it from another.
         Look::Present {
             volume, file_id, ..
-        } => (volume.clone(), *file_id),
+        } => (
+            volume
+                .clone()
+                .filter(|volume| kr_ipc::volume::VolumeId::new(volume).is_some()),
+            *file_id,
+        ),
         Look::Missing | Look::Unreadable => (None, None),
     }
 }
@@ -139,7 +158,11 @@ pub struct Asked {
 /// Compares one saved folder with what the file system says now.
 #[must_use]
 pub fn answer_for(probe: &dyn Probe, saved: &Folder) -> Answer {
-    let (Some(volume), Some(file_id)) = (saved.volume.as_deref(), saved.file_id) else {
+    let saved_volume = saved
+        .volume
+        .as_deref()
+        .filter(|volume| kr_ipc::volume::VolumeId::new(volume).is_some());
+    let (Some(volume), Some(file_id)) = (saved_volume, saved.file_id) else {
         return Answer::CannotCheck;
     };
     let look = probe.look(Path::new(&saved.path));
@@ -156,6 +179,12 @@ pub fn answer_for(probe: &dyn Probe, saved: &Folder) -> Answer {
                 return Answer::CannotCheck;
             };
             if found_volume == volume {
+                // The same identity on the path is the same volume only where one mounted volume
+                // shows it: two that do cannot be told apart, and neither can a table that proves
+                // nothing.
+                if probe.mounted(volume) != Some(true) {
+                    return Answer::CannotCheck;
+                }
                 if found_id == file_id && real == Path::new(&saved.path) {
                     Answer::Same
                 } else {

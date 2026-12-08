@@ -9,7 +9,7 @@
 //! Both reads call into the file system and can wait as long as a mount that has stopped
 //! answering. A caller that cannot wait runs them on a thread of its own that it may leave behind.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
 
@@ -22,7 +22,9 @@ pub struct VolumeId(String);
 
 impl VolumeId {
     /// Makes an identity from the text a platform gives, or nothing when the text is empty, too
-    /// long, or holds anything but hexadecimal digits and hyphens.
+    /// long, holds anything but hexadecimal digits and hyphens, or is all zeros: a volume that
+    /// carries no identity of its own reads as all zeros on some platforms, and an identity that
+    /// every such volume shows tells one from another by nothing.
     #[must_use]
     pub fn new(text: &str) -> Option<Self> {
         let text = text.trim().to_ascii_lowercase();
@@ -30,7 +32,10 @@ impl VolumeId {
             && text.len() <= LONGEST
             && text
                 .bytes()
-                .all(|byte| byte.is_ascii_hexdigit() || byte == b'-');
+                .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
+            && text
+                .bytes()
+                .any(|byte| byte.is_ascii_hexdigit() && byte != b'0');
         usable.then_some(Self(text))
     }
 
@@ -51,23 +56,60 @@ pub fn volume_of(path: &Path) -> io::Result<VolumeId> {
     platform::volume_of(path)
 }
 
+/// The volumes mounted now, as far as the platform's table of mounts told.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Mounted {
+    /// How many different volumes show each identity: one, unless a disk was cloned.
+    shown: BTreeMap<VolumeId, usize>,
+    /// Whether the table was read whole. A table that was cut at its limit, or read in part, proves
+    /// nothing of what is not on it.
+    whole: bool,
+}
+
+impl Mounted {
+    /// The volumes `found`, one identity for each different volume, from a table that was read
+    /// whole or not.
+    #[must_use]
+    pub fn new(found: impl IntoIterator<Item = VolumeId>, whole: bool) -> Self {
+        let mut shown = BTreeMap::new();
+        for identity in found {
+            *shown.entry(identity).or_insert(0) += 1;
+        }
+        Self { shown, whole }
+    }
+
+    /// How many different volumes show the identity `volume`.
+    #[must_use]
+    pub fn shown(&self, volume: &str) -> usize {
+        VolumeId::new(volume)
+            .and_then(|identity| self.shown.get(&identity).copied())
+            .unwrap_or(0)
+    }
+
+    /// Whether the table was read whole.
+    #[must_use]
+    pub const fn is_whole(&self) -> bool {
+        self.whole
+    }
+}
+
 /// Reads the identities of the volumes mounted now, as far as this platform can tell.
 ///
 /// # Errors
 ///
 /// Returns an error when the platform's list of mounts cannot be read.
-pub fn mounted_volumes() -> io::Result<BTreeSet<VolumeId>> {
+pub fn mounted_volumes() -> io::Result<Mounted> {
     platform::mounted_volumes()
 }
 
 #[cfg(target_os = "linux")]
 mod platform {
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeMap;
     use std::io::{self, Read as _};
     use std::os::unix::fs::MetadataExt as _;
     use std::path::{Path, PathBuf};
 
-    use super::VolumeId;
+    use super::{Mounted, VolumeId};
 
     /// The kernel's table of mounts, for this process.
     const MOUNTS: &str = "/proc/self/mountinfo";
@@ -98,12 +140,17 @@ mod platform {
             .collect()
     }
 
-    fn read_mounts() -> io::Result<Vec<Mount>> {
+    /// The mounts of the kernel's table, and whether the table was read whole: one that reached
+    /// the limit was cut, and one with a line that this module cannot read was read in part.
+    fn read_mounts() -> io::Result<(Vec<Mount>, bool)> {
         let mut text = String::new();
         std::fs::File::open(MOUNTS)?
             .take(MOUNTS_LIMIT)
             .read_to_string(&mut text)?;
-        Ok(parse_mounts(&text))
+        let mounts = parse_mounts(&text);
+        let lines = text.lines().filter(|line| !line.trim().is_empty()).count();
+        let whole = text.len() as u64 != MOUNTS_LIMIT && mounts.len() == lines;
+        Ok((mounts, whole))
     }
 
     /// The identity of each device that a file system's UUID names, by the device's own path.
@@ -131,7 +178,7 @@ mod platform {
     pub(super) fn volume_of(path: &Path) -> io::Result<VolumeId> {
         let number = std::fs::metadata(path)?.dev();
         let device = (rustix::fs::major(number), rustix::fs::minor(number));
-        let mounts = read_mounts()?;
+        let (mounts, _) = read_mounts()?;
         let Some(mount) = mounts.iter().find(|mount| mount.device == device) else {
             return Err(unknown());
         };
@@ -139,17 +186,20 @@ mod platform {
         by_device()?.remove(&backing).ok_or_else(unknown)
     }
 
-    pub(super) fn mounted_volumes() -> io::Result<BTreeSet<VolumeId>> {
+    pub(super) fn mounted_volumes() -> io::Result<Mounted> {
         let named = by_device()?;
-        let mut mounted = BTreeSet::new();
-        for mount in read_mounts()? {
+        let (mounts, whole) = read_mounts()?;
+        // One volume for each different device behind a mount: a device that is mounted twice (a
+        // bind mount, or a file system with subvolumes) is one volume.
+        let mut volumes = BTreeMap::new();
+        for mount in mounts {
             if let Ok(backing) = std::fs::canonicalize(&mount.source)
                 && let Some(identity) = named.get(&backing)
             {
-                mounted.insert(identity.clone());
+                volumes.insert(backing, identity.clone());
             }
         }
-        Ok(mounted)
+        Ok(Mounted::new(volumes.into_values(), whole))
     }
 
     #[cfg(test)]
@@ -186,13 +236,12 @@ mod platform {
                   no safe interface offers"
     )]
 
-    use std::collections::BTreeSet;
     use std::ffi::{CStr, CString};
     use std::io;
     use std::os::unix::ffi::OsStrExt as _;
     use std::path::Path;
 
-    use super::VolumeId;
+    use super::{Mounted, VolumeId};
 
     /// What `getattrlist` returns for the volume's UUID: its own length, then the sixteen bytes.
     #[repr(C)]
@@ -242,7 +291,7 @@ mod platform {
         VolumeId::new(&text).ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))
     }
 
-    pub(super) fn mounted_volumes() -> io::Result<BTreeSet<VolumeId>> {
+    pub(super) fn mounted_volumes() -> io::Result<Mounted> {
         // SAFETY: a null buffer with a zero size asks only for the number of mounts.
         let count = unsafe { libc::getfsstat(std::ptr::null_mut(), 0, libc::MNT_NOWAIT) };
         let count = usize::try_from(count).map_err(|_| io::Error::last_os_error())?;
@@ -255,26 +304,26 @@ mod platform {
         // which the call fills and never writes past.
         let filled = unsafe { libc::getfsstat(mounts.as_mut_ptr(), size, libc::MNT_NOWAIT) };
         let filled = usize::try_from(filled).map_err(|_| io::Error::last_os_error())?;
-        let mut volumes = BTreeSet::new();
+        let mut volumes = Vec::new();
         for mount in mounts.iter().take(filled) {
             // SAFETY: the name is a terminated string inside the entry, which the call filled.
             let name = unsafe { CStr::from_ptr(mount.f_mntonname.as_ptr()) };
             if let Ok(identity) = volume_of(Path::new(std::ffi::OsStr::from_bytes(name.to_bytes())))
             {
-                volumes.insert(identity);
+                volumes.push(identity);
             }
         }
-        Ok(volumes)
+        // Each mount is one volume here.
+        Ok(Mounted::new(volumes, true))
     }
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 mod platform {
-    use std::collections::BTreeSet;
     use std::io;
     use std::path::Path;
 
-    use super::VolumeId;
+    use super::{Mounted, VolumeId};
 
     fn unsupported() -> io::Error {
         io::Error::new(
@@ -287,7 +336,7 @@ mod platform {
         Err(unsupported())
     }
 
-    pub(super) fn mounted_volumes() -> io::Result<BTreeSet<VolumeId>> {
+    pub(super) fn mounted_volumes() -> io::Result<Mounted> {
         Err(unsupported())
     }
 }
@@ -305,5 +354,29 @@ mod tests {
         assert!(VolumeId::new("").is_none());
         assert!(VolumeId::new("not a uuid").is_none());
         assert!(VolumeId::new(&"a".repeat(65)).is_none());
+    }
+
+    #[test]
+    fn an_identity_of_all_zeros_is_no_identity() {
+        assert!(VolumeId::new("00000000-0000-0000-0000-000000000000").is_none());
+        assert!(VolumeId::new("0000-0000").is_none());
+        assert!(VolumeId::new("0").is_none());
+        assert!(
+            VolumeId::new("00000000-0000-0000-0000-000000000001").is_some(),
+            "control: an identity with one digit that is not zero is one"
+        );
+    }
+
+    #[test]
+    fn a_table_counts_the_volumes_that_show_an_identity_and_says_if_it_was_whole() {
+        let a = "5c1f0a52-9b1e-4a77-8d2f-0c3d5e6f7a81";
+        let b = "7e4a1c99-3d08-4b26-a5f7-9c0e2d8b6a14";
+        let found = |text: &str| VolumeId::new(text).expect("an identity");
+        let mounted = super::Mounted::new([found(a), found(a), found(b)], false);
+        assert_eq!(mounted.shown(a), 2, "two volumes show it");
+        assert_eq!(mounted.shown(b), 1);
+        assert_eq!(mounted.shown("0b9d3e11-7a2c-4f5e-9c10-2e8a6b4d1f03"), 0);
+        assert!(!mounted.is_whole(), "a table that was cut says so");
+        assert!(super::Mounted::new([found(a)], true).is_whole());
     }
 }

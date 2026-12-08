@@ -57,6 +57,13 @@ Comparing an entry with the folder as it is now gives one of five answers:
 | replaced | The path holds another folder. |
 | cannot check | A part of the identity is unknown, or the answer did not come in time. |
 
+"The same" never rests on weak evidence. An identity of all zeros reads as no identity. An identity
+that two mounted volumes show (a disk that was cloned) answers "cannot check" while both are
+mounted, and so does a table of mounts that was cut at its limit or read in part, which never
+proves that a volume is absent. Two limits stay that no code can close: a cloned disk that is
+mounted alone has the identity of the original, and a file system can give a folder's number again
+to another folder at the same path.
+
 A set of checks runs under one time limit. A folder on a mount that has stopped answering holds one
 thread until the mount answers; the number of such threads is bounded, and a check that cannot get
 one answers "cannot check".
