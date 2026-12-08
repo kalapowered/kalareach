@@ -87,7 +87,7 @@ const CODEX_EVENTS: &[(&str, u32)] = &[
 /// What the person does after an installation wrote or changed Codex's hook elements: Codex runs a
 /// new or changed hook only after the person trusts it. It is a thing to do and not a gap of the
 /// installation: the trust is Codex's own record, and this host does not read it.
-const CODEX_TRUST: &str = "Codex runs new or changed hooks only after you trust them: start \
+pub const CODEX_TRUST: &str = "Codex runs new or changed hooks only after you trust them: start \
                            Codex once and choose 'Trust all and continue' (or review them first) at \
                            'Hooks need review'; a later change of the hook line asks for that trust \
                            again";
