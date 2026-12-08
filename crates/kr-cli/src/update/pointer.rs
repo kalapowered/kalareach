@@ -881,6 +881,8 @@ mod tests {
     /// no place, or from another one, fails it and stops the release. The release form has the
     /// same expression for the built-in value, and no case runs it. A build with no value has
     /// nothing to check, and a run that gives no expected address checks the built-in value alone.
+    /// A build that holds no value, run with no expected address, says on a line that the report
+    /// reads as a skip that it checked nothing.
     #[test]
     fn the_address_this_build_holds_makes_a_place_to_read_from() {
         if let Some(address) = BUILT_IN_ADDRESS {
@@ -892,7 +894,15 @@ mod tests {
         }
         let expected = match std::env::var(EXPECTED_ADDRESS) {
             Ok(expected) => expected,
-            Err(std::env::VarError::NotPresent) => return,
+            Err(std::env::VarError::NotPresent) => {
+                if BUILT_IN_ADDRESS.is_none() {
+                    println!(
+                        "the_address_this_build_holds_makes_a_place_to_read_from: skipped, because \
+                         this build holds no address and no expected address was given"
+                    );
+                }
+                return;
+            }
             Err(std::env::VarError::NotUnicode(_)) => panic!("{EXPECTED_ADDRESS} is not text"),
         };
         // A debug build reads these two before the address it was built with, so a place that
