@@ -1548,12 +1548,19 @@ mod tests {
                 .expect("done");
             file
         };
-        let words = |archive: &Path, limits: &Limits| {
-            let staging = directory.path().join("staging");
+        // The unpacker writes into an owner-only directory and refuses one that is wider.
+        let staged = |name: &str| {
+            let staging = directory.path().join(name);
             let _ = std::fs::remove_dir_all(&staging);
-            std::fs::create_dir_all(&staging).expect("staging");
-            let refused = unpack_within(archive, &staging, limits).expect_err("refused");
-            kr_client::shown::Said::said(&refused).to_string()
+            kr_ipc::paths::create_private_tree(&staging, &staging).expect("an owner-only staging");
+            staging
+        };
+        let words = |archive: &Path, limits: &Limits| {
+            let outcome = unpack_within(archive, &staged("staging"), limits);
+            assert!(outcome.is_err(), "the archive is refused");
+            outcome.err().map_or_else(String::new, |refused| {
+                kr_client::shown::Said::said(&refused).to_string()
+            })
         };
         let small = Limits {
             entries: 3,
@@ -1565,11 +1572,13 @@ mod tests {
         };
 
         let ok = pack(&[("r/a", b"12345"), ("r/b", b"12")]);
-        let staging = directory.path().join("ok");
-        std::fs::create_dir_all(&staging).expect("staging");
+        let unpacked = unpack_within(&ok, &staged("ok"), &small);
         assert!(
-            unpack_within(&ok, &staging, &small).is_ok(),
-            "an archive inside every bound unpacks"
+            unpacked.is_ok(),
+            "an archive inside every bound unpacks: {}",
+            unpacked.err().map_or_else(String::new, |refused| {
+                kr_client::shown::Said::said(&refused).to_string()
+            })
         );
 
         let many = pack(&[("r/a", b""), ("r/b", b""), ("r/c", b""), ("r/d", b"")]);
