@@ -15,20 +15,21 @@ else, and these checks hold every step of that:
     information, query or fragment, no white space and no control character, is at most 200
     characters long and ends in `/latest.json`, and the line has its line end.
   * `check-install-script`: the install script's one site constant is exactly that address.
-  * `check`: the built program holds the address. Two readings must agree. The first is the
-    compiler's own record: the `# env-dep:KR_TESTER_POINTER_ADDRESS=` line that rustc writes into the
-    dependency record (`*.d`) of the crate that read the variable, in the build that made the program
-    (`--record-dir`, the `deps` folder of the build's target folder). It is the exact value the
-    compiler took in, and the check refuses where no record says it, where two lines say it, and where
-    the value is not the file's address. `--built-after FILE` holds the program and the record to be
-    newer than FILE, which the build step writes before it builds, so that a record that a cache
-    restored is refused. The second is the program's bytes: the address occurs in them, every
-    occurrence of the address's scheme and host followed by its folder (`https://host/tester/`) is
-    the address itself, and no white space, control or quote byte follows an occurrence directly (a
-    NUL may: it is the padding between constants). A byte bound alone cannot be the test: a Rust string
-    constant has no terminator and a linker lays constants one after another, so the bytes beside the
-    address are its neighbours' and may be any bytes, and a longer address inside one constant is the
-    same bytes as the address followed by a neighbour. Only the compiler's record tells them apart.
+  * `check`: the built program holds the address. Three things decide it, and each proves one thing.
+    (a) The compiler's own record: the `# env-dep:KR_TESTER_POINTER_ADDRESS=` line that rustc writes
+    into the dependency record (`*.d`) of the crate that read the variable, in the build that made the
+    program (`--record-dir`, the `deps` folder of the build's target folder), holds exactly the file's
+    address, the whole value compared as text. A longer value, another value, two lines or none is
+    refused. This proves what value the compiler took in; it does not prove which bytes of the program
+    `kr` reads. (b) The record and the program are of this build step: both are newer than the file
+    that `--built-after` names, which the build step writes into a new, empty target folder before it
+    builds. This proves that neither is a leftover or came from a cache; it does not prove that the
+    build step used the file's address, which (a) does. (c) The address occurs in the program's bytes.
+    This proves that the value reached the program; it does not prove that `kr` reads that copy. The
+    bytes beside the address are not tested: a Rust string constant has no terminator, and the linker
+    lays constants one after another in an order that differs by target, so what stands beside a
+    copy is the neighbour's. The library case `the_address_this_build_holds_makes_a_place_to_read_from`
+    of `kr-cli` is the test of what the program does with the value.
   * `check --none`: a build that must hold no pointer. No record line has a value, and the program
     holds no text that begins with the address's scheme, host and folder.
 
@@ -51,8 +52,6 @@ LONGEST_ADDRESS = 200
 ADDRESS_END = "/latest.json"
 LARGEST_RECORD = 16 * 1024 * 1024
 LARGEST_SCRIPT = 4 * 1024 * 1024
-# What may never follow the address directly: white space, a control byte or a quote. A NUL may.
-REFUSED_AFTER = bytes([*range(0x01, 0x21), 0x7F, 0x22, 0x27, 0x60])
 
 
 class Refused(Exception):
@@ -103,13 +102,6 @@ def folder_of(address):
     return address[: address.rindex("/") + 1]
 
 
-def offsets(data, needle):
-    at = data.find(needle)
-    while at >= 0:
-        yield at
-        at = data.find(needle, at + 1)
-
-
 def shown(data):
     return repr(data[:96])
 
@@ -129,22 +121,14 @@ def check_install_script(script, address):
 
 def check_bytes(data, address, none):
     needle = address.encode("ascii")
-    folder = folder_of(address).encode("ascii")
-    homes = list(offsets(data, folder))
     if none:
-        if homes:
-            raise Refused(f"the program holds text that begins {folder.decode()}: {shown(data[homes[0] : homes[0] + 96])}")
+        folder = folder_of(address).encode("ascii")
+        home = data.find(folder)
+        if home >= 0:
+            raise Refused(f"the program holds text that begins {folder.decode()}: {shown(data[home : home + 96])}")
         return
-    places = set(offsets(data, needle))
-    if not places:
+    if needle not in data:
         raise Refused(f"the program holds no copy of the address {address}")
-    for place in homes:
-        if place not in places:
-            raise Refused(f"the program holds {shown(data[place : place + 96])} where only {address} may stand")
-    for place in sorted(places):
-        after = data[place + len(needle) : place + len(needle) + 1]
-        if after and after[0] in REFUSED_AFTER:
-            raise Refused(f"the address in the program is followed by the byte 0x{after[0]:02x}")
 
 
 def modified(path):
@@ -291,7 +275,10 @@ def case_an_address_file_that_is_not_one_plain_https_line_is_refused(scratch):
 
 def case_a_program_that_holds_the_address_passes(scratch):
     address = ADDRESS.encode()
-    # The neighbours of a constant are the bytes of other constants: any may stand beside it.
+    # The neighbours of a constant are the bytes of other constants, and the linker's order of them
+    # differs by target: any byte, and any address of the same folder, may stand beside it. The
+    # compiler's record, and not these bytes, says what value the build took in.
+    beside = [address + byte + b"y" for byte in (b"\n", b" ", b"\t", b"\r", b'"', b"'", b"`", b"\x01", b"\x7f", b"/", b".bak")]
     for index, program in enumerate(
         (
             b"\x7fELF" + address + b"\x00" * 8,
@@ -299,6 +286,10 @@ def case_a_program_that_holds_the_address_passes(scratch):
             b"reach.kala.to" + address + b"kalareach-update",
             b"https://github.com/example/download" + address + b"https://github.com/example/download",
             b"a" + address + b"/" + b"b" + address + b"\x00",
+            b"x" + address + b"\x00https://reach.kala.to/tester/other.json\x00",
+            b"x" + b"https://reach.kala.to/tester/" + address + b"\x00" + address,
+            b"x" + address + b"\x00https://reach.kala.to/tester/latest.jso\x00",
+            *(b"x" + program for program in beside),
         )
     ):
         scratch_of = os.path.join(scratch, str(index))
@@ -325,25 +316,15 @@ def case_a_program_without_the_address_is_refused(scratch):
 
 
 def case_a_longer_address_or_one_inside_another_is_refused(scratch):
-    address = ADDRESS.encode()
     longer = ADDRESS + ".bak"
     inside = "https://mirror.example/" + ADDRESS
-    # What the compiler took in is not the address: the program holds what it took in.
+    # What the compiler took in is not the address: the record says so, whatever bytes the program holds.
     for name, value in (("longer", longer), ("inside", inside), ("quoted", f'"{ADDRESS}"'), ("trailing", ADDRESS + "\n")):
         program, deps, stamp = build_of(os.path.join(scratch, name), b"x" + value.encode() + b"\x00", said(value))
         refuses(lambda: check_program(program, ADDRESS, deps, stamp, False), "not the address")
-    # What follows the address directly in the program is white space, a control byte or a quote.
-    for index, after in enumerate((b"\n", b" ", b"\t", b"\r", b'"', b"'", b"`", b"\x01", b"\x7f")):
-        program, deps, stamp = build_of(os.path.join(scratch, f"after-{index}"), b"x" + address + after + b"y", said(ADDRESS))
-        refuses(lambda: check_program(program, ADDRESS, deps, stamp, False), "is followed by the byte")
-    # Another address of the same folder beside the address, or inside it.
-    for name, program in (
-        ("second", b"x" + address + b"\x00https://reach.kala.to/tester/other.json\x00"),
-        ("nested", b"x" + b"https://reach.kala.to/tester/" + address + b"\x00" + address),
-        ("shorter", b"x" + address + b"\x00https://reach.kala.to/tester/latest.jso\x00"),
-    ):
-        path, deps, stamp = build_of(os.path.join(scratch, name), program, said(ADDRESS))
-        refuses(lambda: check_program(path, ADDRESS, deps, stamp, False), "where only")
+        # Nor does the address itself in the program's bytes make it the address, with this record.
+        program, deps, stamp = build_of(os.path.join(scratch, name + "-with-bytes"), b"x" + ADDRESS.encode() + b"\x00", said(value))
+        refuses(lambda: check_program(program, ADDRESS, deps, stamp, False), "not the address")
 
 
 def case_a_record_that_is_absent_or_not_one_line_is_refused(scratch):
