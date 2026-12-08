@@ -1057,6 +1057,7 @@ mod tests {
         use crate::registry::AcceptedConfiguration;
         use crate::service::Controller;
         use crate::service::a_floor_owed_its_record::daemon;
+        use crate::service::net::tests::daemon_after_its_first_passes;
 
         const LISTED: &str = "kalareach/gemini-cli";
         const OTHER: &str = "kalareach/qoder-cli";
@@ -1100,6 +1101,42 @@ mod tests {
                 .accepted_configuration()
                 .expect("reads the copy");
             (copy.revision, copy.document)
+        }
+
+        /// What a case takes of the document's folder and of the registry's copy: the document's
+        /// bytes and the folder's names, then the copy's revision and text.
+        type Stored = ((Vec<u8>, Vec<String>), (u64, Option<String>));
+
+        /// Says which part of two snapshots differs, with the names that came or went, so that a
+        /// failure names its cause.
+        fn what_differs(before: &Stored, after: &Stored) -> String {
+            let ((document_before, names_before), copy_before) = before;
+            let ((document_after, names_after), copy_after) = after;
+            let mut parts = Vec::new();
+            if document_before != document_after {
+                parts.push(format!(
+                    "the document's bytes ({} before, {} after)",
+                    document_before.len(),
+                    document_after.len()
+                ));
+            }
+            if names_before != names_after {
+                let came: Vec<&String> = names_after
+                    .iter()
+                    .filter(|name| !names_before.contains(name))
+                    .collect();
+                let went: Vec<&String> = names_before
+                    .iter()
+                    .filter(|name| !names_after.contains(name))
+                    .collect();
+                parts.push(format!("the folder's names (came {came:?}, went {went:?})"));
+            }
+            if copy_before != copy_after {
+                parts.push(format!(
+                    "the registry's copy ({copy_before:?} before, {copy_after:?} after)"
+                ));
+            }
+            parts.join("; ")
         }
 
         fn too_large() -> Vec<u8> {
@@ -1194,10 +1231,14 @@ mod tests {
         /// the registry records of the accepted document, whatever state the document is in. The
         /// document is hand-written with its own spacing and the registry's copy differs from it, so
         /// a write-back of the canonical text or a record of the reading would show.
+        ///
+        /// The daemon starts once its first passes are over. They write the host's clock floor into
+        /// the folder that this case lists, and a write that landed between the two snapshots
+        /// would show as a change that answering did not make.
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn answering_writes_nothing() {
             let temp = kr_ipc::testing::TempHost::create();
-            let controller = daemon(&temp).await;
+            let controller = daemon_after_its_first_passes(&temp).await;
             let folder = kr_worker::config::document_path(&controller.paths)
                 .parent()
                 .expect("a folder")
@@ -1256,7 +1297,8 @@ mod tests {
                 let after = (stored(&controller), accepted_copy(&controller).await);
                 assert!(
                     before == after,
-                    "answering changed what is stored for {state}"
+                    "answering changed what is stored for {state}: {}",
+                    what_differs(&before, &after)
                 );
             }
         }
