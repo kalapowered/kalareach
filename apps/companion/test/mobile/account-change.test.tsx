@@ -234,7 +234,8 @@ describe('files picked on the phone, when the account changes before their turn'
 
       // The application keeps the first upload for its own account and gives no answer while this one
       // is signed in: the new sign-in's file is read and started all the same.
-      await person.upload(input, new File([new Uint8Array(4)], 'two.pdf', { type: 'application/pdf' }))
+      // The first pick closed the sheet and took its file field out of the page: the next pick opens it again.
+      await person.upload(anyFileInput(), new File([new Uint8Array(4)], 'two.pdf', { type: 'application/pdf' }))
       await waitFor(() => {
         expect(controls.pairedUploads.started).toHaveLength(2)
       })
@@ -261,7 +262,7 @@ describe('files picked on the phone, when the account changes before their turn'
     listed.mockImplementation(async (mark) => (await open(mark)).filter((each) => each.key !== first))
     controls.account.set(signedIn('aa'))
     expect(await screen.findByText(FILES_OF_EARLIER_SIGN_IN_REMOVED)).toBeInTheDocument()
-    await person.upload(input, new File([new Uint8Array(4)], 'two.pdf', { type: 'application/pdf' }))
+    await person.upload(anyFileInput(), new File([new Uint8Array(4)], 'two.pdf', { type: 'application/pdf' }))
     await waitFor(() => {
       expect(controls.pairedUploads.started).toHaveLength(2)
     })

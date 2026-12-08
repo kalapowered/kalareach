@@ -313,6 +313,9 @@ export function MobileSession({
   const [lowRoom, setLowRoom] = useState(false)
   // The field, and the number of lines of the draft that it does not show while it is short.
   const fieldRef = useRef<HTMLTextAreaElement | null>(null)
+  // True while the change that a letter typed in the field makes is being drawn: Send taking Stop's place
+  // for it is the person's own act, and no press waits for it (a draft that arrives from elsewhere does).
+  const typedHere = useRef(false)
   const [fit, setFit] = useState<{ readonly lines: number } | null>(null)
   const sessionRef = useRef<HTMLDivElement | null>(null)
   // Where the focus goes as one of the composer's sheets closes when the control that opened it has
@@ -1268,6 +1271,10 @@ export function MobileSession({
       // while it shows. A textbox takes no aria-expanded: the status above the list says it opened.
       aria-controls={listing ? slashListId : undefined}
       onChange={(event) => {
+        typedHere.current = true
+        setTimeout(() => {
+          typedHere.current = false
+        }, 0)
         typeInto(event.target.value)
         setSlashOpen(event.target.value.startsWith('/'))
       }}
@@ -2012,6 +2019,7 @@ export function MobileSession({
                   target={target}
                   leaveField={leaveField}
                   onPress={guard.pressed}
+                  typedHere={typedHere}
                   focusWhenGone={focusAfterSheet}
                 />
                 </div>
