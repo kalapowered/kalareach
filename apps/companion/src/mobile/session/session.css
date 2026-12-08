@@ -123,6 +123,11 @@
   padding-block-start: 0;
 }
 
+/* The reason beside the switch gives its line up while a keyboard is up; the switch's description still holds it. */
+.m-session[data-keyboard][data-pane='terminal'] .ms-control-reason {
+  display: none;
+}
+
 .m-session[data-keyboard][data-pane='terminal'] .ms-view-back {
   display: inline-grid;
 }
