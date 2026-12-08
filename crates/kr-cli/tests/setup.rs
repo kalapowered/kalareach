@@ -3452,10 +3452,19 @@ fn closing_words_of_each_run() -> BTreeMap<String, Vec<String>> {
             Some(status) => break status,
             None if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
             None => {
-                // This case's own child, not collected yet.
-                let _ = child.kill();
-                let _ = child.wait();
-                panic!("the observer did not end within its bound");
+                // This case's own child, not collected yet. A kill that fails is said, and the wait
+                // for the child to be gone has a bound of its own.
+                let killed = child.kill();
+                let gone = (0..200).any(|_| {
+                    let ended = matches!(child.try_wait(), Ok(Some(_)));
+                    if !ended {
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    ended
+                });
+                panic!(
+                    "the observer did not end within its bound (kill: {killed:?}, gone: {gone})"
+                );
             }
         }
     };
