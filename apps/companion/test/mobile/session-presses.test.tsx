@@ -27,6 +27,8 @@ const SESSION_MAIN = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 const SESSION_BUILD = '8a7b6c50-22bb-4c3d-8e4f-000000000102'
 // A share under which the main session is opened again: the same session, a new opening.
 const GRANT = '5d0e2a40-77aa-4b2c-9d3e-000000000901'
+// The most that a case waits for a sheet's leave to end, which gives the focus back.
+const LEAVE_MS = 3000
 
 type Host = ReturnType<typeof fakeHost>
 
@@ -646,14 +648,20 @@ describe("the phone's panels behind Send and Attach", () => {
     const field = screen.getByLabelText('Message this session')
     await person.type(field, 'ls')
     await person.click(screen.getByRole('button', MORE))
-    expect(screen.queryAllByRole('group', MORE)).toHaveLength(1)
+    expect(screen.queryAllByRole('dialog', MORE)).toHaveLength(1)
 
-    // The field empties, Stop takes the slot and the panel cannot show; a letter after it is no press.
+    // The field empties, Stop takes the slot and the sheet cannot show; a letter after it is no press.
     await person.clear(field)
     await person.type(field, 'x')
-    expect(screen.queryAllByRole('group', MORE)).toHaveLength(0)
+    // The sheet is in the page until its leave has ended, and then it is gone and stays gone.
+    await waitFor(
+      () => {
+        expect(screen.queryAllByRole('dialog', MORE)).toHaveLength(0)
+      },
+      { timeout: LEAVE_MS }
+    )
     expect(screen.getByRole('button', MORE)).toHaveAttribute('aria-expanded', 'false')
-    expect(screen.getByRole('button', MORE)).not.toHaveAttribute('aria-haspopup')
+    expect(screen.getByRole('button', MORE)).toHaveAttribute('aria-haspopup', 'dialog')
   })
 
   it('does not cross into the next session', async () => {
@@ -756,10 +764,16 @@ describe("the phone's panels behind Send and Attach", () => {
     const more = screen.getByRole('button', MORE)
     await person.click(more)
     await person.click(screen.getByRole('button', { name: 'Steer' }))
-    expect(document.activeElement).toBe(more)
+    // The sheet gives the focus back only when its leave has ended.
+    await waitFor(
+      () => {
+        expect(document.activeElement).toBe(more)
+      },
+      { timeout: LEAVE_MS }
+    )
   })
 
-  it('puts the focus on the field when a choice takes the control that opened the panel away', async () => {
+  it('puts the focus on the line of the send when a choice takes the control that opened the panel away', async () => {
     const { person } = await open()
     const field = screen.getByLabelText('Message this session')
     await person.type(field, 'ls')
@@ -769,7 +783,14 @@ describe("the phone's panels behind Send and Attach", () => {
     await waitFor(() => {
       expect(screen.queryByRole('button', MORE)).toBeNull()
     })
-    expect(document.activeElement).toBe(field)
+    // The sheet gives the focus back only when its leave has ended, and never to the field.
+    await waitFor(
+      () => {
+        expect(document.activeElement).toBe(screen.getByTestId('send-state'))
+      },
+      { timeout: LEAVE_MS }
+    )
+    expect(document.activeElement).not.toBe(field)
   })
 
   it('puts the focus on the attach control after the picker returns a file', async () => {
@@ -784,7 +805,13 @@ describe("the phone's panels behind Send and Attach", () => {
       input.focus()
     })
     fireEvent.change(input, { target: { files: [new File(['notes'], 'notes.txt', { type: 'text/plain' })] } })
-    expect(document.activeElement).toBe(attach)
+    // The sheet gives the focus back only when its leave has ended.
+    await waitFor(
+      () => {
+        expect(document.activeElement).toBe(attach)
+      },
+      { timeout: LEAVE_MS }
+    )
   })
 
   it('attaches a file that returns after another session is shown to no session', async () => {

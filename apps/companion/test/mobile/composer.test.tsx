@@ -776,12 +776,13 @@ describe("the phone's actions through a window made short and tall again (KR-REQ
     })
   }
 
-  /** The names of the actions in Send's panel, in the order a keyboard reaches them. */
+  /** The names of the actions in Send's sheet, in the order a keyboard reaches them (its close control is not one). */
   function panelNames(): (string | null)[] {
-    const panel = screen.getByRole('group', { name: 'More ways to send' })
+    const panel = screen.getByRole('dialog', { name: 'More ways to send' })
     return within(panel)
       .getAllByRole('button')
       .map((each) => each.getAttribute('aria-label') ?? each.textContent)
+      .filter((name) => name !== 'Close')
   }
 
   it('keeps the actions of the panel in one order, and the focus on the action that has it', async () => {
