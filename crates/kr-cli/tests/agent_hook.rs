@@ -511,6 +511,8 @@ mod running {
         output: Output,
         program: Option<PathBuf>,
         polled_every: Duration,
+        /// Variables of the command's environment, besides the ones every run has.
+        variables: Vec<(&'static str, &'static str)>,
         // Declared last: the host tree is removed after every field that holds a file in it.
         temp: &'a TempHost,
     }
@@ -526,8 +528,14 @@ mod running {
                 output: Output::Read,
                 program: None,
                 polled_every: Duration::from_millis(10),
+                variables: Vec::new(),
                 temp,
             }
+        }
+
+        fn with_variable(mut self, name: &'static str, value: &'static str) -> Self {
+            self.variables.push((name, value));
+            self
         }
 
         fn in_session(mut self, session: &str) -> Self {
@@ -576,6 +584,9 @@ mod running {
             }
             if let Some(attachment) = &self.attachment {
                 command.env("KR_ATTACHMENT", attachment);
+            }
+            for (name, value) in &self.variables {
+                command.env(name, value);
             }
             // The case's own end of a pipe that the output goes to, held until the run is over.
             let mut held_end = None;
@@ -1393,6 +1404,48 @@ mod running {
             "printed {:?}, said {:?}",
             read.printed,
             read.errors
+        );
+    }
+
+    /// A command whose thread of the deadline cannot be started writes nothing, because nothing
+    /// would bound a write: with an output that nobody reads, it still ends inside the case's limit
+    /// with status 0 and an empty error stream, and on an output that is read it prints no byte.
+    /// This needs the build with the `testing` feature, which these cases run.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn with_no_thread_of_the_deadline_nothing_is_written() {
+        let temp = TempHost::create();
+        let ran = Run::of(&temp, request())
+            .with_variable("KR_TEST_HOOK_NO_WATCHDOG", "1")
+            .writing_to(Output::Full)
+            .go()
+            .await;
+        assert!(
+            ran.calm(),
+            "status {:?}, said {:?}, finished {} after {:?}",
+            ran.status,
+            ran.errors,
+            ran.finished,
+            ran.took
+        );
+        let read = Run::of(&temp, request())
+            .with_variable("KR_TEST_HOOK_NO_WATCHDOG", "1")
+            .go()
+            .await;
+        assert!(
+            read.calm() && read.printed.is_empty(),
+            "printed {:?}, said {:?}, status {:?}, finished {}",
+            read.printed,
+            read.errors,
+            read.status,
+            read.finished
+        );
+        // The control: without the variable the same run prints the empty object.
+        let control = Run::of(&temp, request()).go().await;
+        assert!(
+            control.quiet(),
+            "printed {:?}, said {:?}",
+            control.printed,
+            control.errors
         );
     }
 
