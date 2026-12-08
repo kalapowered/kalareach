@@ -1851,7 +1851,7 @@ export function MobileSession({
               )}
               <div className="m-composer-line ms-composer-line">
                 <AttachControl
-                  key={`${sessionId}:${token ?? ''}`}
+                  key={`attach:${sessionId}:${token ?? ''}`}
                   disabled={!fileOffer.offered}
                   refused={camera.refusedJustNow === true}
                   target={target}
@@ -1879,7 +1879,7 @@ export function MobileSession({
                 </AttachControl>
                 {field}
                 <SendControl
-                  key={`${sessionId}:${token ?? ''}`}
+                  key={`send:${sessionId}:${token ?? ''}`}
                   sendId={sendId}
                   describedBy={describedBy}
                   sendDisabled={
