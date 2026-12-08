@@ -340,12 +340,12 @@ function start(port: HostPort): void {
   )
 }
 
-/** Opens the sheet of the first approval, and gives its card. */
 /** The sheet's foot, where the answers stand. */
 function inFoot(): BoundFunctions<typeof queries> {
   return within(screen.getByTestId('needs-you-foot'))
 }
 
+/** Opens the sheet of the first approval, and gives its card. */
 async function openApproval(port: HostPort): Promise<HTMLElement> {
   start(port)
   await userEvent.click(await screen.findByRole('button', { name: APPROVAL_CARD }))
