@@ -757,7 +757,12 @@ pub fn unpack_within(
                 "has an entry nested deeper than any a release is",
             ));
         }
-        let size = if kind.is_dir() { 0 } else { entry.size() };
+        // A folder has no data. The tar reader would otherwise inflate and drop whatever one declares
+        // before it reads the next header, with no bound on the time that takes.
+        if kind.is_dir() && entry.size() != 0 {
+            return Err(refused_archive(archive, "has a folder that declares data"));
+        }
+        let size = entry.size();
         if size > limits.entry_bytes {
             return Err(refused_archive(
                 archive,
@@ -1829,6 +1834,121 @@ mod tests {
             words(&["r/a/", "r/b/c/", "r/d/e/f/"], "many").contains(refusal),
             "folders made one entry after another"
         );
+    }
+
+    /// One entry of a tar stream, made by hand: a header that declares `declared` bytes, and the
+    /// `data` that follows it, which may be less.
+    #[cfg(unix)]
+    fn tar_entry(kind: tar::EntryType, name: &str, declared: u64, data: &[u8]) -> Vec<u8> {
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(kind);
+        header.set_path(name).expect("a name");
+        header.set_size(declared);
+        header.set_mode(0o644);
+        header.set_cksum();
+        let mut bytes = header.as_bytes().to_vec();
+        bytes.extend_from_slice(data);
+        bytes.resize(bytes.len().next_multiple_of(512), 0);
+        bytes
+    }
+
+    /// A gzip archive of `parts` and the two blocks that end a tar stream, in `directory`. A
+    /// `damaged` one has a byte of the stream's CRC-32 changed, so that every read of the stream's
+    /// end fails: a reader that takes data before it looks at the bound cannot say the bound's
+    /// words.
+    #[cfg(unix)]
+    fn gzip_archive(directory: &Path, name: &str, parts: &[Vec<u8>], damaged: bool) -> PathBuf {
+        use std::io::Write as _;
+
+        let file = directory.join(name);
+        let mut encoder = flate2::write::GzEncoder::new(
+            std::fs::File::create(&file).expect("an archive"),
+            flate2::Compression::fast(),
+        );
+        for part in parts {
+            encoder.write_all(part).expect("a part");
+        }
+        encoder.write_all(&[0; 1024]).expect("the end");
+        encoder.finish().expect("done");
+        if damaged {
+            let mut bytes = std::fs::read(&file).expect("the archive");
+            let at = bytes.len() - 8;
+            bytes[at] ^= 0xff;
+            std::fs::write(&file, bytes).expect("the damaged archive");
+        }
+        file
+    }
+
+    /// An owner-only staging folder named `name` in `directory`, empty.
+    #[cfg(unix)]
+    fn staged_in(directory: &Path, name: &str) -> PathBuf {
+        let staging = directory.join(name);
+        let _ = std::fs::remove_dir_all(&staging);
+        kr_ipc::paths::create_private_tree(&staging, &staging).expect("an owner-only staging");
+        staging
+    }
+
+    /// The words of the refusal that unpacking `archive` ends with, nothing where it unpacks.
+    #[cfg(unix)]
+    fn refusal_of(archive: &Path, staging: &Path, limits: &Limits) -> String {
+        unpack_within(archive, staging, limits)
+            .err()
+            .map_or_else(String::new, |refused| {
+                kr_client::shown::Said::said(&refused).to_string()
+            })
+    }
+
+    /// KR-REQ-26.09: a folder declares no data. One that declares some is refused as soon as its
+    /// header is read, and its data is never inflated: the archive's end is damaged, so a reader
+    /// that went on past the folder would fail with another refusal. A folder that declares none
+    /// unpacks.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_declares_data_is_refused() {
+        use tar::EntryType;
+
+        let directory = tempfile::tempdir().expect("a directory");
+        // The data that follows the header is what a folder declares, up to sixteen bytes of it.
+        let folder = |declared: u64| {
+            let held = usize::try_from(declared.min(16)).expect("a size");
+            tar_entry(EntryType::Directory, "r/", declared, &[b'a'; 16][..held])
+        };
+        let file = tar_entry(EntryType::Regular, "r/file", 3, b"abc");
+
+        let plain = gzip_archive(
+            directory.path(),
+            "plain.tar.gz",
+            &[folder(0), file.clone()],
+            false,
+        );
+        let unpacked = unpack_within(
+            &plain,
+            &staged_in(directory.path(), "plain"),
+            &Limits::DEFAULT,
+        );
+        assert!(unpacked.is_ok(), "a folder that declares no data unpacks");
+
+        for (name, declared) in [
+            ("megabyte", 1_u64 << 20),
+            ("terabyte", 1_u64 << 40),
+            ("byte", 1),
+        ] {
+            let archive = gzip_archive(
+                directory.path(),
+                "declares.tar.gz",
+                &[folder(declared), file.clone()],
+                true,
+            );
+            let said = refusal_of(
+                &archive,
+                &staged_in(directory.path(), name),
+                &Limits::DEFAULT,
+            );
+            assert!(
+                said.contains("has a folder that declares data"),
+                "a folder that declares {declared} bytes: {said}"
+            );
+        }
     }
 
     /// KR-REQ-26.09: a long name or an extended header that declares more than its bound is refused
