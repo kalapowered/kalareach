@@ -54,8 +54,9 @@ function decide(sheet: HTMLElement): Fit {
 
 /**
  * The custom property on the sheet that holds the block's own height as it is drawn. Where the block sticks
- * at the sheet's lower edge, the sheet's scroll padding at its end is this height, so that a control that
- * focus or a scroll to the nearest edge brings into view rests above the block and not under it.
+ * at the sheet's lower edge, each control of the body keeps a scroll margin at its end of this height, so
+ * that a control that focus or a scroll to the nearest edge brings into view rests above the block and not
+ * under it.
  */
 const BLOCK_HEIGHT = '--nu-block'
 
