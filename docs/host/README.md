@@ -710,7 +710,9 @@ it and always prints it, with a note for a host without a display: forward the p
 that has the browser, `ssh -L 8765:127.0.0.1:8765 <host>`, and open the printed address there. The
 daemon exchanges the answer with the service and keeps the grant in the host's secret store. `kr
 account show` says whether the host is signed out, waiting for the browser, signed in, or ended, and
-how the last attempt that ended ended. Nothing it prints or answers is a token.
+how the last attempt that ended ended. Nothing it prints or answers is a token. `kr setup` offers
+the sign-in as its `account` step, after the host starts and before the pairing; a person can skip
+it, and a phone on the home network works without it.
 
 A host whose `storage.origin` names a service its owner runs holds a second account, at that
 service, for backup storage and nothing else. `kr account sign-in --storage` starts its sign-in
