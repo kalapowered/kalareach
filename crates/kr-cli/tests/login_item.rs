@@ -61,6 +61,12 @@ mod written {
 
     impl Setup {
         fn new() -> Self {
+            // The check of who can write a login item's program and folders reads the modes of
+            // every folder from the program up to the top of the case's tree. Every folder that
+            // this program or a `kr` it starts makes gets mode 0755 whatever the account's umask;
+            // a build host's umask of 002 would give each of them group write. Every case sets
+            // the same mask, so the cases do not disturb each other.
+            rustix::process::umask(rustix::fs::Mode::WGRP | rustix::fs::Mode::WOTH);
             let root = tempfile::tempdir().expect("a directory on the internal disk");
             let base = std::fs::canonicalize(root.path()).expect("the directory resolves");
             let home = base.join("home");
