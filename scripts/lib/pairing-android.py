@@ -47,9 +47,10 @@ Six commands:
       the result. Lines are printed as `drive` prints them.
 
   release <adb> <serial> <harness directory> <screenshot directory> <port> <attempts file>
-      Drives the minified release build through its pairing screen, for
-      `scripts/e2e-android-release.sh`: one attempt at the deployed service, then an attempt at the
-      local server whose certificate the system does not trust.
+      Drives the minified release build through the first launch's pairing page, for
+      `scripts/e2e-android-release.sh`: one attempt at the deployed service. The attempts that need a code
+      naming another service (the local server whose certificate the system does not trust, a public
+      origin) are not run: each prints `PAIRING-NOT-RUN` and its reason.
 
 It uses the Python standard library alone.
 """
@@ -1414,7 +1415,7 @@ def cards_in(nodes: list[dict], computer: str | None = None) -> list[tuple[int, 
     """The session cards on the screen, one for each card, from the top down, as the session's display
     number and the card's own node. A card names its session in its second line (`Session N` and its
     folder) and may name it again as its title, so the nodes that name a session are counted by card: a
-    node whose centre lies inside the box of a wider node that names a session is part of that node's
+    node whose centre lies inside the bounds of a wider node that names a session is part of that node's
     card, and the wider node is the card. With `computer` (the eight characters of its name) only the
     cards of the group that computer's heading opens count, down to the next computer's heading; with
     none, every card does, which is the list of a phone that holds one computer and draws no heading."""
@@ -3045,16 +3046,16 @@ def one_attempt(phone: Phone, shot: str) -> str:
 
 
 def release(adb: str, serial: str, directory: Path, shots: Path, port: str, attempts: Path) -> None:
-    """Drives the minified release build through its pairing screen.
+    """Drives the minified release build through the first launch's pairing page.
 
-    The deployed room first: one attempt with a code no host holds. The room admits a socket for any
+    The deployed room: one attempt with a code no host holds. The room admits a socket for any
     locator and gives an unknown one the shape of a known one, so the attempt ends the way an
     admitted attempt does, with the words for a code no host answered. A build that lost the
     platform verifier cannot get as far, and says the service could not be reached. The two
     sentences differ, so the screen decides it.
 
-    Then the local server whose certificate the system does not trust: the phone says it could not
-    reach the service, and the server's own record (judged by the script) says what the phone did.
+    The local server whose certificate the system does not trust, and a public origin, need a code
+    that names that origin, which the calling script does not give: they print `PAIRING-NOT-RUN`.
     """
     phone = Phone(adb, serial, shots)
     shots.mkdir(parents=True, exist_ok=True)

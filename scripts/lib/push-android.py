@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-"""Drives the Android emulator's notification shade and the application's Attention screen, for
+"""Drives the Android emulator's notification shade and the application's Needs you place, for
 `scripts/e2e-push-device.sh android`.
 
 Commands, each given the adb program, the emulator's serial and a screenshot directory:
 
   tap <words>
-      Leaves the application on its Hosts screen in the background (`PUSH-ON-HOSTS`, after closing a
+      Leaves the application on its Computers place in the background (`PUSH-ON-HOSTS`, after closing a
       sheet an earlier answer left open), opens the notification shade, taps the notification that
-      shows those words and waits for the page's own heading to say Attention: the tap moved it
+      shows those words and waits for the page's own heading to say Needs you: the tap moved it
       there. The words are the host's generic alert, so a notification that carried any of the
       question's text would not be found. Prints `PUSH-TAPPED <what the screen shows>`.
 
   choose <words of the question> <Yes|No> [blind]
-      On the Attention screen, opens the item that shows those words and chooses the answer, without
+      On the Needs you place, opens the item that shows those words and chooses the answer, without
       sending it. Prints `PUSH-CHOSEN <what the screen shows>`.
 
   send [blind]
@@ -24,7 +24,7 @@ Commands, each given the adb program, the emulator's serial and a screenshot dir
       had chosen, and offers nothing to send. Prints `PUSH-ENDED <what the screen shows>`.
 
   tap-empty <words>
-      As `tap`, and then waits until the Attention screen says that no item there says that anything needs the person, with no
+      As `tap`, and then waits until the Needs you place says that no item there says that anything needs the person, with no
       waiting question and nothing to send. Prints `PUSH-TAPPED ...` and then `PUSH-EMPTY <what the
       screen shows>`.
 
@@ -39,7 +39,7 @@ Commands, each given the adb program, the emulator's serial and a screenshot dir
 The environment variable `KR_PUSH_SHOT_PREFIX`, when it is set, goes in front of every picture's name
 and a hyphen, so that two steps that take a picture of the same screen keep both.
 
-`blind` is for a sheet the application opens over the Attention screen, which the web view does not
+`blind` is for a sheet the application opens over the Needs you place, which the web view does not
 always hand over to `uiautomator`: when the choice or the button is not on the screen, it is pressed
 where the form draws it (`SHEET_CHOICES`, `SHEET_SEND`) and the run's own checks, the worker's
 ledger and the page's words afterwards, say whether the answer was made.
@@ -125,7 +125,7 @@ def tap_notification(phone: Phone, words: str) -> None:
     print(f"PUSH-TAPPED {texts(phone)}", flush=True)
 
 
-# Where a question's form puts its choices and its button when the sheet over the Attention screen
+# Where a question's form puts its choices and its button when the sheet over the Needs you place
 # has just opened, on the emulator this script is run on (1080 by 2400 pixels at its normal font
 # size). The sheet grows upward from the foot of the screen, so the form's lines above the choices
 # do not move them. The web view does not always hand over the tree of a sheet that has just opened,
