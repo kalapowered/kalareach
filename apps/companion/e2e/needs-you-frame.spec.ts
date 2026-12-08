@@ -4,6 +4,8 @@
  * answers that take no press from a finger that was meant for the control that stood there before.
  */
 
+import { platform } from 'node:os'
+
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import type { PendingResource } from '@kalareach/protocol'
 
@@ -271,7 +273,7 @@ const startOnTheLastOfTheBody = (page: Page) =>
  * Tab key presses from the start of the page (as a keyboard user reaches it, bounded at forty); or the
  * focus call, then two frames, since an engine may end the scroll that a focus asks for after the call returns.
  */
-const bringIn = async (page: Page, how: Way): Promise<void> => {
+const bringIn = async (page: Page, how: Way, browserName: string): Promise<void> => {
   if (how === 'nearest') {
     await page.evaluate(() => {
       ;(window as unknown as Kept).last?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
@@ -294,8 +296,11 @@ const bringIn = async (page: Page, how: Way): Promise<void> => {
     await page.evaluate(() => {
       if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
     })
+    // WebKit on a Mac passes over a button that has no tab index unless Option is held, as the walks of the other
+    // specs hold it.
+    const tab = `${browserName === 'webkit' && platform() === 'darwin' ? 'Alt+' : ''}Tab`
     for (let presses = 0; presses < 40; presses += 1) {
-      await page.keyboard.press('Tab')
+      await page.keyboard.press(tab)
       if (await page.evaluate(() => document.activeElement === (window as unknown as Kept).last)) return
     }
   }
@@ -337,7 +342,8 @@ for (const where of [
   { width: 390, height: 740, scale: 1.5, words: 'text 150%' }
 ]) {
   test(`the last control of a question's body, brought into view by focus and by a scroll to the nearest edge, rests whole above the block that sticks at the sheet's lower edge, ${String(where.width)} by ${String(where.height)} at ${where.words}`, async ({
-    page
+    page,
+    browserName
   }) => {
     await withSystemTextScale(page, where.scale)
     await openSheet(page, { width: where.width, height: where.height }, 'attention.pending_input')
@@ -348,7 +354,7 @@ for (const where of [
     await expect(page.getByTestId('needs-you-sheet')).toHaveAttribute('data-fit', 'fits')
     for (const how of ['nearest', 'tab', 'focus'] as const) {
       const start = await startOnTheLastOfTheBody(page)
-      await bringIn(page, how)
+      await bringIn(page, how, browserName)
       const rest = { ...start, ...(await restOfTheLastOfTheBody(page, how)) }
       expect(rest.stuck, 'the block sticks at the sheet lower edge').toBe(true)
       expect(rest.below, `${rest.name} lies under the block with the sheet at its start, so there is a scroll to make`).toBeGreaterThan(0)
