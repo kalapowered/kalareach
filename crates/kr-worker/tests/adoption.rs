@@ -3640,6 +3640,73 @@ async fn the_state_a_session_publishes_falls_at_the_look_after_a_wait_lease_ends
     typing.close().await;
 }
 
+/// A look publishes what the records say when none is held, so a state that the last record gave
+/// does not outlive it: the record ends at a sweep that is not the look, the session still shows its
+/// state, and the next look publishes that nothing holds it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_look_publishes_the_empty_state_after_the_last_record_ended_elsewhere() {
+    use kr_ipc::clock::ManualSharedClock;
+    use kr_protocol::session::ApplicationState;
+    use kr_protocol::signal::{AgentSignalSetParams, AgentSignalState, SignalAgent};
+    use kr_worker::application::Following;
+    use kr_worker::signals::{Agents, Arrival, Look};
+
+    let setup = Setup::new();
+    let typing = Typing::start(&setup.host, kr_worker::testing::posix_script("exec cat"));
+    let producer = kr_worker::application::Producer::new(Arc::downgrade(&typing.runtime));
+    let agents = Arc::new(Agents::new(
+        Arc::new(kr_worker::notices::SessionNotices::default()),
+        Arc::new(ManualSharedClock::new()),
+    ));
+    let mut following = Following::new(Arc::clone(&producer), Arc::clone(&agents));
+    let started = setup.start();
+    let foreground = Setup::foreground(&started, Vec::new());
+    let hook = kr_ipc::identity::current_process_start_identity().expect("a process identity");
+    let counted = agents.signal(
+        &ChildrenOf(started.process.clone()),
+        Arrival {
+            caller: &hook,
+            look: Look::Program(&started.process),
+            product: None,
+            terminal: false,
+        },
+        &AgentSignalSetParams {
+            session_id: session(),
+            agent: SignalAgent::ClaudeCode,
+            state: AgentSignalState::Working,
+            source: Digest256::from_bytes([1; 32]),
+            key: Nullable::null(),
+        },
+    );
+    assert!(counted, "the hook of the foreground program counts");
+    producer.observe_signals(agents.reading());
+    producer.settle();
+    assert_eq!(
+        producer.application().state,
+        Some(ApplicationState::AgentBusy),
+        "a record that works is published"
+    );
+
+    assert!(agents.sweep(Look::Empty), "the record ends at this sweep");
+    assert!(!agents.holds_records(), "no record is held");
+    producer.settle();
+    assert_eq!(
+        producer.application().state,
+        Some(ApplicationState::AgentBusy),
+        "nothing has published the end of the record yet"
+    );
+
+    following.look(Some(&foreground));
+    producer.settle();
+    assert_ne!(
+        producer.application().state,
+        Some(ApplicationState::AgentBusy),
+        "the look publishes the empty table: no state outlives the records that gave it"
+    );
+    started.end();
+    typing.close().await;
+}
+
 /// Two readings of the agents' records that are published in either order leave the state of the
 /// newer one: a reading that was taken before the end of the last record never takes the place of
 /// the reading that saw the record gone.
