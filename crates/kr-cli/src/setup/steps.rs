@@ -1157,9 +1157,10 @@ fn standing(ran: &Ran) -> Standing {
     }
 }
 
-/// The words of a step that found the account signed in and presented nowhere.
+/// The words of a step that found the account signed in and presented nowhere. The sign-in is no
+/// next act: the configuration comes first.
 fn withheld() -> Outcome {
-    Outcome::Pending(shown!(
+    Outcome::Blocked(shown!(
         "this computer is signed in, but it presents no account while its configuration is as it \
          is; `kr account show` says why"
     ))
@@ -1169,10 +1170,22 @@ fn withheld() -> Outcome {
 /// lease: the host reads its configuration when it starts, so it restarts first, and then signs in
 /// again.
 fn no_relay_right() -> Outcome {
-    Outcome::Pending(shown!(
+    Outcome::Blocked(shown!(
         "this computer is signed in, but the relay will not serve it: the account does not hold the \
          relay's right. Run `{}` so that the host reads its configuration again, then `{}` to sign \
          in again; `kr account show` says more",
+        Call::Restart.retry(),
+        Call::AccountSignIn.retry()
+    ))
+}
+
+/// The words of a step that found the host's configuration letting it sign in nowhere: the
+/// configuration comes first, and a sign-in fails until it is put right.
+fn unavailable() -> Outcome {
+    Outcome::Blocked(shown!(
+        "this host's configuration lets it sign in nowhere; `kr account show` says why. If the \
+         configuration was changed after the host started, run `{}` so that the host reads it \
+         again. Run `{}` when that is put right",
         Call::Restart.retry(),
         Call::AccountSignIn.retry()
     ))
@@ -1211,7 +1224,7 @@ fn account(host: &Host, plan: &Plan, surface: &dyn Surface, record: &Record) -> 
     // The command that shows the account finds this installation's environment, and makes it
     // where it is not there: with no identity recorded it is not run, and nothing is written.
     if no_identity(host, record) {
-        return Outcome::Pending(shown!(
+        return Outcome::Blocked(shown!(
             "the host has not started on this computer yet, and a sign-in needs a running host. Run \
              `{}` to start it, then `{}`",
             Call::Restart.retry(),
@@ -1227,19 +1240,12 @@ fn account(host: &Host, plan: &Plan, surface: &dyn Surface, record: &Record) -> 
         }
         Standing::NoRelayRight => return no_relay_right(),
         Standing::Withheld => return withheld(),
-        Standing::Unavailable => {
-            return Outcome::Pending(shown!(
-                "this host's configuration lets it sign in nowhere; `kr account show` says why. \
-                 If the configuration was changed after the host started, run `{}` so that the host \
-                 reads it again. Run `{}` when that is put right",
-                Call::Restart.retry(),
-                Call::AccountSignIn.retry()
-            ));
-        }
+        Standing::Unavailable => return unavailable(),
         Standing::Silent => {
-            return Outcome::Pending(shown!(
-                "the host's daemon does not answer, so nothing was started. Run `{}` when the \
-                 host runs",
+            return Outcome::Blocked(shown!(
+                "the host's daemon does not answer, so nothing was started. Run `{}` to start it, \
+                 then `{}`",
+                Call::Restart.retry(),
                 Call::AccountSignIn.retry()
             ));
         }
@@ -1335,9 +1341,8 @@ fn look_until_it_ends(surface: &dyn Surface) -> Outcome {
             }
             Standing::NoRelayRight => return no_relay_right(),
             Standing::Withheld => return withheld(),
-            Standing::SignedOut | Standing::Ended | Standing::Unavailable => {
-                return not_finished();
-            }
+            Standing::Unavailable => return unavailable(),
+            Standing::SignedOut | Standing::Ended => return not_finished(),
             Standing::Waiting | Standing::Finishing | Standing::Silent | Standing::Unread => {}
         }
         if surface.wait_or_enter(SIGN_IN_LOOK.min(left())) {
