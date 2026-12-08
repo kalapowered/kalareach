@@ -93,10 +93,10 @@ link and compares it with the text it edited, and the file's identity, owner and
 runs the same access check as at the first read, and looks at the path once more by its identity
 directly before the replacement. If the agent or the person saved the file in between, nothing is
 written: this host reads and plans again, three times at most, and then writes nothing and says so.
-One limit stays: a save of the same file by another program in the instant of this host's write can
-be lost, and this host writes only when a person runs `kr skill install` or `kr setup`. A file that this host made is
-deleted only when its bytes are still exactly what was read and nothing but the host's own elements
-was in it.
+One limit stays: a save of the same file by another program in the instant of this host's write or
+delete can be lost. This host writes when a client asks it for an installation, as
+`kr skill install` does. A file that this host made is deleted only when its bytes are still exactly
+what was read and nothing but the host's own elements was in it.
 
 ## What a removal gives back
 
@@ -145,6 +145,9 @@ element of this host stands. Where earlier elements stand, the words say that th
 running and that none is changed or added. A status never reads complete without the hooks.
 
 - the settings file is a link, is not a regular file, is larger than 4 MiB or cannot be read;
+- the settings file is under that bound but would pass it with the elements added: this host does
+  not write a file that it would then refuse to read, and the status gives the same refusal as an
+  installation;
 - the file starts with a byte order mark, or carries an access control list or another owner that a
   replacement would not carry;
 - the file is not a JSON document this host can edit exactly (invalid JSON, a comment, a name
