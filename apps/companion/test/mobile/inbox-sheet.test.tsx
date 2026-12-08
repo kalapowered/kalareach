@@ -345,18 +345,29 @@ function inFoot(): BoundFunctions<typeof queries> {
   return within(screen.getByTestId('needs-you-foot'))
 }
 
+/** The answers of the foot take a press only after they have stood still: waits until they do. */
+async function stoodStill(): Promise<void> {
+  await waitFor(() => {
+    expect(screen.getByTestId('needs-you-sheet')).toHaveAttribute('data-settled', 'true')
+  })
+}
+
 /** Opens the sheet of the first approval, and gives its card. */
 async function openApproval(port: HostPort): Promise<HTMLElement> {
   start(port)
   await userEvent.click(await screen.findByRole('button', { name: APPROVAL_CARD }))
-  return screen.findByTestId('approval')
+  const card = await screen.findByTestId('approval')
+  await stoodStill()
+  return card
 }
 
 /** Opens the sheet of the question the build session waits on, and gives its card. */
 async function openQuestion(port: HostPort): Promise<HTMLElement> {
   start(port)
   await userEvent.click(await screen.findByRole('button', { name: QUESTION_CARD }))
-  return screen.findByTestId('question')
+  const card = await screen.findByTestId('question')
+  await stoodStill()
+  return card
 }
 
 /** The card or line of the item that `key` starts, as the list draws it. */
@@ -479,6 +490,7 @@ describe('the sheet holds one request', () => {
     await sheetGone()
     await userEvent.click(await screen.findByRole('button', { name: APPROVAL_CARD }))
     const allow = await inFoot().findByRole('button', { name: 'Allow once' })
+    await stoodStill()
     await userEvent.click(allow)
     expect(answers).toHaveLength(1)
     expect(allow).toBeDisabled()

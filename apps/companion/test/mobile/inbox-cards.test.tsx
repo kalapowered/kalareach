@@ -413,6 +413,10 @@ describe('answers kept on this device', () => {
     act(() => {
       controls.questions.setReachable(false)
     })
+    // The answer takes a press only after it has stood still.
+    await waitFor(() => {
+      expect(screen.getByTestId('needs-you-sheet')).toHaveAttribute('data-settled', 'true')
+    })
     await userEvent.click(within(screen.getByTestId('needs-you-foot')).getByRole('button', { name: 'Send answer' }))
     await waitFor(() => {
       expect(document.querySelector('[data-testid="kept-answers"]')).not.toBeNull()
