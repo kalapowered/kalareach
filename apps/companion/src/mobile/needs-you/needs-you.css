@@ -389,9 +389,15 @@ li:has(> .nu-line) {
  * keeps (`--keyboard`, less what the platform has panned the page by), and is no taller than what is
  * left above it: the answer field and "Send answer" stay in view while a person types.
  *
- * Where that room is short, what gives way is, in this order: the body that scrolls (down to
- * nothing), the foot (down to its first answer, whole), the header (down to the row of the close
- * control). An answer is never cut by the sheet's edge.
+ * The answer that commits (the pair of an approval, "Send answer" of a question) stands in the part
+ * of the foot that never scrolls, so nothing can squeeze it: it keeps its own height. The body takes
+ * what is left of the room and may shrink to nothing; the head and the foot never shrink. The foot's
+ * height depends on the room and on its own words, never on what stands above it.
+ *
+ * The keyboard of a question is one explicit state, `data-keyboard="up"` on the request (the sheet
+ * sets it only for a question, from the keyboard's measure that the shell keeps). In it the foot's
+ * rows are at nothing, the head is one row, and the body, which is the one scroller, takes the rest.
+ * An approval's sheet never has the state: its head and its foot are the same at every moment.
  */
 .sheet:has(.nu-sheet) {
   --nu-lift: max(0px, calc(var(--keyboard, 0px) - var(--pan, 0px)));
@@ -403,34 +409,27 @@ li:has(> .nu-line) {
      one size, which grows with the person's setting only up to one and a half times the base size,
      the cap that the safety sentence above them has. The body keeps the person's whole size. */
   --pair-text: min(var(--text-body), calc(var(--chrome-unit) * 1.0625));
-  /* The foot's least: its padding and border, and one whole answer: a target high, or as high as the
-     words of an answer that wraps, which at the larger sizes take two lines. */
-  --nu-first: calc(
-    35px + max(max(54px, var(--target)), calc(18px + clamp(1, var(--text-scale, 1), 2) * 1.4 * var(--pair-text)))
-  );
-  /* The grip, and the header's least: the row that holds the close control. */
-  --nu-top: calc(21px + 16px + var(--target) + 1px);
-  /* The body keeps two fingers of room above its own padding where the room allows it after the
-     header's least and the foot's first answer, so that the foot gives way before the request does;
-     where the room is short it gives way first. */
-  --nu-floor: max(
-    0px,
-    min(calc(2 * var(--target) + 48px), calc(var(--nu-room) - var(--nu-top) - var(--nu-first)))
-  );
   inset-block-end: var(--nu-lift);
   max-height: var(--nu-room);
 }
 
-.sheet:has(.nu-sheet) > .dialog-body {
-  min-block-size: var(--nu-floor);
+/* With the keyboard up the head is one row: the close control whole, and the heading on one line,
+   cut with an ellipsis at the size that the bars have (its whole text stays its name). The line
+   under the heading is not shown while the keyboard is up, and is back when it goes. */
+.sheet:has(.nu-sheet[data-keyboard='up']) > .dialog-header {
+  align-items: center;
+  padding-block: var(--gap-2);
 }
 
-/* The header gives way last, to the row of the close control: what its words lose is cut at the
-   header's edge, and the control stays whole. */
-.sheet:has(.nu-sheet) > .dialog-header {
-  flex-shrink: 0.001;
-  min-block-size: calc(16px + var(--target) + 1px);
+.sheet:has(.nu-sheet[data-keyboard='up']) > .dialog-header h2 {
+  margin: 0;
   overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.sheet:has(.nu-sheet[data-keyboard='up']) > .dialog-header p {
+  display: none;
 }
 
 /*
@@ -438,12 +437,15 @@ li:has(> .nu-line) {
  * answers stand first and the way to the session last. The foot takes up to half of the sheet; where
  * its rows need more (the largest text, three answers) the rows scroll inside that half, from their
  * first row, and the body above, where the whole of the request is, keeps its room. The foot has two
- * parts: the rows, which scroll, and under them the pair of an approval that the reviewed table names,
- * which never scrolls, so that both of its answers are in view whatever the rows show. The rows clip
- * at their own edge and stand on the sheet's own surface: nothing of them is drawn over the body.
+ * parts: the rows, which scroll, and under them the answer that commits (the pair of an approval that
+ * the reviewed table names, or "Send answer" of a question), which never scrolls, so that it is in
+ * view whatever the rows show. The rows clip at their own edge and stand on the sheet's own surface:
+ * nothing of them is drawn over the body. The footer holds the foot's own height: it does not give
+ * way to the body.
  */
 .dialog-footer:has(> .nu-foot) {
   display: flex;
+  flex: none;
   flex-direction: column;
   flex-wrap: nowrap;
   justify-content: flex-start;
@@ -452,42 +454,52 @@ li:has(> .nu-line) {
   padding: 0;
 }
 
-/* Where answers stand in it, the foot is never less than its first answer, whole. */
-.dialog-footer:has(> .nu-foot > .nu-foot-rows > .nu-foot-answers:not(:empty)) {
-  min-block-size: var(--nu-first);
-}
-
-/* Where a pair stands, the first answer of the foot is the pair: two answers, one above the other
-   where they do not fit side by side. */
-.sheet:has(.nu-foot-pair > .approval-pair) {
-  --nu-first: calc(35px + 2 * max(48px, var(--target)) + var(--gap-2));
-}
-
 .nu-foot {
   display: flex;
   flex-direction: column;
-  gap: var(--gap-2);
   box-sizing: border-box;
   inline-size: 100%;
   min-inline-size: 0;
   min-block-size: 0;
-  max-block-size: max(calc(var(--nu-room) / 2), var(--nu-first));
-  padding: 17px 24px;
+  max-block-size: calc(var(--nu-room) / 2);
+  /* The rows' own top padding (below) brings the first row to 17 pixels under the foot's edge. */
+  padding: 13px 24px 17px;
 }
 
+/* The rows scroll inside what is left of the foot's half. With the keyboard up they are nothing, and
+   leave no gap behind: their padding is inside, where the scroller clips it. */
 .nu-foot-rows {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--gap-2);
   flex: 0 1 auto;
   min-block-size: 0;
   min-inline-size: 0;
-  /* Room for the focus ring of a control at the rows' edge, which the scroller would clip. */
-  margin: -4px;
-  padding: 4px;
+  /* Room at the sides for the focus ring of a control at the rows' edge, which the scroller would clip. */
+  margin-inline: -4px;
+  padding-inline: 4px;
   overflow-y: auto;
   overscroll-behavior: contain;
   background: var(--raised);
+}
+
+.sheet:has(.nu-sheet[data-keyboard='up']) .nu-foot-rows {
+  max-block-size: 0;
+}
+
+.nu-foot-flow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--gap-2);
+  /* Room above and below for the focus ring of a control at the rows' edge, and the gap to the pair. */
+  padding-block: 4px var(--gap-2);
+}
+
+/* With no pair under them the rows end at the foot's own padding: the last row stands 17 pixels
+   above its edge, as the first stands under the top one. */
+.nu-foot:has(> .nu-foot-pair:empty) {
+  padding-block-end: 13px;
+}
+
+.nu-foot-rows:has(+ .nu-foot-pair:empty) > .nu-foot-flow {
+  padding-block-end: 4px;
 }
 
 .nu-foot-pair {

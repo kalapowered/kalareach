@@ -166,7 +166,7 @@ const measure = (page: Page) =>
       body: { ...bodyBox, lastLineIsTheBody: lastLine !== null && body.contains(lastLine) },
       rows: {
         ...rowsBox,
-        gap: Number.parseFloat(getComputedStyle(rows).rowGap),
+        gap: Number.parseFloat(getComputedStyle(rows.firstElementChild ?? rows).rowGap),
         scrollTop: rows.scrollTop,
         room: rows.scrollHeight - rows.clientHeight
       },
