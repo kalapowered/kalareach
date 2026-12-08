@@ -214,17 +214,33 @@ Section 21 names a tool for each class of test and asks for the tests' screensho
 
 | Class | Job | Runner | What runs |
 | --- | --- | --- | --- |
-| Browser behaviour | `companion` | `ubuntu-24.04`, `macos-15` | Playwright, in Chromium and WebKit, over the built interface |
+| Browser behaviour | `companion-e2e` | `ubuntu-24.04`, `macos-15` | Playwright, in Chromium and WebKit, over the built interface, in four shards on each runner |
 | Native controls of the desktop application | `companion` | `macos-15` | `scripts/desktop-controls-macos.sh` starts the release executable and, through System Events, chooses Minimize from the Window menu and Quit from the application menu, holding Minimize and the restore to the state the window reports and Quit to the end of the process; it runs only on a GitHub-hosted runner |
 | The iPhone | `ios` | `macos-15` | Xcode builds the application for the iOS Simulator with no signing identity, certificate or profile; `simctl` boots an iPhone, and the native library's cases and the application's start run in it |
 | The Android phone | `android-app` | `ubuntu-24.04` | Gradle packages the debug application; the SDK's emulator runs the native library's cases and the application's start; the application's Kotlin unit tests run on the runner's JDK and keep their JUnit files |
 | Windows, Linux and macOS machines | `windows`, `rust`, `rust-tests`, `macos` | `windows-2025`, `ubuntu-24.04`, `macos-15` | each platform's own tests, the Linux ones in `rust` and in the two legs of `rust-tests`; the Windows job also links the desktop application's release executable and loads a fixture page in a real WebView2 window, where the application's event publisher reaches it; the WSL2 acceptance has a workflow of its own, `wsl-acceptance`, started by hand |
 
 A job that drives a browser, a desktop or a phone writes its screenshots under
-`KR_TEST_ARTIFACTS_DIR` and uploads that directory: `companion-evidence-<runner>` for the browser
-and the desktop controls, `test-evidence-ios` and `test-evidence-android` for the phones.
-`scripts/check-test-evidence.sh` fails the browser job when it kept no screenshot there or left one
+`KR_TEST_ARTIFACTS_DIR` and uploads that directory: `companion-e2e-evidence-<runner>-<shard>-<attempt>`
+for each shard of the browser run, `companion-evidence-<runner>` for the desktop controls,
+`test-evidence-ios` and `test-evidence-android` for the phones.
+`scripts/check-test-evidence.sh` fails each browser shard when it kept no screenshot there or left one
 named `kr-*.png` in the temporary directory.
+
+The browser run is cut into four shards on each runner. The `companion-e2e` job runs
+`playwright test --shard=<i>/4` for each i from 1 to 4, one shard on a runner of its own with the
+configuration's single worker, and keeps Playwright's JSON report of the shard's cases as
+`companion-e2e-record.json` in the shard's evidence. The `companion-e2e-check` job, one for each
+runner, makes the whole list of cases with `playwright test --list` and runs
+`scripts/check-e2e-shards.py`. That script fails when a case of the whole list ran in no shard or in
+two, when a shard's record is absent, unreadable or empty, or when a record holds a case that the
+list does not; it prints each shard's counts of passed, failed, skipped and flaky cases and their
+sum. No count of cases stands in a file, because the list is made in every run. A shard that is run
+again keeps its record under the number of its attempt, and the check reads the highest attempt of
+each shard. The check job runs unless the run is cancelled, and it fails when a leg of the shard job
+did not succeed. The evidence check runs in each shard over that shard's own pictures. A shard that
+fails it with every case green was given no case that writes a screenshot, which is rare. The cure
+is a test that writes one, so that the division gives every shard one; the check stays as it is.
 
 The opted-in terminal profile's windows run apart from the landing workflow, in `.github/workflows/window-legs.yml`: on a hosted `macos-15` account it installs a published host release, writes the profile into Terminal's real preferences and opens a window, a tab and a second window through Terminal's Shell menu, and each `check=<name> ok=<0|1>` line of its log is one decision: about a set-up step, a menu click, the session list, the application's windows and tabs, the shell startup files or Terminal's profiles, and a read that fails (a window count, a tab count, the session list) fails its decision. The leg runs the windows twice, in the release's default store and in a store with no space in its path, because Terminal splits a command at a space: for the pinned release, the first pass's decisions about sessions are a named known red (`check=known-red-...`, also printed as a warning) until a release carries the fix, and do not fail the job; every menu click, window count, tab count and other decision is a gate, and a decision of the first pass that fails counts as the finding only when the session list answers with no session. It runs when its own files change and once a week, shows that release's writers and `kr new` on that image's account, and does not show a person's own Mac.
 
