@@ -232,14 +232,17 @@ named `kr-*.png` in the temporary directory.
 The browser run is cut into four shards on each runner. The `companion-e2e` job runs
 `playwright test --shard=<i>/4` for each i from 1 to 4, one shard on a runner of its own with the
 configuration's single worker, and keeps Playwright's JSON report of the shard's cases as
-`companion-e2e-record.json` in the shard's evidence. The `companion-e2e-check` job, one for each
-system and both on the Linux runner, makes the whole list of cases with `playwright test --list`
-there and runs `scripts/check-e2e-shards.py` over the records of its system's shards. A case that
-only one system defines is therefore lost or foreign for the other system and fails the check: the
-remedy is to define the case on both systems and skip it at run time. A case is its project, its
-file and the sequence of its titles. The script fails when a case of the whole list ran in no shard
-or in two, when a shard's record is absent, unreadable or empty, when a record holds a case that
-the list does not, and when the list itself cannot be read or holds one case twice. It also fails
+`companion-e2e-record.json` in the shard's evidence. Shard 1 of each system also makes the whole
+list of cases on its own runner, with `playwright test --list` and no shard before its browser
+run, and keeps it as `companion-e2e-whole.json` beside its record. The `companion-e2e-check` job,
+one for each system and both on the Linux runner, makes no list and installs nothing: it runs
+`scripts/check-e2e-shards.py` over the artifacts of its system's shards and reads the list from
+the newest attempt of shard 1. A case that only one system defines is in that system's list, so it
+fails that system's check when no shard ran it, and the other system's check does not know it. A
+case is its project, its file and the sequence of its titles. The script fails when a case of the
+whole list ran in no shard or in two, when a shard's record is absent, unreadable or empty, when a
+record holds a case that the list does not, and when the list is absent from shard 1's artifact,
+cannot be read, holds no case or holds one case twice. It also fails
 for a case of a record that is no pass, by Playwright's own fields: the outcome `unexpected` (a
 failure or a timeout), the outcome `flaky`, and the outcome `skipped` with an expected status other
 than `skipped`, which is a case that did not run because the run stopped or was interrupted; a case
