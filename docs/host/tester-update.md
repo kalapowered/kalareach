@@ -16,8 +16,32 @@ A build holds the address of the pointer only when `KR_TESTER_POINTER_ADDRESS` i
 built. The release workflow, `release-tree.yml`, sets it for every tree it builds: the four targets
 of each run, and the release that the run makes after the first one. That is right for the first
 tester drop. The workflow reads the address from the file `release/tester-channel/pointer-address`,
-which holds `https://reach.kala.to/tester/latest.json`, sets the variable for the build step alone,
-and stops where the tree has no such file.
+which holds `https://reach.kala.to/tester/latest.json`, and stops where the tree has no such file.
+Two steps set the variable, each for its own commands only: the step that builds the host
+executables, and the step that runs the library case
+`the_address_this_build_holds_makes_a_place_to_read_from` of `kr-cli`. The second step also sets
+`KR_TEST_EXPECTED_POINTER_ADDRESS` to the same line. The case asks `locations()`, the function that
+`kr` reads its place through, and holds the place it keeps to that line. It runs on Linux x86-64
+only.
+
+The checks on the built program each show one thing. The compiler's record gives the value it took
+in for the crate that reads the variable. The stamp shows that the record and the program are not
+older than the build step. The bytes show that the address is in the program. None of the three
+shows which constant the program reads. The case does, on Linux x86-64, and the installed program's
+own doctor does, on every target: the step that installs and starts the tree sets
+`KR_HOST_START_EXPECTS_UPDATE_POINTER`, which makes `scripts/check-host-start.sh` run
+`kr --json doctor` while its daemon is up and refuse a build whose `update-check` gives the
+sentence `this build holds no update pointer, so kr reads none`. The step prints one line when the
+installed program holds a pointer. This is the only test that runs the shipped program's own
+reading.
+
+The text guards of the workflow checks guard against an accident. The guard of the workflow reads
+the lines of two steps and nothing of the job around them, so a line added to a step, a condition
+on the job or a matrix without the target is not seen. The rule for the install script reads text
+as well. It refuses an address outside its two constants and any use of the site variable other than
+the constant and a plain read, and it does not see a function that replaces a tool, an address put
+together from pieces, or `eval` of built text. The case, the installed program's doctor and the log
+of each run hold the property.
 
 A build made without the variable holds no address: it reads nothing, prints no notice, and
 `kr doctor` says that the build holds no update pointer. The programs of the Windows run are such
