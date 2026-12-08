@@ -868,12 +868,20 @@ for (const phone of PHONES) {
             clientX: box.x + box.width / 2,
             clientY: box.y + box.height / 2
           }
+          const composer = page.locator('.m-composer')
+          if (phone === PHONES[0]) await composer.screenshot({ path: shot(`long-press-resting-${phone.surface}-${phone.width}`) })
+          await expect(control, 'the control before the press').not.toHaveAttribute('data-armed')
           await control.dispatchEvent('pointerdown', touch)
           await page.waitForTimeout(LONG_PRESS_MS)
           await expect(dialog, 'the sheet while the finger is down').toHaveCount(0)
+          // The time is reached: the control shows it, so that a person lifts at the right moment.
+          await expect(control, 'the control once the long press time is reached').toHaveAttribute('data-armed', 'true')
+          await expect(control, 'the ring that the mark draws').toHaveCSS('outline-style', 'solid')
+          if (phone === PHONES[0]) await composer.screenshot({ path: shot(`long-press-armed-${phone.surface}-${phone.width}`) })
           await expect(field).toBeFocused()
           expect(await keyboardIsDown(page), 'the keyboard while the finger is down').toBe(false)
           await control.dispatchEvent('pointerup', touch)
+          await expect(control, 'the control once the finger has lifted').not.toHaveAttribute('data-armed')
           await control.dispatchEvent('click', { detail: 1 })
         }
         await sheetAtRest(page, title)

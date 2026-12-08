@@ -7,6 +7,9 @@
  * point lies inside the box of the element that took the press's start (read at the size that element has
  * at rest: a pressed control shrinks, and a finger at its edge is still on it), and that element still
  * stands in the page. A control that was re-made under the press is a release elsewhere, and opens nothing.
+ * From the moment the time is reached until the press ends, a press that has something to open tells the
+ * control, which shows a mark: a lift before that moment is a tap, and a person who wants the choices must
+ * see when to lift. The mark is for the eye alone and changes none of the rules above.
  *
  * A long press that had something to open when it began owns its whole press: the click that its release
  * makes is swallowed wherever the pointer went meanwhile, so the control's own action does not run at all,
@@ -31,6 +34,12 @@ export interface LongPressOptions {
   readonly canOpen: () => boolean
   /** Opens it at the release of a long press, and answers whether it did. */
   readonly open: () => boolean
+  /**
+   * Tells the control that a press whose time has been reached stands (true), and that it has ended (false), so
+   * that the control can show it. Called only for a press that had something to open when it began; the press
+   * opens nothing before its release, and what is shown is for the eye alone.
+   */
+  readonly arm: (armed: boolean) => void
 }
 
 export interface LongPress {
@@ -52,6 +61,8 @@ interface Under {
   /** Whether something could be opened when the press began. */
   readonly could: boolean
   long: boolean
+  /** Whether the control was told that this press's time had been reached. */
+  armed: boolean
   timer: ReturnType<typeof setTimeout> | null
 }
 
@@ -93,6 +104,7 @@ export function useLongPress(options: LongPressOptions): LongPress {
     under.current = null
     heardEnd.current?.()
     heardEnd.current = null
+    if (press?.armed === true) latest.current.arm(false)
   }, [])
   const forgetMark = useCallback(() => {
     owned.current = false
@@ -136,11 +148,17 @@ export function useLongPress(options: LongPressOptions): LongPress {
         y: event.clientY,
         could: latest.current.canOpen(),
         long: false,
+        armed: false,
         timer: null
       }
       press.timer = setTimeout(() => {
         press.timer = null
         press.long = true
+        // The time is reached: the control shows it while the finger is down (a lift before it is a tap).
+        if (press.could) {
+          press.armed = true
+          latest.current.arm(true)
+        }
       }, LONG_PRESS_MS)
       under.current = press
       // The end of the press is heard on the document, wherever the pointer is by then.

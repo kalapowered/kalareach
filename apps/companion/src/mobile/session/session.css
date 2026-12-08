@@ -390,6 +390,16 @@
   color: var(--danger);
 }
 
+/*
+ * A long press whose time has been reached: the choices open at the release, and the control shows it with
+ * the ring of the focus in the accent colour. The pressed size is the control's own and stays; nothing moves
+ * or fades, so it reads the same under reduced motion.
+ */
+.ms-send-button[data-armed] {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+}
+
 /* The sheet's items, one under the other: the name, and under it what the action does. */
 .ms-send-items {
   display: grid;
