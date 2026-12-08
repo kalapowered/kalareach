@@ -6,7 +6,9 @@ use std::process::ExitCode;
 
 use clap::Parser as _;
 use kr_cli::bridge::environments::Selected;
-use kr_cli::cli::{AccountCommand, Cli, Command, HostCommand, ShellArguments, ShellCommand};
+use kr_cli::cli::{
+    AccountCommand, Cli, Command, HostCommand, ShellArguments, ShellCommand, parser_words,
+};
 use kr_cli::error::{CliError, Result};
 use kr_cli::output::{self, Asked, Document, Request};
 use kr_cli::report::Completion;
@@ -107,7 +109,8 @@ fn command() -> ExitCode {
         }
         return ExitCode::from(failure.exit_code());
     }
-    let cli = match Cli::try_parse() {
+    // `kr` typed alone at a terminal is `kr new`; the line is read as typed everywhere else.
+    let cli = match Cli::try_parse_from(parser_words(std::env::args_os(), stdio_is_terminal())) {
         Ok(cli) => cli,
         Err(error) => return usage(&error, json),
     };
