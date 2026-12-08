@@ -5071,6 +5071,14 @@ fn a_bare_kr_at_a_terminal_creates_a_session_and_attaches_it() {
 /// and the usage says the line is not one the command takes.
 const A_BARE_LINE_IS_REFUSED: &str = "the command line is not one this command takes";
 
+/// What the parser says of a word that is no command of the program, and of an option that the
+/// command does not take. It names the kind of the mistake and never repeats what was typed.
+const AN_UNKNOWN_COMMAND: &str = "a subcommand this command does not have was given";
+const AN_UNKNOWN_OPTION: &str = "an argument this command does not take was given";
+
+/// A line that only the help prints, as the line of a refusal never does.
+const THE_HELPS_FIRST_LINE: &str = "KalaReach: persistent terminal sessions";
+
 /// What the parser ends every usage mistake with: the one thing a refusal of the command's own says
 /// and a refusal of `kr new` does not.
 const THE_PARSERS_HINT: &str = "try '--help'";
@@ -5080,7 +5088,8 @@ const THE_PARSERS_HINT: &str = "try '--help'";
 const A_LINE_IN_THE_BACKGROUND_ENDS_WITHIN: Duration = Duration::from_secs(60);
 
 /// A loopback address that only counts what asks it, for the case that must see whether the
-/// update pointer is asked. It ends with the case, and no wait of it outlasts two minutes.
+/// update pointer is asked. It ends with the case, and no wait of it outlasts the window's own
+/// liveness limit.
 struct Counted {
     port: u16,
     asked: Arc<std::sync::atomic::AtomicUsize>,
@@ -5104,9 +5113,10 @@ impl Counted {
         let (counting, stopped) = (Arc::clone(&asked), Arc::clone(&stop));
         let serving = std::thread::spawn(move || {
             let began = Instant::now();
-            while !stopped.load(Ordering::SeqCst) && began.elapsed() < Duration::from_secs(120) {
-                // A request is counted and dropped: nothing answers it.
-                if listener.accept().is_ok() {
+            while !stopped.load(Ordering::SeqCst) && began.elapsed() < LIVENESS_DEADLINE {
+                // A request is counted while its connection is still held, and dropped with the
+                // connection afterwards: nothing answers it.
+                if let Ok((_connection, _)) = listener.accept() {
                     counting.fetch_add(1, Ordering::SeqCst);
                 } else {
                     std::thread::sleep(Duration::from_millis(10));
@@ -5229,6 +5239,11 @@ fn shown_between(shown: &str, after: Option<&str>, marker: &str) -> String {
 /// folders are compared, name by name and byte by byte, before any status is read. One line takes
 /// its input from a regular file, and one has its standard error in a file of its own, where its
 /// words are read.
+///
+/// The notice stays away from every refused line, not only a bare one or one with `--json`: a
+/// command the program does not have, an option it does not take, an option that a known command
+/// does not take, a bad word before `--help` and one empty word are lines of this case too, and
+/// each is refused in the parser's words for its mistake.
 #[test]
 fn a_bare_kr_without_three_terminals_is_refused_and_makes_nothing() {
     let host = Host::start();
@@ -5251,6 +5266,12 @@ fn a_bare_kr_without_three_terminals_is_refused_and_makes_nothing() {
              {bare} <{}; printf '\\nfrom-a-file-%s\\n' \"$?\"; \
              {bare} 2>{}; printf '\\nerrors-in-a-file-%s\\n' \"$?\"; \
              {bare} --json; printf '\\njson-%s\\n' \"$?\"; \
+             {bare} bogus; printf '\\nunknown-command-%s\\n' \"$?\"; \
+             {bare} --bogus; printf '\\nunknown-option-%s\\n' \"$?\"; \
+             {bare} list --bogus; printf '\\nbad-option-%s\\n' \"$?\"; \
+             {bare} bogus --help; printf '\\nbad-word-before-help-%s\\n' \"$?\"; \
+             {bare} ''; printf '\\nempty-word-at-a-terminal-%s\\n' \"$?\"; \
+             {bare} '' </dev/null; printf '\\nempty-word-away-%s\\n' \"$?\"; \
              printf '\\nforeground-lines-done\\n'; \
              set -m; case $- in *m*) printf '\\njob-control-on\\n';; \
              *) printf '\\njob-control-off\\n';; esac; \
@@ -5260,14 +5281,69 @@ fn a_bare_kr_without_three_terminals_is_refused_and_makes_nothing() {
             quoted(&errors)
         ),
     );
+    // Each line's marker, what it is, and the words of the parser's refusal that it must say.
     let markers = [
-        ("only-output-", "kr with only its output at a terminal"),
-        ("only-input-", "kr with only its input at a terminal"),
-        ("neither-", "kr with neither at a terminal"),
-        ("from-a-file-", "kr with its input from a regular file"),
-        ("errors-in-a-file-", "kr with its errors in a file"),
-        ("json-", "kr --json alone at a terminal"),
-        ("in-the-background-", "kr in the background of its terminal"),
+        (
+            "only-output-",
+            "kr with only its output at a terminal",
+            A_BARE_LINE_IS_REFUSED,
+        ),
+        (
+            "only-input-",
+            "kr with only its input at a terminal",
+            A_BARE_LINE_IS_REFUSED,
+        ),
+        (
+            "neither-",
+            "kr with neither at a terminal",
+            A_BARE_LINE_IS_REFUSED,
+        ),
+        (
+            "from-a-file-",
+            "kr with its input from a regular file",
+            A_BARE_LINE_IS_REFUSED,
+        ),
+        (
+            "errors-in-a-file-",
+            "kr with its errors in a file",
+            A_BARE_LINE_IS_REFUSED,
+        ),
+        ("json-", "kr --json alone at a terminal", ""),
+        (
+            "unknown-command-",
+            "kr with a command it does not have",
+            AN_UNKNOWN_COMMAND,
+        ),
+        (
+            "unknown-option-",
+            "kr with an option it does not take",
+            AN_UNKNOWN_OPTION,
+        ),
+        (
+            "bad-option-",
+            "kr list with an option it does not take",
+            AN_UNKNOWN_OPTION,
+        ),
+        (
+            "bad-word-before-help-",
+            "kr with a bad word before --help",
+            AN_UNKNOWN_COMMAND,
+        ),
+        (
+            "empty-word-at-a-terminal-",
+            "kr with one empty word at a terminal",
+            AN_UNKNOWN_COMMAND,
+        ),
+        (
+            "empty-word-away-",
+            "kr with one empty word and its input away from a terminal",
+            AN_UNKNOWN_COMMAND,
+        ),
+        (
+            "in-the-background-",
+            "kr in the background of its terminal",
+            A_BARE_LINE_IS_REFUSED,
+        ),
     ];
     // The lines before the last one end by themselves. The last one runs in the background of the
     // window's terminal, where a faulty kr can stop at its first read of the terminal and leave the
@@ -5302,7 +5378,7 @@ fn a_bare_kr_without_three_terminals_is_refused_and_makes_nothing() {
     );
     let in_the_file = std::fs::read_to_string(&errors).expect("the errors the line wrote");
     let mut earlier = None;
-    for (marker, what) in markers {
+    for (marker, what, says) in markers {
         let status = window.status_shown_after(0, marker);
         assert!(
             status.is_some(),
@@ -5320,8 +5396,13 @@ fn a_bare_kr_without_three_terminals_is_refused_and_makes_nothing() {
             said.escape_debug()
         );
         assert!(
-            marker == "json-" || said.contains(A_BARE_LINE_IS_REFUSED),
-            "{what} is refused as a line of no word: {}",
+            said.contains(says),
+            "{what} is refused in the parser's words for its mistake: {}",
+            said.escape_debug()
+        );
+        assert!(
+            !said.contains(THE_HELPS_FIRST_LINE),
+            "{what} is refused and is not answered with the help: {}",
             said.escape_debug()
         );
         assert!(
@@ -5366,12 +5447,15 @@ fn a_bare_kr_inside_a_session_is_refused_and_makes_nothing() {
     let window = Window::open(
         &host,
         &format!(
-            "{}; printf '\\nsession-%s\\n' \"$?\"; {}; printf '\\nattachment-%s\\n' \"$?\"",
+            "{}; printf '\\nsession-%s\\n' \"$?\"; {}; printf '\\nattachment-%s\\n' \"$?\"; \
+             printf '\\nall-done\\n'",
             world.kr_with("KR_SESSION=1"),
             world.kr_with("KR_ATTACHMENT=1")
         ),
     );
-    let attachment = window.exit_status_after(0, "attachment-", "kr with KR_ATTACHMENT set");
+    // Both lines are over when the shell prints its completion marker: wait for that, and look at
+    // the folders and the requests before any status is read.
+    window.wait_for(0, b"all-done", "the window's shell ended both lines");
     assert_eq!(
         world.held(),
         before,
@@ -5383,15 +5467,16 @@ fn a_bare_kr_inside_a_session_is_refused_and_makes_nothing() {
         "the update pointer's address was never asked"
     );
     let shown = String::from_utf8_lossy(&window.screen.since(0)).into_owned();
-    for (marker, after, status, what) in [
-        ("session-", None, None, "kr with KR_SESSION set"),
-        (
-            "attachment-",
-            Some("session-"),
-            Some(attachment),
-            "kr with KR_ATTACHMENT set",
-        ),
+    for (marker, after, what) in [
+        ("session-", None, "kr with KR_SESSION set"),
+        ("attachment-", Some("session-"), "kr with KR_ATTACHMENT set"),
     ] {
+        let status = window.status_shown_after(0, marker);
+        assert!(
+            status.is_some(),
+            "{what} ended with a status: {}",
+            shown.escape_debug()
+        );
         let said = shown_between(&shown, after, marker);
         assert!(
             said.contains("You are in a KalaReach session. To start another one, run `kr new`."),
@@ -5403,8 +5488,7 @@ fn a_bare_kr_inside_a_session_is_refused_and_makes_nothing() {
             "{what} is refused by the sentence of the bare form alone: {}",
             said.escape_debug()
         );
-        let status = status.unwrap_or_else(|| window.exit_status_after(0, marker, what));
-        assert_eq!(status, 2, "{what} is a usage mistake");
+        assert_eq!(status, Some(2), "{what} is a usage mistake");
     }
 }
 
