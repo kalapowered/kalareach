@@ -6,8 +6,9 @@
  * each stands, that it answered and refused or that this phone is out of contact with it and since
  * when, is the connection's state, which the owner changes as each visit ends, and every row of
  * contact is drawn from that state alone. What native code holds of each host's inbox arrives from the
- * visits' pass, on a cadence while the inbox, the sessions place or the computers place is shown and
- * nowhere else, so nothing is asked of a host the person is not looking at.
+ * visits' pass, on one cadence that the shell's reader of what waits runs (`NeedsYouReader`) while the
+ * application is shown. The places that list the other hosts take what that reader holds and start no
+ * pass of their own.
  *
  * What a pass answers is kept as a cache for each host: the inbox, the epoch it was read under and the
  * order it was read in among every read of every host. A cache is replaced by a read of another epoch
@@ -18,7 +19,7 @@
  * the host in use nor among the others is dropped, and a host paired again starts with none.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 
 import { readOnCadence } from '../../app/cadence'
 import { useApp } from '../../app/state'
@@ -77,8 +78,18 @@ function taken(caches: ReadonlyMap<string, Cached>, rows: readonly HostInbox[]):
   return next
 }
 
-/** Follows the other paired hosts' inboxes while a place that lists them is shown. */
+/** The other hosts as the shell's reader holds them, for every place under it. */
+export const OtherHostsContext = createContext<OtherHosts | null>(null)
+
+/** The other hosts that the reader above this place follows: one pass for the whole application. */
 export function useOtherHosts(): OtherHosts {
+  const held = useContext(OtherHostsContext)
+  if (held === null) throw new Error('the other hosts are read above this screen: a NeedsYouReader is missing')
+  return held
+}
+
+/** Follows the other paired hosts' inboxes, on one cadence. Only the shell's reader calls it. */
+export function useReadOtherHosts(): OtherHosts {
   const { port } = useApp()
   const [latest, setLatest] = useState<ConnectionState | null>(null)
   const [caches, setCaches] = useState<ReadonlyMap<string, Cached>>(new Map())

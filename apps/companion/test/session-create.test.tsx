@@ -18,7 +18,7 @@ import { App } from '../src/App'
 import { AppProvider, type Place } from '../src/app/state'
 import { fakeHost } from '../src/host/fake'
 import type { HostPort } from '../src/host/port'
-import { MobileSessions } from '../src/mobile/views/Places'
+import { MobileSessions } from './mobile/with-reader'
 
 const ENVIRONMENT = '3f1a2c40-11aa-4b2c-9d3e-000000000001'
 

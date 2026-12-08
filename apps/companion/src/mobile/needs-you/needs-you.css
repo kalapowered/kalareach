@@ -29,6 +29,7 @@
   transition:
     transform var(--state) var(--ease-out),
     background-color var(--state) var(--ease-out);
+  -webkit-tap-highlight-color: transparent;
 }
 
 .nu-stack > li:first-child > .nu-card {
@@ -41,7 +42,10 @@
     var(--raised);
 }
 
-.nu-card:has(.nu-review:active) {
+/* A press on the card answers at once, as a press on its action does: the card that opens on a tap
+   takes the line's small scale, and the action keeps the look's own pressed state. */
+.nu-card:has(.nu-review:active),
+.nu-card:not(.nu-agent):active {
   transform: scale(0.985);
 }
 
@@ -104,9 +108,45 @@
   outline-offset: 2px;
 }
 
+/* The tonal look: the look's green as a light fill with its dark green words and a hairline edge. It
+   is for what is not the next thing to do: every card's action but the first card's, and the chip
+   that is chosen (it selects, it does not act). The words stand 5.5 to 1 against the fill in the
+   light look and 8 to 1 in the dark. */
+.btn.nu-tonal,
+.m-filter.nu-tonal[aria-pressed='true'] {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .btn.nu-tonal:hover:not(:disabled):not([aria-disabled='true']) {
+    border-color: var(--accent-line);
+    background: color-mix(in srgb, var(--accent-soft) 82%, var(--accent-line));
+    color: var(--accent);
+  }
+}
+
 /* An agent that waits: the person answers in its terminal, so a tap on the card itself does nothing. */
 .nu-agent {
   cursor: default;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  /* Nothing moves; a press on the card shows as the look's tint over it, at once. */
+  .nu-card:not(.nu-agent):active {
+    position: relative;
+    transform: none;
+  }
+
+  .nu-card:not(.nu-agent):active::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    background: color-mix(in srgb, currentColor var(--press-tint, 9%), transparent);
+    pointer-events: none;
+  }
 }
 
 /* ---- Three or more waiting: one line each ---------------------------------------------------- */

@@ -24,7 +24,7 @@ import type { CeremonyKind, ConfirmationRequest, HostPort } from '../../src/host
 import { Shell } from '../../src/mobile/entry'
 import { MobileApp, type MobileBuild } from '../../src/mobile/MobileApp'
 import { AttachmentPicker } from '../../src/mobile/components/picker'
-import { Inbox } from '../../src/mobile/views/Inbox'
+import { Inbox } from './with-reader'
 import { PURCHASE_WORDS } from '../purchase-words'
 import { TOUCH_TARGET, type MobilePlatform } from '../../src/mobile/platform'
 

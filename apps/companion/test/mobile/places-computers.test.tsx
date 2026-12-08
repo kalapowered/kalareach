@@ -13,7 +13,7 @@ import { AppProvider } from '../../src/app/state'
 import { fakeHost } from '../../src/host/fake'
 import type { HostError, HostPort, HostRow, OtherHost } from '../../src/host/port'
 import { receivedFailure } from '../../src/host/tauri'
-import { MobileHosts } from '../../src/mobile/views/Places'
+import { MobileHosts } from './with-reader'
 
 afterEach(() => {
   cleanup()

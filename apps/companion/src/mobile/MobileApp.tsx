@@ -29,7 +29,7 @@ import {
   type Destination
 } from './components/chrome'
 import { Account } from './views/Account'
-import { Inbox, useNeedsYouCount } from './views/Inbox'
+import { Inbox } from './views/Inbox'
 import { MobileHosts, MobileSessions } from './views/Places'
 import { MobileSession } from './views/MobileSession'
 import { MobileSettings } from './views/Settings'
@@ -38,6 +38,7 @@ import { useRebind } from '../app/drafts'
 import { KeptDrafts } from '../views/KeptDrafts'
 import type { Channel } from '../model/account'
 import { useReachedHost } from './model/held'
+import { NeedsYouReader, useNeedsYouCount } from './model/needs-you-reader'
 import { useKeyboardInset, useLifecycle } from './useLifecycle'
 import { PHONE_SHOWS } from './hidden-features'
 import { detectSurface, type Surface } from './platform'
@@ -100,16 +101,25 @@ const DEFAULT_BUILD: MobileBuild = {
   channel: 'app_store'
 }
 
-/** The phone application. */
-export function MobileApp({
-  surface,
-  build = DEFAULT_BUILD,
-  storage
-}: {
+interface MobileAppProps {
   readonly surface?: Surface
   readonly build?: MobileBuild
   readonly storage?: Storage | null
-}): ReactNode {
+}
+
+/**
+ * The phone application. What waits for the person is read once, above the tab switch, so the bar's
+ * badge is current in every place, in a session and with the settings open.
+ */
+export function MobileApp(props: MobileAppProps): ReactNode {
+  return (
+    <NeedsYouReader>
+      <MobileShell {...props} />
+    </NeedsYouReader>
+  )
+}
+
+function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps): ReactNode {
   const { port, toast, dismissToast, rememberRights } = useApp()
   const resolved =
     surface ??
@@ -130,7 +140,6 @@ export function MobileApp({
     readonly rights: readonly ActionRight[] | null
     readonly paired: boolean
   } | null>(null)
-  const [actionable, setActionable] = useState(0)
   const lifecycle = useLifecycle(storage)
   useRebind(connection?.connected === true, lifecycle)
   useKeyboardInset()
@@ -235,8 +244,8 @@ export function MobileApp({
     [port, rememberRights]
   )
 
-  // What waits for the person on Attention, as the chip there counts it.
-  const waiting = useNeedsYouCount(actionable)
+  // What waits for the person, as the chip on Needs you counts it: the same reader, the same number.
+  const waiting = useNeedsYouCount()
   const destinations = useMemo<readonly Destination[]>(
     () => [
       { id: 'attention', label: 'Needs you', glyph: <AttentionGlyph />, badge: waiting },
@@ -383,12 +392,7 @@ export function MobileApp({
 
       <main className="m-main" id="main" tabIndex={-1}>
         {place.tab === 'attention' ? (
-          <Inbox
-            surface={resolved}
-            onOpenSession={openSession}
-            onOpenTerminal={openTerminal}
-            onCounts={setActionable}
-          />
+          <Inbox surface={resolved} onOpenSession={openSession} onOpenTerminal={openTerminal} />
         ) : null}
         {place.tab === 'sessions' && !inSession && !inVoice && !inDrafts ? (
           <MobileSessions

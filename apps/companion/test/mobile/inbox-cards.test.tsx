@@ -15,7 +15,7 @@ import { fakeHost } from '../../src/host/fake'
 import type { ConfirmationRequest, ConnectionState, HostContact, HostPort, HostRow } from '../../src/host/port'
 import { kindOf } from '../../src/model/attention'
 import { MobileApp } from '../../src/mobile/MobileApp'
-import { Inbox } from '../../src/mobile/views/Inbox'
+import { Inbox } from './with-reader'
 import { KeptAnswers } from '../../src/views/Questions'
 
 afterEach(() => {
@@ -80,10 +80,12 @@ describe('what waits for the person is drawn as cards that answer nothing', () =
     expect(approval?.querySelector('.nu-title')?.textContent, 'what is asked is the title').toBe(
       'An approval is waiting for you'
     )
+    // The first card of the place has the filled action; any other card has the tonal one.
+    const filled = approval?.closest('li') === list.firstElementChild
     expect(
       Array.from(approval?.children ?? []).map((each) => each.className),
-      'the title and its age, one quiet line, then the one strong action'
-    ).toEqual(['nu-head', 'nu-who', 'btn btn-primary nu-review'])
+      'the title and its age, one quiet line, then the card’s one action'
+    ).toEqual(['nu-head', 'nu-who', filled ? 'btn btn-primary nu-review' : 'btn nu-tonal nu-review'])
     expect(approval?.querySelector('pre, code')).toBeNull()
     // Nothing in the list decides, answers or sends.
     expect(within(list).queryByRole('button', { name: /^(Allow|Deny|Send)/ })).toBeNull()
@@ -105,7 +107,7 @@ describe('what waits for the person is drawn as cards that answer nothing', () =
     expect(await screen.findByTestId('sheet')).toBeInTheDocument()
   })
 
-  it('draws_three_or_more_waiting_items_as_one_line_each', async () => {
+  it('draws_three_or_more_waiting_items_as_a_first_card_and_one_line_each_for_the_rest', async () => {
     const { port } = fakeHost()
     const crowded = withItems(port, (items) => [
       ...items,
@@ -121,7 +123,9 @@ describe('what waits for the person is drawn as cards that answer nothing', () =
     await waitFor(() => {
       expect(within(list).getAllByTestId('needs-you-line').length).toBeGreaterThanOrEqual(3)
     })
-    expect(within(list).queryByTestId('needs-you-card')).toBeNull()
+    // The first waiting item is still a card, so that the next thing to do has its filled action.
+    expect(within(list).getAllByTestId('needs-you-card')).toHaveLength(1)
+    expect(list.firstElementChild?.querySelector('[data-testid="needs-you-card"]')).not.toBeNull()
     for (const line of within(list).getAllByTestId('needs-you-line')) {
       expect(line).toHaveAttribute('data-review')
     }

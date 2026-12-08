@@ -3,12 +3,14 @@
  *
  * A card says what it asks, in the words the host served for it, and how long it has waited; under
  * that, which session asks and on which computer. Who asked is read in the sheet, from the request
- * itself. It has one control, Review, the card's strong action, and a tap anywhere on the card is
- * that control. No answer is given here: the list is read again while it is on the screen, and a
- * card that moved under the thumb could put the wrong request under it. The answer is made in the
- * sheet, which holds one request still.
+ * itself. It has one control, Review, and a tap anywhere on the card is that control. The first card
+ * of the place is the next thing to do, and its control is the one filled shape of the place; every
+ * other card's control has the tonal look. No answer is given here: the list is read again while it
+ * is on the screen, and a card that moved under the thumb could put the wrong request under it. The
+ * answer is made in the sheet, which holds one request still.
  *
- * Three or more waiting items are drawn as one line each, so the whole of what waits is in view.
+ * With three or more waiting requests the first is a card and the rest are one line each, so the
+ * whole of what waits is in view.
  */
 
 import type { ReactNode } from 'react'
@@ -16,6 +18,11 @@ import type { ReactNode } from 'react'
 import { Button } from '../../components/ui'
 import { describeElapsed, type HostedRow } from '../../model/attention'
 import './needs-you.css'
+
+/** The look of a card's control: the filled one for the first card of the place, the tonal one for the rest. */
+function actionClass(primary: boolean): string {
+  return primary ? 'btn btn-primary nu-review' : 'btn nu-tonal nu-review'
+}
 
 /** What a card, a line and the sheet say of one waiting item. */
 export interface CardFacts {
@@ -47,10 +54,13 @@ function marks(facts: CardFacts): Record<string, string> {
 export function NeedsYouCard({
   facts,
   minTarget,
+  primary,
   onReview
 }: {
   readonly facts: CardFacts
   readonly minTarget: number
+  /** Whether this is the first card of the place, whose control is filled. */
+  readonly primary: boolean
   readonly onReview: () => void
 }): ReactNode {
   return (
@@ -73,7 +83,7 @@ export function NeedsYouCard({
       </p>
       <button
         type="button"
-        className="btn btn-primary nu-review"
+        className={actionClass(primary)}
         data-review=""
         style={{ minBlockSize: minTarget }}
         aria-label={`Review. ${facts.entry.row.announcement} ${facts.where}.`}
@@ -125,11 +135,14 @@ export function NeedsYouLine({
 export function AgentWaitingCard({
   facts,
   minTarget,
+  primary,
   pill,
   onOpenTerminal
 }: {
   readonly facts: CardFacts
   readonly minTarget: number
+  /** Whether this is the first card of the place, whose control is filled. */
+  readonly primary: boolean
   /** Whether the card says 'Needs you': not where every card on the screen needs the person. */
   readonly pill: boolean
   readonly onOpenTerminal: (() => void) | undefined
@@ -153,7 +166,7 @@ export function AgentWaitingCard({
       {onOpenTerminal === undefined ? null : (
         <button
           type="button"
-          className="btn btn-primary nu-review"
+          className={actionClass(primary)}
           data-open-terminal=""
           style={{ minBlockSize: minTarget, minInlineSize: minTarget }}
           aria-label={`Open terminal. ${facts.entry.row.announcement} ${facts.where}.`}

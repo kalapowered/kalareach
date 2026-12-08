@@ -78,9 +78,12 @@ for (const scheme of ['light', 'dark'] as const) {
     })
     await expect(page.getByTestId('needs-you-agent-card')).toBeVisible()
     const strong = await page.evaluate(
-      () => document.querySelectorAll('.nu-card .btn-primary.nu-review').length === document.querySelectorAll('.nu-card').length
+      () =>
+        document.querySelectorAll('.nu-card .btn-primary.nu-review').length === 1 &&
+        document.querySelectorAll('.nu-card .btn.nu-tonal.nu-review').length === document.querySelectorAll('.nu-card').length - 1 &&
+        document.querySelector('.nu-stack > li:first-child .btn-primary.nu-review') !== null
     )
-    expect(strong, 'every card has one strong action').toBe(true)
+    expect(strong, 'the first card has the one filled action and every other card a tonal one').toBe(true)
     await page.screenshot({ path: screenshotPath(`needs-you-place-${scheme}-${info.project.name}`) })
   })
 

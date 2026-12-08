@@ -9,7 +9,9 @@
  * connection or the inbox) and gives the host's words and what the person can do about them.
  *
  * The host in use is read with the page's own reads; every other host this phone is paired with is
- * visited by native code (`useOtherHosts`), and its rows are named by the host they are from. What
+ * visited by native code, and its rows are named by the host they are from. Both are read once for
+ * the whole application, above the tab switch (`NeedsYouReader`), and this place draws what that
+ * reader holds. What
  * a host was last read to hold stays while contact with it is out, said to be from that read. A row
  * of another host is answered or opened by taking that host into use first.
  *
@@ -22,57 +24,34 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
-import type { AttentionReadResult } from '@kalareach/protocol'
-
 import { Badge, Banner, Button, Sheet } from '../../components/ui'
-import { readOnCadence } from '../../app/cadence'
 import { useApp } from '../../app/state'
+import { failureMessage, type HostError, type RefusedRequest } from '../../host/port'
 import {
-  failureCode,
-  failureMessage,
-  holdsFor,
-  keyOfState,
-  READ_SUPERSEDED,
-  sameKey,
-  watch,
-  type HostError,
-  type ReadKey,
-  type RefusedRequest,
-  type Watch
-} from '../../host/port'
-import {
-  addCounts,
-  ATTENTION_READ_CADENCE_MS,
   contactWords,
-  count,
   describeElapsed,
   emptyMessage,
   inboxNotes,
   KIND_LABEL,
   order,
   orderAcrossHosts,
-  readWholeInbox,
   refusalTitle,
   refusalWords,
-  type AttentionCounts,
   type HostedRow,
   type HostTag
 } from '../../model/attention'
-import { applicationName } from '../../model/describe'
-import { Confirmations, useConfirmations } from '../../pairing/Confirmations'
-import { useWaitingInvitations } from '../model/held'
+import { Confirmations } from '../../pairing/Confirmations'
 import { KeptAnswers, type SendLocks } from '../../views/Questions'
 import { ask } from '../model/call'
-import { useOtherHosts } from '../model/hosts-inbox'
 import { useKeepPlace } from '../model/keep-place'
+import { useNeedsYouCount, useNeedsYouRead } from '../model/needs-you-reader'
 import {
   AgentWaitingCard,
   NeedsYouCard,
   NeedsYouLine,
   NothingWaits,
   WorkingList,
-  type CardFacts,
-  type WorkingSession
+  type CardFacts
 } from '../needs-you/cards'
 import { FollowedAnswers } from '../needs-you/follow'
 import { computerKey, THIS_COMPUTER, useLockBook } from '../needs-you/locks'
@@ -98,9 +77,6 @@ const VIEWS: readonly { readonly id: View; readonly label: string }[] = [
 /** At this many approvals and questions, or more, each is one line. */
 const COMPACT_FROM = 3
 
-/** The largest page of the inbox one read asks for. */
-const PAGE_ITEMS = '200'
-
 /** A host that does not answer, as the inbox draws it. */
 interface Contact {
   readonly host: HostTag
@@ -121,44 +97,12 @@ interface Refusal {
   readonly refusal: HostError | null
 }
 
-/** No session numbers: a row then says "A session". */
-const NO_NUMBERS: ReadonlyMap<string, string> = new Map()
-
-/** No session is known to be busy. */
-const NO_WORKING: readonly WorkingSession[] = []
-
-/** No counts. */
-const NOTHING: AttentionCounts = {
-  pending_decision: 0,
-  agent_waiting: 0,
-  failed_action: 0,
-  unknown_result: 0,
-  results_not_read: 0,
-  awaiting_review: 0,
-  disconnected: 0,
-  automation_notice: 0,
-  notice: 0,
-  actionable: 0
-}
-
-/**
- * How many things need the person: every actionable item the inbox holds, plus the invitations and
- * the owed confirmations that stand above the list. The chip 'Needs you' and the bar's badge both
- * show this one number.
- */
-export function useNeedsYouCount(actionable: number): number {
-  const invitations = useWaitingInvitations()
-  const owed = useConfirmations()?.requests.length ?? 0
-  return actionable + invitations + owed
-}
-
 /** The inbox screen. */
 export function Inbox({
   surface,
   onOpenSession,
   onOpenTerminal,
-  onOpenSessions,
-  onCounts
+  onOpenSessions
 }: {
   readonly surface: Surface
   readonly onOpenSession: (sessionId: string) => void
@@ -166,18 +110,10 @@ export function Inbox({
   readonly onOpenTerminal?: (sessionId: string) => void
   /** Takes the person to the list of sessions; given, the quiet state offers it. */
   readonly onOpenSessions?: () => void
-  readonly onCounts?: (actionable: number) => void
 }): ReactNode {
   const { port, say } = useApp()
-  // What the host in use said, under the key the owner said it holds under: a read is stored only
-  // while that is the key of the connection's latest state, and shown while the host and its epoch
-  // still hold.
-  const [inbox, setInbox] = useState<{
-    readonly key: ReadKey
-    readonly result: AttentionReadResult
-    readonly atMs: number
-  } | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  // What waits is read above the tab switch, on one cadence, and this place draws what it holds.
+  const { here, numbered, working, error, nowMs, tick, others, again } = useNeedsYouRead()
   const [chosen, setChosen] = useState<View>('needs')
   const [open, setOpen] = useState<HostedRow | null>(null)
   // The answers kept on this device are sent from a sheet, never from the place itself.
@@ -200,145 +136,13 @@ export function Inbox({
     }),
     [book]
   )
-  // Each session's display number, by its identifier, as the host in use listed them, and the
-  // sessions an agent is busy in, under a key of their own: a failed or differently keyed read of
-  // them leaves the inbox as it is.
-  const [numbers, setNumbers] = useState<{
-    readonly key: ReadKey
-    readonly named: ReadonlyMap<string, string>
-    /** The sessions whose summary says that an agent is busy. */
-    readonly working: readonly WorkingSession[]
-  } | null>(null)
-  const [nowMs, setNowMs] = useState(() => Date.now())
-  const others = useOtherHosts()
-  const { again: seeOthersAgain } = others
   const target = minimumTarget(surface)
   // What the person is reading stays where it is when something arrives above it.
   const content = useRef<HTMLDivElement | null>(null)
   useKeepPlace(content)
 
-  // Every read of the inbox, on opening, on the cadence, when the connection changes and after an
-  // answer, goes through one cadence under one watch: one read at a time, only the newest read's
-  // answer shown, and none once the screen closes.
-  const reads = useRef<Watch | null>(null)
-  const again = useRef<() => void>(() => undefined)
-
-  // One read of the inbox and of the numbers. What it read is kept only under the key of the
-  // connection's latest state at the moment it completes: the answer's own key is the owner's, and the
-  // page gives no read an authority of its own. A dropped read (superseded, or under another key) says
-  // so, and the next read waits for the cadence, a connection change or one more attempt.
-  const readOnce = useCallback(
-    (current: () => boolean): Promise<boolean> => {
-      const inboxRead = ask(() =>
-        readWholeInbox((after) =>
-          port.attentionRead({
-            session_id: null,
-            include_acknowledged: false,
-            max_items: PAGE_ITEMS,
-            after
-          })
-        )
-      ).then(
-        (answer) => {
-          if (!current()) return false
-          const now = port.connectionLatest()
-          if (now === null || !sameKey(answer.key, keyOfState(now))) return true
-          setInbox({ key: answer.key, result: answer.value, atMs: Date.now() })
-          setError(null)
-          return false
-        },
-        (failure: unknown) => {
-          if (!current()) return false
-          if (failureCode(failure) === READ_SUPERSEDED) return true
-          // A host that cannot be read is a host out of contact, which is a state the inbox has.
-          // It is never a claim that anything on it failed.
-          setError(failureMessage(failure))
-          return false
-        }
-      )
-      // The numbers are only for the words. A read of them that fails, or is dropped, clears the numbers
-      // that were kept, so the rows say "A session" and never a number from an earlier read; a drop
-      // is a drop like the inbox's.
-      const numbersRead = ask(() => port.sessionNumbers()).then(
-        (answer) => {
-          if (!current()) return false
-          const now = port.connectionLatest()
-          if (now === null || !sameKey(answer.key, keyOfState(now))) {
-            setNumbers(null)
-            return true
-          }
-          const working: WorkingSession[] = []
-          for (const session of answer.value.sessions) {
-            // "Working" is told only where the host's own summary says an agent is busy.
-            if (session.application_state === 'agent_busy' && session.state !== 'closed') {
-              working.push({
-                id: session.session_id,
-                number: session.display_number,
-                program: applicationName(session)
-              })
-            }
-          }
-          setNumbers({
-            key: answer.key,
-            named: new Map(answer.value.sessions.map((session) => [session.session_id, session.display_number])),
-            working
-          })
-          return false
-        },
-        (failure: unknown) => {
-          if (!current()) return false
-          setNumbers(null)
-          return failureCode(failure) === READ_SUPERSEDED
-        }
-      )
-      return Promise.all([inboxRead, numbersRead]).then(
-        ([inboxDropped, numbersDropped]) => inboxDropped || numbersDropped
-      )
-    },
-    [port]
-  )
-
-  const load = useCallback(
-    async (takeAskedFor: () => void): Promise<void> => {
-      const current = reads.current?.read() ?? null
-      if (current === null) return
-      // A read that is dropped makes one new read from the connection's state as it stands then, and
-      // that read is the one a change of connection asked for meanwhile; a second one that is dropped
-      // waits for the cadence or for a change that comes after.
-      if (await readOnce(current)) {
-        takeAskedFor()
-        await readOnce(current)
-      }
-      if (current()) setNowMs(Date.now())
-    },
-    [readOnce]
-  )
-
-  // The inbox is read once the connection listener is registered, so no change of connection falls
-  // between the read and it, and read again on the cadence and on each change of connection.
-  useEffect(() => {
-    const cadence = readOnCadence(load, ATTENTION_READ_CADENCE_MS)
-    const reading = watch([port.onConnection(cadence.now)], cadence.now, (failure) => {
-      setError(failureMessage(failure))
-    })
-    reads.current = reading
-    again.current = cadence.now
-    return () => {
-      cadence.stop()
-      reading.stop()
-      if (reads.current === reading) reads.current = null
-      again.current = () => undefined
-    }
-  }, [port, load])
-
-  // The host in use's rows are those read under the host and epoch the connection holds now. A
-  // refusal moves the epoch, so a host that refused shows none.
   const latest = others.latest
-  const here = inbox !== null && latest !== null && holdsFor(inbox.key, latest) ? inbox : null
-  const numbered: ReadonlyMap<string, string> =
-    numbers !== null && latest !== null && holdsFor(numbers.key, latest) ? numbers.named : NO_NUMBERS
-  const working: readonly WorkingSession[] =
-    numbers !== null && latest !== null && holdsFor(numbers.key, latest) ? numbers.working : NO_WORKING
+  const seeOthersAgain = others.again
   // Only a paired host in use has a name and a row of contact: the host on this computer has none.
   const inUseName = latest?.host?.kind === 'paired' ? latest.host.name : null
   const several = others.contacts.length > 0 || (others.hosts?.length ?? 0) > 0
@@ -424,15 +228,13 @@ export function Inbox({
       if (each.escalatesAtMs === null) return []
       const wait = Math.max(0, each.escalatesAtMs - Date.now())
       return [
-        setTimeout(() => {
-          setNowMs(Date.now())
-        }, wait)
+        setTimeout(tick, wait)
       ]
     })
     return () => {
       for (const timer of timers) clearTimeout(timer)
     }
-  }, [contacts])
+  }, [contacts, tick])
 
   // A host that answered and refused is in contact, so it is not among the hosts out of contact, and
   // nothing of what it held before is listed.
@@ -452,18 +254,8 @@ export function Inbox({
     return refused
   }, [latest, inUseName, inUse, others.contacts])
 
-  const counts = useMemo(() => {
-    let total = here === null ? NOTHING : count(here.result)
-    for (const visit of others.hosts ?? []) {
-      if (visit.result !== null) total = addCounts(total, count(visit.result))
-    }
-    return { ...total, disconnected: total.disconnected + contacts.length }
-  }, [here, others.hosts, contacts])
-
-  useEffect(() => {
-    if (onCounts) onCounts(counts.actionable)
-  }, [counts, onCounts])
-  const needsYou = useNeedsYouCount(counts.actionable)
+  // The chip and the bar's badge show the one number that the reader above holds.
+  const needsYou = useNeedsYouCount()
 
   const notes = useMemo(() => (here ? inboxNotes(here.result) : []), [here])
   // What waits for the person comes first in both views, in the order the inbox keeps; every other
@@ -531,8 +323,8 @@ export function Inbox({
     )
   }, [])
   const answered = useCallback(() => {
-    again.current()
-  }, [])
+    again()
+  }, [again])
   const openKept = useCallback(() => {
     setKeptOpen(true)
   }, [])
@@ -600,7 +392,8 @@ export function Inbox({
           <button
             key={each.id}
             type="button"
-            className="m-filter"
+            // The chosen chip selects; it does not act, so it has the tonal look and not the strong one.
+            className={chosen === each.id ? 'm-filter nu-tonal' : 'm-filter'}
             style={{ minInlineSize: target, minBlockSize: target }}
             aria-pressed={chosen === each.id}
             onClick={() => {
@@ -623,11 +416,14 @@ export function Inbox({
 
       {waiting.length > 0 ? (
         <ul className="nu-stack" data-testid="needs-you-list">
-          {waiting.map((entry) => {
+          {waiting.map((entry, index) => {
             const facts = factsOf(entry)
             const review = () => {
               choose(entry)
             }
+            // The first waiting item is the next thing to do: it is always a card, and its action is
+            // the one strong control of the place.
+            const first = index === 0
             if (entry.row.kind === 'agent_waiting') {
               const canOpen = entry.row.item.session_id !== null && onOpenTerminal !== undefined
               return (
@@ -635,6 +431,7 @@ export function Inbox({
                   <AgentWaitingCard
                     facts={facts}
                     minTarget={target}
+                    primary={first}
                     // Under the chip 'Needs you' every card needs the person: the pill says nothing there.
                     pill={chosen === 'all'}
                     onOpenTerminal={
@@ -650,10 +447,10 @@ export function Inbox({
             }
             return (
               <li key={`${entry.host.reference ?? 'in-use'}:${entry.row.item.key}`}>
-                {decisions >= COMPACT_FROM ? (
+                {decisions >= COMPACT_FROM && !first ? (
                   <NeedsYouLine facts={facts} minTarget={target} onReview={review} />
                 ) : (
-                  <NeedsYouCard facts={facts} minTarget={target} onReview={review} />
+                  <NeedsYouCard facts={facts} minTarget={target} primary={first} onReview={review} />
                 )}
               </li>
             )
