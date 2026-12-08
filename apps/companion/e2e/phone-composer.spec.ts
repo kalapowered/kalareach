@@ -492,7 +492,8 @@ for (const phone of [PHONES[1], PHONES[3]]) {
         {
           name: 'attach',
           opener: page.getByRole('button', { name: 'Attach a photo or file' }),
-          panel: page.getByRole('group', { name: 'Add an attachment' }),
+          // The box that stands over the line: the group of choices is inside it.
+          panel: page.locator('.ms-attach-panel'),
           items: [page.getByRole('button', { name: 'Photo library' }), page.getByRole('button', { name: 'Files' })]
         },
         {
@@ -515,6 +516,11 @@ for (const phone of [PHONES[1], PHONES[3]]) {
           phone.width + 0.5
         )
         expect(box?.y ?? -1, `the ${each.name} panel's top edge`).toBeGreaterThanOrEqual(-0.5)
+        // The panel is the top layer inside what is seen: its foot is above a keyboard, where one is up.
+        expect(
+          (box?.y ?? 0) + (box?.height ?? 0),
+          `the ${each.name} panel's foot, from the top of the screen: ${JSON.stringify(box)}`
+        ).toBeLessThanOrEqual(where.height - where.covered + 0.5)
         for (const item of each.items) {
           expect(await reachedAtCentre(item), `a hit test at the centre of an item of the ${each.name} panel`).toBe(true)
         }
@@ -637,7 +643,7 @@ for (const motion of ['reduce', 'no-preference'] as const) {
       })
     const expected = motion === 'reduce' ? { name: 'ms-fade', moves: false } : { name: 'ms-rise', moves: true }
     await page.getByRole('button', { name: 'Attach a photo or file' }).click()
-    expect(await travelOf(page.getByRole('group', { name: 'Add an attachment' }))).toEqual(expected)
+    expect(await travelOf(page.locator('.ms-attach-panel'))).toEqual(expected)
     await page.keyboard.press('Escape')
     await page.getByRole('button', { name: 'More ways to send' }).click()
     expect(await travelOf(page.getByRole('group', { name: 'More ways to send' }))).toEqual(expected)
