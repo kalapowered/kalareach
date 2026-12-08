@@ -9,6 +9,7 @@ import type { PendingResource } from '@kalareach/protocol'
 
 import { PRESENTATION_DEADLINE } from './bounds'
 import { screenshotPath } from './evidence'
+import { formOf } from './answer-press'
 import { overrunning } from './layout'
 import { defineSeenRoom, type SeenRoom } from './seen-room'
 
@@ -81,6 +82,10 @@ for (const scale of [1, 2]) {
       })
     const before = await placed()
     expect(before.inFoot, 'the answers stand in the foot and nowhere else').toBe(true)
+    // The sheet holds the form it took as it opened. Where the block stands at the sheet's lower edge ('fits')
+    // nothing that arrives in the body moves it; where it is the last part of the scroll ('scrolls') a line that
+    // arrives above it moves it with the scroll, and its parts keep their places within it.
+    const form = await formOf(page)
 
     // A second request of the session arrives and the sheet reads the session's requests again.
     await page.evaluate((session) => {
@@ -94,8 +99,15 @@ for (const scale of [1, 2]) {
 
     const after = await placed()
     expect(after.foot, 'the foot keeps its height while a request is open').toBeCloseTo(before.foot, 0)
-    expect(after.decisions, 'the decisions have not moved').toBeCloseTo(before.decisions, 0)
-    expect(after.first, 'the first decision has not moved').toBeCloseTo(before.first, 0)
+    expect(after.first - after.decisions, 'the decisions keep their places in the foot').toBeCloseTo(
+      before.first - before.decisions,
+      0
+    )
+    expect(await formOf(page), 'the sheet keeps the form it took as it opened').toBe(form)
+    if (form === 'fits') {
+      expect(after.decisions, 'the decisions have not moved').toBeCloseTo(before.decisions, 0)
+      expect(after.first, 'the first decision has not moved').toBeCloseTo(before.first, 0)
+    }
   })
 }
 
