@@ -6988,7 +6988,7 @@ pub mod configuration {
     /// host describes, or where the endpoint's lookups go. It is not an inventory
     /// of every variable a process in this tree ever looks at, and it does not claim to be one. A
     /// name that is in neither this table nor [`ALLOWLIST`] takes no part in the precedence.
-    pub const UNGOVERNED: [UngovernedVariable; 16] = [
+    pub const UNGOVERNED: [UngovernedVariable; 17] = [
         UngovernedVariable {
             variable: "TMPDIR",
             locates: true,
@@ -7074,6 +7074,12 @@ pub mod configuration {
             locates: false,
             selects: "where the network endpoint reads the Windows hosts file, which may name an \
                       address for a relay or a discovery service",
+        },
+        UngovernedVariable {
+            variable: "KR_NO_UPDATE_CHECK",
+            locates: false,
+            selects: "whether the command line reads the update pointer once a day: the daemon \
+                      never reads it, and only the command line stops its daily read by it",
         },
     ];
 
