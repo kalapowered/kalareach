@@ -153,6 +153,7 @@ jobs:
           python3 scripts/check-update-pointer-build.py self-test
           python3 scripts/package-managers.py self-test
           bash scripts/publish-host-release.sh self-test
+          bash scripts/check-host-start.sh self-test
           if [ "$RUNNER_OS" = macOS ]; then
             bash scripts/check-macos-signatures.sh self-test
           fi
