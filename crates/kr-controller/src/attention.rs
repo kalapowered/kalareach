@@ -4619,9 +4619,11 @@ pub fn host_event(session_id: SessionId, record: &AttentionHostRecord) -> Source
             // record ends it. A turn that ended is review work, once: the row's sequence is the
             // turn's identity, so a record rebuilt from the journal raises the same item. A turn
             // that was cut short (idle) and the end of a record raise nothing, and end the wait.
-            // Every change also ends the finished turn that an earlier change raised. The product
-            // is the name the host's table gives the program, or empty: it is all of the program
-            // that reaches the item's words.
+            // A change that shows the agent went on (a turn begins, a wait begins, a person's input
+            // arrives, another turn ends) also ends the finished turn that an earlier change raised;
+            // the end of the record and a turn cut short do not. The product is the name the host's
+            // table gives the program, or empty: it is all of the program that reaches the item's
+            // words.
             kr_protocol::attention::SessionEventNotice::AgentSignal(signal) => {
                 use kr_protocol::signal::AgentSignalChange;
                 let pid = signal.process.pid.get();
@@ -4672,6 +4674,10 @@ pub fn host_event(session_id: SessionId, record: &AttentionHostRecord) -> Source
                         pid,
                         start_value,
                         source,
+                        // Only a turn that begins shows the agent went on. A turn cut short and
+                        // the record's end do not: an agent that exits at once after its turn
+                        // keeps the notice of that turn.
+                        went_on: signal.change == AgentSignalChange::Working,
                     },
                 }
             }
@@ -9249,6 +9255,37 @@ pub(crate) mod tests {
             ),
             "the control: a row of a known product names it"
         );
+    }
+
+    /// Of the three changes that settle an agent's record, only a turn that begins shows the agent
+    /// went on: a turn cut short and the end of the record do not, so a finished turn stands.
+    #[test]
+    fn only_a_turn_that_begins_shows_the_agent_went_on() {
+        use kr_protocol::signal::AgentSignalChange;
+        let session_id = SessionId::new(kr_ipc::new_uuid());
+        let waiting = waiting_page(session_id, CLOCK_START, false)
+            .host_events
+            .records
+            .remove(0);
+        for (change, went_on) in [
+            (AgentSignalChange::Working, true),
+            (AgentSignalChange::Idle, false),
+            (AgentSignalChange::Ended, false),
+        ] {
+            let mut record = waiting.clone();
+            if let Some(kr_protocol::attention::SessionEventNotice::AgentSignal(signal)) =
+                record.session_event.as_mut()
+            {
+                signal.change = change;
+            }
+            assert!(
+                matches!(
+                    host_event(session_id, &record).kind,
+                    EventKind::AgentSettled { went_on: settled, .. } if settled == went_on
+                ),
+                "{change:?} settles the record with went_on {went_on}"
+            );
+        }
     }
 
     /// The finished turn a row raises names a product the same way: only where the row carries
