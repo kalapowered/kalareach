@@ -113,8 +113,15 @@ where it never stopped filling.
 ## Where it is kept, and privacy mode
 
 The file is owner-only and replaced durably. The host reads it with the owner-checked reader and
-refuses a file that another account can read or write, a field it does not know, an over-long file
-and a path it does not keep. In each case the host starts with an empty list and says why.
+refuses a file that is a link, a file that another account can read or write, a field it does not
+know (at the top, in an entry or in a folder), an over-long file, a boot value longer than the host
+makes (64 bytes) and a path it does not keep. In each case the host starts with an empty list and
+says why. A volume's identity is kept in the form the check read it in, trimmed and in lower case.
+The write puts a new file in place of a link at the list's name and never writes through it.
+
+The reason a file was refused is kept apart from the error of a write. It stays as the notice until
+the host stops, whatever the first write after the start does to the file, and the host's log says
+it once, at the start.
 
 A file with a version or a member that this release does not know may come from a newer release. The
 host leaves such a file as it is: the list stays empty in memory, nothing is written while that file

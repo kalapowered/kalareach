@@ -628,6 +628,71 @@ fn a_volumes_text_is_kept_in_the_form_that_was_checked() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn a_link_at_the_lists_name_is_not_read_and_a_write_replaces_it_and_touches_what_it_names_not() {
+    use std::os::unix::fs::symlink;
+
+    let (probe, clock) = (Arc::new(FakeProbe::default()), TestClock::at(1_000));
+    let good = list_of(Some(boot(1)), vec![entry(1, 0, State::Offered)])
+        .encode()
+        .expect("encodes");
+
+    // One link names a list that this host wrote, and one names nothing.
+    for (what, holds) in [("a list", true), ("nothing", false)] {
+        let directory = tempfile::tempdir().expect("a directory");
+        let (path, target) = (
+            directory.path().join(RESTORE_FILE),
+            directory.path().join("elsewhere"),
+        );
+        if holds {
+            kr_ipc::paths::write_owner_only_file(&target, &good).expect("write");
+        }
+        symlink(&target, &path).expect("a link");
+
+        let restore = Restore::open(path.clone(), seams(&probe, &clock));
+        assert!(
+            entries(&restore).is_empty(),
+            "a link to {what}: nothing is read through it"
+        );
+        assert!(restore.notice().is_some(), "a link to {what}: it is said");
+
+        restore.created(session(2), Some("relative/dir"));
+        written(&restore);
+        assert_eq!(
+            std::fs::read(&target).ok(),
+            holds.then(|| good.clone()),
+            "a link to {what}: nothing is written through it"
+        );
+        let kind = std::fs::symlink_metadata(&path)
+            .expect("the name")
+            .file_type();
+        assert!(
+            kind.is_file(),
+            "a link to {what}: the write put a file in the link's place"
+        );
+        let mut names: Vec<String> = std::fs::read_dir(directory.path())
+            .expect("the folder")
+            .map(|item| {
+                item.expect("an item")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        names.sort();
+        let expected: Vec<&str> = if holds {
+            vec!["elsewhere", RESTORE_FILE]
+        } else {
+            vec![RESTORE_FILE]
+        };
+        assert_eq!(
+            names, expected,
+            "a link to {what}: no temporary file is left"
+        );
+    }
+}
+
 #[test]
 fn a_list_of_a_newer_release_is_never_written_over() {
     let (probe, clock) = (Arc::new(FakeProbe::default()), TestClock::at(1_000_000));
