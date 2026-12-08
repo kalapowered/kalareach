@@ -391,14 +391,15 @@ describe("the phone's record of a press on Send or Stop", () => {
   it('drops an ended press that got no click after the click wait, never sooner, so a later activation acts', () => {
     vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] })
     // A press begun on Send with Stop in its place by the time the settle time has passed, on this case's own clock.
+    // Nothing stands behind Send, so the time that passes is no long press and no click is owned by one.
     const begin = () => {
       const log = logged()
-      const view = render(<Bare empty={false} log={log} />)
+      const view = render(<Bare empty={false} log={log} choices={false} />)
       act(() => {
         vi.advanceTimersByTime(2000)
       })
       fireEvent.pointerDown(screen.getByRole('button', { name: 'Send' }), FINGER)
-      view.rerender(<Bare empty log={log} />)
+      view.rerender(<Bare empty log={log} choices={false} />)
       act(() => {
         vi.advanceTimersByTime(SETTLE_MS + 100)
       })
