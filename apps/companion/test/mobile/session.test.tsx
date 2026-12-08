@@ -18,6 +18,7 @@ import { receivedFailure } from '../../src/host/tauri'
 import { DraftBook } from '../../src/model/draft-book'
 import capacityRefusals from '../fixtures/capacity-refusals.json'
 import tieRefusals from '../../../../tests/fixtures/tie-refusals.json'
+import { SETTLE_MS } from '../../src/mobile/session/settle'
 import { MobileSession } from '../../src/mobile/views/MobileSession'
 import { useLifecycle } from '../../src/mobile/useLifecycle'
 import { SLOW_MS, WAITING } from '../../src/terminal/modes'
@@ -53,6 +54,13 @@ async function answer(held: HeldReads, index: number): Promise<void> {
 async function made(held: HeldReads, count: number): Promise<void> {
   await waitFor(() => {
     expect(held.count).toBe(count)
+  })
+}
+
+/** Lets the settle time of a control that has just taken the place pass, in real time. */
+async function settled(): Promise<void> {
+  await act(async () => {
+    await new Promise<void>((done) => setTimeout(done, SETTLE_MS + 50))
   })
 }
 
@@ -428,14 +436,28 @@ describe("the phone's composer and the conversation it writes to (KR-REQ-13.12)"
     await made(read, 1)
     await answer(read, 0)
 
-    await person.type(screen.getByLabelText('Message this session'), 'Second')
+    // The answer gave the place back to Send, which takes no press for the settle time. A press inside
+    // that time says so and sends nothing; the draft stays in the field.
+    const field = screen.getByLabelText('Message this session')
+    await person.type(field, 'S')
     expect(screen.queryByText(/The conversation changed since this was written/)).toBeNull()
     expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()
+    await person.click(screen.getByRole('button', { name: 'Send' }))
+    expect(screen.getByTestId('press-dropped').textContent).toBe(
+      'Not sent: the button had just changed. Press Send again.'
+    )
+    expect(sent).toHaveLength(1)
+    expect(field).toHaveValue('S')
+
+    // After the settle time, on this case's own clock, the same press writes the new draft.
+    await person.type(field, 'econd')
+    await settled()
     await person.click(screen.getByRole('button', { name: 'Send' }))
     await waitFor(() => {
       expect(sent).toHaveLength(2)
     })
     expect(sent[1]).not.toEqual(sent[0])
+    expect(screen.getByTestId('press-dropped').textContent).toBe('')
   })
 
   it('keeps a draft written before the agent was read to the first conversation it learns', async () => {
