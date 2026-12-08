@@ -1789,6 +1789,28 @@ function sameBox(a: Box, b: Box): boolean {
   return (['x', 'y', 'width', 'height'] as const).every((side) => Math.abs(a[side] - b[side]) <= 0.5)
 }
 
+/**
+ * Where in the field a tap reaches the field itself, as an offset from its top left corner: its middle where nothing
+ * stands over it, else the nearest point of its text on its start side. The field's own mark of more lines stands over
+ * the field, and on the smallest screen at the largest text it takes about two thirds of it, the middle included.
+ * Nine points are tried at most, the middle first.
+ */
+async function fieldPoint(page: Page): Promise<{ readonly x: number; readonly y: number; readonly middle: boolean }> {
+  return page.evaluate(() => {
+    const field = document.querySelector<HTMLElement>('.m-composer textarea:not([data-program-keyboard])')
+    if (field === null) throw new Error('no field in the page')
+    const box = field.getBoundingClientRect()
+    for (const down of [0.5, 0.25, 0.75] as const) {
+      for (const across of [0.5, 0.25, 0.1] as const) {
+        const x = box.width * across
+        const y = box.height * down
+        if (document.elementFromPoint(box.left + x, box.top + y) === field) return { x, y, middle: down === 0.5 && across === 0.5 }
+      }
+    }
+    throw new Error(`no point of the field takes a tap itself: ${JSON.stringify({ x: box.x, y: box.y, width: box.width, height: box.height })}`)
+  })
+}
+
 /** What scrolls above the composer and where the composer and its children stand, as numbers that a failure can be read from. */
 interface Layout {
   /** The scroll offsets of the window and of every scroll container above the composer, and of the conversation's pane. */
@@ -1924,8 +1946,14 @@ for (const [phone, size, percent, up, fits] of WORDS_AT) {
       expect(said.standing.visibility, 'the line is in the accessibility tree').toBe('visible')
       expect(said.standing.ariaHidden, 'nothing hides the line from a screen reader').toBe(false)
     }
-    // A tap at the middle of each control of the composer reaches it (the check of the hit, which acts on nothing).
-    for (const control of [field, send, more, attach]) await control.click({ trial: true })
+    // A tap at the middle of each control of the composer reaches it (the check of the hit, which acts on nothing). The
+    // field's own mark of more lines can stand over its middle: the field is then tapped at the nearest point of its text
+    // that the mark does not cover, and the line says where.
+    await field.scrollIntoViewIfNeeded()
+    const spot = await fieldPoint(page)
+    console.log(`DROPPED-FIELD-TAP ${test.info().project.name}, ${phone.label}, ${size}: the field takes the tap at ${JSON.stringify(spot)}`)
+    await field.click({ trial: true, position: { x: spot.x, y: spot.y } })
+    for (const control of [send, more, attach]) await control.click({ trial: true })
     await page.screenshot({ path: shot(`dropped-words-${String(phone.width)}x${String(phone.height)}-${percent.replace('%', '')}${up ? '-keyboard' : ''}`) })
 
     // The next change of the slot takes the words away, and the controls stand where they stood.
