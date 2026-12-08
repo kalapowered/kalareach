@@ -2048,6 +2048,17 @@ async fn a_worker_started_while_one_index_cannot_be_read_binds_the_readable_cata
     started_as(&example_running).await;
     started_as(&second_running).await;
 
+    // While the fault lasts the host sends the new worker the set it can decide at each pass, so
+    // frames are sent: a pass ends by its own signal, and the count is read once both have ended.
+    let sent_before = frames();
+    passes(&hosted, 2).await;
+    let sent_after = frames();
+    assert!(
+        sent_after > sent_before,
+        "the new worker is sent a round at a pass while one index cannot be read: \
+         {sent_before} frames before two passes, {sent_after} after"
+    );
+
     // Asks the worker again until it reports a release of the readable catalogue, for as long as
     // the patience lasts; what it reports is then read once more, as the claim.
     let readable_reported = || {

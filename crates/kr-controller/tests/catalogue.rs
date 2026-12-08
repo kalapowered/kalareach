@@ -6092,11 +6092,16 @@ mod native_bridges {
         assert!(after.is_partial(), "{after:?}");
         assert!(after.packages.is_empty(), "{:?}", after.packages);
         hand_over(&after, 2);
-        let state = admissions
+        let held_state = admissions
             .releases()
             .into_iter()
-            .find(|state| state.package_digest == package.package_digest)
-            .expect("the worker holds a state for the release");
+            .find(|state| state.package_digest == package.package_digest);
+        assert!(
+            held_state.is_some(),
+            "the end reaches the worker as a state for the release: {:?}",
+            admissions.releases()
+        );
+        let state = held_state.expect("asserted above");
         assert!(state.grant_cap.is_empty(), "{state:?}");
         assert!(!state.revocation.is_present(), "{state:?}");
         assert!(
