@@ -1189,7 +1189,7 @@
     {
       "scope": "environment",
       "path": "restore",
-      "reason": "the list of sessions a restore can start again, with the folder each started in; a file that cannot be read, or that has a field or a version this release does not know, is read as an empty list and written again",
+      "reason": "the list of sessions a restore can start again, with the folder each started in; a file that cannot be read is read as an empty list and written again, and a file whose version or member this release does not know, which a newer release may have written, is left as it is: the list is empty in memory and nothing is written while that file stands",
       "children": [],
       "opaque": false,
       "databases": false
