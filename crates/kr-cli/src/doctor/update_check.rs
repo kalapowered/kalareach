@@ -37,13 +37,14 @@ pub fn check() -> DoctorCheck {
     let Ok(paths) = HostPaths::discover() else {
         return unread();
     };
-    of_this_host(&paths)
+    let standing = pointer::Standing::of_this_host();
+    of_this_host(&paths, standing.as_ref())
 }
 
 /// The check for a host that this build and the variable leave a daily read: the document is
 /// asked first, as the notice asks it, then the mark of the telling and the record of the last
-/// ask.
-fn of_this_host(paths: &HostPaths) -> DoctorCheck {
+/// ask, which is set against `standing`, where this host stands when that can be read.
+fn of_this_host(paths: &HostPaths, standing: Option<&pointer::Standing>) -> DoctorCheck {
     if let Some(loaded) = crate::resolve::select(paths, None)
         .ok()
         .map(|environment| crate::doctor::configuration::load(&environment.paths))
@@ -89,41 +90,42 @@ fn of_this_host(paths: &HostPaths) -> DoctorCheck {
             None,
         );
     };
-    // The same question the notice asks: does the release it names earn a line? A host that rolled
-    // back gets none for a release at or below the one it left, though `kr host update` run by
-    // hand would take that release.
-    let newer = last.sequence.is_some_and(|named| {
-        pointer::Standing::of_this_host().is_some_and(|host| host.worth_a_line(named))
-    });
-    if newer {
-        return DoctorCheck::new(
-            UPDATE_CHECK,
-            TITLE,
-            DoctorStatus::Warning,
-            asked(last.asked, Found::Newer),
-            Some("run kr host update"),
-        );
-    }
-    let found = if last.release.is_some() {
-        Found::NothingNewer
+    // The named release is set against where this host stands by the notice's own rules: the one
+    // that says when the daily line comes, and the one that says when a release is held back from
+    // it. Where this host's own release cannot be read, nothing is known of the named one.
+    let found = match (last.sequence, standing) {
+        (Some(named), Some(host)) if host.worth_a_line(named) => Found::Newer,
+        (Some(named), Some(host)) if host.held_back_by_a_rollback(named) => Found::Held,
+        (Some(_), None) => Found::NotKnown,
+        _ if last.release.is_some() => Found::NothingNewer,
+        _ => Found::NoAnswer,
+    };
+    let (status, remedy) = if matches!(found, Found::Newer) {
+        (DoctorStatus::Warning, Some("run kr host update"))
     } else {
-        Found::NoAnswer
+        (DoctorStatus::Ok, None)
     };
     DoctorCheck::new(
         UPDATE_CHECK,
         TITLE,
-        DoctorStatus::Ok,
+        status,
         asked(last.asked, found),
-        None,
+        remedy,
     )
 }
 
-/// What the last ask of the update pointer found.
+/// What the last ask of the update pointer found, set against where this host stands.
 #[derive(Clone, Copy)]
 enum Found {
-    /// A release that `kr host update` would take.
+    /// A release above the one that runs, which the daily line says is out.
     Newer,
-    /// An answer that names no such release.
+    /// A release above the one that runs, from which or from a later one this host rolled back: the
+    /// daily line is held back for it, and `kr host update` run by hand takes it.
+    Held,
+    /// A release, with this host's own release unread, so that it is not known whether the named
+    /// one is newer.
+    NotKnown,
+    /// An answer that names no release above the one that runs.
     NothingNewer,
     /// No answer yet.
     NoAnswer,
@@ -136,6 +138,18 @@ fn asked(second: u64, found: Found) -> Sentence {
             .stated("the daily read last asked for the update pointer at second ")
             .number(second)
             .stated(" since 1970, and it names a release above the one that runs"),
+        Found::Held => Sentence::new()
+            .stated("the daily read last asked for the update pointer at second ")
+            .number(second)
+            .stated(
+                " since 1970, and it names a release at or below the one this host rolled back from; the daily line is held back for it, and kr host update run by hand takes it",
+            ),
+        Found::NotKnown => Sentence::new()
+            .stated("the daily read last asked for the update pointer at second ")
+            .number(second)
+            .stated(
+                " since 1970, and this host's own release could not be read, so it is not known whether the release that the pointer named is newer",
+            ),
         Found::NothingNewer => Sentence::new()
             .stated("the daily read last asked for the update pointer at second ")
             .number(second)
@@ -178,6 +192,8 @@ mod tests {
     use kr_protocol::scalars::Nullable;
 
     use super::{Found, asked, of_this_host};
+    use crate::update::pointer::Standing;
+    use crate::update_notice::{self, Last};
 
     /// KR-REQ-26.09: the line about the last ask gives the second of the ask as a plain number
     /// and says what the ask found.
@@ -186,6 +202,14 @@ mod tests {
         assert_eq!(
             asked(86_400, Found::Newer).render(),
             "the daily read last asked for the update pointer at second 86400 since 1970, and it names a release above the one that runs"
+        );
+        assert_eq!(
+            asked(86_400, Found::Held).render(),
+            "the daily read last asked for the update pointer at second 86400 since 1970, and it names a release at or below the one this host rolled back from; the daily line is held back for it, and kr host update run by hand takes it"
+        );
+        assert_eq!(
+            asked(86_400, Found::NotKnown).render(),
+            "the daily read last asked for the update pointer at second 86400 since 1970, and this host's own release could not be read, so it is not known whether the release that the pointer named is newer"
         );
         assert_eq!(
             asked(86_400, Found::NothingNewer).render(),
@@ -230,7 +254,7 @@ mod tests {
             ("the document cannot be used", unusable),
         ] {
             let (_temp, paths) = host_holding(&text);
-            let found = of_this_host(&paths);
+            let found = of_this_host(&paths, None);
             assert_eq!(found.status, DoctorStatus::Ok, "{what}");
             assert!(
                 found
@@ -241,11 +265,91 @@ mod tests {
             );
         }
         let (_temp, paths) = host_holding(&document(|_| {}));
-        let plain = of_this_host(&paths);
+        let plain = of_this_host(&paths, None);
         assert!(
             !plain.detail().contains("names an update channel"),
             "a plain host: {}",
             plain.detail()
+        );
+    }
+
+    /// KR-REQ-26.09: the line says what the release that the record names is to this host. A release
+    /// above the one that runs is a warning with its remedy. One that this host rolled back from, or
+    /// that lies below such a release, is held back from the daily line, and the line says so and
+    /// says that `kr host update` run by hand takes it, and it does not say that none is newer. The
+    /// release that runs is not newer. Where this host's own release cannot be read, the line does not
+    /// say that none is newer either. The record is the one the notice's own writer keeps.
+    #[test]
+    fn the_line_says_what_the_named_release_is_to_this_host() {
+        let (_temp, paths) = host_holding(&document(|_| {}));
+        update_notice::mark_told(&paths).expect("the mark that setup writes");
+        let standing = |running, rolled_back_from| Standing {
+            running,
+            rolled_back_from,
+            target: "x86_64-unknown-linux-gnu",
+        };
+        let line = |named: u64, stands: Option<Standing>| {
+            let last = Last {
+                asked: 1_000,
+                release: Some("0.2.0+0123456789ab".to_owned()),
+                sequence: Some(named),
+            };
+            assert!(
+                update_notice::keep(&paths, &last),
+                "the notice's writer keeps the record"
+            );
+            of_this_host(&paths, stands.as_ref())
+        };
+
+        let plain = line(5, Some(standing(1, None)));
+        assert_eq!(plain.status, DoctorStatus::Warning, "{}", plain.detail());
+        assert_eq!(plain.remedy(), Some("run kr host update"));
+        assert!(
+            plain.detail().contains("above the one that runs"),
+            "{}",
+            plain.detail()
+        );
+
+        for (what, named) in [("the release left", 5), ("below it", 3)] {
+            let held = line(named, Some(standing(1, Some(5))));
+            assert_eq!(held.status, DoctorStatus::Ok, "{what}: {}", held.detail());
+            assert_eq!(held.remedy(), None, "{what}");
+            assert!(
+                held.detail().contains("held back for it")
+                    && held.detail().contains("run by hand takes it"),
+                "{what}: {}",
+                held.detail()
+            );
+            assert!(
+                !held.detail().contains("none is newer"),
+                "{what}: {}",
+                held.detail()
+            );
+        }
+
+        let above = line(6, Some(standing(1, Some(5))));
+        assert_eq!(above.status, DoctorStatus::Warning, "{}", above.detail());
+
+        let running = line(1, Some(standing(1, None)));
+        assert_eq!(running.status, DoctorStatus::Ok, "{}", running.detail());
+        assert!(
+            running.detail().contains("none is newer"),
+            "{}",
+            running.detail()
+        );
+
+        let unread = line(5, None);
+        assert_eq!(unread.status, DoctorStatus::Ok, "{}", unread.detail());
+        assert_eq!(unread.remedy(), None);
+        assert!(
+            unread.detail().contains("could not be read"),
+            "{}",
+            unread.detail()
+        );
+        assert!(
+            !unread.detail().contains("none is newer"),
+            "{}",
+            unread.detail()
         );
     }
 }
