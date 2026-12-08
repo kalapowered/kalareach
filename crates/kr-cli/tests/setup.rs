@@ -14,7 +14,8 @@ use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use kr_cli::cli::SetupArguments;
+use clap::Parser as _;
+use kr_cli::cli::{Cli, SetupArguments};
 use kr_cli::error::CliError;
 use kr_cli::setup::path::{self, Added, Choice, Profile, Syntax};
 use kr_cli::setup::plan::{Loaded, Outcome, Plan, Record, Step, Wrote, account_later, acted};
@@ -2527,9 +2528,19 @@ fn setup_reads_the_pairings_exit_code() {
     assert!(unknown.fails());
     let words = unknown.detail().expect("a detail").to_string();
     assert!(
-        words.contains("may be") && words.contains("kr pair status"),
+        words.contains("may be") && words.contains("`kr device list`"),
         "{words}"
     );
+    // Each command that the words name is a whole command: the program's own parser takes it as
+    // typed, with no argument left out.
+    let named: Vec<&str> = words.split('`').skip(1).step_by(2).collect();
+    assert_eq!(named, ["kr pair", "kr device list", "kr pair"], "{words}");
+    for command in named {
+        assert!(
+            Cli::try_parse_from(command.split_whitespace()).is_ok(),
+            "`{command}` is not a command the program takes: {words}"
+        );
+    }
     // Every other code is a failure, with the plain words.
     for code in [2, 6, 8, 3] {
         let failed = pair_with(code);

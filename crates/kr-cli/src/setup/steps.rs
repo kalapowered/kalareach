@@ -1065,7 +1065,7 @@ fn pair(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
         later()
     } else if is(CliError::PAIRING_NOT_KNOWN) {
         Outcome::Failed(shown!(
-            "`{}` could not tell whether your phone was paired, so it may be: run `kr pair status` \
+            "`{}` could not tell whether your phone was paired, so it may be: run `kr device list` \
              to look, and `{}` to pair again",
             Call::Pair.retry(),
             Call::Pair.retry()
