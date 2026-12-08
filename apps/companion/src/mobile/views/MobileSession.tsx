@@ -747,6 +747,8 @@ export function MobileSession({
         pending.area.scrollTop = pending.top
         pending = { area: null, top: 0 }
       }
+      // Only a field rests on the keyboard's edge. A press on a button takes the focus too, and a scroll
+      // of the page then would carry the button from under the finger before it lifts.
       const typing = document.activeElement
       const scroller = element.closest<HTMLElement>('.m-main')
       if (
@@ -754,6 +756,7 @@ export function MobileSession({
         shell !== null &&
         scroller !== null &&
         typing instanceof HTMLElement &&
+        typing.matches('textarea, input') &&
         typing.closest('.m-composer') !== null
       ) {
         let more = parseFloat(element.style.getPropertyValue('--lift-more')) || 0
