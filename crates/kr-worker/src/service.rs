@@ -11865,21 +11865,23 @@ impl WorkerService {
     /// read the agents is told what a caller of a session that does not exist is told, and the
     /// answer holds a state and no text.
     ///
-    /// No session has a conversation that its host serves until the broker keeps the mark of a
-    /// qualified connector's service, so every session answers `absent` here. The answer is the
-    /// read's own state, never the reader's guess: a reader that cannot ask, or is refused, has no
-    /// answer at all.
+    /// The state comes from the broker's mark of service: `served` where a qualified connector's
+    /// table routes an agent's own words for an instance of the session now, or did at a moment the
+    /// caller's history reaches; `absent` for a shell, an agent that runs in a terminal alone, a
+    /// package that routes no words and the time before an agent's first instance. The answer is
+    /// the read's own state, never the reader's guess: a reader that cannot ask, or is refused,
+    /// has no answer at all.
     fn agent_conversation(&self, params: &ParamsValue, caller: &Caller) -> Result<ParamsValue> {
         let params: kr_protocol::agent::AgentConversationParams = parse(params)?;
         let session = self.runtime.session();
         Self::check_session(&session, params.session_id)?;
-        Self::history_of(
+        let filter = Self::history_of(
             caller,
             Method::AgentConversation,
             "the conversation service",
         )?;
         encode(&kr_protocol::agent::AgentConversationResult {
-            state: kr_protocol::agent::ConversationService::Absent,
+            state: self.broker.conversation_service(&filter),
         })
     }
 

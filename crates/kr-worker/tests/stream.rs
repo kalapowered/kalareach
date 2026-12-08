@@ -95,28 +95,42 @@ impl World {
     /// A world whose table also lists the requests and the reports that a recorded session of the
     /// real terminal and server uses, so that every recorded frame is one the table classifies.
     fn recorded(upstream_capacity: usize) -> Self {
-        Self::opened_with(upstream_capacity, None, true)
+        Self::opened_with(upstream_capacity, None, Some(recorded_table), true)
+    }
+
+    /// A world whose table routes the agent's own words, as a qualified connector's table does.
+    fn routing_words(upstream_capacity: usize) -> Self {
+        Self::opened_with(upstream_capacity, None, Some(words_table), true)
+    }
+
+    /// A world whose table routes the agent's own words and whose package is never bound.
+    fn routing_words_unbound(upstream_capacity: usize) -> Self {
+        Self::opened_with(upstream_capacity, None, Some(words_table), false)
     }
 
     fn opened(upstream_capacity: usize, shared: Option<&common::SharedStore>) -> Self {
-        Self::opened_with(upstream_capacity, shared, false)
+        Self::opened_with(upstream_capacity, shared, None, true)
     }
 
+    /// `table` writes the package's connector table for a plugin identifier, where the package's
+    /// own is not the one the case needs; `bound` says whether the package is bound to the
+    /// instance before its connection opens.
     fn opened_with(
         upstream_capacity: usize,
         shared: Option<&common::SharedStore>,
-        recorded: bool,
+        table: Option<fn(&str) -> String>,
+        bound: bool,
     ) -> Self {
         let root = std::env::temp_dir().join(format!("kr-stream-{}", kr_ipc::new_uuid()));
         std::fs::create_dir_all(&root).expect("a store directory");
         let store = Store(root);
         let shape = fixture::Shape::codex_backend_answering();
-        let mut source = if recorded {
+        let mut source = if let Some(table) = table {
             fixture::package_with_connector(
                 &store.0,
                 Path::new(fixture::FORWARDER),
                 &shape,
-                recorded_table(&format!("kalareach/{}", shape.plugin_name)),
+                table(&format!("kalareach/{}", shape.plugin_name)),
             )
         } else {
             fixture::package(&store.0, Path::new(fixture::FORWARDER), &shape)
@@ -162,19 +176,21 @@ impl World {
                 )),
             )
             .expect("the instance is registered");
-        broker
-            .bind(
-                BrokerBindingId::new(Uuid::from_bytes([7; 16])),
-                instance(),
-                source.package_digest,
-                frame,
-                MatchedExecutable {
-                    path: "/usr/local/bin/codex".to_owned(),
-                    digest: executable(),
-                },
-                NOW,
-            )
-            .expect("the package is bound");
+        if bound {
+            broker
+                .bind(
+                    BrokerBindingId::new(Uuid::from_bytes([7; 16])),
+                    instance(),
+                    source.package_digest,
+                    frame,
+                    MatchedExecutable {
+                        path: "/usr/local/bin/codex".to_owned(),
+                        digest: executable(),
+                    },
+                    NOW,
+                )
+                .expect("the package is bound");
+        }
         broker
             .withhold_thread(instance())
             .expect("the instance withholds its thread");
@@ -412,6 +428,11 @@ fn recorded_table(plugin_id: &str) -> String {
             }));
     }
     serde_json::to_string_pretty(&table).expect("the table encodes")
+}
+
+/// The Codex-shaped table that also routes the agent's own words.
+fn words_table(plugin_id: &str) -> String {
+    fixture::gateway_connector_json_with_words(plugin_id, true)
 }
 
 const START: &str = r#"{"id":1,"method":"thread/start","params":{}}"#;
@@ -4277,4 +4298,225 @@ async fn kr_req_12_04_saved_turns_in_a_resume_reply_are_history_and_leave_no_liv
         .server_says(&turn_event("turn/completed", "thread-saved", "turn-2"))
         .await;
     assert_eq!(world.turn().as_deref(), Some("turn-3"));
+}
+
+/// A bound that no moment of the clock reaches: a caller whose history begins there is told of
+/// service only while an instance is served now.
+const AFTER_EVERY_MOMENT: u64 = 1 << 60;
+
+/// The authority of the host's owner, which reaches every moment.
+fn owner_view() -> kr_worker::history_filter::HistoryFilter {
+    kr_worker::history_filter::HistoryFilter::new(kr_worker::history_filter::ViewerScope::owner())
+}
+
+/// The view of a grant whose history begins at `lower_bound_ms`.
+fn history_from(lower_bound_ms: u64) -> kr_worker::history_filter::HistoryFilter {
+    let history = kr_protocol::grant::HistoryScope {
+        lower_bound_ms: kr_protocol::scalars::Nullable::some(TimestampMs::new(lower_bound_ms)),
+        include_live_screen: false,
+        named_questions: kr_protocol::scalars::CanonicalSet::new(),
+        named_approvals: kr_protocol::scalars::CanonicalSet::new(),
+    };
+    kr_worker::history_filter::HistoryFilter::new(
+        kr_worker::history_filter::ViewerScope::from_history(&history, true),
+    )
+}
+
+/// What the broker answers a reader of `filter` about whether the session's conversation is
+/// served.
+fn conversation_of(
+    world: &World,
+    filter: &kr_worker::history_filter::HistoryFilter,
+) -> kr_protocol::agent::ConversationService {
+    world.broker.conversation_service(filter)
+}
+
+/// Waits until the clock reads later than `moment`, so that a moment taken after it is later
+/// still. A clock that does not move ends the case.
+async fn clock_passes(moment: TimestampMs) {
+    let started = std::time::Instant::now();
+    while kr_ipc::now_ms() <= moment {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "the clock did not move"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+    }
+}
+
+/// A session whose connector's table routes the agent's own words, with its package bound to the
+/// instance, is served; one whose table says nothing of them, or that has no instance, is not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_is_served_where_a_bound_package_routes_the_agents_words() {
+    use kr_protocol::agent::ConversationService::{Absent, Served};
+    let words = World::routing_words(1 << 20);
+    assert_eq!(conversation_of(&words, &owner_view()), Served);
+    assert_eq!(conversation_of(&words, &history_from(0)), Served);
+
+    // A table of the older shape, the same package otherwise: nothing routes the words.
+    let older = World::new(1 << 20);
+    assert_eq!(conversation_of(&older, &owner_view()), Absent);
+
+    // The time before an agent's first instance: a session whose broker holds none.
+    let broker = Broker::open(None, session(), JournalHealth::shared()).expect("a broker opens");
+    assert_eq!(broker.conversation_service(&owner_view()), Absent);
+}
+
+/// A table that routes the words, read through a connection whose package has no binding on the
+/// instance, gives no standing: the table is the package's claim, and nothing bound it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_table_that_routes_the_agents_words_with_no_live_binding_makes_no_mark() {
+    use kr_protocol::agent::ConversationService::Absent;
+    let world = World::routing_words_unbound(1 << 20);
+    assert_eq!(conversation_of(&world, &owner_view()), Absent);
+    assert_eq!(conversation_of(&world, &history_from(0)), Absent);
+}
+
+/// A binding that is revoked, or is ending, has no standing to say where the agent's words are
+/// while it is so; one that stands again has it again. A caller whose history begins after every
+/// earlier moment of service is told of service only by what stands now.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_binding_that_is_revoked_or_ending_gives_no_standing_to_the_agents_words() {
+    use kr_protocol::agent::ConversationService::{Absent, Served};
+    let revoking = |policy| {
+        let world = World::routing_words(1 << 20);
+        let package = testing::admitted(&world.source);
+        let revoked = kr_protocol::admission::ReleaseState {
+            revocation: kr_protocol::scalars::Nullable::some(
+                kr_protocol::admission::AdmissionRevocation {
+                    reason: "compromised".to_owned(),
+                    revoked_at: TimestampMs::new(5),
+                    statement: "Do not run this release.".to_owned(),
+                },
+            ),
+            ..testing::release_of(&package)
+        };
+        (world, package, revoked, policy)
+    };
+
+    // A revocation under the policy that disables at the next admission, then the revocation no
+    // longer standing.
+    let (world, package, revoked, policy) =
+        revoking(kr_protocol::admission::RevocationPolicy::DisableAtNextAdmission);
+    let after_every_moment = history_from(AFTER_EVERY_MOMENT);
+    assert_eq!(conversation_of(&world, &after_every_moment), Served);
+    testing::hand_over(
+        &world.admissions,
+        &world.sources,
+        &world.broker,
+        testing::Snapshot {
+            policy,
+            releases: vec![revoked],
+            ..testing::Snapshot::admitting(2, vec![package.clone()])
+        },
+    );
+    assert_eq!(
+        conversation_of(&world, &after_every_moment),
+        Absent,
+        "a revoked release has no standing to say where the agent's words are"
+    );
+    testing::admit(
+        &world.admissions,
+        &world.sources,
+        &world.broker,
+        vec![package],
+        3,
+    );
+    assert_eq!(
+        conversation_of(&world, &after_every_moment),
+        Served,
+        "and a revocation that no longer stands gives it back"
+    );
+
+    // A revocation under the policy that ends the binding at once.
+    let (world, package, revoked, policy) =
+        revoking(kr_protocol::admission::RevocationPolicy::DisableAtOnce);
+    testing::hand_over(
+        &world.admissions,
+        &world.sources,
+        &world.broker,
+        testing::Snapshot {
+            policy,
+            releases: vec![revoked],
+            ..testing::Snapshot::admitting(2, vec![package])
+        },
+    );
+    assert_eq!(
+        conversation_of(&world, &after_every_moment),
+        Absent,
+        "a binding that is ending has no standing either"
+    );
+}
+
+/// A binding of another package than the one the connection reads the table of gives no standing:
+/// the table is that package's claim, and what is bound is another's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_binding_of_another_package_gives_no_standing_to_the_agents_words() {
+    use kr_protocol::agent::ConversationService::Absent;
+    let world = World::routing_words_unbound(1 << 20);
+    let other_shape = fixture::Shape {
+        plugin_name: "other-codex",
+        ..fixture::Shape::codex_backend_answering()
+    };
+    let other = fixture::package(&world._store.0, Path::new(fixture::FORWARDER), &other_shape)
+        .expect("the other package is written");
+    assert_ne!(other.package_digest, world.source.package_digest);
+    let frame = testing::admit(
+        &world.admissions,
+        &world.sources,
+        &world.broker,
+        vec![testing::admitted(&other)],
+        2,
+    );
+    world
+        .broker
+        .bind(
+            BrokerBindingId::new(Uuid::from_bytes([8; 16])),
+            instance(),
+            other.package_digest,
+            frame,
+            MatchedExecutable {
+                path: "/usr/local/bin/codex".to_owned(),
+                digest: executable(),
+            },
+            NOW,
+        )
+        .expect("the other package is bound");
+    assert!(
+        world.broker.live_bindings().iter().any(|live| {
+            live.application_instance_id == instance()
+                && live.release.package_digest == other.package_digest
+        }),
+        "the instance is bound to the other package"
+    );
+    assert_eq!(
+        conversation_of(&world, &owner_view()),
+        Absent,
+        "the connection reads the table of a package that is not the one bound"
+    );
+}
+
+/// A session stays served after its agent ends, for a caller whose history reaches a moment of
+/// service, and is not shown as served to a caller whose history begins after the last one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_stays_served_after_its_agent_ends_as_far_as_a_callers_history_reaches() {
+    use kr_protocol::agent::ConversationService::{Absent, Served};
+    let world = World::routing_words(1 << 20);
+    let connected = kr_ipc::now_ms();
+    clock_passes(connected).await;
+    let before_the_end = kr_ipc::now_ms();
+    assert!(world.broker.end(instance()), "the instance ends");
+
+    assert_eq!(conversation_of(&world, &owner_view()), Served);
+    assert_eq!(conversation_of(&world, &history_from(0)), Served);
+    assert_eq!(
+        conversation_of(&world, &history_from(before_the_end.get())),
+        Served,
+        "the end of the instance is the newest moment of service, and it is not before this bound"
+    );
+    assert_eq!(
+        conversation_of(&world, &history_from(AFTER_EVERY_MOMENT)),
+        Absent,
+        "a caller whose history begins after every moment of service is not told of it"
+    );
 }

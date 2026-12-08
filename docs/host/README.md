@@ -9491,6 +9491,17 @@ its message, from the root of the message, inside the member the table names for
 message. The core reads those places itself; nothing a component says is read, and a conversation is
 never taken from matching prompt text and timestamps.
 
+The `observation` member can also name the notification that reports a completed item with its
+whole text (`agent_message`), the condition that picks the agent's message among the items it
+reports, and the places of the thread, of the item's identifier and of the text. The host serves a
+session's conversation, and `agent.conversation` answers `served`, only where a connection reads a
+table that declares this member and a binding of exactly that connection's package is live on the
+instance, neither ending nor disabled by a revocation: a table says what its package claims, and a
+package that is not bound has no standing to say where the agent's words are. The worker keeps the
+newest moment of such service in memory, renews it when an instance ends, and answers `served` after
+the end to a caller whose history reaches that moment. No table that ships with the host declares the
+member, so a session answers `absent` until a package that declares it is bound.
+
 What the stream says of the conversation and the turn is also history of the instance, which
 `agent.snapshot` serves: a `thread.started` entry when the binding takes a thread, a `thread.ended`
 entry when it ends up with none (the terminal leaves the thread, or the server closes it), a

@@ -1746,6 +1746,53 @@ pub mod fixture {
         serde_json::to_string_pretty(&table).expect("a literal table encodes")
     }
 
+    /// The answering Codex-shaped table that also routes the agent's own words: the notification
+    /// that reports a completed item with its whole text, the condition that picks the agent's
+    /// message among the items it reports, and the places of the thread, the item's identifier and
+    /// the text. It is the table a connector qualified for the agent's words declares.
+    #[must_use]
+    pub fn gateway_connector_json_with_words(plugin_id: &str, volatile_forwarding: bool) -> String {
+        let mut table: serde_json::Value = serde_json::from_str(&gateway_connector_json_answering(
+            plugin_id,
+            volatile_forwarding,
+        ))
+        .expect("the fixture table reads");
+        let path = |names: &[&str]| {
+            serde_json::json!({
+                "segments": names
+                    .iter()
+                    .map(|name| serde_json::json!({ "type": "member", "name": name }))
+                    .collect::<Vec<_>>()
+            })
+        };
+        table["routes"]
+            .as_array_mut()
+            .expect("routes")
+            .push(serde_json::json!({
+                "method": "item.completed",
+                "wire_name": "item/completed",
+                "direction": "upstream_to_host"
+            }));
+        table["methods"]
+            .as_array_mut()
+            .expect("methods")
+            .push(serde_json::json!({
+                "method": "item.completed",
+                "class": "observation",
+                "evidence": "Reports a finished item and changes none"
+            }));
+        table["observation"]["agent_message"] = serde_json::json!({
+            "method": "item.completed",
+            "when": [
+                { "place": path(&["params", "item", "type"]), "values": ["agentMessage"] }
+            ],
+            "thread": path(&["params", "threadId"]),
+            "message": path(&["params", "item", "id"]),
+            "text": path(&["params", "item", "text"])
+        });
+        serde_json::to_string_pretty(&table).expect("a literal table encodes")
+    }
+
     /// The package's presentation: a document that names no action.
     #[must_use]
     pub fn presentation_json() -> String {
@@ -1967,6 +2014,15 @@ pub mod fixture {
             // A table that declares launch variables states a range that admits no SDK before the
             // member arrived: one that starts at this crate's own SDK, which no later release
             // lowers.
+            manifest["sdk_range"] =
+                serde_json::json!(format!(">={}, <0.2.0", kr_plugin_sdk::version::SDK_VERSION));
+        }
+        if files.iter().any(|(role, _, bytes)| {
+            *role == "connector"
+                && std::str::from_utf8(bytes).is_ok_and(|table| table.contains("\"agent_message\""))
+        }) {
+            // A table that routes the agent's own words carries a member that arrived at this
+            // crate's own SDK, so the range starts there.
             manifest["sdk_range"] =
                 serde_json::json!(format!(">={}, <0.2.0", kr_plugin_sdk::version::SDK_VERSION));
         }

@@ -121,6 +121,18 @@ pub struct TurnPlaces {
     pub turn: FieldPath,
 }
 
+/// The notification that reports a completed item with its whole text, which of its items are the
+/// agent's message, and the places the words are read at.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WordsRoute {
+    /// The notification.
+    pub method: UpstreamMethod,
+    /// The conditions an item meets to be the agent's message; none picks every item.
+    pub when: Vec<RequestCondition>,
+    /// Where the thread, the application's identifier for the item and the text are.
+    pub places: crate::broker::semantic::WordsPlaces,
+}
+
 /// How the application reads the answer to an approval it asked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AnswerShape {
@@ -270,6 +282,10 @@ pub struct Reading {
     pub turn_ended: Option<TurnPlaces>,
     /// The notification that a request was answered or cleared, and where it names the request.
     pub request_resolved: Option<(UpstreamMethod, FieldPath)>,
+    /// The notification that reports a completed item, where the table names the agent's own
+    /// words. It stands only in a table the package check has held to selecting a thread and to
+    /// routing both ends of a turn.
+    pub agent_message: Option<WordsRoute>,
     /// How an approval is answered, where the table answers any as a response.
     pub answers: Option<AnswerShape>,
     /// How each of the core's operations is spelled, for the ones the table declares.
@@ -319,6 +335,17 @@ impl Reading {
             reading.turn_ended = observation.turn_ended.as_ref().and_then(turn);
             reading.request_resolved = observation.request_resolved.as_ref().and_then(|route| {
                 wire(&route.method).map(|method| (method, route.request_id.clone()))
+            });
+            reading.agent_message = observation.agent_message.as_ref().and_then(|route| {
+                wire(&route.method).map(|method| WordsRoute {
+                    method,
+                    when: route.when.clone(),
+                    places: crate::broker::semantic::WordsPlaces {
+                        thread: route.thread.clone(),
+                        message: route.message.clone(),
+                        text: route.text.clone(),
+                    },
+                })
             });
         }
         if let Some(operations) = table.operations.as_ref() {
@@ -371,6 +398,10 @@ impl Reading {
                 .request_resolved
                 .as_ref()
                 .is_some_and(|(resolved, _)| resolved == method)
+            || self
+                .agent_message
+                .as_ref()
+                .is_some_and(|words| &words.method == method)
     }
 
     /// Returns the reading of a hand-made rich table, which spells each operation the table lists
@@ -423,6 +454,7 @@ impl Reading {
             || self.turn_started.is_some()
             || self.turn_ended.is_some()
             || self.request_resolved.is_some()
+            || self.agent_message.is_some()
     }
 
     /// Returns the rich method table's entries: exactly the operations the table declares, each

@@ -21,8 +21,8 @@ use kr_protocol::agent::{
     AgentApprovalRespondResult, AgentBindingState, AgentCancelParams, AgentCapabilitiesParams,
     AgentCapabilitiesResult, AgentCommand, AgentCommandsParams, AgentCommandsResult,
     AgentMutationResult, AgentMutationTarget, AgentPromptParams, AgentSnapshotParams,
-    AgentSnapshotResult, AgentSteerParams, AgentSubject, PluginActionInvokeParams,
-    PluginActionInvokeResult,
+    AgentSnapshotResult, AgentSteerParams, AgentSubject, ConversationService,
+    PluginActionInvokeParams, PluginActionInvokeResult,
 };
 use kr_protocol::authority::EffectClass;
 use kr_protocol::broker::{ActionName, ActionProvenance, ActionToken, BrokerGrant, BrokerGrants};
@@ -1560,6 +1560,37 @@ impl Broker {
             binding: self.binding_state(params.subject.application_instance_id)?,
             commands: self.commands(params.subject.application_instance_id),
         })
+    }
+
+    /// Answers `agent.conversation`: whether this session has a conversation that its host serves,
+    /// as far as the caller's history reaches.
+    ///
+    /// The session is served where an instance of it is qualified to have its words now (the one
+    /// test of [`BrokerState::words_route_of`]), or where the newest moment of service is not
+    /// before the caller's bound: what the mark keeps says when, so a caller whose history begins
+    /// later is not told of service from before it. The host owner's own authority has no bound.
+    /// The answer stays `Served` after the instance ends; the mark is the broker's own memory and
+    /// the end of an instance leaves it where it is.
+    #[must_use]
+    pub fn conversation_service(
+        &self,
+        filter: &crate::history_filter::HistoryFilter,
+    ) -> ConversationService {
+        let state = self.state();
+        let live = state
+            .instances
+            .keys()
+            .any(|instance| state.words_route_of(*instance).is_some());
+        // The filter is the one place a bound is decided: the first moment it reaches on the
+        // surface that the agent's log is read through, and none for a caller that reaches no
+        // history.
+        let first = filter.first_moment(crate::history_filter::Surface::SemanticSnapshot);
+        let reaches = |at: TimestampMs| first.is_some_and(|first| at.get() >= first);
+        if live || state.words_served_at.is_some_and(reaches) {
+            ConversationService::Served
+        } else {
+            ConversationService::Absent
+        }
     }
 
     /// Answers `agent.approval.inspect`: what the decoder read and offered for one pending

@@ -86,9 +86,11 @@ use crate::broker::connectors::DECISION_SCHEMA;
 use crate::broker::error::{BrokerError, Result};
 use crate::broker::gateway::{identifier_of, member_at};
 use crate::broker::ledger::TransitionCause;
-use crate::broker::reading::RequestReading;
+use crate::broker::reading::{RequestReading, WordsRoute};
 use crate::broker::semantic::HistoryKind;
-use crate::broker::{Broker, BrokerState, CONVERSATION_NOT_BOUND, OnStoreFault, THREAD_NOT_READ};
+use crate::broker::{
+    Broker, BrokerState, CONVERSATION_NOT_BOUND, OnStoreFault, PackageIdentity, THREAD_NOT_READ,
+};
 use kr_protocol::gateway::DownstreamRequestId;
 
 /// Why rich mutations wait while a request of the terminal's that selects or leaves a conversation
@@ -558,6 +560,43 @@ impl BrokerState {
         self.apply_stream(application_instance_id, now);
     }
 
+    /// Returns the route of an instance's agent's own words and the package that declares it, where
+    /// the instance is QUALIFIED to have them: the one test that the mark of service and the
+    /// decoder both stand on.
+    ///
+    /// Two things hold together. The connection's pinned reading has the table's member that names
+    /// the route; and a binding of exactly the connection's package is live on the instance, not
+    /// ending and not disabled by a revocation. A table alone says what a package claims, and a
+    /// package that is not bound, or is on its way out, has no standing to say where the agent's
+    /// words are. A rich capability that a component's fault disabled is no part of this: the
+    /// words come from the connector's table, not from the component.
+    pub(super) fn words_route_of(
+        &self,
+        application_instance_id: ApplicationInstanceId,
+    ) -> Option<(WordsRoute, PackageIdentity)> {
+        let connection = self.gateway.native_connection_of(application_instance_id)?;
+        let route = connection.reading.as_ref()?.agent_message.clone()?;
+        let package = self
+            .connection_packages
+            .get(&connection.connection)?
+            .clone();
+        self.bindings
+            .values()
+            .any(|binding| {
+                binding.application_instance_id == application_instance_id
+                    && binding.package() == package
+                    && !binding.ending
+                    && !binding.revocation_disabled
+            })
+            .then_some((route, package))
+    }
+
+    /// Moves the newest moment at which the session was served the agent's own words forward to
+    /// `at`. It never moves back.
+    pub(super) fn mark_words_served(&mut self, at: TimestampMs) {
+        self.words_served_at = self.words_served_at.max(Some(at));
+    }
+
     /// Records what the capability map says about a gateway-served instance: what the connection's
     /// tables let a client do, and whether the package may answer an approval.
     ///
@@ -586,6 +625,13 @@ impl BrokerState {
         let Some(package) = self.connection_packages.get(&connection_id).cloned() else {
             return;
         };
+        // The mark of service stands on its own test: the capability evidence below goes on with
+        // no binding for what it records, and the agent's words must not.
+        if self.instances.contains_key(&application_instance_id)
+            && self.words_route_of(application_instance_id).is_some()
+        {
+            self.mark_words_served(now);
+        }
         let Some(instance) = self.instances.get(&application_instance_id) else {
             return;
         };

@@ -930,6 +930,14 @@ struct BrokerState {
     /// binding interprets them and no answer to them goes out on a connection that reads another
     /// package's table.
     connection_packages: BTreeMap<GatewayConnectionId, PackageIdentity>,
+    /// The newest moment at which a qualified connector's table routed an agent's own words for an
+    /// instance of this session ([`BrokerState::words_route_of`]), if one ever did.
+    ///
+    /// It is the broker's memory alone: it is not written to the session's notices, a store or the
+    /// wire. One broker serves one session. The end of an instance and the forgetting of its
+    /// capabilities leave it where it is, so a session that was served stays served; the moment it
+    /// holds says when, so a caller whose history begins later is not told of service from before.
+    words_served_at: Option<TimestampMs>,
     /// Every observer of this broker's transitions.
     ///
     /// One registry, the broker's own. A gateway asks for it rather than supplying one, so a
@@ -1191,6 +1199,7 @@ impl Broker {
                 connection_dispatch: BTreeMap::new(),
                 pinned_tables: BTreeMap::new(),
                 connection_packages,
+                words_served_at: None,
                 watchers: crate::broker::duplex::Observatory::new(),
                 announced,
                 next_event,
@@ -5054,9 +5063,15 @@ impl BrokerState {
     /// Ends an instance under this lock, with what it holds. See [`Broker::end`]. Returns true when
     /// an instance was registered under the identifier.
     pub(super) fn end_instance(&mut self, application_instance_id: ApplicationInstanceId) -> bool {
+        // An instance that was served when it ended renews the moment of service: the words it
+        // was served for belong to the history up to this moment.
+        let served = self.words_route_of(application_instance_id).is_some();
         let Some(ended) = self.instances.remove(&application_instance_id) else {
             return false;
         };
+        if served {
+            self.mark_words_served(kr_ipc::now_ms());
+        }
         #[cfg(feature = "testing")]
         crate::plugin_link_trace::instance_ended(application_instance_id);
         let server = ServerOf::of(&ended);
