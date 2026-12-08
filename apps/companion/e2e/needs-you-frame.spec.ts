@@ -219,9 +219,13 @@ for (const where of [
  * control's lower edge less the block's top edge, before and after: a positive figure is a control that
  * lies under the block.
  */
-const lastOfTheBody = (page: Page, how: 'focus' | 'nearest') =>
-  page.evaluate((way) => {
-    const { seen } = window as unknown as { seen: SeenRoom }
+type Way = 'nearest' | 'tab' | 'focus'
+
+type Kept = { last?: HTMLElement }
+
+/** Sets the sheet at its start and keeps its last body control: the control's name, and where it lies against the block. */
+const startOnTheLastOfTheBody = (page: Page) =>
+  page.evaluate(() => {
     const sheet = document.querySelector<HTMLElement>('.sheet')
     const block = document.querySelector<HTMLElement>('.sheet > .dialog-footer')
     if (sheet === null || block === null) throw new Error('the sheet is not drawn')
@@ -231,17 +235,60 @@ const lastOfTheBody = (page: Page, how: 'focus' | 'nearest') =>
     const control = controls[controls.length - 1]
     if (control === undefined) throw new Error('the body holds no control')
     sheet.scrollTop = 0
-    const below = control.getBoundingClientRect().bottom - block.getBoundingClientRect().top
-    if (way === 'focus') control.focus()
-    else control.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    ;(window as unknown as Kept).last = control
     return {
       name: (control.textContent ?? control.tagName).trim().slice(0, 30),
+      below: control.getBoundingClientRect().bottom - block.getBoundingClientRect().top
+    }
+  })
+
+/**
+ * Brings the kept control into view the way that a person or a script does: a scroll to the nearest edge; real
+ * Tab key presses from the start of the page (as a keyboard user reaches it, bounded at forty); or the
+ * focus call, then two frames, since an engine may end the scroll that a focus asks for after the call returns.
+ */
+const bringIn = async (page: Page, how: Way): Promise<void> => {
+  if (how === 'nearest') {
+    await page.evaluate(() => {
+      ;(window as unknown as Kept).last?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    })
+  } else if (how === 'focus') {
+    await page.evaluate(
+      () =>
+        new Promise<void>((done) => {
+          // A control that has the focus already scrolls nothing at a focus call: take it off first.
+          if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+          ;(window as unknown as Kept).last?.focus()
+          requestAnimationFrame(() => {
+            requestAnimationFrame(() => {
+              done()
+            })
+          })
+        })
+    )
+  } else {
+    await page.evaluate(() => {
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+    })
+    for (let presses = 0; presses < 40; presses += 1) {
+      await page.keyboard.press('Tab')
+      if (await page.evaluate(() => document.activeElement === (window as unknown as Kept).last)) return
+    }
+  }
+}
+
+/** Where the kept control lies against the block after it was brought in: a positive `under` is under the block. */
+const restOfTheLastOfTheBody = (page: Page, how: Way) =>
+  page.evaluate((way) => {
+    const { seen, last } = window as unknown as { seen: SeenRoom } & Kept
+    const block = document.querySelector<HTMLElement>('.sheet > .dialog-footer')
+    if (block === null || last === undefined) throw new Error('the sheet is not drawn')
+    return {
       stuck: getComputedStyle(block).position === 'sticky',
-      below,
-      under: control.getBoundingClientRect().bottom - block.getBoundingClientRect().top,
-      whole: seen.whole(control),
-      found: seen.found(control),
-      focused: way === 'focus' ? document.activeElement === control : true,
+      under: last.getBoundingClientRect().bottom - block.getBoundingClientRect().top,
+      whole: seen.whole(last),
+      found: seen.found(last),
+      focused: way === 'nearest' ? true : document.activeElement === last,
       scrolled: seen.scrolled()
     }
   }, how)
@@ -275,8 +322,10 @@ for (const where of [
     await expect(page.getByTestId('needs-you-sheet')).toHaveAttribute('data-settled', 'true')
     // The form where the block sticks: the case is about it alone.
     await expect(page.getByTestId('needs-you-sheet')).toHaveAttribute('data-fit', 'fits')
-    for (const how of ['focus', 'nearest'] as const) {
-      const rest = await lastOfTheBody(page, how)
+    for (const how of ['nearest', 'tab', 'focus'] as const) {
+      const start = await startOnTheLastOfTheBody(page)
+      await bringIn(page, how)
+      const rest = { ...start, ...(await restOfTheLastOfTheBody(page, how)) }
       expect(rest.stuck, 'the block sticks at the sheet lower edge').toBe(true)
       expect(rest.below, `${rest.name} lies under the block with the sheet at its start, so there is a scroll to make`).toBeGreaterThan(0)
       expect(rest.focused, `${rest.name} has the focus`).toBe(true)
