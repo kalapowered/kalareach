@@ -132,7 +132,7 @@ pub enum Call {
     StartupBoot,
     /// `kr host linger --json`.
     LingerStatus,
-    /// `kr host linger --enable`.
+    /// `kr host linger --enable --json`.
     LingerEnable,
 }
 
@@ -175,7 +175,7 @@ impl Call {
             Self::LoginItemInstall => vec!["host", "login-item", "install"],
             Self::StartupBoot => vec!["host", "startup", "--set", "service", "--boot"],
             Self::LingerStatus => vec!["host", "linger", "--json"],
-            Self::LingerEnable => vec!["host", "linger", "--enable"],
+            Self::LingerEnable => vec!["host", "linger", "--enable", "--json"],
         }
     }
 
