@@ -618,9 +618,9 @@ fn a_command_with_its_output_in_pipes_reads_no_pointer_and_says_nothing() {
 
 /// KR-REQ-26.09: the call that an agent's hook makes, run as a program with its output in pipes,
 /// asks the pointer for nothing and says nothing. The pipe silences the notice before the hook's own
-/// rule is asked, so this case shows that the call ends by itself and that nothing is read or said
-/// in a pipe, and it cannot tell the hook's rule from the pipe's; the hook's rule, which holds at a
-/// terminal too, is held by the pure case of the notice.
+/// rule is asked, so this case shows that the call ends with the hook's own status, 0, and that
+/// nothing is read or said in a pipe, and it cannot tell the hook's rule from the pipe's; the hook's
+/// rule, which holds at a terminal too, is held by the pure case of the notice.
 #[test]
 fn the_agent_hook_with_its_output_in_pipes_reads_no_pointer_and_says_nothing() {
     let (host, server) = told_and_offered();
@@ -629,9 +629,10 @@ fn the_agent_hook_with_its_output_in_pipes_reads_no_pointer_and_says_nothing() {
         &server.variables(),
         &["agent", "hook", "claude-code"],
     );
-    assert!(
-        output.status.code().is_some(),
-        "the call ended by itself: {}",
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "the call ends with the hook's own status: {}",
         words(&output)
     );
     assert!(
