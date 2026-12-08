@@ -966,19 +966,30 @@ for (const phone of PHONES) {
   })
 }
 
+/** A window with room for the whole composer without a keyboard: the form returns to the whole one when the keyboard goes. */
+const ROOMY = { height: 844 } as const
+
+/** A ten-line draft with the caret at the start of its fifth line, put in the field and given the focus. */
+async function draftWithCaretInTheMiddle(page: Page): Promise<{ readonly field: Locator; readonly caret: number }> {
+  const field = page.getByLabel('Message this session')
+  const draft = Array.from({ length: 10 }, (_, index) => `line ${String(index + 1)}`).join('\n')
+  const caret = draft.indexOf('line 5')
+  await field.fill(draft)
+  await field.evaluate((node, at) => {
+    ;(node as HTMLTextAreaElement).setSelectionRange(at, at)
+  }, caret)
+  await field.focus()
+  return { field, caret }
+}
+
 // KR-REQ-13.12, rule B: the caret's line stays in the field through the change to the short form and
-// back, with the caret in the middle of a ten-line draft.
+// back, with the caret in the middle of a ten-line draft, in a window with room for the whole form.
 for (const phone of PHONES) {
   test(`the caret's line stays in the field through the short form and back, on ${phone.label}`, async ({ page }) => {
     await openSession(page, phone)
-    const field = page.getByLabel('Message this session')
-    const draft = Array.from({ length: 10 }, (_, index) => `line ${String(index + 1)}`).join('\n')
-    const caret = draft.indexOf('line 5')
-    await field.fill(draft)
-    await field.evaluate((node, at) => {
-      ;(node as HTMLTextAreaElement).setSelectionRange(at, at)
-    }, caret)
-    await field.focus()
+    await page.setViewportSize({ width: phone.width, height: ROOMY.height })
+    await expect(page.locator('.m-session')).not.toHaveAttribute('data-composer', 'line')
+    const { field, caret } = await draftWithCaretInTheMiddle(page)
     for (let again = 0; again < 2; again += 1) {
       await keyboard(page, phone.keyboard)
       await expect(page.locator('.m-session')).toHaveAttribute('data-composer', 'line')
@@ -991,6 +1002,28 @@ for (const phone of PHONES) {
     }
   })
 }
+
+// KR-REQ-13.12, rule B: on the narrowest and shortest phone the window is low by the style file's
+// measure, so the composer has its short form with no keyboard too: the caret's line stays in the
+// field with the keyboard up and after it has gone, and the form stays the short one.
+test(`the caret's line stays in the field in the short form that a low window keeps, on ${PHONES[1].label}`, async ({
+  page
+}) => {
+  const phone = PHONES[1]
+  await openSession(page, phone)
+  await expect(page.locator('.m-session')).toHaveAttribute('data-composer', 'line')
+  const { field, caret } = await draftWithCaretInTheMiddle(page)
+  for (let again = 0; again < 2; again += 1) {
+    await keyboard(page, phone.keyboard)
+    await expect(page.locator('.m-session')).toHaveAttribute('data-composer', 'line')
+    await expectCaretInView(field, phone.keyboard)
+    expect(await selectionOf(field), 'the caret with the keyboard up').toEqual([caret, caret])
+    await keyboard(page, 0)
+    await expect(page.locator('.m-session')).toHaveAttribute('data-composer', 'line')
+    await expectCaretInView(field, 0)
+    expect(await selectionOf(field), 'the caret with the keyboard gone').toEqual([caret, caret])
+  }
+})
 
 // KR-REQ-13.12, rule B: while sending is held back, the first reason stands in one line above the
 // composer's row, in view above the keyboard, and Send's description names it.
