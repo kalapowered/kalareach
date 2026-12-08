@@ -63,7 +63,9 @@ is an upper limit, and this daemon supplies less of it, as the section on what t
 and supplies says:
 
 - the session description, the current working directory, the active application, the summaries of
-  decisions waiting on a person, and the last twenty semantic messages;
+  decisions waiting on a person, and the last twenty semantic messages. The agent's own words are
+  not among those messages, whatever the agent's history holds: the context goes off the host and
+  the words stay on it;
 - capped at eight thousand text tokens, enforced by dropping whole items rather than cutting one in
   half. The host cannot run the provider's encoder, so what it counts is a bound no byte-level
   tokenizer can exceed: the bytes the client sends for the selection, which are each item's text
