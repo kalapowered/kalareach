@@ -7,16 +7,17 @@
 
 #![cfg(unix)]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use kr_cli::cli::SetupArguments;
 use kr_cli::error::CliError;
 use kr_cli::setup::path::{self, Added, Choice, Profile, Syntax};
-use kr_cli::setup::plan::{Loaded, Outcome, Plan, Record, Step, Wrote, acted};
+use kr_cli::setup::plan::{Loaded, Outcome, Plan, Record, Step, Wrote, account_later, acted};
 use kr_cli::setup::start::{Machine, battery_in, desktop_named};
 use kr_cli::setup::steps::{Agent, Call, Environment, Host, Ran, Surface, TerminalId, execute};
 use kr_cli::setup::{first_run, run_steps};
@@ -65,6 +66,28 @@ struct Stand {
     replies: BTreeMap<&'static str, &'static str>,
     /// What the command that turns lingering on printed and how it ended, where a case gives it.
     enable: Option<Ran>,
+    /// What `kr account show --json` answers, one answer to each read and the last one for every
+    /// read after it. Where a case gives none, the stand-in answers from its world: signed out
+    /// until a sign-in has run.
+    account: Vec<Ran>,
+    /// How many times `kr account show --json` was read.
+    account_reads: Cell<usize>,
+    /// The clock the stand-in gives the steps: where it started, and what the steps waited since.
+    started: Instant,
+    waited: Cell<Duration>,
+    /// How many times a step waited: a case's own limit on a wait that has no end.
+    waits: Cell<usize>,
+}
+
+/// What `kr account show --json` writes where the sign-in stands in `state`.
+fn account_document(state: &str) -> Ran {
+    Ran {
+        ok: true,
+        output: format!(
+            r#"{{"ok":true,"state":"{state}","service":"https://account.example","scopes":[]}}"#
+        )
+        .into_bytes(),
+    }
 }
 
 impl Stand {
@@ -80,7 +103,33 @@ impl Stand {
             unreadable: BTreeSet::new(),
             replies: BTreeMap::new(),
             enable: None,
+            account: Vec::new(),
+            account_reads: Cell::new(0),
+            started: Instant::now(),
+            waited: Cell::new(Duration::ZERO),
+            waits: Cell::new(0),
         }
+    }
+
+    /// A stand-in whose `kr account show --json` answers these, one to each read.
+    fn account_says(mut self, answers: Vec<Ran>) -> Self {
+        self.account = answers;
+        self
+    }
+
+    /// How many times `kr account show --json` was read.
+    fn account_reads(&self) -> usize {
+        self.account_reads.get()
+    }
+
+    /// How long the steps waited on the stand-in's clock.
+    fn waited(&self) -> Duration {
+        self.waited.get()
+    }
+
+    /// Whether a sign-in was started, which only an attached `kr account sign-in` does.
+    fn sign_in_started(&self) -> bool {
+        self.attached().contains(&Call::AccountSignIn)
     }
 
     /// A stand-in whose status command for `retry` ends with success and says `document`.
@@ -184,6 +233,7 @@ impl Stand {
                         | Call::PowerShow
                         | Call::LoginItemStatus
                         | Call::LingerStatus
+                        | Call::AccountShow
                 )
             })
             .collect()
@@ -243,7 +293,11 @@ impl Surface for Stand {
         self.events.borrow_mut().push(Event::Ran(call.clone()));
         let status = matches!(
             call,
-            Call::ShellStatus | Call::StartupShow | Call::SkillStatus(_) | Call::ProfileStatus
+            Call::ShellStatus
+                | Call::StartupShow
+                | Call::SkillStatus(_)
+                | Call::ProfileStatus
+                | Call::AccountShow
         );
         if status && self.unreadable.contains(call.retry()) {
             return Ran::default();
@@ -343,6 +397,17 @@ impl Surface for Stand {
             }
             Call::ProfileInstall(terminal) => make(terminal.as_str().to_owned()),
             Call::Pair => make("pair".to_owned()),
+            // One answer to each read: the case's own, or the world's (a sign-in has run or not).
+            Call::AccountShow => {
+                let read = self.account_reads.get();
+                self.account_reads.set(read + 1);
+                match self.account.get(read).or_else(|| self.account.last()) {
+                    Some(answer) => answer.clone(),
+                    None if done("signed-in") => account_document("signed_in"),
+                    None => account_document("signed_out"),
+                }
+            }
+            Call::AccountSignIn => make("signed-in".to_owned()),
             Call::Restart => make("daemon".to_owned()),
             Call::PowerShow => {
                 if done("daemon") {
@@ -407,10 +472,26 @@ impl Surface for Stand {
 
     fn attach(&self, call: &Call) -> Option<i32> {
         self.events.borrow_mut().push(Event::Attached(call.clone()));
-        if let Some(code) = self.exit {
-            return Some(code);
+        let code = self
+            .exit
+            .unwrap_or_else(|| i32::from(self.failing.contains(call.retry())));
+        // A sign-in that went well is a sign-in that stands for the reads after it.
+        if *call == Call::AccountSignIn && code == 0 {
+            self.world.borrow_mut().insert("signed-in".to_owned());
         }
-        Some(i32::from(self.failing.contains(call.retry())))
+        Some(code)
+    }
+
+    fn now(&self) -> Instant {
+        self.started + self.waited.get()
+    }
+
+    fn wait(&self, span: Duration) {
+        let waits = self.waits.get() + 1;
+        // A wait that never ends fails the case here, long before it could take real time.
+        assert!(waits <= 1_000, "the step waits without end");
+        self.waits.set(waits);
+        self.waited.set(self.waited.get() + span);
     }
 }
 
@@ -946,6 +1027,8 @@ fn call_argument_lists_are_fixed() {
             "skill install --agent codex --scope user",
         ),
         (Call::Pair, "pair"),
+        (Call::AccountShow, "account show --json"),
+        (Call::AccountSignIn, "account sign-in"),
         (Call::ProfileStatus, "host terminal-profile status --json"),
         (
             Call::ProfileInstall(terminal),
@@ -997,6 +1080,9 @@ fn each_step_runs_the_fixed_list_of_its_step() {
             "skill install --agent codex --scope user",
             "host terminal-profile status --json",
             "host terminal-profile install iterm2",
+            // The sign-in reads where it stands, runs attached, and reads how it ended.
+            "account show --json",
+            "account show --json",
         ]
     );
 }
@@ -1090,6 +1176,7 @@ fn a_skipped_step_changes_nothing() {
             Call::SkillStatus(_) | Call::SkillInstall(_) => step == Step::Agents,
             Call::ProfileStatus | Call::ProfileInstall(_) => step == Step::Terminal,
             Call::Pair => step == Step::Pair,
+            Call::AccountShow | Call::AccountSignIn => step == Step::Account,
             Call::Restart => step == Step::Start,
             Call::PowerMains | Call::PowerBattery => step == Step::Power,
             Call::LoginItemStatus | Call::LoginItemInstall => step == Step::Login,
@@ -1205,6 +1292,7 @@ fn each_step_says_what_it_does_before_it_acts() {
                 Call::SkillStatus(_) | Call::SkillInstall(_) => step == Step::Agents,
                 Call::ProfileStatus | Call::ProfileInstall(_) => step == Step::Terminal,
                 Call::Pair => step == Step::Pair,
+                Call::AccountShow | Call::AccountSignIn => step == Step::Account,
                 Call::Restart => step == Step::Start,
                 Call::PowerMains | Call::PowerBattery => step == Step::Power,
                 Call::LoginItemStatus | Call::LoginItemInstall => step == Step::Login,
@@ -2303,7 +2391,11 @@ fn the_pairing_runs_attached_and_setup_reads_how_it_ended() {
     let host = world.with_everything();
     let stand = Stand::new(Answers::Always(true));
     let results = execute(&host, &asking(), &stand, &mut Record::default());
-    assert_eq!(stand.attached(), [Call::Pair], "the pairing is attached");
+    assert_eq!(
+        stand.attached(),
+        [Call::AccountSignIn, Call::Pair],
+        "the sign-in and the pairing are attached"
+    );
     assert!(
         !stand.calls().contains(&Call::Pair),
         "the pairing is never run through the runner that pipes: {:?}",
@@ -2419,6 +2511,352 @@ fn yes_and_a_session_stop_before_the_pairing() {
             .any(|line| line.contains("outside every session")),
         "{:?}",
         stand.said()
+    );
+}
+
+/// How many times the stand-in was asked whether to sign this computer in.
+fn account_questions(stand: &Stand) -> usize {
+    stand
+        .events
+        .borrow()
+        .iter()
+        .filter(|event| matches!(event, Event::Asked(question, _) if question.contains("KalaReach account")))
+        .count()
+}
+
+/// The sentence that closes a run where the account step did not sign this computer in.
+const AWAY_FROM_HOME: &str =
+    "To use your phone away from your home network, run `kr account sign-in`.";
+
+#[test]
+fn the_account_step_comes_after_the_start_and_right_before_the_pairing() {
+    let ids: Vec<&str> = Step::ALL.iter().map(|step| step.id()).collect();
+    assert_eq!(ids.len(), 14);
+    assert_eq!(ids[ids.len() - 2..], ["account", "pair"]);
+    let place = |step: Step| ids.iter().position(|id| *id == step.id()).expect("a step");
+    assert!(place(Step::Start) < place(Step::Account));
+    assert_eq!(Step::from_id("account"), Some(Step::Account));
+    // The start at login keeps its own name.
+    assert_eq!(Step::from_id("login"), Some(Step::Login));
+    assert!(Step::Account.asks() && Step::Account.default_yes());
+}
+
+#[test]
+fn the_sign_in_starts_only_after_a_yes_from_a_person_who_can_answer() {
+    let world = World::new();
+    // `--yes` and `--json`: nobody is asked, and nothing starts.
+    let stand = Stand::new(Answers::Always(true));
+    let results = execute(
+        &world.with_everything(),
+        &yes(),
+        &stand,
+        &mut Record::default(),
+    );
+    let account = outcome(&results, Step::Account);
+    assert!(
+        matches!(account, Outcome::Pending(_)) && !account.fails(),
+        "{account:?}"
+    );
+    assert!(
+        account
+            .detail()
+            .expect("a detail")
+            .to_string()
+            .contains("kr account sign-in")
+    );
+    assert!(!stand.sign_in_started());
+    assert_eq!(account_questions(&stand), 0);
+    assert!(
+        stand
+            .said()
+            .iter()
+            .any(|line| line.contains("stop before the sign-in"))
+    );
+    // Inside a KalaReach session: the same, whatever the answer would be.
+    let mut host = world.with_everything();
+    host.in_session = true;
+    let stand = Stand::new(Answers::Always(true));
+    let results = execute(&host, &asking(), &stand, &mut Record::default());
+    assert!(matches!(
+        outcome(&results, Step::Account),
+        Outcome::Pending(_)
+    ));
+    assert!(!stand.sign_in_started());
+    assert_eq!(account_questions(&stand), 0);
+    assert!(
+        stand
+            .said()
+            .iter()
+            .any(|line| line.contains("outside every session"))
+    );
+    // A no: declined, and nothing starts.
+    let stand = Stand::new(Answers::Always(false));
+    let results = execute(
+        &world.with_everything(),
+        &asking(),
+        &stand,
+        &mut Record::default(),
+    );
+    assert!(matches!(
+        outcome(&results, Step::Account),
+        Outcome::Declined
+    ));
+    assert_eq!(account_questions(&stand), 1);
+    assert!(!stand.sign_in_started());
+    // The control: a yes starts the sign-in, attached to the terminal, and it ends done.
+    let stand = Stand::new(Answers::Always(true));
+    let results = execute(
+        &world.with_everything(),
+        &asking(),
+        &stand,
+        &mut Record::default(),
+    );
+    assert!(matches!(outcome(&results, Step::Account), Outcome::Done));
+    assert!(stand.sign_in_started());
+    assert!(
+        !stand.calls().contains(&Call::AccountSignIn),
+        "it is never run through the runner that pipes"
+    );
+}
+
+#[test]
+fn a_computer_that_is_signed_in_is_not_asked_and_starts_no_sign_in() {
+    let world = World::new();
+    for plan in [asking(), yes()] {
+        let stand = Stand::new(Answers::Always(true)).holding("signed-in");
+        let results = execute(
+            &world.with_everything(),
+            &plan,
+            &stand,
+            &mut Record::default(),
+        );
+        assert!(matches!(
+            outcome(&results, Step::Account),
+            Outcome::AlreadyDone
+        ));
+        assert_eq!(account_questions(&stand), 0);
+        assert!(!stand.sign_in_started());
+        assert_eq!(stand.account_reads(), 1);
+        assert!(
+            stand
+                .said()
+                .iter()
+                .any(|line| line.contains("signed in already"))
+        );
+    }
+}
+
+#[test]
+fn an_answer_of_the_account_command_that_cannot_be_read_is_never_a_sign_in_that_stands() {
+    let said = |text: &str| Ran {
+        ok: true,
+        output: text.as_bytes().to_vec(),
+    };
+    let unreadable = [
+        // The command failed: no daemon answers.
+        Ran::default(),
+        said(""),
+        said("not a document"),
+        said(r#"{"ok":true,"state":"from_a_newer_kr"}"#),
+        said(r#"{"ok":false,"state":"signed_in"}"#),
+    ];
+    let world = World::new();
+    for answer in &unreadable {
+        // Before the question: the step is not done yet, asks nothing and starts nothing.
+        let stand = Stand::new(Answers::Always(true)).account_says(vec![answer.clone()]);
+        let results = execute(
+            &world.with_everything(),
+            &asking(),
+            &stand,
+            &mut Record::default(),
+        );
+        let account = outcome(&results, Step::Account);
+        assert!(
+            matches!(account, Outcome::Pending(_)) && !account.fails(),
+            "{account:?}"
+        );
+        assert!(!stand.sign_in_started());
+        assert_eq!(account_questions(&stand), 0);
+        // After the sign-in started: it is no end, and it is never done. The wait goes on to its
+        // bound.
+        let stand = Stand::new(Answers::Always(true))
+            .account_says(vec![account_document("signed_out"), answer.clone()]);
+        let results = execute(
+            &world.with_everything(),
+            &asking(),
+            &stand,
+            &mut Record::default(),
+        );
+        let account = outcome(&results, Step::Account);
+        assert!(matches!(account, Outcome::Pending(_)), "{account:?}");
+        assert_eq!(stand.waited(), Duration::from_secs(300));
+    }
+}
+
+#[test]
+fn the_wait_for_the_sign_in_ends_when_it_stands_and_at_its_bound_when_it_does_not() {
+    let world = World::new();
+    // Signed in on the third reading of the wait: the wait ends at once, with done.
+    let stand = Stand::new(Answers::Always(true)).account_says(vec![
+        account_document("signed_out"),
+        account_document("waiting_for_browser"),
+        account_document("waiting_for_browser"),
+        account_document("signed_in"),
+    ]);
+    let results = execute(
+        &world.with_everything(),
+        &asking(),
+        &stand,
+        &mut Record::default(),
+    );
+    assert!(matches!(outcome(&results, Step::Account), Outcome::Done));
+    assert_eq!(
+        stand.account_reads(),
+        4,
+        "one before the question and three in the wait"
+    );
+    assert_eq!(
+        stand.waited(),
+        Duration::from_secs(4),
+        "two seconds between readings"
+    );
+    // No such answer: the wait ends at its bound, five minutes on the step's clock, with the words
+    // that say what to run, and setup goes on to the pairing.
+    let stand = Stand::new(Answers::Always(true)).account_says(vec![
+        account_document("signed_out"),
+        account_document("waiting_for_browser"),
+    ]);
+    let results = execute(
+        &world.with_everything(),
+        &asking(),
+        &stand,
+        &mut Record::default(),
+    );
+    let account = outcome(&results, Step::Account);
+    assert!(
+        matches!(account, Outcome::Pending(_)) && !account.fails(),
+        "{account:?}"
+    );
+    let words = account.detail().expect("words").to_string();
+    for needle in [
+        "not finished",
+        "kr account sign-in",
+        "kr account show",
+        "home network",
+    ] {
+        assert!(words.contains(needle), "{needle}: {words}");
+    }
+    assert_eq!(stand.waited(), Duration::from_secs(300));
+    assert_eq!(stand.account_reads(), 1 + 151);
+    assert!(
+        matches!(outcome(&results, Step::Pair), Outcome::Done),
+        "the pairing follows"
+    );
+    assert_eq!(stand.attached(), [Call::AccountSignIn, Call::Pair]);
+    // A sign-in that ended without an account ends the wait at once, not done.
+    for ending in ["signed_out", "ended"] {
+        let stand = Stand::new(Answers::Always(true)).account_says(vec![
+            account_document("signed_out"),
+            account_document(ending),
+        ]);
+        let results = execute(
+            &world.with_everything(),
+            &asking(),
+            &stand,
+            &mut Record::default(),
+        );
+        assert!(
+            matches!(outcome(&results, Step::Account), Outcome::Pending(_)),
+            "{ending}"
+        );
+        assert_eq!(stand.waited(), Duration::ZERO, "{ending}");
+        assert_eq!(stand.account_reads(), 2, "{ending}");
+        assert!(
+            matches!(outcome(&results, Step::Pair), Outcome::Done),
+            "{ending}"
+        );
+    }
+    // A sign-in command that does not start leaves the step pending, and no wait follows.
+    let stand = Stand::new(Answers::Always(true)).failing("kr account sign-in");
+    let results = execute(
+        &world.with_everything(),
+        &asking(),
+        &stand,
+        &mut Record::default(),
+    );
+    let account = outcome(&results, Step::Account);
+    assert!(
+        matches!(account, Outcome::Pending(_)) && !account.fails(),
+        "{account:?}"
+    );
+    assert_eq!(stand.account_reads(), 1);
+    assert_eq!(stand.waited(), Duration::ZERO);
+}
+
+#[test]
+fn the_sign_in_says_why_before_it_asks_and_names_the_case_of_no_display_only_there() {
+    let world = World::new();
+    for desktop in [true, false] {
+        let stand = Stand::new(Answers::Always(false));
+        execute(
+            &linux(&world, desktop, false),
+            &only(&[Step::Account], false),
+            &stand,
+            &mut Record::default(),
+        );
+        let events = stand.events.borrow();
+        let said_at = |needle: &str| {
+            events
+                .iter()
+                .position(|event| matches!(event, Event::Said(line) if line.contains(needle)))
+                .unwrap_or_else(|| panic!("{needle} is never said"))
+        };
+        let asked = events
+            .iter()
+            .position(|event| matches!(event, Event::Asked(..)))
+            .expect("a question");
+        assert!(said_at("through the KalaReach relay") < asked);
+        assert!(said_at("serves a computer that is signed in") < asked);
+        assert!(said_at("an email address and the code that the mail brings") < asked);
+        let forward = events
+            .iter()
+            .any(|event| matches!(event, Event::Said(line) if line.contains("On a host with no display, forward the port")));
+        assert_eq!(forward, !desktop, "desktop: {desktop}");
+    }
+}
+
+#[test]
+fn a_skipped_declined_or_pending_account_step_adds_the_sentence_to_the_closing_words() {
+    let world = World::new();
+    let closing = |plan: &Plan, stand: &Stand| {
+        let results = execute(
+            &world.with_everything(),
+            plan,
+            stand,
+            &mut Record::default(),
+        );
+        account_later(&results).map(|line| line.to_string())
+    };
+    // Skipped, declined and pending (under `--yes`, where the step starts nothing): the sentence.
+    for (plan, stand) in [
+        (skipping(&["account"]), Stand::new(Answers::Always(true))),
+        (asking(), Stand::new(Answers::Always(false))),
+        (yes(), Stand::new(Answers::Always(true))),
+        (
+            asking(),
+            Stand::new(Answers::Always(true)).account_says(vec![Ran::default()]),
+        ),
+    ] {
+        assert_eq!(closing(&plan, &stand).as_deref(), Some(AWAY_FROM_HOME));
+    }
+    // Done and already done: nothing more to say.
+    assert_eq!(closing(&asking(), &Stand::new(Answers::Always(true))), None);
+    assert_eq!(
+        closing(
+            &asking(),
+            &Stand::new(Answers::Always(true)).holding("signed-in")
+        ),
+        None
     );
 }
 
@@ -3255,7 +3693,7 @@ fn the_end_of_input_at_the_pause_starts_no_pairing() {
     );
     assert_eq!(stand.pauses(), 1, "setup waits for Enter once");
     assert!(
-        stand.attached().is_empty(),
+        !stand.attached().contains(&Call::Pair),
         "no pairing starts without an Enter: {:?}",
         stand.attached()
     );
