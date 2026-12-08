@@ -1127,8 +1127,10 @@ fn each_step_runs_the_fixed_list_of_its_step() {
             "skill install --agent codex --scope user",
             "host terminal-profile status --json",
             "host terminal-profile install iterm2",
-            // The sign-in reads where it stands, runs attached, and reads how it ended.
+            // The sign-in reads where it stands and starts the sign-in; one read after the pairing
+            // says how it stands.
             "account show --json",
+            "account sign-in",
             "account show --json",
         ]
     );
@@ -1281,7 +1283,16 @@ fn yes_does_what_the_default_answers_do() {
     let by_questions = Stand::new(Answers::Defaults).with_terminal("iterm2");
     execute(&host, &asking(), &by_questions, &mut Record::default());
     assert!(by_questions.questions() > 0);
-    assert_eq!(by_yes.actions(), by_questions.actions());
+    // `--yes` stops before the sign-in, which needs the person at the keyboard: the questions run
+    // it, and every other action is the same.
+    let others: Vec<Call> = by_questions
+        .actions()
+        .into_iter()
+        .filter(|call| *call != Call::AccountSignIn)
+        .collect();
+    assert_eq!(by_yes.actions(), others);
+    assert!(by_questions.actions().contains(&Call::AccountSignIn));
+    assert!(!by_yes.actions().contains(&Call::AccountSignIn));
     assert!(
         by_yes
             .actions()
@@ -3198,9 +3209,11 @@ fn the_one_read_after_the_steps_runs_where_a_sign_in_started_and_nowhere_else() 
     }
     let mut no_identity = host();
     no_identity.environment = Environment::Absent;
+    // No identity and a start step that did not come to done in this run: the read would make the
+    // identity, so nothing is read.
     not_started(
         Stand::new(Answers::Always(true)),
-        asking(),
+        skipping(&["start"]),
         no_identity,
         0,
         "no identity",
@@ -3268,7 +3281,7 @@ fn the_come_back_line_stands_before_the_sign_in_starts_in_every_combination() {
             let events = stand.events.borrow();
             let line = events
                 .iter()
-                .position(|event| matches!(event, Event::Said(line) if line.contains("finishes in the browser")))
+                .position(|event| matches!(event, Event::Said(line) if line.contains("The sign-in finishes in the browser")))
                 .unwrap_or_else(|| panic!("no come-back line (desktop {desktop}, remote {remote})"));
             let started = events
                 .iter()
@@ -3287,7 +3300,7 @@ fn the_come_back_line_stands_before_the_sign_in_starts_in_every_combination() {
             assert_eq!(words.contains("when this run ends"), !pairing, "{words}");
             let said = events
                 .iter()
-                .filter(|event| matches!(event, Event::Said(line) if line.contains("finishes in the browser")))
+                .filter(|event| matches!(event, Event::Said(line) if line.contains("The sign-in finishes in the browser")))
                 .count();
             assert_eq!(said, 1, "one line");
             // Every line that the command writes stands on the terminal, whole and in order, and
