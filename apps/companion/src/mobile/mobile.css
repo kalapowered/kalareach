@@ -1204,20 +1204,23 @@
   font-size: min(0.75rem, var(--toast-words-cap));
   /* It comes up from the bottom edge a short way, and goes back the way it came: only the
      transform and the opacity move. The shell's own message is the only one that leaves by a motion;
-     a message in a sheet keeps the sheet's form. */
+     a message in a sheet keeps the sheet's form. The way is no longer than the room it rests above
+     what lies under it (the tab bar), so that no part of it lies over the bar at any moment, and a
+     press on a tab's top edge is never taken by a message that is coming or going. */
+  --toast-travel: var(--gap-2);
   transform: none;
 }
 
 @starting-style {
   .m-shell > .toast {
     opacity: 0;
-    transform: translateY(var(--gap-4));
+    transform: translateY(var(--toast-travel));
   }
 }
 
 .m-shell > .toast[data-leaving='true'] {
   opacity: 0;
-  transform: translateY(var(--gap-4));
+  transform: translateY(var(--toast-travel));
 }
 
 /* Its words keep to two fifths of the place, and to what the shell has between the top bar and the

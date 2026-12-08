@@ -251,6 +251,39 @@ function atRest(page: Page): Promise<void> {
 }
 
 /**
+ * Starts to read, on every frame, how far the message's foot reaches below the top of `under` (the
+ * tab bar, or the composer), for as long as the page is read. `watchedWay` stops the reading and
+ * returns the worst of it, so that the message's whole way, from the first frame of its coming to the
+ * last frame of its going, is held to one bound and not only the moment it rests.
+ */
+function watchWay(page: Page, under: string): Promise<void> {
+  return page.evaluate((selector) => {
+    const seen = { worst: Number.NEGATIVE_INFINITY, frames: 0, stop: false }
+    ;(window as unknown as { krWay?: typeof seen }).krWay = seen
+    const frame = () => {
+      const toast = document.querySelector('.m-shell > .toast')
+      const below = document.querySelector(selector)
+      if (toast !== null && below !== null) {
+        seen.worst = Math.max(seen.worst, toast.getBoundingClientRect().bottom - below.getBoundingClientRect().top)
+        seen.frames += 1
+      }
+      if (!seen.stop) requestAnimationFrame(frame)
+    }
+    requestAnimationFrame(frame)
+  }, under)
+}
+
+/** The reading that `watchWay` started, stopped: the worst reach of the message's foot, and how many frames were read. */
+function watchedWay(page: Page): Promise<{ readonly worst: number; readonly frames: number }> {
+  return page.evaluate(() => {
+    const seen = (window as unknown as { krWay?: { worst: number; frames: number; stop: boolean } }).krWay
+    if (seen === undefined) throw new Error('no reading of the message was started')
+    seen.stop = true
+    return { worst: seen.worst, frames: seen.frames }
+  })
+}
+
+/**
  * Where the message stands against the bars, the chips and the list: first with the chips brought to
  * the top of the place (as far as the place scrolls), then with the place scrolled to its end.
  */
@@ -425,6 +458,26 @@ test('a press on a tab and on a card outside the message still works while the m
   await page.locator('.m-main [data-review]').nth(clear).click()
   await expect(page.getByTestId('sheet'), 'the press on the card opens it').toBeVisible({ timeout: PRESENTATION_DEADLINE })
 })
+
+for (const place of [
+  { surface: 'ios', screen: SCREENS[0], scale: 1, text: 'the default text' },
+  { surface: 'android', screen: SCREENS[1], scale: LARGEST, text: 'the largest text' }
+] as const) {
+  test(`the message never lies over the tab bar while it comes and while it goes, on ${place.surface} at ${String(place.screen.width)} by ${String(place.screen.height)} with ${place.text}`, async ({
+    page
+  }) => {
+    await openThreeWaiting(page, place.surface, place.screen, place.scale)
+    // The motion is made slow, so that the page is read on many frames of the way in and of the way out.
+    await page.addStyleTag({ content: '.m-shell > .toast { transition-duration: 4s !important; }' })
+    await watchWay(page, '.m-tabbar')
+    const over = await keepAnAnswer(page)
+    await over.getByRole('button', { name: 'Dismiss' }).click()
+    await expect(over, 'the message is gone').toHaveCount(0, { timeout: 10_000 })
+    const way = await watchedWay(page)
+    expect(way.frames, 'frames read over the way in, the rest and the way out').toBeGreaterThan(60)
+    expect(way.worst, "the message's foot against the top of the tab bar, at its worst, in pixels").toBeLessThanOrEqual(0.5)
+  })
+}
 
 for (const motion of ['no-preference', 'reduce'] as const) {
   const moves = motion === 'reduce' ? 'opacity alone, with reduced motion' : 'transform and opacity'
