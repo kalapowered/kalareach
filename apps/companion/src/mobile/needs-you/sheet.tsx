@@ -416,6 +416,7 @@ export function AnswerSheet({
             // One request at a time, and none carried over from the item before it.
             key={key}
             facts={shown}
+            open={facts !== null}
             opens={opens}
             sessionId={sessionId}
             itemKey={key}
@@ -485,6 +486,7 @@ function RefusalWords({
 /** The body of the sheet: the request it holds, and what stands in for it when it has ended. */
 function Request({
   facts,
+  open,
   opens,
   sessionId,
   itemKey,
@@ -500,6 +502,8 @@ function Request({
   onOpenTerminal
 }: {
   readonly facts: CardFacts
+  /** Whether the sheet is open; while it leaves or is shut, the part that stays drawn watches nothing. */
+  readonly open: boolean
   /** How many times the sheet has been opened. */
   readonly opens: number
   readonly sessionId: string
@@ -570,7 +574,7 @@ function Request({
   }, [])
   // The first line of defence: each answer has its own clock, started again by a movement of its place
   // that a frame shows. The list above is the second, for the changes that no frame can see.
-  const watch = useAnswerWatch(body)
+  const watch = useAnswerWatch(body, open)
   const takesAnswer = useCallback(
     (began: number, answer: string) => takes(began) && watch.quiet(began, answer),
     [takes, watch]
