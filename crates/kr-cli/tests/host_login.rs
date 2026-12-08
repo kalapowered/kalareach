@@ -1368,7 +1368,7 @@ fn the_check_up_to_the_real_root_names_a_folder_of_the_case_that_others_can_writ
     let program = open.join("daemon");
     fs::write(&program, "").expect("a program");
     fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("a mode");
-    let why = kr_cli::writers::check(&program, std::path::Path::new("/"), uid())
+    let why = kr_cli::writers::check(&program, std::path::Path::new("/"), uid(), None)
         .expect_err("a folder that any account can write is refused");
     let said = format!("{why}");
     assert!(said.contains("can be written by any account"), "{said}");
@@ -1385,21 +1385,21 @@ fn a_clean_chain_in_the_cases_tree_passes_and_a_link_to_an_open_folder_does_not(
     let program = safe.join("daemon");
     fs::write(&program, "").expect("a program");
     fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("a mode");
-    assert!(kr_cli::writers::check(&program, top, uid()).is_ok());
+    assert!(kr_cli::writers::check(&program, top, uid(), None).is_ok());
     // A link in the chain is followed, and its target is held to the same rule.
     let open = top.join("open");
     fs::create_dir(&open).expect("a folder");
     fs::set_permissions(&open, fs::Permissions::from_mode(0o775)).expect("a mode");
     fs::write(open.join("daemon"), "").expect("a program");
     symlink(&open, top.join("via")).expect("a link");
-    let why = kr_cli::writers::check(&top.join("via/daemon"), top, uid())
+    let why = kr_cli::writers::check(&top.join("via/daemon"), top, uid(), None)
         .expect_err("a link to a folder that a group can write is refused");
     let said = format!("{why}");
     assert!(said.contains("can be written by a group"), "{said}");
     assert!(said.contains("open"), "{said}");
     // A chain that holds a folder of another account is refused.
     if uid() != 0 {
-        let other = kr_cli::writers::check(&program, top, uid() + 1)
+        let other = kr_cli::writers::check(&program, top, uid() + 1, None)
             .expect_err("a program of another account is refused");
         assert!(format!("{other}").contains("belongs to another account"));
     }
@@ -1419,8 +1419,12 @@ fn a_units_program_is_checked_up_to_the_real_root_when_no_test_input_is_set() {
     let units = top.join("units");
     fs::create_dir(&units).expect("a folder");
     fs::set_permissions(&units, fs::Permissions::from_mode(0o755)).expect("a mode");
-    let to_the_root =
-        kr_cli::writers::check(&program, std::path::Path::new(kr_cli::writers::ROOT), uid());
+    let to_the_root = kr_cli::writers::check(
+        &program,
+        std::path::Path::new(kr_cli::writers::ROOT),
+        uid(),
+        None,
+    );
     let by_the_unit =
         kr_cli::writers::refuse_unit(&program, &units.join("kr.service"), Some(top), uid());
     assert_eq!(
