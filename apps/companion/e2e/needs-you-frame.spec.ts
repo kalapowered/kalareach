@@ -613,6 +613,8 @@ test("the block's form and the request's first line at the sizes of the frame sp
   const sizes = [
     { width: 390, height: 844, scale: 1 },
     { width: 390, height: 844, scale: 1.5 },
+    { width: 390, height: 740, scale: 1.5 },
+    { width: 390, height: 844, scale: LARGEST },
     { width: 320, height: 568, scale: 1 },
     { width: 320, height: 568, scale: 1.5 },
     { width: 320, height: 568, scale: LARGEST },
@@ -636,6 +638,63 @@ test("the block's form and the request's first line at the sizes of the frame sp
   }
   console.log(`FORM-FIGURES\n${lines.join('\n')}`)
 })
+
+/**
+ * The request's first line as the sheet opens, with no scroll of ours: the form the sheet reports, where its
+ * scroll stands, and whether the line lies whole in the room that a person sees and a finger at it finds it.
+ */
+const firstLineAtStart = (page: Page) =>
+  page.evaluate(() => {
+    const { seen } = window as unknown as { seen: SeenRoom }
+    const heading = document.querySelector<HTMLElement>('[data-testid="approval"] h3, [data-testid="question-text"]')
+    const sheet = document.querySelector<HTMLElement>('.sheet')
+    const root = document.querySelector<HTMLElement>('[data-testid="needs-you-sheet"]')
+    const block = document.querySelector<HTMLElement>('.sheet > .dialog-footer')
+    if (heading === null || sheet === null || root === null || block === null) throw new Error('the request is not drawn')
+    const range = document.createRange()
+    range.selectNodeContents(heading)
+    const line = range.getClientRects()[0]
+    if (line === undefined) throw new Error('the request has no line')
+    const hit = document.elementFromPoint(line.left + line.width / 2, line.top + line.height / 2)
+    const view = seen.room(heading)
+    return {
+      fit: root.getAttribute('data-fit'),
+      scrollTop: sheet.scrollTop,
+      whole: seen.inside(line, heading),
+      found: hit !== null && heading.contains(hit),
+      sticks: getComputedStyle(block).position === 'sticky',
+      numbers: JSON.stringify({
+        line: [line.top, line.bottom],
+        room: [view.top, view.bottom],
+        block: [block.getBoundingClientRect().top, block.getBoundingClientRect().bottom]
+      })
+    }
+  })
+
+// The first line of the request, whole, as the sheet opens: where the block sticks at the sheet's lower edge
+// ('fits') the line lies whole above it with no scroll of ours; where the room cannot hold the line above the
+// block the sheet takes the form 'scrolls' and opens with the line in view. Each request is one of several, so
+// that the count line stands above the line; both kinds, at sizes that give each form.
+for (const where of [
+  { rule: 'attention.pending_approval', words: 'an approval', width: 390, height: 844, scale: 1, form: 'fits' },
+  { rule: 'attention.pending_approval', words: 'an approval', width: 390, height: 740, scale: 1.5, form: 'scrolls' },
+  { rule: 'attention.pending_input', words: 'a question', width: 390, height: 844, scale: 1, form: 'fits' },
+  { rule: 'attention.pending_input', words: 'a question', width: 320, height: 568, scale: 1, form: 'fits' },
+  { rule: 'attention.pending_input', words: 'a question', width: 844, height: 390, scale: 1, form: 'scrolls' }
+] as const) {
+  test(`${where.words} among several at ${String(where.width)} by ${String(where.height)} and text ${String(where.scale * 100)}% has the form '${where.form}' and its first line whole in view as the sheet opens`, async ({
+    page
+  }) => {
+    await withSystemTextScale(page, where.scale)
+    await openSheetOfSeveral(page, { width: where.width, height: where.height }, where.rule)
+    const at = await firstLineAtStart(page)
+    expect(at.fit, `the form the sheet takes ${at.numbers}`).toBe(where.form)
+    expect(at.scrollTop, 'the sheet opens at its start, and the case scrolled nothing').toBe(0)
+    expect(at.sticks, `the block sticks at the sheet's lower edge exactly where the form is 'fits' ${at.numbers}`).toBe(where.form === 'fits')
+    expect(at.whole, `the first line of the request lies whole in the room that a person sees ${at.numbers}`).toBe(true)
+    expect(at.found, `a finger at the first line of the request finds the request's words ${at.numbers}`).toBe(true)
+  })
+}
 
 test('a press at the place of Next request, at once after it, answers nothing of the request that comes', async ({ page }) => {
   await openSheet(page, { width: 390, height: 844 }, 'attention.pending_approval')
