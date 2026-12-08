@@ -1615,3 +1615,46 @@
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
+
+/*
+ * A screen that stopped working: a title, one sentence and the one button, still and at once. It
+ * draws in the shown place's room between the bars, or, where the whole application stopped, on the
+ * whole window; there the shell's own tokens are gone with it, so the safe areas are read directly.
+ */
+.m-fault {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--gap-3);
+  padding: var(--gap-6) var(--gap-4);
+  color: var(--text);
+  text-align: center;
+}
+
+.m-fault-title {
+  margin: 0;
+  font-size: var(--text-body);
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.m-fault-text {
+  margin: 0;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.m-fault .btn {
+  inline-size: min(100%, 20rem);
+}
+
+.m-fault[data-form='app'] {
+  box-sizing: border-box;
+  justify-content: center;
+  min-block-size: 100dvh;
+  padding-block: calc(env(safe-area-inset-top, 0px) + var(--gap-6))
+    calc(env(safe-area-inset-bottom, 0px) + var(--gap-6));
+  padding-inline: calc(env(safe-area-inset-left, 0px) + var(--gap-4))
+    calc(env(safe-area-inset-right, 0px) + var(--gap-4));
+  background: var(--bg);
+}
