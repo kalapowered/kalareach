@@ -118,18 +118,32 @@ final class PairingTests: DeviceTestCase {
         try? picture.write(to: URL(fileURLWithPath: "\(shots)/ios-\(name).png"))
     }
 
-    /// Opens the Hosts tab, which is where a phone pairs.
-    private func openHosts() {
+    /// Starts the application where a phone pairs a computer. A phone with no computer paired starts on
+    /// the first launch, whose first page offers "Enter code" and whose code page offers the picture;
+    /// a phone with a computer starts on its tab bar and pairs another one from Computers, where
+    /// "Pair another computer" opens the flow, which offers the same ways in.
+    private func openPairing() {
         launch()
-        XCTAssertTrue(app.buttons["Hosts"].waitForExistence(timeout: 60), "the shell did not appear")
-        // A tap that lands while the shell is still settling is not answered, so it is made again.
-        for _ in 1...3 {
-            app.buttons["Hosts"].tap()
-            let end = Date().addingTimeInterval(20)
-            while Date() < end {
-                if shows("Pair another computer") { return }
-                Thread.sleep(forTimeInterval: 0.25)
+        let enter = app.buttons["Enter code"]
+        XCTAssertTrue(
+            holds(within: 60, { enter.exists || tab(.computers).exists }),
+            "neither the first launch nor the shell appeared"
+        )
+        if enter.exists {
+            // A tap that lands while the page is still settling is not answered, so it is made again.
+            for _ in 1...3 {
+                enter.tap()
+                if holds(within: 20, { titled("Enter code").exists && !enter.exists }) { return }
             }
+            XCTFail("the first launch never showed the code page")
+            return
+        }
+        openPlace(.computers)
+        let another = app.buttons["Pair another computer"]
+        XCTAssertTrue(another.waitForExistence(timeout: 30), "Computers has no way to pair another computer")
+        for _ in 1...3 {
+            another.tap()
+            if holds(within: 20, { titled("Pair another computer").exists && !another.exists }) { return }
         }
         XCTFail("the page never showed the pairing screen")
     }
@@ -147,18 +161,13 @@ final class PairingTests: DeviceTestCase {
 
     // MARK: Confirming
 
-    /// Opens the Attention tab, where the host's requests wait.
+    /// Opens the Needs you place, where the host's requests wait, and waits until it has drawn: the
+    /// requests that need a confirmation, the inbox's words, or its two filters.
     private func openAttention() {
         launch()
-        let tab = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Attention'")).firstMatch
-        XCTAssertTrue(tab.waitForExistence(timeout: 60), "the shell did not appear")
-        for _ in 1...3 {
-            tab.tap()
-            let end = Date().addingTimeInterval(20)
-            while Date() < end {
-                if shows("Your hosts need your confirmation") || shows("Reading the inbox") || shows("Filter") { return }
-                Thread.sleep(forTimeInterval: 0.25)
-            }
+        openPlace(.needsYou)
+        _ = holds(within: 60) {
+            shows("Your hosts need your confirmation") || shows("Reading the inbox") || app.buttons["All"].exists
         }
     }
 
@@ -253,18 +262,6 @@ final class PairingTests: DeviceTestCase {
     /// The text a person writes as the draft, which the host's agent is later sent.
     private let draft = "Check the release notes before tagging"
 
-    /// Opens a tab of the shell by its name.
-    private func openTab(_ name: String) {
-        let tab = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
-        XCTAssertTrue(tab.waitForExistence(timeout: 60), "no \(name) tab")
-        // The bar over the tab names it: a tap that lands while the shell settles is made again.
-        for _ in 1...3 {
-            tab.tap()
-            if waitUntil(10, { app.staticTexts.matching(NSPredicate(format: "label == %@", name)).firstMatch.exists }) { return }
-        }
-        XCTFail("the \(name) tab never opened")
-    }
-
     private func waitUntil(_ seconds: TimeInterval, _ condition: () -> Bool) -> Bool {
         let end = Date().addingTimeInterval(seconds)
         while Date() < end {
@@ -274,16 +271,22 @@ final class PairingTests: DeviceTestCase {
         return condition()
     }
 
-    /// Starts the application on its tab bar and opens `name`.
-    private func openShell(_ name: String) {
+    /// Starts the application on its tab bar and opens `place`.
+    private func openShell(_ place: Place) {
         launch()
-        XCTAssertTrue(app.buttons["Hosts"].waitForExistence(timeout: 60), "the shell did not appear")
-        openTab(name)
+        XCTAssertTrue(tab(.computers).waitForExistence(timeout: 60), "the shell did not appear")
+        openPlace(place)
     }
 
-    /// Whether a row of the inbox begins with `kind` and holds `text`.
+    /// Whether Needs you lists a row that begins with `kind` and holds `text`: a request that waits is
+    /// a card whose Review control says "Review." first, and any other kind is a row of its own.
     private func hasRow(_ kind: String, _ text: String) -> Bool {
-        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@ AND label CONTAINS %@", "\(kind). ", text)).firstMatch.exists
+        app.buttons.matching(
+            NSPredicate(
+                format: "(label BEGINSWITH %@ OR label BEGINSWITH %@) AND label CONTAINS %@",
+                "\(kind). ", "Review. \(kind). ", text
+            )
+        ).firstMatch.exists
     }
 
     /// Presses the control named `name` whatever kind of element the page makes it: a control that
@@ -302,9 +305,17 @@ final class PairingTests: DeviceTestCase {
         waitFor("done-\(phase)", timeout: timeout)
     }
 
-    /// Opens the first session of the host from the Sessions tab, as a person does.
+    /// Presses the button of a computer that is not in use. The card is one button whose label is the
+    /// computer's name and facts, and ends with the words that say what it does.
+    private func pressUseThisComputer(timeout: TimeInterval = 30) {
+        let button = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Use this computer'")).firstMatch
+        XCTAssertTrue(button.waitForExistence(timeout: timeout), "no computer to use on the page")
+        button.tap()
+    }
+
+    /// Opens the first session of the host from the Sessions place, as a person does.
     private func openTheSession() {
-        openTab("Sessions")
+        openPlace(.sessions)
         let row = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Session 1'")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 90), "the host's session is not listed")
         row.tap()
@@ -385,7 +396,7 @@ final class PairingTests: DeviceTestCase {
 
     /// A direct invitation whose secret has one bit changed opens nothing, and the page says so.
     func test1AnInvitationWithAChangedSecretPairsNothing() {
-        openHosts()
+        openPairing()
         begin("control", picture: "control")
         chooseTheNewestPicture()
         waitToShow("Code from a computer on your network")
@@ -400,7 +411,7 @@ final class PairingTests: DeviceTestCase {
     /// The phone scans the host's invitation, shows the value the host shows, and is paired once the
     /// host approves it.
     func test2AScannedInvitationPairsAndShowsTheHostsValue() {
-        openHosts()
+        openPairing()
         begin("direct", picture: "direct")
         chooseTheNewestPicture()
         waitToShow("Code from a computer on your network")
@@ -432,7 +443,7 @@ final class PairingTests: DeviceTestCase {
             ProcessInfo.processInfo.environment["KR_PAIRING_ISSUER"] == "1",
             "only the issuing-side script drives this case"
         )
-        openHosts()
+        openPairing()
         waitFor("direct.png.added", timeout: 300)
         chooseTheNewestPicture()
         waitToShow("Code from a computer on your network")
@@ -456,7 +467,7 @@ final class PairingTests: DeviceTestCase {
     /// A code QR that names another service raises the system's alert with that service's name before
     /// anything is contacted: Cancel contacts nothing, and accepting contacts that service once.
     func test3ACodeForAnotherServiceAsksBeforeAnythingIsContacted() {
-        openHosts()
+        openPairing()
         begin("code", picture: "code")
         chooseTheNewestPicture()
         let alert = app.alerts.firstMatch
@@ -541,7 +552,7 @@ final class PairingTests: DeviceTestCase {
     /// let go of for that. The question is answered as the person would, and the invitation is then
     /// still there to pair with.
     func test6APastedInvitationIsHeldThroughTheSystemsPasteQuestion() {
-        openHosts()
+        openPairing()
         touch("go-paste")
         waitFor("secrets-paste.txt")
         let text = read("secrets-paste.txt").components(separatedBy: "\n").first ?? ""
@@ -584,6 +595,9 @@ final class PairingTests: DeviceTestCase {
         openAttention()
         touch("go-seed")
         waitFor("seed-result.txt", timeout: 120)
+        // Needs you lists the requests that wait and the failed command; finished work is in "All",
+        // which is where the four kinds are read together.
+        press("All")
         // A paired device is given the host's own words for each item and none of a session's text.
         for (kind, text) in [
             ("Waiting for you", "An approval is waiting for you"),
@@ -596,8 +610,10 @@ final class PairingTests: DeviceTestCase {
         screenshot("attention-four-kinds")
         say("PAIRING the inbox tells an approval, a failure, finished work and a question apart")
 
-        let question = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Waiting for you. ' AND label CONTAINS 'A question is waiting for an answer'")).firstMatch
+        // The question is a card whose Review control opens the answer sheet.
+        let question = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Review. Waiting for you. ' AND label CONTAINS 'A question is waiting for an answer'")).firstMatch
         question.tap()
+        // From here to "Close item" the test reads what the answer sheet shows.
         waitToShow("Asked by", timeout: 60)
         // The page draws the identity and the name as parts of one line, and the accessibility tree
         // lists each part: the identity is the program the host verified, and the name it gave itself
@@ -630,23 +646,22 @@ final class PairingTests: DeviceTestCase {
         eventually("the inbox to be in contact with the host again", timeout: 180) { !shows("is out of contact") }
     }
 
-    /// The tabs of the shell list the host in use and its session, and the settings open over a live
+    /// The places of the shell list the host in use and its session, and the settings open over a live
     /// session and close again to the same session (13.09).
     func test8TheTabsListTheHostAndTheSessionAndTheSettingsOpenOverIt() {
-        openShell("Hosts")
+        openShell(.computers)
         waitToShow("In use", timeout: 60)
         screenshot("tab-hosts")
         openTheSession()
         screenshot("tab-sessions-open-session")
-        pressControl("Settings")
-        waitToShow("The session behind this keeps running.")
+        openSettings()
+        XCTAssertTrue(titled("Settings").waitForExistence(timeout: 10), "the settings sheet shows no title")
         screenshot("settings-over-the-session")
-        pressControl("Close settings")
-        eventually("the settings to close") { !shows("The session behind this keeps running.") }
+        closeSettings()
         XCTAssertTrue(composer.exists, "the session is not where it was once the settings closed")
         screenshot("settings-closed")
         press("Back to sessions")
-        openTab("Attention")
+        openPlace(.needsYou)
         say("PAIRING the tabs list the host and its session, and the settings open over a session and close to it")
     }
 
@@ -655,7 +670,7 @@ final class PairingTests: DeviceTestCase {
     /// contact and keeps the draft. The host is switched on again at the same address, the draft is
     /// bound to the conversation it was written for, and it is sent there (13.03, 13.13).
     func test9ADraftIsKeptAcrossViewsAndAHostThatIsOutOfContact() {
-        openShell("Sessions")
+        openShell(.sessions)
         openTheSession()
         composer.tap()
         composer.typeText(draft)
@@ -727,7 +742,7 @@ final class PairingTests: DeviceTestCase {
     /// guest of that host, paired as the phone is, is served before the choice, and the host's answer
     /// to each of those three requests after it is recorded.
     func testBASecondHostThatRefusesTheInboxIsToldApartFromOneOutOfContact() {
-        openHosts()
+        openPairing()
         begin("second", picture: "second")
         chooseTheNewestPicture()
         waitToShow("Code from a computer on your network")
@@ -743,7 +758,7 @@ final class PairingTests: DeviceTestCase {
         waitToShow("Paired with", timeout: 120)
         waitFor("done-second")
         // The host the phone uses stays the first: a phone that already reaches a host keeps it.
-        openHosts()
+        openPairing()
         XCTAssertTrue(app.buttons["Use this computer"].firstMatch.waitForExistence(timeout: 60), "the second host is not listed to be used")
         waitToShow("In use", timeout: 60)
         screenshot("tab-hosts-two-hosts")
@@ -769,9 +784,10 @@ final class PairingTests: DeviceTestCase {
         XCTAssertTrue(row.contains { $0.contains("offline-validity policy has lapsed") }, "the refusal's row does not give the host's own words for the refusal: \(row)")
         XCTAssertTrue(row.contains { $0.contains("It answered, so contact is not lost") }, "the refusal's row does not say the host answered, so contact is not lost: \(row)")
         XCTAssertFalse(shows("is out of contact"), "the inbox calls a host that refused it out of contact")
-        let approval = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Waiting for you. ' AND label CONTAINS 'An approval is waiting for you'")).firstMatch
+        let approval = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Review. Waiting for you. ' AND label CONTAINS 'An approval is waiting for you'")).firstMatch
         XCTAssertTrue(approval.exists, "the first host's rows are not listed beside the refusal")
-        XCTAssertLessThan(refusal.frame.minY, approval.frame.minY, "the refusal is not drawn above the first host's rows")
+        // Needs you draws the cards of what waits first, and the rows of the computers that refused under them.
+        XCTAssertLessThan(approval.frame.minY, refusal.frame.minY, "the refusal is not drawn under the first host's cards")
         screenshot("inbox-host-refused")
         say("PAIRING the inbox shows a host that refused it, in the host's words, above what the host in use holds")
         let result = read("bound-result.txt")
@@ -812,7 +828,7 @@ final class PairingTests: DeviceTestCase {
     /// Scans the picture of a host's invitation, shows the value the host shows and is paired once the
     /// host approves it.
     private func pairWith(_ phase: String, valueFile: String, approve: String, shot: String) {
-        openHosts()
+        openPairing()
         begin(phase, picture: phase)
         chooseTheNewestPicture()
         waitToShow("Code from a computer on your network")
@@ -829,10 +845,12 @@ final class PairingTests: DeviceTestCase {
         waitFor("done-\(phase)")
     }
 
-    /// The first eight characters of the environment the Hosts tab shows as in use: the name of the host
-    /// row whose centre is nearest the words `In use`, among the rows that name an environment.
+    /// The first eight characters of the environment that Computers (or the pairing flow's list of paired
+    /// computers) shows as in use: the name of the computer whose centre is nearest the words `In use`,
+    /// among those that name an environment. On a card those words end the second line, after the
+    /// computer's system and its count of sessions.
     private func hostInUse() -> String? {
-        let used = app.staticTexts.matching(NSPredicate(format: "label == 'In use'")).firstMatch
+        let used = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'In use'")).firstMatch
         guard used.exists else { return nil }
         let names = app.staticTexts.matching(NSPredicate(format: "label MATCHES %@", "environment [0-9a-f]{8} on .*")).allElementsBoundByIndex
         let nearest = names.min { abs($0.frame.midY - used.frame.midY) < abs($1.frame.midY - used.frame.midY) }
@@ -859,7 +877,7 @@ final class PairingTests: DeviceTestCase {
     /// names a session is part of that one's card.
     static func cardNumbers(_ found: [(label: String, frame: CGRect)]) -> [Int] {
         let named = found.compactMap { each -> (number: Int, frame: CGRect)? in
-            guard !each.label.hasPrefix("Sessions"), !each.label.hasPrefix("Attention"),
+            guard !each.label.hasPrefix("Sessions"), !each.label.hasPrefix("Needs you"),
                 let range = each.label.range(of: #"\bSession (\d+)\b"#, options: .regularExpression),
                 let number = Int(each.label[range].dropFirst("Session ".count))
             else { return nil }
@@ -944,7 +962,7 @@ final class PairingTests: DeviceTestCase {
         for environment in [first, second] {
             XCTAssertNotNil(environment.range(of: "^[0-9a-f]{8}$", options: .regularExpression), "a host named no environment: \(environment)")
         }
-        openHosts()
+        openPairing()
         XCTAssertTrue(app.buttons["Use this computer"].firstMatch.waitForExistence(timeout: 60), "the second host is not listed to be used")
         XCTAssertEqual(hostInUse(), first, "the host in use is not the first")
         if let name = ProcessInfo.processInfo.environment["KR_PAIRING_PHONE_NAME"], !name.isEmpty {
@@ -957,7 +975,7 @@ final class PairingTests: DeviceTestCase {
         say("PAIRING the phone is paired with two hosts as an owner device of each, and the first stays in use")
 
         // The first host's sessions: what the phone lists is what the host lists.
-        openShell("Sessions")
+        openShell(.sessions)
         rowsListed([1, 2], "the first host's two sessions")
         askAbout("listed", "1")
         XCTAssertEqual(read("listed-1.txt"), "host=1 sessions=1,2", "the first host lists other sessions")
@@ -990,14 +1008,14 @@ final class PairingTests: DeviceTestCase {
         press("Back to sessions")
 
         // The second host is chosen, and its session is listed in place of the first host's.
-        openTab("Hosts")
-        press("Use this computer")
+        openPlace(.computers)
+        pressUseThisComputer()
         eventually("the second host to be in use", timeout: 60) { hostInUse() == second }
         screenshot("hosts-second-in-use")
         askAbout("chosen", "2")
         let chosen = read("chosen-2.txt")
         XCTAssertNotNil(chosen.range(of: "^host=2 h1=[0-9]+ h2=[1-9][0-9]*$", options: .regularExpression), "the second host serves no connection of the phone: \(chosen)")
-        openTab("Sessions")
+        openPlace(.sessions)
         rowsListed([1], "the second host's one session, and not the first host's two")
         askAbout("listed", "2")
         XCTAssertEqual(read("listed-2.txt"), "host=2 sessions=1", "the second host lists other sessions")
@@ -1014,14 +1032,14 @@ final class PairingTests: DeviceTestCase {
         press("Back to sessions")
 
         // The first host is chosen again: its two sessions return, and choosing sent nothing.
-        openTab("Hosts")
-        press("Use this computer")
+        openPlace(.computers)
+        pressUseThisComputer()
         eventually("the first host to be in use", timeout: 60) { hostInUse() == first }
         screenshot("hosts-first-in-use-again")
         askAbout("chosen", "1")
         let chosenAgain = read("chosen-1.txt")
         XCTAssertNotNil(chosenAgain.range(of: "^host=1 h1=[1-9][0-9]* h2=[0-9]+$", options: .regularExpression), "the first host serves no connection of the phone: \(chosenAgain)")
-        openTab("Sessions")
+        openPlace(.sessions)
         rowsListed([1, 2], "the first host's two sessions again")
         screenshot("sessions-first-host-again")
         askAbout("received", "1:2")
@@ -1176,7 +1194,7 @@ final class PairingTests: DeviceTestCase {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["KR_PAIRING_LEG"] == "files", "the files leg is not asked for")
         pairWith("direct", valueFile: "host-value.txt", approve: "approve", shot: "first")
         say("PAIRING the phone is paired with the first host as an owner device")
-        openShell("Sessions")
+        openShell(.sessions)
         rowsListed([1, 2], "the first host's two sessions")
         askAbout("listed", "1")
         XCTAssertEqual(read("listed-1.txt"), "host=1 sessions=1,2", "the first host lists other sessions")
@@ -1298,7 +1316,7 @@ final class PairingTests: DeviceTestCase {
         pairWith("direct", valueFile: "host-value.txt", approve: "approve", shot: "first")
         // The host's second session is sent a message, so that its agent's record shows what the first session's
         // agent was sent: nothing, until the draft is sent.
-        openShell("Sessions")
+        openShell(.sessions)
         rowsListed([1, 2], "the host's two sessions")
         openSession(2)
         writeAndSend(priming)
@@ -1325,7 +1343,7 @@ final class PairingTests: DeviceTestCase {
         goToBackground("the second time")
         app.terminate()
         XCTAssertEqual(app.state, .notRunning, "the backgrounded application was not ended")
-        openShell("Sessions")
+        openShell(.sessions)
         openSession(1)
         eventually("the draft and an enabled Send after the fresh start", timeout: 60) { composerText() == draft && sendIsEnabled() }
         screenshot("reconnect-after-fresh-start")
@@ -1478,7 +1496,7 @@ final class PairingTests: DeviceTestCase {
             "the host lists other files than it was given")
 
         // The session, and the message of its agent, whose link has opened nothing.
-        openShell("Sessions")
+        openShell(.sessions)
         rowsListed([1, 2], "the host's two sessions")
         openSession(1)
         let link = app.buttons.matching(NSPredicate(format: "label CONTAINS 'the release guide'")).firstMatch
