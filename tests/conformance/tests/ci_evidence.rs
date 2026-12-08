@@ -703,11 +703,11 @@ struct ClassOfTest {
 const CLASSES: [ClassOfTest; 12] = [
     ClassOfTest {
         class: "browser behaviour, on both kinds of runner",
-        job: "companion",
+        job: "companion-e2e",
         runner: &["ubuntu-24.04", "macos-15"],
         runs_on: "${{ matrix.os }}",
         job_when: None,
-        tool: "pnpm -C apps/companion e2e",
+        tool: "pnpm -C apps/companion run e2e",
         when: None,
     },
     ClassOfTest {
@@ -1077,24 +1077,34 @@ fn each_class_of_test_has_a_job_that_runs_its_tool_on_a_runner_that_has_it() {
     // KR-REQ-27.03: what each of the jobs that drive a device or a browser keeps, and what refuses
     // a run that kept nothing.
     let companion = job(&workflow, "companion");
+    let browsers = job(&workflow, "companion-e2e");
+    for (name, text) in [("companion", &companion), ("companion-e2e", &browsers)] {
+        assert!(
+            !is_disabled(&header(text)),
+            "the {name} job is disabled or lets its failure pass"
+        );
+        // Both runners on every push and pull request: a manual run started with the macOS jobs
+        // turned off may leave the macOS leg out, and nothing else may.
+        let runners = value_at(text, 8, "os")
+            .map(|runners| compact(&runners))
+            .unwrap_or_else(|| panic!("the {name} job's matrix names its runners"));
+        assert_eq!(
+            runners,
+            compact(
+                "${{ fromJSON(github.event_name == 'workflow_dispatch' && !inputs.macos && \
+                 '[\"ubuntu-24.04\"]' || '[\"ubuntu-24.04\", \"macos-15\"]') }}"
+            ),
+            "the {name} job's matrix takes both runners on every run but a manual one without macOS"
+        );
+    }
+    // Every shard of the browser run holds the evidence check over its own pictures, so that a
+    // shard that drove no browser fails and no other shard stands for it.
+    let guards = steps_running(&browsers, "scripts/check-test-evidence.sh");
     assert!(
-        !is_disabled(&header(&companion)),
-        "the companion job is disabled or lets its failure pass"
+        !guards.is_empty(),
+        "the browser shards run no evidence check"
     );
-    // Both runners on every push and pull request: a manual run started with the macOS jobs turned
-    // off may leave the macOS leg out, and nothing else may.
-    let runners = value_at(&companion, 8, "os")
-        .map(|runners| compact(&runners))
-        .expect("the companion job's matrix names its runners");
-    assert_eq!(
-        runners,
-        compact(
-            "${{ fromJSON(github.event_name == 'workflow_dispatch' && !inputs.macos && \
-             '[\"ubuntu-24.04\"]' || '[\"ubuntu-24.04\", \"macos-15\"]') }}"
-        ),
-        "the companion job's matrix takes both runners on every run but a manual one without macOS"
-    );
-    for guard in steps_running(&companion, "scripts/check-test-evidence.sh") {
+    for guard in guards {
         assert!(!is_disabled(&guard), "the evidence check is disabled");
         assert_eq!(
             step_condition(&guard),
@@ -1102,24 +1112,36 @@ fn each_class_of_test_has_a_job_that_runs_its_tool_on_a_runner_that_has_it() {
             "the evidence check does not run on every runner of the matrix"
         );
     }
-    for (job_name, artefact, path, writer) in [
+    for (job_name, artefact, path, writer, first_try) in [
         (
             "companion",
             "companion-evidence-",
             "${{ env.KR_TEST_ARTIFACTS_DIR }}",
             "scripts/desktop-controls-macos.sh",
+            // The desktop controls write on the macOS leg alone, so the Linux leg has nothing to
+            // keep.
+            "${{ !cancelled() && runner.os == 'macOS' }}",
+        ),
+        (
+            "companion-e2e",
+            "companion-e2e-evidence-",
+            "${{ env.KR_TEST_ARTIFACTS_DIR }}",
+            "pnpm -C apps/companion run e2e",
+            "${{ !cancelled() }}",
         ),
         (
             "android-app",
             "test-evidence-android",
             "${{ env.KR_TEST_ARTIFACTS_DIR }}",
             "scripts/android-app-launch.sh",
+            "${{ !cancelled() }}",
         ),
         (
             "ios",
             "test-evidence-ios",
             "${{ env.KR_TEST_ARTIFACTS_DIR }}",
             "scripts/ios-app-launch.sh",
+            "${{ !cancelled() }}",
         ),
     ] {
         let text = job(&workflow, job_name);
@@ -1158,10 +1180,10 @@ fn each_class_of_test_has_a_job_that_runs_its_tool_on_a_runner_that_has_it() {
                 Some(compact(&if second {
                     format!("${{{{ !cancelled() && steps.{id}.outcome == 'failure' }}}}")
                 } else {
-                    "${{ !cancelled() }}".to_owned()
+                    first_try.to_owned()
                 })),
-                "the {job_name} job's upload of {artefact} does not run on every runner whether \
-                 the job passed or failed"
+                "the {job_name} job's upload of {artefact} does not run on every runner that has \
+                 something to keep, whether the job passed or failed"
             );
             assert!(
                 !upload.contains("retention-days"),
@@ -1203,6 +1225,81 @@ fn each_class_of_test_has_a_job_that_runs_its_tool_on_a_runner_that_has_it() {
         documented_jobs(&document),
         held,
         "the conformance document's table of classes names the jobs the workflow's test holds"
+    );
+}
+
+/// KR-REQ-21.01, the browser tests in shards: the job that holds the four shards of each system to
+/// the whole list is part of the gate and never reads as skipped where the shards ran. It waits
+/// for the shard job, it runs whenever the run is not cancelled (a failed, skipped or cancelled
+/// leg of the shard job does not skip it), it takes the runners that the shards take, it has a
+/// limit of its own, it holds the shards to the whole list for the number of shards that the shard
+/// job divides by, and its last step fails it when a leg of the shard job did not succeed.
+#[test]
+fn the_check_of_the_browser_shards_runs_unless_the_run_is_cancelled_and_fails_with_a_leg_that_did_not_succeed()
+ {
+    let workflow = fs::read_to_string(repository().join(".github/workflows/core-ci.yml"))
+        .expect("the landing workflow");
+    let shards = job(&workflow, "companion-e2e");
+    let check = job(&workflow, "companion-e2e-check");
+    let head = header(&check);
+    assert!(
+        !is_disabled(&head),
+        "the check of the shards is disabled or lets its failure pass"
+    );
+    assert_eq!(
+        value_at(&head, 4, "needs").as_deref(),
+        Some("companion-e2e"),
+        "the check of the shards does not wait for the shard job"
+    );
+    assert_eq!(
+        job_condition(&check),
+        Some(compact("${{ !cancelled() }}")),
+        "the check of the shards runs under a condition that a failed or skipped shard can make false"
+    );
+    assert_eq!(
+        value_at(&check, 8, "os").map(|runners| compact(&runners)),
+        value_at(&shards, 8, "os").map(|runners| compact(&runners)),
+        "the check of the shards takes other runners than the shards do"
+    );
+    assert!(
+        value_at(&head, 4, "timeout-minutes").is_some(),
+        "the check of the shards has no limit of its own"
+    );
+    assert_eq!(
+        value_at(&shards, 8, "shard").map(|numbers| compact(&numbers)),
+        Some(compact("[1, 2, 3, 4]")),
+        "the shard job does not run the four shards that the check divides by"
+    );
+    for step in steps_running(&shards, "pnpm -C apps/companion run e2e") {
+        assert!(
+            step.contains("--shard=${{ matrix.shard }}/4 "),
+            "the browser run is not given its shard of four"
+        );
+    }
+    for step in steps_running(&check, "python3 -I -B scripts/check-e2e-shards.py check") {
+        assert!(
+            step.contains("--shards 4"),
+            "the check of the shards does not divide by four"
+        );
+        assert_eq!(
+            step_condition(&step),
+            Some(compact("${{ !cancelled() }}")),
+            "the check of the shards does not run whenever the run is not cancelled"
+        );
+    }
+    let last = steps_of(&check)
+        .pop()
+        .expect("the check of the shards has steps");
+    assert_eq!(
+        step_condition(&last),
+        Some(compact(
+            "${{ !cancelled() && needs.companion-e2e.result != 'success' }}"
+        )),
+        "the last step of the check of the shards does not fail it where a shard did not succeed"
+    );
+    assert!(
+        last.lines().any(|line| line.trim() == "exit 1"),
+        "the last step of the check of the shards does not fail"
     );
 }
 
@@ -1279,6 +1376,12 @@ const FIRST_TRIES: &[(&str, &str, &str, Option<&str>)] = &[
     (
         "core-ci.yml",
         "companion",
+        "keep-the-desktop-controls-evidence",
+        Some("${{ !cancelled() && runner.os == 'macOS' }}"),
+    ),
+    (
+        "core-ci.yml",
+        "companion-e2e",
         "keep-the-end-to-end-evidence",
         Some("${{ !cancelled() }}"),
     ),
@@ -2742,7 +2845,7 @@ fn the_upgrade_suites_that_no_linux_test_job_builds_run_in_the_contract_script_w
 fn every_evidence_upload_has_a_second_try_after_a_pause_and_fails_the_job_when_both_fail() {
     let mut counted = Vec::new();
     for (file, expected) in [
-        ("core-ci.yml", 11),
+        ("core-ci.yml", 12),
         ("conformance.yml", 6),
         ("keep-evidence-test.yml", 3),
     ] {
@@ -2972,13 +3075,14 @@ fn every_evidence_upload_keeps_the_directory_the_variable_names_and_says_what_it
     const WHOLE: &str = "${{ env.KR_TEST_ARTIFACTS_DIR }}";
     // The name of the first try, and the rule of both tries. The shell packages' patch sets and the
     // WSL acceptance's Linux set are build outputs, not evidence; each keeps a folder of its own.
-    const RULES: [(&str, Option<&str>); 12] = [
+    const RULES: [(&str, Option<&str>); 13] = [
         ("Keep the deployment legs' logs", Some("warn")),
         ("Keep the performance evidence", Some("error")),
         ("Keep the real-proxy evidence", Some("error")),
         ("Keep the test evidence", Some("ignore")),
         ("Keep the Android evidence", Some("error")),
         ("Keep the iOS evidence", Some("error")),
+        ("Keep the desktop controls' evidence", Some("error")),
         ("Keep the end-to-end evidence", Some("error")),
         ("Publish the patch sets and identity records", None),
         ("Keep the set", None),
@@ -3036,9 +3140,9 @@ fn every_evidence_upload_keeps_the_directory_the_variable_names_and_says_what_it
             }
         }
     }
-    // Every site is read: the landing workflow's 20 uploads, the conformance workflow's 6 and the
+    // Every site is read: the landing workflow's 22 uploads, the conformance workflow's 6 and the
     // WSL acceptance's one.
-    assert_eq!(seen, 27, "the number of evidence uploads read");
+    assert_eq!(seen, 29, "the number of evidence uploads read");
 }
 
 /// KR-REQ-27.02, the WSL2 run: the release's WSL2 acceptance has a workflow of its own, started by
@@ -5997,7 +6101,7 @@ const LIST: &[Listed] = &[
                 1,
             ),
             (
-                "`KR_TEST_ARTIFACTS_DIR` and uploads that directory: `companion-evidence-<runner>` for the browser",
+                "`KR_TEST_ARTIFACTS_DIR` and uploads that directory: `companion-e2e-evidence-<runner>-<shard>-<attempt>`",
                 1,
             ),
             (
