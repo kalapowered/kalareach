@@ -1277,6 +1277,8 @@ interface NarrowControl {
   release(): void
   force(value: boolean | null): void
   tell(): void
+  /** How many changes the engine has told the page's listener of since `hold`, held back or not. */
+  reported(): number
 }
 
 /**
@@ -1287,7 +1289,8 @@ interface NarrowControl {
  * change to those that listen). While a form is forced, the engine's own telling is dropped; `force`
  * with null gives the query back its own answer. While the telling is held, the page that is drawn
  * again for another reason still reads the old form, so that nothing but the telling changes it: only
- * the query that listens for the change answers with the new one.
+ * the query that listens for the change answers with the new one. `reported` counts the changes that
+ * the engine has told the listener of since `hold`, those held back included.
  */
 async function controlNarrowQuery(page: Page): Promise<void> {
   await page.addInitScript((text) => {
@@ -1295,6 +1298,7 @@ async function controlNarrowQuery(page: Page): Promise<void> {
       forced: null as boolean | null,
       pinned: null as boolean | null,
       holding: false,
+      reported: 0,
       queue: [] as (() => void)[],
       told: new Set<() => void>(),
       listening: new WeakSet<object>()
@@ -1321,6 +1325,7 @@ async function controlNarrowQuery(page: Page): Promise<void> {
           }
           const gate = (): void => {
             if (state.forced !== null) return
+            state.reported += 1
             if (state.holding) state.queue.push(deliver)
             else deliver()
           }
@@ -1347,6 +1352,7 @@ async function controlNarrowQuery(page: Page): Promise<void> {
     const control: NarrowControl = {
       hold: () => {
         state.holding = true
+        state.reported = 0
         state.pinned = Reflect.get(MediaQueryList.prototype, 'matches', real(text))
       },
       release: () => {
@@ -1359,7 +1365,8 @@ async function controlNarrowQuery(page: Page): Promise<void> {
       },
       tell: () => {
         for (const deliver of state.told) deliver()
-      }
+      },
+      reported: () => state.reported
     }
     ;(window as unknown as { krNarrow: NarrowControl }).krNarrow = control
   }, NARROW_QUERY)
@@ -1384,6 +1391,17 @@ async function expectNarrowFormDrawn(page: Page): Promise<void> {
   await expect
     .poll(() => page.evaluate(() => getComputedStyle(document.querySelector('aside.sidebar') as Element).visibility), 'the window is drawn narrow')
     .toBe('hidden')
+}
+
+/**
+ * The engine has told the narrow query's listener of `count` changes since `hold`. An engine tells of
+ * a change when it next updates the window, and a read of the style does not bring that update: a
+ * window changed again before it is, for the engine, a window that did not change, and tells nothing.
+ */
+async function expectEngineToldOf(page: Page, count: number, what: string): Promise<void> {
+  await expect
+    .poll(() => page.evaluate(() => (window as unknown as { krNarrow: NarrowControl }).krNarrow.reported()), what)
+    .toBe(count)
 }
 
 /**
@@ -1479,6 +1497,7 @@ test.describe('the focus that the person moved while the window changed form sta
       await narrowQuery(page, 'hold')
       await page.setViewportSize({ width, height: HEIGHT })
       await expectNarrowFormDrawn(page)
+      await expectEngineToldOf(page, 1, 'the engine tells of the narrowing')
       // Whichever engine drew the form, the focus is off the control that the form hides.
       await page.evaluate(() => {
         ;(document.activeElement as HTMLElement | null)?.blur()
@@ -1487,6 +1506,7 @@ test.describe('the focus that the person moved while the window changed form sta
       await expect
         .poll(() => page.evaluate(() => getComputedStyle(document.querySelector('aside.sidebar') as Element).visibility))
         .toBe('visible')
+      await expectEngineToldOf(page, 2, 'the engine tells of the widening')
       await narrowQuery(page, 'release')
       await expect(menuOf(page), 'the page was told of both changes and was never narrow').toHaveCount(0)
       await page.locator('main').focus()
