@@ -1623,7 +1623,8 @@ impl Producer {
             // is touched, and the pushes of the session to this phone that the pass has produced
             // count beside those that have left: a session that raises more waits than its cap
             // allows spends none of the half for the rest, and every other session's waits find it.
-            // Each phone has its own count, so a second phone gets the push of every wait.
+            // Each phone has its own count, so a second phone gets the push of every wait that its
+            // own limits allow.
             let waiting = self
                 .waiting
                 .get(&(push.session, destination.id.clone()))
@@ -4292,6 +4293,33 @@ mod tests {
             .expect("the store records the wait");
     }
 
+    /// A finished turn of an agent, raised from its signal with the host's table's product name, in
+    /// no attached terminal.
+    fn raise_agent_done(
+        attention: &mut Attention,
+        in_session: SessionId,
+        sequence: u64,
+        wall_ms: u64,
+        turn: &str,
+    ) {
+        attention
+            .apply(
+                &SourceEvent::new(
+                    EventCursor::in_session(in_session, AttentionSource::HostEvents, sequence),
+                    TimestampMs::new(wall_ms),
+                    EventKind::AgentDone {
+                        session_id: in_session,
+                        turn_id: kr_protocol::ids::AgentTurnId::new(turn).expect("an identifier"),
+                        version: 1,
+                        at_terminal: false,
+                        product: "Claude Code".to_owned(),
+                    },
+                ),
+                reading(0, wall_ms),
+            )
+            .expect("the store records the turn");
+    }
+
     /// With privacy mode on, a waiting agent is the generic alert and nothing else: no preview, no
     /// product's name and no title, and the collapse group names no session.
     #[test]
@@ -4770,6 +4798,90 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Finished turns alone cannot fill the short window: three finished turns and then a wait,
+    /// inside five minutes, for one session and one phone, are made as a push, a push, a collapsed
+    /// row (the third finished turn, which has no repeat) and a push (the wait, which finds the place
+    /// that the cap keeps). Each turn is taken before the next is raised, as a finished turn ends the
+    /// one before it, and one pass makes all four.
+    #[test]
+    fn the_third_finished_turn_in_five_minutes_is_collapsed_and_a_wait_after_it_is_sent() {
+        let mut producer = producer();
+        let phone = push_destination("phone-a", true);
+        producer
+            .journal_mut()
+            .configure_destination(&phone)
+            .expect("a destination");
+        let mut attention = store();
+        let view = PrivacyView {
+            generation: 0,
+            private: false,
+        };
+        for number in 1..=3_u64 {
+            raise_agent_done(
+                &mut attention,
+                session(1),
+                number,
+                NOON + number,
+                &format!("turn-{number}"),
+            );
+            let taken = take(
+                &mut producer,
+                &mut attention,
+                &Everything(BTreeSet::new()),
+                view,
+            );
+            assert_eq!(taken.taken, 1, "finished turn {number}");
+        }
+        raise_agent_waiting_from(&mut attention, session(1), 4, NOON + 4, "aa");
+        let taken = take(
+            &mut producer,
+            &mut attention,
+            &Everything(BTreeSet::new()),
+            view,
+        );
+        assert_eq!(taken.taken, 1, "the wait");
+        producer
+            .finish_pending(
+                std::slice::from_ref(&phone),
+                &Everything(BTreeSet::new()),
+                1_000,
+            )
+            .expect("a production pass");
+
+        let mut made = Vec::new();
+        for delivery in producer.journal().deliveries().expect("a read") {
+            let crate::signal_limits::SignalCause::Signal(push) = producer
+                .signal_cause_of(delivery.notification_id)
+                .expect("a read")
+            else {
+                panic!("every delivery here is a signal's push");
+            };
+            made.push((
+                push.first_seen_ms,
+                push.class,
+                delivery.state,
+                delivery.content.is_some(),
+            ));
+        }
+        made.sort_by_key(|(first_seen_ms, ..)| *first_seen_ms);
+        let done = crate::signal_limits::Class::Done;
+        assert_eq!(
+            made,
+            vec![
+                (NOON + 1, done, DeliveryState::Admitted, true),
+                (NOON + 2, done, DeliveryState::Admitted, true),
+                (NOON + 3, done, DeliveryState::Collapsed, false),
+                (
+                    NOON + 4,
+                    crate::signal_limits::Class::Waiting,
+                    DeliveryState::Admitted,
+                    true
+                ),
+            ],
+            "sent, sent, collapsed, sent"
+        );
     }
 
     /// The cap is each phone's: where an owner has four phones, every phone is made a push of each

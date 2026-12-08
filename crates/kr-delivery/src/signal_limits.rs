@@ -4,8 +4,8 @@
 //! as it runs. The limits are the host's own and stand for one session and one phone, not for the
 //! item: a wait that ends and begins again is the same session using the same allowance, so a cycle
 //! of clears and sets never starts a count over. Repeats of an item count like any other push. A
-//! session whose owner has two phones has the limits for each of them, and each phone is sent the
-//! push of every wait.
+//! session whose owner has two phones has the limits for each of them, and within these limits each
+//! phone is sent the push of every wait.
 //!
 //! The limits count notifications, and a notification's own attempts do not count against it. Each
 //! notification that a pair of a session and a phone has been sent holds one slot: its identifier
@@ -32,7 +32,18 @@
 //!
 //! * at most [`SHORT_LIMIT`] pushes in any [`SHORT_WINDOW_MS`] and [`HOUR_LIMIT`] in an hour, for
 //!   every push a signal causes, for one session and one phone;
-//! * a finished turn has a cap of its own, [`DONE_HOUR_LIMIT`] an hour, inside those.
+//! * a finished turn has caps of its own inside those: [`DONE_SHORT_LIMIT`] in any
+//!   [`SHORT_WINDOW_MS`] and [`DONE_HOUR_LIMIT`] an hour.
+//!
+//! The short cap of a finished turn is one place less than the window holds, so finished turns
+//! alone cannot fill the window, and they do not hold a wait's first push back by five minutes. A
+//! wait whose first push finds the window full is not lost: that push is collapsed, and the wait's
+//! first repeat leaves five minutes later.
+//!
+//! Two limits remain. The place that the cap keeps is one place for all of a session's waits: where
+//! other waits' pushes or repeats fill the window, a new wait reaches the phone with its first
+//! repeat, five minutes late. And a finished turn has no repeat, so the third finished turn inside
+//! five minutes sends no push; its item stands in the inbox.
 //!
 //! A window is a closed span: a slot counts until it is more than the window old, so one that was
 //! made exactly five minutes ago still counts, and so does one made exactly an hour ago.
@@ -62,6 +73,13 @@ pub const HOUR_MS: u64 = 60 * 60 * 1000;
 
 /// How many pushes fit in an hour.
 pub const HOUR_LIMIT: usize = 20;
+
+/// How many finished-turn pushes fit in the short window: one place less than the window holds, so
+/// that finished turns alone cannot fill it and a wait's first push is not held back by them.
+pub const DONE_SHORT_LIMIT: usize = SHORT_LIMIT - 1;
+
+// The cap keeps a place, and a change of the window's limit cannot take it away.
+const _: () = assert!(DONE_SHORT_LIMIT >= 1 && DONE_SHORT_LIMIT < SHORT_LIMIT);
 
 /// How many finished-turn pushes fit in an hour.
 pub const DONE_HOUR_LIMIT: usize = 6;
@@ -142,10 +160,14 @@ impl Counted {
                 .saturating_add(waiting.pushes)
                 < HOUR_LIMIT
             && (class != Class::Done
-                || self
-                    .within(own, HOUR_MS, Some(Class::Done), steady_ms)
+                || (self
+                    .within(own, SHORT_WINDOW_MS, Some(Class::Done), steady_ms)
                     .saturating_add(waiting.done)
-                    < DONE_HOUR_LIMIT)
+                    < DONE_SHORT_LIMIT
+                    && self
+                        .within(own, HOUR_MS, Some(Class::Done), steady_ms)
+                        .saturating_add(waiting.done)
+                        < DONE_HOUR_LIMIT))
     }
 }
 
@@ -311,7 +333,41 @@ mod tests {
         )
     }
 
+    /// One claim of the notification `number` of the session `byte` to `phone`, as a finished
+    /// turn's push.
+    fn finished(
+        limits: &mut SignalLimits,
+        byte: u8,
+        phone: &DestinationId,
+        number: u8,
+        at_ms: u64,
+    ) -> bool {
+        limits.admit(
+            session(byte),
+            phone,
+            notification(number),
+            Class::Done,
+            at_ms,
+        )
+    }
+
     const START: u64 = 10_000_000;
+
+    /// Claims as many finished turns as the short cap holds, the notifications numbered from 1 and
+    /// a second apart from `START`, and says that each of them was admitted.
+    fn hold_the_short_cap_of_finished_turns(
+        limits: &mut SignalLimits,
+        byte: u8,
+        phone: &DestinationId,
+    ) {
+        for index in 0..DONE_SHORT_LIMIT {
+            let number = u8::try_from(index).expect("a small number") + 1;
+            assert!(
+                finished(limits, byte, phone, number, START + index as u64 * 1_000),
+                "finished turn {number} is within the short cap"
+            );
+        }
+    }
 
     #[test]
     fn a_session_is_pushed_three_times_in_five_minutes_and_no_more() {
@@ -571,6 +627,141 @@ mod tests {
         assert!(
             claim(&mut limits, 1, &main, 100, START + 5 * 60_000 + HOUR_MS / 2),
             "a waiting agent beside the finished turns"
+        );
+    }
+
+    /// Finished turns alone cannot fill the short window: the turns up to the short cap are pushed,
+    /// the next one inside five minutes is neither allowed nor admitted, and a wait finds the place
+    /// that the cap keeps, in the test of the decision and in the claim. The window is then full
+    /// for everything.
+    #[test]
+    fn finished_turns_alone_cannot_fill_the_short_window_so_a_wait_still_finds_a_place() {
+        let mut limits = SignalLimits::default();
+        let main = phone("phone");
+        let none = Waiting::default();
+        hold_the_short_cap_of_finished_turns(&mut limits, 1, &main);
+        let next = START + DONE_SHORT_LIMIT as u64 * 1_000;
+        assert!(
+            !limits.allows(session(1), &main, Class::Done, next, none),
+            "a finished turn past the short cap is not allowed"
+        );
+        assert!(
+            !finished(&mut limits, 1, &main, 100, next),
+            "a finished turn past the short cap is refused"
+        );
+        assert!(
+            limits.allows(session(1), &main, Class::Waiting, next, none),
+            "a wait is allowed beside the finished turns"
+        );
+        assert!(
+            claim(&mut limits, 1, &main, 101, next),
+            "a wait takes the place that the cap keeps"
+        );
+        assert!(
+            !claim(&mut limits, 1, &main, 102, next + 1_000),
+            "the window is full now: a second wait finds no place"
+        );
+        assert!(
+            !finished(&mut limits, 1, &main, 103, next + 1_000),
+            "and so is a finished turn"
+        );
+    }
+
+    /// The pushes that a pass has produced and that have not left count against the short cap of
+    /// finished turns as they count against the hour's: where the pass has made as many finished
+    /// turns as the cap holds, the next one is not allowed and a wait is. The pair is counted
+    /// already, by a wait that left too long ago to be in the short window.
+    #[test]
+    fn the_pushes_a_pass_has_produced_count_against_the_short_cap_of_finished_turns() {
+        let mut limits = SignalLimits::default();
+        let main = phone("phone");
+        assert!(claim(&mut limits, 1, &main, 1, START), "a wait that left");
+        let now = START + SHORT_WINDOW_MS + 1_000;
+        let made = Waiting {
+            pushes: DONE_SHORT_LIMIT,
+            done: DONE_SHORT_LIMIT,
+        };
+        assert!(
+            !limits.allows(session(1), &main, Class::Done, now, made),
+            "a finished turn past the cap that the pass has made"
+        );
+        assert!(
+            limits.allows(session(1), &main, Class::Waiting, now, made),
+            "a wait finds the place that the cap keeps"
+        );
+        let one_short = Waiting {
+            pushes: DONE_SHORT_LIMIT - 1,
+            done: DONE_SHORT_LIMIT - 1,
+        };
+        assert!(
+            limits.allows(session(1), &main, Class::Done, now, one_short),
+            "one finished turn short of the cap, one more is allowed"
+        );
+    }
+
+    /// A notification's own slot does not count against it: where finished turns hold the short
+    /// cap, the push of the last of them that is tried again is admitted, and a new turn is still
+    /// refused.
+    #[test]
+    fn a_finished_turns_own_slot_does_not_count_against_the_short_cap_at_its_retry() {
+        let mut limits = SignalLimits::default();
+        let main = phone("phone");
+        hold_the_short_cap_of_finished_turns(&mut limits, 1, &main);
+        let last = u8::try_from(DONE_SHORT_LIMIT).expect("a small number");
+        let retry = START + DONE_SHORT_LIMIT as u64 * 1_000;
+        assert!(
+            finished(&mut limits, 1, &main, last, retry),
+            "the last finished turn's push, tried again: its own slot is not counted against it"
+        );
+        assert!(
+            !finished(&mut limits, 1, &main, 100, retry),
+            "a new finished turn is still refused beside the cap"
+        );
+    }
+
+    /// The window moves: a finished turn's slot that is exactly five minutes old still counts, and
+    /// one that is older no longer holds the cap, so the next turn is admitted.
+    #[test]
+    fn the_short_cap_of_finished_turns_moves_with_the_window() {
+        let mut limits = SignalLimits::default();
+        let main = phone("phone");
+        hold_the_short_cap_of_finished_turns(&mut limits, 1, &main);
+        assert!(
+            !finished(&mut limits, 1, &main, 100, START + SHORT_WINDOW_MS),
+            "the first finished turn is exactly five minutes old and still counts"
+        );
+        assert!(
+            finished(&mut limits, 1, &main, 100, START + SHORT_WINDOW_MS + 1),
+            "the first finished turn is more than five minutes old: the cap has room again"
+        );
+    }
+
+    /// A pair that has no slot yet has the short cap of finished turns too: where the pass has made
+    /// as many finished turns as the cap holds, the next one is not allowed, a wait is, and one
+    /// finished turn short of the cap another is.
+    #[test]
+    fn a_pair_that_is_not_counted_yet_has_the_short_cap_of_finished_turns_too() {
+        let limits = SignalLimits::default();
+        let main = phone("phone");
+        let made = Waiting {
+            pushes: DONE_SHORT_LIMIT,
+            done: DONE_SHORT_LIMIT,
+        };
+        assert!(
+            !limits.allows(session(1), &main, Class::Done, START, made),
+            "a finished turn past the cap that the pass has made"
+        );
+        assert!(
+            limits.allows(session(1), &main, Class::Waiting, START, made),
+            "a wait finds the place that the cap keeps"
+        );
+        let one_short = Waiting {
+            pushes: DONE_SHORT_LIMIT - 1,
+            done: DONE_SHORT_LIMIT - 1,
+        };
+        assert!(
+            limits.allows(session(1), &main, Class::Done, START, one_short),
+            "one finished turn short of the cap, one more is allowed"
         );
     }
 
