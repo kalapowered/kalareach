@@ -34,6 +34,16 @@ set -uo pipefail
 
 bundle_id=to.kala.reach
 deadline="${KR_LAUNCH_DEADLINE:-240}"
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+reader="$here/lib/ios-read-labels.swift"
+
+# The labels of the interface's tab bar (apps/companion/src/mobile/MobileApp.tsx), one a line.
+labels=(
+    "Attention"
+    "Sessions"
+    "Hosts"
+    "Account"
+)
 
 die() {
     printf 'ios-app-launch: %s\n' "$*" >&2
@@ -50,6 +60,7 @@ udid="${2:-}"
 screenshot="${3:-}"
 [ -d "$app" ] && [ -n "$udid" ] && [ -n "$screenshot" ] || die "usage: ios-app-launch.sh <KalaReach.app> <simulator identifier> <screenshot.png>"
 command -v xcrun > /dev/null 2>&1 || die "xcrun is needed and is not on the path"
+[ -f "$reader" ] || die "the label reader $reader is not there"
 booted="$(xcrun simctl list devices booted)"
 case "$booted" in
     *"$udid"*) ;;
@@ -169,44 +180,11 @@ PYTHON
 }
 wait_for "the screen to show the page" screen_shows_the_page
 
-# The labels of the interface's tab bar (apps/companion/src/mobile/MobileApp.tsx), read off a
-# screenshot by the Vision framework. Swift is run as a script, which Xcode provides.
-cat > "$work/read-labels.swift" << 'SWIFT'
-import AppKit
-import Vision
-
-let labels = ["Attention", "Sessions", "Hosts", "Account"]
-guard CommandLine.arguments.count == 2,
-    let image = NSImage(contentsOfFile: CommandLine.arguments[1]),
-    let picture = image.cgImage(forProposedRect: nil, context: nil, hints: nil)
-else {
-    FileHandle.standardError.write(Data("read-labels: no image to read\n".utf8))
-    exit(2)
-}
-let request = VNRecognizeTextRequest()
-request.recognitionLevel = .accurate
-request.usesLanguageCorrection = false
-do {
-    try VNImageRequestHandler(cgImage: picture, options: [:]).perform([request])
-} catch {
-    FileHandle.standardError.write(Data("read-labels: the text could not be recognised: \(error)\n".utf8))
-    exit(2)
-}
-let read = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
-print("text read from the screen: \(read.joined(separator: " | "))")
-// Each label is a line of its own on the tab bar: a line that equals it, so that the word in a
-// sentence of the page does not count.
-let missing = labels.filter { label in
-    !read.contains { $0.trimmingCharacters(in: .whitespaces).caseInsensitiveCompare(label) == .orderedSame }
-}
-if !missing.isEmpty {
-    print("labels not found: \(missing.joined(separator: ", "))")
-    exit(1)
-}
-SWIFT
+# The labels are read off a screenshot by the Vision framework, in the Swift file beside the
+# libraries (`reader`). Swift is run as a script, which Xcode provides.
 screen_names_the_interface() {
     xcrun simctl io "$udid" screenshot --type=png "$work/labels.png" > /dev/null 2>&1 || return 1
-    xcrun swift "$work/read-labels.swift" "$work/labels.png" > "$work/labels.txt" 2> "$work/labels.err"
+    xcrun swift "$reader" "$work/labels.png" "${labels[@]}" > "$work/labels.txt" 2> "$work/labels.err"
     local status=$?
     if [ "$status" -eq 2 ]; then
         fail "the screen's text could not be read: $(cat "$work/labels.err")"
