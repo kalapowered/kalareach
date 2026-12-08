@@ -205,6 +205,7 @@ describe('the answers of an approval on the phone', () => {
     const shown = drawn()
     expect(shown.ids, 'the others stand above in the data order, then the refusal, then the strong answer').toEqual(PAIR_IDS)
     expect(shown.marks).toEqual(PAIR_MARKS)
+    expect(shown.indices, 'the two others are rows of the list, the refusal and the strong answer the last row').toEqual([0, 1, 0, 1])
     expect(shown.primary, 'the strong answer is the look\'s primary button, and no other answer is').toEqual(['accept'])
     expect(shown.disabled, 'the pair is turned on together with the others').toEqual([false, false, false, false])
     expect(
