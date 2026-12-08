@@ -140,15 +140,32 @@ fn parser_words(
     Ok(words)
 }
 
+/// What the parser reads for a command line: its words, or the sentence that refuses the line.
+type Words = Result<Vec<std::ffi::OsString>, &'static str>;
+
+/// The words of this run's own command line, set by the first reading and never again.
+static WORDS_OF_THIS_RUN: std::sync::OnceLock<Words> = std::sync::OnceLock::new();
+
+/// The words in `cell`: `read` fills it the first time this is asked, and a later ask is answered
+/// from it without reading anything.
+fn held_words(cell: &std::sync::OnceLock<Words>, read: impl FnOnce() -> Words) -> Words {
+    cell.get_or_init(read).clone()
+}
+
 /// The words the parser reads for this run's own command line, or the sentence that refuses it.
-/// The program and the handover to the store's release both read the line through it.
+///
+/// The streams and the terminal are asked once, by the first call, and the words are held for the
+/// rest of the run: the program parses them, and the handover to the store's release passes those
+/// same words, even if a person has put the command into the background since the parse.
 ///
 /// # Errors
 ///
 /// Returns the sentence that refuses the bare form inside a session or for the root account.
 #[doc(hidden)]
 pub fn words_of_this_run() -> Result<Vec<std::ffi::OsString>, &'static str> {
-    parser_words(std::env::args_os(), Surroundings::of_this_process())
+    held_words(&WORDS_OF_THIS_RUN, || {
+        parser_words(std::env::args_os(), Surroundings::of_this_process())
+    })
 }
 
 /// One KalaReach command.
@@ -3210,6 +3227,17 @@ mod tests {
             Cli::try_parse_from(read(&["--json"], PERSON).expect("read as typed")).is_err(),
             "kr --json alone is still refused at a terminal"
         );
+
+        // `kr ""` is a line of two words, the second of them empty: it is no bare line, so it is read
+        // as typed at a terminal and away from one, and the parser refuses it.
+        for here in [PERSON, away] {
+            let line = read(&[""], here).expect("read as typed");
+            assert_eq!(line, typed(&[""]), "an empty word is not a missing command");
+            assert!(
+                Cli::try_parse_from(line).is_err(),
+                "kr with one empty word is refused"
+            );
+        }
     }
 
     /// The bare form refuses inside a session and for the root account, with one sentence that names
@@ -3288,6 +3316,38 @@ mod tests {
             typed(&[]),
             "kr in the background of its terminal is the line that lacks a command"
         );
+    }
+
+    /// The handover to the store's release passes the words the parser took, not a second reading:
+    /// a bare `kr` that a person puts into the background while the release is admitted is handed
+    /// over as `kr new`, as the parser read it, because the terminal is not asked again.
+    #[test]
+    fn the_words_the_parser_took_are_the_words_the_handover_passes() {
+        let cell = std::sync::OnceLock::new();
+        let asked = std::cell::Cell::new(0_usize);
+        let in_the_foreground = || {
+            asked.set(asked.get() + 1);
+            parser_words(typed(&[]), PERSON)
+        };
+        let in_the_background = || {
+            asked.set(asked.get() + 1);
+            parser_words(
+                typed(&[]),
+                Surroundings {
+                    in_the_background: true,
+                    ..PERSON
+                },
+            )
+        };
+
+        let parsed = held_words(&cell, in_the_foreground);
+        assert_eq!(parsed, Ok(typed(&["new"])), "the parser read kr new");
+        let handed = held_words(&cell, in_the_background);
+        assert_eq!(
+            handed, parsed,
+            "the handover passes the words that were read"
+        );
+        assert_eq!(asked.get(), 1, "the terminal was asked once");
     }
 
     /// KR-REQ-07.50: `--json` is accepted before and after the subcommand.
