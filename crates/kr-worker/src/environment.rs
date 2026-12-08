@@ -35,6 +35,9 @@ pub const TERMINFO_VARIABLE: &str = "TERMINFO";
 /// The variable that lists the database directories a terminfo library reads after its first.
 pub const TERMINFO_DIRS_VARIABLE: &str = "TERMINFO_DIRS";
 
+/// The variable a program reads the list of browsers from, with `:` between its entries.
+pub const BROWSER_VARIABLE: &str = "BROWSER";
+
 /// The directory inside a worker's state directory that holds the private terminfo database.
 pub const TERMINFO_DIRECTORY: &str = "terminfo";
 
@@ -231,6 +234,32 @@ pub struct ExecutionContext {
     pub terminfo: Option<PathBuf>,
     /// Why the worker has no private terminfo database, when it has none.
     pub terminfo_unavailable: Option<String>,
+    /// The program that offers a web address to the owner's phone, as one `BROWSER` entry, when
+    /// this installation has it and its path can be written as one.
+    ///
+    /// `BROWSER` is a list with `:` between its entries, and each entry is split like a shell
+    /// line, so only a path of plain characters is offered; see [`browser_entry`]. A session whose
+    /// worker has a desktop is given none: there a browser can open.
+    pub browser_shim: Option<String>,
+}
+
+/// The characters a `BROWSER` entry made of one program's path may hold, beside letters and
+/// digits. Every other character is one a program that reads the list may split, quote or expand.
+const BROWSER_ENTRY_PUNCTUATION: &str = "/._-+@,";
+
+/// Returns the program's path as one entry of a `BROWSER` list, or `None` when it cannot be one.
+///
+/// A relative path, one that is not text, and one with a character outside letters, digits and
+/// [`BROWSER_ENTRY_PUNCTUATION`] (a space and a `:` among them) get no entry: the session is left
+/// as it was, and a program that wants a browser keeps its own route.
+#[must_use]
+pub fn browser_entry(program: Option<&std::path::Path>) -> Option<String> {
+    let text = program?.to_str()?;
+    (text.starts_with('/')
+        && text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || BROWSER_ENTRY_PUNCTUATION.contains(c)))
+    .then(|| text.to_owned())
 }
 
 /// The variables a desktop context supplies, in the order a session needs them.
@@ -261,12 +290,20 @@ impl ExecutionContext {
                 }
             }
         }
+        // Only a Unix kernel names a caller's program as a path, which is what lets the worker
+        // tell the program from any other, so only Unix has one.
+        #[cfg(unix)]
+        let browser_shim =
+            browser_entry(crate::questions::items::item_program_beside_worker().as_deref());
+        #[cfg(not(unix))]
+        let browser_shim = None;
         Self {
             desktop: (profile == kr_protocol::identity::WorkerProfile::DesktopBound)
                 .then(desktop_binding),
             variables,
             terminfo: None,
             terminfo_unavailable: None,
+            browser_shim,
         }
     }
 }
@@ -385,6 +422,19 @@ pub fn build(
         }
         folded
     };
+
+    // A session with no desktop has no browser to open an address in. Where this installation has
+    // the program that hands an address to the owner's phone, a program of the session that asks
+    // for a browser finds it. A `BROWSER` the creator or the context already supplied is a
+    // person's own and always wins; the search path and the platform's own openers are never
+    // touched.
+    if context.desktop.is_none()
+        && let Some(shim) = &context.browser_shim
+    {
+        variables
+            .entry(BROWSER_VARIABLE.to_owned())
+            .or_insert_with(|| shim.clone());
+    }
 
     // The worker owns these outright. They are the session's declared identity, and changing them
     // is the intentional part of the policy rather than an oversight.
@@ -601,6 +651,78 @@ mod tests {
         );
         assert!(built.variables.contains_key("SSH_CONNECTION"));
         assert!(built.variables.contains_key("SSH_CLIENT"));
+    }
+
+    /// A context that holds the link program, with or without a desktop.
+    fn with_link_program(desktop: bool) -> ExecutionContext {
+        ExecutionContext {
+            desktop: desktop.then(kr_protocol::identity::DesktopBinding::none),
+            browser_shim: Some("/opt/kalareach/bin/kr-open-link".to_owned()),
+            ..ExecutionContext::default()
+        }
+    }
+
+    #[test]
+    fn a_session_with_no_desktop_is_offered_the_link_program_as_its_browser() {
+        let built = built_with(&[("PATH", "/usr/bin")], &with_link_program(false));
+        assert_eq!(
+            built.variables.get("BROWSER").map(String::as_str),
+            Some("/opt/kalareach/bin/kr-open-link")
+        );
+        assert_eq!(
+            built.variables.get("PATH").map(String::as_str),
+            Some("/usr/bin"),
+            "the search path is the creator's and no opener on it is replaced"
+        );
+        // A worker that has none of the program leaves the session as it was.
+        let without = built_with(&[("PATH", "/usr/bin")], &ExecutionContext::default());
+        assert!(!without.variables.contains_key("BROWSER"));
+    }
+
+    #[test]
+    fn a_session_with_a_desktop_is_given_no_browser_of_ours() {
+        let built = built_with(&[("PATH", "/usr/bin")], &with_link_program(true));
+        assert!(!built.variables.contains_key("BROWSER"));
+    }
+
+    #[test]
+    fn a_browser_a_person_set_is_kept_whatever_it_holds() {
+        for own in [
+            "firefox",
+            "firefox:lynx",
+            "",
+            "/Applications/My Browser/open %s",
+        ] {
+            let built = built_with(&[("BROWSER", own)], &with_link_program(false));
+            assert_eq!(
+                built.variables.get("BROWSER").map(String::as_str),
+                Some(own),
+                "{own:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_plain_absolute_path_is_written_as_a_browser_entry() {
+        use std::path::Path;
+        let entry = |path: &str| browser_entry(Some(Path::new(path)));
+        assert_eq!(
+            entry("/opt/kalareach/releases/1.2.3-rc+4/bin/kr-open-link").as_deref(),
+            Some("/opt/kalareach/releases/1.2.3-rc+4/bin/kr-open-link")
+        );
+        assert_eq!(browser_entry(None), None, "no program, no entry");
+        for refused in [
+            "bin/kr-open-link",
+            "/opt/my kalareach/bin/kr-open-link",
+            "/opt/a:b/bin/kr-open-link",
+            "/opt/%s/bin/kr-open-link",
+            "/opt/it's/bin/kr-open-link",
+            "/opt/caf\u{e9}/bin/kr-open-link",
+            "/opt/tab\t/bin/kr-open-link",
+            "",
+        ] {
+            assert_eq!(entry(refused), None, "{refused:?}");
+        }
     }
 
     #[test]
