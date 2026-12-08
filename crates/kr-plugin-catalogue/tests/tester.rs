@@ -293,7 +293,8 @@ async fn a_release_not_honoured_is_ended_whatever_state_its_index_is_in() {
 
 /// A release that a binding still holds and no installation describes any more is held to the
 /// build's pin as an installed one is: one the pin does not hold keeps no cap its retirement
-/// recorded. The control: the same release, where the pin holds it, keeps that cap.
+/// recorded. The control: the same release, where the pin holds it, keeps that cap. An earlier
+/// release that a binding holds while its package is installed and enabled ends for the pin alone.
 #[tokio::test]
 async fn a_live_release_the_pin_does_not_hold_keeps_no_retired_cap() {
     let home = tempfile::tempdir().expect("a temporary directory");
@@ -317,6 +318,30 @@ async fn a_live_release_the_pin_does_not_hold_keeps_no_retired_cap() {
     .expect("a catalogue");
     catalogue.set_fetches_network(false);
     catalogue.trust_as(tester_trust_of(&generation));
+
+    // The package is installed and enabled, and a binding still holds an earlier release of it: not
+    // the release the pin holds. The earlier release ends at the next boundary for that reason
+    // alone: its package is enabled and its enrolment honoured, as the installed release shows.
+    let earlier = [earlier_release(&installation)];
+    let replaced = states(&catalogue, &earlier);
+    assert_eq!(replaced.len(), 2, "{replaced:?}");
+    let current = replaced
+        .iter()
+        .find(|state| state.package_digest == installation.package_digest)
+        .expect("the installed release");
+    assert!(
+        !current.ends_at_next_boundary,
+        "the control: the enabled replacement stands: {current:?}"
+    );
+    let old = replaced
+        .iter()
+        .find(|state| state.package_digest != installation.package_digest)
+        .expect("the earlier release");
+    assert!(
+        old.ends_at_next_boundary,
+        "the earlier release ends because the pin does not hold it: {old:?}"
+    );
+
     catalogue
         .uninstall(environment(), &plugin())
         .expect("uninstalled");
@@ -1171,6 +1196,14 @@ async fn the_pin_compares_the_builds_as_a_set_and_refuses_what_differs() {
     };
     let (a, b) = (build("a"), build("b"));
 
+    // An entry that repeats one record of the pin does not stand for the record it displaces: the
+    // two lists are as long as each other, and every record the entry holds is one the pin holds.
+    assert!(
+        pin_with(vec![a.clone(), b.clone()])
+            .check(&with_builds(vec![a.clone(), a.clone()]))
+            .is_err(),
+        "a repeated record is no substitute for a required one"
+    );
     assert_eq!(generation.pin().check(&entry), Ok(()), "the control");
     assert_eq!(
         pin_with(vec![a.clone(), b.clone()]).check(&with_builds(vec![b.clone(), a.clone()])),
@@ -1181,14 +1214,6 @@ async fn the_pin_compares_the_builds_as_a_set_and_refuses_what_differs() {
         pin_with(vec![a.clone(), b.clone()]).check(&with_builds(vec![a.clone()])),
         Err(tester::PinRefusal::BuildAbsent { .. })
     ));
-    // An entry that repeats one record of the pin does not stand for the record it displaces: the
-    // two lists are as long as each other, and every record the entry holds is one the pin holds.
-    assert!(
-        pin_with(vec![a.clone(), b.clone()])
-            .check(&with_builds(vec![a.clone(), a.clone()]))
-            .is_err(),
-        "a repeated record is no substitute for a required one"
-    );
     assert!(matches!(
         pin_with(vec![a.clone()]).check(&with_builds(vec![a.clone(), b.clone()])),
         Err(tester::PinRefusal::BuildUnpinned { .. })

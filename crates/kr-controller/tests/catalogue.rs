@@ -5882,13 +5882,14 @@ mod native_bridges {
     /// that made it. The daemon starts again as a build with no tester set over a store whose
     /// index is damaged. The worker, here the worker's own broker and admissions in this process,
     /// applies the admissions that new daemon computes: the release's cap it holds is empty, its
-    /// binding ends at the next boundary, and a rich admission through it is refused. The control:
-    /// the admissions of the build that trusts the catalogue leave the binding with its record, its
-    /// work open and no refusal.
+    /// binding ends at the next boundary and holds no grant, and a rich admission through it is
+    /// refused. The control: the admissions of the build that trusts the catalogue leave the
+    /// binding with its grant and a rich admission passes.
     ///
-    /// The binding closes in the same application that gives it the end, since no admitted work is
-    /// open on it, so the empty cap is read on what the worker holds for the release. The worker
-    /// here has no session. The cases that show a binding's end leaving the native terminal route
+    /// An admitted action is held open across the round, so that the binding stays and its own
+    /// grants can be read: with the narrowing to the empty cap taken out of the worker's binder,
+    /// the binding would keep the grant it was made with. The binding closes at the next round
+    /// after the action is given up. The worker here has no session. The cases that show a binding's end leaving the native terminal route
     /// in use are the two in the plugin runtime's suites whose names end in "and the native
     /// terminal goes on" (the component that faults) and "and the terminal goes on" (three
     /// observations that fault).
@@ -5897,16 +5898,41 @@ mod native_bridges {
     async fn a_worker_holding_a_binding_of_an_untrusted_catalogue_loses_it_whatever_state_its_index_is_in()
      {
         use kr_protocol::admission::FrameId;
-        use kr_protocol::broker::{ActionName, BrokerGrant, IntegrationMode};
-        use kr_protocol::ids::{
-            ActorId, AgentBindingRevision, ApplicationInstanceId, BrokerBindingId,
-            ControllerGeneration, SessionId,
+        use kr_protocol::broker::{
+            ActionName, BrokerGrant, InstanceCapabilityIdentity, InstanceCapabilityRecord,
+            InstanceCapabilityState, InstanceEvidenceSource, InstanceInvalidation, IntegrationMode,
         };
-        use kr_protocol::scalars::{Digest256, U64, Uuid};
+        use kr_protocol::ids::{
+            ActorId, AgentBindingRevision, ApplicationInstanceId, BrokerBindingId, CapabilityId,
+            CapabilityRevision, ControllerGeneration, SessionId,
+        };
+        use kr_protocol::scalars::{Digest256, TimestampMs, U64, Uuid};
         use kr_worker::broker::binder::MatchedExecutable;
         use kr_worker::broker::catalogue::Admissions;
         use kr_worker::broker::connectors::ConnectorSources;
-        use kr_worker::broker::{Broker, Invocation};
+        use kr_worker::broker::{
+            Broker, BrokerError, Caller, Invocation, PendingTransmission, UpstreamDispatch,
+            UpstreamRequest,
+        };
+
+        /// A transport that takes an admission and carries nothing: the case sends no request.
+        #[derive(Debug)]
+        struct CarriesNothing;
+
+        impl UpstreamDispatch for CarriesNothing {
+            fn admit(&self, _request: &UpstreamRequest) -> Result<(), BrokerError> {
+                Ok(())
+            }
+
+            fn submit(
+                &self,
+                _request: &UpstreamRequest,
+            ) -> Result<PendingTransmission, BrokerError> {
+                Err(BrokerError::InvalidArgument(
+                    "this case sends nothing".to_owned(),
+                ))
+            }
+        }
 
         let site = Site::new();
         let home = tempfile::tempdir().expect("a temporary directory");
@@ -5982,6 +6008,76 @@ mod native_bridges {
             held.rich_disabled.is_none(),
             "the control: no refusal stands: {held:?}"
         );
+        assert!(
+            held.grants.holds(BrokerGrant::UpstreamAction),
+            "the control: the binding holds the grant to act upstream: {held:?}"
+        );
+
+        // What a prepared action needs of the instance: a transport and the evidence of the
+        // capability it acts through. Then one rich admission, as the control, and one admitted
+        // action that stays open across the round.
+        broker
+            .bind_dispatch(instance, Arc::new(CarriesNothing))
+            .expect("the transport is bound");
+        broker
+            .record_capability(InstanceCapabilityRecord {
+                capability_id: CapabilityId::new("agent.prompt").expect("valid"),
+                capability_version: "1".to_owned(),
+                application_instance_id: instance,
+                identity: InstanceCapabilityIdentity::default(),
+                revision: CapabilityRevision::new(1),
+                state: InstanceCapabilityState::QualifiedAvailable,
+                source: InstanceEvidenceSource::HostProbe,
+                invalidated_by: [InstanceInvalidation::BindingChanged].into_iter().collect(),
+                disabled_reason: Nullable::null(),
+                observed_at: TimestampMs::new(1),
+            })
+            .expect("the evidence is recorded");
+        let rich_work = || Invocation {
+            actor_id: ActorId::new("device-1").expect("valid"),
+            grant: BrokerGrant::UpstreamAction,
+            grant_id: None,
+            application_instance_id: instance,
+            binding_revision: AgentBindingRevision::new(1),
+            action: ActionName::new("prompt.send").expect("valid"),
+            draft_id: None,
+            capability: None,
+            parameters: b"{\"text\":\"hello\"}".to_vec(),
+        };
+        let allowed = broker.issue_token(binding, &rich_work(), kr_ipc::now_ms());
+        assert!(
+            allowed.is_ok(),
+            "the control: a rich admission passes before the restart: {:?}",
+            allowed.as_ref().err()
+        );
+        let caller = Caller {
+            actor_id: ActorId::new("device-1").expect("valid"),
+            grant_id: None,
+            ingress: ActorIngress::LocalIpc,
+            device_id: None,
+        };
+        let params = kr_protocol::agent::PluginActionInvokeParams {
+            target: kr_protocol::agent::AgentMutationTarget {
+                subject: kr_worker::broker::subject(
+                    SessionId::new(Uuid::from_bytes([1; 16])),
+                    instance,
+                ),
+                binding_revision: AgentBindingRevision::new(1),
+            },
+            plugin_id: claude_code(),
+            action: ActionName::new("prompt.send").expect("valid"),
+            draft_id: Nullable::null(),
+            resource_id: Nullable::null(),
+            parameters: kr_protocol::scalars::Bytes::from(b"{\"text\":\"hello\"}".to_vec()),
+        };
+        let open_action =
+            broker.admit_plugin_action(&caller, binding, &params, None, kr_ipc::now_ms());
+        assert!(
+            open_action.is_ok(),
+            "the control: an action is admitted before the restart: {:?}",
+            open_action.as_ref().err()
+        );
+        let open_action = open_action.expect("admitted");
 
         // The index is damaged and the daemon starts again with no tester set.
         assert!(spoil_every_index(&host) > 0, "the store holds an index");
@@ -6005,30 +6101,46 @@ mod native_bridges {
             state.grant_cap.is_empty(),
             "the cap the worker holds is empty: {state:?}"
         );
+
+        // The admitted action is still open, so the binding stays; it is ending, it holds no grant
+        // at all, and it admits no rich work.
+        let ending = broker.binding_record(binding);
+        assert!(
+            ending.is_some(),
+            "the binding stays while its admitted action is open"
+        );
+        let ending = ending.expect("the binding");
+        assert!(ending.ending, "it is ending: {ending:?}");
+        assert!(
+            ending.grants.is_empty(),
+            "the binding holds no grant: {ending:?}"
+        );
+        assert!(
+            broker
+                .live_bindings()
+                .iter()
+                .any(|live| live.binding_id == binding && live.ending),
+            "and is reported ending"
+        );
+        let refused = broker.issue_token(binding, &rich_work(), kr_ipc::now_ms());
+        assert!(refused.is_err(), "a rich admission is refused");
+
+        // The action is given up: the binding closes at the next round, and still admits nothing.
+        broker.abandon(&open_action);
+        hand_over(&after, 3);
         assert!(
             broker.binding_record(binding).is_none(),
-            "the binding ended at the boundary"
+            "the binding ended at the boundary after its action was given up"
         );
         assert!(
             broker.live_bindings().is_empty(),
             "no binding of the release is live"
         );
-        let refused = broker.issue_token(
-            binding,
-            &Invocation {
-                actor_id: ActorId::new("device-1").expect("valid"),
-                grant: BrokerGrant::UpstreamAction,
-                grant_id: None,
-                application_instance_id: instance,
-                binding_revision: AgentBindingRevision::new(1),
-                action: ActionName::new("prompt.send").expect("valid"),
-                draft_id: None,
-                capability: None,
-                parameters: b"{\"text\":\"hello\"}".to_vec(),
-            },
-            kr_ipc::now_ms(),
+        let refused = broker.issue_token(binding, &rich_work(), kr_ipc::now_ms());
+        assert!(
+            refused.is_err(),
+            "a rich admission of the closed binding is refused"
         );
-        assert!(refused.is_err(), "a rich admission is refused");
     }
 
     /// KR-REQ-11.42: a bundled generation newer than the one in use is followed as a
