@@ -321,7 +321,9 @@ impl SeedTrust {
 ///
 /// A marked enrolment stands only where this build trusts its present root as the tester root; a
 /// marked enrolment that has been removed, and one whose old root the seed left, has no root to
-/// test and does not stand. In a build WITH
+/// test and does not stand. A marked enrolment does not stand in a build with no tester set,
+/// whatever its record holds, and none is read for it; where the build has the set and the record
+/// cannot be read, it does not stand either. In a build WITH
 /// the tester set, an enrolment the seed made under another set stands only where this build
 /// trusts its root: a kept development store gives no tester Allow and Deny. Everything else
 /// stands, as it did before the mark: the owner's enrolments and, in a build without the set,
@@ -337,11 +339,21 @@ pub(crate) fn honours(
 ) -> CatalogueResult<bool> {
     let origin = origin(records, key)?;
     // Nothing of the enrolment's own record is read where the answer does not depend on its root:
-    // the owner's enrolment, and a seeded one in a build with no tester set, as before the mark.
+    // the owner's enrolment, and a seeded one in a build with no tester set, as before the mark;
+    // and a tester one in a build with no tester set, which no record makes honoured.
     if origin == Origin::Owner || (origin == Origin::Seeded && trust.tester().is_none()) {
         return Ok(true);
     }
-    let Some(enrolled) = records.enrolment_by_key(key)? else {
+    if origin == Origin::Tester && trust.tester().is_none() {
+        return Ok(false);
+    }
+    // A tester enrolment whose record cannot be read is not honoured: it fails closed.
+    let enrolled = match records.enrolment_by_key(key) {
+        Ok(enrolled) => enrolled,
+        Err(_) if origin == Origin::Tester => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    let Some(enrolled) = enrolled else {
         return Ok(origin != Origin::Tester);
     };
     let root = &enrolled.enrolment.root;
