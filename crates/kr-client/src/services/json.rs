@@ -9,12 +9,17 @@
 //! strings they decode to, so `"a"` and `"\u0061"` are one name. The service holds the requests it
 //! receives to the same rule.
 //!
-//! One more text says two things at once, in a build that has `serde_json`'s `raw_value` feature:
-//! an object whose first member is named `$serde_json::private::RawValue` is read as the JSON text
-//! that member's string holds, and the walk sees only a string there. A build without the feature
-//! reads the same text as an object with one string member. So [`read`] refuses an object that
-//! names it as well, wherever it stands and whatever it holds, and one answer is read one way by
-//! every build.
+//! One more text says two things at once, in a build that has `serde_json`'s `raw_value` feature.
+//! Read as `serde_json::Value`, an object whose first member is named
+//! `$serde_json::private::RawValue` is read as the JSON text that member's string holds, and the
+//! walk sees only a string there. A build without the feature reads the same text as an object
+//! with one string member. So [`read`] refuses an object that names it as well, wherever it stands
+//! and whatever it holds, and a text is read one way by a build with the feature and by one
+//! without. That holds for this feature and for a reader that asks for the library's own value
+//! type. The library has a second reserved name under its `arbitrary_precision` feature, which no
+//! crate of this workspace turns on and which this walk cannot refuse, because with that feature
+//! every number reaches it under that name. A caller that parses the content of a string member
+//! again needs a check of its own.
 //!
 //! Every service client in this crate reads an answer through [`read`], and so does the host where
 //! it reads the gateway's answers itself. A test in this module walks the service modules and fails
@@ -668,6 +673,8 @@ mod tests {
         for text in [
             format!(r#"{{"a":1,"{RESERVED_MEMBER}":"{{}}"}}"#),
             format!(r#"{{"a":1,"b":[],"{RESERVED_MEMBER}":"{{\"a\":1,\"a\":2}}"}}"#),
+            // The next four hold a number, null, a plain string and an array. With the feature on
+            // the library itself refuses them, so they test this walk only in a build without it.
             format!(r#"{{"{RESERVED_MEMBER}":1,"a":1}}"#),
             format!(r#"{{"{RESERVED_MEMBER}":null}}"#),
             format!(r#"{{"{RESERVED_MEMBER}":"text"}}"#),
@@ -694,22 +701,46 @@ mod tests {
 
     /// KR-REQ-04.19: an escaped spelling of the reserved member is the same name, to the library
     /// and here.
+    ///
+    /// The escapes are made here, and each text is checked to hold one: a JSON escape is a
+    /// backslash, `u` and four hexadecimal digits, and a text that a tool had decoded to the plain
+    /// name would test nothing.
     #[test]
     fn an_escaped_spelling_of_the_reserved_member_is_refused() {
-        let escaped = r#"{"$serde_json::private::RawValue":"{\"a\":1,\"a\":2}"}"#;
-        assert_eq!(
-            serde_json::from_str::<serde_json::Value>(escaped).expect("JSON"),
-            serde_json::json!({ "a": 2 }),
-            "the library did not read the escaped spelling as the reserved member"
-        );
-        for text in [
-            escaped,
-            r#"{"$serde_json::private::RawValue":"{}"}"#,
-            r#"{"$serde_json::private::RawValue":"{}"}"#,
-            r#"{"a":1,"$serde_json::private::RawValue":"{}"}"#,
-            r#"{"a":[{"$serde_json::private::RawValue":0}]}"#,
-        ] {
-            assert_refused_as_reserved(text);
+        let backslash = char::from(92_u8);
+        let escape = |character: char| format!("{backslash}u{:04x}", u32::from(character));
+        let escape_start = format!("{backslash}u");
+        let names = [
+            // The first character escaped.
+            format!("{}{}", escape('$'), &RESERVED_MEMBER[1..]),
+            // A later character escaped.
+            format!(
+                "{}{}awValue",
+                &RESERVED_MEMBER[..RESERVED_MEMBER.len() - "RawValue".len()],
+                escape('R')
+            ),
+            // Every character escaped.
+            RESERVED_MEMBER.chars().map(escape).collect::<String>(),
+        ];
+        for name in &names {
+            let first = format!(r#"{{"{name}":"{{\"a\":1,\"a\":2}}"}}"#);
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&first).expect("JSON"),
+                serde_json::json!({ "a": 2 }),
+                "the library did not read {name} as the reserved member"
+            );
+            // The member first, later among the members, and inside an array.
+            for text in [
+                first,
+                format!(r#"{{"a":1,"{name}":"{{}}"}}"#),
+                format!(r#"{{"a":[{{"{name}":0}}]}}"#),
+            ] {
+                assert!(
+                    text.contains(&escape_start) && !text.contains(RESERVED_MEMBER),
+                    "{text} holds no JSON escape, or spells the name plainly: it tests no escaped spelling"
+                );
+                assert_refused_as_reserved(&text);
+            }
         }
     }
 
