@@ -1,0 +1,119 @@
+/**
+ * What of the screen a person sees, measured in CSS pixels in the frame that `getBoundingClientRect`
+ * reports. The sheet reads it for two things: whether the block that commits fits the room (`fitRoom`),
+ * and, when a press begins, whether what the press needs is whole in the room (`seenRoom`).
+ */
+
+/** A rectangle by its four edges. */
+export interface Frame {
+  readonly left: number
+  readonly top: number
+  readonly right: number
+  readonly bottom: number
+}
+
+/** How far a rectangle may lie outside the room and still be whole, in pixels: what rounding leaves. */
+export const TOLERANCE = 1
+
+function intersect(a: Frame, b: Frame): Frame {
+  return {
+    left: Math.max(a.left, b.left),
+    top: Math.max(a.top, b.top),
+    right: Math.min(a.right, b.right),
+    bottom: Math.min(a.bottom, b.bottom)
+  }
+}
+
+/**
+ * The visual viewport, at its own offsets: a platform can pan it inside the layout viewport, so its
+ * edges are never taken from zero. Where a page has none, the layout viewport.
+ */
+function visualViewportFrame(): Frame {
+  const viewport = window.visualViewport
+  if (!viewport) {
+    return { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight }
+  }
+  return {
+    left: viewport.offsetLeft,
+    top: viewport.offsetTop,
+    right: viewport.offsetLeft + viewport.width,
+    bottom: viewport.offsetTop + viewport.height
+  }
+}
+
+/**
+ * The part of the layout viewport above the keyboard's strip, as the shell measures it: the shell writes
+ * what the keyboard takes (`--keyboard`) and how far the platform has panned the page (`--pan`) on the
+ * document, and the sheet rests on the strip's top edge by their difference. A keyboard that covers the
+ * page with no change of the visual viewport is caught here, a measure that is late or wrong by the
+ * visual viewport; and since the room is an intersection, a keyboard that both report is taken off once.
+ */
+function aboveKeyboardFrame(): Frame {
+  const style = getComputedStyle(document.documentElement)
+  const taken = Number.parseFloat(style.getPropertyValue('--keyboard')) || 0
+  const panned = Number.parseFloat(style.getPropertyValue('--pan')) || 0
+  return { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight - Math.max(0, taken - panned) }
+}
+
+/** Whether an element clips what it holds: it scrolls, or it hides what lies outside it. */
+function clips(element: Element): boolean {
+  const style = getComputedStyle(element)
+  return [style.overflowX, style.overflowY].some((each) => each !== 'visible')
+}
+
+/** The inner edge of an element that clips: its padding box, where its own border does not clip. */
+function innerClip(element: Element): Frame {
+  const outer = element.getBoundingClientRect()
+  const left = outer.left + element.clientLeft
+  const top = outer.top + element.clientTop
+  return { left, top, right: left + element.clientWidth, bottom: top + element.clientHeight }
+}
+
+/**
+ * The room in which a person sees `element`: the intersection of the visual viewport, the part of the
+ * layout viewport above the keyboard's strip, the sheet's own inner clip, and the inner clip of every
+ * box between the element and the sheet that scrolls or hides what overflows it.
+ */
+export function seenRoom(element: Element): Frame {
+  let room = intersect(visualViewportFrame(), aboveKeyboardFrame())
+  for (let up = element.parentElement; up !== null; up = up.parentElement) {
+    if (clips(up)) room = intersect(room, innerClip(up))
+    if (up.classList.contains('sheet')) break
+  }
+  return room
+}
+
+/** Whether a rectangle has room: it is not empty, and no edge lies outside the room by more than the tolerance. */
+export function isWhole(rect: Frame, room: Frame): boolean {
+  return (
+    rect.right - rect.left > 0 &&
+    rect.bottom - rect.top > 0 &&
+    rect.left >= room.left - TOLERANCE &&
+    rect.top >= room.top - TOLERANCE &&
+    rect.right <= room.right + TOLERANCE &&
+    rect.bottom <= room.bottom + TOLERANCE
+  )
+}
+
+/** The rectangle of an element, as a frame. */
+export function frameOfElement(element: Element): Frame {
+  const rect = element.getBoundingClientRect()
+  return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom }
+}
+
+/** Whether the document has a layout to measure: a page with none (a test page) has no room to read. */
+export function hasLayout(): boolean {
+  return window.innerWidth > 0 && document.documentElement.getBoundingClientRect().width > 0
+}
+
+/**
+ * The height that the sheet may take at rest, whatever it is drawn at now: the height that its style
+ * allows (it follows the keyboard's measure) and the height of the visual viewport. The sheet's motion
+ * moves its rectangle but never this.
+ */
+export function fitRoom(sheet: HTMLElement): number {
+  const cap = Number.parseFloat(getComputedStyle(sheet).maxHeight)
+  const viewport = window.visualViewport
+  const seen = viewport ? viewport.height : window.innerHeight
+  return Number.isFinite(cap) ? Math.min(cap, seen) : seen
+}

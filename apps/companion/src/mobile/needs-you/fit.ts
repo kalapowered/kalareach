@@ -1,0 +1,85 @@
+import { useLayoutEffect, useState, type RefObject } from 'react'
+
+import { fitRoom, hasLayout, TOLERANCE } from './room'
+
+/**
+ * Whether the block that commits fits the room: 'fits' where it stands at the sheet's lower edge, and
+ * the scroll goes by above it; 'scrolls' where it is the last part of the scroll, after the request.
+ */
+export type Fit = 'fits' | 'scrolls'
+
+/** The child of the sheet that holds the block, or null where the sheet has none yet. */
+function blockOf(sheet: HTMLElement): HTMLElement | null {
+  return Array.from(sheet.children).find(
+    (child): child is HTMLElement => child instanceof HTMLElement && child.classList.contains('dialog-footer')
+  ) ?? null
+}
+
+/**
+ * What the room must still hold above the block for the sheet to be worth keeping its form: the grip,
+ * one row of the head (the close control with the head's padding), and one line of the request with
+ * the body's padding around it.
+ */
+function floorOf(sheet: HTMLElement): number {
+  const grip = sheet.querySelector<HTMLElement>(':scope > .sheet-grip')
+  const header = sheet.querySelector<HTMLElement>(':scope > .dialog-header')
+  const body = sheet.querySelector<HTMLElement>(':scope > .dialog-body')
+  const pixels = (value: string) => Number.parseFloat(value) || 0
+  let head = 0
+  if (header !== null) {
+    const style = getComputedStyle(header)
+    const close = header.querySelector<HTMLElement>('[data-sheet-close]')
+    const row = (close?.offsetHeight ?? 0) + pixels(style.paddingTop) + pixels(style.paddingBottom)
+    head = Math.min(header.offsetHeight, row)
+  }
+  let padding = 0
+  if (body !== null) {
+    const style = getComputedStyle(body)
+    padding = pixels(style.paddingTop) + pixels(style.paddingBottom)
+  }
+  const line = pixels(getComputedStyle(sheet).getPropertyValue('--nu-line'))
+  return (grip?.offsetHeight ?? 0) + head + padding + line
+}
+
+/**
+ * The block's own height at its real width (its padding and the safe area in it) against the room, less
+ * the floor. The block has the same box in both states, so this measure does not change with the
+ * state that it chooses.
+ */
+function decide(sheet: HTMLElement): Fit {
+  const block = blockOf(sheet)
+  if (block === null || !hasLayout()) return 'fits'
+  return block.offsetHeight + floorOf(sheet) <= fitRoom(sheet) + TOLERANCE ? 'fits' : 'scrolls'
+}
+
+/**
+ * The state of the block that commits, read from the sheet that holds `host`. It is read again when the
+ * block or the sheet changes size, the window or the visual viewport does, the document's style (the
+ * keyboard's measure and the system's text scale) or class does, and when `textSize` changes.
+ */
+export function useBlockFit(host: RefObject<HTMLElement | null>, textSize: string): Fit {
+  const [fit, setFit] = useState<Fit>('fits')
+  useLayoutEffect(() => {
+    const sheet = host.current?.closest<HTMLElement>('.sheet') ?? null
+    if (sheet === null) return
+    const read = () => {
+      setFit(decide(sheet))
+    }
+    read()
+    const resized = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(read)
+    resized?.observe(sheet)
+    const block = blockOf(sheet)
+    if (block !== null) resized?.observe(block)
+    window.addEventListener('resize', read)
+    window.visualViewport?.addEventListener('resize', read)
+    const root = new MutationObserver(read)
+    root.observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'class'] })
+    return () => {
+      window.removeEventListener('resize', read)
+      window.visualViewport?.removeEventListener('resize', read)
+      root.disconnect()
+      resized?.disconnect()
+    }
+  }, [host, textSize])
+  return fit
+}
