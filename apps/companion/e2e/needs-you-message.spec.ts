@@ -231,7 +231,8 @@ async function keepAnAnswer(page: Page): Promise<Locator> {
   await page.evaluate(() => {
     window.krTestHost?.questions.setReachable(false)
   })
-  await page.getByTestId('needs-you-foot').getByRole('button', { name: 'Send answer' }).click()
+  // The answer takes a press only after it has stood still, and the press is held for the length of a tap.
+  await pressAnswer(page, page.getByTestId('needs-you-foot').getByRole('button', { name: 'Send answer' }))
   await expect(page.locator('.sheet .toast')).toContainText(KEPT)
   await page.getByRole('button', { name: 'Close item' }).click()
   await expect
