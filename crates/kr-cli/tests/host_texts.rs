@@ -268,34 +268,43 @@ fn the_remove_guide_quotes_the_search_path_block_as_setup_writes_it() {
     let guide = remove_guide();
     let lines: Vec<&str> = guide.lines().collect();
     let folder = Path::new("/FOLDER");
+    let posix_says = "These are lines in a file, not commands:";
+    let fish_says = "It is a line in a file, not a command:";
     let wanted = [
-        BEGIN.to_owned(),
-        END.to_owned(),
-        line(Syntax::Posix, folder).expect("a line for a startup file of bash and zsh"),
-        line(Syntax::Fish, folder).expect("a line for fish"),
+        (BEGIN.to_owned(), posix_says),
+        (END.to_owned(), posix_says),
+        (
+            line(Syntax::Posix, folder).expect("a line for a startup file of bash and zsh"),
+            posix_says,
+        ),
+        (
+            line(Syntax::Fish, folder).expect("a line for fish"),
+            fish_says,
+        ),
     ];
-    for expected in &wanted {
+    for (expected, says) in &wanted {
         let at = lines
             .iter()
             .position(|stands| *stands == expected.as_str())
             .unwrap_or_else(|| panic!("the guide holds no whole line {expected:?}"));
-        let fence = lines[..at]
+        let opening = lines[..at]
             .iter()
-            .rev()
-            .find(|above| above.starts_with("```"))
-            .copied();
+            .rposition(|above| above.starts_with("```"))
+            .unwrap_or_else(|| panic!("the line {expected:?} stands in no block"));
         assert_eq!(
-            fence,
-            Some("```text"),
+            lines[opening], "```text",
             "the line {expected:?} stands in a block that is not marked as lines of a file"
         );
-    }
-    let text = flowed(&guide);
-    for sentence in [
-        "These are lines in a file, not commands.",
-        "It is a line in a file, not a command.",
-    ] {
-        assert!(text.contains(sentence), "the guide lacks {sentence:?}");
+        let before = lines[..opening]
+            .iter()
+            .rev()
+            .find(|above| !above.trim().is_empty())
+            .copied()
+            .unwrap_or_default();
+        assert!(
+            before.ends_with(says),
+            "the block of {expected:?} is not announced by {says:?}; the line before it is {before:?}"
+        );
     }
 }
 
