@@ -4043,22 +4043,27 @@ mod tests {
         staged
             .write(&path("plugin.json"), b"manifest")
             .expect("written");
-        let holding = hold_file_without_shared_deletion(&staged.path().join("plugin.json"));
-        let letting_go = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(300));
-            drop(holding);
-        });
+        let mut holding = Some(hold_file_without_shared_deletion(
+            &staged.path().join("plugin.json"),
+        ));
         let attempts = std::rc::Rc::new(std::cell::Cell::new(0));
         let counted = std::rc::Rc::clone(&attempts);
-        attempt_pause::each(move |attempt| counted.set(attempt));
+        // The file is let go as the second attempt is about to start, so the first attempt is
+        // the one that finds it held.
+        attempt_pause::each(move |attempt| {
+            counted.set(attempt);
+            if attempt == 2 {
+                drop(holding.take());
+            }
+        });
         let activated = owned(|permit| staged.activate(permit));
         attempt_pause::clear();
-        letting_go.join().expect("let go");
         let activated = activated.expect("placed once the file is let go");
-        assert!(
-            attempts.get() > 1,
-            "refused while the file was held: {}",
-            attempts.get()
+        assert_eq!(
+            attempts.get(),
+            2,
+            "the first attempt was refused while the file was held and the second placed the \
+             package"
         );
         assert_eq!(activated, store.package_dir(digest));
         assert_eq!(
