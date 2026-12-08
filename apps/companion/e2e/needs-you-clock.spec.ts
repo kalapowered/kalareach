@@ -304,10 +304,47 @@ async function putRoomBack(page: Page): Promise<void> {
   })
 }
 
+/**
+ * Notes, at every pointer down and pointer up on the page, the allowing answer's rectangle, the room that the
+ * refusal's line has and the line itself, so that a press which is refused twice says what moved under it.
+ */
+async function notePresses(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const notes: string[] = []
+    Object.assign(window, { pressNotes: notes })
+    const note = (when: string) => {
+      const answers = Array.from(document.querySelectorAll<HTMLElement>('.approval-pair [data-option]'))
+      const answer = answers[answers.length - 1]
+      const slot = document.querySelector('[data-testid="needs-you-line"]')
+      const line = document.querySelector('[data-testid="needs-you-refused"]')
+      const at = answer?.getBoundingClientRect()
+      const settled = document.querySelector('[data-testid="needs-you-sheet"]')?.getAttribute('data-settled')
+      notes.push(
+        `${when} at ${performance.now().toFixed(0)} ms, settled ${String(settled)}: answer top ${String(at?.top.toFixed(2))} bottom ${String(
+          at?.bottom.toFixed(2)
+        )}, slot height ${String(slot?.getBoundingClientRect().height.toFixed(2))}, line ${
+          line === null ? 'none' : `${line.getBoundingClientRect().height.toFixed(2)} high: ${JSON.stringify(line.textContent)}`
+        }`
+      )
+    }
+    document.addEventListener('pointerdown', () => note('pointer down'), true)
+    document.addEventListener('pointerup', () => note('pointer up'), true)
+  })
+}
+
+/** What `notePresses` noted, and the line that stands at the end. */
+const pressNotes = (page: Page) =>
+  page.evaluate(() => {
+    const notes = (window as unknown as { pressNotes?: string[] }).pressNotes ?? []
+    const line = document.querySelector('[data-testid="needs-you-refused"]')
+    return [...notes, `at the end: line ${line === null ? 'none' : JSON.stringify(line.textContent)}`].join('\n')
+  })
+
 /** A press that is refused for a cut sentence, with the room put back and nothing on the page moved. */
 async function refusedOnce(page: Page): Promise<void> {
   await openSheet(page, { width: 390, height: 844 }, APPROVAL)
   await recordAnswers(page)
+  await notePresses(page)
   await page.waitForTimeout(AFTER)
   await cutSentence(page)
   await pressAllow(page)
@@ -328,7 +365,11 @@ test('a press at the settle time after a refusal, with nothing moved, commits', 
   await refusedOnce(page)
   await page.waitForTimeout(AFTER)
   await pressAllow(page)
-  await expect.poll(() => sent(page), { message: 'a person who waits is never refused twice for one movement' }).toBe(1)
+  try {
+    await expect.poll(() => sent(page), { message: 'a person who waits is never refused twice for one movement' }).toBe(1)
+  } catch (error) {
+    throw new Error(`${String(error)}\nwhat the presses saw:\n${await pressNotes(page)}`, { cause: error })
+  }
 })
 
 test('the end of a lock on the request: a press inside the time sends nothing, and one after it sends one', async ({ page }) => {
