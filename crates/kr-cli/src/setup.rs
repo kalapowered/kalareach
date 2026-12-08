@@ -452,6 +452,58 @@ impl Surface for Console {
         )
         .1
     }
+
+    #[cfg(unix)]
+    fn enter_ends_waits(&self) -> bool {
+        true
+    }
+
+    #[cfg(unix)]
+    fn wait_or_enter(&self, span: Duration) -> bool {
+        let stdin = std::io::stdin();
+        enter_within(&stdin, &mut stdin.lock(), span)
+    }
+
+    #[cfg(unix)]
+    fn discard_typed(&self) {
+        // Input that no question has read, a line that is not finished among it, is not the
+        // answer to a later question.
+        let _ = rustix::termios::tcflush(std::io::stdin(), rustix::termios::QueueSelector::IFlush);
+    }
+}
+
+/// Waits up to `span` for a whole line on `input`, and reads it: says whether an Enter came. No
+/// thread is left behind: the wait is a poll of `descriptor`, and the read starts only where the
+/// poll says that something is there. Where something is there and it is no line (the end of the
+/// input, a read error), the rest of `span` passes by sleeping, so that a caller that looks again
+/// does not spin.
+#[cfg(unix)]
+fn enter_within(
+    descriptor: &impl std::os::fd::AsFd,
+    input: &mut impl std::io::BufRead,
+    span: Duration,
+) -> bool {
+    let started = Instant::now();
+    let timeout = rustix::event::Timespec {
+        tv_sec: i64::try_from(span.as_secs()).unwrap_or(i64::MAX),
+        tv_nsec: i64::from(span.subsec_nanos()),
+    };
+    let mut waiting = [rustix::event::PollFd::new(
+        descriptor,
+        rustix::event::PollFlags::IN,
+    )];
+    match rustix::event::poll(&mut waiting, Some(&timeout)) {
+        // The time passed, or a signal ended the poll: the caller looks again.
+        Ok(0) | Err(rustix::io::Errno::INTR) => return false,
+        Ok(_) => {
+            if whole_line(input).is_some() {
+                return true;
+            }
+        }
+        Err(_) => {}
+    }
+    std::thread::sleep(span.saturating_sub(started.elapsed()));
+    false
 }
 
 /// The next line of `input`, only where it is a whole line: one that ends with a line feed. Text
@@ -758,6 +810,47 @@ mod reading {
         assert!(!pauses(" "));
         assert!(pauses("\n"));
         assert!(pauses("go\n"));
+    }
+}
+
+/// The timed wait for an Enter, over a pipe in place of the terminal.
+#[cfg(all(test, unix))]
+mod timed_enter {
+    use std::io::{BufReader, Write as _};
+    use std::time::Duration;
+
+    use super::enter_within;
+
+    /// How long the wait may last where nothing ends it earlier.
+    const SPAN: Duration = Duration::from_millis(50);
+
+    /// Waits for an Enter on a pipe that holds `typed`; the writing end stays open unless
+    /// `hangs_up`, so a wait with no line ends by its time and not by the end of the input.
+    fn enters(typed: &[u8], hangs_up: bool) -> bool {
+        let (read, write) = rustix::pipe::pipe().expect("a pipe");
+        let (read, mut write) = (std::fs::File::from(read), std::fs::File::from(write));
+        write.write_all(typed).expect("typed text");
+        let open = (!hangs_up).then_some(write);
+        let came = enter_within(&read, &mut BufReader::new(&read), SPAN);
+        drop(open);
+        came
+    }
+
+    #[test]
+    fn a_whole_line_is_an_enter() {
+        assert!(enters(b"\n", false));
+        assert!(enters(b"go\n", false));
+    }
+
+    #[test]
+    fn nothing_typed_lets_the_time_pass() {
+        assert!(!enters(b"", false));
+    }
+
+    #[test]
+    fn a_line_that_is_not_finished_or_an_input_that_ended_is_no_enter() {
+        assert!(!enters(b"go", true));
+        assert!(!enters(b"", true));
     }
 }
 
