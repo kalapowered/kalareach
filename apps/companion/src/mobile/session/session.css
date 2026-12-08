@@ -505,8 +505,15 @@
   clip-path: inset(50%);
 }
 
+/*
+ * The words take the room the controls leave, and never less than the longest word of the label. Where that
+ * does not fit beside the controls, Stop and the switch stand under the words at the row's end, whole: no part
+ * of the row lies over another.
+ */
 .ms-control {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   align-items: center;
   gap: var(--gap-3);
   min-block-size: var(--target);
@@ -533,8 +540,8 @@
 
 .ms-control-words {
   display: grid;
-  flex: 1 1 auto;
-  min-inline-size: 0;
+  flex: 1 1 0;
+  min-inline-size: min-content;
 }
 
 .ms-control-label {
@@ -543,7 +550,10 @@
   color: var(--text);
 }
 
+/* The reason takes the words' width and asks for none of its own: it is cut at their edge. */
 .ms-control-reason {
+  inline-size: 0;
+  min-inline-size: 100%;
   overflow: hidden;
   font-size: var(--text-caption, 0.8125rem);
   color: var(--muted);
