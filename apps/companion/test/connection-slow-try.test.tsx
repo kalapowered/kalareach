@@ -9,6 +9,7 @@
  */
 
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
 
 import { App } from '../src/App'
@@ -75,6 +76,8 @@ async function outage(shell: keyof typeof SHELLS, marked: boolean): Promise<Run>
   const { port, controls } = fakeHost()
   const { open, line, beside, live } = SHELLS[shell]
   open(port)
+  // The phone opens the session on its terminal first; the screens compared here are the conversation's.
+  if (shell === 'phone') await userEvent.click(await screen.findByRole('tab', { name: 'Conversation' }))
   await waitFor(() => {
     expect(line()?.textContent).toBe(live)
   })

@@ -10,12 +10,36 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
-import { AppProvider } from '../../src/app/state'
+import { useEffect, type ReactNode } from 'react'
+
+import type { AgentBindingState } from '@kalareach/protocol'
+
+import { AppProvider, useApp } from '../../src/app/state'
 import { fakeHost, type FakeHostControls } from '../../src/host/fake'
 import { MobileApp } from '../../src/mobile/MobileApp'
 import type { MobilePlatform } from '../../src/mobile/platform'
 
 const SESSION_MAIN = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
+
+/** What the window holds of the session's agent after an earlier visit has read it. */
+const READ_BINDING: AgentBindingState = {
+  binding_revision: '4',
+  thread_id: 'thread-7',
+  turn_id: null,
+  profile_id: null,
+  mode: 'native_bridge',
+  rich_mutations_suspended: false,
+  suspension_reason: null
+}
+
+/** Leaves the window the binding that an earlier visit to the session would have read. */
+function EarlierVisit(): ReactNode {
+  const { sessions } = useApp()
+  useEffect(() => {
+    sessions.update(SESSION_MAIN, (state) => ({ ...state, agent: { ...state.agent, binding: READ_BINDING } }))
+  }, [sessions])
+  return null
+}
 
 const PLATFORMS: readonly MobilePlatform[] = ['ios', 'android']
 
@@ -30,7 +54,11 @@ const NO_RECORD =
 function start(
   surface: MobilePlatform,
   arrange: (controls: FakeHostControls) => void,
-  { channel = true, inSession = false }: { channel?: boolean; inSession?: boolean } = {}
+  {
+    channel = true,
+    inSession = false,
+    read = false
+  }: { channel?: boolean; inSession?: boolean; read?: boolean } = {}
 ): FakeHostControls {
   const { port, controls } = fakeHost()
   if (channel) controls.records.useChannel(SESSION_MAIN, 0)
@@ -38,6 +66,7 @@ function start(
   if (inSession) window.history.replaceState({}, '', `/?session=${SESSION_MAIN}`)
   render(
     <AppProvider port={port}>
+      {read ? <EarlierVisit /> : null}
       <MobileApp surface={surface} storage={null} />
     </AppProvider>
   )
@@ -144,10 +173,26 @@ describe.each(PLATFORMS)('the %s inbox sheet of an approval that cannot be answe
     expect(within(approval).queryByTestId('approval-offer')).toBeNull()
   })
 
-  it('the_footer_still_opens_the_session_on_its_conversation', async () => {
+  it('the_footer_opens_the_session_on_its_terminal_when_no_conversation_is_read', async () => {
     start(surface, (controls) => {
       controls.records.withoutCapability(SESSION_MAIN, 'agent.approval')
     })
+    await openCard()
+    await userEvent.click(screen.getByRole('button', { name: 'Open the session' }))
+    await waitFor(() => {
+      expect(paneShown()).toBe('terminal')
+    })
+    expect(screen.queryByTestId('mobile-conversation')).toBeNull()
+  })
+
+  it('the_footer_opens_the_session_on_its_conversation_when_the_agent_was_read_before', async () => {
+    start(
+      surface,
+      (controls) => {
+        controls.records.withoutCapability(SESSION_MAIN, 'agent.approval')
+      },
+      { read: true }
+    )
     await openCard()
     await userEvent.click(screen.getByRole('button', { name: 'Open the session' }))
     await screen.findByTestId('mobile-conversation')
