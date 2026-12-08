@@ -10,10 +10,12 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { AppProvider } from '../../src/app/state'
 import { fakeHost } from '../../src/host/fake'
+import { Shell } from '../../src/mobile/entry'
 import { MobileApp } from '../../src/mobile/MobileApp'
 
 afterEach(() => {
   cleanup()
+  window.history.pushState({}, '', '/')
 })
 
 describe('the features this build of the phone leaves out', () => {
@@ -44,4 +46,22 @@ describe('the features this build of the phone leaves out', () => {
     expect(screen.queryByRole('button', { name: /voice/i })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Mute microphone' })).toBeNull()
   })
+
+  for (const address of ['?surface=ios&tab=voice', '?surface=ios&view=voice']) {
+    it(`opens the places, with no control of voice and no voice start, at ${address}`, async () => {
+      window.history.pushState({}, '', `/${address}`)
+      const { port, controls } = fakeHost()
+      render(
+        <AppProvider port={port}>
+          <Shell surface="ios" firstRun={false} />
+        </AppProvider>
+      )
+      // The entry opens what it opens with no such word: the place that stands first is drawn.
+      await screen.findByRole('heading', { name: 'Needs you' })
+      expect(controls.voiceStarts.length).toBe(0)
+      expect(screen.queryAllByRole('button', { name: /voice|mute microphone/i }).length).toBe(0)
+      expect(screen.queryAllByTestId('voice-entry').length).toBe(0)
+      expect(screen.queryAllByRole('heading', { name: 'Voice' }).length).toBe(0)
+    })
+  }
 })
