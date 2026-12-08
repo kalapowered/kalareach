@@ -69,18 +69,23 @@ pub(super) fn login_item(paths: &HostPaths, home: &Path) -> Result<(), Shown> {
     let Ok(bytes) = std::fs::read(&file) else {
         return Ok(());
     };
-    let Ok(record) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-        return Ok(());
-    };
-    let Some(path) = record.get("path").and_then(serde_json::Value::as_str) else {
+    let Ok(record) = serde_json::from_slice::<Item>(&bytes) else {
         return Ok(());
     };
     let folder = login_folder(home);
-    if Path::new(path).parent() == Some(folder.as_path()) {
+    if record.path.parent() == Some(folder.as_path()) {
         Ok(())
     } else {
-        Err(outside(Path::new(path), "the login item", &folder))
+        Err(outside(&record.path, "the login item", &folder))
     }
+}
+
+/// What the check reads of the login item's record: the file that the item is. The remover reads
+/// the rest of the record whole.
+#[derive(serde::Deserialize)]
+struct Item {
+    /// The item's file.
+    path: PathBuf,
 }
 
 /// Checks the service definition's record: its label is this environment's, and its file is the
