@@ -1909,7 +1909,9 @@ test.describe('how the host presents a raw view', () => {
       await page.evaluate(() => {
         window.krTestHost?.setConnected(false)
       })
-      const title = page.getByText('Not in contact with this host')
+      // The notice's own title: the same words stand in its sentence and in the composer's hint.
+      const title = page.locator('.ms-banners-lead .banner strong')
+      await expect(title).toHaveText('Not in contact with this host')
       await expect(title).toBeVisible()
       const read = await page.evaluate(() => {
         const notice = document.querySelector<HTMLElement>('.ms-banners-lead .banner')
@@ -1960,7 +1962,11 @@ test.describe('how the host presents a raw view', () => {
         await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
         if (where.covered > 0) await keyboard(page, where.covered)
         const control = page.getByRole('button', { name: 'Show the conversation' })
-        await control.scrollIntoViewIfNeeded()
+        // A person scrolls the session to bring the control above the keyboard: the page's own scroll
+        // only brings it into the window, which a keyboard covers the foot of.
+        await control.evaluate((node) => {
+          node.scrollIntoView({ block: 'center' })
+        })
         const box = await control.boundingBox()
         expect(box, 'the control is drawn').not.toBeNull()
         expect(box?.width ?? 0, 'its width is a touch target').toBeGreaterThanOrEqual(target - 0.5)
