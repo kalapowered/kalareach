@@ -551,6 +551,73 @@ describe("the phone's long press on Send", () => {
     vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] })
   }
 
+  it('marks the control once the long press time is reached while the finger is down, and not before', () => {
+    fakeClocks()
+    const log = logged()
+    render(<Bare empty={false} log={log} />)
+    const send = screen.getByRole('button', { name: 'Send' })
+    expect(send).not.toHaveAttribute('data-armed')
+    fireEvent.pointerDown(send, ON)
+    act(() => {
+      vi.advanceTimersByTime(LONG_PRESS_MS - 50)
+    })
+    expect(send).not.toHaveAttribute('data-armed')
+    act(() => {
+      vi.advanceTimersByTime(100)
+    })
+    expect(send).toHaveAttribute('data-armed', 'true')
+    // The mark is for the eye alone: nothing opened and nothing was sent while the finger is down.
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(log.sent).toEqual([])
+    // It goes at the release, where the sheet opens.
+    fireEvent.pointerUp(send, ON)
+    expect(send).not.toHaveAttribute('data-armed')
+    expect(screen.queryByRole('dialog', MORE)).not.toBeNull()
+  })
+
+  it('takes the mark away at a cancel, and shows none for a lift before the time', () => {
+    fakeClocks()
+    const log = logged()
+    render(<Bare empty={false} log={log} />)
+    const send = screen.getByRole('button', { name: 'Send' })
+    holdLong(send)
+    expect(send).toHaveAttribute('data-armed', 'true')
+    fireEvent.pointerCancel(send, ON)
+    expect(send).not.toHaveAttribute('data-armed')
+
+    // A lift before the time is a tap, and the control never showed a mark.
+    fireEvent.pointerDown(send, ON)
+    act(() => {
+      vi.advanceTimersByTime(LONG_PRESS_MS - 50)
+    })
+    fireEvent.pointerUp(send, ON)
+    act(() => {
+      vi.advanceTimersByTime(200)
+    })
+    expect(send).not.toHaveAttribute('data-armed')
+  })
+
+  it('shows no mark where nothing stands behind Send, and none once the control has left the place', () => {
+    fakeClocks()
+    const log = logged()
+    const view = render(<Bare empty={false} log={log} choices={false} />)
+    holdLong(screen.getByRole('button', { name: 'Send' }))
+    expect(screen.getByRole('button', { name: 'Send' })).not.toHaveAttribute('data-armed')
+    fireEvent.pointerCancel(screen.getByRole('button', { name: 'Send' }), ON)
+
+    view.rerender(<Bare empty={false} log={log} />)
+    act(() => {
+      vi.advanceTimersByTime(2000)
+    })
+    holdLong(screen.getByRole('button', { name: 'Send' }))
+    expect(screen.getByRole('button', { name: 'Send' })).toHaveAttribute('data-armed', 'true')
+    // The host's answer empties the field under the finger, Stop takes the place, and Send comes back.
+    view.rerender(<Bare empty log={log} />)
+    expect(screen.getByRole('button', { name: 'Stop' })).not.toHaveAttribute('data-armed')
+    view.rerender(<Bare empty={false} log={log} />)
+    expect(screen.getByRole('button', { name: 'Send' })).not.toHaveAttribute('data-armed')
+  })
+
   it('cancels a press whose choices are gone at the release: no sheet, no tap, nothing sent', () => {
     fakeClocks()
     const log = logged()

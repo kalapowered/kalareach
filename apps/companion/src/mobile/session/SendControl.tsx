@@ -129,6 +129,8 @@ export function SendControl({
   readonly focusWhenGone: () => HTMLElement | null
 }): ReactNode {
   const [open, setOpen] = useState(false)
+  // The control that a long press whose time has been reached stands on: that control shows it.
+  const [armed, setArmed] = useState<Role | null>(null)
   const toggle = useRef<HTMLButtonElement | null>(null)
   const slot = useRef<HTMLButtonElement | null>(null)
   // Whether the focus stood on a control of this wrapper: a control that is taken out of the page gives no
@@ -147,6 +149,9 @@ export function SendControl({
   const canOpen = items.length > 0 && !stopInSlot
   // A sheet whose small control has gone is shut, and stays shut if the control comes back.
   if (open && !canOpen) setOpen(false)
+  // The control that the finger went down on has left the place: its mark goes with it, and does not come
+  // back on the control that takes the place after.
+  if (armed !== null && armed !== role) setArmed(null)
   const close = () => {
     setOpen(false)
   }
@@ -210,6 +215,9 @@ export function SendControl({
       onPress()
       show()
       return true
+    },
+    arm: (on) => {
+      setArmed(on ? role : null)
     }
   })
 
@@ -336,6 +344,7 @@ export function SendControl({
         {...slotProps}
         type="button"
         style={{ minBlockSize: target, minInlineSize: target }}
+        data-armed={armed === role && canOpen ? 'true' : undefined}
         onPointerDown={(event) => {
           onPress()
           onDropped(null)
