@@ -852,6 +852,48 @@ pub(crate) mod tests {
         assert_eq!(names, ["settings.json"], "no copy is left beside it");
     }
 
+    /// A folder that does not let this account add a file gives the inner write the system's own
+    /// error, with its kind, so that a caller can read it as a refusal of access; the public write
+    /// says the same refusal as a storage failure, and the document keeps its bytes.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_refuses_a_new_file_gives_the_systems_own_error_from_the_inner_write() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        /// Gives the folder its access back when a case ends, even by a failed assertion.
+        struct FolderAccess(PathBuf);
+
+        impl Drop for FolderAccess {
+            fn drop(&mut self) {
+                let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+            }
+        }
+
+        let directory = tempfile::tempdir().expect("a directory");
+        let document = directory.path().join("settings.json");
+        write_atomically(&document, b"first", PRIVATE).expect("creates it");
+        let _access = FolderAccess(directory.path().to_path_buf());
+        std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o555))
+            .expect("takes the right to add a file");
+        if std::fs::File::create(directory.path().join("probe")).is_ok() {
+            // The superuser may add a file to any folder, so there is nothing to show for it.
+            return;
+        }
+        let reported = write_atomically_reporting(&document, b"second", PRIVATE, &|| Ok(false));
+        assert!(
+            matches!(&reported, Err(WriteFailure::System(error))
+                if error.kind() == std::io::ErrorKind::PermissionDenied),
+            "the system's own error, of the kind 'permission denied'"
+        );
+        let public = write_atomically_unless(&document, b"second", PRIVATE, &|| Ok(false));
+        assert!(
+            matches!(public, Err(ControllerError::Storage { .. })),
+            "{:?}",
+            public.as_ref().err()
+        );
+        assert_eq!(std::fs::read(&document).expect("reads it"), b"first");
+    }
+
     /// KR-REQ-11.50: on macOS and Linux a document whose group is not the one a replacement written
     /// beside it would get is not replaced: the copy that would take its place is refused, and so
     /// is the document, before anything is written. The document keeps its bytes and its group. A
