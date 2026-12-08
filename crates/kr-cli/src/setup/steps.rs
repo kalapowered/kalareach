@@ -603,8 +603,22 @@ fn check(host: &Host, surface: &dyn Surface) -> Outcome {
     Outcome::Done
 }
 
-/// What to do by hand where the shell reads no startup file that setup writes: the one line to add.
-fn by_hand(directory: &Path) -> Shown {
+/// The shells whose startup files take `export PATH=...`. `$SHELL` can hold any file name, and a
+/// shell that is not one of these (tcsh, csh, nu, xonsh, a name that setup does not know, or no
+/// name at all) gets the folder alone: that line is wrong in their languages.
+const EXPORT_SHELLS: [&str; 9] = [
+    "sh", "bash", "zsh", "dash", "ash", "ksh", "ksh93", "mksh", "pdksh",
+];
+
+/// What to do by hand where the shell reads no startup file that setup writes: the one line to add
+/// where setup knows it for this shell, and the folder alone where it does not.
+fn by_hand(directory: &Path, shell: Option<&str>) -> Shown {
+    if !shell.is_some_and(|name| EXPORT_SHELLS.contains(&name)) {
+        return shown!(
+            "your shell reads no startup file that setup writes, and setup knows no line to add for it; put {} first on your search path yourself",
+            Shown::root(directory)
+        );
+    }
     if path::line(path::Syntax::Posix, directory).is_some() {
         shown!(
             "your shell reads no startup file that setup writes; add this line to the startup file that your shell reads: export PATH=\"{}:$PATH\"",
@@ -639,7 +653,7 @@ fn this_terminal(host: &Host) -> Shown {
 fn put_on_path(host: &Host, plan: &Plan, surface: &dyn Surface, record: &mut Record) -> Outcome {
     let path::Choice::Files(files) = path::choose(&host.layout, host.shell.as_deref(), host.macos)
     else {
-        return Outcome::Pending(by_hand(&host.kr_directory));
+        return Outcome::Pending(by_hand(&host.kr_directory, host.shell.as_deref()));
     };
     // The files decide, and never the search path of this terminal: it can be set for this one
     // shell, and a new terminal reads the files.

@@ -2250,32 +2250,27 @@ fn bash_on_linux_writes_the_block_where_both_kinds_of_shell_read() {
     assert!(matches!(outcome(&again, Step::Path), Outcome::AlreadyDone));
 }
 
-#[test]
-fn a_shell_that_reads_no_profile_gets_nothing_written() {
+/// The words of the path step, where the shell reads no startup file that setup writes; nothing is
+/// written in the home folder.
+fn by_hand_words(shell: Option<&str>) -> (String, PathBuf) {
     let world = World::new();
     let mut host = world.with_everything();
-    host.shell = Some("tcsh".to_owned());
+    host.shell = shell.map(str::to_owned);
     let stand = Stand::new(Answers::Defaults);
     let results = run_yes(&host, &stand);
     let path_step = outcome(&results, Step::Path);
     assert!(
         matches!(path_step, Outcome::Pending(_)) && !path_step.fails(),
-        "{path_step:?}"
+        "{shell:?}: {path_step:?}"
     );
     let said = stand.said().join("\n");
     assert!(
         said.contains("reads no startup file that setup writes"),
-        "{said}"
+        "{shell:?}: {said}"
     );
-    // The words give the one line to add by hand, not only the folder.
-    let Outcome::Pending(words) = path_step else {
-        panic!("{path_step:?}");
-    };
-    let line = format!("export PATH=\"{}:$PATH\"", host.kr_directory.display());
-    assert!(words.to_string().contains(&line), "{words}");
     assert!(
         fs::read_dir(world.home()).expect("home").next().is_none(),
-        "no file is written"
+        "{shell:?}: no file is written"
     );
 }
 
@@ -2303,6 +2298,33 @@ fn a_startup_file_that_another_run_holds_is_not_written() {
     );
     let words = result
         .err()
+    let Outcome::Pending(words) = path_step else {
+        panic!("{path_step:?}");
+    };
+    (words.to_string(), host.kr_directory)
+}
+
+#[test]
+fn a_shell_of_the_sh_family_that_reads_no_profile_is_given_the_line_to_add() {
+    for shell in ["sh", "dash", "ksh"] {
+        let (words, directory) = by_hand_words(Some(shell));
+        let line = format!("export PATH=\"{}:$PATH\"", directory.display());
+        assert!(words.contains(&line), "{shell}: {words}");
+    }
+}
+
+#[test]
+fn a_shell_with_no_known_line_is_given_the_folder_alone() {
+    // The `export` line is wrong in the language of each of these.
+    for shell in [Some("tcsh"), Some("csh"), Some("nu"), Some("xonsh"), None] {
+        let (words, directory) = by_hand_words(shell);
+        assert!(
+            words.contains(&directory.display().to_string()),
+            "{shell:?}: {words}"
+        );
+        assert!(!words.contains("export"), "{shell:?}: {words}");
+        assert!(words.contains("knows no line"), "{shell:?}: {words}");
+    }
         .map(|words| words.to_string())
         .unwrap_or_default();
     assert!(words.contains("in use by another run of setup"), "{words}");
