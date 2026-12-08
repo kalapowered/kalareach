@@ -413,9 +413,9 @@ fn block() -> String {
     .expect("a block for the program's folder")
 }
 
-/// the removers run in the order the design gives: the sessions, the login item and
-/// the service definition while the daemon runs, lingering, the daemon, the shell entry, the search
-/// path block and the terminal profile.
+/// the removers run in the order the design gives: the sessions, the agents' hook entries, the
+/// login item and the service definition while the daemon runs, lingering, the daemon, the shell
+/// entry, the search path block and the terminal profile.
 #[test]
 fn the_removers_run_in_the_order_of_the_design() {
     let names: Vec<&str> = Remover::ORDER
@@ -426,6 +426,7 @@ fn the_removers_run_in_the_order_of_the_design() {
         names,
         [
             "sessions",
+            "agents' hook entries",
             "login item",
             "service definition",
             "lingering",
@@ -1144,6 +1145,93 @@ async fn live_sessions_stop_the_removal_unless_the_person_asked_to_end_them() {
     assert!(
         calls.iter().all(|call| reads.contains(call)),
         "a service manager call that is no read of the two that are listed: {calls:?}"
+    );
+}
+
+/// the agents' hook entries go through the daemon, by the record of the installation that wrote
+/// them, and what a person wrote beside them stays. Where the daemon does not run the step leaves
+/// the entries as they were and names the command that takes them out later; with the daemon
+/// running again the same command takes them out.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_agents_hook_entries_go_by_their_record_and_stay_where_the_daemon_does_not_run() {
+    // The daemon of this case loads each worker's job into the account's own launchd on a Mac,
+    // unless the run asked for that: begin with the stand-down.
+    if kr_ipc::testing::account_launchd::stands_down("the daemon start") {
+        return;
+    }
+    let mut world = World::new();
+    let controller = world.host.store.stable(Program::Controller);
+    let search = world.tools.folder.clone();
+    // A hook of the person's own is in the agent's settings before anything is installed.
+    let settings = world.home.join(".claude/settings.json");
+    let own = "{\n  \"hooks\": {\n    \"Stop\": [\n      {\"hooks\": [{\"type\": \"command\", \"command\": \"their-hook\"}]}\n    ]\n  }\n}\n";
+    std::fs::create_dir_all(settings.parent().expect("the agent's folder"))
+        .expect("the agent's folder");
+    std::fs::write(&settings, own).expect("the person's settings");
+    world
+        .host
+        .start_daemon_with(&controller, &[("PATH", search.as_os_str())], &[])
+        .await;
+    let installed = world.run(
+        &world.installed_kr(),
+        &[
+            "skill",
+            "install",
+            "--agent",
+            "claude-code",
+            "--scope",
+            "user",
+        ],
+    );
+    assert!(installed.status.success(), "{}", text(&installed));
+    let written = std::fs::read_to_string(&settings).expect("the settings");
+    assert!(
+        written.contains("agent hook") && written.contains("their-hook"),
+        "the installation wrote its hook element beside the person's: {written}"
+    );
+
+    // Without --yes the command lists the step, for the agent whose record stands.
+    let plan = world.run(&world.installed_kr(), &["host", "uninstall"]);
+    assert!(plan.status.success(), "{}", text(&plan));
+    assert!(
+        text(&plan).contains("agents' hook entries: what kr installed for claude-code"),
+        "{}",
+        text(&plan)
+    );
+
+    // No daemon runs: the step stays as it was, says the command, and the run goes on.
+    assert!(
+        world.host.stop_the_daemon().await,
+        "the case's daemon stopped"
+    );
+    let refused = world.run(&world.installed_kr(), &["host", "uninstall", "--yes"]);
+    assert!(!refused.status.success(), "{}", text(&refused));
+    assert!(
+        text(&refused).contains("kr skill remove --agent claude-code --scope user"),
+        "{}",
+        text(&refused)
+    );
+    assert_eq!(
+        std::fs::read_to_string(&settings).expect("the settings"),
+        written,
+        "the settings are as they were"
+    );
+
+    // The daemon runs again: the same command takes the entries out and leaves the person's.
+    world
+        .host
+        .start_daemon_with(&controller, &[("PATH", search.as_os_str())], &[])
+        .await;
+    let removed = world.run(&world.installed_kr(), &["host", "uninstall", "--yes"]);
+    assert!(removed.status.success(), "{}", text(&removed));
+    let left = std::fs::read_to_string(&settings).expect("the settings");
+    assert!(
+        left.contains("their-hook") && !left.contains("agent hook"),
+        "only the person's hook is left: {left}"
+    );
+    assert!(
+        !world.home.join(".claude/skills/kalareach-contact").exists(),
+        "the skill goes with its record"
     );
 }
 

@@ -3,15 +3,16 @@
 //! them, which a person runs.
 //!
 //! Uninstall replays records. Each remover works from the record of the integration it undoes (the
-//! login item's, the service definition's, setup's, the shell entries', the terminal profile's),
+//! agents' installation's, the login item's, the service definition's, setup's, the shell entries',
+//! the terminal profile's),
 //! takes out what that record says kr wrote and keeps what a person changed since, and names every
 //! file it leaves. A path outside the recorded installation is refused, and so is a link that
 //! would redirect a removal. Without `--yes` the command shows its plan and changes nothing.
 //!
 //! The removers run in the order of [`Remover::ORDER`]: the sessions end first (only where the
-//! person asked), the login item and the service definition go by their records while the daemon
-//! still runs, the daemon stops, and then the shell entry, the search path block and the terminal
-//! profile go.
+//! person asked), the agents' hook entries, the login item and the service definition go by their
+//! records while the daemon still runs, the daemon stops, and then the shell entry, the search path
+//! block and the terminal profile go.
 
 #[cfg(unix)]
 mod path_block;
@@ -41,6 +42,9 @@ use crate::report::Completion;
 pub enum Remover {
     /// The live sessions, which end only where the person asked.
     Sessions,
+    /// The agents' hook entries, with the skill and the tool server entry that the same record
+    /// names, taken out through the daemon.
+    AgentHooks,
     /// The login item.
     LoginItem,
     /// The service definition and the boot start it carries.
@@ -58,11 +62,11 @@ pub enum Remover {
 }
 
 impl Remover {
-    /// Every remover, in the order they run. The agents' hook entries join here, between the
-    /// sessions and the login item, while the daemon still runs: one line in this list and one
-    /// arm where the removers are carried out.
-    pub const ORDER: [Self; 8] = [
+    /// Every remover, in the order they run. The agents' hook entries go while the daemon still
+    /// runs, because the daemon's installer holds their record.
+    pub const ORDER: [Self; 9] = [
         Self::Sessions,
+        Self::AgentHooks,
         Self::LoginItem,
         Self::ServiceDefinition,
         Self::Lingering,
@@ -77,6 +81,7 @@ impl Remover {
     pub const fn name(self) -> &'static str {
         match self {
             Self::Sessions => "sessions",
+            Self::AgentHooks => "agents' hook entries",
             Self::LoginItem => "login item",
             Self::ServiceDefinition => "service definition",
             Self::Lingering => "lingering",

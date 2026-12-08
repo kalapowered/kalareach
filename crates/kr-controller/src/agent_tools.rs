@@ -1797,6 +1797,24 @@ pub fn holds_installation_action(
         .map_err(storage)
 }
 
+/// Whether this environment holds the record of a user-scope installation for `agent`, whether
+/// the installation finished or stopped half way.
+///
+/// The record is a file of its own, looked for without the lock an installation holds. Where the
+/// place cannot be looked at the answer is yes, so that the removal itself says what is wrong.
+#[must_use]
+pub fn holds_user_installation(state_dir: &Path, agent: AgentTarget) -> bool {
+    let params = AgentToolsParams {
+        agent,
+        scope: kr_protocol::skill::InstallScope::User,
+        project_dir: Nullable::null(),
+    };
+    Installer::new(PathBuf::new(), state_dir.join("agent-tools"), String::new())
+        .record_path(&params)
+        .try_exists()
+        .unwrap_or(true)
+}
+
 /// Reads a retained result back from its hexadecimal encoding.
 fn decode_result(text: &str) -> Result<kr_protocol::envelope::ParamsValue> {
     let bytes = unhex(text).ok_or_else(|| {

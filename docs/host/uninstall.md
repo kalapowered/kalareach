@@ -12,8 +12,8 @@ remove them: you run those. Without `--yes` it shows its plan and changes nothin
 - It deletes no folder and no file of your data and of the programs. It prints a command for each,
   and you run it.
 - It removes only what a record says kr wrote, and keeps what a person changed since. Each remover
-  replays the record of the integration it undoes: the login item's, the service definition's, the
-  shell entries', the terminal profile's and setup's.
+  replays the record of the integration it undoes: the agents' installation's, the login item's, the
+  service definition's, the shell entries', the terminal profile's and setup's.
 - It checks a record before it hands it to a remover. A login item's or a service definition's file
   has to stand in this account's own folder for such files, with the name the product gives it; a
   shell's startup file and a terminal profile's file have to stand inside your home folder, and a
@@ -33,13 +33,14 @@ remove them: you run those. Without `--yes` it shows its plan and changes nothin
 | Step | What it does | How |
 | --- | --- | --- |
 | 1 | The live sessions | Only with `--end-sessions`: each is closed with `kr close`, under this host's own roots. Without it, a live session stops the command before anything is removed. |
-| 2 | The login item | By its record: `kr host login-item remove`. |
-| 3 | The service definition | By its record, with the boot start it carries. The service manager's own job is not asked to do anything. |
-| 4 | Lingering | Offered, never taken without a yes: `kr host linger --disable`, which acts only where the host's own record says that it turned lingering on. |
-| 5 | The control daemon | `kr host stop`. Afterwards the sessions are read again: none may still run. |
-| 6 | The shell entries | By the record `kr shell install` keeps: `kr shell remove`. |
-| 7 | The search path block | The block that setup writes for the folder this `kr` runs from, in each startup file that setup's record names. A file whose block is not that block, changed by hand or written for another folder, stays as it is, and the line says so. The files' other lines stay, and so do the files. |
-| 8 | The terminal profiles | By their record: `kr host terminal-profile remove`. |
+| 2 | The agents' hook entries | For each agent whose user-scope installation this host records, through the running daemon, as `kr skill remove --agent <agent> --scope user` does: the hook elements that the record names, and the skill and the tool server entry with them. An element that you wrote or changed stays, and the line says so. If the daemon does not run, the step stays as it was and the line gives the command. |
+| 3 | The login item | By its record: `kr host login-item remove`. |
+| 4 | The service definition | By its record, with the boot start it carries. The service manager's own job is not asked to do anything. |
+| 5 | Lingering | Offered, never taken without a yes: `kr host linger --disable`, which acts only where the host's own record says that it turned lingering on. |
+| 6 | The control daemon | `kr host stop`. Afterwards the sessions are read again: none may still run. |
+| 7 | The shell entries | By the record `kr shell install` keeps: `kr shell remove`. |
+| 8 | The search path block | The block that setup writes for the folder this `kr` runs from, in each startup file that setup's record names. A file whose block is not that block, changed by hand or written for another folder, stays as it is, and the line says so. The files' other lines stay, and so do the files. |
+| 9 | The terminal profiles | By their record: `kr host terminal-profile remove`. |
 
 Each step says at once what went and what stays. A step that is refused (the terminal profile while
 that terminal program runs, a login item that the system holds) is a line that begins `Stays`, with
@@ -64,7 +65,6 @@ The command lists, after the steps:
   profiles). Each item has one `rm -rf -- '...'` line. The data of another environment that the
   store records is listed as its own.
 - The keys in the system's key store.
-- The agents' hook entries.
 
 A line is printed only for a path that a shell reads as one name: its characters are letters,
 digits, `/ . _ - + @ , : =` and the plain space; it is absolute, has no `.` or `..` and no trailing
@@ -82,7 +82,6 @@ by name, because the key store has no call that lists them.
 
 Other things stay too, and the command cannot print a command for them: metadata that the system
 keeps for a login item or a unit and that only the system's own tools remove; lingering, where you
-declined to turn it off (`kr host linger --disable` turns it off); and the agents' hook entries.
-This version does not remove the agents' hook entries. The KalaReach entries in your agents' own
-settings files stay, and they call a program inside the store. Remove those entries before you
-remove the programs.
+declined to turn it off (`kr host linger --disable` turns it off); and an agent's hook element that
+you wrote or changed, which step 2 leaves where it is. Such an element calls a program inside the
+store, so remove it before you remove the programs.
