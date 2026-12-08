@@ -1146,11 +1146,29 @@ test.describe('the pill for a new invitation', () => {
         await withPill(page, { depth })
         const main = page.locator('.m-main')
         const pill = page.getByRole('button', { name: '1 new invitation' })
-        const before = await main.evaluate((element) => element.scrollTop)
+        // The figures of the inbox's scroll, with their fractions: where the inbox ends at a fraction of a pixel,
+        // the scroll can be a pixel apart in two readings of the same place. One line prints them before and after.
+        const figures = () =>
+          main.evaluate((element) => {
+            const box = element.getBoundingClientRect()
+            const last = element.lastElementChild?.getBoundingClientRect()
+            return {
+              scrollTop: element.scrollTop,
+              scrollHeight: element.scrollHeight,
+              clientHeight: element.clientHeight,
+              boxHeight: box.height,
+              contentEnd: last === undefined ? null : last.bottom - box.top + element.scrollTop
+            }
+          })
+        const first = await figures()
         await pill.focus()
         await drawn(page)
         await expect(pill).toBeFocused()
-        expect(await main.evaluate((element) => element.scrollTop), 'where the inbox is scrolled to').toBe(before)
+        const second = await figures()
+        console.log(
+          `PILL-SCROLL ${test.info().project.name}, ${where}, ${size.name}: before ${JSON.stringify(first)}, after ${JSON.stringify(second)}`
+        )
+        expect(second.scrollTop, 'where the inbox is scrolled to').toBe(first.scrollTop)
       })
     }
   }
