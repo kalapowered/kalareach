@@ -1196,6 +1196,10 @@
   width: auto;
   max-width: none;
   max-block-size: calc(var(--toast-place) * 0.4);
+  /* Its words are the shell's own, set as the bars' words are: they follow the text size up to the
+     chrome's cap (18 px) and stay there, so that a notice of a few words keeps to a few lines in its
+     two fifths of the place at the largest text, and a longer one scrolls in its box. */
+  font-size: calc(var(--chrome-unit) * 0.75);
   /* It comes up from the bottom edge a short way, and goes back the way it came: only the
      transform and the opacity move. The shell's own message is the only one that leaves by a motion;
      a message in a sheet keeps the sheet's form. */
@@ -1227,12 +1231,6 @@
       calc(100dvh - var(--topbar-room, 0px) - var(--toast-bottom) - var(--toast-controls) - 24px - var(--gap-3))
     )
   );
-}
-
-/* A tighter measure than the toast's own keeps a notice of a few short words whole in its box at the
-   largest text, where each line is tall. */
-.m-shell > .toast .toast-main {
-  line-height: 1.25;
 }
 
 @media (prefers-reduced-motion: reduce) {
