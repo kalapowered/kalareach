@@ -409,6 +409,18 @@ li:has(> .nu-line) {
   initial-value: 0px;
 }
 
+@property --nu-room {
+  syntax: '<length>';
+  inherits: true;
+  initial-value: 0px;
+}
+
+@property --nu-tight-room {
+  syntax: '<length>';
+  inherits: true;
+  initial-value: 0px;
+}
+
 /*
  * Above a software keyboard the sheet rests on the keyboard's top edge, by the measure the phone
  * keeps (`--keyboard`, less what the platform has panned the page by), and is no taller than what is
@@ -437,6 +449,14 @@ li:has(> .nu-line) {
   --nu-short-room: 420px;
   /* What is left of the screen for the sheet: the foot's share is measured against it. */
   --nu-room: min(var(--nu-calm), calc(100dvh - var(--nu-lift) - var(--safe-top, 0px) - var(--gap-3)));
+  /* The foot's lower padding has two values. The first is the foot's own, at rest and above a keyboard
+     wherever the room allows it. The second is the keyboard form's, smaller, and applies only while a
+     keyboard is up and the room above it is under the tight room: the text's one line (the body's floor)
+     and 220 points, which are the head's one row and the grabber above it, the body's padding around its
+     line, and "Send answer" with the foot's whole padding. Nothing else gives the foot's padding up. */
+  --nu-foot-end: 17px;
+  --nu-foot-end-tight: 4px;
+  --nu-tight-room: calc(var(--nu-line) + 220px);
   /* Every answer of the foot, the pair and the others and the one that sends a question, takes this
      one size, which grows with the person's setting only up to one and a half times the base size,
      the cap that the safety sentence above them has. The body keeps the person's whole size. */
@@ -522,7 +542,12 @@ li:has(> .nu-line) {
   min-block-size: 0;
   max-block-size: calc(var(--nu-room) / 2);
   /* The rows' own top padding (below) brings the first row to 17 pixels under the foot's edge. */
-  padding: 13px 24px 17px;
+  padding: 13px 24px var(--nu-foot-end);
+}
+
+/* The keyboard form's lower padding, where the room above the keyboard is under the tight room. */
+.sheet:has(.nu-sheet[data-keyboard='up'][data-room='tight']) .nu-foot {
+  padding-block-end: var(--nu-foot-end-tight);
 }
 
 /* The rows scroll inside what is left of the foot's half. With the keyboard up they are nothing, and

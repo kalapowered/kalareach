@@ -166,29 +166,40 @@ function useKeyboardUp(): boolean {
   return up
 }
 
+/** Whether the room is too low for the sheet's ordinary form: see `useDeclaredRoom`. */
+function roomIsShort(style: CSSStyleDeclaration): boolean {
+  const room = Number.parseFloat(style.getPropertyValue('--nu-calm')) || 0
+  const line = Number.parseFloat(style.getPropertyValue('--nu-line')) || 0
+  const lines = Number.parseFloat(style.getPropertyValue('--nu-short-lines')) || 0
+  const least = Number.parseFloat(style.getPropertyValue('--nu-short-room')) || 0
+  return room > 0 && line > 0 && (room < lines * line || room < least)
+}
+
+/** Whether the room above a keyboard is under what the sheet's parts need with the foot's own padding. */
+function roomIsTight(style: CSSStyleDeclaration): boolean {
+  const room = Number.parseFloat(style.getPropertyValue('--nu-room')) || 0
+  const least = Number.parseFloat(style.getPropertyValue('--nu-tight-room')) || 0
+  return room > 0 && least > 0 && room < least
+}
+
 /**
- * Whether the room is too low for the sheet's ordinary form: the room that the screen leaves it with
- * no keyboard is under so many lines of the text, or under so many points at any text size. The style
- * file declares the four values (the room, the text's line, the number of lines and the least room)
- * as lengths and a number, so each reads as a resolved number of pixels; nothing of what is drawn is
- * measured. The answer follows a turn of the phone and a change of the
- * window (the window's and the visual viewport's resizes), a change of the text size (the document's
- * style, where the system's scale is written, and the sheet's own size, which a change of the
- * browser's own text size moves).
+ * A state of the sheet that its style file decides from lengths that it declares: `decide` reads them
+ * as resolved numbers of pixels (each is a registered length or number), and nothing of what is drawn
+ * is measured. The short form's room is under so many lines of the text, or under so many points at
+ * any text size; the keyboard's tight form is a room above the keyboard under the text's line and a
+ * declared fixed part. The answer follows a turn of the phone and a change of the window (the window's
+ * and the visual viewport's resizes), a change of the text size (the document's style, where the
+ * system's scale and the keyboard's measure are written, and the sheet's own size, which a change of
+ * the browser's own text size moves).
  */
-function useRoomShort(host: RefObject<HTMLElement | null>): boolean {
-  const [short, setShort] = useState(false)
+function useDeclaredRoom(host: RefObject<HTMLElement | null>, decide: (style: CSSStyleDeclaration) => boolean): boolean {
+  const [decided, setDecided] = useState(false)
   useEffect(() => {
     const element = host.current
     if (element === null) return
     const sheet = element.closest<HTMLElement>('.sheet')
     const read = () => {
-      const style = getComputedStyle(element)
-      const room = Number.parseFloat(style.getPropertyValue('--nu-calm')) || 0
-      const line = Number.parseFloat(style.getPropertyValue('--nu-line')) || 0
-      const lines = Number.parseFloat(style.getPropertyValue('--nu-short-lines')) || 0
-      const least = Number.parseFloat(style.getPropertyValue('--nu-short-room')) || 0
-      setShort(room > 0 && line > 0 && (room < lines * line || room < least))
+      setDecided(decide(getComputedStyle(element)))
     }
     read()
     window.addEventListener('resize', read)
@@ -203,8 +214,8 @@ function useRoomShort(host: RefObject<HTMLElement | null>): boolean {
       root.disconnect()
       resized?.disconnect()
     }
-  }, [host])
-  return short
+  }, [host, decide])
+  return decided
 }
 
 /** The sheet for one waiting item, shut while there is none. */
@@ -396,14 +407,19 @@ function Request({
   // The sheet has two forms. The short one has two causes: the keyboard, which is an explicit state of
   // a question's sheet and never of an approval's, and a room too low for the ordinary form.
   const keyboardUp = useKeyboardUp() && !asksApproval
-  const roomShort = useRoomShort(body)
+  const roomShort = useDeclaredRoom(body, roomIsShort)
   const short = keyboardUp || roomShort
+  // Above a keyboard the foot gives up part of its lower padding where the room is too low for the
+  // body's line, the head's one row and the foot with its whole padding: the style file declares both
+  // paddings and the room's measure.
+  const roomTight = useDeclaredRoom(body, roomIsTight)
+  const tight = keyboardUp && roomTight
   // The answers of the foot take a press only after they have stood still: from the open, from each
   // request that is drawn (see `stood`), and from each change of the sheet's form.
   const { settled, takes, restart } = useSettling()
   useLayoutEffect(() => {
     restart()
-  }, [held, short, restart])
+  }, [held, short, tight, restart])
   // In the short form the foot is the one scroller and the answer that commits stands last in it: where
   // such an answer stands, the foot is at its end when the answers are drawn or the form changes, so the
   // sentence and the answer are in view together and the other answers are reached by scrolling up.
@@ -569,6 +585,7 @@ function Request({
       data-testid="needs-you-sheet"
       data-form={short ? 'short' : undefined}
       data-keyboard={keyboardUp ? 'up' : undefined}
+      data-room={tight ? 'tight' : undefined}
       data-settled={String(settled)}
       ref={body}
     >

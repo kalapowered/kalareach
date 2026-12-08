@@ -222,8 +222,18 @@ const questionLooks = (page: Page) =>
     const lineHeight = Number.parseFloat(style.lineHeight) || Number.parseFloat(style.fontSize) * 1.2
     const send = need('[data-testid="question-send"]')
     const close = need('[data-sheet-close]')
+    const foot = need('[data-testid="needs-you-foot"]')
+    const footStyle = getComputedStyle(foot)
     return {
       state: need('[data-testid="needs-you-sheet"]').getAttribute('data-keyboard'),
+      // The foot's lower padding: the one it has, and the two values that the style file declares.
+      room: need('[data-testid="needs-you-sheet"]').getAttribute('data-room'),
+      foot: {
+        end: Number.parseFloat(footStyle.paddingBottom),
+        first: Number.parseFloat(footStyle.getPropertyValue('--nu-foot-end')),
+        tight: Number.parseFloat(footStyle.getPropertyValue('--nu-foot-end-tight')),
+        unseen: foot.scrollHeight - foot.clientHeight
+      },
       form: need('[data-testid="needs-you-sheet"]').getAttribute('data-form') ?? 'ordinary',
       sheet: box(sheet),
       header: box(need('.sheet > .dialog-header')),
@@ -281,6 +291,10 @@ for (const scale of [1, 1.5, LARGEST]) {
       }, height)
     await setKeyboard(keyboard)
     await expect(page.getByTestId('needs-you-sheet')).toHaveAttribute('data-keyboard', 'up')
+    // The room above the keyboard is under the tight room at the largest text only (the style file's
+    // own measure: the text's line and a fixed part), and the foot's lower padding is then its second.
+    const tightHere = scale === LARGEST
+    if (tightHere) await expect(page.getByTestId('needs-you-sheet')).toHaveAttribute('data-room', 'tight')
     await field.focus()
     // The caret's line is brought into the body's box once the engine has made its own scroll.
     // The poll gives 'whole', or the boxes that stand when it gives up, so that a failure prints them.
@@ -307,7 +321,8 @@ for (const scale of [1, 1.5, LARGEST]) {
       path: screenshotPath(`needs-you-question-keyboard-${String(Math.round(scale * 100))}-light-${info.project.name}`)
     })
     const numbers = JSON.stringify({
-      form: [resting.form, up.form],
+      form: [resting.form, up.form, up.room],
+      padding: [resting.foot.end, up.foot.end, resting.foot.first, resting.foot.tight, up.foot.unseen],
       sheet: [up.sheet.top, up.sheet.bottom],
       header: [up.header.top, up.header.height],
       close: [up.close.top, up.close.height],
@@ -339,10 +354,26 @@ for (const scale of [1, 1.5, LARGEST]) {
     expect(up.heading.text, 'the heading keeps its whole text').toBe(resting.heading.text)
     expect(up.heading.named, "the heading is still the sheet's name").toBe(true)
     expect(within(up.line, up.body), `the caret's line lies inside the body's visible box ${numbers}`).toBe(true)
-    // 'Send answer' keeps its place from the sheet's lower edge through both changes.
+    // The foot's lower padding has two values that the style file declares: the first at rest and above
+    // the keyboard where the room allows it, the second, smaller, only where the room above the keyboard
+    // is under the tight room. Each form is held to its own, and the foot gives up nothing else.
+    expect(resting.foot.first, `the style file declares the foot's lower padding ${numbers}`).toBeGreaterThan(0)
+    expect(resting.foot.tight, `the style file declares a smaller one for the keyboard ${numbers}`).toBeGreaterThan(0)
+    expect(resting.foot.tight, `the keyboard form's padding is the smaller ${numbers}`).toBeLessThan(resting.foot.first)
+    expect(resting.room, 'no keyboard, no tight form').toBeNull()
+    expect(resting.foot.end, `at rest the foot has the first padding ${numbers}`).toBeCloseTo(resting.foot.first, 0)
+    expect(up.room, `the tight form holds above the keyboard at the largest text only ${numbers}`).toBe(
+      tightHere ? 'tight' : null
+    )
+    const own = tightHere ? up.foot.tight : up.foot.first
+    expect(up.foot.end, `above the keyboard the foot has the padding of its own form ${numbers}`).toBeCloseTo(own, 0)
+    expect(up.foot.unseen, `the foot holds its content whole above the keyboard ${numbers}`).toBeLessThanOrEqual(0.5)
+    // 'Send answer' stands that padding above what stands under the foot (as it does at rest), so with
+    // the first padding it keeps its place from the sheet's lower edge through both changes.
     const fromEdge = (now: QuestionLooks): number => now.sheet.bottom - now.send.bottom
-    expect(fromEdge(up), 'Send answer keeps its place at the lower edge with the keyboard up').toBeCloseTo(
-      fromEdge(resting),
+    const under = fromEdge(resting) - resting.foot.first
+    expect(fromEdge(up), `Send answer stands its form's padding above the sheet's lower edge ${numbers}`).toBeCloseTo(
+      under + own,
       0
     )
 
