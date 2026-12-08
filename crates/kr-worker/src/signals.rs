@@ -1390,14 +1390,19 @@ mod tests {
     #[test]
     fn a_record_ends_after_a_day_even_when_the_foreground_cannot_be_read() {
         let rig = Rig::new();
-        let _ = rig.apply(AT, 1, AgentSignalState::Blocked, Some(7));
+        assert_eq!(
+            rig.apply(AT, 1, AgentSignalState::Blocked, Some(7)),
+            [AgentSignalChange::Waiting],
+            "the first wait of a record is announced at once"
+        );
         rig.at(AT + RECORD_LIFE_MS - 1);
         assert!(!rig.agents.sweep(Look::Unreadable));
         rig.at(AT + RECORD_LIFE_MS);
         assert!(rig.agents.sweep(Look::Unreadable));
         assert_eq!(
             rig.drain(),
-            [AgentSignalChange::Waiting, AgentSignalChange::Ended]
+            [AgentSignalChange::Ended],
+            "the record's end is the one row left"
         );
         assert_eq!(rig.records(), 0);
     }
