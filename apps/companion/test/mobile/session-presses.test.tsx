@@ -754,22 +754,24 @@ describe("the phone's long press on Send", () => {
     const log = logged()
     render(<Bare empty={false} log={log} />)
     const send = screen.getByRole('button', { name: 'Send' })
-    expect(send).not.toHaveAttribute('data-armed')
+    expect(send).not.toHaveAttribute('data-long-press-reached')
     fireEvent.pointerDown(send, ON)
     act(() => {
       vi.advanceTimersByTime(LONG_PRESS_MS - 50)
     })
-    expect(send).not.toHaveAttribute('data-armed')
+    expect(send).not.toHaveAttribute('data-long-press-reached')
     act(() => {
       vi.advanceTimersByTime(100)
     })
-    expect(send).toHaveAttribute('data-armed', 'true')
+    expect(send).toHaveAttribute('data-long-press-reached', 'true')
+    // Not the two-press state, which the look draws in the danger colours: the next press here commits nothing.
+    expect(send).not.toHaveAttribute('data-armed')
     // The mark is for the eye alone: nothing opened and nothing was sent while the finger is down.
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(log.sent).toEqual([])
     // It goes at the release, where the sheet opens.
     fireEvent.pointerUp(send, ON)
-    expect(send).not.toHaveAttribute('data-armed')
+    expect(send).not.toHaveAttribute('data-long-press-reached')
     expect(screen.queryByRole('dialog', MORE)).not.toBeNull()
   })
 
@@ -779,9 +781,9 @@ describe("the phone's long press on Send", () => {
     render(<Bare empty={false} log={log} />)
     const send = screen.getByRole('button', { name: 'Send' })
     holdLong(send)
-    expect(send).toHaveAttribute('data-armed', 'true')
+    expect(send).toHaveAttribute('data-long-press-reached', 'true')
     fireEvent.pointerCancel(send, ON)
-    expect(send).not.toHaveAttribute('data-armed')
+    expect(send).not.toHaveAttribute('data-long-press-reached')
 
     // A lift before the time is a tap, and the control never showed a mark.
     fireEvent.pointerDown(send, ON)
@@ -792,7 +794,7 @@ describe("the phone's long press on Send", () => {
     act(() => {
       vi.advanceTimersByTime(200)
     })
-    expect(send).not.toHaveAttribute('data-armed')
+    expect(send).not.toHaveAttribute('data-long-press-reached')
   })
 
   it('shows no mark where nothing stands behind Send, and none once the control has left the place', () => {
@@ -800,7 +802,7 @@ describe("the phone's long press on Send", () => {
     const log = logged()
     const view = render(<Bare empty={false} log={log} choices={false} />)
     holdLong(screen.getByRole('button', { name: 'Send' }))
-    expect(screen.getByRole('button', { name: 'Send' })).not.toHaveAttribute('data-armed')
+    expect(screen.getByRole('button', { name: 'Send' })).not.toHaveAttribute('data-long-press-reached')
     fireEvent.pointerCancel(screen.getByRole('button', { name: 'Send' }), ON)
 
     view.rerender(<Bare empty={false} log={log} />)
@@ -808,12 +810,12 @@ describe("the phone's long press on Send", () => {
       vi.advanceTimersByTime(2000)
     })
     holdLong(screen.getByRole('button', { name: 'Send' }))
-    expect(screen.getByRole('button', { name: 'Send' })).toHaveAttribute('data-armed', 'true')
+    expect(screen.getByRole('button', { name: 'Send' })).toHaveAttribute('data-long-press-reached', 'true')
     // The host's answer empties the field under the finger, Stop takes the place, and Send comes back.
     view.rerender(<Bare empty log={log} />)
-    expect(screen.getByRole('button', { name: 'Stop' })).not.toHaveAttribute('data-armed')
+    expect(screen.getByRole('button', { name: 'Stop' })).not.toHaveAttribute('data-long-press-reached')
     view.rerender(<Bare empty={false} log={log} />)
-    expect(screen.getByRole('button', { name: 'Send' })).not.toHaveAttribute('data-armed')
+    expect(screen.getByRole('button', { name: 'Send' })).not.toHaveAttribute('data-long-press-reached')
   })
 
   it('cancels a press whose choices are gone at the release: no sheet, no tap, nothing sent', () => {

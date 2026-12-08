@@ -408,10 +408,11 @@
 
 /*
  * A long press whose time has been reached: the choices open at the release, and the control shows it with
- * the ring of the focus in the accent colour. The pressed size is the control's own and stays; nothing moves
- * or fades, so it reads the same under reduced motion.
+ * the ring of the focus in the accent colour alone: the fill, the words and the border stay Send's own, since
+ * the look's danger colours say that the next press commits. The pressed size is the control's own and stays;
+ * nothing moves or fades, so it reads the same under reduced motion.
  */
-.ms-send-button[data-armed] {
+.ms-send-button[data-long-press-reached] {
   outline: 3px solid var(--accent);
   outline-offset: 2px;
 }
