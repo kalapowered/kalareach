@@ -288,6 +288,12 @@ describe('the answers of an approval on the phone', () => {
     expect(shown.marks).toEqual(PAIR_MARKS)
   })
 
+  it('keeps the strong look when the source and the heading hold a tab, a line feed and a carriage return', async () => {
+    const white = '\t\n\r'
+    await openApproval(host({ source: sourceOf(`{"command":"ls${white}build"}`), summary: `ls${white}build` }).port)
+    expect(drawn().marks, 'white space is drawn as it is sent: the answers keep the table’s look').toEqual(PAIR_MARKS)
+  })
+
   it.each(IDS)('sends exactly the identifier of the answer %s when it is pressed', async (id) => {
     const world = host()
     const approval = await openApproval(world.port)
@@ -340,8 +346,28 @@ describe('the answers of an approval on the phone', () => {
       scene: { source: sourceOf(`{"command":"ls${String.fromCodePoint(0x7f)}build"}`) }
     },
     {
+      name: 'the source holds a line separator',
+      scene: { source: sourceOf(`{"command":"ls${String.fromCodePoint(0x2028)}build"}`) }
+    },
+    {
+      name: 'the source holds a control character below the space',
+      scene: { source: sourceOf(`{"command":"ls${String.fromCodePoint(0x01)}build"}`) }
+    },
+    {
+      name: 'the source holds a variation selector after a letter',
+      scene: { source: sourceOf(`{"command":"l${String.fromCodePoint(0xfe0f)}s build"}`) }
+    },
+    {
+      name: 'the source holds a Hangul filler',
+      scene: { source: sourceOf(`{"command":"ls${String.fromCodePoint(0x3164)}build"}`) }
+    },
+    {
       name: 'the heading holds a right-to-left override',
       scene: { summary: `ls ${String.fromCodePoint(0x202e)}gpj.txt` }
+    },
+    {
+      name: 'the heading holds a line separator',
+      scene: { summary: `ls${String.fromCodePoint(0x2028)}build` }
     }
   ]
 
