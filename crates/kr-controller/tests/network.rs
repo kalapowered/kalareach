@@ -5564,10 +5564,11 @@ async fn a_device_that_may_not_type_cannot_make_the_host_start_a_program() {
         error.message.contains("right to type in terminals"),
         "{error:?}"
     );
-    assert!(!marker.exists(), "the program the device named ran");
-
+    // A launch that went on after the answer would write the marker within the bound.
+    let ran = marker_appears(&marker).await;
     session.close();
     daemon.stop().await;
+    assert!(!ran, "the program the device named ran");
 }
 
 /// The control: a device that may type names the same program, and the host starts it.
@@ -5626,10 +5627,10 @@ async fn a_device_that_may_not_type_makes_the_host_start_its_own_shell() {
         .expect("a device that may create sessions names no shell");
 
     close_session(&mut local, &host, made.session.session_id).await;
-    assert!(
-        Path::new(&made.session.shell_path).is_absolute(),
-        "the session reports the host's own shell: {:?}",
-        made.session.shell_path
+    assert_eq!(
+        made.session.shell_path,
+        kr_worker::default_shell::resolve(None),
+        "the session starts the shell this host resolves when a request names none"
     );
 
     session.close();

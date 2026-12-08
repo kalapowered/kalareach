@@ -15,10 +15,12 @@
 
 mod net_support;
 
+use kr_controller::service::net::devices::DeviceRecord;
 use kr_crypto::keys::DeviceKeys;
-use kr_protocol::envelope::ActionTarget;
+use kr_protocol::envelope::{ActionTarget, ParamsValue};
 use kr_protocol::error::{ErrorCode, ProtocolError};
 use kr_protocol::grant::SessionSelector;
+use kr_protocol::hostinfo::configuration::Change;
 use kr_protocol::ids::{ActionId, SessionId};
 use kr_protocol::method::Method;
 use kr_protocol::pairing::ProposedGrant;
@@ -47,7 +49,8 @@ struct World {
     device: RawDevice,
     /// The program a create names: a path in the case's own folder, which this host never starts.
     program: String,
-    _paired: Device,
+    paired: Device,
+    record: DeviceRecord,
     // Declared last: the directory is removed after every field above has let go of its files.
     _scratch: kr_ipc::testing::PrivateTempDir,
 }
@@ -59,6 +62,12 @@ impl World {
 
     /// Starts the host and pairs a device with the grant given.
     async fn start_granted(proposed: ProposedGrant) -> Self {
+        Self::start_ceilinged(proposed, None).await
+    }
+
+    /// Starts the host, pairs a device with the grant given, and, when `ceiling` is given, has the
+    /// host's configuration keep paired devices to those rights before the device connects.
+    async fn start_ceilinged(proposed: ProposedGrant, ceiling: Option<&[ActionRight]>) -> Self {
         let scratch = kr_ipc::testing::PrivateTempDir::create();
         let home = scratch.path().join("marge");
         std::fs::create_dir_all(&home).expect("a home directory");
@@ -67,6 +76,9 @@ impl World {
         let host = Host::start_under(&owner, &home).await;
         let paired = Device::create().await;
         let record = pair_with(&host, &paired, &owner, proposed).await;
+        if let Some(ceiling) = ceiling {
+            keep_devices_to(&host, ceiling).await;
+        }
         let device = RawDevice::connect(&host, &paired, &record).await;
         let workers = host.workers_dir();
         std::fs::remove_dir_all(&workers).expect("the directory is there to remove");
@@ -75,9 +87,16 @@ impl World {
             host,
             device,
             program,
-            _paired: paired,
+            paired,
+            record,
             _scratch: scratch,
         }
+    }
+
+    /// Has the device connect again, as it does after the host ended its connection.
+    async fn reconnect(&mut self) {
+        self.device.close();
+        self.device = RawDevice::connect(&self.host, &self.paired, &self.record).await;
     }
 
     /// The request a create carries, naming `shell` when there is one.
@@ -112,6 +131,23 @@ impl World {
         )
     }
 
+    /// Submits the create as [`Self::create`] does, and returns what the host answered with, or
+    /// `None` when it ended the connection instead of answering.
+    async fn try_create(
+        &self,
+        action: ActionId,
+        params: &SessionCreateParams,
+    ) -> Option<Result<ParamsValue, ProtocolError>> {
+        self.device
+            .try_mutate(
+                Method::SessionCreate,
+                action,
+                on_the_host(&self.host),
+                params,
+            )
+            .await
+    }
+
     /// How many sessions the host's registry holds a reservation for.
     fn reservations(&self) -> i64 {
         let registry = rusqlite::Connection::open_with_flags(
@@ -132,6 +168,19 @@ impl World {
 
 fn a_new_action() -> ActionId {
     ActionId::new(kr_ipc::new_uuid())
+}
+
+/// Has the host's configuration keep paired devices to `rights`, as the owner's ceiling does.
+async fn keep_devices_to(host: &Host, rights: &[ActionRight]) {
+    host.controller()
+        .apply_configuration(&Change::GrantRights(Some(
+            rights
+                .iter()
+                .map(|right| right.as_str().to_owned())
+                .collect(),
+        )))
+        .await
+        .expect("a ceiling this host accepts");
 }
 
 /// The gap: a device that may create sessions and may not type names a program for a session in the
@@ -317,6 +366,87 @@ async fn a_device_that_may_type_in_one_session_only_cannot_name_the_program_a_ne
         world.reservations(),
         1,
         "the refused create reserved no session of its own"
+    );
+
+    world.stop().await;
+}
+
+/// A grant that holds the right to type, under a ceiling that takes it away, holds it no more. The
+/// guard reads the rights the host decides the request under, which the configuration narrows, and
+/// not the rights the grant itself names.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_device_whose_ceiling_takes_typing_away_cannot_name_the_program_a_stock_session_starts() {
+    let world = World::start_ceilinged(proposal(WITH_TYPING), Some(WITHOUT_TYPING)).await;
+    let named = world.params(Some(&world.program), ShellMode::NativeCompat);
+
+    let refused = world.create(a_new_action(), &named).await;
+
+    assert_eq!(refused.code, ErrorCode::PermissionDenied, "{refused:?}");
+    assert!(refused.message.contains(THE_MISSING_RIGHT), "{refused:?}");
+    assert_eq!(
+        world.reservations(),
+        0,
+        "the refused create reserved a session"
+    );
+
+    world.stop().await;
+}
+
+/// The ceiling narrows between two requests of one device. A narrowing ends every connection the
+/// host admitted before it, so the second request on the connection is not served; the device that
+/// connects again is decided under the narrower ceiling, and its create that names a shell is
+/// refused. The first request, made while the device could type, went on to its reservation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_narrowing_between_two_creates_that_name_a_shell_refuses_the_second() {
+    let mut world = World::start(WITH_TYPING).await;
+    let named = world.params(Some(&world.program), ShellMode::NativeCompat);
+    let first = world.create(a_new_action(), &named).await;
+    assert_eq!(first.code, ErrorCode::ResourceUnavailable, "{first:?}");
+    keep_devices_to(&world.host, WITHOUT_TYPING).await;
+
+    let second = world.try_create(a_new_action(), &named).await;
+    assert!(
+        second.as_ref().is_none_or(Result::is_err),
+        "the connection admitted before the narrowing is served no create: {second:?}"
+    );
+    world.reconnect().await;
+    let third = world.create(a_new_action(), &named).await;
+
+    assert_eq!(third.code, ErrorCode::PermissionDenied, "{third:?}");
+    assert!(third.message.contains(THE_MISSING_RIGHT), "{third:?}");
+    assert_eq!(
+        world.reservations(),
+        1,
+        "only the first create reserved a session"
+    );
+
+    world.stop().await;
+}
+
+/// A create that does not parse is refused as it always was, by the host's refusal of its shape,
+/// whether or not the device may type: the guard adds nothing to it, and it names no missing right.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_create_that_does_not_parse_is_refused_for_its_shape_and_not_for_its_shell() {
+    let world = World::start(WITHOUT_TYPING).await;
+
+    let refused = refusal(
+        world
+            .device
+            .mutate(
+                Method::SessionCreate,
+                a_new_action(),
+                on_the_host(&world.host),
+                &serde_json::json!({ "shell": world.program }),
+            )
+            .await,
+    );
+
+    assert_eq!(refused.code, ErrorCode::InvalidArgument, "{refused:?}");
+    assert!(!refused.message.contains(THE_MISSING_RIGHT), "{refused:?}");
+    assert_eq!(
+        world.reservations(),
+        0,
+        "the refused create reserved a session"
     );
 
     world.stop().await;
