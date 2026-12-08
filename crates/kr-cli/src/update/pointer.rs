@@ -612,6 +612,16 @@ impl Standing {
             && sequence > self.running
             && self.rolled_back_from.is_none_or(|from| sequence > from)
     }
+
+    /// Whether a release of `sequence` is the one that the daily notice holds back: the pointer has
+    /// an archive for this host's target, the release is above the one that runs, and this host
+    /// rolled back from that release or from a later one. A release above the one that runs, on a
+    /// system with an archive, is either this or one that [`Self::worth_a_line`] says is out.
+    pub(crate) fn held_back_by_a_rollback(&self, sequence: u64) -> bool {
+        self.has_an_archive()
+            && sequence > self.running
+            && self.rolled_back_from.is_some_and(|from| sequence <= from)
+    }
 }
 
 /// Reads the pointer for a release above `current`, downloads its archive and stages it as an
