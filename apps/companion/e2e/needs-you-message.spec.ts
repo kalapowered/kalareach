@@ -763,12 +763,14 @@ test('a press on a row of a list while the end room is on its way out lands on t
     const main = document.querySelector<HTMLElement>('.m-main')
     main?.scrollTo({ top: main.scrollHeight, behavior: 'instant' })
     // What the press starts on: the card under the finger at the pointer's going down.
-    const w = window as unknown as { krDown?: { key: string | null; kind: string | null } }
+    const w = window as unknown as { krDown?: { key: string | null; kind: string | null; session: string } }
     document.addEventListener(
       'pointerdown',
       (event) => {
         const card = (document.elementFromPoint(event.clientX, event.clientY) ?? document.body).closest<HTMLElement>('[data-attention]')
-        w.krDown = { key: card?.dataset.attention ?? null, kind: card?.dataset.rule ?? null }
+        // The session's name leads the card's line of who and where, and the compact line's title.
+        const who = card?.querySelector('.nu-who, .nu-line-title')?.textContent ?? ''
+        w.krDown = { key: card?.dataset.attention ?? null, kind: card?.dataset.rule ?? null, session: who.split(' · ')[0]?.trim() ?? '' }
       },
       { capture: true }
     )
@@ -812,15 +814,28 @@ test('a press on a row of a list while the end room is on its way out lands on t
   if (point === null) throw new Error('no Review control shows in the list above the message')
   await page.mouse.click(point.x, point.y)
   await settle(page)
-  const started = await page.evaluate(() => (window as unknown as { krDown?: { key: string | null; kind: string | null } }).krDown ?? null)
+  const started = await page.evaluate(
+    () => (window as unknown as { krDown?: { key: string | null; kind: string | null; session: string } }).krDown ?? null
+  )
   expect(started?.key, 'the press started on a card').not.toBeNull()
-  const opened = await page.evaluate(() => ({
-    approval: document.querySelector('[data-testid="approval"]') !== null,
-    question: document.querySelector('[data-testid="question"]') !== null,
-    dialogs: document.querySelectorAll('[role="dialog"]').length
-  }))
-  // A card opens, if one does, for the kind of item that lay under the finger at the start; nothing is answered.
+  const opened = await page.evaluate(() => {
+    const dialog = document.querySelector('[role="dialog"]')
+    const words = dialog?.textContent ?? ''
+    return {
+      // A card of a kind is its own content, or its own words where the host cannot be reached to read
+      // it: the answer that this case kept leaves the questions unreachable.
+      approval:
+        document.querySelector('[data-testid="approval"]') !== null || words.includes('The requests waiting here could not be read'),
+      question:
+        document.querySelector('[data-testid="question"]') !== null || words.includes('The questions waiting here could not be read'),
+      dialogs: document.querySelectorAll('[role="dialog"]').length,
+      session: dialog?.querySelector('h2')?.textContent?.trim() ?? ''
+    }
+  })
+  // A card opens, if one does, for the kind of item that lay under the finger at the start, and for its
+  // session; nothing is answered.
   if (opened.dialogs > 0) {
+    expect(opened.session, "the card that the press opened is the session's of the row under the finger").toBe(started?.session)
     expect(opened.approval ? 'approval' : opened.question ? 'question' : 'other', 'the card that the press opened').toBe(
       started?.kind === 'attention.pending_input'
         ? 'question'
