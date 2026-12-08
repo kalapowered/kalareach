@@ -91,15 +91,8 @@ pub enum Command {
     /// one has reached.
     #[command(visible_alias = "p")]
     Pair(PairArguments),
-    /// Bring back the sessions a restart ended, as new sessions in the folders where they started.
-    /// Without a session number, every one that can be brought back.
-    #[command(hide = true)]
-    Restore(RestoreArguments),
     /// Commands that agents run inside their sessions.
     Agent(AgentArguments),
-    /// Wait for a command in a session to finish, and say how it ended.
-    #[command(hide = true)]
-    Wait(WaitArguments),
     /// Manage the source repositories of an environment. Plugin repositories are `kr plugin repo`.
     #[command(subcommand)]
     Project(ProjectCommand),
@@ -2354,13 +2347,6 @@ pub struct AgentToolsArguments {
     pub stdio: bool,
 }
 
-/// `kr restore`.
-#[derive(Args)]
-pub struct RestoreArguments {
-    /// The number the session had. Without it, every session that can be brought back.
-    pub session: Option<u32>,
-}
-
 /// `kr agent`.
 #[derive(Args)]
 pub struct AgentArguments {
@@ -2391,22 +2377,6 @@ pub enum HookAgent {
     ClaudeCode,
     /// Codex.
     Codex,
-}
-
-/// `kr wait`.
-#[derive(Args)]
-pub struct WaitArguments {
-    /// The session, by display number or identifier. Defaults to the current session.
-    pub session: Option<String>,
-    /// The environment, when a display number is ambiguous.
-    #[arg(long)]
-    pub environment: Option<String>,
-    /// Give up after this many seconds.
-    #[arg(long, value_name = "SECONDS")]
-    pub timeout: Option<u64>,
-    /// Report the last command that finished, at once, instead of waiting for one.
-    #[arg(long)]
-    pub last: bool,
 }
 
 /// How a new session is presented.
