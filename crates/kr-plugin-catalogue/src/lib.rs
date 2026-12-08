@@ -497,6 +497,21 @@ impl Catalogue {
         Ok(true)
     }
 
+    /// Whether the store can hold no standing to settle: this build has no tester set, and the
+    /// store is at the format that holds no tester mark. Such a store holds no mark and no kept
+    /// origin, so a build that leaves nothing out of it can go on where the settle fails.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CatalogueError::StorageUnavailable`] when the format cannot be read.
+    pub fn holds_no_tester_standing(&self) -> CatalogueResult<bool> {
+        if self.trust.tester().is_some() {
+            return Ok(false);
+        }
+        self.db
+            .read(|records| Ok(records.format()? < db::MARKED_SCHEMA_VERSION))
+    }
+
     /// Whether the seed made the enrolment under the tester root: the mark, read in every build.
     ///
     /// # Errors

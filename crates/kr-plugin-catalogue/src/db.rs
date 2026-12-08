@@ -828,6 +828,17 @@ impl Records<'_> {
             .map_err(|source| self.failure(&source))
     }
 
+    /// Returns the format the database records.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CatalogueError::StorageUnavailable`] when it cannot be read.
+    pub(crate) fn format(&self) -> CatalogueResult<i64> {
+        self.transaction
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(|source| self.failure(&source))
+    }
+
     /// Returns every setting whose name starts with `prefix`, by name.
     ///
     /// # Errors

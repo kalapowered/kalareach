@@ -3732,10 +3732,10 @@ mod native_bridges {
         }
     }
 
-    /// The daemon started again over the same environment and site.
-    fn restarted(host: &mut Host, site: &Site) {
+    /// What the daemon's start over the same environment and site answers.
+    fn reopened(host: &Host, site: &Site) -> kr_controller::Result<CatalogueModule> {
         let environment = host._temp.environment();
-        host.module = CatalogueModule::open_with(
+        CatalogueModule::open_with(
             &environment,
             &kr_controller::config::Outbound::Direct,
             site.bridges(&environment),
@@ -3744,7 +3744,11 @@ mod native_bridges {
             None,
             None,
         )
-        .expect("an openable catalogue");
+    }
+
+    /// The daemon started again over the same environment and site.
+    fn restarted(host: &mut Host, site: &Site) {
+        host.module = reopened(host, site).expect("an openable catalogue");
     }
 
     /// Enrols and synchronises the bridge generation, and returns release 0.3.0's hash.
@@ -5799,6 +5803,51 @@ mod native_bridges {
                 .iter()
                 .all(|package| package.plugin_id != claude_code()),
             "no new binding finds the package"
+        );
+    }
+
+    /// A daemon with no tester set that starts over a store holding no tester mark (format 2) goes
+    /// on where a `seeded:` setting does not name a key: such a store holds no mark and no kept
+    /// origin, so the build leaves nothing out of it, and the start did not depend on that setting
+    /// before the mark. The control: the same start before the setting is damaged, on the same
+    /// store at format 2.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_start_over_a_store_with_no_tester_mark_goes_on_where_a_seed_setting_does_not_parse()
+    {
+        let site = Site::new();
+        let host = host(&site);
+        let store = host
+            ._temp
+            .environment()
+            .state_dir()
+            .join("catalogue")
+            .join(kr_plugin_catalogue::db::DATABASE_FILE);
+        let connection = rusqlite::Connection::open(&store).expect("the records open");
+        connection
+            .busy_timeout(std::time::Duration::from_secs(30))
+            .expect("a bound on the wait for the records");
+        let format: i64 = connection
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .expect("the format");
+        assert_eq!(format, 2, "a store that holds no tester mark");
+        assert!(
+            reopened(&host, &site).is_ok(),
+            "control: the start over the store as it is"
+        );
+
+        connection
+            .execute(
+                "INSERT INTO settings (name, value) VALUES ('seeded:not a key', 'development')",
+                [],
+            )
+            .expect("a setting this build cannot parse");
+        drop(connection);
+        let started = reopened(&host, &site);
+        assert!(
+            started.is_ok(),
+            "the start goes on over a seed setting it cannot parse: {:?}",
+            started.as_ref().err().map(ToString::to_string)
         );
     }
 
