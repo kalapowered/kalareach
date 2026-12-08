@@ -1198,9 +1198,9 @@ fn relay_of(ran: &Ran) -> Relay {
 /// Whether the start step of THIS run started the host: the host then read the configuration as it
 /// stands now.
 fn started_here(results: &[(Step, Outcome)]) -> bool {
-    results.iter().any(|(step, outcome)| {
-        *step == Step::Start && matches!(outcome, Outcome::Done | Outcome::DoneThen(_))
-    })
+    results
+        .iter()
+        .any(|(step, outcome)| *step == Step::Start && matches!(outcome, Outcome::Done))
 }
 
 /// What to say of a computer that is signed in and holds no right to the relay. The daemon asks for
