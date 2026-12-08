@@ -1926,13 +1926,18 @@ async fn a_host_whose_index_cannot_be_read_asks_each_worker_until_the_whole_set_
     let passes_before = controller.passes_done();
     controller
         .apply_configuration(&Change::Enrolment(ConfiguredEnrolmentBudgets {
-            package_bytes: Nullable::some(1 << 40),
+            package_bytes: Nullable::some(1),
             ..ConfiguredEnrolmentBudgets::default()
         }))
         .await
         .expect("the owner's limit");
+    until(
+        "a pass runs to its end once the limit moved the revision",
+        || controller.passes_done() > passes_before,
+    )
+    .await;
     until("each member is sent the partial set", || {
-        frames() >= quiet + 2 && ended() && controller.passes_done() > passes_before
+        frames() >= quiet + 2 && ended()
     })
     .await;
     let computed_since = controller.catalogue().policies_carried().len() - computed;
