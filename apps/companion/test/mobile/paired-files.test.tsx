@@ -593,7 +593,7 @@ describe('the attach sheet while the system picker is open', () => {
     expect(sheet()).toHaveAttribute('data-open', 'true')
     // A press on a choice hands the page to the system's picker: the sheet that holds the field stays.
     await person.click(screen.getByRole('button', { name: 'Files' }))
-    expect(sheet()).toHaveAttribute('data-open', 'true')
+    expect(screen.queryByRole('dialog', { name: 'Attach a photo or file' })?.getAttribute('data-open') ?? 'gone').toBe('true')
     expect(field.isConnected).toBe(true)
     // The pick returns with a file: it arrives, and the sheet closes after it.
     await person.upload(field, new File([new Uint8Array(12)], 'report.pdf', { type: 'application/pdf' }))

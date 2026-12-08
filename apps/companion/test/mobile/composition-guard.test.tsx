@@ -60,9 +60,9 @@ describe('a press that takes the focus from a field in the middle of a compositi
     fireEvent.change(field, { target: { value: 'good ' } })
     fireEvent.compositionEnd(field, { data: '' })
     await waitFor(() => {
-      expect(field).toHaveValue('good mornin')
+      expect(restored).toEqual(['good mornin'])
     })
-    expect(restored).toEqual(['good mornin'])
+    expect(field).toHaveValue('good mornin')
   })
 
   it('leaves the field as it is when the engine committed the marked text, in whatever form', async () => {
