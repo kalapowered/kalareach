@@ -581,19 +581,22 @@ for (const place of SESSION_SCREENS) {
       const composer = document.querySelector('.m-session > .m-composer')
       if (toast === null || composer === null) throw new Error('the message or the composer is not drawn')
       const covered: string[] = []
+      const inside = composer.getBoundingClientRect()
       for (const control of Array.from(composer.querySelectorAll<HTMLElement>('button, textarea, input'))) {
         const box = control.getBoundingClientRect()
         if (box.width === 0 && box.height === 0) continue
-        const at = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+        // A composer that scrolls (under the terminal, at a large text) clips what lies outside its own
+        // box, and a person reaches that by scrolling it: only a control whose centre is drawn is read.
+        const x = box.left + box.width / 2
+        const y = box.top + box.height / 2
+        if (y < inside.top || y > inside.bottom) continue
+        const at = document.elementFromPoint(x, y)
         if (at !== null && toast.contains(at)) covered.push(control.getAttribute('aria-label') ?? control.textContent ?? control.tagName)
       }
       return { gap: composer.getBoundingClientRect().top - toast.getBoundingClientRect().bottom, covered }
     })
     expect(rest.gap, 'the message rests above the composer, in pixels').toBeGreaterThanOrEqual(-0.5)
     expect(rest.covered, 'controls of the composer with the message at their centre').toEqual([])
-    if (place.scale === 1) {
-      await page.screenshot({ path: screenshotPath(`session-message-light-${test.info().project.name}`) })
-    }
 
     await over.getByRole('button', { name: 'Dismiss' }).click()
     await expect(over, 'the message is gone').toHaveCount(0, { timeout: 10_000 })
@@ -670,7 +673,7 @@ for (const scheme of ['light', 'dark'] as const) {
     await openSessionTerminal(page, 'ios', SCREENS[0], 1)
     await fillTooLong(page)
     await raiseOnSession(page)
-    await page.screenshot({ path: screenshotPath(`session-message-${scheme}-${info.project.name}-picture`) })
+    await page.screenshot({ path: screenshotPath(`session-message-${scheme}-${info.project.name}`) })
   })
 }
 
@@ -793,13 +796,20 @@ test('a press on a row of a list while the end room is on its way out lands on t
     if (main === null) throw new Error('the place is not drawn')
     const top = toast?.getBoundingClientRect().top ?? main.getBoundingClientRect().bottom
     const head = main.getBoundingClientRect().top
+    // The part of a control that the list shows above the message: its middle is where the finger goes.
     for (const control of Array.from(main.querySelectorAll<HTMLElement>('[data-review]'))) {
       const box = control.getBoundingClientRect()
-      if (box.top >= head && box.bottom <= top) return { x: box.left + box.width / 2, y: box.top + box.height / 2 }
+      const from = Math.max(box.top, head)
+      const to = Math.min(box.bottom, top)
+      if (to - from < 16) continue
+      const x = box.left + box.width / 2
+      const y = (from + to) / 2
+      const hit = document.elementFromPoint(x, y)
+      if (hit !== null && control.contains(hit)) return { x, y }
     }
     return null
   })
-  if (point === null) throw new Error('no Review control lies in the list above the message')
+  if (point === null) throw new Error('no Review control shows in the list above the message')
   await page.mouse.click(point.x, point.y)
   await settle(page)
   const started = await page.evaluate(() => (window as unknown as { krDown?: { key: string | null; kind: string | null } }).krDown ?? null)
@@ -847,6 +857,12 @@ for (const motion of ['no-preference', 'reduce'] as const) {
     }
   })
 }
+
+test('the place on a phone on its side with the largest text, with the message standing', async ({ page }, info) => {
+  await openThreeWaiting(page, 'ios', { width: 568, height: 320 }, LARGEST)
+  await keepAnAnswer(page)
+  await page.screenshot({ path: screenshotPath(`needs-you-place-landscape-largest-with-message-${info.project.name}`) })
+})
 
 for (const scheme of ['light', 'dark'] as const) {
   test(`the place with three waiting items at 320 by 568 with the largest text, ${scheme}, without and with the message`, async ({
