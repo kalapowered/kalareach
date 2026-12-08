@@ -332,25 +332,39 @@ for (const scale of [1, 1.5, LARGEST]) {
     await page.screenshot({
       path: screenshotPath(`needs-you-question-keyboard-${String(Math.round(scale * 100))}-light-${info.project.name}`)
     })
-    // 'Send answer' is reached by the sheet's one scroll, as a finger reaches it.
-    await page.evaluate(() => {
-      const { seen } = window as unknown as { seen: SeenRoom }
-      const send = document.querySelector('[data-testid="question-send"]')
-      if (send === null) throw new Error('the page draws no Send answer')
-      seen.reach(send)
-    })
+    const numbersOf = (now: QuestionLooks) =>
+      JSON.stringify({
+        fit: [resting.fit, now.fit],
+        padding: [resting.foot.end, now.foot.end, resting.foot.declared],
+        foot: [now.foot.top, now.foot.bottom, now.foot.lineBottom],
+        sheet: [now.sheet.top, now.sheet.bottom],
+        header: [now.header.top, now.header.height],
+        room: [caret.room.top, caret.room.bottom],
+        field: [now.field.top, now.field.height],
+        line: [caret.line.top, caret.line.bottom],
+        send: [now.send.top, now.send.height]
+      })
+    // 'Send answer' is reached by the sheet's one scroll, as a finger reaches it. The block can still move
+    // under that scroll while the layout settles after the keyboard rose (it changes from sticking at the
+    // sheet's lower edge to being the last part of the scroll): a finger that finds it moved scrolls again,
+    // so the scroll is made again until 'Send answer' is whole, and the poll's own bound ends it.
+    await expect
+      .poll(
+        async () => {
+          await page.evaluate(() => {
+            const { seen } = window as unknown as { seen: SeenRoom }
+            const send = document.querySelector('[data-testid="question-send"]')
+            if (send === null) throw new Error('the page draws no Send answer')
+            seen.reach(send)
+          })
+          const now = await questionLooks(page)
+          return now.send.whole ? 'whole' : numbersOf(now)
+        },
+        { message: "the sheet's scroll brings Send answer whole into the room that a person sees" }
+      )
+      .toBe('whole')
     const up = await questionLooks(page)
-    const numbers = JSON.stringify({
-      fit: [resting.fit, up.fit],
-      padding: [resting.foot.end, up.foot.end, resting.foot.declared],
-      foot: [up.foot.top, up.foot.bottom, up.foot.lineBottom],
-      sheet: [up.sheet.top, up.sheet.bottom],
-      header: [up.header.top, up.header.height],
-      room: [caret.room.top, caret.room.bottom],
-      field: [up.field.top, up.field.height],
-      line: [caret.line.top, caret.line.bottom],
-      send: [up.send.top, up.send.height]
-    })
+    const numbers = numbersOf(up)
     expect(up.sheet.bottom, `the sheet ends above the keyboard ${numbers}`).toBeLessThanOrEqual(keyboardTop + 1)
     expect(up.sheet.top, `the sheet starts inside the screen ${numbers}`).toBeGreaterThanOrEqual(0)
     expect(up.send.whole, `Send answer lies whole in the room that a person sees ${numbers}`).toBe(true)
