@@ -158,3 +158,16 @@ test('another sheet draws the same close mark', async ({ page }, info) => {
   await expect(page.getByTestId('sheet')).toHaveAttribute('data-presentation', 'here', { timeout: PRESENTATION_DEADLINE })
   await page.screenshot({ path: screenshotPath(`sheet-close-mark-question-${info.project.name}`) })
 })
+
+test("the stacked switch's press target is drawn against the row under it, at 320 by 568 with the largest text", async ({
+  page
+}, info) => {
+  const sheet = await openSettings(page, 320, 568, LARGEST)
+  // The press target of each switch is outlined, so that the picture shows how far it reaches.
+  await page.addStyleTag({ content: '.switch-control::after { outline: 2px solid #d0021b; outline-offset: 0; }' })
+  const first = sheet.locator('[data-testid="settings-notifications"] [role="switch"]').first()
+  await first.evaluate((control) => {
+    control.scrollIntoView({ block: 'center' })
+  })
+  await page.screenshot({ path: screenshotPath(`settings-switch-target-320-largest-${info.project.name}`) })
+})
