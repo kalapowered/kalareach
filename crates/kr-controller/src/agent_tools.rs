@@ -3851,6 +3851,206 @@ mod tests {
         );
     }
 
+    /// Empties the seams of the writer when a case ends, even by a failed assertion.
+    #[cfg(unix)]
+    struct SeamsReset;
+
+    #[cfg(unix)]
+    impl Drop for SeamsReset {
+        fn drop(&mut self) {
+            hooks::SEAMS.with(|seams| *seams.borrow_mut() = hooks::Seams::default());
+        }
+    }
+
+    /// The record of a settings file's hook elements, as the interrupted writes leave it: every
+    /// recorded hook operation is moved into the notes.
+    #[cfg(unix)]
+    fn note_every_hook_operation(installer: &Installer) {
+        let mut record = installer
+            .recorded(&claude_params())
+            .expect("reads")
+            .expect("a record");
+        let (hooked, rest): (Vec<_>, Vec<_>) = record
+            .manifest
+            .operations
+            .into_iter()
+            .partition(hooks::is_hook_operation);
+        record.manifest.operations = rest;
+        record.pending.extend(hooked);
+        record.state = InstallationRecord::INSTALLING.to_owned();
+        installer.write(&claude_params(), &record).expect("writes");
+    }
+
+    /// A refusal at the replacement means the file was not written: the notes made for the write
+    /// are gone and the record is closed, so a later installation does not say that an element may
+    /// or may not have been written.
+    #[cfg(unix)]
+    #[test]
+    fn a_refusal_at_the_replacement_leaves_no_note_and_a_closed_record() {
+        let tree = Tree::create();
+        put_settings(&tree, HAND_WRITTEN);
+        let installer = tree.installer();
+        let target = tree.home().join("real-settings.json");
+        let linked = target.clone();
+        let _reset = SeamsReset;
+        // The file becomes a link between the read and the replacement.
+        hooks::SEAMS.with(|seams| {
+            seams.borrow_mut().before = Some(Box::new(move |path: &Path| {
+                std::fs::write(&linked, HAND_WRITTEN).expect("writes");
+                std::fs::remove_file(path).expect("removes");
+                std::os::unix::fs::symlink(&linked, path).expect("a link");
+                Ok(())
+            }));
+        });
+        let result = installer
+            .install(&claude_params())
+            .expect("the rest installs");
+        let record = installer
+            .recorded(&claude_params())
+            .expect("reads")
+            .expect("a record");
+        assert!(record.pending.is_empty(), "no note: {:?}", record.pending);
+        assert!(record.is_complete(), "the record is closed");
+        assert_eq!(result.unresolved.len(), 1, "{:?}", result.unresolved);
+        assert!(
+            result.unresolved[0].contains("link"),
+            "{:?}",
+            result.unresolved
+        );
+        assert_eq!(
+            std::fs::read_to_string(&target).expect("reads"),
+            HAND_WRITTEN,
+            "the file the link names is as it was"
+        );
+        // The person puts the file back; the next installation says nothing about an earlier write.
+        hooks::SEAMS.with(|seams| *seams.borrow_mut() = hooks::Seams::default());
+        std::fs::remove_file(settings(&tree)).expect("removes the link");
+        std::fs::write(settings(&tree), HAND_WRITTEN).expect("writes");
+        let again = installer.install(&claude_params()).expect("installs");
+        assert!(again.unresolved.is_empty(), "{:?}", again.unresolved);
+    }
+
+    /// A first write that stopped with every element only noted leaves the file this host made. The
+    /// installation after it records that this host made the file, so a removal takes the file.
+    #[cfg(unix)]
+    #[test]
+    fn a_first_write_that_stopped_with_every_element_noted_is_finished_and_removed_with_its_file() {
+        let tree = Tree::create();
+        let installer = tree.installer();
+        installer.install(&claude_params()).expect("installs");
+        assert!(settings(&tree).is_file(), "this host made the file");
+        note_every_hook_operation(&installer);
+        let result = installer.install(&claude_params()).expect("installs");
+        assert!(result.unresolved.is_empty(), "{:?}", result.unresolved);
+        installer.remove(&claude_params()).expect("removes");
+        assert!(
+            !settings(&tree).exists(),
+            "the file this host made is gone: {:?}",
+            std::fs::read_to_string(settings(&tree))
+        );
+    }
+
+    /// A note whose write never happened claims nothing: the empty arrays and the `hooks` object
+    /// that the person made stand, byte for byte, after the installation and its removal.
+    #[cfg(unix)]
+    #[test]
+    fn a_note_whose_write_never_happened_gives_no_claim_on_the_persons_containers() {
+        const EMPTY: &str = "{\n  \"hooks\": {\n    \"Stop\": []\n  }\n}\n";
+        let tree = Tree::create();
+        put_settings(&tree, EMPTY);
+        let installer = tree.installer();
+        installer.install(&claude_params()).expect("installs");
+        // Every write is undone and every operation is only a note, the Stop one saying that it
+        // made the array and the `hooks` object.
+        std::fs::write(settings(&tree), EMPTY).expect("the file as it was");
+        note_every_hook_operation(&installer);
+        let mut record = installer
+            .recorded(&claude_params())
+            .expect("reads")
+            .expect("a record");
+        for note in &mut record.pending {
+            if let ChangeOperation::AddConfigurationEntry { entry, .. } = note
+                && entry.starts_with("hooks.Stop")
+            {
+                *entry = "hooks.Stop (new hooks object and array)".to_owned();
+            }
+        }
+        installer.write(&claude_params(), &record).expect("writes");
+        installer.install(&claude_params()).expect("installs");
+        installer.remove(&claude_params()).expect("removes");
+        assert_eq!(
+            std::fs::read_to_string(settings(&tree)).expect("reads"),
+            EMPTY,
+            "the person's empty containers stand"
+        );
+    }
+
+    /// A recovery with a changed command that stops a second time leaves every element of this
+    /// host owned: the older element that only a note named is recorded before its replacement is
+    /// noted.
+    #[cfg(unix)]
+    #[test]
+    fn a_recovery_with_a_changed_command_that_stops_again_leaves_no_element_unowned() {
+        const BEFORE: &str = "{\"a\": 1}\n";
+        let tree = Tree::create();
+        put_settings(&tree, BEFORE);
+        let installer = tree.installer();
+        installer.install(&claude_params()).expect("installs");
+        // A stop after the write: the Stop element stands and a note names it.
+        let mut record = installer
+            .recorded(&claude_params())
+            .expect("reads")
+            .expect("a record");
+        let index = record
+            .manifest
+            .operations
+            .iter()
+            .position(|operation| {
+                matches!(operation, ChangeOperation::AddConfigurationEntry { entry, .. }
+                    if entry.starts_with("hooks.Stop"))
+            })
+            .expect("the Stop element");
+        let note = record.manifest.operations.remove(index);
+        record.pending.push(note);
+        record.state = InstallationRecord::INSTALLING.to_owned();
+        installer.write(&claude_params(), &record).expect("writes");
+        // The program moved to another store, so the next installation changes every element, and
+        // it stops between the notes and the replacement.
+        let other = tree.make_store(&format!("{STORE_DIR}-other"));
+        let changed = Installer::new(
+            tree.home(),
+            tree.root.join("state").join("agent-tools"),
+            other.display().to_string(),
+        );
+        let _reset = SeamsReset;
+        hooks::SEAMS.with(|seams| {
+            seams.borrow_mut().before = Some(Box::new(|_: &Path| {
+                Err(storage(std::io::Error::other("a stop between two steps")))
+            }));
+        });
+        assert!(changed.install(&claude_params()).is_err(), "it stopped");
+        hooks::SEAMS.with(|seams| *seams.borrow_mut() = hooks::Seams::default());
+        let record = installer
+            .recorded(&claude_params())
+            .expect("reads")
+            .expect("a record");
+        let text = std::fs::read_to_string(settings(&tree)).expect("reads");
+        for (event, element) in owned(&text) {
+            let digest = digest_of(element.to_string().as_bytes());
+            let recorded = record.manifest.operations.iter().any(|operation| {
+                matches!(operation, ChangeOperation::AddConfigurationEntry { entry, digest: held, .. }
+                    if entry.starts_with(&format!("hooks.{event}")) && *held == digest)
+            });
+            assert!(recorded, "the element for {event} has an owner on record");
+        }
+        installer.remove(&claude_params()).expect("removes");
+        assert_eq!(
+            std::fs::read_to_string(settings(&tree)).expect("reads"),
+            BEFORE,
+            "every element of this host went"
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_removal_after_a_repair_leaves_no_member_this_host_made_and_none_the_person_made() {
