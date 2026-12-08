@@ -381,6 +381,9 @@
 /* A computer's details as label and value rows, not a pile of quiet lines. */
 .pl-facts {
   display: grid;
+  /* The one column may shrink below its widest word, so a label at the largest text size breaks
+     inside the card and does not carry the whole list past it. */
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--gap-2);
   margin: 0;
 }
@@ -396,7 +399,9 @@
 }
 
 .pl-facts dt {
+  min-inline-size: 0;
   color: var(--faint);
+  overflow-wrap: anywhere;
 }
 
 .pl-facts dd {
