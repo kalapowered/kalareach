@@ -806,13 +806,20 @@ function ToastCard({
     onLeave(act, card.current?.contains(document.activeElement) ?? false)
   }
 
-  // The room the card takes, published on the document for the page above it to end where it starts
-  // (the bars do the same with their own heights). It stays while the card leaves, which takes room
-  // until it is gone.
+  // The room the card takes, published on the document for a list above it to end where it starts
+  // (the bars do the same with their own heights). The room goes as the card starts to leave, and the
+  // list's end goes with it by the card's own motion: a list that rests at its end glides down and
+  // does not jump when the card is taken away.
   useLayoutEffect(() => {
     const element = card.current
     if (!shell || element === null) return
     const root = document.documentElement
+    if (leaving) {
+      root.style.setProperty('--toast-room', '0px')
+      return () => {
+        root.style.removeProperty('--toast-room')
+      }
+    }
     const measure = () => {
       root.style.setProperty('--toast-room', `${String(element.offsetHeight)}px`)
     }
@@ -822,6 +829,52 @@ function ToastCard({
     return () => {
       observer?.disconnect()
       root.style.removeProperty('--toast-room')
+    }
+  }, [shell, leaving])
+
+  // How far the session's composer reaches up from the foot of the shell, published for the card to
+  // rest above it: the session fills its place and keeps its layout, so the message is drawn over the
+  // last lines of the conversation or the terminal and never over the composer. Nothing is published
+  // where no composer is drawn, and the card then rests above the tab bar. The composer is found by
+  // its place in the session, and watched with the shell and the place it stands in, since a keyboard
+  // or the bars change where it lies without changing its size.
+  useLayoutEffect(() => {
+    const element = card.current
+    const frame = element?.offsetParent
+    if (!shell || element === null || !(frame instanceof HTMLElement)) return
+    const root = document.documentElement
+    const place = frame.querySelector<HTMLElement>('.m-main')
+    let composer: HTMLElement | null = null
+    const measure = () => {
+      if (composer === null || composer.getClientRects().length === 0) {
+        root.style.removeProperty('--toast-composer-room')
+        return
+      }
+      const reach = frame.getBoundingClientRect().bottom - composer.getBoundingClientRect().top
+      root.style.setProperty('--toast-composer-room', `${String(Math.max(0, Math.ceil(reach)))}px`)
+    }
+    const sizes = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
+    let composerSize: ResizeObserver | null = null
+    const find = () => {
+      const found = frame.querySelector<HTMLElement>('.m-session > .m-composer')
+      if (found !== composer) {
+        composerSize?.disconnect()
+        composer = found
+        composerSize = found !== null && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null
+        if (found !== null) composerSize?.observe(found, { box: 'border-box' })
+      }
+      measure()
+    }
+    find()
+    sizes?.observe(frame)
+    if (place !== null) sizes?.observe(place)
+    const arrivals = place === null ? null : new MutationObserver(find)
+    if (place !== null) arrivals?.observe(place, { childList: true })
+    return () => {
+      sizes?.disconnect()
+      composerSize?.disconnect()
+      arrivals?.disconnect()
+      root.style.removeProperty('--toast-composer-room')
     }
   }, [shell])
 
