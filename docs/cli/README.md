@@ -7,7 +7,7 @@ worker directly for what a session owns.
 
 | Command | Short | What it does |
 | --- | --- | --- |
-| `kr` | — | Typed alone at a terminal, start a session: the same as `kr new` with no option |
+| `kr` | — | Typed alone at a terminal, start a session: the same as `kr new` without options |
 | `kr new` | `kr n` | Create one worker, pseudo-terminal and root shell under an idempotent create token |
 | `kr attach <id>` | `kr a` | Attach to an existing session. It never resumes or creates a replacement |
 | `kr detach [--attachment <id>]` | `kr d` | Remove an attachment |
@@ -82,9 +82,17 @@ environment and are never reused. A number that names sessions in more than one 
 
 ## `kr new`
 
-`kr` typed alone, with no word after it, is `kr new` with no option when standard input and standard
-output are both terminals. Where either is not, it starts nothing and exits 2 with the usage, as any
-line that lacks a command does; `kr --json` alone is such a line.
+`kr` typed alone, with no word after it, is `kr new` without options when standard input, standard
+output and standard error are all terminals. It is a request for a session from any program that
+gives its commands a terminal, such as an editor's task, a recorder or a remote login with a forced
+terminal. The session outlives the terminal that made it: `exit` in its shell or `kr close` ends it.
+
+Where one of the three is not a terminal, or `kr` runs in the background of its terminal, it starts
+nothing and exits 2 with the usage, as any line that lacks a command does; `kr --json` alone is such
+a line. That holds once the check of the installed release has passed: a failure of that check ends
+the command first, with its own status. Inside a session (`KR_SESSION` or `KR_ATTACHMENT` is set)
+and for the root account, `kr` alone starts nothing and exits 2 with one sentence that names
+`kr new`, which is not refused there.
 
 The presentation flags are mutually exclusive:
 
