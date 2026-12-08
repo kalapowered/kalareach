@@ -231,7 +231,8 @@ describe('the answers of the sheet after each cause that moves them', () => {
     tap(answer('Decline'))
     await flush()
     expect(world.sent, 'a press that began 1 ms short of the time sends nothing').toEqual(['accept'])
-    pass(1)
+    // The refused press started the clocks again: the next press comes one whole time after it.
+    pass(ANSWERS_SETTLE_MS)
     tap(answer('Decline'))
     await flush()
     expect(world.sent, 'a press that began when the time had passed sends the pressed answer, once').toEqual([
@@ -261,7 +262,8 @@ describe('the answers of the sheet after each cause that moves them', () => {
     tap(answer('Allow once'))
     await flush()
     expect(world.sent, 'a press that began 1 ms short of the time sends nothing').toEqual([])
-    pass(1)
+    // The refused press started the clocks again: the next press comes one whole time after it.
+    pass(ANSWERS_SETTLE_MS)
     tap(answer('Allow once'))
     await flush()
     expect(world.sent, 'a press that began when the time had passed sends the pressed answer, once').toEqual(['accept'])
@@ -283,7 +285,8 @@ describe('the answers of the sheet after each cause that moves them', () => {
     tap(answer('Allow once'))
     await flush()
     expect(world.sent, 'a press that began 1 ms short of the time sends nothing').toEqual([])
-    pass(1)
+    // The refused press started the clocks again: the next press comes one whole time after it.
+    pass(ANSWERS_SETTLE_MS)
     tap(answer('Allow once'))
     await flush()
     expect(world.sent, 'a press that began when the time had passed sends the pressed answer, once').toEqual(['accept'])
@@ -336,7 +339,8 @@ describe('the answers of the sheet after each cause that moves them', () => {
     tap(place(inFoot().getByRole('button', { name: 'Send answer' })))
     await flush()
     expect(controls.questions.sent, 'a press and an activation 1 ms short of the time send nothing').toHaveLength(0)
-    pass(1)
+    // The refused press started the clocks again: the next press comes one whole time after it.
+    pass(ANSWERS_SETTLE_MS)
     tap(place(inFoot().getByRole('button', { name: 'Send answer' })))
     await until(() => controls.questions.sent.length > 0)
     expect(controls.questions.sent, 'a press after the time sends the answer, once').toHaveLength(1)

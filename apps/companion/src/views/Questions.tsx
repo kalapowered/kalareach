@@ -472,9 +472,8 @@ export function QuestionRequests({
               data-testid="question-send"
               tone={pin === undefined ? 'default' : 'primary'}
               disabled={!('answer' in made) || busy || blocked !== null}
-              onCommit={(began) => {
-                // On the phone a press counts only if the answer had stood still when it began.
-                if (pin?.takes(began) === false) return
+              guard={pin?.guard}
+              onCommit={() => {
                 send(question)
               }}
             >

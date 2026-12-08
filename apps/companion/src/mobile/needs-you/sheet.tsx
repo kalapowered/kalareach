@@ -33,6 +33,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { createPortal } from 'react-dom'
 
 import { Button, Sheet } from '../../components/ui'
 import { prefersReducedMotion } from '../../motion'
@@ -42,6 +43,7 @@ import { chooseEmphasis } from '../approval-emphasis/choose'
 import type { CardFacts } from './cards'
 import { useBlockFit } from './fit'
 import { useKeptAnswerLocks, type LockBook, type LockState } from './locks'
+import { usePressGuard } from './press'
 import { seenRoom, type Frame } from './room'
 import { useSettling } from './settle'
 
@@ -369,6 +371,7 @@ export function AnswerSheet({
   const [lead, setLead] = useState<HTMLElement | null>(null)
   const [answers, setAnswers] = useState<HTMLElement | null>(null)
   const [pair, setPair] = useState<HTMLElement | null>(null)
+  const [lineSlot, setLineSlot] = useState<HTMLElement | null>(null)
 
   return (
     <Sheet
@@ -398,7 +401,7 @@ export function AnswerSheet({
               </div>
             </div>
             <div className="nu-foot-pair" ref={setPair} />
-            <div className="nu-foot-line" data-testid="needs-you-line" />
+            <div className="nu-foot-line" data-testid="needs-you-line" ref={setLineSlot} />
           </div>
         )
       }
@@ -418,6 +421,7 @@ export function AnswerSheet({
             lead={lead}
             answers={answers}
             pair={pair}
+            lineSlot={lineSlot}
             askedBy={askedBy}
             onClose={onClose}
             onAnswered={onAnswered}
@@ -452,6 +456,7 @@ function Request({
   lead,
   answers,
   pair,
+  lineSlot,
   askedBy,
   onClose,
   onAnswered,
@@ -471,6 +476,8 @@ function Request({
   readonly lead: HTMLElement | null
   /** Where the pair of an approval is drawn, under the answers that scroll; null as `answers` is. */
   readonly pair: HTMLElement | null
+  /** Where the line of a refused press is drawn, at the end of the block; null as `answers` is. */
+  readonly lineSlot: HTMLElement | null
   readonly askedBy: (itemKey: string, request: string | null, name: string | null) => void
   readonly onClose: () => void
   readonly onAnswered: () => void
@@ -505,6 +512,7 @@ function Request({
   // of its own; a press that began before the last of them answers nothing.
   const motionEnds = useMotionEnds(body)
   const roomChanges = useRoomChanges()
+  const [refusals, setRefusals] = useState(0)
   const { settled, takes } = useSettling([
     motionEnds, // (a) the sheet's opening motion has ended (with reduced motion: the first drawing)
     held, // (b) a new request is under the sheet
@@ -514,8 +522,19 @@ function Request({
     roomChanges, // (f) the room that a person sees has changed (a turn, the visual viewport's size)
     opens, // (g) the sheet has been opened again, also while it was leaving
     answersAre.shape, // (h) the same request's answers have a new shape
-    textSize // (i) the size of the text has changed
+    textSize, // (i) the size of the text has changed
+    refusals // (j) a press was refused: the answers are brought into view and must stand still again
   ])
+  const refused = useCallback(() => {
+    setRefusals((count) => count + 1)
+  }, [])
+  const { guard, line: refusedLine } = usePressGuard({
+    request: held,
+    asksApproval,
+    takes,
+    onRefused: refused,
+    canOpenTerminal: onOpenTerminal !== undefined
+  })
   // While a field of the request has the focus, the line that holds the caret is kept inside the part of
   // the sheet's scroll that is seen: at the focus, at each change of the field, and whenever the sheet's
   // size changes (the keyboard comes or goes). The engines' own scroll to a focused field runs after the
@@ -643,7 +662,7 @@ function Request({
     foot: answers,
     lead,
     pair,
-    takes,
+    guard,
     shown,
     fit,
     // The approval draws the answers as this says: one strong answer where the reviewed table names
@@ -676,8 +695,25 @@ function Request({
     >
       {/* Spoken from the first draw, so a screen reader that hears the sheet open hears what changes. */}
       <div className="visually-hidden" role="status" data-testid="needs-you-live">
-        {ended ? 'This request is no longer waiting.' : (lockWords ?? '')}
+        {ended ? 'This request is no longer waiting.' : (refusedLine?.words ?? lockWords ?? '')}
       </div>
+      {/* The line of a refused press stands in the block, in a room that is always counted. */}
+      {refusedLine === null || lineSlot === null
+        ? null
+        : createPortal(
+            <p data-testid="needs-you-refused">
+              {refusedLine.words}
+              {refusedLine.terminal && terminal !== undefined ? (
+                <>
+                  {' '}
+                  <Button tone="quiet" onClick={terminal}>
+                    Open terminal
+                  </Button>
+                </>
+              ) : null}
+            </p>,
+            lineSlot
+          )}
       {/* Room only while it says something. The foot's height does not change while a request is
           open, so a second request that arrives moves no answer. */}
       {steps === null ? null : (

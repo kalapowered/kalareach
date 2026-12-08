@@ -43,7 +43,8 @@ function Clocked({ children }: { readonly children: (pin: PinnedRequest) => Reac
     followed: () => undefined,
     onAsker: () => undefined,
     foot: null,
-    takes: clock.takes,
+    // The press test is the settle time alone here: the page has no layout to read.
+    guard: { begin: (_control, began) => (clock.takes(began) ? {} : null), end: () => true },
     shown: () => undefined,
     fit: 'fits'
   }
