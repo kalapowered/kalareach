@@ -391,6 +391,7 @@ impl Surface for Console {
             self.quiet,
             COMMAND_BOUND,
         )
+        .0
     }
 
     fn act(&self, call: &Call) -> bool {
@@ -401,6 +402,7 @@ impl Surface for Console {
             self.quiet,
             COMMAND_BOUND,
         )
+        .0
         .ok
     }
 
@@ -408,7 +410,7 @@ impl Surface for Console {
         paused(&mut std::io::stdin().lock(), prompt)
     }
 
-    fn attach(&self, call: &Call) -> bool {
+    fn attach(&self, call: &Call) -> Option<i32> {
         run_own_program(
             &self.program,
             call,
@@ -416,7 +418,7 @@ impl Surface for Console {
             false,
             ATTACHED_BOUND,
         )
-        .ok
+        .1
     }
 }
 
@@ -470,14 +472,15 @@ enum Streams {
 }
 
 /// Runs this release's own `kr` with the fixed arguments of `call`, and ends it when it does not
-/// finish within `bound`: first with a request to end, then without one.
+/// finish within `bound`: first with a request to end, then without one. It gives what the command
+/// came to, and the code it exited with where it ended on its own.
 fn run_own_program(
     program: &Path,
     call: &Call,
     streams: Streams,
     quiet: bool,
     bound: Duration,
-) -> Ran {
+) -> (Ran, Option<i32>) {
     let on_terminal = || {
         if quiet {
             Stdio::null()
@@ -508,7 +511,7 @@ fn run_own_program(
         }
     }
     let Ok(mut child) = command.spawn() else {
-        return Ran::default();
+        return (Ran::default(), None);
     };
     let reader = child
         .stdout
@@ -552,10 +555,12 @@ fn run_own_program(
             (answer.bytes, answer.complete)
         }
     };
-    Ran {
+    let code = status.and_then(|status| status.code());
+    let ran = Ran {
         ok: status.is_some_and(|status| status.success()) && complete,
         output,
-    }
+    };
+    (ran, code)
 }
 
 /// Ends a child that outlasted its bound: asks it to end, waits [`POLITE_WAIT`] at most, and then

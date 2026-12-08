@@ -50,6 +50,7 @@ struct Stand {
     events: RefCell<Vec<Event>>,
     world: RefCell<BTreeSet<String>>,
     failing: BTreeSet<&'static str>,
+    exit: Option<i32>,
     terminals: Vec<&'static str>,
     answers: Answers,
     /// Whether `pause` ends with an Enter. False is the end of the input.
@@ -66,6 +67,7 @@ impl Stand {
             events: RefCell::new(Vec::new()),
             world: RefCell::new(BTreeSet::new()),
             failing: BTreeSet::new(),
+            exit: None,
             terminals: Vec::new(),
             answers,
             enter: true,
@@ -94,6 +96,12 @@ impl Stand {
 
     fn failing(mut self, retry: &'static str) -> Self {
         self.failing.insert(retry);
+        self
+    }
+
+    /// A stand-in whose attached command exits with `code`.
+    fn exiting(mut self, code: i32) -> Self {
+        self.exit = Some(code);
         self
     }
 
@@ -364,9 +372,12 @@ impl Surface for Stand {
         self.enter
     }
 
-    fn attach(&self, call: &Call) -> bool {
+    fn attach(&self, call: &Call) -> Option<i32> {
         self.events.borrow_mut().push(Event::Attached(call.clone()));
-        !self.failing.contains(call.retry())
+        if let Some(code) = self.exit {
+            return Some(code);
+        }
+        Some(i32::from(self.failing.contains(call.retry())))
     }
 }
 
@@ -1889,6 +1900,45 @@ fn the_pairing_runs_attached_and_setup_reads_how_it_ended() {
             .to_string()
             .contains("kr pair")
     );
+}
+
+#[test]
+fn setup_reads_the_pairings_exit_code() {
+    let world = World::new();
+    let host = world.with_everything();
+    let pair_with = |code: i32| {
+        let stand = Stand::new(Answers::Always(true)).exiting(code);
+        let results = execute(&host, &asking(), &stand, &mut Record::default());
+        outcome(&results, Step::Pair).clone()
+    };
+    // 0 is done.
+    assert!(matches!(pair_with(0), Outcome::Done));
+    // 10 (cancelled) and 11 (the invitation ended, no new one asked) are later, and the run
+    // succeeds.
+    for code in [10, 11] {
+        let later = pair_with(code);
+        assert!(
+            matches!(later, Outcome::Pending(_)),
+            "{code} is not a failure: {}",
+            later.word()
+        );
+        assert!(!later.fails());
+    }
+    // 1 fails, and its words say that the phone may be paired and how to look.
+    let unknown = pair_with(1);
+    assert!(unknown.fails());
+    let words = unknown.detail().expect("a detail").to_string();
+    assert!(
+        words.contains("may be") && words.contains("kr pair status"),
+        "{words}"
+    );
+    // Every other code is a failure, with the plain words.
+    for code in [2, 6, 8, 3] {
+        let failed = pair_with(code);
+        assert!(failed.fails(), "{code} fails");
+        let words = failed.detail().expect("a detail").to_string();
+        assert!(words.contains("did not finish"), "{words}");
+    }
 }
 
 #[test]

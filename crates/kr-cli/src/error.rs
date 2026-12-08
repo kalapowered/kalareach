@@ -243,6 +243,14 @@ impl CliError {
         }
     }
 
+    /// The exit code of a pairing that the person cancelled: nothing was paired.
+    pub const PAIRING_CANCELLED: u8 = 10;
+    /// The exit code of a pairing whose invitation ended and the person asked for no new one.
+    pub const PAIRING_NOT_RENEWED: u8 = 11;
+    /// The exit code of a run that could not finish and says why: after it, a device may be
+    /// paired.
+    pub const PAIRING_NOT_KNOWN: u8 = 1;
+
     /// Returns the exit code this failure produces.
     #[must_use]
     pub const fn exit_code(&self) -> u8 {
@@ -256,8 +264,8 @@ impl CliError {
             Self::TerminalUnavailable(_) => 7,
             Self::Refused(_) | Self::ServiceRefused { .. } | Self::ReadRefused { .. } => 8,
             Self::UpdateDeferred(_) => 9,
-            Self::PairingCancelled(_) => 10,
-            Self::PairingNotRenewed(_) => 11,
+            Self::PairingCancelled(_) => Self::PAIRING_CANCELLED,
+            Self::PairingNotRenewed(_) => Self::PAIRING_NOT_RENEWED,
             Self::LibraryUnavailable { status, .. } => *status,
             Self::Ipc(_) | Self::AnswerKept { .. } => 3,
             Self::SessionClosed(_) | Self::Unfinished { .. } | Self::Other(_) => 1,
