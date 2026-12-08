@@ -766,6 +766,47 @@ describe("the phone's actions made in one tick of the clock (KR-REQ-13.12)", () 
   })
 })
 
+describe("the phone's actions through a window made short and tall again (KR-REQ-13.12)", () => {
+  /** Makes the window `height` points high and tells the page, as a turn of the phone does. */
+  function resizeTo(height: number): void {
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: height })
+    act(() => {
+      window.dispatchEvent(new Event('resize'))
+    })
+  }
+
+  /** The names of the actions in Send's panel, in the order a keyboard reaches them. */
+  function panelNames(): (string | null)[] {
+    const panel = screen.getByRole('group', { name: 'More ways to send' })
+    return within(panel)
+      .getAllByRole('button')
+      .map((each) => each.getAttribute('aria-label') ?? each.textContent)
+  }
+
+  it('keeps the actions of the panel in one order, and the focus on the action that has it', async () => {
+    const person = userEvent.setup()
+    const was = Object.getOwnPropertyDescriptor(window, 'innerHeight')
+    try {
+      await open()
+      await person.type(screen.getByLabelText('Message this session'), 'use the other file')
+      await reach('Steer')
+      expect(panelNames()).toEqual(['Steer', 'Queue', 'Stop'])
+      for (const name of ['Steer', 'Queue', 'Stop']) {
+        for (const height of [360, 844]) {
+          screen.getByRole('button', { name }).focus()
+          resizeTo(height)
+          expect(panelNames(), `${name} at ${height}: the order`).toEqual(['Steer', 'Queue', 'Stop'])
+          expect(screen.getByRole('button', { name }), `${name} at ${height}: the focus`).toHaveFocus()
+        }
+      }
+      expect(screen.getByLabelText('Message this session')).toHaveValue('use the other file')
+    } finally {
+      if (was === undefined) Reflect.deleteProperty(window, 'innerHeight')
+      else Object.defineProperty(window, 'innerHeight', was)
+    }
+  })
+})
+
 /** Writes one letter, so that Send is the control of its slot and the other actions stand behind it. */
 function writeSomething(): void {
   fireEvent.change(screen.getByLabelText('Message this session'), { target: { value: 'x' } })
