@@ -113,6 +113,13 @@ const ON = { ...FINGER, clientX: 0, clientY: 0 } as const
 const OFF = { ...FINGER, clientX: 300, clientY: 300 } as const
 const MORE = { name: 'More ways to send' }
 
+/** A click that carries the type and the id of the pointer that made it, as an engine does that makes clicks pointer events. */
+function clickBy(pointerType: string, pointerId: number): MouseEvent {
+  const click = new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 })
+  Object.defineProperties(click, { pointerType: { value: pointerType }, pointerId: { value: pointerId } })
+  return click
+}
+
 /** A finger that rests on `target` and lifts again, and the click that the browser makes of it. */
 function tap(target: Element): void {
   fireEvent.pointerDown(target, FINGER)
@@ -477,6 +484,27 @@ describe("the phone's record of a press on Send or Stop", () => {
     expect(log.stopped).toEqual([])
   })
 
+  it('takes a click that another pointer made as a person\'s own activation, though a press has just ended on the control', () => {
+    const { log, stop } = pressedOnSendThenStop()
+    fireEvent.pointerUp(stop, FINGER)
+    fireEvent(stop, clickBy('touch', SECOND.pointerId))
+    expect(log.stopped).toEqual(['stop'])
+  })
+
+  it('refuses the click that the press\'s own pointer made after it ended on the control', () => {
+    const { log, stop } = pressedOnSendThenStop()
+    fireEvent.pointerUp(stop, FINGER)
+    fireEvent(stop, clickBy('touch', FINGER.pointerId))
+    expect(log.stopped).toEqual([])
+  })
+
+  it('takes a click that no pointer made as a person\'s own activation, though a press has just ended on the control', () => {
+    const { log, stop } = pressedOnSendThenStop()
+    fireEvent.pointerUp(stop, FINGER)
+    fireEvent(stop, clickBy('', -1))
+    expect(log.stopped).toEqual(['stop'])
+  })
+
   it('leaves no record behind a click that lands beside the control, so a later activation acts', () => {
     const { log, stop } = pressedOnSendThenStop()
     fireEvent.pointerUp(stop, FINGER)
@@ -820,18 +848,24 @@ describe("the phone's long press on Send", () => {
     expect(screen.getByRole('dialog', MORE)).toBeInTheDocument()
   })
 
-  it('takes the first click after the release whatever made it, and the next click acts', () => {
+  it('takes the click that its own pointer made after the release, and leaves a click that no pointer made to act', () => {
     fakeClocks()
     const log = logged()
     render(<Bare empty={false} log={log} />)
     const send = screen.getByRole('button', { name: 'Send' })
     holdLong(send)
     fireEvent.pointerUp(document.body, OFF)
-    // An engine may give the release a click with no count: it is still the press's click.
-    fireEvent.click(send)
-    expect(log.sent).toEqual([])
-    fireEvent.click(send)
+    act(() => {
+      vi.advanceTimersByTime(SETTLE_MS)
+    })
+    // A screen reader's or a switch's activation is no click of this press: it acts, and the press keeps its mark.
+    fireEvent(send, clickBy('', -1))
     expect(log.sent).toEqual(['send'])
+    // The click that the press's own pointer made is the press's, and is taken; the next click acts.
+    fireEvent(send, clickBy('touch', ON.pointerId))
+    expect(log.sent).toEqual(['send'])
+    fireEvent.click(send)
+    expect(log.sent).toEqual(['send', 'send'])
   })
 
   it('ends the mark of a click that never came at the next pointer start, and a click with no press then acts', () => {
@@ -1079,6 +1113,32 @@ describe("the phone's panels behind Send and Attach", () => {
     // An activation that no pointer made, as a screen reader's, acts once the control has settled: the old press
     // left no record to refuse it.
     await settled()
+    fireEvent.click(next, { detail: 0 })
+    await waitFor(() => {
+      expect(seen.submitted).toEqual(['x'])
+    })
+    expect(screen.getByTestId('press-dropped').textContent).toBe('')
+  })
+
+  it('refuses nothing for a press of the previous session that never ended, so an activation by a screen reader acts', async () => {
+    const { person, rerender, seen } = await open((host) => {
+      host.controls.records.endTurn(SESSION_MAIN)
+    })
+    await person.type(screen.getByLabelText('Message this session'), 'x')
+    rerender(SESSION_BUILD)
+    await waitFor(() => {
+      expect(shows(SESSION_BUILD)).toBe(true)
+    })
+    await person.type(screen.getByLabelText('Message this session'), 'ls')
+    // The finger goes down on this session's Send and the main session is shown under it: the press never ends.
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Send' }), FINGER)
+    rerender(SESSION_MAIN)
+    await waitFor(() => {
+      expect(shows(SESSION_MAIN)).toBe(true)
+    })
+    const next = await screen.findByRole('button', { name: 'Send' })
+    await settled()
+    // An activation that no pointer made acts, though the press of the old mount has no end.
     fireEvent.click(next, { detail: 0 })
     await waitFor(() => {
       expect(seen.submitted).toEqual(['x'])

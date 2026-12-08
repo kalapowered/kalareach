@@ -14,8 +14,8 @@
  * A long press that had something to open when it began owns its whole press: the click that its release
  * makes is swallowed wherever the pointer went meanwhile, so the control's own action does not run at all,
  * whether the choices were still there at the release or not. A long press that had nothing to open when it
- * began is a slow tap. The mark of an owned click is taken by the first click after the release, whatever made
- * that click, and ends at the next pointer's or key's start anywhere or once the click wait has passed since the
+ * began is a slow tap. The mark of an owned click is taken by the first click after the release that the
+ * press's own pointer made (see `madeBy`: a click that no pointer made acts and leaves the mark), and ends at the next pointer's or key's start anywhere or once the click wait has passed since the
  * release, whichever is first, since some engines make no click after a long press and a later activation that no
  * pointer made (a screen reader's, a switch's) must not be lost to it: a release whose click went unswallowed
  * would send the draft, so the mark stands for as long as that click can still come. The system's own answers to a long
@@ -52,8 +52,8 @@ export interface LongPress {
     readonly onPointerMove: (event: ReactPointerEvent<HTMLElement>) => void
     readonly onContextMenu: (event: SyntheticEvent) => void
   }
-  /** True once, for the first click after the release of a press that owned its click. */
-  readonly swallowClick: () => boolean
+  /** True once, for the first click that the press that owned its click made, after its release. */
+  readonly swallowClick: (click: Event) => boolean
 }
 
 /** A press under way. */
@@ -90,6 +90,18 @@ function inside(point: { readonly clientX: number; readonly clientY: number }, e
   )
 }
 
+/**
+ * Whether a click is the click that the press of `pointer` makes. Where the engine says which pointer made the
+ * click (a pointer event with a type), it is that pointer's; a click that no pointer made (a screen reader's, a
+ * switch's: an empty type) is nobody's press's, and a person's own activation. An engine that names no pointer
+ * leaves its order alone to tie the click to the press: it follows the release at once.
+ */
+export function madeBy(click: Event, pointer: number): boolean {
+  const named = click as Partial<PointerEvent>
+  if (typeof named.pointerType !== 'string' || typeof named.pointerId !== 'number') return true
+  return named.pointerType !== '' && named.pointerId === pointer
+}
+
 /** Runs `options.open` at the release of a press on the control that outlasted `LONG_PRESS_MS`. */
 export function useLongPress(options: LongPressOptions): LongPress {
   const latest = useRef(options)
@@ -97,7 +109,8 @@ export function useLongPress(options: LongPressOptions): LongPress {
     latest.current = options
   })
   const under = useRef<Under | null>(null)
-  const owned = useRef(false)
+  // The pointer of the press whose click is owned: null while no click is.
+  const owned = useRef<number | null>(null)
   // What listens on the document: for the press's own end, and for the end of the owned click's mark.
   const heardEnd = useRef<(() => void) | null>(null)
   const heardMark = useRef<(() => void) | null>(null)
@@ -111,7 +124,7 @@ export function useLongPress(options: LongPressOptions): LongPress {
     if (press?.armed === true) latest.current.arm(false)
   }, [])
   const forgetMark = useCallback(() => {
-    owned.current = false
+    owned.current = null
     heardMark.current?.()
     heardMark.current = null
   }, [])
@@ -128,8 +141,8 @@ export function useLongPress(options: LongPressOptions): LongPress {
   // click wait has passed since the release, whichever is first. The click of the same release is the next
   // thing after it and takes the mark first (`swallowClick`), which clears the timer and the listeners in the
   // same call; the listeners are added during the release's own dispatch and hear no click.
-  const own = useCallback(() => {
-    owned.current = true
+  const own = useCallback((pointer: number) => {
+    owned.current = pointer
     if (heardMark.current !== null) return
     const end = () => {
       forgetMark()
@@ -177,7 +190,7 @@ export function useLongPress(options: LongPressOptions): LongPress {
         forgetPress()
         // A cancelled press makes no click, and a press that was no long press or had nothing to open is a tap.
         if (!released || !press.long || !press.could) return
-        own()
+        own(press.pointer)
         if (!press.element.isConnected || !inside(ended, press.element)) return
         latest.current.open()
       }
@@ -202,11 +215,16 @@ export function useLongPress(options: LongPressOptions): LongPress {
     }
   }
 
-  const swallowClick = useCallback((): boolean => {
-    if (!owned.current) return false
-    forgetMark()
-    return true
-  }, [forgetMark])
+  const swallowClick = useCallback(
+    (click: Event): boolean => {
+      // A click that the press's own pointer did not make is a person's own activation: it is not taken, and the mark
+      // stays for the press's click, which may still come.
+      if (owned.current === null || !madeBy(click, owned.current)) return false
+      forgetMark()
+      return true
+    },
+    [forgetMark]
+  )
 
   return { handlers, swallowClick }
 }
