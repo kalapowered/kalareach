@@ -3678,14 +3678,37 @@ fn walk_path_names(
     Ok(resolved)
 }
 
+/// A system variable's value as a path: the value when it is an absolute path, and nothing when the
+/// variable is not set, is empty, or holds a path that begins in whatever directory a command runs
+/// in.
+///
+/// This is the rule of the desktop base-directory standard for its variables, applied to every
+/// variable that names a directory this installation builds a folder from: a path joined to an
+/// empty or a relative value would lie below the current directory, where a second terminal in
+/// another directory would not find it.
+#[must_use]
+pub fn absolute_path(value: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    value.map(PathBuf::from).filter(|path| path.is_absolute())
+}
+
 #[cfg(target_os = "macos")]
 fn default_runtime_root() -> Result<PathBuf> {
+    Ok(runtime_root_in_temporary(
+        std::env::var_os("TMPDIR"),
+        current_uid(),
+    ))
+}
+
+/// Where this installation keeps its runtime files on macOS: below the user's temporary directory,
+/// `temporary`, where it names one, and else in a directory of this user's own below `/tmp`.
+#[cfg(any(target_os = "macos", test))]
+fn runtime_root_in_temporary(temporary: Option<std::ffi::OsString>, uid: u32) -> PathBuf {
     // macOS gives each user a private, mode 0700 temporary directory. It is short, which matters
     // for a socket address, and it is per-user, which is what the endpoints need.
-    if let Some(value) = std::env::var_os("TMPDIR") {
-        return Ok(PathBuf::from(value).join("kalareach"));
-    }
-    Ok(PathBuf::from(format!("/tmp/kalareach-{}", current_uid())))
+    absolute_path(temporary).map_or_else(
+        || PathBuf::from(format!("/tmp/kalareach-{uid}")),
+        |temporary| temporary.join("kalareach"),
+    )
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -3708,10 +3731,11 @@ const SHARED_BETWEEN_DISTRIBUTIONS: [&str; 2] = ["/mnt/wslg", "/mnt/wsl"];
 /// Where this installation keeps its runtime files on Linux.
 ///
 /// The user's runtime directory, `runtime_dir`, is used when it names one and the directory is the
-/// distribution's own. A directory in one of the `shared` mounts is not: the control socket and
-/// every worker's socket would be reachable from each other distribution on the machine, and a
-/// distribution is a separate environment. The home directory is the distribution's own, so the
-/// runtime files go below it, as they do where no runtime directory is named.
+/// distribution's own; an empty value and a relative path name none. A directory in one of the
+/// `shared` mounts is not the distribution's own: the control socket and every worker's socket
+/// would be reachable from each other distribution on the machine, and a distribution is a separate
+/// environment. The home directory is the distribution's own, so the runtime files go below it, as
+/// they do where no runtime directory is named.
 ///
 /// # Errors
 ///
@@ -3722,10 +3746,10 @@ fn runtime_root_in(
     shared: &[&Path],
     home: impl FnOnce() -> Result<PathBuf>,
 ) -> Result<PathBuf> {
-    if let Some(value) = runtime_dir
-        && !is_shared(Path::new(&value), shared)
+    if let Some(directory) = absolute_path(runtime_dir)
+        && !is_shared(&directory, shared)
     {
-        return Ok(PathBuf::from(value).join("kalareach"));
+        return Ok(directory.join("kalareach"));
     }
     Ok(home()?.join(".cache").join("kalareach").join("run"))
 }
@@ -3876,11 +3900,30 @@ pub fn lies_inside_the_default_runtime_root(real: &Path) -> bool {
 
 #[cfg(windows)]
 fn default_runtime_root() -> Result<PathBuf> {
-    let base = std::env::var_os("LOCALAPPDATA").ok_or_else(|| IpcError::IdentityUnavailable {
-        what: "runtime directory",
+    runtime_root_in_profile(std::env::var_os("LOCALAPPDATA"))
+}
+
+/// Where this installation keeps its runtime files on Windows: below the user's local application
+/// data folder, `profile`.
+///
+/// # Errors
+///
+/// Returns [`IpcError::IdentityUnavailable`] when the folder is not known.
+#[cfg(windows)]
+fn runtime_root_in_profile(profile: Option<std::ffi::OsString>) -> Result<PathBuf> {
+    Ok(local_profile(profile, "runtime directory")?
+        .join("KalaReach")
+        .join("run"))
+}
+
+/// The user's local application data folder, `profile`, where it is an absolute path, and else the
+/// error that names `what` as the directory that cannot be placed.
+#[cfg(windows)]
+fn local_profile(profile: Option<std::ffi::OsString>, what: &'static str) -> Result<PathBuf> {
+    absolute_path(profile).ok_or_else(|| IpcError::IdentityUnavailable {
+        what,
         detail: "LOCALAPPDATA is not set".to_owned(),
-    })?;
-    Ok(PathBuf::from(base).join("KalaReach").join("run"))
+    })
 }
 
 #[cfg(target_os = "macos")]
@@ -3893,33 +3936,58 @@ fn default_state_root() -> Result<PathBuf> {
 
 #[cfg(all(unix, not(target_os = "macos")))]
 fn default_state_root() -> Result<PathBuf> {
-    if let Some(value) = std::env::var_os("XDG_STATE_HOME") {
-        return Ok(PathBuf::from(value).join("kalareach"));
+    state_root_in(std::env::var_os("XDG_STATE_HOME"), home_directory)
+}
+
+/// Where this installation keeps its state on Linux: below the user's state directory,
+/// `state_home`, where it names one, and else below the home directory.
+///
+/// # Errors
+///
+/// Returns [`IpcError::IdentityUnavailable`] when the home directory is needed and is not known.
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
+fn state_root_in(
+    state_home: Option<std::ffi::OsString>,
+    home: impl FnOnce() -> Result<PathBuf>,
+) -> Result<PathBuf> {
+    if let Some(directory) = absolute_path(state_home) {
+        return Ok(directory.join("kalareach"));
     }
-    Ok(home_directory()?
-        .join(".local")
-        .join("state")
-        .join("kalareach"))
+    Ok(home()?.join(".local").join("state").join("kalareach"))
 }
 
 #[cfg(windows)]
 fn default_state_root() -> Result<PathBuf> {
-    let base = std::env::var_os("LOCALAPPDATA").ok_or_else(|| IpcError::IdentityUnavailable {
-        what: "state directory",
-        detail: "LOCALAPPDATA is not set".to_owned(),
-    })?;
-    Ok(PathBuf::from(base).join("KalaReach"))
+    state_root_in_profile(std::env::var_os("LOCALAPPDATA"))
+}
+
+/// Where this installation keeps its state on Windows: below the user's local application data
+/// folder, `profile`.
+///
+/// # Errors
+///
+/// Returns [`IpcError::IdentityUnavailable`] when the folder is not known.
+#[cfg(windows)]
+fn state_root_in_profile(profile: Option<std::ffi::OsString>) -> Result<PathBuf> {
+    Ok(local_profile(profile, "state directory")?.join("KalaReach"))
 }
 
 #[cfg(unix)]
 fn home_directory() -> Result<PathBuf> {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .filter(|path| !path.as_os_str().is_empty())
-        .ok_or_else(|| IpcError::IdentityUnavailable {
-            what: "home directory",
-            detail: "HOME is not set".to_owned(),
-        })
+    home_in(std::env::var_os("HOME"))
+}
+
+/// The home directory `home` names, where it is an absolute path.
+///
+/// # Errors
+///
+/// Returns [`IpcError::IdentityUnavailable`] when it is not.
+#[cfg(any(unix, test))]
+fn home_in(home: Option<std::ffi::OsString>) -> Result<PathBuf> {
+    absolute_path(home).ok_or_else(|| IpcError::IdentityUnavailable {
+        what: "home directory",
+        detail: "HOME is not set".to_owned(),
+    })
 }
 
 #[cfg(test)]
@@ -4301,7 +4369,11 @@ mod tests {
         let alike = root.join("wslg-other").join("run");
         std::fs::create_dir_all(&alike).expect("a directory named like it");
         for own in [
-            PathBuf::from("/run/user/1000"),
+            PathBuf::from(if cfg!(windows) {
+                r"C:\run\user\1000"
+            } else {
+                "/run/user/1000"
+            }),
             alike.clone(),
             root.join("elsewhere"),
         ] {
@@ -4315,6 +4387,161 @@ mod tests {
             PathBuf::from(BELOW_HOME)
         );
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// The values of a variable that names a directory and holds none: it is not set, it is empty,
+    /// or it is a path that begins in the directory a command runs in.
+    fn values_that_name_no_directory() -> [Option<std::ffi::OsString>; 5] {
+        [
+            None,
+            Some("".into()),
+            Some("kalareach-test".into()),
+            Some("./x".into()),
+            Some("..".into()),
+        ]
+    }
+
+    /// An absolute path on every system, which no case makes.
+    fn given_directory() -> PathBuf {
+        PathBuf::from(if cfg!(windows) {
+            r"C:\kr-given"
+        } else {
+            "/kr-given"
+        })
+    }
+
+    /// A variable's value is a path only when it is an absolute one.
+    #[test]
+    fn a_variable_names_a_directory_only_by_an_absolute_path() {
+        for value in values_that_name_no_directory() {
+            assert_eq!(absolute_path(value.clone()), None, "{value:?}");
+        }
+        let given = given_directory();
+        assert_eq!(
+            absolute_path(Some(given.clone().into_os_string())),
+            Some(given)
+        );
+    }
+
+    /// An empty or a relative runtime directory is the one that is not named, and the root is then
+    /// below the home directory; an absolute one is the root's parent.
+    #[test]
+    fn a_runtime_directory_that_is_empty_or_relative_is_not_named() {
+        let root = temporary_root("named-runtime");
+        for value in values_that_name_no_directory() {
+            assert_eq!(
+                runtime_root_in(value.clone(), &[], home).expect("a root"),
+                PathBuf::from(BELOW_HOME),
+                "{value:?}"
+            );
+        }
+        let given = root.join("given");
+        assert_eq!(
+            runtime_root_in(Some(given.clone().into_os_string()), &[], no_home).expect("a root"),
+            given.join("kalareach")
+        );
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// An empty or a relative state directory is the one that is not named, and the state root is
+    /// then below the home directory; an absolute one is the root's parent.
+    #[test]
+    fn a_state_directory_that_is_empty_or_relative_is_not_named() {
+        let below_home = PathBuf::from("/home/kala")
+            .join(".local")
+            .join("state")
+            .join("kalareach");
+        for value in values_that_name_no_directory() {
+            assert_eq!(
+                state_root_in(value.clone(), home).expect("a root"),
+                below_home,
+                "{value:?}"
+            );
+        }
+        let given = given_directory();
+        assert_eq!(
+            state_root_in(Some(given.clone().into_os_string()), no_home).expect("a root"),
+            given.join("kalareach")
+        );
+    }
+
+    /// A home directory that is empty or relative is not one: it is refused as one that is not
+    /// set, and an absolute one is taken as it is.
+    #[test]
+    fn a_home_directory_that_is_empty_or_relative_is_not_set() {
+        for value in values_that_name_no_directory() {
+            assert!(
+                matches!(
+                    home_in(value.clone()),
+                    Err(IpcError::IdentityUnavailable {
+                        what: "home directory",
+                        ..
+                    })
+                ),
+                "{value:?}"
+            );
+        }
+        let given = given_directory();
+        assert_eq!(
+            home_in(Some(given.clone().into_os_string())).expect("a home"),
+            given
+        );
+    }
+
+    /// An empty or a relative temporary directory is the one that is not set, and the runtime root
+    /// is then the user's own directory below `/tmp`; an absolute one is the root's parent.
+    #[test]
+    fn a_temporary_directory_that_is_empty_or_relative_is_not_set() {
+        for value in values_that_name_no_directory() {
+            assert_eq!(
+                runtime_root_in_temporary(value.clone(), 501),
+                PathBuf::from("/tmp/kalareach-501"),
+                "{value:?}"
+            );
+        }
+        let given = given_directory();
+        assert_eq!(
+            runtime_root_in_temporary(Some(given.clone().into_os_string()), 501),
+            given.join("kalareach")
+        );
+    }
+
+    /// On Windows an empty or a relative local application data folder is the one that is not set,
+    /// and neither root has a default then; an absolute one is the roots' parent.
+    #[cfg(windows)]
+    #[test]
+    fn a_local_application_data_folder_that_is_empty_or_relative_is_not_set() {
+        for value in values_that_name_no_directory() {
+            assert!(
+                matches!(
+                    runtime_root_in_profile(value.clone()),
+                    Err(IpcError::IdentityUnavailable {
+                        what: "runtime directory",
+                        ..
+                    })
+                ),
+                "{value:?}"
+            );
+            assert!(
+                matches!(
+                    state_root_in_profile(value.clone()),
+                    Err(IpcError::IdentityUnavailable {
+                        what: "state directory",
+                        ..
+                    })
+                ),
+                "{value:?}"
+            );
+        }
+        let given = given_directory();
+        assert_eq!(
+            runtime_root_in_profile(Some(given.clone().into_os_string())).expect("a root"),
+            given.join("KalaReach").join("run")
+        );
+        assert_eq!(
+            state_root_in_profile(Some(given.clone().into_os_string())).expect("a root"),
+            given.join("KalaReach")
+        );
     }
 
     #[test]
@@ -4720,7 +4947,8 @@ mod tests {
             assert_eq!(directory.uid(), current_uid());
         }
         #[cfg(unix)]
-        if cfg!(target_os = "macos") || std::env::var_os("XDG_STATE_HOME").is_none() {
+        if cfg!(target_os = "macos") || absolute_path(std::env::var_os("XDG_STATE_HOME")).is_none()
+        {
             assert!(
                 default_state_root()
                     .expect("a default state root")
