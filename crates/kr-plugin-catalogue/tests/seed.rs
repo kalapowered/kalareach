@@ -2096,9 +2096,15 @@ async fn a_release_from_before_the_mark_refuses_a_marked_store_and_changes_nothi
     let before = records(&catalogue);
     drop(catalogue);
 
-    let said = older(marked.path())
-        .expect_err("a release from before the mark does not open a store that holds it")
-        .to_string();
+    let opened = older(marked.path());
+    assert!(
+        opened.is_err(),
+        "a release from before the mark does not open a store that holds it"
+    );
+    let said = opened
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_default();
     assert!(
         said.contains("records format 3") && said.contains("reads formats 0 to 2"),
         "the refusal names the format the store records and the formats the release reads: {said}"
