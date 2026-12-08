@@ -390,15 +390,16 @@ for (const scale of [1, 1.5, LARGEST]) {
       )
     }
 
-    // The keyboard goes: the head and the rows come back.
+    // The keyboard goes: the head and the rows come back, and 'Send answer' stands the first padding
+    // above the foot's lower edge (the declared value, on both sides: the foot's box is the base, as above).
     await setKeyboard(0)
     await expect(page.getByTestId('needs-you-sheet')).not.toHaveAttribute('data-keyboard', 'up')
     await expect
       .poll(async () => {
         const now = await questionLooks(page)
-        return [now.header.height, now.rows.height, fromEdge(now)].map((value) => Math.round(value))
+        return [now.header.height, now.rows.height, now.foot.bottom - now.send.bottom].map((value) => Math.round(value))
       })
-      .toEqual([resting.header.height, resting.rows.height, fromEdge(resting)].map((value) => Math.round(value)))
+      .toEqual([resting.header.height, resting.rows.height, resting.foot.first].map((value) => Math.round(value)))
   })
 }
 
