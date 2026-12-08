@@ -8,12 +8,11 @@
 
 import { expect, test, type Locator, type Page } from '@playwright/test'
 
-import { showAnswer } from './answer-press'
+import { pressIn, showAnswer } from './answer-press'
 import { PRESENTATION_DEADLINE } from './bounds'
 import { screenshotPath } from './evidence'
 import { nameTheRequest } from './named-request'
 import { defineSeenRoom, type SeenRoom } from './seen-room'
-import { press } from './tap'
 
 const SESSION_MAIN = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 
@@ -247,9 +246,9 @@ async function measureLine(page: Page): Promise<{ note: number; after: number; b
 // 568 with the largest text it is the one that a press inside the settle time leaves, made by a change of the
 // room, since a scroll that the sheet makes by itself would move the answers for its own reason.
 for (const size of [
-  { width: 390, height: 844, scale: 1, slug: '390x844', cut: true },
-  { width: 320, height: 568, scale: LARGEST, slug: '320x568-largest', cut: false }
-]) {
+  { width: 390, height: 844, scale: 1, slug: '390x844', cut: true, form: 'fits' },
+  { width: 320, height: 568, scale: LARGEST, slug: '320x568-largest', cut: false, form: 'scrolls' }
+] as const) {
   test(`the room of the refusal's line stands whole before the line: the answers stay put, empty and with the line, at ${size.slug}`, async ({
     page
   }, info) => {
@@ -283,7 +282,9 @@ for (const size of [
         window.dispatchEvent(new Event('resize'))
       })
     }
-    await press(page, page.locator('.approval-pair [data-option]').last())
+    // The press is refused for the room that changed under it; a finger at the answer's centre makes it, in
+    // the form that the sheet has at this size.
+    await pressIn(page, page.locator('.approval-pair [data-option]').last(), size.form)
     await expect(page.getByTestId('needs-you-refused'), 'the refused press leaves its line').toBeVisible()
     const withLine = await answerAndSlot(page)
     await page.screenshot({ path: screenshotPath(`needs-you-slot-${size.slug}-line-${info.project.name}`) })
