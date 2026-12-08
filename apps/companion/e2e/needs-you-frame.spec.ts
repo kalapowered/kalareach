@@ -1071,6 +1071,14 @@ async function walkOver(page: Page, rule: Rule, scale: number, disturbance: Dist
     await committing(page, rule).evaluate((element) => (element as HTMLElement).click())
     hasty = { sent: await answersSent(page, rule), said: await page.getByTestId('needs-you-refused').count() }
   }
+  // Looked at, not only measured: an approval with the banner above it, in the form the sheet opened in.
+  if (rule === 'attention.pending_approval' && disturbance === bannerOfAFailedRead) {
+    await page.screenshot({
+      path: screenshotPath(
+        `needs-you-held-banner-approval-${String(Math.round(scale * 100))}-${String(opened.form)}-${test.info().project.name}`
+      )
+    })
+  }
   await disturbance.stop(page, rule)
   await disturbance.gone(page)
   const after = await lookOfBlock(page)
@@ -1201,6 +1209,12 @@ for (const where of [
     await page.getByRole('button', { name: /^Next request/ }).click()
     await expect(theSheet(page).getByText(STALE_READ).first()).toBeVisible({ timeout: READ_BOUND })
     const over = await lookOfBlock(page)
+    // Looked at, not only measured: an approval that took the form 'scrolls' under the banner.
+    if (where.rule === 'attention.pending_approval') {
+      await page.screenshot({
+        path: screenshotPath(`needs-you-held-over-banner-approval-${String(over.form)}-${test.info().project.name}`)
+      })
+    }
     await failReads(page, where.rule, false)
     await expect(theSheet(page).getByText(STALE_READ)).toHaveCount(0, { timeout: READ_BOUND })
     const after = await lookOfBlock(page)
