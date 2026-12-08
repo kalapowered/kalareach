@@ -242,6 +242,7 @@ fn discover(paths: &HostPaths, running: &Running) -> Result<Host> {
         in_session: std::env::var_os("KR_SESSION").is_some()
             || std::env::var_os("KR_ATTACHMENT").is_some(),
         machine: start::Machine::read(),
+        telling: crate::update_notice::telling(),
     })
 }
 
@@ -366,6 +367,16 @@ impl Surface for Console {
         if !self.quiet {
             output::say(line);
         }
+    }
+
+    fn told(&self, lines: &[Shown]) -> bool {
+        if self.quiet {
+            return false;
+        }
+        for line in lines {
+            output::say(line);
+        }
+        output::unwritten_output().is_none()
     }
 
     fn confirm(&self, question: &Shown, default_yes: bool) -> bool {
