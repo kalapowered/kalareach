@@ -9,7 +9,7 @@
 
 import { Profiler, type ReactNode } from 'react'
 import { describe, expect, it, vi } from 'vitest'
-import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 import { AppProvider } from '../../src/app/state'
@@ -1721,9 +1721,11 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
         key('Tab', 'release', { shift: true })
       ])
     })
-    // Control-Shift-Tab moves back to the last of the terminal keys, sending nothing.
+    // Control-Shift-Tab moves back to the last of the keys before the field, sending nothing. The tray
+    // stands open here, after the control that opens it, so the last of them is the tray's last key.
     await person.keyboard('{Control>}{Shift>}{Tab}{/Shift}{/Control}')
-    expect(screen.getByRole('button', { name: 'More keys and options' })).toHaveFocus()
+    const trayKeys = within(screen.getByRole('group', { name: 'More terminal keys' })).getAllByRole('button')
+    expect(trayKeys.at(-1)).toHaveFocus()
     expect(programInputs(controls)).toHaveLength(4)
   })
 
