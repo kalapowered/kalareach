@@ -2120,6 +2120,88 @@ async fn a_release_from_before_the_mark_refuses_a_marked_store_and_changes_nothi
     assert!(installed(&reopened).is_some(), "the installation is kept");
 }
 
+/// A package that asks for what an agent's package asks for, the launch of a command integration
+/// and the decoding and answering of an agent's approvals among it, is installed by a seed under a
+/// tester root with an empty grant. None of the three is effective after the seed or after a
+/// restart: the owner's confirmed install is what grants them.
+#[tokio::test]
+async fn a_tester_seed_grants_no_launch_and_no_approval() {
+    let asked = [
+        PluginCapability::ApprovalDecode,
+        PluginCapability::ApprovalRespond,
+        PluginCapability::CommandIntegrationLaunch,
+    ];
+    let mut spec = adapter_spec(1);
+    spec.capabilities.extend(asked);
+    let home = tempfile::tempdir().expect("a temporary directory");
+    let generation = Generation::build(home.path(), spec).await;
+    let trust = support::tester_trust_of(&generation.root_bytes_highest());
+    let bundle = seed_bundle_trusting(&generation, trust.clone());
+    let none_is_effective = |catalogue: &Catalogue, when: &str| {
+        let effective = catalogue
+            .effective_capabilities(environment(), &plugin())
+            .expect("effective capabilities");
+        for capability in asked {
+            assert!(
+                !effective.contains(&capability),
+                "{capability} is not effective {when}"
+            );
+        }
+        assert!(
+            effective.contains(&PluginCapability::MetadataMatch),
+            "the control: what the default ceiling holds is effective {when}"
+        );
+        assert!(
+            installed(catalogue)
+                .expect("installed")
+                .grant
+                .capabilities()
+                .is_empty(),
+            "the grant is empty {when}"
+        );
+    };
+
+    let mut catalogue = offline(home.path());
+    catalogue.trust_as(trust.clone());
+    let outcome = catalogue.seed(&bundle, environment(), budgets()).await;
+    assert!(outcome.failure.is_none(), "{}", outcome.report());
+    assert!(
+        catalogue
+            .is_tester_enrolment(&seeded_record(&catalogue).0)
+            .expect("records"),
+        "the seed went through the tester root"
+    );
+    none_is_effective(&catalogue, "after the seed");
+    drop(catalogue);
+
+    let mut restarted = offline(home.path());
+    restarted.trust_as(trust);
+    let outcome = restarted.seed(&bundle, environment(), budgets()).await;
+    assert!(outcome.failure.is_none(), "{}", outcome.report());
+    none_is_effective(&restarted, "after a restart");
+
+    // The owner's confirmed install is the act that grants them.
+    let installation = installed(&restarted).expect("installed");
+    let id = restarted.repositories().expect("records")[0].id.clone();
+    restarted
+        .install_with(
+            &id,
+            environment(),
+            &plugin(),
+            &version(),
+            installation.package_digest,
+            InstallationGrant::with(asked),
+            None,
+            &mut Change::new(&Owner::confirming()),
+        )
+        .await
+        .expect("the confirmed install grants what the package asks for");
+    let granted = installed(&restarted).expect("installed").grant;
+    for capability in asked {
+        assert!(granted.holds(capability), "{capability} is granted");
+    }
+}
+
 /// A build that has not been given a tester set trusts no tester root: nothing compiled here names
 /// one, with the feature or without it.
 #[test]
