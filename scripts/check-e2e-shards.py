@@ -465,6 +465,11 @@ def a_failed_case_fails_the_check():
         expect(case, status == 1, f"a record with a case that failed passed with {status}: {out}")
         expect(case, "::error::shard 1/4: 1 case(s) ended in failure" in out, f"the failed case is not named as failed: {out}")
         expect(case, "chromium | first.spec.ts | a group > one" in out, f"the failed case is not shown: {out}")
+        expect(
+            case,
+            "sum: 12 cases: 11 passed, 1 failed, 0 skipped, 0 flaky; the whole list: 12" in out,
+            f"the counts do not name the failed case as failed: {out}",
+        )
         expect(case, "every case of the whole list ran once" not in out, f"the last line stands above a failure: {out}")
 
 
@@ -475,6 +480,11 @@ def a_flaky_case_fails_the_check():
         status, out = run(directory)
         expect(case, status == 1, f"a record with a flaky case passed with {status}: {out}")
         expect(case, "::error::shard 2/4: 1 case(s) ended in a result other than the one before it" in out, f"the flaky case is not named: {out}")
+        expect(
+            case,
+            "sum: 12 cases: 11 passed, 0 failed, 0 skipped, 1 flaky; the whole list: 12" in out,
+            f"the counts do not name the flaky case as flaky: {out}",
+        )
 
 def an_interrupted_case_fails_the_check_and_a_skip_by_the_test_does_not():
     case = "an_interrupted_case_fails_the_check_and_a_skip_by_the_test_does_not"
