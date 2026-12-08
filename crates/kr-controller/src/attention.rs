@@ -244,6 +244,11 @@ pub enum Caller {
         automation_manage: bool,
         /// Whether the grant carries `host.manage`.
         host_manage: bool,
+        /// Whether the request came through a paired owner device's own door and its connection
+        /// selected the quiet item capability, which is what lets the device be shown the entry of
+        /// an item. Absent means false: [`Caller::device`] makes it so, and
+        /// [`Caller::reading_items`] is the one place it is turned on.
+        items_readable: bool,
         /// The environments the grant's selector admits.
         environments: kr_protocol::grant::EnvironmentSelector,
         /// The sessions the grant's selector admits.
@@ -271,6 +276,7 @@ impl Caller {
             session_view: grant.permits(kr_protocol::rights::ActionRight::SessionView),
             automation_manage: grant.permits(kr_protocol::rights::ActionRight::AutomationManage),
             host_manage: grant.permits(kr_protocol::rights::ActionRight::HostManage),
+            items_readable: false,
             environments: grant.environment_selector.clone(),
             sessions: grant.session_selector.clone(),
             history: HistoryFilter::new(ViewerScope::from_history(
@@ -279,6 +285,19 @@ impl Caller {
             )),
             floors: Floors::default(),
         }
+    }
+
+    /// The same caller, shown the entries of quiet items when `readable` is true.
+    ///
+    /// `readable` is the connection's own answer: the device's connection selected the item
+    /// capability and the request was decided under the device's own pairing grant with
+    /// `host.manage`. The owner at this machine has no such door, so for it this changes nothing.
+    #[must_use]
+    pub fn reading_items(mut self, readable: bool) -> Self {
+        if let Self::Device { items_readable, .. } = &mut self {
+            *items_readable = readable;
+        }
+        self
     }
 
     /// The same caller with the first versions of change sets that the host read for one request.
@@ -366,6 +385,7 @@ impl Caller {
                 session_view,
                 automation_manage,
                 host_manage,
+                items_readable,
                 environments: _,
                 sessions,
                 history,
@@ -379,6 +399,7 @@ impl Caller {
                     session_view: *session_view,
                     automation_manage: *automation_manage,
                     host_manage: *host_manage,
+                    items_readable: *items_readable,
                     admits_session: &admits,
                     change_set_floor: &floor,
                     change_set_holds: &holds,
@@ -4540,6 +4561,12 @@ pub fn approval_event(session_id: SessionId, record: &AttentionApprovalRecord) -
 #[must_use]
 pub fn question_event(session_id: SessionId, record: &AttentionQuestionRecord) -> SourceEvent {
     let kind = match record.kind {
+        // An item is not a question a person answers: it is an entry that shows the phone where
+        // to read it. The record carries no words, so the event names the item and nothing else.
+        QuestionEventKind::Created if record.quiet_item => EventKind::ItemPending {
+            question_id: record.question_id,
+            session_id: record.session_id,
+        },
         QuestionEventKind::Created => EventKind::QuestionPending {
             question_id: record.question_id,
             session_id: record.session_id,
@@ -6192,6 +6219,7 @@ pub(crate) mod tests {
             session_view: true,
             automation_manage: false,
             host_manage: false,
+            items_readable: false,
             environments: kr_protocol::grant::EnvironmentSelector::Any,
             sessions: kr_protocol::grant::SessionSelector::Any,
             history: HistoryFilter::new(ViewerScope::from_history(
@@ -6205,6 +6233,64 @@ pub(crate) mod tests {
             )),
             floors: Floors::default(),
         }
+    }
+
+    /// One record of a question's transition, marked as an item's or not.
+    fn question_record(kind: QuestionEventKind, quiet_item: bool) -> AttentionQuestionRecord {
+        let now = TimestampMs::new(1_000);
+        AttentionQuestionRecord {
+            sequence: U64::new(1),
+            kind,
+            question_id: QuestionId::new(kr_protocol::scalars::Uuid::from_bytes([2; 16])),
+            session_id: SessionId::new(kr_protocol::scalars::Uuid::from_bytes([3; 16])),
+            verified: true,
+            pending_since_ms: now,
+            recorded_at_ms: now,
+            text: Nullable::null(),
+            quiet_item,
+        }
+    }
+
+    #[test]
+    fn an_item_record_becomes_an_item_event_and_ends_as_a_question_does() {
+        let session_id = SessionId::new(kr_protocol::scalars::Uuid::from_bytes([3; 16]));
+        let created = |quiet_item| {
+            question_event(
+                session_id,
+                &question_record(QuestionEventKind::Created, quiet_item),
+            )
+            .kind
+        };
+        assert!(matches!(created(true), EventKind::ItemPending { .. }));
+        assert!(matches!(created(false), EventKind::QuestionPending { .. }));
+        for kind in [QuestionEventKind::Cancelled, QuestionEventKind::Expired] {
+            let ended = question_event(session_id, &question_record(kind, true)).kind;
+            assert!(
+                matches!(
+                    ended,
+                    EventKind::QuestionResolved {
+                        answered: false,
+                        ..
+                    }
+                ),
+                "{kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_device_caller_can_be_made_to_read_items_and_it_starts_not_reading_them() {
+        let reads = |caller: &Caller| {
+            caller.view(|viewer| matches!(viewer, Viewer::Device(scope) if scope.items_readable))
+        };
+        assert!(!reads(&device_from(0)), "a device caller starts without");
+        assert!(reads(&device_from(0).reading_items(true)));
+        assert!(!reads(
+            &device_from(0).reading_items(true).reading_items(false)
+        ));
+        // The owner at this machine is a local caller: no door of its own turns this on.
+        assert!(!reads(&Caller::Owner.reading_items(true)));
+        assert!(matches!(Caller::Owner.reading_items(true), Caller::Owner));
     }
 
     /// KR-REQ-18.02 and KR-REQ-10.49: a summary is generated text, written from the session text

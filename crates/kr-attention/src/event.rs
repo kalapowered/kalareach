@@ -253,6 +253,17 @@ pub enum EventKind {
         /// One line naming what is being asked.
         summary: String,
     },
+    /// A program of a session offered the owner's phone one item, and the worker keeps it.
+    ///
+    /// The event names the item and nothing of it: no text and no address. A phone that may be
+    /// shown items reads the item by its identifier through the gated read. It ends as a question
+    /// does, by [`EventKind::QuestionResolved`].
+    ItemPending {
+        /// The item, which is a question of the quiet kind.
+        question_id: QuestionId,
+        /// The session it belongs to.
+        session_id: SessionId,
+    },
     /// A question reached a terminal state.
     QuestionResolved {
         /// The question.

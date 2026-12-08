@@ -70,7 +70,7 @@ use crate::event::{EventCursor, EventKind, Origin, SourceEvent, numbers_every_re
 use crate::scope::Viewer;
 use crate::subject::Subject;
 use crate::time::{Anchor, Elapsed, HostReading, MS_IN_MINUTE, PrivacyStamp};
-use kr_protocol::attention_rule::rule;
+use kr_protocol::attention_rule::{QUIET_ITEM_ENTRY_CAP, rule};
 
 /// Largest number of gaps the engine keeps. The oldest is dropped past it.
 pub const MAX_GAPS: usize = 64;
@@ -1035,18 +1035,12 @@ impl Engine {
                             | AttentionRule::PendingInput
                             | AttentionRule::InputIdleReminder
                             | AttentionRule::AgentWaiting
+                            | AttentionRule::QuietItem
                     ) || item.is_finished_turn_of_a_signal())
             })
             .map(|item| item.key.clone())
             .collect();
-        let mut outcomes = Vec::new();
-        for key in ending {
-            self.items.remove(&key);
-            for acks in self.acks.values_mut() {
-                acks.remove(&key);
-            }
-            outcomes.push(Outcome::Ended { key });
-        }
+        let outcomes = self.end(ending);
         self.pending_inputs.retain(|_, pending| {
             pending.session_id != session_id && pending.record.origin != Origin::Session(session_id)
         });
@@ -1103,7 +1097,8 @@ impl Engine {
             }
             certified(origin).map(|certificate| reading.at_or_before(certificate))
         };
-        let mut outcomes = self.fire_idle_reminders(reading, &at);
+        let mut outcomes = self.end_quiet_items_in_privacy_mode(reading);
+        outcomes.extend(self.fire_idle_reminders(reading, &at));
         outcomes.extend(self.climb(&at));
         outcomes.extend(self.announce_due(reading, &at));
         // Last, because what the bound may let go of is decided by what has just been announced
@@ -1209,6 +1204,11 @@ impl Engine {
         }
         for item in self.items.values().filter(|item| include(&item.origin)) {
             let policy = rule(item.rule);
+            // An entry that is never announced has no decision to wait for, and is not "due now"
+            // for want of one: that would keep the maintenance loop awake at its shortest wait.
+            if !policy.announces() {
+                continue;
+            }
             if let Some(next) = policy.next_step_after(item.steps_taken) {
                 consider(item.age.due_at(next));
             }
@@ -1439,6 +1439,21 @@ impl Engine {
                     mode,
                 )
             }
+            EventKind::ItemPending {
+                question_id,
+                session_id,
+            } => self.raise(
+                raise(
+                    AttentionRule::QuietItem,
+                    Subject::question(*question_id),
+                    Some(*session_id),
+                    // The record of an item carries no words, so the entry has none to serve.
+                    text_of(event, String::new),
+                    AttentionRouting::OwnerPolicy,
+                ),
+                reading,
+                mode,
+            ),
             EventKind::QuestionResolved { question_id, .. } => {
                 self.pending_inputs.remove(question_id);
                 let mut outcomes = self.resolve(
@@ -1449,6 +1464,9 @@ impl Engine {
                     AttentionRule::InputIdleReminder,
                     &Subject::question(*question_id),
                 ));
+                outcomes.extend(
+                    self.resolve(AttentionRule::QuietItem, &Subject::question(*question_id)),
+                );
                 outcomes
             }
             EventKind::CommandCompleted {
@@ -1757,6 +1775,53 @@ impl Engine {
         self.next_revision
     }
 
+    /// Whether a fresh entry of the quiet item rule may be shown now.
+    ///
+    /// None is shown while privacy mode is on, and none past [`QUIET_ITEM_ENTRY_CAP`] live
+    /// entries. The count is read from the entries themselves, so a restart that rebuilds them
+    /// cannot reset it and no counter is kept beside them. An item with no entry still ends by
+    /// its own clock at the worker.
+    fn shows_another_quiet_item(&self, reading: HostReading) -> bool {
+        if reading.privacy.is_some_and(|privacy| privacy.private) {
+            return false;
+        }
+        self.items
+            .values()
+            .filter(|item| item.rule == AttentionRule::QuietItem)
+            .count()
+            < QUIET_ITEM_ENTRY_CAP
+    }
+
+    /// Ends every entry of the quiet item rule while privacy mode is on, as [`Outcome::Ended`].
+    ///
+    /// An item is held by the worker, which lets go of its address when the mode turns on; the
+    /// entry that pointed a phone at it goes with it, at the next pass the mode is seen on.
+    fn end_quiet_items_in_privacy_mode(&mut self, reading: HostReading) -> Vec<Outcome> {
+        if !reading.privacy.is_some_and(|privacy| privacy.private) {
+            return Vec::new();
+        }
+        let ending: Vec<AttentionKey> = self
+            .items
+            .values()
+            .filter(|item| item.rule == AttentionRule::QuietItem)
+            .map(|item| item.key.clone())
+            .collect();
+        self.end(ending)
+    }
+
+    /// Removes the entries named, with every acknowledgement of them, and says each ended.
+    fn end(&mut self, keys: Vec<AttentionKey>) -> Vec<Outcome> {
+        let mut outcomes = Vec::new();
+        for key in keys {
+            self.items.remove(&key);
+            for acks in self.acks.values_mut() {
+                acks.remove(&key);
+            }
+            outcomes.push(Outcome::Ended { key });
+        }
+        outcomes
+    }
+
     fn raise(&mut self, raise: Raise, reading: HostReading, mode: Mode) -> Vec<Outcome> {
         let key = self.keys.attention_key(raise.id, raise.subject.as_str());
         let policy = rule(raise.id);
@@ -1809,6 +1874,9 @@ impl Engine {
                 return outcomes;
             }
             outcomes.extend(self.announce(&key, reading, false));
+            return outcomes;
+        }
+        if raise.id == AttentionRule::QuietItem && !self.shows_another_quiet_item(reading) {
             return outcomes;
         }
         // Whether the producer anchored the condition's moment or not, the age now runs from a
@@ -1947,6 +2015,11 @@ impl Engine {
         let Some(item) = self.items.get_mut(key) else {
             return Vec::new();
         };
+        // A rule that is never announced decides nothing: no notification, no later reminder and
+        // nothing for a delivery consumer to take, whatever the quiet hours say.
+        if !rule(item.rule).announces() {
+            return Vec::new();
+        }
         let (level, routing) = (item.level, item.routing);
         // The interval starts whether the announcement goes out or is held, so a repeat that falls
         // inside quiet hours is deferred once rather than re-decided on every tick.
@@ -2092,6 +2165,9 @@ impl Engine {
             .items
             .values()
             .filter_map(|item| {
+                if !rule(item.rule).announces() {
+                    return None;
+                }
                 let certified = at(&item.origin)?;
                 if item.deferred {
                     // Still held, or released now that the window has ended.
