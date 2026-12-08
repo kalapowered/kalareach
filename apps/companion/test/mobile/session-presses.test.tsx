@@ -161,8 +161,7 @@ async function quiet(): Promise<void> {
   })
 }
 
-const NOT_STOPPED = 'Not stopped: the button had just changed. Press Stop again.'
-const NOT_SENT = 'Not sent: the button had just changed. Press Send again.'
+const DROPPED = 'That press did nothing: the button had just changed.'
 
 describe("the phone's Stop beside Send", () => {
   it('ignores the second tap of a double tap, says so, and interrupts once after the settle time', async () => {
@@ -175,7 +174,7 @@ describe("the phone's Stop beside Send", () => {
     tap(stop)
     await quiet()
     expect(seen.interrupted).toEqual([])
-    expect(screen.getByTestId('press-dropped').textContent).toBe(NOT_STOPPED)
+    expect(screen.getByTestId('press-dropped').textContent).toBe(DROPPED)
 
     await settled()
     tap(stop)
@@ -183,6 +182,30 @@ describe("the phone's Stop beside Send", () => {
       expect(seen.interrupted).toHaveLength(1)
     })
     expect(screen.getByTestId('press-dropped').textContent).toBe('')
+  })
+
+  it('announces each dropped press, two of one kind in a row, as words that the status draws anew', async () => {
+    const { seen, person } = await open()
+    await person.type(screen.getByLabelText('Message this session'), 'ls')
+    tap(screen.getByRole('button', { name: 'Send' }))
+    const stop = await screen.findByTestId('composer-interrupt')
+    const status = screen.getByTestId('press-dropped')
+    const added: string[] = []
+    const watch = new MutationObserver((records) => {
+      for (const record of records) {
+        for (const node of Array.from(record.addedNodes)) added.push(node.textContent ?? '')
+      }
+    })
+    watch.observe(status, { childList: true })
+
+    // Two taps inside the settle time of Stop: a screen reader says a live region's new nodes, not an equal text.
+    tap(stop)
+    await quiet()
+    tap(stop)
+    await quiet()
+    watch.disconnect()
+    expect(added).toEqual([DROPPED, DROPPED])
+    expect(seen.interrupted).toEqual([])
   })
 
   it('keeps the line of a dropped press while the next press is down and lifts, and takes it away at the commit, which interrupts once', async () => {
@@ -194,14 +217,14 @@ describe("the phone's Stop beside Send", () => {
     // A press inside the settle time is dropped, and the line says so.
     tap(stop)
     await quiet()
-    expect(screen.getByTestId('press-dropped').textContent).toBe(NOT_STOPPED)
+    expect(screen.getByTestId('press-dropped').textContent).toBe(DROPPED)
 
     // The next press goes down and lifts with the line in place, so no control moves under the finger.
     await settled()
     fireEvent.pointerDown(stop, FINGER)
-    expect(screen.getByTestId('press-dropped').textContent).toBe(NOT_STOPPED)
+    expect(screen.getByTestId('press-dropped').textContent).toBe(DROPPED)
     fireEvent.pointerUp(stop, FINGER)
-    expect(screen.getByTestId('press-dropped').textContent).toBe(NOT_STOPPED)
+    expect(screen.getByTestId('press-dropped').textContent).toBe(DROPPED)
     expect(seen.interrupted).toEqual([])
 
     // The click is the commit: the turn is interrupted once, and the line is empty.
@@ -229,7 +252,7 @@ describe("the phone's Stop beside Send", () => {
     fireEvent.click(stop, { detail: 1 })
     await quiet()
     expect(seen.interrupted).toEqual([])
-    expect(screen.getByTestId('press-dropped').textContent).toBe(NOT_SENT)
+    expect(screen.getByTestId('press-dropped').textContent).toBe(DROPPED)
 
     // The next press begins on Stop and is a press on Stop.
     tap(stop)
@@ -305,7 +328,7 @@ describe("the phone's Stop beside Send", () => {
     await quiet()
     expect(seen.submitted).toEqual([])
     expect(seen.interrupted).toEqual([])
-    expect(screen.getByTestId('press-dropped').textContent).toBe(NOT_STOPPED)
+    expect(screen.getByTestId('press-dropped').textContent).toBe(DROPPED)
   })
 
   // A tap that lands on a control that a new mount has just drawn is the second tap of a double tap as much as
@@ -322,7 +345,7 @@ describe("the phone's Stop beside Send", () => {
     tap(stop)
     await quiet()
     expect(seen.interrupted).toEqual([])
-    expect(screen.getByTestId('press-dropped').textContent).toBe(NOT_STOPPED)
+    expect(screen.getByTestId('press-dropped').textContent).toBe(DROPPED)
 
     await settled()
     tap(stop)
@@ -341,7 +364,7 @@ describe("the phone's Stop beside Send", () => {
     tap(stop)
     await quiet()
     expect(seen.interrupted).toEqual([])
-    expect(screen.getByTestId('press-dropped').textContent).toBe(NOT_STOPPED)
+    expect(screen.getByTestId('press-dropped').textContent).toBe(DROPPED)
 
     await settled()
     tap(stop)
@@ -370,7 +393,7 @@ describe("the phone's Stop beside Send", () => {
     tap(send)
     await quiet()
     expect(seen.submitted).toEqual([])
-    expect(screen.getByTestId('press-dropped').textContent).toBe(NOT_SENT)
+    expect(screen.getByTestId('press-dropped').textContent).toBe(DROPPED)
 
     await settled()
     tap(send)
