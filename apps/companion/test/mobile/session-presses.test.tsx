@@ -308,6 +308,10 @@ describe("the phone's long press on Send", () => {
 
 const MORE = { name: 'More ways to send' }
 
+/** Whether the composer on the screen is the one of `session`. */
+const shows = (session: string) =>
+  screen.getByLabelText('Message this session').getAttribute('id') === `composer-${session}`
+
 /** The one input that takes any file, in the picker of the composer. */
 function filesInput(): HTMLInputElement {
   const group = screen.getByRole('group', { name: 'Add an attachment', hidden: true })
@@ -341,8 +345,6 @@ describe("the phone's panels behind Send and Attach", () => {
       host.controls.records.setCapability(SESSION_BUILD, 'agent.prompt.queue', 'qualified_available')
     }, SESSION_BUILD)
     await screen.findByRole('button', MORE)
-    const shows = (session: string) =>
-      screen.getByLabelText('Message this session').getAttribute('id') === `composer-${session}`
 
     rerender(SESSION_MAIN)
     await waitFor(() => {
@@ -363,6 +365,34 @@ describe("the phone's panels behind Send and Attach", () => {
     // The old controls went with the old session: one attach control stands, not two.
     expect(screen.queryAllByRole('button', { name: 'Attach a photo or file' })).toHaveLength(1)
     expect(screen.queryAllByRole('button', { name: 'Send' })).toHaveLength(1)
+  })
+
+  it('does not carry a press in flight into the next session', async () => {
+    // The next session offers Queue behind Send, so a panel could show there once the press is long.
+    const { person, rerender } = await open((host) => {
+      host.controls.records.endTurn(SESSION_MAIN)
+      host.controls.records.setCapability(SESSION_BUILD, 'agent.prompt.queue', 'qualified_available')
+    }, SESSION_BUILD)
+    await screen.findByRole('button', MORE)
+    rerender(SESSION_MAIN)
+    await waitFor(() => {
+      expect(shows(SESSION_MAIN)).toBe(true)
+    })
+    await screen.findByText('Find why the reconnect test is flaky.')
+    await person.type(screen.getByLabelText('Message this session'), 'ls')
+    const send = screen.getByRole('button', { name: 'Send' })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    // The finger goes down on Send, and the screen shows the next session before the press is long.
+    fireEvent.pointerDown(send, FINGER)
+    rerender(SESSION_BUILD)
+    await until(() => shows(SESSION_BUILD) && screen.queryByRole('button', MORE) !== null, 100)
+    expect(screen.queryAllByRole('button', MORE)).toHaveLength(1)
+    act(() => {
+      vi.advanceTimersByTime(LONG_PRESS_MS + 1)
+    })
+    await turns(5)
+    expect(screen.queryAllByRole('group', MORE)).toHaveLength(0)
   })
 
   it('puts the focus back on the control that opened the Send panel after a choice', async () => {
