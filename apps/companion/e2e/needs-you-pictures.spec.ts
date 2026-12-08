@@ -10,7 +10,9 @@ import { expect, test, type Page } from '@playwright/test'
 
 import { PRESENTATION_DEADLINE } from './bounds'
 import { screenshotPath } from './evidence'
+import { nameTheRequest } from './named-request'
 import { defineSeenRoom, type SeenRoom } from './seen-room'
+import { press } from './tap'
 
 const SESSION_MAIN = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 
@@ -34,9 +36,14 @@ async function withSystemTextScale(page: Page, ratio: number): Promise<void> {
   }, ratio)
 }
 
-/** Opens the inbox and the sheet of the item that `rule` raised. */
-async function openSheet(page: Page, rule: 'attention.pending_approval' | 'attention.pending_input'): Promise<void> {
+/** Opens the inbox and the sheet of the item that `rule` raised; `named` draws an approval with its pair. */
+async function openSheet(
+  page: Page,
+  rule: 'attention.pending_approval' | 'attention.pending_input',
+  named = false
+): Promise<void> {
   await page.goto('/harness.html?surface=ios&tab=attention')
+  if (named) await nameTheRequest(page)
   await page.locator(`[data-attention^="${rule}"]`).first().click()
   // The sheet arrives on a spring, and nothing is measured until it is at rest.
   await expect(page.getByTestId('sheet')).toHaveAttribute('data-presentation', 'here', {
@@ -180,3 +187,147 @@ for (const scheme of ['light', 'dark'] as const) {
     expect(way, 'the way to the session is reached by the sheet scroll, whole and found').toEqual({ whole: true, found: true })
   })
 }
+
+/** How long the sheet is left to stand still before a press: the settle time, with room to spare. */
+const AFTER = 700
+
+/** How far an edge may differ between two readings of one rectangle: the quarter of a pixel that the sheet declares. */
+const SAME_PLACE = 0.25
+
+/** The allowing answer at the size it has at rest (a pressed answer is drawn smaller about its centre), and the height of the line's slot. */
+const answerAndSlot = (page: Page) =>
+  page.evaluate(() => {
+    const answers = Array.from(document.querySelectorAll<HTMLElement>('.approval-pair [data-option]'))
+    const answer = answers[answers.length - 1]
+    const slot = document.querySelector('[data-testid="needs-you-line"]')
+    if (answer === undefined || slot === null) throw new Error('the sheet is not drawn')
+    const at = answer.getBoundingClientRect()
+    const { a, d } = new DOMMatrixReadOnly(getComputedStyle(answer).transform)
+    const across = at.width / (a > 0 ? a : 1) / 2
+    const down = at.height / (d > 0 ? d : 1) / 2
+    const x = (at.left + at.right) / 2
+    const y = (at.top + at.bottom) / 2
+    return { left: x - across, top: y - down, right: x + across, bottom: y + down, slot: slot.getBoundingClientRect().height }
+  })
+
+/**
+ * The line's room as the sheet draws it, and as it was before the unseen copies of every line stood in it (the
+ * slot's own minimum of two and eight tenths of a line of its text): its height, and whether the block that
+ * commits fits the room, in each. The old room is put back by style alone, and the block is left to read again.
+ */
+async function measureLine(page: Page): Promise<{ note: number; after: number; before: number; fitAfter: string | null; fitBefore: string | null }> {
+  const read = () =>
+    page.evaluate(() => {
+      const slot = document.querySelector<HTMLElement>('[data-testid="needs-you-line"]')
+      const sheet = document.querySelector('[data-testid="needs-you-sheet"]')
+      if (slot === null || sheet === null) throw new Error('the sheet is not drawn')
+      return {
+        note: Number.parseFloat(getComputedStyle(slot).fontSize),
+        room: slot.getBoundingClientRect().height,
+        fit: sheet.getAttribute('data-fit')
+      }
+    })
+  const now = await read()
+  await page.evaluate((note) => {
+    const slot = document.querySelector<HTMLElement>('[data-testid="needs-you-line"]')
+    if (slot === null) throw new Error('the sheet is not drawn')
+    for (const copy of Array.from(slot.querySelectorAll<HTMLElement>('.nu-foot-line-unseen'))) copy.style.display = 'none'
+    slot.style.minBlockSize = `${String(note * 2.8)}px`
+  }, now.note)
+  // The block's own size has changed: the sheet reads the fit again when its observers report it.
+  await page.waitForTimeout(400)
+  const old = await read()
+  return { note: now.note, after: now.room, before: old.room, fitAfter: now.fit, fitBefore: old.fit }
+}
+
+// The line's room is reserved whole before any line stands: with the slot empty and with a line in it, the
+// answers stand at the same place (a quarter of a pixel), and so does the slot's own height. At 390 by 844 the
+// line is the tallest one (no room, with the way to the terminal), made by a room cut at the side; at 320 by
+// 568 with the largest text it is the one that a press inside the settle time leaves, made by a change of the
+// room, since a scroll that the sheet makes by itself would move the answers for its own reason.
+for (const size of [
+  { width: 390, height: 844, scale: 1, slug: '390x844', cut: true },
+  { width: 320, height: 568, scale: LARGEST, slug: '320x568-largest', cut: false }
+]) {
+  test(`the room of the refusal's line stands whole before the line: the answers stay put, empty and with the line, at ${size.slug}`, async ({
+    page
+  }, info) => {
+    await withSystemTextScale(page, size.scale)
+    await page.setViewportSize({ width: size.width, height: size.height })
+    await openSheet(page, 'attention.pending_approval', true)
+    await expect(page.getByTestId('needs-you-sheet')).toHaveAttribute('data-settled', 'true')
+    if (!size.cut) await scrollSheet(page, 'end')
+    await page.waitForTimeout(AFTER)
+    const empty = await answerAndSlot(page)
+    await page.screenshot({ path: screenshotPath(`needs-you-slot-${size.slug}-empty-${info.project.name}`) })
+    if (size.cut) {
+      await page.evaluate(() => {
+        const pair = document.querySelector('.approval-pair')
+        if (pair === null) throw new Error('the pair is not drawn')
+        Object.defineProperty(window, 'visualViewport', {
+          configurable: true,
+          value: {
+            offsetLeft: pair.getBoundingClientRect().left + 3,
+            offsetTop: 0,
+            width: window.innerWidth,
+            height: window.innerHeight,
+            scale: 1,
+            addEventListener: () => undefined,
+            removeEventListener: () => undefined
+          }
+        })
+      })
+    } else {
+      await page.evaluate(() => {
+        window.dispatchEvent(new Event('resize'))
+      })
+    }
+    await press(page, page.locator('.approval-pair [data-option]').last())
+    await expect(page.getByTestId('needs-you-refused'), 'the refused press leaves its line').toBeVisible()
+    const withLine = await answerAndSlot(page)
+    await page.screenshot({ path: screenshotPath(`needs-you-slot-${size.slug}-line-${info.project.name}`) })
+    const moved = Math.max(
+      Math.abs(empty.left - withLine.left),
+      Math.abs(empty.top - withLine.top),
+      Math.abs(empty.right - withLine.right),
+      Math.abs(empty.bottom - withLine.bottom)
+    )
+    const where = JSON.stringify({ empty, withLine })
+    expect(Math.abs(empty.slot - withLine.slot), `the slot is as high with its line as without: ${where}`).toBeLessThanOrEqual(SAME_PLACE)
+    expect(moved, `the answers stand at the same place with the line and without it: ${where}`).toBeLessThanOrEqual(SAME_PLACE)
+  })
+}
+
+// What the reserved room costs: its height before and after, and whether a sheet that fitted its room now
+// scrolls, at each size and text size that the frame spec holds the sheet to, for both kinds of request. The
+// figures are printed; the claim is that the room never shrinks.
+test("the room of the refusal's line at the sizes of the frame spec: its height before and after, and the block's fit", async ({ page }) => {
+  test.setTimeout(240_000)
+  const sizes = [
+    { width: 390, height: 844, scale: 1 },
+    { width: 390, height: 844, scale: 1.5 },
+    { width: 320, height: 568, scale: 1 },
+    { width: 320, height: 568, scale: 1.5 },
+    { width: 320, height: 568, scale: LARGEST },
+    { width: 844, height: 390, scale: 1 },
+    { width: 844, height: 390, scale: LARGEST },
+    { width: 667, height: 375, scale: 1 },
+    { width: 667, height: 375, scale: LARGEST }
+  ]
+  const lines: string[] = []
+  const shrunk: string[] = []
+  for (const kind of ['attention.pending_approval', 'attention.pending_input'] as const) {
+    for (const size of sizes) {
+      await withSystemTextScale(page, size.scale)
+      await page.setViewportSize({ width: size.width, height: size.height })
+      await openSheet(page, kind, kind === 'attention.pending_approval')
+      await expect(page.getByTestId('needs-you-sheet')).toHaveAttribute('data-settled', 'true')
+      const room = await measureLine(page)
+      const text = `${kind.replace('attention.pending_', '')} ${String(size.width)}x${String(size.height)} text ${String(Math.round(size.scale * 100))}%: note ${room.note.toFixed(1)}px, room before ${room.before.toFixed(2)} after ${room.after.toFixed(2)}, fit before ${String(room.fitBefore)} after ${String(room.fitAfter)}`
+      lines.push(text)
+      if (room.after < room.before - SAME_PLACE) shrunk.push(text)
+    }
+  }
+  console.log(`LINE-ROOM\n${lines.join('\n')}`)
+  expect(shrunk, 'the line\'s room is never lower than the fixed room it replaces').toEqual([])
+})
