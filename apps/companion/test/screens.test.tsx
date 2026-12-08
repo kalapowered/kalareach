@@ -1138,6 +1138,47 @@ describe('a control that commits on a completed action', () => {
     expect(commit).not.toHaveBeenCalled()
   })
 
+  // A pressed control is drawn a little smaller about its centre. A finger that lifts just inside the
+  // control as it stands at rest, in the band that the pressed look leaves out, completes the action; one
+  // that lifts just outside it does not.
+  it('commits a held press that lifts just inside the control at rest, and not one that lifts just outside', () => {
+    // The control is 100 by 40 at rest and 97 per cent of that while it is pressed, about its centre.
+    class Pressed {
+      a = 0.97
+      d = 0.97
+    }
+    vi.stubGlobal('DOMMatrixReadOnly', Pressed)
+    try {
+      const commit = vi.fn()
+      render(<CommitButton onCommit={commit}>Do it</CommitButton>)
+      const button = screen.getByRole('button', { name: 'Do it' })
+      vi.spyOn(button, 'getBoundingClientRect').mockReturnValue({
+        left: 1.5,
+        top: 0.6,
+        right: 98.5,
+        bottom: 39.4,
+        width: 97,
+        height: 38.8,
+        x: 1.5,
+        y: 0.6,
+        toJSON: () => ({})
+      })
+      const lift = (clientX: number): void => {
+        button.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: 50, clientY: 20 }))
+        button.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX, clientY: 20 }))
+        button.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX, clientY: 20 }))
+      }
+      // Outside the drawn rectangle (it ends at 98.5), inside the one at rest (it ends at 100).
+      lift(99.5)
+      expect(commit, 'a release just inside the control at rest commits').toHaveBeenCalledTimes(1)
+      // Outside the control at rest.
+      lift(100.5)
+      expect(commit, 'a release just outside the control at rest commits nothing').toHaveBeenCalledTimes(1)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   // KR-REQ-13.07: from the keyboard the action completes on key-up, once however long it is held.
   it('commits from the keyboard on key-up, and not once per repeat', async () => {
     for (const [held, released] of [

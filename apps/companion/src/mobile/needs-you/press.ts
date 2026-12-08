@@ -1,7 +1,8 @@
 import { useCallback, useMemo, useState } from 'react'
 
+import { frameOfElement, type Frame } from '../../components/resting'
 import type { PressGuard } from '../../components/ui'
-import { frameOfElement, hasLayout, isWhole, keyboardTakesRoom, samePlace, seenRoom, type Frame } from './room'
+import { hasLayout, isWhole, keyboardTakesRoom, samePlace, seenRoom } from './room'
 
 /** What a refused press says, for the settle time and for a rectangle that moved under the press. */
 export const MOVED_LINE = 'Nothing was sent: the sheet had just moved. Press again.'

@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, type RefObject } from 'react'
 
 import { answerOf, ANSWER, neededBy, placeOf } from './press'
-import { hasLayout, samePlace, type Frame } from './room'
+import type { Frame } from '../../components/resting'
+import { hasLayout, samePlace } from './room'
 import { ANSWERS_SETTLE_MS } from './settle'
 
 /**
