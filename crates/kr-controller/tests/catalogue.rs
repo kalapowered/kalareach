@@ -5853,7 +5853,7 @@ mod native_bridges {
             ActorId, AgentBindingRevision, ApplicationInstanceId, BrokerBindingId,
             ControllerGeneration, SessionId,
         };
-        use kr_protocol::scalars::{U64, Uuid};
+        use kr_protocol::scalars::{Digest256, U64, Uuid};
         use kr_worker::broker::binder::MatchedExecutable;
         use kr_worker::broker::catalogue::Admissions;
         use kr_worker::broker::connectors::ConnectorSources;
@@ -5904,7 +5904,9 @@ mod native_bridges {
             .find(|package| package.plugin_id == claude_code())
             .expect("the package is admitted")
             .clone();
-        let build = package.builds.first().expect("a signed build of this host");
+        // The program the binding runs. The seeded package names no build for this host, and a
+        // binding needs no build to be made: the digest only names the program.
+        let program = Digest256::from_bytes([3; 32]);
         let instance = ApplicationInstanceId::new(Uuid::from_bytes([2; 16]));
         let binding = BrokerBindingId::new(Uuid::from_bytes([102; 16]));
         broker
@@ -5918,7 +5920,7 @@ mod native_bridges {
                 frame,
                 MatchedExecutable {
                     path: "/usr/local/bin/claude".to_owned(),
-                    digest: build.executable_digest,
+                    digest: program,
                 },
                 kr_ipc::now_ms(),
             )
