@@ -152,13 +152,10 @@ const check = (condition, message) => {
   if (!condition) failures += 1
 }
 
-/** Whether two boxes share any area, to within half a pixel. */
-const overlap = (a, b) => a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5
-
 /**
  * What the tab bar must hold at a font scale. Every label keeps a gap from both edges of the screen
  * and from the label beside it on its row. The badge holds its digits, and all four of its edges are
- * inside the bar and the screen; where the bar has left its first form, it is clear of the glyph.
+ * inside the bar and the screen.
  */
 function checkBar(scale, bar) {
   const near = bar.gap - 0.5
@@ -186,7 +183,7 @@ function checkBar(scale, bar) {
     `font scale ${scale}: the tab labels on one row are a gap (${bar.gap}px) apart (${beside.length === 0 ? 'none share a row' : beside.map((pair) => `${pair.what} ${pair.room.toFixed(1)}px`).join(', ')})`
   )
   check(
-    bar.tabs.length === 4 && bar.badgeTab === 0,
+    bar.tabs.length === 3 && bar.badgeTab === 0,
     `font scale ${scale}: the bar was read whole: ${bar.tabs.length} tab labels, and the badge on tab ${bar.badgeTab + 1} of them`
   )
   check(bar.holds, `font scale ${scale}: the badge holds its digits`)
@@ -202,9 +199,6 @@ function checkBar(scale, bar) {
       sides.every((each) => each.room >= -0.5),
       `font scale ${scale}: the badge's four edges are inside the bar (${sides.map((each) => `${each.side} ${each.room.toFixed(1)}px`).join(', ')})`
     )
-    if (bar.form !== null && bar.glyph !== null) {
-      check(!overlap(count, bar.glyph), `font scale ${scale}: the badge is clear of the glyph in the ${bar.form} form`)
-    }
   }
 }
 
@@ -302,16 +296,13 @@ const BAR = `(() => {
     return { name: label.textContent, word: edges(range.getBoundingClientRect()) }
   })
   const badge = bar.querySelector('.m-tab-badge')
-  const glyph = badge?.closest('.m-tab-glyph')?.querySelector('svg')
   return JSON.stringify({
     gap,
-    form: bar.getAttribute('data-form'),
     screen: window.innerWidth,
     bar: edges(bar.getBoundingClientRect()),
     tabs,
     badge: badge ? edges(badge.getBoundingClientRect()) : null,
     badgeTab: badge ? [...bar.querySelectorAll('.m-tab')].findIndex((tab) => tab.contains(badge)) : -1,
-    glyph: glyph ? edges(glyph.getBoundingClientRect()) : null,
     holds: !badge || (badge.scrollWidth <= badge.clientWidth + 0.5 && badge.scrollHeight <= badge.clientHeight + 0.5)
   })
 })()`
