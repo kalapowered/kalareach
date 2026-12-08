@@ -191,14 +191,121 @@
  */
 .ms-composer-line {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-end;
   gap: var(--gap-2);
   position: relative;
 }
 
-.ms-composer-line > textarea {
+/*
+ * The composer's declared values, read by the session's code where it needs them:
+ * - `--composer-low-room`: the room, in lines of the field's text, under which a window with no
+ *   keyboard counts as low and the composer has its short form;
+ * - `--composer-lines`: the most lines the field shows in the short form where the room allows (one
+ *   line where it does not);
+ * - `--composer-field-floor`: the least width of the field. Where the field would be left less beside
+ *   the controls, it takes a row of its own and the controls stand under it, nearest the keyboard.
+ */
+.m-session {
+  --composer-low-room: 17;
+  --composer-lines: 4;
+  --composer-field-floor: 4.5rem;
+}
+
+.ms-field {
+  position: relative;
+  display: grid;
+  flex: 1 1 var(--composer-field-floor);
+  min-inline-size: min(var(--composer-field-floor), 100%);
+}
+
+.ms-composer-line .ms-field > textarea {
+  flex: none;
+  inline-size: 100%;
+  min-inline-size: 0;
+  max-block-size: 40dvh;
+}
+
+.ms-composer-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--gap-2);
+  margin-inline-start: auto;
+}
+
+/* The reason sending is held back, and the control that belongs to it, in one line. */
+.ms-reason-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--gap-2);
+}
+
+.ms-reason-line > .m-hint {
   flex: 1 1 auto;
   min-inline-size: 0;
+  margin: 0;
+}
+
+/* The mark that the draft holds more lines than the field shows: a press on it takes the keyboard away. */
+.ms-field-more {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-end: 0;
+  display: inline-grid;
+  place-items: center;
+  padding-inline: var(--gap-2);
+  border: 0;
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: var(--text-caption, 0.8125rem);
+}
+
+.ms-field-more:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+/*
+ * The short form. The field takes the room of the lines it shows; the first reason is one line above
+ * the row, with its control; every other hint stays in the page for a screen reader and is not drawn;
+ * the state of the newest send stands above the row; the row, with the controls, is nearest the keyboard.
+ */
+.m-session[data-composer='line'] .ms-guidance {
+  position: absolute !important;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+.m-session[data-composer='line'] .ms-reason-line {
+  flex-wrap: nowrap;
+}
+
+.m-session[data-composer='line'] .ms-reason-line > .ms-reason {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.m-session[data-composer='line'] .ms-reason-line > :not(.ms-reason) {
+  flex: none;
+}
+
+.m-session[data-pane='semantic'][data-composer='line'] .m-composer-line {
+  order: 2;
+  gap: var(--gap-1);
+}
+
+.m-session[data-pane='semantic'][data-composer='line'] .ms-state {
+  order: 1;
 }
 
 .ms-program {

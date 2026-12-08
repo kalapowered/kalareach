@@ -146,6 +146,7 @@ import { SessionImagesPanel } from '../components/session-images'
 import { AttachmentPicker } from '../components/picker'
 import { AttachControl } from '../session/AttachControl'
 import { BannerStack } from '../session/BannerStack'
+import { fitField } from '../session/field-fit'
 import { SendControl, type SendAction } from '../session/SendControl'
 import { tapKey } from '../session/key-send'
 import { TerminalDock } from '../session/TerminalDock'
@@ -307,6 +308,11 @@ export function MobileSession({
   const keysHelpId = useId()
   // Whether a software keyboard hides part of the session.
   const [keyboardUp, setKeyboardUp] = useState(false)
+  // Whether the window is too low, with no keyboard over it, for the whole composer under the conversation.
+  const [lowRoom, setLowRoom] = useState(false)
+  // The field, and the number of lines of the draft that it does not show while it is short.
+  const fieldRef = useRef<HTMLTextAreaElement | null>(null)
+  const [fit, setFit] = useState<{ readonly lines: number } | null>(null)
   const sessionRef = useRef<HTMLDivElement | null>(null)
   // Where the focus goes as one of the composer's sheets closes when the control that opened it has
   // gone: the line of the newest send's state, or the composer's line while nothing has been sent. Never
@@ -701,9 +707,9 @@ export function MobileSession({
   // the session there is already the shell's padding and its tab bar, which keeps clear of the
   // home indicator, and a keyboard covers those first: the composer is lifted by what it covers
   // beyond them and no more, and while it covers any of the session the terminal's bar yields to
-  // the terminal, its keys and the field. The session's own height, in multiples of the root text
-  // size, decides whether the whole composer fits under the conversation; a session not laid out,
-  // with no height at all, is taken to be roomy.
+  // the terminal, its keys and the field. The session's own height, in lines of the field's text,
+  // decides with the keyboard whether the composer has its short form (`data-composer='line'`): a
+  // session not laid out, with no height at all, is taken to be roomy.
   useLayoutEffect(() => {
     const element = sessionRef.current
     if (element === null) return
@@ -727,6 +733,15 @@ export function MobileSession({
       const under = Math.max(0, edge - (element.getBoundingClientRect().bottom + scrolled))
       element.style.setProperty('--under-session', `${under}px`)
       setKeyboardUp(covered > under)
+      // The window is low when the session holds fewer lines of the field's text than the style file's
+      // room says: the composer then has its short form, as it has while a keyboard is up.
+      const room = parseFloat(getComputedStyle(element).getPropertyValue('--composer-low-room'))
+      const field = element.querySelector<HTMLElement>('.m-composer textarea:not([data-program-keyboard])')
+      const line = field === null ? 0 : parseFloat(getComputedStyle(field).lineHeight)
+      // What shows of the session is what lies above the keyboard, and no more than the session is.
+      const box = element.getBoundingClientRect()
+      const shows = Math.min(box.bottom, edge - covered) - box.top
+      setLowRoom(room > 0 && line > 0 && element.clientHeight > 0 && shows < room * line)
       // A session too tall for the room above the keyboard scrolls, and the field being typed into is
       // scrolled to rest on the keyboard's top edge, since the platform's own scroll to it is undone
       // with the shell's pan. What the areas that hold it cannot scroll by is room the composer lacks
@@ -762,11 +777,14 @@ export function MobileSession({
         typing.closest('.m-composer') !== null
       ) {
         let more = parseFloat(element.style.getPropertyValue('--lift-more')) || 0
+        // The foot of the composer's whole line rests on the keyboard's edge, not the foot of the field:
+        // where the controls stand under the field they are what lies nearest the keyboard.
+        const resting = typing.closest<HTMLElement>('.ms-composer-line') ?? typing
         for (let pass = 0; pass < 4; pass += 1) {
           // The keyboard's top edge, or the foot of the scrolling area when the keyboard is shorter
           // than what lies under it (a suggestion bar over the tab bar): the field is not taken
           // below what the area shows.
-          const off = restOn(typing, Math.min(edge - covered, scroller.getBoundingClientRect().bottom), scroller, moved)
+          const off = restOn(resting, Math.min(edge - covered, scroller.getBoundingClientRect().bottom), scroller, moved)
           // A field within a pixel of the edge is where it is meant to rest: WebKit keeps a scroll
           // position in whole pixels, so some widths leave 0.94 px that no lift closes, and a lift
           // added for it is added again at every run.
@@ -1188,21 +1206,21 @@ export function MobileSession({
       : hints.length - 1
   const whyIds = hints.map((_, index) => (index === 0 ? `composer-why-${sessionId}` : `composer-why-draft-${sessionId}`))
   const describedBy = whyIds.length > 0 ? whyIds.join(' ') : undefined
-  const reason = (
-    <>
-      {hints.map((words, index) => (
-        // An empty draft's own words are for a screen reader: Send stands disabled beside the field,
-        // and the field's placeholder is all a person who sees it needs.
-        <p
-          className={emptyDraft && index === ownIndex ? 'visually-hidden' : 'm-hint'}
-          id={whyIds[index]}
-          key={whyIds[index]}
-        >
-          {words}
-        </p>
-      ))}
-    </>
+  // The first reason stands in the line above the composer's row; the others are guidance, which the
+  // short form keeps for a screen reader only. An empty draft's own words are for a screen reader as
+  // well: Send stands disabled beside the field, and the field's placeholder is all a person who sees
+  // it needs.
+  const hintLine = (words: string, index: number) => (
+    <p
+      className={emptyDraft && index === ownIndex ? 'visually-hidden' : index === 0 ? 'm-hint ms-reason' : 'm-hint ms-guidance'}
+      id={whyIds[index]}
+      key={whyIds[index]}
+    >
+      {words}
+    </p>
   )
+  const reasonFirst = hints.length === 0 ? null : hintLine(hints[0] ?? '', 0)
+  const reasonRest = hints.slice(1).map((words, index) => hintLine(words, index + 1))
   // When every action that holds the session is one nobody knows the end of, a person who checked
   // can send anyway: that is a new action, and the earlier ones stay listed as they are.
   const release =
@@ -1219,6 +1237,19 @@ export function MobileSession({
         {SEND_ANYWAY_WORDS}
       </Button>
     ) : null
+  // The control that goes with a draft in conflict stands in the same line as the first reason.
+  const retarget =
+    draft.state === 'conflicted' && currentTarget !== null ? (
+      <Button
+        data-testid="composer-retarget"
+        style={{ minBlockSize: target }}
+        onClick={() => {
+          book.retarget(sessionId, currentTarget)
+        }}
+      >
+        Keep it for the new conversation
+      </Button>
+    ) : null
   const terminalWarnings = frame === null ? [] : warningsOf(frame, leftBlankOnPhone(frame))
 
   const field = draftsStatus === 'opening' ? (
@@ -1227,6 +1258,7 @@ export function MobileSession({
     </p>
   ) : (
     <textarea
+      ref={fieldRef}
       id={`composer-${sessionId}`}
       value={draft.text}
       placeholder={commands.length > 0 ? 'Message this session, or type / for a command' : 'Message this session'}
@@ -1425,12 +1457,36 @@ export function MobileSession({
     </>
   )
 
+  // The field grows with its text, to the style file's most lines while a keyboard is up (one line
+  // where the room is low) and as far as its style allows otherwise; it scrolls to the line of its
+  // caret after each change of its form or its height. While it shows fewer lines than the draft
+  // holds, a mark says how many.
+  useLayoutEffect(() => {
+    const area = fieldRef.current
+    const session = sessionRef.current
+    if (area === null || session === null) return
+    const fitNow = () => {
+      const most = Math.max(1, parseFloat(getComputedStyle(session).getPropertyValue('--composer-lines')) || 1)
+      const found = fitField(area, keyboardUp ? (lowRoom ? 1 : most) : null)
+      const hidden = keyboardUp && found !== null && !found.whole ? found.lines : null
+      setFit((was) => (was?.lines === hidden ? was : hidden === null ? null : { lines: hidden }))
+    }
+    fitNow()
+    const watch = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(fitNow)
+    watch?.observe(area.parentElement ?? area)
+    return () => {
+      watch?.disconnect()
+    }
+  }, [keyboardUp, lowRoom, draft.text, draftsStatus])
+
   return (
     <div
       className="m-session"
       ref={sessionRef}
       data-pane={pane}
       data-keyboard={keyboardUp ? '' : undefined}
+      // The composer's one short form: the field with its controls beside it, while a keyboard is up or the window is low.
+      data-composer={keyboardUp || lowRoom ? 'line' : undefined}
     >
       <div>
         <BannerStack lead={contact ? <Banner tone={contact.tone} title={contact.title} detail={contact.detail} /> : null}>
@@ -1874,27 +1930,37 @@ export function MobileSession({
 
           {pane === 'semantic' ? (
             <>
-              {reason}
+              {reasonFirst === null && release === null && retarget === null ? null : (
+                <div className="ms-reason-line">
+                  {reasonFirst}
+                  {release}
+                  {retarget}
+                </div>
+              )}
+              {reasonRest}
               {earlierActions}
-              {release}
               {steerNote}
-              {draft.state === 'conflicted' && currentTarget !== null ? (
-                <Button
-                  data-testid="composer-retarget"
-                  style={{ minBlockSize: target }}
-                  onClick={() => {
-                    book.retarget(sessionId, currentTarget)
-                  }}
-                >
-                  Keep it for the new conversation
-                </Button>
-              ) : null}
               {fileOffer.offered || connected !== true || over ? null : (
-                <p className="small muted" data-testid="attach-reason">
+                <p className="small muted ms-guidance" data-testid="attach-reason">
                   {fileOffer.reason}
                 </p>
               )}
               <div className="m-composer-line ms-composer-line" ref={lineRef} tabIndex={-1}>
+                <div className="ms-field">
+                  {field}
+                  {fit === null ? null : (
+                    <button
+                      type="button"
+                      className="ms-field-more"
+                      aria-label={`${String(fit.lines)} lines, show the whole draft`}
+                      style={{ minBlockSize: target, minInlineSize: target }}
+                      onClick={leaveField}
+                    >
+                      {`${String(fit.lines)} lines`}
+                    </button>
+                  )}
+                </div>
+                <div className="ms-composer-actions">
                 <AttachControl
                   disabled={!fileOffer.offered}
                   target={target}
@@ -1921,7 +1987,6 @@ export function MobileSession({
                     />
                   )}
                 </AttachControl>
-                {field}
                 <SendControl
                   sendId={sendId}
                   describedBy={describedBy}
@@ -1943,6 +2008,7 @@ export function MobileSession({
                   leaveField={leaveField}
                   focusWhenGone={focusAfterSheet}
                 />
+                </div>
               </div>
               {lastState}
             </>
