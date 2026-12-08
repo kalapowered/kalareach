@@ -246,7 +246,7 @@ describe('the attention inbox (KR-REQ-13.01, 13.02)', () => {
   it('counts a lost host apart from the things a person can act on', () => {
     const counts = count(INBOX)
     expect(counts.disconnected).toBe(1)
-    expect(counts.actionable).toBe(2)
+    expect(counts.actionable).toBe(3)
   })
 
   it('offers a decision on an approval or a question in a session, and none on a host it cannot reach', () => {

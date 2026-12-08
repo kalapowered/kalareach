@@ -19,7 +19,9 @@
  * the list, which is read again while it is shown: a card that moved under the thumb could put the
  * wrong request under it. Review opens one sheet that holds one request, with the decisions its
  * decoder offered, and each control commits on a completed action, so a pocket press decides
- * nothing. "All" adds every other kind, each in its own words and its own order.
+ * nothing. An agent that waits, and an agent that finished a turn, are cards whose one control is
+ * the way to the session's terminal. "All" adds every other kind, each in its own words and its own
+ * order.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
@@ -32,6 +34,7 @@ import {
   describeElapsed,
   emptyMessage,
   inboxNotes,
+  isFinishedTurn,
   KIND_LABEL,
   order,
   orderAcrossHosts,
@@ -47,6 +50,7 @@ import { useKeepPlace } from '../model/keep-place'
 import { useNeedsYouCount, useNeedsYouRead } from '../model/needs-you-reader'
 import {
   AgentWaitingCard,
+  FinishedTurnCard,
   NeedsYouCard,
   NeedsYouLine,
   NothingWaits,
@@ -258,10 +262,14 @@ export function Inbox({
   const needsYou = useNeedsYouCount()
 
   const notes = useMemo(() => (here ? inboxNotes(here.result) : []), [here])
-  // What waits for the person comes first in both views, in the order the inbox keeps; every other
-  // kind is in "All", each in its own words.
+  // What waits for the person comes first in both views, in the order the inbox keeps: the
+  // decisions, the agents that wait, and then the turns that agents finished, each with the way to
+  // its terminal. Every other kind is in "All", each in its own words.
   const waiting = hosted.filter(
-    (each) => each.row.kind === 'pending_decision' || each.row.kind === 'agent_waiting'
+    (each) =>
+      each.row.kind === 'pending_decision' ||
+      each.row.kind === 'agent_waiting' ||
+      isFinishedTurn(each.row.item)
   )
   // A failed action needs the person too, so the chip 'Needs you' lists it, in the card that 'All'
   // draws for it.
@@ -424,24 +432,32 @@ export function Inbox({
             // The first waiting item is the next thing to do: it is always a card, and its action is
             // the one strong control of the place.
             const first = index === 0
-            if (entry.row.kind === 'agent_waiting') {
+            if (entry.row.kind === 'agent_waiting' || isFinishedTurn(entry.row.item)) {
               const canOpen = entry.row.item.session_id !== null && onOpenTerminal !== undefined
+              const openTerminal = canOpen
+                ? () => {
+                    openTerminalOf(entry)
+                  }
+                : undefined
               return (
                 <li key={`${entry.host.reference ?? 'in-use'}:${entry.row.item.key}`}>
-                  <AgentWaitingCard
-                    facts={facts}
-                    minTarget={target}
-                    primary={first}
-                    // Under the chip 'Needs you' every card needs the person: the pill says nothing there.
-                    pill={chosen === 'all'}
-                    onOpenTerminal={
-                      canOpen
-                        ? () => {
-                            openTerminalOf(entry)
-                          }
-                        : undefined
-                    }
-                  />
+                  {entry.row.kind === 'agent_waiting' ? (
+                    <AgentWaitingCard
+                      facts={facts}
+                      minTarget={target}
+                      primary={first}
+                      // Under the chip 'Needs you' every card needs the person: the pill says nothing there.
+                      pill={chosen === 'all'}
+                      onOpenTerminal={openTerminal}
+                    />
+                  ) : (
+                    <FinishedTurnCard
+                      facts={facts}
+                      minTarget={target}
+                      primary={first}
+                      onOpenTerminal={openTerminal}
+                    />
+                  )}
                 </li>
               )
             }

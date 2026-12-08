@@ -830,11 +830,12 @@ describe('the Attention tab counts the invitations that wait for the phone (KR-R
   })
 
   it('adds them to what the phone’s host asks of the person', async () => {
-    // Two decisions and one failure are what the host's inbox holds for someone who may see sessions.
+    // Two decisions, one failure and one finished turn are what the host's inbox holds for someone
+    // who may see sessions.
     start({ rights: ['session.view'], before: (c) => c.sharing.offer() })
     const tab = await attention()
     await waitFor(() => {
-      expect(tab.textContent).toContain('4 waiting for you')
+      expect(tab.textContent).toContain('5 waiting for you')
     })
   })
 
