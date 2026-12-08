@@ -114,8 +114,24 @@ for (const surface of ['ios', 'android'] as const) {
       await expect(page.getByTestId('needs-you-sheet')).toHaveAttribute('data-settled', 'true')
       await page.waitForTimeout(AFTER_THE_TIME)
       await press(page, send)
+      // What the sheet says of the press, so that a press that it refused shows in the failure's own words.
+      const facts = await page.evaluate(() => {
+        const sheet = document.querySelector<HTMLElement>('.sheet')
+        const answer = document.querySelector<HTMLElement>('[data-testid="question-send"]')
+        const line = document.querySelector('[data-testid="needs-you-refused"]')
+        const at = answer?.getBoundingClientRect()
+        const clip = sheet?.getBoundingClientRect()
+        return JSON.stringify({
+          refused: line?.textContent?.trim() ?? null,
+          settled: document.querySelector('[data-testid="needs-you-sheet"]')?.getAttribute('data-settled') ?? null,
+          scrollTop: sheet?.scrollTop ?? null,
+          send: at === undefined ? null : [at.top, at.bottom],
+          sheet: clip === undefined ? null : [clip.top, clip.bottom],
+          screen: [window.innerHeight, window.visualViewport?.height ?? null]
+        })
+      })
       const message = page.locator('.sheet .toast')
-      await expect(message, 'the message stands in the sheet').toContainText('The host did not confirm that')
+      await expect(message, `the message stands in the sheet ${facts}`).toContainText('The host did not confirm that')
       await expect(message.getByRole('button', { name: 'Dismiss' })).toBeVisible()
       // The pointer on the message keeps it standing while the hit tests run.
       await message.locator('.toast-text').hover()
