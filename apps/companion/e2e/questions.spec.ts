@@ -191,6 +191,8 @@ for (const surface of ['ios', 'android'] as const) {
       // Send stands in the sheet's foot, where it is always in view.
       const send = page.getByTestId('needs-you-foot').getByRole('button', { name: 'Send answer' })
       await expect(send).toBeDisabled()
+      // The answers of the foot take a press only after they have stood still.
+      await expect(page.getByTestId('needs-you-sheet')).toHaveAttribute('data-settled', 'true')
       await question.getByRole('radio').first().check()
       await expect(send).toBeEnabled()
       expect(await page.evaluate(() => window.krTestHost?.questions.sent.length)).toBe(0)
