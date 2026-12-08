@@ -5187,11 +5187,19 @@ test.describe("the phone's field above a keyboard the platform panned the page f
                     areas.push(clip.top, clip.bottom, around.scrollTop)
                   }
                   const hidden = Math.max(0, top - box.top) + Math.max(0, box.bottom - bottom)
-                  const off = Math.round(box.bottom - (shellBox.bottom - covered))
+                  // Under the conversation the foot of the session is the composer's line: the field and
+                  // its controls. Where the controls stand under the field they are the line's foot and
+                  // the field stands whole above them; otherwise the field is the foot.
+                  const line = field.matches('textarea:not([data-program-keyboard])') ? field.closest('.ms-composer-line') : null
+                  const foot = line === null ? box.bottom : line.getBoundingClientRect().bottom
+                  const controls = line?.querySelector('.ms-composer-actions') ?? null
+                  const controlsTop = controls === null ? null : controls.getBoundingClientRect().top
+                  const runsInto = controlsTop !== null && controlsTop > box.top + 1 && box.bottom > controlsTop + 1
+                  const off = Math.round(foot - (shellBox.bottom - covered))
                   // Under the terminal the field is the foot of the session and rests on the
-                  // keyboard's edge. Under the conversation, in a session that fits whole, the
-                  // pickers lie under the field and it is above the edge by their height, as it
-                  // always was.
+                  // keyboard's edge. Under the conversation, in a session that fits whole, the line
+                  // is above the edge or on it; in one that does not, the session is scrolled until
+                  // the line's foot is on the edge.
                   const rests = mustRestOnTheEdge ? Math.abs(off) <= 1 : off <= 1
                   const said = !rests
                     ? off > 0
@@ -5199,10 +5207,12 @@ test.describe("the phone's field above a keyboard the platform panned the page f
                       : `${-off} px above the keyboard`
                     : hidden > 1
                       ? `${Math.round(hidden * 10) / 10} px of the field is clipped`
-                      : box.bottom <= shellBox.top
-                        ? 'the field is above the top of what the person sees'
-                        : 'where it rests'
-                  const moved = [box.top, box.bottom, shellBox.top, shellBox.bottom, covered, ...areas]
+                      : runsInto
+                        ? 'the field runs into the controls under it'
+                        : box.bottom <= shellBox.top
+                          ? 'the field is above the top of what the person sees'
+                          : 'where it rests'
+                  const moved = [box.top, box.bottom, foot, shellBox.top, shellBox.bottom, covered, ...areas]
                   return { said, key: moved.map((value) => Math.round(value * 10) / 10).join(',') }
                 }
                 const step = () => {
@@ -5286,11 +5296,12 @@ test.describe("the phone's field above a keyboard the platform panned the page f
           await move(keyboard, pan)
           // What the person sees: from the top of the visual viewport, which the shell goes with, to
           // where the keyboard begins at the shell's foot. Under the terminal the field is the foot of
-          // the session and rests on the keyboard's edge; under the conversation, in a session that
-          // fits whole, the pickers lie under the field and it is above the edge by their height; in
-          // one that does not, the session is scrolled until the composer's field is on the edge.
-          // Whole in view means no box around it (the composer's own scrolling area, the session's,
-          // the shell) clips any of it, which its rectangle alone does not say.
+          // the session and rests on the keyboard's edge; under the conversation the foot is the
+          // composer's line, the field with its controls (under the field where it has a row of its
+          // own): in a session that fits whole the line is above the edge or on it; in one that does
+          // not, the session is scrolled until the line's foot is on the edge, with the field whole
+          // above its controls. Whole in view means no box around it (the composer's own scrolling
+          // area, the session's, the shell) clips any of it, which its rectangle alone does not say.
           await settledField(page, pane === 'terminal' || !each.fits, 'the keyboard', fieldAt)
         })
       }
