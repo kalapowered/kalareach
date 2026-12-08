@@ -81,7 +81,11 @@ impl Drop for Host {
 
 impl Host {
     async fn start() -> Self {
-        let temp = kr_ipc::testing::TempHost::create();
+        Self::start_on(kr_ipc::testing::TempHost::create()).await
+    }
+
+    /// Starts the daemon on a host tree that a test has already put records in.
+    async fn start_on(temp: kr_ipc::testing::TempHost) -> Self {
         let environment = temp.environment();
         let environment_id = temp.environment_id();
         let secrets = environment.secrets_dir();
@@ -1014,6 +1018,135 @@ async fn a_chain_whose_budget_ran_out_is_rearmed_from_the_command_line() {
     assert_eq!(live["exit_code"], 8, "the daemon refused: {live}");
     let nobody = host.refused(&["workflow", "rearm", NOBODY, "--grant", &grant_text]);
     assert_eq!(nobody["exit_code"], 8, "{nobody}");
+}
+
+/// Copies the tree under `from` to `to`.
+fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).expect("a destination");
+    let mut stack = vec![from.to_path_buf()];
+    while let Some(path) = stack.pop() {
+        for entry in std::fs::read_dir(&path).expect("readable").flatten() {
+            let source = entry.path();
+            if source.is_dir() {
+                stack.push(source);
+                continue;
+            }
+            let destination = to.join(source.strip_prefix(from).expect("inside the tree"));
+            std::fs::create_dir_all(destination.parent().expect("a parent")).expect("writable");
+            std::fs::copy(&source, &destination).expect("copyable");
+        }
+    }
+}
+
+/// Enrols the development catalogue fixture, published under `published`, in the tree's store, and
+/// installs its package there, enabled, before any daemon runs on the tree.
+async fn install_the_example(temp: &kr_ipc::testing::TempHost, published: &Path) {
+    use kr_plugin_catalogue::transport::RepositoryTransport;
+    use kr_plugin_catalogue::{
+        CapabilityCeiling, Catalogue, Enrolment, InstallationGrant, RepositoryId, RepositoryKind,
+    };
+    let directory = |path: &Path| {
+        url::Url::from_directory_path(std::fs::canonicalize(path).expect("an existing directory"))
+            .expect("an absolute path")
+    };
+    let mut catalogue = Catalogue::open(
+        &temp.environment().state_dir().join("catalogue"),
+        Arc::new(RepositoryTransport::local_only(
+            "this test reads its repository from disk",
+        )),
+    )
+    .expect("an openable catalogue");
+    let id = RepositoryId::new("development").expect("an identifier");
+    catalogue
+        .enrol(
+            Enrolment::new(
+                id.clone(),
+                RepositoryKind::Local,
+                directory(&published.join("metadata")),
+                directory(&published.join("targets")),
+                std::fs::read(published.join("root.json")).expect("a trust root"),
+                kr_plugin_sdk::limits::RepositoryBudgets::defaults(),
+                CapabilityCeiling::default_ceiling(),
+            )
+            .expect("an enrollable repository"),
+            true,
+        )
+        .expect("the owner adopted the root");
+    catalogue.sync(&id).await.expect("a generation");
+    let plugin = kr_plugin_sdk::ids::PluginId::new(PACKAGE).expect("a plugin identifier");
+    let version = kr_plugin_sdk::version::PackageVersion::parse("0.1.0").expect("a version");
+    let digest = catalogue
+        .index(&id)
+        .expect("activated")
+        .find(&plugin, &version)
+        .expect("the example package")
+        .manifest_digest;
+    catalogue
+        .install(
+            &id,
+            temp.environment_id(),
+            &plugin,
+            &version,
+            digest,
+            InstallationGrant::none(),
+        )
+        .await
+        .expect("installed");
+    catalogue
+        .set_enabled(temp.environment_id(), &plugin, true)
+        .await
+        .expect("enabled");
+}
+
+/// `kr plugin list` prints an installation whose catalogue's index cannot be read, from the
+/// document the daemon's own `plugin.list` makes: the person reads that it is not whole in this
+/// host's store, and the document carries the cause and no revocation. The daemon starts on a store
+/// whose index was damaged, so the admissions it computes are the ones made without it. The
+/// fixture carries one package, so there is one enrolment here and not a readable one beside it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn plugin_list_prints_an_installation_whose_index_cannot_be_read_as_not_whole() {
+    let temp = kr_ipc::testing::TempHost::create();
+    let published = tempfile::tempdir().expect("a directory on the internal disk");
+    copy_tree(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/plugins/catalogue/development"),
+        published.path(),
+    );
+    install_the_example(&temp, published.path()).await;
+    let repositories = temp
+        .environment()
+        .state_dir()
+        .join("catalogue/repositories");
+    let mut damaged = 0;
+    for repository in std::fs::read_dir(&repositories).expect("the repositories directory") {
+        let Ok(documents) = std::fs::read_dir(repository.expect("an entry").path().join("index"))
+        else {
+            continue;
+        };
+        for document in documents {
+            let path = document.expect("an entry").path();
+            std::fs::remove_file(&path).expect("removable");
+            std::fs::write(&path, b"not an index").expect("writable");
+            damaged += 1;
+        }
+    }
+    assert!(damaged > 0, "the store holds an index");
+    let host = Host::start_on(temp).await;
+
+    let output = host.kr(&["plugin", "list"]);
+    let printed = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert_eq!(output.status.code(), Some(0), "{printed}");
+    assert!(
+        printed.contains(PACKAGE)
+            && printed.contains("not admitted: not whole in this host's store"),
+        "{printed}"
+    );
+    let listed = host.kr_json(&["plugin", "list"]);
+    let plugin = &listed["plugins"][0];
+    assert_eq!(plugin["revoked"], Value::Bool(false), "{listed}");
+    assert!(
+        plugin["admission"].to_string().contains("cannot be read"),
+        "the document names the cause: {listed}"
+    );
 }
 
 /// KR-REQ-07.47, KR-REQ-10.52: every `kr plugin` and `kr plugin repo` operation is a client of its
