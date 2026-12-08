@@ -293,16 +293,22 @@ impl Surface for Stand {
             Call::StartupStandalone => make("startup".to_owned()),
             Call::NetworkJoin => make("network".to_owned()),
             // The shape of `kr skill status --json`: `drift` lists what no longer matches the
-            // record, and a fact `drift-<agent>` gives an agent one gap.
+            // record, and a fact `drift-<agent>` gives an agent one gap. `ok` is what the command
+            // says: the installation is whole (installed, nothing drifted, every file as it was
+            // written), so it is false where the skill is not installed, and a fact
+            // `damaged-<agent>` changes a file of an installation with no gap.
             Call::SkillStatus(agent) => {
-                let drift = if done(&format!("drift-{}", agent.id())) {
+                let installed = done(agent.id());
+                let gap = done(&format!("drift-{}", agent.id()));
+                let damaged = done(&format!("damaged-{}", agent.id()));
+                let drift = if gap {
                     r#""the hook element for the end of a turn is missing""#
                 } else {
                     ""
                 };
                 self.answer(format!(
-                    r#"{{"ok":true,"status":{{"installed":{},"drift":[{drift}]}}}}"#,
-                    done(agent.id())
+                    r#"{{"ok":{},"status":{{"installed":{installed},"drift":[{drift}]}}}}"#,
+                    installed && !gap && !damaged
                 ))
             }
             Call::SkillInstall(agent) => make(agent.id().to_owned()),
@@ -1775,6 +1781,73 @@ fn an_agent_whose_status_holds_drift_is_offered_the_install_again() {
         1,
         "an agent with a gap gets the install again"
     );
+}
+
+/// How many times the stand-in was asked whether to connect an agent.
+fn connection_questions(stand: &Stand) -> usize {
+    stand
+        .events
+        .borrow()
+        .iter()
+        .filter(
+            |event| matches!(event, Event::Asked(question, _) if question.contains("to KalaReach")),
+        )
+        .count()
+}
+
+/// The status of an agent that is not installed says `ok: false`, as the command does: that is no
+/// answer that could not be read, and the step offers the connection.
+#[test]
+fn a_status_that_says_not_installed_with_ok_false_is_asked_to_connect() {
+    let world = World::new();
+    world.program("git");
+    world.program("codex");
+    let stand = Stand::new(Answers::Defaults);
+    let results = execute(&world.host(), &asking(), &stand, &mut Record::default());
+    assert_eq!(connection_questions(&stand), 1, "{:?}", stand.said());
+    assert!(
+        stand.calls().contains(&Call::SkillInstall(Agent::Codex)),
+        "{:?}",
+        stand.calls()
+    );
+    assert!(
+        !matches!(outcome(&results, Step::Agents), Outcome::Pending(_)),
+        "{:?}",
+        outcome(&results, Step::Agents)
+    );
+}
+
+#[test]
+fn an_agent_is_connected_only_where_its_status_is_whole() {
+    // The facts of the stand-in's world, and whether the step asks to connect the agent again.
+    let states: [(&[&str], usize); 3] = [
+        (&["codex"], 0),
+        (&["codex", "drift-codex"], 1),
+        (&["codex", "damaged-codex"], 1),
+    ];
+    for (facts, questions) in states {
+        let world = World::new();
+        world.program("git");
+        world.program("codex");
+        let mut stand = Stand::new(Answers::Defaults);
+        for fact in facts {
+            stand = stand.holding(fact);
+        }
+        let results = execute(&world.host(), &asking(), &stand, &mut Record::default());
+        assert_eq!(connection_questions(&stand), questions, "{facts:?}");
+        let agents = outcome(&results, Step::Agents);
+        if questions == 0 {
+            assert!(
+                matches!(agents, Outcome::AlreadyDone),
+                "{facts:?}: {agents:?}"
+            );
+        } else {
+            assert!(
+                !matches!(agents, Outcome::Pending(_)),
+                "{facts:?}: {agents:?}"
+            );
+        }
+    }
 }
 
 #[test]

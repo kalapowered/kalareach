@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use kr_client::shown;
 use kr_client::shown::Shown;
+use kr_protocol::hostinfo::configuration::{ControllerStartup, DocumentState};
 use kr_shell_integration::host::startup::HomeLayout;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -392,11 +393,30 @@ struct StartupOne {
     document_state: String,
 }
 
-/// The `skill status` answer.
+impl StartupOne {
+    /// Whether the host can use the configuration document: it is absent or loaded. A document in
+    /// any other state chooses nothing, and says why.
+    fn usable(&self) -> bool {
+        [DocumentState::Absent, DocumentState::Loaded]
+            .iter()
+            .any(|state| state.as_str() == self.document_state)
+    }
+}
+
+/// The `skill status` answer. `ok` says that the installation is whole (installed, nothing drifted,
+/// every file as it was written), so it is `false` where the skill is not installed at all: that is
+/// an answer of "not connected", and never one that could not be read.
 #[derive(Deserialize)]
 struct SkillDocument {
     ok: bool,
     status: SkillOne,
+}
+
+impl SkillDocument {
+    /// Whether the agent is connected whole. Every other answer of this form is "not connected".
+    fn connected(&self) -> bool {
+        self.ok && self.status.is_connected()
+    }
 }
 
 #[derive(Deserialize)]
@@ -720,27 +740,24 @@ fn choose_start(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
             };
             // A document that the host cannot use chooses nothing, and says why: that is no
             // "nothing chosen".
-            if !matches!(
-                document.startup.document_state.as_str(),
-                "absent" | "loaded"
-            ) {
+            if !document.startup.usable() {
                 return unread(&Call::StartupShow);
             }
             document.startup.controller
         }
     };
-    match chosen.as_deref() {
-        Some("standalone") => {
+    match chosen.as_deref().and_then(ControllerStartup::from_wire) {
+        Some(ControllerStartup::Standalone) => {
             surface.say(&Shown::said("   the host already starts as standalone"));
             return Outcome::AlreadyDone;
         }
-        Some("service") => {
+        Some(ControllerStartup::Service) => {
             surface.say(&Shown::said(
                 "   you already chose a service start; setup leaves it",
             ));
             return Outcome::AlreadyDone;
         }
-        _ => {}
+        None => {}
     }
     let question = Shown::said("   Have `kr new` start the host's daemon itself?");
     if !goes_ahead(Step::Startup, plan, surface, &question) {
@@ -802,13 +819,12 @@ fn connect_agents(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
             Environment::Unreadable(_) => Connected::Unread,
             Environment::Recorded => {
                 match read::<SkillDocument>(&surface.invoke(&Call::SkillStatus(agent))) {
-                    // Connected means installed with nothing drifted: an agent that has gaps is
-                    // offered the install again.
-                    Some(document) if document.ok && document.status.is_connected() => {
-                        Connected::Yes
-                    }
-                    Some(document) if document.ok => Connected::No,
-                    _ => Connected::Unread,
+                    // Connected means whole: installed, nothing drifted, every file intact. An
+                    // agent that is not installed or has gaps is offered the install (again); only
+                    // an answer that cannot be read, or lacks a needed field, is unread.
+                    Some(document) if document.connected() => Connected::Yes,
+                    Some(_) => Connected::No,
+                    None => Connected::Unread,
                 }
             }
         };
@@ -985,10 +1001,26 @@ fn pair(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
 
 #[cfg(test)]
 mod tests {
+    use kr_protocol::hostinfo::configuration::{ControllerStartup, DocumentState};
+    use kr_protocol::scalars::{Digest256, Nullable};
+    use kr_protocol::skill::{AgentTarget, AgentToolsStatusResult, InstallScope, InstalledFile};
     use kr_shell_integration::contract::qualification::ShellKind;
 
-    use super::{PathBuf, Ran, ShellDocument, entries_in_place, read};
+    use super::{
+        PathBuf, ProfileDocument, Ran, ShellDocument, SkillDocument, StartupDocument,
+        entries_in_place, read, terminals_without_profile,
+    };
+    use crate::output::Document;
     use crate::shell::{EntryReport, ShellReport, document};
+    use crate::skill;
+
+    /// What a status command wrote, as the reader gets it.
+    fn said(document: &Document) -> Ran {
+        Ran {
+            ok: true,
+            output: serde_json::to_vec(&document.json()).expect("a document"),
+        }
+    }
 
     /// What `kr shell status --json` writes for one shell, made by the command's own builder.
     fn written_by_the_command(installed: bool) -> Ran {
@@ -1015,5 +1047,141 @@ mod tests {
         assert!(entries_in_place(&in_place));
         let not_yet = read::<ShellDocument>(&written_by_the_command(false)).expect("a document");
         assert!(!entries_in_place(&not_yet));
+    }
+
+    /// What `agent_tools.status` answered for a Codex installation: the skill installed or not, the
+    /// notes of what drifted, and whether the one installed file is as it was written.
+    fn skill_status(installed: bool, drift: &[&str], file_intact: bool) -> AgentToolsStatusResult {
+        let expected = Digest256::from_bytes([1; 32]);
+        let on_disk = if file_intact {
+            expected
+        } else {
+            Digest256::from_bytes([2; 32])
+        };
+        AgentToolsStatusResult {
+            agent: AgentTarget::Codex,
+            scope: InstallScope::User,
+            root: "/home/someone/.codex".to_owned(),
+            installed,
+            skill_version: Nullable::null(),
+            files: if installed {
+                vec![InstalledFile {
+                    path: "/home/someone/.codex/skills/kr/SKILL.md".to_owned(),
+                    expected_digest: expected,
+                    actual_digest: Nullable::some(on_disk),
+                }]
+            } else {
+                Vec::new()
+            },
+            drift: drift.iter().map(|note| (*note).to_owned()).collect(),
+            removal: Vec::new(),
+        }
+    }
+
+    /// The document of `kr skill status --json`: the two calls of the command's own arm in the
+    /// entry (`is_intact` for `ok`, `reported` for `status`). The arm sits in the binary, which a
+    /// unit case cannot call, so the case makes the same two calls.
+    #[test]
+    fn the_reader_takes_the_skill_status_the_command_writes() {
+        // (installed, drift, file intact, connected): only a whole installation is connected, and
+        // every other state of this form is "not connected", never one that cannot be read.
+        let states: [(bool, &[&str], bool, bool); 4] = [
+            (false, &[], true, false),
+            (
+                true,
+                &["the hook element for the end of a turn is missing"],
+                true,
+                false,
+            ),
+            (true, &[], false, false),
+            (true, &[], true, true),
+        ];
+        for (installed, drift, file_intact, connected) in states {
+            let result = skill_status(installed, drift, file_intact);
+            let written = Document::new()
+                .with("ok", skill::is_intact(&result))
+                .with("status", skill::reported(&result));
+            let read = read::<SkillDocument>(&said(&written)).expect("a document of this form");
+            assert_eq!(read.ok, connected, "{installed} {drift:?} {file_intact}");
+            assert_eq!(
+                read.connected(),
+                connected,
+                "{installed} {drift:?} {file_intact}"
+            );
+        }
+    }
+
+    /// The document of `kr host startup --json`. The command writes it inline from a live
+    /// environment, so the case writes the fields the step reads in the command's own form, with
+    /// the command's own words for each state of the configuration document and each start.
+    #[test]
+    fn the_reader_takes_the_start_the_command_writes() {
+        let startup = |controller: Option<&'static str>, state: DocumentState| {
+            let one = Document::new()
+                .with("controller", controller)
+                .with("source", "default")
+                .with("document_state", state.as_str());
+            said(
+                &Document::new()
+                    .with("ok", true)
+                    .with("environment_id", "x")
+                    .with("startup", one),
+            )
+        };
+        for state in [
+            DocumentState::Absent,
+            DocumentState::Loaded,
+            DocumentState::UnknownVersion,
+            DocumentState::Unreadable,
+            DocumentState::Invalid,
+        ] {
+            let read = read::<StartupDocument>(&startup(None, state)).expect("a document");
+            assert_eq!(read.startup.controller, None);
+            assert_eq!(read.startup.usable(), !state.is_a_problem(), "{state:?}");
+        }
+        for chosen in ControllerStartup::ALL {
+            let read =
+                read::<StartupDocument>(&startup(Some(chosen.as_str()), DocumentState::Loaded))
+                    .expect("a document");
+            assert_eq!(
+                read.startup
+                    .controller
+                    .as_deref()
+                    .and_then(ControllerStartup::from_wire),
+                Some(chosen)
+            );
+        }
+    }
+
+    /// The document of `kr host terminal-profile status --json`. The command's builder of one
+    /// terminal's entry is private to its file, so the case writes the entry in the same form: the
+    /// terminal's id, its name, whether it is installed and the state word of its profile.
+    #[test]
+    fn the_reader_takes_the_terminals_the_command_writes() {
+        let entry = |installed: bool, profile: &'static str| {
+            Document::new()
+                .with("terminal", "terminal")
+                .with("name", "Terminal")
+                .with("installed", installed)
+                .with("profile", profile)
+        };
+        // Only an installed terminal with no profile needs one.
+        for (installed, profile, needs) in [
+            (true, "none", true),
+            (true, "matches", false),
+            (true, "foreign", false),
+            (false, "none", false),
+        ] {
+            let written = Document::new()
+                .with("ok", true)
+                .with("terminals", vec![entry(installed, profile)])
+                .with("no_profile_to_add_to", Vec::<Document>::new());
+            let read = read::<ProfileDocument>(&said(&written)).expect("a document");
+            assert_eq!(
+                terminals_without_profile(read).len(),
+                usize::from(needs),
+                "{installed} {profile}"
+            );
+        }
     }
 }
