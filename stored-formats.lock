@@ -11,10 +11,10 @@
           "member": "version",
           "absent": 0
         },
-        "version": 1,
+        "version": 2,
         "migrates_from": 0
       },
-      "digest": "229a74397c636e7453e591bc3c9bd0df702823e8e6d8b67f7e8b27363cbfe672",
+      "digest": "082ac03dfcacd62232ec9dba9591b469a14b95797faa9147b4b27b0f89cc6fdb",
       "kept": [
         "AgentToolsInstallResult",
         "AgentToolsRemoveResult",
