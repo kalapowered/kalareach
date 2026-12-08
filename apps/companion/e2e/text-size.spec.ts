@@ -1459,6 +1459,9 @@ test.describe('a held message over the composer, with a keyboard up', () => {
       expect(held?.words ?? 0, 'its words are one line').toBeLessThanOrEqual((held?.line ?? 0) + 1)
       expect(held?.ellipsis, 'cut with an ellipsis').toBe('ellipsis')
       expect(held?.sentence, 'the whole sentence is in the page for a reader').toContain('notes.png')
+      await page.screenshot({
+        path: screenshotPath(`kr-held-message-${String(width)}-${String(height)}-${size}-${test.info().project.name}`)
+      })
 
       // A press where the message lies over the composer: over a control of it where one lies under the
       // message, else over the composer's box.
