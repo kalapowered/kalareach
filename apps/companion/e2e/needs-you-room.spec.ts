@@ -8,11 +8,10 @@
 
 import { expect, test, type Locator, type Page } from '@playwright/test'
 
-import { pressAnswer, showAnswer } from './answer-press'
+import { pressAnswer, pressIn, showAnswer, type Form } from './answer-press'
 import { PRESENTATION_DEADLINE } from './bounds'
 import { nameTheRequest } from './named-request'
 import { defineSeenRoom, type SeenRoom } from './seen-room'
-import { press } from './tap'
 
 const APPROVAL = 'attention.pending_approval'
 const QUESTION = 'attention.pending_input'
@@ -143,8 +142,18 @@ const theSetOf = (page: Page) => ({
   'the sentence': page.getByTestId('approval-authority')
 })
 
-/** Presses the allowing answer of the pair. */
-const pressAllow = (page: Page) => press(page, allowingAnswer(page))
+/** Whether a finger at the centre of the element finds it, by the page's own reading of the room (not the press's). */
+async function fingerFinds(page: Page, element: Locator): Promise<boolean> {
+  await defineSeenRoom(page)
+  return element.evaluate((node) => (window as unknown as { seen: SeenRoom }).seen.found(node))
+}
+
+/**
+ * Presses the allowing answer of the pair, in the form that the sheet has at the size of the case, and asserts what
+ * made the press: a pointer, unless the case says that the answer lies where no finger finds it (see `fingerFinds`).
+ */
+const pressAllow = (page: Page, form: Form, by: 'a pointer' | 'no pointer' = 'a pointer') =>
+  pressIn(page, allowingAnswer(page), form, by)
 
 const refusedLine = (page: Page) => page.getByTestId('needs-you-refused')
 
@@ -187,7 +196,10 @@ for (const size of [
       await page.waitForTimeout(AFTER_THE_TIME)
       const before = await whole(page)
       const complete = before.allow && before.refuse && before.sentence
-      await pressAllow(page)
+      // At these sizes and this text the block is the last part of the scroll ('scrolls'); a finger finds the
+      // allowing answer where the scroll leaves it in view, and where it lies out of view the press is an
+      // activation with no pointer, as an assistive technology makes it.
+      await pressAllow(page, 'scrolls', (await fingerFinds(page, allowingAnswer(page))) ? 'a pointer' : 'no pointer')
       if (complete) {
         await expect.poll(() => sent(page), { message: 'a press with the whole set in view sends one' }).toBe(1)
         return
@@ -201,7 +213,8 @@ for (const size of [
       const after = await whole(page)
       expect(after, 'the set was brought into view').toMatchObject({ allow: true, refuse: true, sentence: true })
       await page.waitForTimeout(AFTER_THE_TIME)
-      await pressAllow(page)
+      // The set is whole in the room now: a finger finds the allowing answer, and a pointer makes the press.
+      await pressAllow(page, 'scrolls')
       await expect.poll(() => sent(page), { message: 'a press 600 ms after the set was brought into view sends one' }).toBe(1)
     })
   }
@@ -295,7 +308,10 @@ for (const size of [
       }, 200)
       await page.waitForTimeout(AFTER_THE_TIME)
       const before = await whole(page)
-      await press(page, page.getByTestId('question-send'))
+      // The keyboard leaves a room of 175 or 190 px at these sizes: the block is the last part of the scroll
+      // ('scrolls'). A pointer presses Send answer where a finger finds it; else the press is an activation.
+      const send = page.getByTestId('question-send')
+      await pressIn(page, send, 'scrolls', (await fingerFinds(page, send)) ? 'a pointer' : 'no pointer')
       if (before.send) {
         await expect(refusedLine(page), 'a press with the answer whole is not refused').toHaveCount(0)
         return
@@ -540,7 +556,7 @@ for (const part of ['sentence', 'allow', 'refuse'] as const) {
     await recordAnswers(page)
     await page.waitForTimeout(AFTER_THE_TIME)
     await cutOut(page, part, 0.5)
-    await pressAllow(page)
+    await pressAllow(page, 'fits')
     await expect.poll(() => sent(page), { message: 'a part within the tolerance is whole, and the press sends one' }).toBe(1)
   })
 }
@@ -765,6 +781,6 @@ test("a computer named by 63 characters at 320 by 568 and the largest text: one 
   await scrollSheet(page, 'end')
   await page.waitForTimeout(AFTER_THE_TIME)
   expect(await whole(page), 'the set is whole at the sheet end').toMatchObject({ allow: true, refuse: true, sentence: true })
-  await pressAllow(page)
+  await pressAllow(page, 'scrolls')
   await expect.poll(() => sent(page), { message: 'the press on the allowing answer sends one' }).toBe(1)
 })
