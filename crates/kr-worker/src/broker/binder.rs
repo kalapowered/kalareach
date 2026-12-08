@@ -939,7 +939,8 @@ impl BrokerState {
                 self.end_at_next_boundary(
                     binding_id,
                     "its package is no longer admitted to this environment: it was disabled or \
-                     removed, or the organisation's allowlist no longer names it",
+                     removed, the organisation's allowlist no longer names it, or this build does \
+                     not trust the catalogue it came from",
                 );
             }
         }

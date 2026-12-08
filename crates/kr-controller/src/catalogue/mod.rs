@@ -520,6 +520,12 @@ impl CatalogueModule {
         catalogue
             .set_allowed_adapters(allowed.clone(), &Owner::acting())
             .map_err(unavailable)?;
+        // What this build honours of the tester catalogue is settled before the first admission
+        // and before any seed: a worker that outlived the last daemon holds bindings made under
+        // the old standing, and the revision has to move for it to be sent the new one.
+        catalogue
+            .settle_tester_standing(&Owner::acting())
+            .map_err(unavailable)?;
         let limits = kr_plugin_catalogue::LimitsInForce::default();
         limits.put(limits_of(&budgets));
         catalogue.read_limits_from(limits.clone());
