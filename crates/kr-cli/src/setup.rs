@@ -119,6 +119,13 @@ pub async fn first_run(
         program: running.own(Program::Kr),
         quiet: json,
     };
+    Ok(run_steps(&host, &plan, &console, json))
+}
+
+/// Runs the steps of `plan` on `host` through `surface`, keeps the record of what was done, says
+/// how the run ended (as a document under `json`) and gives the completion. The run of `kr setup`
+/// calls it with the terminal and this program's own commands; a case calls it with a stand-in.
+pub fn run_steps(host: &Host, plan: &Plan, surface: &dyn Surface, json: bool) -> Completion {
     let mut notes = Vec::new();
     let read = Record::read(&host.state_root);
     match &read {
@@ -129,10 +136,10 @@ pub async fn first_run(
         Loaded::Absent | Loaded::Found(_) => {}
     }
     for note in &notes {
-        console.say(note);
+        surface.say(note);
     }
     let mut record = Record::start_from(&read);
-    let results = steps::execute(&host, &plan, &console, &mut record);
+    let results = steps::execute(host, plan, surface, &mut record);
     let refused = results
         .iter()
         .any(|(_, outcome)| matches!(outcome, Outcome::Refused(_)));
@@ -155,11 +162,11 @@ pub async fn first_run(
         .filter(|(_, outcome)| outcome.fails())
         .count();
     if failed == 0 && !matches!(recorded, Recorded::Failed(_)) {
-        Ok(Completion::Done)
+        Completion::Done
     } else {
-        Ok(Completion::Reported(CliError::Other(Shown::said(
+        Completion::Reported(CliError::Other(Shown::said(
             "setup did not finish every step",
-        ))))
+        )))
     }
 }
 
@@ -729,6 +736,27 @@ mod reading {
     }
 }
 
+/// What a run says at its end, as the document for a script.
+#[cfg(test)]
+mod closing {
+    use kr_client::shown::Shown;
+
+    use super::{Outcome, Recorded, Step, report};
+
+    #[test]
+    fn a_record_that_could_not_be_written_is_in_the_document_and_the_run_is_not_ok() {
+        let results = vec![(Step::Check, Outcome::Done)];
+        let failure = Shown::said("the record could not be written");
+        let document = report(&results, &Recorded::Failed(failure), &[]).json();
+        assert_eq!(document["ok"], false);
+        assert_eq!(document["record"]["written"], false);
+        assert_eq!(
+            document["record"]["failure"],
+            "the record could not be written"
+        );
+    }
+}
+
 /// The polite end of a child that outlasts its bound. Each case starts a child of its own from an
 /// absolute path, signals only that child, and waits within a bound.
 #[cfg(all(test, unix))]
@@ -855,7 +883,6 @@ mod tests {
             "it was ended by force after the wait"
         );
     }
-}
 
     /// What a recorder was sent.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -989,3 +1016,4 @@ mod tests {
         assert!(status.is_none());
         assert_eq!(child.calls(), vec![Sent::Request, Sent::End]);
     }
+}
