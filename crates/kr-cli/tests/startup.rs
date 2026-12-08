@@ -10135,12 +10135,23 @@ fn a_login_item_and_the_service_start_are_independent_offers_on_a_real_user_mana
 #[cfg(target_os = "linux")]
 #[test]
 fn installing_and_removing_the_login_item_neither_start_nor_end_a_daemon() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    // The check of who can write the login item's program reads the mode of every folder from the
+    // program up to the top it is given. The program stands in the directory of this run, which is
+    // the top, and gets mode 0755 whatever the account's umask: a build host's umask of 002 would
+    // give it group write. The temporary folders of a build host stand under a folder that every
+    // account can write, so nothing above the top is looked at.
+    let top = support::command_binaries();
+    std::fs::set_permissions(top, std::fs::Permissions::from_mode(0o755)).expect("a mode");
     let Some((host, _session, _created, daemon)) = a_host_with_a_session() else {
         return;
     };
     for argument in ["install", "status", "remove"] {
         let what = format!("kr host login-item {argument}");
-        let output = start(host.kr(&["host", "login-item", argument])).finish(&what);
+        let mut command = host.kr(&["host", "login-item", argument]);
+        command.env("KR_TESTING_WRITERS_TOP", top);
+        let output = start(command).finish(&what);
         assert!(
             output.status.success(),
             "{what} succeeds: {}{}",
