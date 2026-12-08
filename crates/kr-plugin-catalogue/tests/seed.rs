@@ -105,8 +105,25 @@ fn a_root_is_trusted_by_its_keys_alone() {
     let production = ["aa", "bb"];
     let development = ["dd"];
     let trusted = |keys: &[&str], threshold, production: &[&str], development: Option<&[&str]>| {
-        permitted_root(keys, threshold, production, 2, development)
+        permitted_root(keys, threshold, production, 2, development, &[], 1)
     };
+    let tester_trusted = |keys: &[&str], threshold| {
+        permitted_root(keys, threshold, &["aa", "bb"], 2, Some(&["dd"]), &["tt"], 1)
+    };
+    // The tester set trusts its own keys, as a tester root and no other kind; a key of two sets in
+    // one root, and the set's key where the build knows no set, are refused.
+    assert_eq!(tester_trusted(&["tt"], 1), Ok(Permitted::Tester));
+    assert_eq!(tester_trusted(&["tt", "aa"], 2), Err(Refusal::Mixed));
+    assert_eq!(tester_trusted(&["tt", "dd"], 1), Err(Refusal::Mixed));
+    assert_eq!(
+        trusted(&["tt"], 1, &["aa", "bb"], Some(&["dd"])),
+        Err(Refusal::UnknownKey("tt".to_owned())),
+        "a build that knows no tester set trusts no tester key"
+    );
+    assert_eq!(
+        permitted_root(&["tt"], 0, &[], 2, None, &["tt"], 1),
+        Err(Refusal::BelowThreshold { have: 0, need: 1 })
+    );
 
     assert_eq!(
         trusted(&["aa", "bb"], 2, &production, Some(&development)),
@@ -1947,4 +1964,112 @@ async fn the_bundle_is_served_at_the_repositorys_addresses_and_nowhere_else() {
             "{address}"
         );
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The tester mark
+// ---------------------------------------------------------------------------------------------
+
+/// The format the catalogue's database records, read from the file.
+fn recorded_format(home: &std::path::Path) -> i64 {
+    rusqlite::Connection::open(
+        home.join("catalogue")
+            .join(kr_plugin_catalogue::db::DATABASE_FILE),
+    )
+    .expect("the database opens")
+    .pragma_query_value(None, "user_version", |row| row.get(0))
+    .expect("the format reads")
+}
+
+/// The seed's record of the enrolment it made: its key and its value.
+fn seeded_record(catalogue: &Catalogue) -> (kr_plugin_catalogue::EnrolmentKey, String) {
+    let (name, value) = records(catalogue)
+        .into_iter()
+        .find(|(name, _)| name.starts_with("seeded:"))
+        .expect("the seed's record of its enrolment");
+    let key = kr_plugin_catalogue::EnrolmentKey::parse(&name["seeded:".len()..]).expect("a key");
+    (key, value)
+}
+
+/// A root the build trusts as the tester root is seeded with the mark in the enrolment's own
+/// commit, at an address that nobody serves, and the same commit raises the database's format; a
+/// root of another set is seeded as before, with no mark and the format it had.
+#[tokio::test]
+async fn the_seed_writes_the_mark_only_for_a_tester_root() {
+    let home = tempfile::tempdir().expect("a temporary directory");
+    let generation = adapter(home.path()).await;
+    let bundle = seed_bundle_trusting(
+        &generation,
+        support::tester_trust_of(&generation.root_bytes_highest()),
+    );
+    let mut catalogue = offline(home.path());
+    assert_eq!(
+        recorded_format(home.path()),
+        2,
+        "the control: a store with no mark is at the unmarked format"
+    );
+
+    let outcome = catalogue.seed(&bundle, environment(), budgets()).await;
+
+    assert!(outcome.failure.is_none(), "{}", outcome.report());
+    let (key, value) = seeded_record(&catalogue);
+    assert_eq!(value, "tester");
+    assert!(catalogue.is_tester_enrolment(&key).expect("records"));
+    assert_eq!(
+        recorded_format(home.path()),
+        3,
+        "the mark raises the format"
+    );
+    let enrolments = catalogue.repositories().expect("records");
+    assert_eq!(enrolments.len(), 1);
+    assert_eq!(
+        enrolments[0].metadata_url.host_str(),
+        Some("tester-catalogue.invalid"),
+        "an address that can never resolve"
+    );
+    assert_eq!(
+        enrolments[0].targets_url.host_str(),
+        Some("tester-catalogue.invalid")
+    );
+    assert!(installed(&catalogue).is_some(), "the package is installed");
+
+    // The same bundle where the build knows no tester set: not seeded, so no mark and no raise.
+    let plain = tempfile::tempdir().expect("a temporary directory");
+    let mut unmarked = offline(plain.path());
+    let release = seed_bundle_trusting(&generation, SeedTrust::named(Vec::new(), 1, None));
+    let outcome = unmarked.seed(&release, environment(), budgets()).await;
+    assert!(
+        outcome
+            .notes
+            .iter()
+            .any(|note| note.contains("did not seed"))
+    );
+    assert!(!has_record(&unmarked, "seeded:"));
+    assert_eq!(recorded_format(plain.path()), 2);
+
+    // And the development lineage, as every store has been seeded until now.
+    let development = tempfile::tempdir().expect("a temporary directory");
+    let mut seeded = offline(development.path());
+    let outcome = seeded
+        .seed(&seed_bundle(&generation), environment(), budgets())
+        .await;
+    assert!(outcome.failure.is_none(), "{}", outcome.report());
+    let (key, value) = seeded_record(&seeded);
+    assert_eq!(value, "1", "a seed under another root keeps today's value");
+    assert!(!seeded.is_tester_enrolment(&key).expect("records"));
+    assert_eq!(recorded_format(development.path()), 2);
+    assert_eq!(
+        seeded.repositories().expect("records")[0]
+            .metadata_url
+            .host_str(),
+        Some("plugins.reach.kala.to"),
+        "the official address, as before"
+    );
+}
+
+/// A build that has not been given a tester set trusts no tester root: nothing compiled here names
+/// one, with the feature or without it.
+#[test]
+fn a_build_compiles_no_tester_key() {
+    assert!(SeedTrust::compiled().tester().is_none());
 }

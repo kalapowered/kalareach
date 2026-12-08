@@ -1335,6 +1335,34 @@ pub fn seed_trust_of(root: &[u8]) -> kr_plugin_catalogue::SeedTrust {
     kr_plugin_catalogue::SeedTrust::named(Vec::new(), 1, Some(keys))
 }
 
+/// What a test trusts for a root as the tester root: its root keys as the tester set, with a pin
+/// that names no package, and no development set, as a tester release has.
+pub fn tester_trust_of(root: &[u8]) -> kr_plugin_catalogue::SeedTrust {
+    let keys = root_keys(root);
+    kr_plugin_catalogue::SeedTrust::named(Vec::new(), 1, None).with_tester(
+        kr_plugin_catalogue::tester::TesterSet::new(
+            keys,
+            1,
+            kr_plugin_catalogue::tester::TesterPin::new(Vec::new()),
+        ),
+    )
+}
+
+/// The key identifiers of a root's own role, sorted.
+pub fn root_keys(root: &[u8]) -> Vec<String> {
+    let enrolment = kr_plugin_catalogue::Enrolment::new(
+        kr_plugin_catalogue::RepositoryId::new("trusted").expect("an identifier"),
+        kr_plugin_catalogue::RepositoryKind::Official,
+        url::Url::parse("https://example.invalid/metadata/").expect("an address"),
+        url::Url::parse("https://example.invalid/targets/").expect("an address"),
+        root.to_vec(),
+        kr_plugin_sdk::limits::RepositoryBudgets::defaults(),
+        kr_plugin_catalogue::CapabilityCeiling::default_ceiling(),
+    )
+    .expect("an enrolment");
+    enrolment.root_key_ids().expect("root keys")
+}
+
 impl Generation {
     /// The highest root this generation ships: `root.json`.
     #[must_use]

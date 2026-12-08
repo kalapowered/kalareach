@@ -48,11 +48,24 @@ use crate::trust::{self, AcceptedTarget, MetadataVersions, TargetRecord};
 /// The database file, beside the repositories' directories.
 pub const DATABASE_FILE: &str = "catalogue.sqlite3";
 
-/// The format the database is written in, recorded in the file as SQLite's `user_version`.
+/// The format the database is written in, recorded in the file as SQLite's `user_version`: the
+/// highest this build writes.
 ///
 /// It covers the tables and every value the catalogue keeps in them. A change to either raises it,
 /// and the stored-format lock (`stored-formats.lock`) fails until it has been raised.
-pub const SCHEMA_VERSION: i64 = 2;
+///
+/// A database rises to it in one place only: the commit that writes the first tester mark, which
+/// is [`MARKED_SCHEMA_VERSION`]. Every other database stays at [`UNMARKED_SCHEMA_VERSION`], so a
+/// release from before the mark opens all of them and refuses the one that holds a mark.
+pub const SCHEMA_VERSION: i64 = MARKED_SCHEMA_VERSION;
+
+/// The format of a database that holds no tester mark, which opening it stamps where it records
+/// an older one.
+pub const UNMARKED_SCHEMA_VERSION: i64 = 2;
+
+/// The format of a database that holds a tester mark: a value a release from before it does not
+/// read, so that release does not open the database.
+pub const MARKED_SCHEMA_VERSION: i64 = 3;
 
 /// The oldest format this build opens. A database that records none, as every one written before
 /// the version was recorded does, reads as `0` and is the format this build writes.
@@ -233,9 +246,11 @@ impl Db {
         db.connection
             .execute_batch(SCHEMA)
             .map_err(|source| db.failure(&source))?;
-        if recorded != SCHEMA_VERSION {
+        // Opening moves a database forward to the format it holds no mark in, and never back: a
+        // database that holds a mark stays as the commit that wrote the mark left it.
+        if recorded < UNMARKED_SCHEMA_VERSION {
             db.connection
-                .pragma_update(None, "user_version", SCHEMA_VERSION)
+                .pragma_update(None, "user_version", UNMARKED_SCHEMA_VERSION)
                 .map_err(|source| db.failure(&source))?;
         }
         Ok(db)
@@ -1386,6 +1401,21 @@ impl Changes<'_> {
         Ok(())
     }
 
+    /// Writes the seed's record of an enrolment under the tester root, and raises the database's
+    /// format to [`MARKED_SCHEMA_VERSION`] in the same transaction: the mark and the format that a
+    /// release from before the mark refuses commit together or not at all.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CatalogueError::StorageUnavailable`] when it cannot be written.
+    pub fn put_tester_mark(&self, name: &str) -> CatalogueResult<()> {
+        self.put_setting(name, crate::tester::MARK)?;
+        self.0
+            .transaction
+            .execute_batch(&format!("PRAGMA user_version = {MARKED_SCHEMA_VERSION}"))
+            .map_err(|source| self.0.failure(&source))
+    }
+
     /// Removes one named setting.
     ///
     /// # Errors
@@ -1960,7 +1990,7 @@ mod tests {
         let root = tempfile::tempdir().expect("a directory");
         let path = root.path().join(DATABASE_FILE);
         drop(Db::open(root.path()).expect("a new database"));
-        assert_eq!(recorded(&path), SCHEMA_VERSION);
+        assert_eq!(recorded(&path), UNMARKED_SCHEMA_VERSION);
 
         // As every database written before the format was recorded: no format, all its tables.
         Connection::open(&path)
@@ -1968,7 +1998,7 @@ mod tests {
             .pragma_update(None, "user_version", 0)
             .expect("writes");
         drop(Db::open(root.path()).expect("an unstamped database opens"));
-        assert_eq!(recorded(&path), SCHEMA_VERSION);
+        assert_eq!(recorded(&path), UNMARKED_SCHEMA_VERSION);
 
         Connection::open(&path)
             .expect("opens")
@@ -1979,6 +2009,26 @@ mod tests {
             "a database of a later format is refused"
         );
         assert_eq!(recorded(&path), SCHEMA_VERSION + 1, "and is left as it was");
+    }
+
+    /// A database that holds a tester mark is at the marked format, and opening it again neither
+    /// lowers the format nor refuses it; a format a release from before the mark reads is the
+    /// unmarked one, so that release refuses what holds a mark.
+    #[test]
+    fn opening_a_marked_database_never_lowers_its_format() {
+        let root = tempfile::tempdir().expect("a directory");
+        let path = root.path().join(DATABASE_FILE);
+        drop(Db::open(root.path()).expect("a new database"));
+        Connection::open(&path)
+            .expect("opens")
+            .pragma_update(None, "user_version", MARKED_SCHEMA_VERSION)
+            .expect("writes");
+        drop(Db::open(root.path()).expect("a marked database opens"));
+        assert_eq!(recorded(&path), MARKED_SCHEMA_VERSION);
+        assert!(
+            !(OLDEST_SCHEMA_VERSION..=UNMARKED_SCHEMA_VERSION).contains(&recorded(&path)),
+            "a release that reads formats up to the unmarked one refuses it"
+        );
     }
 
     /// A database at format 1 is opened, comes forward to format 2 by the version alone, and keeps
