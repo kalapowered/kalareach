@@ -345,6 +345,272 @@ async fn every_rule_is_inert_where_no_mark_stands() {
     assert!(!states[0].ends_at_next_boundary);
 }
 
+/// What the records say of the enrolments and of the one package's installation: the enrolments by
+/// name and root keys, and whether the installation is enabled and what it is granted.
+fn recorded(catalogue: &Catalogue) -> (Vec<String>, Option<(bool, String)>) {
+    let enrolments = catalogue
+        .repositories()
+        .expect("records")
+        .iter()
+        .map(|held| format!("{} {:?}", held.id, held.root_key_ids().expect("keys")))
+        .collect();
+    let installation = catalogue
+        .installation(environment(), &plugin())
+        .expect("records")
+        .map(|installation| (installation.enabled, format!("{:?}", installation.grant)));
+    (enrolments, installation)
+}
+
+/// Where no mark stands, the seed's change of root and the pin act on nothing, even in a build that
+/// knows a tester set and is given a tester bundle: an owner's enrolment named `official` that
+/// holds an installation of the owner's own, which the pin does not name, is as it was before the
+/// seed and still holds its caps; a store the development seed made, read by a build with no tester
+/// set, is left as it is by a seed of its own bundle; a seed of a tester bundle over an empty store
+/// removes and disables nothing and says nothing of a change of root.
+#[tokio::test]
+async fn the_seed_the_change_of_root_and_the_pin_are_inert_where_no_mark_stands() {
+    // An empty store: nothing to disable or remove.
+    let empty = tempfile::tempdir().expect("a temporary directory");
+    let generation = adapter(empty.path()).await;
+    let trust = tester_trust_of(&generation);
+    let mut catalogue = offline(empty.path());
+    catalogue.trust_as(trust.clone());
+    let outcome = catalogue
+        .seed(
+            &seed_bundle_trusting(&generation, trust),
+            environment(),
+            RepositoryBudgets::defaults(),
+        )
+        .await;
+    assert!(outcome.failure.is_none(), "{}", outcome.report());
+    assert!(
+        outcome
+            .notes
+            .iter()
+            .all(|note| !note.contains("changed its root")),
+        "{}",
+        outcome.report()
+    );
+
+    // The owner's own enrolment named official, with an installation the pin does not name, read by
+    // a build that knows another tester set and seeds a tester bundle.
+    let owners = tempfile::tempdir().expect("a temporary directory");
+    let own = adapter(owners.path()).await;
+    let mut catalogue = offline(owners.path());
+    let official = RepositoryId::new("official").expect("an identifier");
+    catalogue
+        .enrol(
+            Enrolment::new(
+                official.clone(),
+                RepositoryKind::Official,
+                own.metadata_url(),
+                own.targets_url(),
+                own.root_bytes(),
+                RepositoryBudgets::defaults(),
+                CapabilityCeiling::default_ceiling(),
+            )
+            .expect("an enrolment"),
+            true,
+        )
+        .expect("the owner's own enrolment");
+    catalogue
+        .sync(&official)
+        .await
+        .expect("a verified generation");
+    let other = tempfile::tempdir().expect("a temporary directory");
+    let tester = adapter(other.path()).await;
+    let planted = trusting_a_pin_edited_by(&tester, |packages| {
+        packages[0].manifest_digest = PayloadDigest::of(b"a package the pin names");
+    });
+    catalogue.trust_as(planted.clone());
+    let digest = catalogue
+        .index(&official)
+        .expect("an activated index")
+        .find(&plugin(), &version())
+        .expect("the package")
+        .manifest_digest;
+    catalogue
+        .install(
+            &official,
+            environment(),
+            &plugin(),
+            &version(),
+            digest,
+            kr_plugin_catalogue::InstallationGrant::none(),
+        )
+        .await
+        .expect("the pin holds nothing of the owner's own enrolment");
+    catalogue
+        .set_enabled(environment(), &plugin(), true)
+        .await
+        .expect("enabled");
+    let before = recorded(&catalogue);
+    let held = states(&catalogue, &[]);
+    assert!(!held[0].ends_at_next_boundary, "{held:?}");
+    assert!(
+        held[0].grant_cap.contains(&PluginCapability::MetadataMatch),
+        "the control: the owner's installation holds its caps beside a pin that names another package"
+    );
+    let outcome = catalogue
+        .seed(
+            &seed_bundle_trusting(&tester, planted),
+            environment(),
+            RepositoryBudgets::defaults(),
+        )
+        .await;
+    assert!(
+        outcome
+            .notes
+            .iter()
+            .all(|note| !note.contains("changed its root")),
+        "{}",
+        outcome.report()
+    );
+    assert!(!outcome.enrolled, "{}", outcome.report());
+    assert_eq!(recorded(&catalogue), before);
+    let after = states(&catalogue, &[]);
+    assert!(!after[0].ends_at_next_boundary, "{after:?}");
+    assert_eq!(after[0].grant_cap, held[0].grant_cap);
+    assert!(
+        !catalogue
+            .is_tester_enrolment(&official_key(&catalogue))
+            .expect("records"),
+        "the owner's enrolment stays the owner's"
+    );
+
+    // A store the development seed made, read by a build with no tester set, seeded again.
+    let seeded = tempfile::tempdir().expect("a temporary directory");
+    let generation = adapter(seeded.path()).await;
+    let mut catalogue = offline(seeded.path());
+    catalogue.trust_as(no_tester_set());
+    let outcome = catalogue
+        .seed(
+            &seed_bundle(&generation),
+            environment(),
+            RepositoryBudgets::defaults(),
+        )
+        .await;
+    assert!(outcome.failure.is_none(), "{}", outcome.report());
+    let before = recorded(&catalogue);
+    let again = catalogue
+        .seed(
+            &seed_bundle(&generation),
+            environment(),
+            RepositoryBudgets::defaults(),
+        )
+        .await;
+    assert!(again.failure.is_none(), "{}", again.report());
+    assert!(again.notes.is_empty(), "{}", again.report());
+    assert_eq!(recorded(&catalogue), before);
+}
+
+/// Installs the package from the repository `id`, at the manifest digest its generation names.
+async fn install_from(
+    catalogue: &mut Catalogue,
+    id: &RepositoryId,
+) -> Result<Installation, CatalogueError> {
+    let digest = catalogue
+        .index(id)
+        .expect("an activated generation")
+        .find(&plugin(), &version())
+        .expect("the package")
+        .manifest_digest;
+    catalogue
+        .install(
+            id,
+            environment(),
+            &plugin(),
+            &version(),
+            digest,
+            kr_plugin_catalogue::InstallationGrant::none(),
+        )
+        .await
+}
+
+/// A payload that this start's own bundle does not carry is never requested for a tester package:
+/// after a start in which the seed skipped the package, an install of it is refused with the words
+/// of the refusal before reachability is asked, and nothing is installed. The control: the same
+/// generation enrolled by the owner, whose store holds no payload either, installs by fetching it.
+#[tokio::test]
+async fn a_payload_outside_the_release_is_never_fetched_for_a_tester_package() {
+    // A tester seed whose pin names another manifest skips the package, and installs nothing.
+    let home = tempfile::tempdir().expect("a temporary directory");
+    let generation = adapter(home.path()).await;
+    let skipping = trusting_a_pin_edited_by(&generation, |packages| {
+        packages[0].manifest_digest = PayloadDigest::of(b"another manifest");
+    });
+    let mut catalogue = offline(home.path());
+    catalogue.trust_as(skipping.clone());
+    let outcome = catalogue
+        .seed(
+            &seed_bundle_trusting(&generation, skipping),
+            environment(),
+            RepositoryBudgets::defaults(),
+        )
+        .await;
+    assert!(outcome.installed.is_empty(), "{}", outcome.report());
+    assert!(!outcome.skipped.is_empty(), "{}", outcome.report());
+    drop(catalogue);
+
+    // The daemon starts again, holding no bundle yet, as a build whose pin names the package.
+    let mut catalogue = offline(home.path());
+    catalogue.trust_as(tester_trust_of(&generation));
+    let official = RepositoryId::new("official").expect("an identifier");
+    let refused = install_from(&mut catalogue, &official)
+        .await
+        .expect_err("a payload that nothing carries is not fetched");
+    let words = refused.to_string();
+    assert!(words.contains(tester::REFUSAL), "{words}");
+    assert!(
+        words.contains("a fetch from outside the release"),
+        "{words}"
+    );
+    assert!(
+        catalogue
+            .installation(environment(), &plugin())
+            .expect("records")
+            .is_none(),
+        "nothing was installed"
+    );
+
+    // The control: the owner's own enrolment of the same generation fetches the payload.
+    let owners = tempfile::tempdir().expect("a temporary directory");
+    let own = adapter(owners.path()).await;
+    let mut catalogue = offline(owners.path());
+    let hand_made = RepositoryId::new("hand-made").expect("an identifier");
+    catalogue
+        .enrol(
+            Enrolment::new(
+                hand_made.clone(),
+                RepositoryKind::Official,
+                own.metadata_url(),
+                own.targets_url(),
+                own.root_bytes(),
+                RepositoryBudgets::defaults(),
+                CapabilityCeiling::default_ceiling(),
+            )
+            .expect("an enrolment"),
+            true,
+        )
+        .expect("the owner's own enrolment");
+    catalogue
+        .sync(&hand_made)
+        .await
+        .expect("a verified generation");
+    install_from(&mut catalogue, &hand_made)
+        .await
+        .expect("the owner's enrolment fetches its payload as before");
+}
+
+/// The key of the enrolment named official.
+fn official_key(catalogue: &Catalogue) -> kr_plugin_catalogue::EnrolmentKey {
+    catalogue
+        .installation(environment(), &plugin())
+        .expect("records")
+        .expect("an installation")
+        .enrolment
+}
+
 fn version() -> PackageVersion {
     PackageVersion::parse("0.1.0").expect("a valid version")
 }
