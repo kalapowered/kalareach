@@ -2049,12 +2049,25 @@ test.describe('how the host presents a raw view', () => {
       expect(held.keys.inTray, `${held.keys.numbers}: the row of keys lies inside the tray`).toBe(true)
       expect(held.keys.holds, `${held.keys.numbers}: the keys are whole or the row scrolls`).not.toBe('cut')
       expect(held.keys.lost, `${held.keys.numbers}: keys that no scroll of the row brings whole into view`).toEqual([])
-      // A wheel over the row brings the last key whole into view, as a scroll of the row by a person does.
+      // A wheel over the row brings the last key whole into view, as a scroll of the row by a person does. Where the
+      // sentence is taller than the tray, the press has left the tray scrolled to the sentence and the row stands above
+      // what the tray shows: the tray's own scroll brings the row to its top first (as a finger does), the wheel turns
+      // over the row (a point on the row itself is proved by a hit test), and the tray goes back to the sentence below.
       const strip = page.getByRole('group', { name: 'More terminal keys' }).locator('.ms-keys')
-      const stripBox = await strip.boundingBox()
-      expect(stripBox, 'the row of keys has a box').not.toBeNull()
-      if (stripBox !== null && held.keys.holds === 'scrolls') {
-        await page.mouse.move(stripBox.x + stripBox.width / 2, stripBox.y + stripBox.height / 2)
+      if (held.keys.holds === 'scrolls') {
+        const placed = await strip.evaluate((row) => {
+          const tray = row.closest<HTMLElement>('.ms-tray')
+          if (tray === null) throw new Error('the row of keys is not inside the tray')
+          tray.scrollTop += row.getBoundingClientRect().top - (tray.getBoundingClientRect().top + tray.clientTop)
+          const box = row.getBoundingClientRect()
+          const x = box.left + box.width / 2
+          const y = box.top + box.height / 2
+          const hit = document.elementFromPoint(x, y)
+          return { x, y, onRow: hit !== null && row.contains(hit), across: row.scrollWidth, within: row.clientWidth }
+        })
+        console.log(`ROW-WHEEL ${test.info().project.name}, ${String(width)}x${String(height)}, ${size.percent}: ${JSON.stringify(placed)}`)
+        expect(placed.onRow, `a point of the wheel lies on the row of keys: ${JSON.stringify(placed)}`).toBe(true)
+        await page.mouse.move(placed.x, placed.y)
         await page.mouse.wheel(2000, 0)
         await expect
           .poll(
@@ -2071,6 +2084,14 @@ test.describe('how the host presents a raw view', () => {
           .toBe('whole')
         await strip.evaluate((row) => {
           row.scrollLeft = 0
+        })
+        // The tray goes back to the sentence's first line, as the press leaves it, for the picture below.
+        await whole.evaluate((node) => {
+          const tray = node.closest<HTMLElement>('.ms-tray')
+          const range = document.createRange()
+          range.selectNodeContents(node)
+          const first = Array.from(range.getClientRects()).find((box) => box.width > 0)
+          if (tray !== null && first !== undefined) tray.scrollTop += first.top - (tray.getBoundingClientRect().top + tray.clientTop)
         })
       }
       expect(held.unreached, `${held.numbers}: lines of ${String(held.lines)} that the tray's scroll does not bring into view`).toEqual([])
