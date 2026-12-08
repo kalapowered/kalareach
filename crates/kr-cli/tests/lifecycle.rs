@@ -5025,85 +5025,318 @@ fn a_bare_kr_at_a_terminal_creates_a_session_and_attaches_it() {
     );
     host.wait_until_closed(&id.to_string());
     assert_eq!(worker_exit_status(&worker), 0);
+    // The bare kr's own status is the one an attachment of `kr new` ends with when its session was
+    // closed on request.
+    window.attachment_ended(
+        0,
+        "bare-finished-",
+        CLEAN,
+        CLOSED_ON_REQUEST,
+        "the attachment of a bare kr ended with its session",
+    );
     drop(window);
 }
 
-/// `kr` typed alone where standard input and standard output are not both terminals starts nothing
-/// and makes nothing: it is a line that lacks a command, so it prints the usage and exits with the
-/// parser's status. `kr --json` alone, at a terminal, is refused the same way.
-///
-/// The `kr` of this case has no host at all: its runtime and state folders are empty, nothing
-/// listens there and no start is chosen, so a line that reached the path of `kr new` would be
-/// refused before it started or reached anything. A line that did reach it would say so: `kr new`
-/// refuses a line without two terminals by its own words.
-#[test]
-fn a_bare_kr_without_two_terminals_is_refused_and_makes_nothing() {
-    fn everything_in(directory: &Path, found: &mut Vec<PathBuf>) {
-        for entry in std::fs::read_dir(directory).expect("a directory") {
-            let path = entry.expect("an entry").path();
-            found.push(path.clone());
-            if path.is_dir() {
-                everything_in(&path, found);
+/// What a parser says of a line that lacks a command, as the parser says it.
+const NEEDS_A_COMMAND: &str = "this command needs a subcommand";
+
+/// A loopback address that only counts what asks it, for the case that must see whether the
+/// update pointer is asked. It ends with the case, and no wait of it outlasts two minutes.
+struct Counted {
+    port: u16,
+    asked: Arc<std::sync::atomic::AtomicUsize>,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    serving: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Counted {
+    fn start() -> Self {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback listener");
+        listener
+            .set_nonblocking(true)
+            .expect("a listener that does not wait");
+        let port = listener.local_addr().expect("an address").port();
+        let (asked, stop) = (
+            Arc::new(AtomicUsize::new(0)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let (counting, stopped) = (Arc::clone(&asked), Arc::clone(&stop));
+        let serving = std::thread::spawn(move || {
+            let began = Instant::now();
+            while !stopped.load(Ordering::SeqCst) && began.elapsed() < Duration::from_secs(120) {
+                // A request is counted and dropped: nothing answers it.
+                if listener.accept().is_ok() {
+                    counting.fetch_add(1, Ordering::SeqCst);
+                } else {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
             }
+        });
+        Self {
+            port,
+            asked,
+            stop,
+            serving: Some(serving),
         }
     }
 
-    let host = Host::start();
-    let (runtime, state) = (
-        host.root().join("no-host-run"),
-        host.root().join("no-host-state"),
-    );
-    for directory in [&runtime, &state] {
-        std::fs::create_dir_all(directory).expect("a directory");
-        std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o700))
-            .expect("makes it the owner's alone");
+    /// How many requests the address has taken.
+    fn requests(&self) -> usize {
+        self.asked.load(std::sync::atomic::Ordering::SeqCst)
     }
-    let held = || {
-        let mut found = Vec::new();
+}
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Some(serving) = self.serving.take() {
+            let _ = serving.join();
+        }
+    }
+}
+
+/// A world with no host at all, as a tester build that was never set up finds it: its runtime
+/// folder is empty, its state folder holds only the mark that setup writes once a person was told
+/// what the daily check does, so a check is due, nothing listens in it and no start is chosen. The
+/// address that a tester build reads its pointer from is set to a listener that counts.
+///
+/// A line that reached the path of `kr new` would be refused before it started anything, and would
+/// say so by its own words; a notice that ran after a refused line would make files, read the
+/// address and write its record.
+struct NoHost {
+    runtime: PathBuf,
+    state: PathBuf,
+    pointer: Counted,
+}
+
+impl NoHost {
+    fn make(host: &Host, name: &str) -> Self {
+        let (runtime, state) = (
+            host.root().join(format!("{name}-run")),
+            host.root().join(format!("{name}-state")),
+        );
         for directory in [&runtime, &state] {
+            std::fs::create_dir_all(directory).expect("a directory");
+            std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o700))
+                .expect("makes it the owner's alone");
+        }
+        kr_cli::update_notice::mark_told(&state).expect("setup's mark");
+        Self {
+            runtime,
+            state,
+            pointer: Counted::start(),
+        }
+    }
+
+    /// The start of a command line that runs `kr` in this world, with `variables` as well.
+    fn kr_with(&self, variables: &str) -> String {
+        format!(
+            "env KR_RUNTIME_DIR={} KR_STATE_DIR={} \
+             KR_UPDATE_POINTER_ADDRESS=http://127.0.0.1:{}/tester/latest.json \
+             KR_UPDATE_POINTER_BASE=http://127.0.0.1:{}/releases {variables} {}",
+            quoted(&self.runtime),
+            quoted(&self.state),
+            self.pointer.port,
+            self.pointer.port,
+            quoted(&kr())
+        )
+    }
+
+    /// Every file and folder of the world with the whole content of each file.
+    fn held(&self) -> Vec<(PathBuf, Option<Vec<u8>>)> {
+        fn everything_in(directory: &Path, found: &mut Vec<(PathBuf, Option<Vec<u8>>)>) {
+            for entry in std::fs::read_dir(directory).expect("a directory") {
+                let path = entry.expect("an entry").path();
+                if path.is_dir() {
+                    found.push((path.clone(), None));
+                    everything_in(&path, found);
+                } else {
+                    let content = std::fs::read(&path).expect("a file");
+                    found.push((path, Some(content)));
+                }
+            }
+        }
+
+        let mut found = Vec::new();
+        for directory in [&self.runtime, &self.state] {
             everything_in(directory, &mut found);
         }
         found.sort();
         found
-    };
-    let before = held();
+    }
+}
 
-    let bare = format!(
-        "env KR_RUNTIME_DIR={} KR_STATE_DIR={} {}",
-        quoted(&runtime),
-        quoted(&state),
-        quoted(&kr())
+/// The text that a window shows from the end of the line of `after` to the line of `marker`.
+fn shown_between(shown: &str, after: Option<&str>, marker: &str) -> String {
+    let start = after.map_or(0, |earlier| {
+        let at = shown.find(earlier).expect("the earlier marker was printed");
+        at + shown[at..].find('\n').map_or(0, |end| end + 1)
+    });
+    let end = shown.find(marker).expect("the marker was printed");
+    shown[start..end].to_owned()
+}
+
+/// `kr` typed alone where standard input, standard output and standard error are not all terminals
+/// starts nothing and makes nothing: it is a line that lacks a command, so it says so in the
+/// parser's own words and exits with the parser's status, and the update notice does not follow it.
+/// `kr --json` alone, at a terminal, is refused the same way.
+///
+/// Each line says the parser's words between its own marker and the one before it, and the world's
+/// folders are compared, name by name and byte by byte, before any status is read. One line takes
+/// its input from a regular file, and one has its standard error in a file of its own, where its
+/// words are read.
+#[test]
+fn a_bare_kr_without_three_terminals_is_refused_and_makes_nothing() {
+    let host = Host::start();
+    let world = NoHost::make(&host, "no-host");
+    let (input, errors) = (host.root().join("typed-input"), host.root().join("errors"));
+    std::fs::write(&input, b"\n").expect("an input file");
+    let before = world.held();
+    assert!(
+        !before.is_empty(),
+        "the world holds setup's mark: {before:?}"
     );
+
+    let bare = world.kr_with("");
     let window = Window::open(
         &host,
         &format!(
             "{bare} </dev/null; printf '\\nonly-output-%s\\n' \"$?\"; \
              {{ {bare}; printf '\\nonly-input-%s\\n' \"$?\"; }} | cat; \
              {{ {bare} </dev/null; printf '\\nneither-%s\\n' \"$?\"; }} | cat; \
-             {bare} --json; printf '\\njson-%s\\n' \"$?\""
+             {bare} <{}; printf '\\nfrom-a-file-%s\\n' \"$?\"; \
+             {bare} 2>{}; printf '\\nerrors-in-a-file-%s\\n' \"$?\"; \
+             {bare} --json; printf '\\njson-%s\\n' \"$?\"",
+            quoted(&input),
+            quoted(&errors)
         ),
     );
-    for (marker, what) in [
+    let markers = [
         ("only-output-", "kr with only its output at a terminal"),
         ("only-input-", "kr with only its input at a terminal"),
         ("neither-", "kr with neither at a terminal"),
+        ("from-a-file-", "kr with its input from a regular file"),
+        ("errors-in-a-file-", "kr with its errors in a file"),
         ("json-", "kr --json alone at a terminal"),
+    ];
+    // The last line is over when its status is printed: wait for that, and look at the folders
+    // before any status is read.
+    let last = markers[markers.len() - 1];
+    let json_status = window.exit_status_after(0, last.0, last.1);
+    assert_eq!(
+        world.held(),
+        before,
+        "nothing was made or changed in the host's folders"
+    );
+    assert_eq!(
+        world.pointer.requests(),
+        0,
+        "the update pointer's address was never asked"
+    );
+
+    let shown = String::from_utf8_lossy(&window.screen.since(0)).into_owned();
+    let in_the_file = std::fs::read_to_string(&errors).expect("the errors the line wrote");
+    let mut earlier = None;
+    for (marker, what) in markers {
+        let said = if marker == "errors-in-a-file-" {
+            in_the_file.clone()
+        } else {
+            shown_between(&shown, earlier, marker)
+        };
+        assert!(
+            said.contains(NEEDS_A_COMMAND),
+            "{what} says the parser's words, and only those of a line that lacks a command: {}",
+            said.escape_debug()
+        );
+        assert!(
+            !said.contains("are not terminals"),
+            "{what} did not reach the path of kr new: {}",
+            said.escape_debug()
+        );
+        let status = if marker == "json-" {
+            json_status
+        } else {
+            window.exit_status_after(0, marker, what)
+        };
+        assert_eq!(status, 2, "{what} is a usage mistake");
+        earlier = Some(marker);
+    }
+
+    // The control: the same world, asked by a line that is no refusal, at a terminal, is followed by
+    // the notice, which makes the host's files and asks the address. A case that cannot see that
+    // would pass for a notice that ran after every refused line.
+    let control = NoHost::make(&host, "control");
+    let (control_before, control_bare) = (control.held(), control.kr_with(""));
+    let window = Window::open(
+        &host,
+        &format!("{control_bare} --version; printf '\\ncontrol-%s\\n' \"$?\""),
+    );
+    assert_eq!(window.exit_status_after(0, "control-", "kr --version"), 0);
+    assert!(
+        control.pointer.requests() >= 1,
+        "the notice asked the address after a line that is no refusal"
+    );
+    assert_ne!(
+        control.held(),
+        control_before,
+        "and it made the files of a read"
+    );
+}
+
+/// `kr` typed alone inside a session refuses, as `kr new` inside one does not: with one sentence
+/// that names `kr new`, the status of a usage mistake, and nothing started or written. Either
+/// variable that marks a session does it, and the notice does not follow.
+#[test]
+fn a_bare_kr_inside_a_session_is_refused_and_makes_nothing() {
+    let host = Host::start();
+    let world = NoHost::make(&host, "in-a-session");
+    let before = world.held();
+
+    let window = Window::open(
+        &host,
+        &format!(
+            "{}; printf '\\nsession-%s\\n' \"$?\"; {}; printf '\\nattachment-%s\\n' \"$?\"",
+            world.kr_with("KR_SESSION=1"),
+            world.kr_with("KR_ATTACHMENT=1")
+        ),
+    );
+    let attachment = window.exit_status_after(0, "attachment-", "kr with KR_ATTACHMENT set");
+    assert_eq!(
+        world.held(),
+        before,
+        "nothing was made or changed in the host's folders"
+    );
+    assert_eq!(
+        world.pointer.requests(),
+        0,
+        "the update pointer's address was never asked"
+    );
+    let shown = String::from_utf8_lossy(&window.screen.since(0)).into_owned();
+    for (marker, after, status, what) in [
+        ("session-", None, None, "kr with KR_SESSION set"),
+        (
+            "attachment-",
+            Some("session-"),
+            Some(attachment),
+            "kr with KR_ATTACHMENT set",
+        ),
     ] {
-        let status = window.exit_status_after(0, marker, what);
+        let said = shown_between(&shown, after, marker);
+        assert!(
+            said.contains("You are in a KalaReach session. To start another one, run `kr new`."),
+            "{what} says it is in a session and names kr new: {}",
+            said.escape_debug()
+        );
+        assert!(
+            !said.contains(NEEDS_A_COMMAND) && !said.contains("are not terminals"),
+            "{what} is refused by the sentence of the bare form alone: {}",
+            said.escape_debug()
+        );
+        let status = status.unwrap_or_else(|| window.exit_status_after(0, marker, what));
         assert_eq!(status, 2, "{what} is a usage mistake");
     }
-    let shown = window.screen.since(0);
-    assert!(
-        contains(&shown, b"try '--help'"),
-        "the usage is said: {}",
-        String::from_utf8_lossy(&shown).escape_debug()
-    );
-    assert!(
-        !contains(&shown, b"are not terminals"),
-        "no line reached the path of kr new: {}",
-        String::from_utf8_lossy(&shown).escape_debug()
-    );
-    assert_eq!(held(), before, "nothing was made in the host's folders");
 }
 
 /// A program on this machine's search path.
