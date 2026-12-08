@@ -122,6 +122,64 @@ for (const scheme of ['light', 'dark'] as const) {
     await page.screenshot({ path: screenshotPath(`needs-you-place-${scheme}-${info.project.name}`) })
   })
 
+  test(`the place draws an agent that waits and a finished turn as two cards, each with the way to its terminal, ${scheme}`, async ({ page }, info) => {
+    await page.emulateMedia({ colorScheme: scheme })
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.goto('/harness.html?surface=ios&tab=attention')
+    await page.locator('.nu-card').first().waitFor()
+    // What the scripted host holds is set aside, so that these two are all that waits.
+    await page.evaluate(() => {
+      const records = window.krTestHost?.records
+      if (records === undefined) throw new Error('the page holds no scripted host')
+      const other = records.attentionItem('attention.command_failed').session_id
+      if (other === null) throw new Error('the failed action names no session')
+      for (const rule of [
+        'attention.pending_approval',
+        'attention.pending_input',
+        'attention.command_failed',
+        'attention.review_ready'
+      ] as const) {
+        const held = records.attentionItem(rule) as unknown as { rule: string }
+        held.rule = 'attention.application_notice'
+      }
+      records.raiseAgentWaiting('8a7b6c50-22bb-4c3d-8e4f-000000000101', 'pair', 'Claude Code needs you')
+      records.raiseFinishedTurn(other, 'pair', 'Codex finished a turn')
+    })
+    await page.evaluate(() => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    const waits = page.getByTestId('needs-you-agent-card')
+    const done = page.getByTestId('needs-you-finished-card')
+    await expect(waits).toBeVisible()
+    await expect(done).toBeVisible()
+    await expect(page.locator('[data-testid="needs-you-list"] .nu-card')).toHaveCount(2)
+    await expect(waits.locator('.nu-title')).toHaveText('Claude Code needs you')
+    await expect(done.locator('.nu-title')).toHaveText('Codex finished a turn')
+    await expect(done.locator('.nu-wait')).toHaveText(/^\d+ (second|minute|hour|day)s? ago$/)
+    // Two controls, one on each card, and each is the way to its terminal.
+    await expect(waits.getByRole('button')).toHaveText(['Open terminal'])
+    await expect(done.getByRole('button')).toHaveText(['Open terminal'])
+    await expect(page.locator('[data-testid="needs-you-list"] button')).toHaveCount(2)
+    // The agent that waits comes first and has the one filled control; the finished turn's is tonal.
+    await expect(page.locator('[data-testid="needs-you-list"] > li').first().getByTestId('needs-you-agent-card')).toBeVisible()
+    await expect(waits.locator('.btn-primary')).toHaveCount(1)
+    await expect(done.locator('.btn-primary')).toHaveCount(0)
+    await expect(done.locator('.btn.nu-tonal')).toHaveCount(1)
+    // The badge, its spoken name and the chip say two. Nothing says that nothing needs the person.
+    await expect(page.locator('.m-tab-badge')).toHaveText('2')
+    await expect(page.getByRole('button', { name: /^Needs you\s*, 2 waiting for you$/ })).toBeVisible()
+    await expect(page.getByRole('button', { name: /^Needs you \(2\)$/ })).toBeVisible()
+    await expect(page.getByTestId('needs-you-quiet')).toHaveCount(0)
+    // Both cards lie inside the screen.
+    for (const card of [waits, done]) {
+      const box = await card.boundingBox()
+      expect(box).not.toBeNull()
+      expect(box?.x ?? -1).toBeGreaterThanOrEqual(0)
+      expect((box?.x ?? 0) + (box?.width ?? 0)).toBeLessThanOrEqual(390)
+    }
+    await page.screenshot({ path: screenshotPath(`kr-needs-you-finished-turn-${scheme}-${info.project.name}`) })
+  })
+
   test(`the sheet of an approval keeps every answer in view at 390 by 844, ${scheme}`, async ({ page }, info) => {
     await page.emulateMedia({ colorScheme: scheme })
     await page.setViewportSize({ width: 390, height: 844 })

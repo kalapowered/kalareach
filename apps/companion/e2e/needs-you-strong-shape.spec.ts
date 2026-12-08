@@ -73,6 +73,12 @@ async function leaveOneDecision(page: Page): Promise<void> {
       | undefined
     if (question === undefined) throw new Error('the host holds no question')
     question.rule = 'attention.application_notice'
+    // The host's finished turn is set aside too: the one decision is all that waits.
+    const finished = window.krTestHost?.records.attentionItem('attention.review_ready') as unknown as
+      | { rule: string }
+      | undefined
+    if (finished === undefined) throw new Error('the host holds no finished turn')
+    finished.rule = 'attention.application_notice'
   })
   await readNow(page)
 }
@@ -98,7 +104,7 @@ for (const scheme of ['light', 'dark'] as const) {
     await page.goto('/harness.html?surface=ios&tab=attention')
     await page.locator('.nu-card').first().waitFor()
     const seen = await shapes(page)
-    expect(seen.cards, 'the scripted host holds two decisions').toBe(2)
+    expect(seen.cards, 'the scripted host holds two decisions and a finished turn').toBe(3)
     expect(seen.filled, 'one filled action').toBe(1)
     expect(seen.firstFilled, 'it is the first card’s').toBe(true)
     expect(seen.tonal, 'every other card’s action is tonal').toBe(seen.cards - 1)
@@ -129,7 +135,7 @@ for (const scheme of ['light', 'dark'] as const) {
     await raiseRequests(page, 1)
     await expect(page.locator('.nu-line').first()).toBeVisible()
     const seen = await shapes(page)
-    expect(seen.cards, 'the first item is always a card').toBe(1)
+    expect(seen.cards, 'the first decision is always a card, and the finished turn is the other').toBe(2)
     expect(seen.lines).toBeGreaterThanOrEqual(2)
     expect(seen.filled, 'one filled action, and no line carries one').toBe(1)
     expect(seen.firstFilled).toBe(true)
