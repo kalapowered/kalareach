@@ -312,7 +312,8 @@ const SCENARIOS: readonly Scenario[] = [
     line: phoneLine
   },
   {
-    place: "a paired host's row, in contact",
+    // A computer in contact says nothing; one that cannot be reached says Offline.
+    place: "a paired host's row, offline",
     root: 'li.divided-row span.small.muted',
     state: 'on one line',
     url: '/harness.html?surface=ios&tab=hosts',
@@ -321,22 +322,7 @@ const SCENARIOS: readonly Scenario[] = [
     ratios: [1, LARGEST],
     prepare: async (page) => {
       await setHosts(page)
-      await expect(hostRow(page, 0)).toContainText('In contact')
-    },
-    line: (page) => hostRow(page, 0)
-  },
-  {
-    place: "a paired host's row, not in contact",
-    root: 'li.divided-row span.small.muted',
-    state: 'wrapped',
-    url: '/harness.html?surface=ios&tab=hosts',
-    // Narrower than a phone: at 320 points the two words still fit on one line at the largest size.
-    width: 280,
-    height: 640,
-    ratios: [LARGEST],
-    prepare: async (page) => {
-      await setHosts(page)
-      await expect(hostRow(page, 1)).toContainText('Not in contact')
+      await expect(hostRow(page, 1)).toContainText('Offline')
     },
     line: (page) => hostRow(page, 1)
   }
@@ -474,8 +460,7 @@ test.describe('the status dot', () => {
     await expect(phoneLine(page).locator('.status-dot')).toHaveAttribute('aria-hidden', 'true')
     await open(page, '/harness.html?surface=ios&tab=hosts', 390, 844, 1)
     await setHosts(page)
-    await expect(hostRow(page, 0)).toContainText('In contact')
-    await expect(hostRow(page, 0).locator('.status-dot')).toHaveAttribute('aria-hidden', 'true')
+    await expect(hostRow(page, 0).locator('.status-dot')).toHaveCount(0)
     await expect(hostRow(page, 1).locator('.status-dot')).toHaveAttribute('aria-hidden', 'true')
   })
 })

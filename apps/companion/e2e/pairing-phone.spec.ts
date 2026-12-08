@@ -61,8 +61,8 @@ for (const surface of ['ios', 'android'] as const) {
       test('offers the scanner, the picker and the pasteboard, each a finger tall, and speaks of this phone', async ({
         page
       }) => {
-        await expect(page.getByRole('heading', { name: 'Pair with a host' })).toBeVisible()
-        for (const name of ['Scan code', 'Pair', 'Choose a photo', 'Paste invitation']) {
+        await expect(page.getByRole('heading', { name: 'Pair another computer' })).toBeVisible()
+        for (const name of ['Scan code', 'Pair', 'Choose a photo', 'Paste code']) {
           const button = page.getByRole('button', { name, exact: true })
           await expect(button).toBeVisible()
           const box = await button.boundingBox()
@@ -105,7 +105,7 @@ for (const surface of ['ios', 'android'] as const) {
             }
           })
         })
-        await expect(page.getByRole('heading', { name: 'Verification value' })).toBeVisible()
+        await expect(page.getByRole('heading', { name: 'Type this value on your computer' })).toBeVisible()
         await expect(
           page.getByText(/If a device that is already paired asks instead, approve this one there only if it shows the same value/)
         ).toBeVisible()

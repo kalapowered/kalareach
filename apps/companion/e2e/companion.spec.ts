@@ -3757,7 +3757,7 @@ test.describe('pairing', () => {
   }) => {
     await open(page)
     await page.getByRole('button', { name: 'Pair with a host' }).click()
-    await expect(page.getByRole('heading', { name: 'Pair with a host' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Pair another computer' })).toBeVisible()
     await expect(page.getByTestId('pairing-service')).toHaveText('reach.kala.to')
     await expect(page.getByTestId('change-service')).toBeVisible()
     await page.screenshot({ path: shot('pairing-10.18'), fullPage: true })
@@ -3777,7 +3777,7 @@ test.describe('pairing', () => {
         }
       })
     })
-    await expect(page.getByRole('heading', { name: 'Verification value' })).toBeFocused()
+    await expect(page.getByRole('heading', { name: 'Type this value on your computer' })).toBeFocused()
     await expect(page.getByTestId('verification-value')).toContainText('f3c1')
     await page.screenshot({ path: shot('pairing-value-10.37'), fullPage: true })
   })
