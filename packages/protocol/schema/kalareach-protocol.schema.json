@@ -42242,7 +42242,7 @@
             }
           ],
           "default": null,
-          "description": "Whether this host's `kr` reads the update pointer once a day, to say that a newer\nrelease is out. Null or absent is `daily`; `off` stops every read."
+          "description": "Whether this host's `kr` reads the update pointer once a day, to say that a newer\nrelease is out. Null or absent is `daily`; `off` stops the daily read, and `kr host\nupdate` still reads the pointer when a person runs it."
         },
         "policy": {
           "anyOf": [
