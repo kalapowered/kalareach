@@ -426,9 +426,6 @@ pub(crate) fn write_atomically(path: &Path, bytes: &[u8], default_mode: u32) -> 
 /// before each attempt at it, and where it answers true nothing is written, the copy is removed and
 /// `false` is returned. A caller that edited a document it read uses it to see that the document is
 /// still what it read. `true` is returned when the replacement was made.
-///
-/// The copy's mode is set and read back through the copy's own handle before the rename, so the
-/// process's file-creation mask cannot narrow the mode of the document it replaces.
 pub(crate) fn write_atomically_unless(
     path: &Path,
     bytes: &[u8],
@@ -448,20 +445,19 @@ pub(crate) fn write_atomically_unless(
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
-    let mode = {
+    {
         use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 
-        // The permissions are asked for when the copy is created, before the content exists.
-        // Writing first and narrowing after would leave a readable copy of a private document for
-        // as long as the write takes, and for good after a crash.
+        // The permissions are set before the content exists. Writing first and narrowing after
+        // would leave a readable copy of a private document for as long as the write takes, and
+        // for good after a crash.
         let mode = std::fs::metadata(path)
             .ok()
             .map_or(default_mode, |existing| {
                 existing.permissions().mode() & 0o777
             });
         options.mode(mode);
-        mode
-    };
+    }
     #[cfg(not(unix))]
     let _ = default_mode;
     // On Windows the copy's own handle reads its access back, which needs it to read as well.
@@ -478,15 +474,9 @@ pub(crate) fn write_atomically_unless(
             Some(Ok(Some(detail))) => Some(ControllerError::PermissionDenied { detail }),
             Some(Err(error)) => Some(error),
         };
-    // The mode the copy was asked for is set on it, and read back, through its own handle: the
-    // process's creation mask has narrowed what the creation gave.
-    #[cfg(unix)]
-    let fitted = fit_mode(&file, mode);
-    #[cfg(not(unix))]
-    let fitted: Result<()> = Ok(());
     // Checked before anything is written into the copy, and again before every attempt at the
     // rename below. Neither refusal leaves the copy behind.
-    let written = match fitted.err().or_else(|| refusal(&file)) {
+    let written = match refusal(&file) {
         Some(refused) => Err(refused),
         // The bytes reach the disk before the rename that publishes them, and the directory entry
         // reaches it before this call returns, so a record written before an effect is on disk
@@ -543,22 +533,6 @@ pub(crate) fn write_atomically_unless(
     // rather than swallowed: a record that claims durability it does not have is worse than one
     // that says it could not be written.
     sync_directory(parent, NameKind::File).map(|()| true)
-}
-
-/// Gives the copy the mode it was asked for, through its own handle, and reads it back.
-#[cfg(unix)]
-fn fit_mode(file: &std::fs::File, mode: u32) -> Result<()> {
-    use std::os::unix::fs::PermissionsExt as _;
-
-    file.set_permissions(std::fs::Permissions::from_mode(mode))
-        .map_err(storage)?;
-    let held = file.metadata().map_err(storage)?.permissions().mode() & 0o777;
-    if held != mode {
-        return Err(storage(std::io::Error::other(format!(
-            "the copy has the mode {held:o} and not the mode {mode:o} it was asked for"
-        ))));
-    }
-    Ok(())
 }
 
 fn file_name(path: &Path) -> String {
