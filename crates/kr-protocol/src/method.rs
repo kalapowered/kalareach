@@ -1000,6 +1000,18 @@ methods! {
           session, never proof of a prompt and never an approval; it carries no text of the \
           caller.";
 
+    ItemCreate = "item.create", QuestionSource,
+    effect: Write, ingress: [LocalIpc], rights: [basis(LocalCallerToken)], selectors: [Session],
+    history: NotApplicable, capability: NO_CAPABILITY, freshness: ActionWindow,
+    confirmation: None, idempotency: ACTION,
+    doc: "Offer one web address to the owner's phone, from a program of the session that its \
+          `BROWSER` variable names. It raises a quiet item: no answer, no push and no reminder, \
+          and it ends 30 minutes after it was raised or when a person dismisses it, whatever the \
+          program does. The host keeps the address in memory alone, never on disk, in a log or in \
+          a backup of its own, and an owner device that offered `question.items/1` reads it; \
+          nobody else is told that an item exists. A program's own fallback may still print the \
+          address into its terminal, and a terminal's output is retained and exported.";
+
     // ----- Question user interface ----------------------------------------------------------
     QuestionRead = "question.read", QuestionUserInterface,
     effect: Read, ingress: [LocalIpc, PairedDevice], rights: [req(SessionView)],
@@ -2245,7 +2257,7 @@ mod tests {
             .unwrap_or_else(|| panic!("{name} is not in the registry"))
     }
 
-    /// A local caller's use of a method is held to the owner's lease, except the ten methods of a
+    /// A local caller's use of a method is held to the owner's lease, except the eleven methods of a
     /// session's own tooling (two of which also require ownership of the resource they name), what
     /// recovers the host, and what only ends access. Stated as outcomes and not as the predicate.
     #[test]
@@ -2256,6 +2268,7 @@ mod tests {
             Method::QuestionCancelOwn,
             Method::AlertCreate,
             Method::AgentSignalSet,
+            Method::ItemCreate,
             Method::RootEditorEnter,
             Method::RootEditorLeave,
             Method::RootEditorFence,

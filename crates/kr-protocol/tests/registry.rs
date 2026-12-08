@@ -117,6 +117,7 @@ fn the_required_methods_of_the_specification_table_are_all_listed() {
         "question.cancel_own",
         "alert.create",
         "agent.signal.set",
+        "item.create",
         "question.read",
         "question.answer",
         "question.cancel",
@@ -1377,6 +1378,7 @@ fn private_ipc_groups_are_unreachable_from_the_network_or_a_plugin() {
         "question.cancel_own",
         "alert.create",
         "agent.signal.set",
+        "item.create",
     ] {
         let entry = lookup(name).expect("listed");
         assert_eq!(

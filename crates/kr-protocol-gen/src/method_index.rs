@@ -198,6 +198,7 @@ pub(crate) const fn described_in(method: Method) -> Section {
         Method::QuestionCancelOwn | Method::QuestionCancel => at(CONTACT, "Cancellation"),
         Method::AlertCreate => at(METHOD_REFERENCE, "Alerts"),
         Method::AgentSignalSet => at(METHOD_REFERENCE, "Agent signals"),
+        Method::ItemCreate => at(METHOD_REFERENCE, "Quiet items"),
         Method::QuestionRead => at(CONTACT, "Answering from the terminal"),
         Method::QuestionAnswer => at(CONTACT, "Questions"),
 

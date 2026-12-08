@@ -4672,6 +4672,11 @@
           "const": "attention.agent_waiting",
           "description": "An agent in a session waits for the person, as the host's own record of the agent's hook signal says. Trusted and urgent, and a hint: it is never an approval, and the person answers the agent's own prompt in the terminal.",
           "type": "string"
+        },
+        {
+          "const": "attention.quiet_item",
+          "description": "A program of a session offered the owner's phone a web address. Quiet: it asks for nothing, is never announced and takes no reminder, holds no address, and ends with the item. Only an owner device whose hello offered `question.items/1` is told of it.",
+          "type": "string"
         }
       ]
     },
@@ -18403,6 +18408,10 @@
           ],
           "description": "The history scope of the grant the host decided this mutation under.\n\nSection 10 narrows a grant's history in one place, the shared host-side filter, and the\nworker applies it to the answer it gives the caller: the first answer to a question, and\nthe retained answer to a duplicate. The worker holds no grants, so the scope travels with\nthe mutation. It is absent for a caller acting under no grant. Absence never widens what a\ncaller is shown: a worker shows retained content without a scope only to a caller it can\nsee is the local owner.\n\nIt is absent from the wire when it is absent, so a mutation without one is byte for byte\nwhat a worker built before scopes travelled with mutations reads, and the daemon's own link\nfor a local caller's action never writes one. A daemon sends one to every worker, because\nevery worker of a level this release retains states [`FORWARDED_RESULT_SCOPE`]; a daemon of\nlevel 0.74 or earlier sent one only to a worker that stated it."
         },
+        "items_readable": {
+          "description": "Whether the caller may be shown a quiet item, and may dismiss one.\n\nTrue only for an owner device whose hello offered the capability of the item kind: the\ndaemon decides it from the device's present record and its connection's selection. A worker\nanswers every path that names or lists an item, for a caller that this does not name, as it\nanswers an identifier it does not know.\n\nIt is absent from the wire when it is false, and the daemon sends it only to a worker that\nstates [`FORWARDED_ITEM_REACH`], so every other frame is byte for byte what a worker built\nbefore the item kind reads.",
+          "type": "boolean"
+        },
         "lease": {
           "anyOf": [
             {
@@ -18478,6 +18487,10 @@
             }
           ],
           "description": "The history scope of the grant the host decided this read under.\n\nSection 10 narrows a grant's history in one place, the shared host-side filter, and the\nworker applies that filter to what it retains: an agent's semantic history, an approval's\nrecord and the session's questions. The worker holds no grants, so the scope travels with\nthe read. It is absent for a caller acting under no grant. Absence never widens what a\ncaller reads: a worker serves retained history without a scope only to a caller it can see\nis the local owner, and refuses anybody else.\n\nIt is absent from the wire when it is absent, so a read without one is byte for byte what a\nworker built before scopes travelled reads. A daemon sends one, and a question read with\none, to every worker, because every worker of a level this release retains states\n[`FORWARDED_HISTORY_SCOPE`] and [`FORWARDED_QUESTION_SCOPE`]; a daemon of level 0.74 or\nearlier sent one only to a worker that stated the first, and a question read with one only\nto a worker that stated both."
+        },
+        "items_readable": {
+          "description": "Whether the caller may be shown a quiet item, as [`ForwardedMutation::items_readable`] says\nof a mutation: a read that lists or names an item, or replays a retained result that holds\none, shows it only when this is true.\n\nIt is absent from the wire when it is false, and the daemon sends it only to a worker that\nstates [`FORWARDED_ITEM_REACH`].",
+          "type": "boolean"
         },
         "request": {
           "$ref": "#/$defs/Request",
@@ -21850,6 +21863,85 @@
         }
       ]
     },
+    "ItemCreateParams": {
+      "additionalProperties": false,
+      "description": "Parameters of `item.create`.\n\n`Debug` prints no address: the item's own `Debug` is redacted.",
+      "properties": {
+        "agent_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The caller's label for itself. Unverified."
+        },
+        "item": {
+          "$ref": "#/$defs/ItemInput",
+          "description": "What to raise."
+        },
+        "request_id": {
+          "description": "The caller's own unpredictable identifier for this request.\n\nOne identifier is one item: a retry with the same address returns the first item, and a\nchanged address under it is a conflict.",
+          "type": "string"
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "The session the source believes it is in. The host checks the binding regardless."
+        }
+      },
+      "required": [
+        "session_id",
+        "request_id",
+        "agent_name",
+        "item"
+      ],
+      "type": "object"
+    },
+    "ItemCreateResult": {
+      "additionalProperties": false,
+      "description": "The result of `item.create`.",
+      "properties": {
+        "deduplicated": {
+          "description": "True when an exact retry returned the first item rather than raising another.",
+          "type": "boolean"
+        },
+        "item": {
+          "$ref": "#/$defs/Question",
+          "description": "The item as the host keeps it: its address is null, since a source already holds it."
+        }
+      },
+      "required": [
+        "item",
+        "deduplicated"
+      ],
+      "type": "object"
+    },
+    "ItemInput": {
+      "description": "What a source asks `item.create` to raise.\n\n`Debug` prints no address.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "A web address.",
+          "properties": {
+            "address": {
+              "description": "The address: `https`, printable ASCII, no credentials, at most\n[`MAX_ITEM_ADDRESS_BYTES`] bytes.",
+              "type": "string"
+            },
+            "form": {
+              "const": "link",
+              "type": "string"
+            }
+          },
+          "required": [
+            "form",
+            "address"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "KeyId": {
       "contentEncoding": "base64url",
       "description": "A 32-byte key identifier: the SHA-256 of the domain-separated encoding of a key purpose and public key.",
@@ -24271,6 +24363,11 @@
         {
           "const": "agent.signal.set",
           "description": "An agent's hook says the agent works, waits or is done. A hint from a program of the session, never proof of a prompt and never an approval; it carries no text of the caller.",
+          "type": "string"
+        },
+        {
+          "const": "item.create",
+          "description": "Offer one web address to the owner's phone, from a program of the session that its `BROWSER` variable names. It raises a quiet item: no answer, no push and no reminder, and it ends 30 minutes after it was raised or when a person dismisses it, whatever the program does. The host keeps the address in memory alone, never on disk, in a log or in a backup of its own, and an owner device that offered `question.items/1` reads it; nobody else is told that an item exists. A program's own fallback may still print the address into its terminal, and a terminal's output is retained and exported.",
           "type": "string"
         },
         {
@@ -33841,6 +33938,17 @@
           "$ref": "#/$defs/TimestampMs",
           "description": "When it expires if nothing else resolves it."
         },
+        "item": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuietItem"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What a quiet item carries; null, and absent from the wire, for every other question.\n\nAbsent from the wire when null, so a question of any other kind is byte for byte what a\nreader built before the item kind reads. Within a read answer for a reader that may see an\nitem, the address stands here; in every stored record, event and retained result it is null."
+        },
         "kind": {
           "$ref": "#/$defs/QuestionKind",
           "description": "What kind of answer it asks for."
@@ -34259,6 +34367,11 @@
           "const": "confirm",
           "description": "Yes, no, or free text.",
           "type": "string"
+        },
+        {
+          "const": "item",
+          "description": "A quiet item: it asks for nothing, takes no answer and has an end of its own.\n\nIt is raised by `item.create`, never by `question.create`, and only an owner device whose\nhello offered [`QUESTION_ITEMS_CAPABILITY`] is shown one.",
+          "type": "string"
         }
       ]
     },
@@ -34572,6 +34685,37 @@
         "zone"
       ],
       "type": "object"
+    },
+    "QuietItem": {
+      "description": "What a quiet item carries, as a reader is shown it.\n\nThe item is tagged by its `form`, and `link` is the one form there is. The address is null in\nevery stored, journaled or retained form: the worker holds it in memory alone, and only the read\nof an owner device that declared [`QUESTION_ITEMS_CAPABILITY`] fills it, for as long as the\nitem lives. `Debug` prints no address.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "A web address that a program in the session wants a person to open.",
+          "properties": {
+            "address": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The address, or null where the item no longer holds it."
+            },
+            "form": {
+              "const": "link",
+              "type": "string"
+            }
+          },
+          "required": [
+            "form",
+            "address"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "ReaderContext": {
       "description": "Which reader a root editor event belongs to.\n\nThe three are what a pre-EOF decision and a fence acknowledgement have to distinguish. Only the\nprimary reader can carry the empty-prompt detach; a continuation line and the `read` builtin are\nordinary input even when the buffer looks empty.",
@@ -48866,6 +49010,15 @@
     "invitation_preview": {
       "$ref": "#/$defs/InvitationPreview"
     },
+    "item_create_params": {
+      "$ref": "#/$defs/ItemCreateParams"
+    },
+    "item_create_result": {
+      "$ref": "#/$defs/ItemCreateResult"
+    },
+    "item_input": {
+      "$ref": "#/$defs/ItemInput"
+    },
     "launch_profile": {
       "$ref": "#/$defs/LaunchProfile2"
     },
@@ -49381,6 +49534,9 @@
     },
     "quiet_hours": {
       "$ref": "#/$defs/QuietHours"
+    },
+    "quiet_item": {
+      "$ref": "#/$defs/QuietItem"
     },
     "receipt": {
       "$ref": "#/$defs/Receipt"

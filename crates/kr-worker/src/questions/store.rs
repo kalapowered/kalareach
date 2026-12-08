@@ -386,6 +386,7 @@ impl Store {
             expires_at_ms,
             answer: Nullable::null(),
             resolved_at_ms: Nullable::null(),
+            item: Nullable::null(),
         };
         let transaction = self
             .connection
@@ -1187,6 +1188,7 @@ fn hydrate_row(
             expires_at_ms: TimestampMs::new(number(10)?),
             answer: Nullable(answer),
             resolved_at_ms: Nullable(resolved),
+            item: Nullable::null(),
         },
         pending_since_ms: TimestampMs::new(number(9)?),
         token_nonce: read(13)?,

@@ -3066,6 +3066,7 @@ async fn forwarded_outcome_for_device<T: serde::Serialize>(
         screen_basis: basis,
         workflow_run_id: None,
         lease: Some(lease),
+        items_readable: false,
     }));
     client.send(&frame).await.expect("writes the request");
     loop {

@@ -563,6 +563,7 @@ mod tests {
                 answered_at_ms: TimestampMs::new(ASKED_AT + 5_000),
             }),
             resolved_at_ms: Nullable::some(TimestampMs::new(ASKED_AT + 5_000)),
+            item: Nullable::null(),
         }
     }
 

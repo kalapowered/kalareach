@@ -1558,6 +1558,7 @@ pub async fn the_devices_receipt(
                 actor: device.clone(),
                 authority_deadline_boot_ms: Nullable::null(),
                 history: None,
+                items_readable: false,
             },
         )))
         .await

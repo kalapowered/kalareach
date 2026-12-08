@@ -747,6 +747,7 @@ impl Device {
                 kr_ipc::clock::boot_elapsed_ms() + 30_000,
             )),
             history: Some(self.scope.clone()),
+            items_readable: false,
         }));
         self.call(frame, request_id).await
     }
@@ -785,6 +786,7 @@ impl Device {
             screen_basis: None,
             workflow_run_id: None,
             lease: Some(common::a_lease(1, 1)),
+            items_readable: false,
         }));
         let attached: SessionAttachResult = self
             .call(frame, request_id)

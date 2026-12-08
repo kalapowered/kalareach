@@ -63,9 +63,10 @@ fn the_caller_authority_is_declared_for_single_session_methods_only() {
             "question.read_own",
             "question.cancel_own",
             "alert.create",
-            "agent.signal.set"
+            "agent.signal.set",
+            "item.create"
         ]),
-        "an agent's helper has exactly the five question-source methods"
+        "an agent's helper has exactly the six question-source methods"
     );
 
     for entry in REGISTRY.iter().filter(|entry| sourced.contains(entry.name)) {

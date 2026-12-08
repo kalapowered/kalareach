@@ -2289,6 +2289,31 @@
     {
       "capability": "none",
       "confirmation": "none",
+      "effect": "write",
+      "freshness": "action_window",
+      "group": "question_source",
+      "history_filter": "not_applicable",
+      "idempotency": "action_deduplicated",
+      "ingress": [
+        "local_ipc"
+      ],
+      "method": "item.create",
+      "name": "item.create",
+      "required_rights": [
+        {
+          "authority": "local_caller_token",
+          "when": "always"
+        }
+      ],
+      "resource_selectors": [
+        "session"
+      ],
+      "summary": "Offer one web address to the owner's phone, from a program of the session that its `BROWSER` variable names. It raises a quiet item: no answer, no push and no reminder, and it ends 30 minutes after it was raised or when a person dismisses it, whatever the program does. The host keeps the address in memory alone, never on disk, in a log or in a backup of its own, and an owner device that offered `question.items/1` reads it; nobody else is told that an item exists. A program's own fallback may still print the address into its terminal, and a terminal's output is retained and exported.",
+      "version": 1
+    },
+    {
+      "capability": "none",
+      "confirmation": "none",
       "effect": "read",
       "freshness": "current_authority",
       "group": "question_user_interface",

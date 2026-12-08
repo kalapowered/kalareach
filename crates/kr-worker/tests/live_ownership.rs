@@ -630,6 +630,7 @@ async fn forward<T: serde::Serialize>(
         screen_basis: None,
         workflow_run_id: None,
         lease: None,
+        items_readable: false,
     }));
     exchange(daemon, frame, request_id).await
 }
@@ -660,6 +661,7 @@ impl Reader<'_> {
                     authority_deadline_boot_ms: Nullable::null(),
                     actor: person.clone(),
                     history: None,
+                    items_readable: false,
                 }));
                 exchange(daemon, frame, request_id).await
             }

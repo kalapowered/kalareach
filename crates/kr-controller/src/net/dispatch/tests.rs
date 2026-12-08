@@ -314,6 +314,7 @@ async fn no_frame_a_worker_receives_carries_a_voice_right() {
                 screen_basis: None,
                 workflow_run_id: None,
                 lease: None,
+                items_readable: false,
             })))
             .await;
         assert!(
@@ -1253,6 +1254,7 @@ pub(super) fn asked(
         ),
         answer: Nullable::null(),
         resolved_at_ms: Nullable::null(),
+        item: Nullable::null(),
     }
 }
 

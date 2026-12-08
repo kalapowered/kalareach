@@ -544,6 +544,22 @@ pub static RETAINED: [RetainedLevel; 1] = [RetainedLevel::new(
                  daemon or a worker of the retained level never decodes it.",
         },
         Compatible {
+            at: "ForwardedMutation.items_readable",
+            reason: "A member that is absent from the wire unless it is true. The daemon writes it \
+                 only to a worker that states `forwarded.item-reach/1`, which a worker of the \
+                 retained level does not, so that worker is sent the frame byte for byte as it \
+                 reads it. A worker of this build reads an absent member as false, and shows a \
+                 quiet item to no caller on a frame that does not say so.",
+        },
+        Compatible {
+            at: "ForwardedRequest.items_readable",
+            reason: "A member that is absent from the wire unless it is true. The daemon writes it \
+                 only to a worker that states `forwarded.item-reach/1`, which a worker of the \
+                 retained level does not, so that worker is sent the frame byte for byte as it \
+                 reads it. A worker of this build reads an absent member as false, and shows a \
+                 quiet item to no caller on a frame that does not say so.",
+        },
+        Compatible {
             at: "InsertionBegin.at_submission",
             reason: "A member that is absent from the wire unless the claim is made for the \
                  submission of a prompt, which no worker of the retained level makes. A worker of \
@@ -553,6 +569,26 @@ pub static RETAINED: [RetainedLevel; 1] = [RetainedLevel::new(
                  reads. The retained level's daemon does not retain this build's level, so it \
                  refuses a worker of this build at the hello and never reads a claim that \
                  carries it.",
+        },
+        Compatible {
+            at: "Question.item",
+            reason: "A member that is absent from the wire unless the question is a quiet item, \
+                 which only a worker of this build raises, through a method that a worker of the \
+                 retained level does not serve. A worker of the retained level never writes it, \
+                 so this build's daemon reads its questions as questions with no item, which is \
+                 what they are. A question that carries it is written only by a worker of this \
+                 build, for the daemon that started it, which is of this build's level: a daemon \
+                 of the retained level does not retain this build's level, so it refuses a worker \
+                 of this build at the hello and never reads a question that carries the member.",
+        },
+        Compatible {
+            at: "QuestionKind#const:item",
+            reason: "A kind that only a worker of this build gives a question, for the quiet item \
+                 that its own method raises. A worker of the retained level never writes it, so \
+                 this build's daemon meets none from one. A worker of this build writes it only \
+                 for the daemon that started it, which is of this build's level: a daemon of the \
+                 retained level does not retain this build's level, so it refuses a worker of \
+                 this build at the hello and never reads a question of this kind.",
         },
         Compatible {
             at: "SessionEventNotice#key:agent_signal",

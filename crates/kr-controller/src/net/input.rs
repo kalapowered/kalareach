@@ -1508,6 +1508,7 @@ async fn forward(
         actor: decision.actor,
         authority_deadline_boot_ms: decision.authority_deadline,
         history: None,
+        items_readable: false,
     }));
     flow.queued();
     let _ = queue.send(LaneFrame {

@@ -123,6 +123,7 @@ document.
 | `question.cancel_own` | write | `local_ipc` | Cancel a question this source created. | [Agent contact: Cancellation](../contact/README.md) |
 | `alert.create` | write | `local_ipc` | Raise an alert from a verified originating application. | [Method reference: Alerts](method-reference.md) |
 | `agent.signal.set` | write | `local_ipc` | An agent's hook says the agent works, waits or is done. A hint from a program of the session, never proof of a prompt and never an approval; it carries no text of the caller. | [Method reference: Agent signals](method-reference.md) |
+| `item.create` | write | `local_ipc` | Offer one web address to the owner's phone, from a program of the session that its `BROWSER` variable names. It raises a quiet item: no answer, no push and no reminder, and it ends 30 minutes after it was raised or when a person dismisses it, whatever the program does. The host keeps the address in memory alone, never on disk, in a log or in a backup of its own, and an owner device that offered `question.items/1` reads it; nobody else is told that an item exists. A program's own fallback may still print the address into its terminal, and a terminal's output is retained and exported. | [Method reference: Quiet items](method-reference.md) |
 
 ## Question user interface
 

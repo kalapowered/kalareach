@@ -411,7 +411,9 @@ pub const fn alert_for(rule: AttentionRule) -> PushAlert {
         | AttentionRule::ReceiptUncertain
         | AttentionRule::ReceiptsGap
         | AttentionRule::AutomationNotice
-        | AttentionRule::AgentWaiting => PushAlert::SessionNeedsAttention,
+        | AttentionRule::AgentWaiting
+        // Never reached: the engine never announces a quiet item.
+        | AttentionRule::QuietItem => PushAlert::SessionNeedsAttention,
     }
 }
 
@@ -724,6 +726,8 @@ fn host_lines(rule: AttentionRule, notice: &Notice) -> Vec<ContentLine> {
         AttentionRule::ReceiptsGap => format!("Some action results cannot be read{place}."),
         AttentionRule::AutomationNotice => "An automation notice was raised.".to_owned(),
         AttentionRule::AgentWaiting => format!("{}{place}.", waiting_agent(notice)),
+        // Never reached: the engine never announces a quiet item.
+        AttentionRule::QuietItem => format!("An item was offered{place}."),
     };
     let line = |text: String| ContentLine {
         session_id: notice.session_id,

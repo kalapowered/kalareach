@@ -1276,6 +1276,7 @@ impl<C: Codec> Client<C> {
                 screen_basis: None,
                 workflow_run_id,
                 lease,
+                items_readable: false,
             },
         )))
         .await?;

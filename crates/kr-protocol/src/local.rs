@@ -246,6 +246,16 @@ pub const LOCAL_ACCESS: &str = "local.access/1";
 /// worker that states this.
 pub const FORWARDED_QUESTION_SCOPE: &str = "forwarded.question-scope/1";
 
+/// The capability a worker states when it reads, on a forwarded frame, whether the caller may be
+/// shown a quiet item ([`ForwardedRequest::items_readable`] and
+/// [`ForwardedMutation::items_readable`]).
+///
+/// A control daemon sends the member only to a worker that states this, and never when it is
+/// false: a worker built before the item kind denies an unknown member of a frame, and a worker
+/// that states this reads an absent member as false, so an item is never shown on a frame that does
+/// not say so.
+pub const FORWARDED_ITEM_REACH: &str = "forwarded.item-reach/1";
+
 /// What a worker answers a method it does not list, whoever asks.
 pub const METHOD_NOT_REACHABLE: &str = "the method is not reachable from a local caller";
 
@@ -497,6 +507,23 @@ pub struct ForwardedMutation {
     /// that needs a lease only with one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lease: Option<ForwardedLease>,
+    /// Whether the caller may be shown a quiet item, and may dismiss one.
+    ///
+    /// True only for an owner device whose hello offered the capability of the item kind: the
+    /// daemon decides it from the device's present record and its connection's selection. A worker
+    /// answers every path that names or lists an item, for a caller that this does not name, as it
+    /// answers an identifier it does not know.
+    ///
+    /// It is absent from the wire when it is false, and the daemon sends it only to a worker that
+    /// states [`FORWARDED_ITEM_REACH`], so every other frame is byte for byte what a worker built
+    /// before the item kind reads.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub items_readable: bool,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+const fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// The rights beside a forwarded mutation, as they are encoded and decoded: a set that holds
@@ -753,6 +780,14 @@ pub struct ForwardedRequest {
     /// to a worker that stated both.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub history: Option<crate::grant::HistoryScope>,
+    /// Whether the caller may be shown a quiet item, as [`ForwardedMutation::items_readable`] says
+    /// of a mutation: a read that lists or names an item, or replays a retained result that holds
+    /// one, shows it only when this is true.
+    ///
+    /// It is absent from the wire when it is false, and the daemon sends it only to a worker that
+    /// states [`FORWARDED_ITEM_REACH`].
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub items_readable: bool,
 }
 
 #[cfg(test)]
@@ -872,6 +907,7 @@ mod tests {
                 screen_basis: None,
                 workflow_run_id: None,
                 lease: None,
+                items_readable: false,
             }))
         };
 
@@ -948,6 +984,7 @@ mod tests {
             },
             authority_deadline_boot_ms: Nullable::some(U64::new(9)),
             history,
+            items_readable: false,
         };
         let limits = kr_cbor::Limits::DEFAULT;
 
@@ -1043,6 +1080,7 @@ mod tests {
             screen_basis: None,
             workflow_run_id: None,
             lease: None,
+            items_readable: false,
         };
         let limits = kr_cbor::Limits::DEFAULT;
 
@@ -1326,5 +1364,70 @@ mod tests {
                 ingress.as_str()
             );
         }
+    }
+
+    /// A forwarded frame that does not say its caller may read an item is, member for member, the
+    /// frame a worker built before the item kind reads, and a frame that says it is one that such
+    /// a worker cannot read: which is why a daemon sends the member only to a worker that states
+    /// the capability, and never when it is false. A frame without the member reads as false.
+    #[test]
+    fn a_forwarded_frame_that_does_not_say_items_readable_is_the_frame_an_earlier_worker_reads() {
+        use crate::actor::{ActorEnvelope, ActorIngress};
+        use crate::ids::{ActorId, ConnectionId, ControllerGeneration};
+        use crate::scalars::{Nullable, U64, Uuid};
+
+        /// The frame as a worker built before the item kind declares it.
+        #[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Earlier {
+            request: Request,
+            actor: ActorEnvelope,
+            authority_deadline_boot_ms: Nullable<U64>,
+        }
+
+        let read = |items_readable: bool| super::ForwardedRequest {
+            request: Request {
+                request_id: RequestId::new(3),
+                method: Method::QuestionRead.into(),
+                method_version: MethodVersion::V1,
+                params: ParamsValue::empty(),
+            },
+            actor: ActorEnvelope {
+                actor_id: ActorId::new("device:test").expect("a principal"),
+                ingress: ActorIngress::PairedDevice,
+                device_id: Nullable::null(),
+                grant_id: Nullable::null(),
+                grant_revision: Nullable::null(),
+                controller_generation: ControllerGeneration::new(1),
+                connection_id: ConnectionId::new(Uuid::from_bytes([3; 16])),
+            },
+            authority_deadline_boot_ms: Nullable::some(U64::new(9)),
+            history: None,
+            items_readable,
+        };
+        let limits = kr_cbor::Limits::DEFAULT;
+
+        let without = read(false);
+        let bytes = kr_cbor::to_canonical_vec(&without).expect("encodes");
+        let earlier: Earlier =
+            kr_cbor::from_canonical_slice(&bytes, &limits).expect("an earlier worker reads it");
+        assert_eq!(
+            kr_cbor::to_canonical_vec(&earlier).expect("encodes"),
+            bytes,
+            "false, no member: the bytes are those of an earlier frame"
+        );
+        let decoded: super::ForwardedRequest =
+            kr_cbor::from_canonical_slice(&bytes, &limits).expect("decodes");
+        assert!(!decoded.items_readable, "an absent member reads as false");
+
+        let with = read(true);
+        let bytes = kr_cbor::to_canonical_vec(&with).expect("encodes");
+        let decoded: super::ForwardedRequest =
+            kr_cbor::from_canonical_slice(&bytes, &limits).expect("decodes");
+        assert_eq!(decoded, with);
+        assert!(
+            kr_cbor::from_canonical_slice::<Earlier>(&bytes, &limits).is_err(),
+            "an earlier worker cannot read the member"
+        );
     }
 }

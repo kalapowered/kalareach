@@ -1110,6 +1110,7 @@ async fn a_forwarded_close_sent_again_is_marked_retained_only_on_a_link_that_dec
             screen_basis: None,
             workflow_run_id: None,
             lease: None,
+            items_readable: false,
         }))
     };
 
@@ -1188,6 +1189,7 @@ fn workflow_close(
         workflow_run_id: named,
         // A close needs no lease, a paired device's included.
         lease: None,
+        items_readable: false,
     }))
 }
 
@@ -3397,6 +3399,7 @@ fn a_paired_close(mutation: &MutationRequest, name: &str) -> ControlFrame {
         screen_basis: None,
         workflow_run_id: None,
         lease: None,
+        items_readable: false,
     }))
 }
 
@@ -3416,6 +3419,7 @@ fn a_paired_read(name: &str, action_id: ActionId) -> ControlFrame {
         actor: a_paired_device(name),
         authority_deadline_boot_ms: Nullable::null(),
         history: None,
+        items_readable: false,
     }))
 }
 
@@ -3634,6 +3638,7 @@ async fn the_host_authorises_against_current_state_and_a_relayed_envelope_grants
         screen_basis: None,
         workflow_run_id: None,
         lease: None,
+        items_readable: false,
     }));
     client.send(&forwarded).await.expect("writes the frame");
     let answer = loop {
@@ -5892,6 +5897,7 @@ async fn a_forwarded_retry_is_answered_after_its_deadline_and_never_first_admitt
             screen_basis: None,
             workflow_run_id: None,
             lease: None,
+            items_readable: false,
         }))
     };
 

@@ -85,6 +85,24 @@ pub const WAIT_RENEWAL: DurationMs = DurationMs::new(20 * 1000);
 /// The length of a caller token, in bytes.
 pub const CALLER_TOKEN_BYTES: usize = 32;
 
+/// The capability a device offers in its hello when it can draw a quiet item and dismiss it.
+///
+/// The host reads an item to an owner device whose selected capabilities hold it, and to no other
+/// reader: a device built without it gets the questions and the attention entries it always got.
+pub const QUESTION_ITEMS_CAPABILITY: &str = "question.items/1";
+
+/// How long a quiet item lives, whatever its source does.
+pub const ITEM_LIFETIME: DurationMs = DurationMs::new(30 * 60 * 1000);
+
+/// The longest address a link item carries, in bytes.
+pub const MAX_ITEM_ADDRESS_BYTES: usize = 2048;
+
+/// The fixed question text of a quiet item.
+///
+/// An item asks nothing; its record holds this phrase in the place a question's text stands, so no
+/// word of a program reaches the record.
+pub const ITEM_QUESTION_TEXT: &str = "A program opened a link.";
+
 /// What a question asks for.
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
@@ -97,6 +115,11 @@ pub enum QuestionKind {
     Select,
     /// Yes, no, or free text.
     Confirm,
+    /// A quiet item: it asks for nothing, takes no answer and has an end of its own.
+    ///
+    /// It is raised by `item.create`, never by `question.create`, and only an owner device whose
+    /// hello offered [`QUESTION_ITEMS_CAPABILITY`] is shown one.
+    Item,
 }
 
 impl QuestionKind {
@@ -107,6 +130,7 @@ impl QuestionKind {
             Self::Input => "input",
             Self::Select => "select",
             Self::Confirm => "confirm",
+            Self::Item => "item",
         }
     }
 
@@ -114,6 +138,13 @@ impl QuestionKind {
     #[must_use]
     pub const fn carries_something_else(self) -> bool {
         matches!(self, Self::Select | Self::Confirm)
+    }
+
+    /// Returns true when this kind is read only by an owner device that declared
+    /// [`QUESTION_ITEMS_CAPABILITY`].
+    #[must_use]
+    pub const fn is_gated(self) -> bool {
+        matches!(self, Self::Item)
     }
 }
 
@@ -339,6 +370,21 @@ pub struct Question {
     pub answer: Nullable<AnswerRecord>,
     /// When it reached a terminal state.
     pub resolved_at_ms: Nullable<TimestampMs>,
+    /// What a quiet item carries; null, and absent from the wire, for every other question.
+    ///
+    /// Absent from the wire when null, so a question of any other kind is byte for byte what a
+    /// reader built before the item kind reads. Within a read answer for a reader that may see an
+    /// item, the address stands here; in every stored record, event and retained result it is null.
+    #[serde(default = "no_item", skip_serializing_if = "item_is_absent")]
+    pub item: Nullable<QuietItem>,
+}
+
+const fn no_item() -> Nullable<QuietItem> {
+    Nullable::null()
+}
+
+fn item_is_absent(item: &Nullable<QuietItem>) -> bool {
+    !item.is_present()
 }
 
 impl Question {
@@ -349,6 +395,119 @@ impl Question {
             .iter()
             .find(|choice| choice.choice_id == choice_id)
     }
+
+    /// Returns this question with the address of a link item emptied, as every stored form holds it.
+    #[must_use]
+    pub fn without_address(mut self) -> Self {
+        if let Some(QuietItem::Link { address }) = self.item.0.as_mut() {
+            *address = Nullable::null();
+        }
+        self
+    }
+}
+
+/// What a quiet item carries, as a reader is shown it.
+///
+/// The item is tagged by its `form`, and `link` is the one form there is. The address is null in
+/// every stored, journaled or retained form: the worker holds it in memory alone, and only the read
+/// of an owner device that declared [`QUESTION_ITEMS_CAPABILITY`] fills it, for as long as the
+/// item lives. `Debug` prints no address.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "form", rename_all = "snake_case", deny_unknown_fields)]
+pub enum QuietItem {
+    /// A web address that a program in the session wants a person to open.
+    Link {
+        /// The address, or null where the item no longer holds it.
+        address: Nullable<String>,
+    },
+}
+
+impl fmt::Debug for QuietItem {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Link { address } => formatter
+                .debug_struct("Link")
+                .field(
+                    "address",
+                    &if address.is_present() {
+                        "<address>"
+                    } else {
+                        "<none>"
+                    },
+                )
+                .finish(),
+        }
+    }
+}
+
+/// What a source asks `item.create` to raise.
+///
+/// `Debug` prints no address.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "form", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ItemInput {
+    /// A web address.
+    Link {
+        /// The address: `https`, printable ASCII, no credentials, at most
+        /// [`MAX_ITEM_ADDRESS_BYTES`] bytes.
+        address: String,
+    },
+}
+
+impl ItemInput {
+    /// Returns this input with its address emptied: what the receipt journal keeps of it.
+    #[must_use]
+    pub fn redacted(&self) -> Self {
+        match self {
+            Self::Link { .. } => Self::Link {
+                address: String::new(),
+            },
+        }
+    }
+}
+
+impl fmt::Debug for ItemInput {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Link { .. } => formatter
+                .debug_struct("Link")
+                .field("address", &"<address>")
+                .finish(),
+        }
+    }
+}
+
+/// Checks the address of a link item.
+///
+/// An address is `https`, with a host and no credentials, in printable ASCII with no space, and at
+/// most [`MAX_ITEM_ADDRESS_BYTES`] bytes: no character that turns or hides text reaches a phone's
+/// words. A refusal is a fixed sentence and never repeats what was checked.
+///
+/// # Errors
+///
+/// Returns [`QuestionFormError`] with the fixed sentence of the first rule the address breaks.
+pub fn check_link_address(address: &str) -> Result<(), QuestionFormError> {
+    if address.len() > MAX_ITEM_ADDRESS_BYTES {
+        return Err(refuse(format!(
+            "a link address is at most {MAX_ITEM_ADDRESS_BYTES} bytes"
+        )));
+    }
+    if !address.bytes().all(|byte| (0x21..=0x7e).contains(&byte)) {
+        return Err(refuse(
+            "a link address is printable ASCII with no space or control character",
+        ));
+    }
+    let Some(rest) = address.strip_prefix("https://") else {
+        return Err(refuse("a link address starts with https://"));
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if authority.contains('@') {
+        return Err(refuse("a link address carries no credentials"));
+    }
+    if authority.is_empty() || authority.starts_with(':') {
+        return Err(refuse("a link address names a host"));
+    }
+    Ok(())
 }
 
 /// How urgent an alert is.
@@ -556,6 +715,46 @@ pub struct AlertCreateResult {
     pub deduplicated: bool,
 }
 
+/// Parameters of `item.create`.
+///
+/// `Debug` prints no address: the item's own `Debug` is redacted.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ItemCreateParams {
+    /// The session the source believes it is in. The host checks the binding regardless.
+    pub session_id: SessionId,
+    /// The caller's own unpredictable identifier for this request.
+    ///
+    /// One identifier is one item: a retry with the same address returns the first item, and a
+    /// changed address under it is a conflict.
+    pub request_id: String,
+    /// The caller's label for itself. Unverified.
+    pub agent_name: Nullable<String>,
+    /// What to raise.
+    pub item: ItemInput,
+}
+
+impl ItemCreateParams {
+    /// Returns these parameters with the address emptied: what the receipt journal keeps.
+    #[must_use]
+    pub fn redacted(&self) -> Self {
+        Self {
+            item: self.item.redacted(),
+            ..self.clone()
+        }
+    }
+}
+
+/// The result of `item.create`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ItemCreateResult {
+    /// The item as the host keeps it: its address is null, since a source already holds it.
+    pub item: Question,
+    /// True when an exact retry returned the first item rather than raising another.
+    pub deduplicated: bool,
+}
+
 /// Parameters of `question.read`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -759,6 +958,11 @@ pub fn build_choices(
     supplied: &[QuestionChoice],
 ) -> Result<Vec<QuestionChoice>, QuestionFormError> {
     match kind {
+        QuestionKind::Item => {
+            return Err(refuse(
+                "an item is raised by item.create, not by a question",
+            ));
+        }
         QuestionKind::Input | QuestionKind::Confirm => {
             if !supplied.is_empty() {
                 return Err(refuse(format!(
@@ -971,16 +1175,31 @@ mod tests {
             expires_at_ms: TimestampMs::new(DEFAULT_EXPIRY.get()),
             answer: Nullable::null(),
             resolved_at_ms: Nullable::null(),
+            item: Nullable::null(),
         }
     }
 
-    /// KR-REQ-11.59: a question is `input`, `select` or `confirm`, and no other kind is read.
+    const SECRET_ADDRESS: &str = "https://example.test/sign-in?code=hush-8f3a";
+
+    /// A pending link item that holds `address`, as a reader that may see it is shown it.
+    fn item_question(address: Option<&str>) -> Question {
+        let mut item = question(QuestionKind::Input, &[]);
+        item.kind = QuestionKind::Item;
+        item.question = ITEM_QUESTION_TEXT.to_owned();
+        item.item = Nullable::some(QuietItem::Link {
+            address: Nullable(address.map(str::to_owned)),
+        });
+        item
+    }
+
+    /// A question is `input`, `select` or `confirm`, or the quiet item, and no other kind is read.
     #[test]
-    fn a_question_is_input_select_or_confirm_and_nothing_else() {
+    fn a_question_is_input_select_confirm_or_the_quiet_item_and_nothing_else() {
         for (kind, wire) in [
             (QuestionKind::Input, "input"),
             (QuestionKind::Select, "select"),
             (QuestionKind::Confirm, "confirm"),
+            (QuestionKind::Item, "item"),
         ] {
             assert_eq!(kind.as_str(), wire);
             assert_eq!(
@@ -1202,5 +1421,179 @@ mod tests {
             bounded_wait(Some(DurationMs::new(u64::MAX)), MAX_WAIT),
             MAX_WAIT
         );
+    }
+
+    /// An ordinary question is byte for byte what a reader built before the item kind reads: it
+    /// carries no `item` member. An item carries one, and it reads back whole.
+    #[test]
+    fn an_ordinary_question_carries_no_item_member_and_an_item_reads_back() {
+        let ordinary = serde_json::to_value(question(QuestionKind::Input, &[])).expect("encodes");
+        assert!(
+            ordinary.get("item").is_none(),
+            "an ordinary question has no item member"
+        );
+        let item = item_question(Some(SECRET_ADDRESS));
+        let json = serde_json::to_value(&item).expect("encodes");
+        assert_eq!(json["kind"], "item");
+        assert_eq!(json["item"]["form"], "link");
+        assert_eq!(json["item"]["address"], SECRET_ADDRESS);
+        let decoded: Question = serde_json::from_value(json).expect("decodes");
+        assert_eq!(decoded, item);
+        // A question that never carried the member still reads, as null.
+        let mut older =
+            serde_json::to_value(question(QuestionKind::Confirm, &[])).expect("encodes");
+        older.as_object_mut().expect("an object").remove("item");
+        let read: Question = serde_json::from_value(older).expect("decodes");
+        assert!(!read.item.is_present());
+    }
+
+    /// A form of an item that this build does not list, and a member beside the address, fail the
+    /// read rather than being dropped.
+    #[test]
+    fn an_item_of_another_form_or_with_another_member_is_refused() {
+        for body in [
+            serde_json::json!({"form": "offer", "address": null}),
+            serde_json::json!({"form": "link", "address": null, "title": "x"}),
+            serde_json::json!({"address": null}),
+        ] {
+            assert!(
+                serde_json::from_value::<QuietItem>(body.clone()).is_err(),
+                "{body}"
+            );
+        }
+    }
+
+    /// No `Debug` of an item's types, of the question that holds one, or of the parameters that
+    /// raise one prints the address. Emptying the address leaves the record the stores keep.
+    #[test]
+    fn nothing_that_holds_an_address_prints_it() {
+        let item = item_question(Some(SECRET_ADDRESS));
+        let params = ItemCreateParams {
+            session_id: item.session_id,
+            request_id: "request-1".to_owned(),
+            agent_name: Nullable::null(),
+            item: ItemInput::Link {
+                address: SECRET_ADDRESS.to_owned(),
+            },
+        };
+        let result = ItemCreateResult {
+            item: item.clone(),
+            deduplicated: false,
+        };
+        for printed in [
+            format!("{item:?}"),
+            format!("{:?}", item.item),
+            format!("{params:?}"),
+            format!("{:?}", params.item),
+            format!("{result:?}"),
+        ] {
+            assert!(!printed.contains("hush-8f3a"), "{printed}");
+            assert!(!printed.contains("example.test"), "{printed}");
+        }
+        let emptied = item.clone().without_address();
+        assert_eq!(
+            emptied.item,
+            Nullable::some(QuietItem::Link {
+                address: Nullable::null()
+            })
+        );
+        assert!(
+            !serde_json::to_string(&emptied)
+                .expect("encodes")
+                .contains("hush")
+        );
+        let redacted = params.redacted();
+        assert_eq!(redacted.request_id, params.request_id);
+        assert_eq!(
+            redacted.item,
+            ItemInput::Link {
+                address: String::new()
+            }
+        );
+        assert!(
+            !serde_json::to_string(&redacted)
+                .expect("encodes")
+                .contains("hush")
+        );
+    }
+
+    /// An item is raised by its own method: `question.create` builds no choices for it, and an item
+    /// takes no answer of any arm.
+    #[test]
+    fn an_item_is_not_a_question_to_create_or_to_answer() {
+        assert!(build_choices(QuestionKind::Item, &[]).is_err());
+        assert!(build_choices(QuestionKind::Item, &[choice("a"), choice("b")]).is_err());
+        let item = item_question(Some(SECRET_ADDRESS));
+        for answer in [
+            QuestionAnswer::Input {
+                text: "x".to_owned(),
+            },
+            QuestionAnswer::Choice {
+                choice_id: "a".to_owned(),
+            },
+            QuestionAnswer::Decision { decided: true },
+            QuestionAnswer::Other {
+                text: "x".to_owned(),
+            },
+        ] {
+            assert!(check_answer(&item, &answer).is_err(), "{answer:?}");
+        }
+        assert!(QuestionKind::Item.is_gated());
+        assert!(!QuestionKind::Input.is_gated());
+        assert!(!QuestionKind::Item.carries_something_else());
+    }
+
+    /// An address is `https` with a host, no credentials, printable ASCII, at most 2,048 bytes; a
+    /// refusal is a fixed sentence that never repeats the address.
+    #[test]
+    fn a_link_address_is_https_printable_ascii_without_credentials_and_bounded() {
+        for good in [
+            "https://example.test/",
+            "https://example.test:8443/a/b?c=d#e",
+            "https://sub.example.test",
+            "https://[2001:db8::1]/path",
+        ] {
+            assert!(check_link_address(good).is_ok(), "{good}");
+        }
+        let at_limit = format!(
+            "https://example.test/{}",
+            "a".repeat(MAX_ITEM_ADDRESS_BYTES - 21)
+        );
+        assert_eq!(at_limit.len(), MAX_ITEM_ADDRESS_BYTES);
+        assert!(check_link_address(&at_limit).is_ok());
+        let over = format!("{at_limit}a");
+        let bad = [
+            "http://example.test/".to_owned(),
+            "HTTPS://example.test/".to_owned(),
+            "mailto:someone@example.test".to_owned(),
+            "file:///etc/hosts".to_owned(),
+            "javascript:alert(1)".to_owned(),
+            "https://".to_owned(),
+            "https:///path".to_owned(),
+            "https://:443/".to_owned(),
+            "https://user:pass@example.test/".to_owned(),
+            "https://user@example.test/".to_owned(),
+            "https://example.test\\@other.test/".to_owned(),
+            "https://example.test/a b".to_owned(),
+            " https://example.test/".to_owned(),
+            "https://example.test/\n".to_owned(),
+            "https://example.test/\u{0007}".to_owned(),
+            "https://example.test/\u{202e}evil".to_owned(),
+            "https://exämple.test/".to_owned(),
+            "https://example.test/\u{7f}".to_owned(),
+            over,
+        ];
+        for address in bad {
+            let error = check_link_address(&address).expect_err("refused");
+            let text = error.message();
+            assert!(
+                !text.contains("example"),
+                "the refusal repeats the address: {text}"
+            );
+            assert!(
+                !text.contains("pass"),
+                "the refusal repeats the address: {text}"
+            );
+        }
     }
 }

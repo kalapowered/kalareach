@@ -2688,6 +2688,7 @@ fn answered_question(created_at_ms: u64) -> kr_protocol::question::Question {
             answered_at_ms: TimestampMs::new(created_at_ms + 1),
         }),
         resolved_at_ms: Nullable::some(TimestampMs::new(created_at_ms + 1)),
+        item: Nullable::null(),
     }
 }
 

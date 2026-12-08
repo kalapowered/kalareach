@@ -522,6 +522,7 @@ async fn forwarded<T: serde::Serialize>(
         )),
         actor: device(),
         history: scope,
+        items_readable: false,
     }));
     within("the worker's answer", async {
         daemon.send(&read).await.expect("writes the read");
@@ -571,6 +572,7 @@ async fn forwarded_mutation<T: serde::Serialize>(
         screen_basis: None,
         workflow_run_id: None,
         lease: Some(lease),
+        items_readable: false,
     }));
     within("the worker's answer", async {
         daemon.send(&mutation).await.expect("writes the mutation");

@@ -195,6 +195,8 @@ wire_enum! {
             "A workflow's notice node settled and asks to tell the person. Trusted, because the host observed the node settle; the summary is words the workflow's author wrote.";
         AgentWaiting => "attention.agent_waiting",
             "An agent in a session waits for the person, as the host's own record of the agent's hook signal says. Trusted and urgent, and a hint: it is never an approval, and the person answers the agent's own prompt in the terminal.";
+        QuietItem => "attention.quiet_item",
+            "A program of a session offered the owner's phone a web address. Quiet: it asks for nothing, is never announced and takes no reminder, holds no address, and ends with the item. Only an owner device whose hello offered `question.items/1` is told of it.";
     }
 }
 

@@ -1831,6 +1831,34 @@ export type InputAck =
 export type ActionProvenance =
   'upstream_typed_rpc' | 'authenticated_hook_response' | 'terminal_input'
 /**
+ * What a quiet item carries, as a reader is shown it.
+ *
+ * The item is tagged by its `form`, and `link` is the one form there is. The address is null in
+ * every stored, journaled or retained form: the worker holds it in memory alone, and only the read
+ * of an owner device that declared [`QUESTION_ITEMS_CAPABILITY`] fills it, for as long as the
+ * item lives. `Debug` prints no address.
+ */
+export type QuietItem = {
+  /**
+   * The address, or null where the item no longer holds it.
+   */
+  address: string | null
+  form: 'link'
+}
+/**
+ * What a source asks `item.create` to raise.
+ *
+ * `Debug` prints no address.
+ */
+export type ItemInput = {
+  /**
+   * The address: `https`, printable ASCII, no credentials, at most
+   * [`MAX_ITEM_ADDRESS_BYTES`] bytes.
+   */
+  address: string
+  form: 'link'
+}
+/**
  * What wrote an environment's current group record.
  */
 export type MachineChange = 'created' | 'joined' | 'merged' | 'split'
@@ -3780,6 +3808,9 @@ export interface KalaReachProtocol {
   installed_file?: InstalledFile
   instance_capability_record?: InstanceCapabilityRecord
   invitation_preview?: InvitationPreview1
+  item_create_params?: ItemCreateParams
+  item_create_result?: ItemCreateResult
+  item_input?: ItemInput
   launch_profile?: LaunchProfile2
   live_screen_preview?: LiveScreenPreview
   local_hello?: LocalHello
@@ -3936,7 +3967,7 @@ export interface KalaReachProtocol {
   push_sender_record?: PushSenderRecord
   push_sender_renewal?: PushSenderRenewal1
   push_sender_revocation?: PushSenderRevocation1
-  question?: Question
+  question?: Question1
   question_answer?: QuestionAnswer
   question_answer_params?: QuestionAnswerParams
   question_cancel_own_params?: QuestionCancelOwnParams
@@ -3952,6 +3983,7 @@ export interface KalaReachProtocol {
   question_resolve_result?: QuestionResolveResult
   question_source?: QuestionSource2
   quiet_hours?: QuietHours
+  quiet_item?: QuietItem
   receipt?: Receipt3
   receipt_response?: ReceiptResponse
   recovery_bundle?: RecoveryBundle
@@ -7457,6 +7489,7 @@ export interface AttentionItem {
     | 'attention.receipts_gap'
     | 'attention.automation_notice'
     | 'attention.agent_waiting'
+    | 'attention.quiet_item'
   /**
    * The session it belongs to, when it belongs to one.
    */
@@ -11089,6 +11122,19 @@ export interface ForwardedMutation {
    */
   history?: HistoryScope | null
   /**
+   * Whether the caller may be shown a quiet item, and may dismiss one.
+   *
+   * True only for an owner device whose hello offered the capability of the item kind: the
+   * daemon decides it from the device's present record and its connection's selection. A worker
+   * answers every path that names or lists an item, for a caller that this does not name, as it
+   * answers an identifier it does not know.
+   *
+   * It is absent from the wire when it is false, and the daemon sends it only to a worker that
+   * states [`FORWARDED_ITEM_REACH`], so every other frame is byte for byte what a worker built
+   * before the item kind reads.
+   */
+  items_readable?: boolean
+  /**
    * The remote dispatch lease the daemon took for this mutation, for a paired device's.
    *
    * Absent for a local caller, whose actions do not depend on the lease, and for
@@ -11324,6 +11370,15 @@ export interface ForwardedRequest {
    * to a worker that stated both.
    */
   history?: HistoryScope | null
+  /**
+   * Whether the caller may be shown a quiet item, as [`ForwardedMutation::items_readable`] says
+   * of a mutation: a read that lists or names an item, or replays a retained result that holds
+   * one, shows it only when this is true.
+   *
+   * It is absent from the wire when it is false, and the daemon sends it only to a worker that
+   * states [`FORWARDED_ITEM_REACH`].
+   */
+  items_readable?: boolean
   request: Request1
 }
 /**
@@ -20723,6 +20778,177 @@ export interface InvitationPreview1 {
   single_use: boolean
 }
 /**
+ * Parameters of `item.create`.
+ *
+ * `Debug` prints no address: the item's own `Debug` is redacted.
+ */
+export interface ItemCreateParams {
+  /**
+   * The caller's label for itself. Unverified.
+   */
+  agent_name: string | null
+  /**
+   * What to raise.
+   */
+  item: {
+    /**
+     * The address: `https`, printable ASCII, no credentials, at most
+     * [`MAX_ITEM_ADDRESS_BYTES`] bytes.
+     */
+    address: string
+    form: 'link'
+  }
+  /**
+   * The caller's own unpredictable identifier for this request.
+   *
+   * One identifier is one item: a retry with the same address returns the first item, and a
+   * changed address under it is a conflict.
+   */
+  request_id: string
+  /**
+   * One KalaReach terminal session.
+   */
+  session_id: string
+}
+/**
+ * The result of `item.create`.
+ */
+export interface ItemCreateResult {
+  /**
+   * True when an exact retry returned the first item rather than raising another.
+   */
+  deduplicated: boolean
+  item: Question
+}
+/**
+ * The item as the host keeps it: its address is null, since a source already holds it.
+ */
+export interface Question {
+  /**
+   * The answer, once there is one.
+   */
+  answer: AnswerRecord | null
+  /**
+   * The options, including the free-text one for `select` and `confirm`.
+   */
+  choices: QuestionChoice[]
+  /**
+   * The concise decision context the source supplied.
+   */
+  context: string
+  /**
+   * A UTC timestamp in milliseconds, as a decimal string in JSON.
+   */
+  created_at_ms: string
+  /**
+   * A UTC timestamp in milliseconds, as a decimal string in JSON.
+   */
+  expires_at_ms: string
+  /**
+   * What a quiet item carries; null, and absent from the wire, for every other question.
+   *
+   * Absent from the wire when null, so a question of any other kind is byte for byte what a
+   * reader built before the item kind reads. Within a read answer for a reader that may see an
+   * item, the address stands here; in every stored record, event and retained result it is null.
+   */
+  item?: QuietItem | null
+  /**
+   * What kind of answer it asks for.
+   */
+  kind: 'input' | 'select' | 'confirm' | 'item'
+  /**
+   * The question itself.
+   */
+  question: string
+  /**
+   * One agent-to-user question.
+   */
+  question_id: string
+  /**
+   * When it reached a terminal state.
+   */
+  resolved_at_ms: TimestampMs | null
+  /**
+   * Its revision. An answer names the exact revision it is answering.
+   */
+  revision: string
+  /**
+   * The session epoch, fixed at 1 in protocol version 1.
+   */
+  session_epoch: string
+  /**
+   * One KalaReach terminal session.
+   */
+  session_id: string
+  source: QuestionSource1
+  /**
+   * Where it is in its life.
+   */
+  state: 'pending' | 'answered' | 'cancelled' | 'expired'
+}
+/**
+ * One option a `select` question offers.
+ */
+export interface QuestionChoice {
+  /**
+   * The stable identifier an answer names. It does not change with the label.
+   */
+  choice_id: string
+  /**
+   * What the person reads.
+   */
+  label: string
+}
+/**
+ * The verified source, and the unverified label beside it.
+ */
+export interface QuestionSource1 {
+  /**
+   * The agent thread or binding revision, when a qualified bridge supplied one.
+   *
+   * Null when no bridge did. A null here is not a claim that the thread never changed: without
+   * a bridge the question is application-scoped and thread-switch detection is not offered.
+   */
+  agent_binding_revision: AgentBindingRevision | null
+  /**
+   * The caller's own label for itself. Unverified, and never part of authority.
+   */
+  agent_label: string | null
+  /**
+   * True when the process's parent chain reaches the session's root shell.
+   *
+   * A checked hint, recorded for diagnostics. Section 11 is explicit that ancestry is not a
+   * defence against arbitrary code running under the same account, so nothing is admitted on
+   * this alone.
+   */
+  ancestry: boolean
+  /**
+   * One foreground application within a terminal session.
+   */
+  application_instance_id: string
+  /**
+   * The connection the question was created on.
+   */
+  connection_id: string
+  /**
+   * The executable that process is running, where the platform names it.
+   */
+  executable: string | null
+  /**
+   * True when the helper presented the private launch channel it inherited.
+   *
+   * False means the binding rests on the checks below instead; it does not mean the source is
+   * less bound, and it is recorded so a reader can tell which evidence was available.
+   */
+  launch_channel: boolean
+  process: ProcessStartIdentity1
+  /**
+   * True when the process is inside the session's own ownership boundary, as the kernel
+   * reports it. This is what admits a source.
+   */
+  session_member: boolean
+}
+/**
  * One resolved launch profile.
  *
  * Section 12 fixes the contents: "Each launch profile records the resolved executable,
@@ -21348,6 +21574,7 @@ export interface MethodEntry {
     | 'question.cancel_own'
     | 'alert.create'
     | 'agent.signal.set'
+    | 'item.create'
     | 'question.read'
     | 'question.answer'
     | 'question.cancel'
@@ -28264,7 +28491,7 @@ export interface PushSenderRevocation1 {
  * This is the whole public view. The caller token is deliberately not a field: it is returned to
  * the source once, in [`QuestionCreateResult`], and never appears in a read, an event or a log.
  */
-export interface Question {
+export interface Question1 {
   /**
    * The answer, once there is one.
    */
@@ -28286,9 +28513,17 @@ export interface Question {
    */
   expires_at_ms: string
   /**
+   * What a quiet item carries; null, and absent from the wire, for every other question.
+   *
+   * Absent from the wire when null, so a question of any other kind is byte for byte what a
+   * reader built before the item kind reads. Within a read answer for a reader that may see an
+   * item, the address stands here; in every stored record, event and retained result it is null.
+   */
+  item?: QuietItem | null
+  /**
    * What kind of answer it asks for.
    */
-  kind: 'input' | 'select' | 'confirm'
+  kind: 'input' | 'select' | 'confirm' | 'item'
   /**
    * The question itself.
    */
@@ -28318,68 +28553,6 @@ export interface Question {
    * Where it is in its life.
    */
   state: 'pending' | 'answered' | 'cancelled' | 'expired'
-}
-/**
- * One option a `select` question offers.
- */
-export interface QuestionChoice {
-  /**
-   * The stable identifier an answer names. It does not change with the label.
-   */
-  choice_id: string
-  /**
-   * What the person reads.
-   */
-  label: string
-}
-/**
- * The verified source, and the unverified label beside it.
- */
-export interface QuestionSource1 {
-  /**
-   * The agent thread or binding revision, when a qualified bridge supplied one.
-   *
-   * Null when no bridge did. A null here is not a claim that the thread never changed: without
-   * a bridge the question is application-scoped and thread-switch detection is not offered.
-   */
-  agent_binding_revision: AgentBindingRevision | null
-  /**
-   * The caller's own label for itself. Unverified, and never part of authority.
-   */
-  agent_label: string | null
-  /**
-   * True when the process's parent chain reaches the session's root shell.
-   *
-   * A checked hint, recorded for diagnostics. Section 11 is explicit that ancestry is not a
-   * defence against arbitrary code running under the same account, so nothing is admitted on
-   * this alone.
-   */
-  ancestry: boolean
-  /**
-   * One foreground application within a terminal session.
-   */
-  application_instance_id: string
-  /**
-   * The connection the question was created on.
-   */
-  connection_id: string
-  /**
-   * The executable that process is running, where the platform names it.
-   */
-  executable: string | null
-  /**
-   * True when the helper presented the private launch channel it inherited.
-   *
-   * False means the binding rests on the checks below instead; it does not mean the source is
-   * less bound, and it is recorded so a reader can tell which evidence was available.
-   */
-  launch_channel: boolean
-  process: ProcessStartIdentity1
-  /**
-   * True when the process is inside the session's own ownership boundary, as the kernel
-   * reports it. This is what admits a source.
-   */
-  session_member: boolean
 }
 /**
  * Parameters of `question.answer`.
@@ -28483,7 +28656,7 @@ export interface QuestionCreateParams {
   /**
    * What kind of answer it asks for.
    */
-  kind: 'input' | 'select' | 'confirm'
+  kind: 'input' | 'select' | 'confirm' | 'item'
   /**
    * The question itself.
    */
@@ -28522,12 +28695,12 @@ export interface QuestionCreateResult {
    * True when an exact duplicate returned the existing question rather than creating one.
    */
   deduplicated: boolean
-  question: Question1
+  question: Question2
 }
 /**
  * The durable question.
  */
-export interface Question1 {
+export interface Question2 {
   /**
    * The answer, once there is one.
    */
@@ -28549,9 +28722,17 @@ export interface Question1 {
    */
   expires_at_ms: string
   /**
+   * What a quiet item carries; null, and absent from the wire, for every other question.
+   *
+   * Absent from the wire when null, so a question of any other kind is byte for byte what a
+   * reader built before the item kind reads. Within a read answer for a reader that may see an
+   * item, the address stands here; in every stored record, event and retained result it is null.
+   */
+  item?: QuietItem | null
+  /**
    * What kind of answer it asks for.
    */
-  kind: 'input' | 'select' | 'confirm'
+  kind: 'input' | 'select' | 'confirm' | 'item'
   /**
    * The question itself.
    */
@@ -28598,7 +28779,7 @@ export interface QuestionEvent {
    * A UTC timestamp in milliseconds, as a decimal string in JSON.
    */
   pending_since_ms: string
-  question: Question2
+  question: Question3
   /**
    * A UTC timestamp in milliseconds, as a decimal string in JSON.
    */
@@ -28607,7 +28788,7 @@ export interface QuestionEvent {
 /**
  * The question at this revision.
  */
-export interface Question2 {
+export interface Question3 {
   /**
    * The answer, once there is one.
    */
@@ -28629,9 +28810,17 @@ export interface Question2 {
    */
   expires_at_ms: string
   /**
+   * What a quiet item carries; null, and absent from the wire, for every other question.
+   *
+   * Absent from the wire when null, so a question of any other kind is byte for byte what a
+   * reader built before the item kind reads. Within a read answer for a reader that may see an
+   * item, the address stands here; in every stored record, event and retained result it is null.
+   */
+  item?: QuietItem | null
+  /**
    * What kind of answer it asks for.
    */
-  kind: 'input' | 'select' | 'confirm'
+  kind: 'input' | 'select' | 'confirm' | 'item'
   /**
    * The question itself.
    */
@@ -28666,12 +28855,12 @@ export interface Question2 {
  * The result of `question.read_own` and `question.cancel_own`.
  */
 export interface QuestionOwnResult {
-  question: Question3
+  question: Question4
 }
 /**
  * The question as it now stands.
  */
-export interface Question3 {
+export interface Question4 {
   /**
    * The answer, once there is one.
    */
@@ -28693,9 +28882,17 @@ export interface Question3 {
    */
   expires_at_ms: string
   /**
+   * What a quiet item carries; null, and absent from the wire, for every other question.
+   *
+   * Absent from the wire when null, so a question of any other kind is byte for byte what a
+   * reader built before the item kind reads. Within a read answer for a reader that may see an
+   * item, the address stands here; in every stored record, event and retained result it is null.
+   */
+  item?: QuietItem | null
+  /**
    * What kind of answer it asks for.
    */
-  kind: 'input' | 'select' | 'confirm'
+  kind: 'input' | 'select' | 'confirm' | 'item'
   /**
    * The question itself.
    */
@@ -28774,7 +28971,7 @@ export interface QuestionReadResult {
   /**
    * The questions, oldest first.
    */
-  questions: Question[]
+  questions: Question1[]
 }
 /**
  * The result of `question.answer` and `question.cancel`.
@@ -28790,7 +28987,7 @@ export interface QuestionResolveResult {
   /**
    * The question as it now stands, or null where the host withheld it from this caller.
    */
-  question: Question | null
+  question: Question1 | null
   /**
    * One agent-to-user question.
    */
@@ -30908,6 +31105,7 @@ export interface ServiceRequestPayload {
     | 'question.cancel_own'
     | 'alert.create'
     | 'agent.signal.set'
+    | 'item.create'
     | 'question.read'
     | 'question.answer'
     | 'question.cancel'

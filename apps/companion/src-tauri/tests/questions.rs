@@ -71,6 +71,7 @@ fn question(worker: &ScriptedWorker, revision: u64, state: QuestionState) -> Que
         expires_at_ms: TimestampMs::new(1_000 + 86_400_000),
         answer: Nullable::null(),
         resolved_at_ms: Nullable::null(),
+        item: Nullable::null(),
     }
 }
 

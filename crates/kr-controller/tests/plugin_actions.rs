@@ -589,6 +589,7 @@ async fn kr_req_23_30_a_forwarded_action_revoked_while_the_component_prepared_is
                 screen_basis: None,
                 workflow_run_id: None,
                 lease: Some(a_lease(&acting, 1, 5_000)),
+                items_readable: false,
             },
         )))
         .await
@@ -674,6 +675,7 @@ async fn kr_req_09_10_a_lease_that_ends_while_the_component_prepared_rejects_the
                 // Three seconds, against an accepted deadline of thirty.
                 workflow_run_id: None,
                 lease: Some(a_lease(&acting, 1, 3_000)),
+                items_readable: false,
             },
         )))
         .await
@@ -716,6 +718,7 @@ async fn kr_req_09_10_a_lease_that_ends_while_the_component_prepared_rejects_the
                 actor: device,
                 authority_deadline_boot_ms: Nullable::null(),
                 history: None,
+                items_readable: false,
             },
         )))
         .await

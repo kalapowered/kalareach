@@ -2809,6 +2809,7 @@ fn answered_question() -> kr_protocol::question::Question {
             answered_at_ms: TimestampMs::new(1_001),
         }),
         resolved_at_ms: Nullable::some(TimestampMs::new(1_001)),
+        item: Nullable::null(),
     }
 }
 

@@ -519,6 +519,7 @@ mod tests {
                 actor: connection.envelope(device.grant.grant_id, AuthorityRevision::default()),
                 authority_deadline_boot_ms: Nullable::null(),
                 history: None,
+                items_readable: false,
             }));
         assert_eq!(kind(&forwarded), Kind::Blocking);
     }

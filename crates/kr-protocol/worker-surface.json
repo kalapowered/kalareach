@@ -175,6 +175,11 @@
       "result": "InputWriteResult"
     },
     {
+      "name": "item.create",
+      "params": "ItemCreateParams",
+      "result": "ItemCreateResult"
+    },
+    {
       "name": "plugin.action.invoke",
       "params": "PluginActionInvokeParams",
       "result": "PluginActionInvokeResult"
@@ -312,6 +317,8 @@
     "InputReleaseParams",
     "InputWriteParams",
     "InputWriteResult",
+    "ItemCreateParams",
+    "ItemCreateResult",
     "LaunchSurfaceChanged",
     "OutputEvent",
     "PluginActionInvokeParams",
