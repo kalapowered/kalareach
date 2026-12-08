@@ -697,10 +697,11 @@ pub fn unpack_within(
             }
             let twice = || refused_archive(archive, "has two headers describing the same entry");
             if kind.is_pax_global_extensions() {
-                // A global header describes the archive, not a file, and names nothing. Its records
-                // are read and held to the refusals of an entry's, and then none is used. It stands
-                // between no header and the entry that the header describes.
-                pax_path(archive, &body)?;
+                // A global header describes the archive, not a file, and names nothing: one that
+                // gives a path is refused. Its other records are read and held to the refusals of an
+                // entry's, and then none is used. It stands between no header and the entry that
+                // the header describes.
+                pax_path(archive, &body, true)?;
                 if long_name.is_some() || long_link || extended.is_some() {
                     return Err(refused_archive(
                         archive,
@@ -717,13 +718,20 @@ pub fn unpack_within(
                 if std::mem::replace(&mut long_link, true) {
                     return Err(twice());
                 }
-            } else if extended.replace(pax_path(archive, &body)?).is_some() {
+            } else if extended.replace(pax_path(archive, &body, false)?).is_some() {
                 return Err(twice());
             }
             continue;
         }
         let (long_name, extended_path) = (long_name.take(), extended.take().flatten());
         long_link = false;
+        // A long name and an extended header's path for one entry name it twice.
+        if long_name.is_some() && extended_path.is_some() {
+            return Err(refused_archive(
+                archive,
+                "has an entry named by a long name and by an extended header, a form that a release's archive does not use",
+            ));
+        }
         // A sparse entry is a file written with its holes left out, which the tar crate's builder
         // does of a file that has some, on the systems that say so. It is refused, and said to
         // be, rather than read as the link or device it is not: a release archive has every file
@@ -910,14 +918,16 @@ fn plain_key(key: &[u8]) -> bool {
 
 /// Reads the records of an extended header and refuses what a raw reading cannot honour: a body
 /// that is not records, a key that is not plain, a `GNU.sparse.*` key (the POSIX form of a sparse
-/// file, which is not expanded) and a `size` key (it overrides the size the header gives, and a
-/// file of the sizes a release holds never needs one). Returns the first `path` it gives.
+/// file, which is not expanded), a `size` key (it overrides the size the header gives, and a file
+/// of the sizes a release holds never needs one), a key that gives a real size or holes data, and
+/// a second `path`. Returns the `path` it gives, if any. A `global` header gives none: a path in
+/// one is refused.
 ///
 /// # Errors
 ///
 /// Returns the refusal that names what is wrong with the header.
 #[cfg(unix)]
-fn pax_path(archive: &Path, body: &[u8]) -> Result<Option<Vec<u8>>> {
+fn pax_path(archive: &Path, body: &[u8], global: bool) -> Result<Option<Vec<u8>>> {
     let records = pax_records(body)
         .ok_or_else(|| refused_archive(archive, "has an extended header that cannot be read"))?;
     if !records.iter().all(|(key, _)| plain_key(key)) {
@@ -938,11 +948,35 @@ fn pax_path(archive: &Path, body: &[u8]) -> Result<Option<Vec<u8>>> {
             "has an extended header that sets a file's size, which a release's archive does not use",
         ));
     }
-    Ok(records
+    if records
         .iter()
-        .find(|(key, _)| *key == b"path")
-        .map(|(_, value)| value.to_vec()))
+        .any(|(key, _)| REAL_SIZE_OR_HOLES_KEYS.contains(key))
+    {
+        return Err(refused_archive(
+            archive,
+            "has an extended header with a real size or holes data, a form that a release's archive does not use",
+        ));
+    }
+    let mut paths = records.iter().filter(|(key, _)| *key == b"path");
+    let path = paths.next().map(|(_, value)| value.to_vec());
+    if paths.next().is_some() {
+        return Err(refused_archive(
+            archive,
+            "has an extended header with two paths, a form that a release's archive does not use",
+        ));
+    }
+    if global && path.is_some() {
+        return Err(refused_archive(
+            archive,
+            "has a global extended header with a path, a form that a release's archive does not use",
+        ));
+    }
+    Ok(path)
 }
+
+/// The keys of an extended header that give a file's real size or its holes.
+#[cfg(unix)]
+const REAL_SIZE_OR_HOLES_KEYS: [&[u8]; 2] = [b"SCHILY.realsize", b"SUN.holesdata"];
 
 /// Packs the release unpacked at `tree` as the archive `kr host update --archive` takes, every entry
 /// under the directory `top`, and writes it to `archive`.
@@ -2495,6 +2529,198 @@ mod tests {
         )
         .expect("folders whose names end with a slash");
         assert!(written.contains_key("own/y"), "{:?}", written.keys());
+    }
+
+    /// KR-REQ-26.09: an extended header with two `path` records is refused, whatever the two say.
+    /// One `path` among other records unpacks and names the file.
+    #[cfg(unix)]
+    #[test]
+    fn a_second_path_record_is_refused() {
+        use tar::EntryType;
+
+        let directory = tempfile::tempdir().expect("a directory");
+        let file = tar_entry(EntryType::Regular, "r/x", 3, b"abc");
+        let words = "has an extended header with two paths";
+
+        for (what, records) in [
+            (
+                "two different paths",
+                [pax_record("path", "r/one"), pax_record("path", "r/two")].concat(),
+            ),
+            (
+                "the same path twice",
+                [pax_record("path", "r/one"), pax_record("path", "r/one")].concat(),
+            ),
+            (
+                "a record between the two",
+                [
+                    pax_record("path", "r/one"),
+                    pax_record("comment", "x"),
+                    pax_record("path", "r/two"),
+                ]
+                .concat(),
+            ),
+        ] {
+            assert!(
+                said_of(
+                    directory.path(),
+                    "twice",
+                    &[pax_entry(&records), file.clone()]
+                )
+                .contains(words),
+                "{what}"
+            );
+        }
+
+        let one = [
+            pax_record("comment", "x"),
+            pax_record("path", "r/one"),
+            pax_record("mtime", "1700000000"),
+        ]
+        .concat();
+        let (_, written) = unpacked_of(directory.path(), "once", &[pax_entry(&one), file])
+            .expect("one path record");
+        assert!(written.contains_key("one"), "{:?}", written.keys());
+    }
+
+    /// KR-REQ-26.09: a long name and an extended header's `path` for one entry are refused, in
+    /// either order. An extended header that holds no `path` beside a long name names nothing and
+    /// unpacks.
+    #[cfg(unix)]
+    #[test]
+    fn a_long_name_and_a_path_for_one_entry_are_refused() {
+        use tar::EntryType;
+
+        let directory = tempfile::tempdir().expect("a directory");
+        let file = tar_entry(EntryType::Regular, "r/x", 3, b"abc");
+        let long_name = tar_entry(EntryType::GNULongName, "././@LongLink", 4, b"r/a\0");
+        let with_path = pax_entry(&pax_record("path", "r/b"));
+        let words = "has an entry named by a long name and by an extended header";
+
+        assert!(
+            said_of(
+                directory.path(),
+                "long-first",
+                &[long_name.clone(), with_path.clone(), file.clone()]
+            )
+            .contains(words),
+            "a long name, then an extended header with a path"
+        );
+        assert!(
+            said_of(
+                directory.path(),
+                "path-first",
+                &[with_path, long_name.clone(), file.clone()]
+            )
+            .contains(words),
+            "an extended header with a path, then a long name"
+        );
+
+        // The control: an extended header that holds only a `comment` names nothing.
+        let without_path = pax_entry(&pax_record("comment", "x"));
+        let (_, written) = unpacked_of(
+            directory.path(),
+            "comment-only",
+            &[long_name, without_path, file],
+        )
+        .expect("a long name beside an extended header with no path");
+        assert!(written.contains_key("a"), "{:?}", written.keys());
+    }
+
+    /// KR-REQ-26.09: a global extended header that gives a `path` is refused. One that holds other
+    /// records alone unpacks.
+    #[cfg(unix)]
+    #[test]
+    fn a_global_header_with_a_path_is_refused() {
+        use tar::EntryType;
+
+        let directory = tempfile::tempdir().expect("a directory");
+        let file = tar_entry(EntryType::Regular, "r/x", 3, b"abc");
+        let words = "has a global extended header with a path";
+
+        for (what, records) in [
+            ("a path alone", pax_record("path", "r/g")),
+            (
+                "a path after other records",
+                [pax_record("comment", "x"), pax_record("path", "r/g")].concat(),
+            ),
+        ] {
+            assert!(
+                said_of(
+                    directory.path(),
+                    "global-path",
+                    &[pax_global_entry(&records), file.clone()]
+                )
+                .contains(words),
+                "{what}"
+            );
+        }
+
+        let others = [
+            pax_record("comment", "x"),
+            pax_record("mtime", "1700000000"),
+        ]
+        .concat();
+        let (_, written) = unpacked_of(
+            directory.path(),
+            "global-others",
+            &[pax_global_entry(&others), file],
+        )
+        .expect("a global header with no path");
+        assert!(written.contains_key("x"), "{:?}", written.keys());
+    }
+
+    /// KR-REQ-26.09: the keys `SCHILY.realsize` and `SUN.holesdata` are refused in an extended
+    /// header and in a global one, as `size` and the `GNU.sparse.` keys are. An extended header
+    /// with a harmless key such as `mtime` unpacks.
+    #[cfg(unix)]
+    #[test]
+    fn a_real_size_or_holes_data_key_is_refused() {
+        use tar::EntryType;
+
+        let directory = tempfile::tempdir().expect("a directory");
+        let file = tar_entry(EntryType::Regular, "r/x", 3, b"abc");
+        let words = "has an extended header with a real size or holes data";
+
+        for (key, value) in [("SCHILY.realsize", "3"), ("SUN.holesdata", "0 3")] {
+            let body = [pax_record("comment", "x"), pax_record(key, value)].concat();
+            assert!(
+                said_of(
+                    directory.path(),
+                    "local-key",
+                    &[pax_entry(&body), file.clone()]
+                )
+                .contains(words),
+                "{key} in an extended header"
+            );
+            assert!(
+                said_of(
+                    directory.path(),
+                    "global-key",
+                    &[pax_global_entry(&body), file.clone()]
+                )
+                .contains(words),
+                "{key} in a global header"
+            );
+        }
+
+        let harmless = pax_record("mtime", "1700000000");
+        let (_, written) = unpacked_of(
+            directory.path(),
+            "local-harmless",
+            &[pax_entry(&harmless), file.clone()],
+        )
+        .expect("an extended header with a harmless key");
+        assert!(written.contains_key("x"), "{:?}", written.keys());
+        assert!(
+            unpacked_of(
+                directory.path(),
+                "global-harmless",
+                &[pax_global_entry(&harmless), file]
+            )
+            .is_ok(),
+            "a global header with a harmless key"
+        );
     }
 
     /// KR-REQ-26.09: the records of an extended header, a local one or a global one, are read by
