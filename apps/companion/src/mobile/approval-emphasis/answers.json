@@ -17,10 +17,6 @@
         "item/commandExecution/requestApproval": {
           "allow_once": "accept",
           "refuse": "decline"
-        },
-        "item/fileChange/requestApproval": {
-          "allow_once": "accept",
-          "refuse": "decline"
         }
       }
     },
