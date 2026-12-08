@@ -361,6 +361,20 @@ for (const scheme of ['light', 'dark'] as const) {
       await atEachPlace(page, expectThePair)
       // The sheet at its end: the pair stands in view, with the sentence above it.
       await page.screenshot({ path: screenshotPath(`approval-pair-${size.slug}-end-${scheme}-${info.project.name}`) })
+      // Every answer of the block comes whole into view by the sheet's scroll, with nothing over it. The
+      // sentence sticks at the top edge of what is seen and covers what goes by under it, so where the block
+      // is taller than the room the answer at its head is reached by a scroll up, not at the sheet's end.
+      for (const id of PAIR_IDS) {
+        await page.evaluate((option) => {
+          const { seen } = window as unknown as { seen: SeenRoom }
+          const answer = document.querySelector(`[data-option="${option}"]`)
+          if (answer === null) throw new Error(`the page draws no ${option}`)
+          seen.reach(answer)
+        }, id)
+        const reached = (await measure(page)).answers.find((each) => each.id === id)
+        expect(reached?.inView, `with the scroll made to it, ${id} is whole in the room that a person sees`).toBe(true)
+        expect(reached?.atCentre, `with the scroll made to it, a finger at the centre of ${id} finds it`).toBe(true)
+      }
     })
   }
 
