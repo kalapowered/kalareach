@@ -99,15 +99,23 @@ button.ms-row:active {
   max-inline-size: 100%;
 }
 
-/* A row with a switch has one form at every text size: the label in a column of its own that wraps,
-   and the switch at the row's right edge, whole and never under the label. */
+/* A row with a switch keeps the switch whole at the row's end. The label's column is never narrower
+   than its longest word, or than the row where that word is wider: the switch stands beside the label
+   where the word fits beside it, and the row wraps where it does not, so that the label takes the row's
+   width and the switch stands under it, still at the end. No word that fits the row is broken. */
 .ms-row:not(button):has(> .switch-control) {
-  flex-wrap: nowrap;
-  gap: var(--gap-3);
+  gap: var(--gap-2) var(--gap-3);
 }
 
 .ms-row:not(button):has(> .switch-control) > .ms-row-text {
   flex: 1 1 0;
+  min-inline-size: auto;
+  max-inline-size: 100%;
+}
+
+/* Breaking only where a word is wider than its line keeps the longest word as the column's least width. */
+.ms-row:not(button):has(> .switch-control) :is(.ms-row-title, .ms-row-detail) {
+  overflow-wrap: break-word;
 }
 
 .ms-row > .switch-control {

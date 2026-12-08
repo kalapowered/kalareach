@@ -8,6 +8,7 @@ import { expect, test, type Page } from '@playwright/test'
 
 import { PRESENTATION_DEADLINE } from './bounds'
 import { screenshotPath } from './evidence'
+import { brokenWords } from './layout'
 
 const SESSION_MAIN = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 
@@ -178,20 +179,50 @@ for (const size of [
         }
         const box = row.getBoundingClientRect()
         const mark = control.getBoundingClientRect()
-        const label = row.querySelector<HTMLElement>('.ms-row-text')?.getBoundingClientRect()
+        const words = row.querySelector<HTMLElement>('.ms-row-text')
+        const label = words?.getBoundingClientRect()
+        // The longest word of the label, and the room the row leaves beside the switch for it.
+        let longest = 0
+        if (words !== null && words !== undefined) {
+          const walk = document.createTreeWalker(words, NodeFilter.SHOW_TEXT)
+          for (let node = walk.nextNode(); node !== null; node = walk.nextNode()) {
+            for (const word of (node.textContent ?? '').matchAll(/[^\s‐-―-]+/gu)) {
+              const range = document.createRange()
+              range.setStart(node, word.index)
+              range.setEnd(node, word.index + word[0].length)
+              const whole = Array.from(range.getClientRects()).reduce((sum, piece) => sum + piece.width, 0)
+              longest = Math.max(longest, whole)
+            }
+          }
+        }
+        const style = getComputedStyle(row)
+        const inner = box.width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+        const room = inner - (parseFloat(style.columnGap) || 0) - mark.width
         return {
           id,
           right: mark.right,
           inside: mark.left >= box.left && mark.right <= box.right && mark.top >= box.top && mark.bottom <= box.bottom,
-          beside: label === undefined ? false : label.right <= mark.left + 0.5 && mark.top < label.bottom
+          fits: longest <= room + 0.5,
+          form:
+            label === undefined
+              ? 'missing'
+              : label.right <= mark.left + 0.5 && mark.top < label.bottom
+                ? 'beside'
+                : label.bottom <= mark.top + 0.5
+                  ? 'under'
+                  : 'over the words'
         }
       })
     )
     expect(rows[0]?.right, 'the two switches share their right edge').toBeCloseTo(rows[1]?.right ?? Number.NaN, 0)
     for (const row of rows) {
       expect(row.inside, `the switch of ${row.id} lies whole inside its row`).toBe(true)
-      expect(row.beside, `the switch of ${row.id} stands beside its label, not under it`).toBe(true)
+      // Beside its label where the label's longest word fits beside it, and under it where it does not.
+      if (size.scale === 1) expect(row.fits, `the longest word of ${row.id} fits beside its switch`).toBe(true)
+      const where = row.fits ? 'beside' : 'under'
+      expect(row.form, `the switch of ${row.id} stands ${where} its label, as the longest word allows`).toBe(where)
     }
+    expect(await brokenWords(page, '[data-testid="settings-notifications"], [data-testid="settings-previews"]'), 'words cut in two').toEqual([])
     // At the largest text a row is taller than the screen: the pictures bring each switch into view.
     await page.locator('[data-testid="settings-notifications"] [role="switch"]').scrollIntoViewIfNeeded()
     await page.screenshot({ path: screenshotPath(`settings-switch-rows-${size.width}-${info.project.name}`) })
