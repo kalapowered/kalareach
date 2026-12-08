@@ -429,11 +429,18 @@ const PLAIN_DAEMON_NAMES: [(&str, &[Entry]); 22] = [
     ),
     (
         "crates/kr-cli/tests/host_login.rs",
-        &[(
-            "the_unit_holds_only_fixed_words_and_the_programs_stable_path",
-            1,
-            "the suite is compiled for Linux only, where no launchd command exists for the refusal to hold; the string names the unit's program path, the daemon beside the kr that wrote it; the case starts the daemon that stands beside that kr under its own home and state folders and its guard stops it; every service manager program the case can reach is a stand-in of the case",
-        )],
+        &[
+            (
+                "an_earlier_releases_unit_for_another_program_is_outdated_and_refused_in_true_words",
+                2,
+                "the suite is compiled for Linux only, where no launchd command exists for the refusal to hold; the two strings are text of a unit file that the case writes: the path of the daemon beside the kr, which the case finds in the unit's text, and a made-up path of another program that it puts there; the case starts no daemon: the start the case asks for is refused before the service manager is asked, which the case asserts by the manager's calls, and every service manager program the case can reach is a stand-in of the case",
+            ),
+            (
+                "the_unit_holds_only_fixed_words_and_the_programs_stable_path",
+                1,
+                "the suite is compiled for Linux only, where no launchd command exists for the refusal to hold; the string names the unit's program path, the daemon beside the kr that wrote it; the case starts the daemon that stands beside that kr under its own home and state folders and its guard stops it; every service manager program the case can reach is a stand-in of the case",
+            ),
+        ],
     ),
     (
         "crates/kr-cli/tests/login_item.rs",
