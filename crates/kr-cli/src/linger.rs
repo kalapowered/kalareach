@@ -20,7 +20,7 @@ use kr_ipc::paths::HostPaths;
 use crate::cli::LingerArguments;
 use crate::error::{CliError, Result};
 use crate::output::{self, Document};
-use crate::report::Completion;
+use crate::report::{self, Completion};
 
 /// The file in the state root that records that this command turned lingering on.
 pub const MARKER_FILE: &str = "host-linger";
@@ -129,8 +129,71 @@ pub struct Change {
     pub left: Left,
 }
 
-/// Which file the login manager made for this user: where it is, which file it is and when it last
-/// changed. The manager makes a new one at each enable and removes it at each disable.
+/// The end that `kr host linger --enable` reached. A document of the command names it in the field
+/// `end`, and setup says one sentence for each.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum End {
+    /// Lingering was off, it is on now, and the record that this command turned it on is made.
+    TurnedOnAndRecorded,
+    /// Lingering was on already, and is left alone and unrecorded.
+    AlreadyOn,
+    /// The system did not let the command turn lingering on, and nothing is changed.
+    RefusedBySystem,
+    /// Lingering was turned on, the record could not be made, and lingering is off again.
+    TakenBackRecord,
+    /// Lingering was turned on, its value could not be read back, and lingering is off again.
+    TakenBackUnreadable,
+    /// Lingering was turned on and the command could not take it back: it may be on with no record.
+    TakingBackFailed,
+}
+
+impl End {
+    /// The ends, in the order of the words below.
+    pub const ALL: [Self; 6] = [
+        Self::TurnedOnAndRecorded,
+        Self::AlreadyOn,
+        Self::RefusedBySystem,
+        Self::TakenBackRecord,
+        Self::TakenBackUnreadable,
+        Self::TakingBackFailed,
+    ];
+
+    /// The word that names the end in a document.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::TurnedOnAndRecorded => "turned_on_and_recorded",
+            Self::AlreadyOn => "already_on_and_left_alone",
+            Self::RefusedBySystem => "refused_by_the_system",
+            Self::TakenBackRecord => "taken_back_record_not_written",
+            Self::TakenBackUnreadable => "taken_back_value_unreadable",
+            Self::TakingBackFailed => "taking_back_failed",
+        }
+    }
+
+    /// The end that `word` names, where it names one.
+    #[must_use]
+    pub fn of(word: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|end| end.word() == word)
+    }
+}
+
+/// What `--enable` came to once it had asked the system to turn lingering on, or found it on.
+enum Enabled {
+    /// The command ended well.
+    Done { change: Change, end: End },
+    /// The command failed at `end`, with `setting` as the last read of the system gave it.
+    Failed {
+        end: End,
+        setting: Setting,
+        error: CliError,
+    },
+}
+
+/// Which file the login manager made for this user: which file it is and when it last changed. The
+/// manager makes a new one at each enable and removes it at each disable. The device number is kept
+/// in the record for a person who reads it and is never compared: a device's number can change
+/// at a reboot, and the start at boot means reboots.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Identity {
     device: u64,
@@ -140,6 +203,11 @@ struct Identity {
 }
 
 impl Identity {
+    /// Whether `other` is the same file as this one, by its file number and its change time.
+    fn is_the_file_of(self, other: Self) -> bool {
+        self.file == other.file && self.seconds == other.seconds && self.nanos == other.nanos
+    }
+
     fn text(self) -> String {
         format!(
             "{MARKER_HEAD}device {}\nfile {}\nchanged {} {}\n",
@@ -210,11 +278,35 @@ pub fn command(paths: &HostPaths, arguments: &LingerArguments, json: bool) -> Re
     }
     let folder = login_folder();
     if arguments.enable {
-        let change = enable_in(paths, uid, &folder)?;
-        say(json, change, uid, fits(paths.state_root(), uid, &folder));
+        match enable_in(paths, uid, &folder)? {
+            Enabled::Done { change, end } => say(
+                json,
+                change,
+                uid,
+                fits(paths.state_root(), uid, &folder),
+                Some(end),
+            ),
+            Enabled::Failed {
+                end,
+                setting,
+                error,
+            } => {
+                if json {
+                    output::document(&report::with_failure(
+                        Document::new()
+                            .with("linger", setting.word())
+                            .with("end", end.word()),
+                        &error,
+                    ));
+                } else {
+                    report::failed(&error);
+                }
+                return Ok(Completion::Reported(error));
+            }
+        }
     } else if arguments.disable {
         let change = disable_in(paths, uid, &folder)?;
-        say(json, change, uid, false);
+        say(json, change, uid, false, None);
     } else {
         let setting = present(uid);
         let recorded = fits(paths.state_root(), uid, &folder);
@@ -241,15 +333,18 @@ pub fn command(paths: &HostPaths, arguments: &LingerArguments, json: bool) -> Re
 }
 
 /// Says what a change came to, for a person or as a document. `recorded` is whether the record
-/// still fits the setting now.
-fn say(json: bool, change: Change, uid: u32, recorded: bool) {
+/// still fits the setting now. `end` is the end that `--enable` reached, which only a document
+/// names.
+fn say(json: bool, change: Change, uid: u32, recorded: bool, end: Option<End>) {
     if json {
-        output::document(
-            &Document::new()
-                .with("ok", true)
-                .with("linger", change.setting.word())
-                .with("changed", change.changed),
-        );
+        let mut document = Document::new()
+            .with("ok", true)
+            .with("linger", change.setting.word())
+            .with("changed", change.changed);
+        if let Some(end) = end {
+            document.set("end", end.word());
+        }
+        output::document(&document);
         return;
     }
     if change.changed {
@@ -289,22 +384,18 @@ fn say(json: bool, change: Change, uid: u32, recorded: bool) {
 
 /// Turns lingering on for `uid`, where it is off, and records that this command did.
 ///
-/// # Errors
-///
-/// Returns what the system refused, with the command an administrator runs; nothing else is
-/// changed then.
-pub fn enable(paths: &HostPaths, uid: u32) -> Result<Change> {
-    enable_in(paths, uid, &login_folder())
-}
-
-/// [`enable`], with the folder of the login manager's files given.
-///
 /// The setting is read first and again after the request, whatever the request came to: a request
 /// that failed or ran out of time may have been carried out. Lingering that is on now, and was off
 /// before, is this command's, and its record is made from the login manager's file. Where the
-/// record cannot be made, lingering is turned off again, and where that fails too the error says
-/// what is left on and the command that removes it.
-fn enable_in(paths: &HostPaths, uid: u32, folder: &Path) -> Result<Change> {
+/// record cannot be made, or the setting cannot be read after the request, lingering is turned off
+/// again, which returns it to the state before: the command turns it on from a known `off` alone.
+/// Where that fails too the error says what may be left on and the command that removes it.
+///
+/// # Errors
+///
+/// Returns the failure before anything was asked of the system: no `loginctl`, or a setting that
+/// could not be read at first.
+fn enable_in(paths: &HostPaths, uid: u32, folder: &Path) -> Result<Enabled> {
     match read_setting(uid) {
         Err(Unrun::Absent) => return Err(CliError::HostUnavailable(absent_words())),
         Err(Unrun::Failed) | Ok(Setting::Unknown) => {
@@ -315,67 +406,106 @@ fn enable_in(paths: &HostPaths, uid: u32, folder: &Path) -> Result<Change> {
             )));
         }
         Ok(Setting::On) => {
-            return Ok(Change {
-                setting: Setting::On,
-                changed: false,
-                left: Left::Nothing,
+            return Ok(Enabled::Done {
+                change: Change {
+                    setting: Setting::On,
+                    changed: false,
+                    left: Left::Nothing,
+                },
+                end: End::AlreadyOn,
             });
         }
         Ok(Setting::Off) => {}
     }
     let number = uid.to_string();
     let _ = loginctl(&["--no-pager", "--no-ask-password", "enable-linger", &number]);
-    match present(uid) {
-        Setting::On => {}
-        Setting::Off => {
+    Ok(match present(uid) {
+        Setting::On => {
+            match login_file(folder, uid).and_then(|identity| write_marker(paths, identity)) {
+                Ok(()) => Enabled::Done {
+                    change: Change {
+                        setting: Setting::On,
+                        changed: true,
+                        left: Left::Nothing,
+                    },
+                    end: End::TurnedOnAndRecorded,
+                },
+                Err(why) => {
+                    let (taken_back, setting) = take_back(uid, &number);
+                    Enabled::Failed {
+                        end: if taken_back {
+                            End::TakenBackRecord
+                        } else {
+                            End::TakingBackFailed
+                        },
+                        setting,
+                        error: CliError::Other(if taken_back {
+                            shown!(
+                                "lingering was turned off again, because the record that this \
+                                 command turned it on could not be made: {}",
+                                why
+                            )
+                        } else {
+                            shown!(
+                                "lingering is on, and the record that this command turned it on \
+                                 could not be made: {}. To turn lingering off, run: loginctl \
+                                 disable-linger {}",
+                                why,
+                                uid
+                            )
+                        }),
+                    }
+                }
+            }
+        }
+        Setting::Off => Enabled::Failed {
+            end: End::RefusedBySystem,
+            setting: Setting::Off,
             // The account is named by its number, which a person can read and an administrator can
             // give to `loginctl` as it is.
-            return Err(CliError::HostUnavailable(shown!(
+            error: CliError::HostUnavailable(shown!(
                 "the system did not let this command turn lingering on. Ask an administrator to \
                  run: sudo loginctl enable-linger {}",
                 uid
-            )));
-        }
+            )),
+        },
         Setting::Unknown => {
-            return Err(CliError::HostUnavailable(shown!(
-                "the system took the request to turn lingering on, but the setting cannot be read \
-                 back, so lingering may be on with no record. To see it, run: loginctl show-user \
-                 {} --property=Linger; to turn it off, run: loginctl disable-linger {}",
-                uid,
-                uid
-            )));
+            let (taken_back, setting) = take_back(uid, &number);
+            Enabled::Failed {
+                end: if taken_back {
+                    End::TakenBackUnreadable
+                } else {
+                    End::TakingBackFailed
+                },
+                setting,
+                error: CliError::HostUnavailable(if taken_back {
+                    shown!(
+                        "lingering was turned off again, because the system took the request to \
+                         turn it on and then did not say whether it is on"
+                    )
+                } else {
+                    shown!(
+                        "the system took the request to turn lingering on, the setting cannot be \
+                         read back, and this command could not turn it off again, so lingering \
+                         may be on with no record. To see it, run: loginctl show-user {} \
+                         --property=Linger; to turn it off, run: loginctl disable-linger {}",
+                        uid,
+                        uid
+                    )
+                }),
+            }
         }
-    }
-    match login_file(folder, uid).and_then(|identity| write_marker(paths, identity)) {
-        Ok(()) => Ok(Change {
-            setting: Setting::On,
-            changed: true,
-            left: Left::Nothing,
-        }),
-        Err(why) => Err(CliError::Other(turned_off_again(uid, &number, &why))),
-    }
+    })
 }
 
-/// What the command says where lingering is on and its record could not be made: it turns lingering
-/// off again, and says so, or says what is left on.
-fn turned_off_again(uid: u32, number: &str, why: &Shown) -> Shown {
-    let off = loginctl(&["--no-pager", "--no-ask-password", "disable-linger", number])
-        .is_ok_and(|ran| ran.ok)
-        && present(uid) == Setting::Off;
-    if off {
-        shown!(
-            "lingering was turned off again, because the record that this command turned it on \
-             could not be made: {}",
-            why.clone()
-        )
-    } else {
-        shown!(
-            "lingering is on, and the record that this command turned it on could not be made: \
-             {}. To turn lingering off, run: loginctl disable-linger {}",
-            why.clone(),
-            uid
-        )
-    }
+/// Turns lingering off again for `uid` after this command turned it on from `off`, and says whether
+/// that came out, with the setting read afterwards: the call must end well and the system must say
+/// that lingering is off.
+fn take_back(uid: u32, number: &str) -> (bool, Setting) {
+    let ended = loginctl(&["--no-pager", "--no-ask-password", "disable-linger", number])
+        .is_ok_and(|ran| ran.ok);
+    let setting = present(uid);
+    (ended && setting == Setting::Off, setting)
 }
 
 /// Turns lingering off for `uid` only while the record still fits, and takes the record away once
@@ -421,7 +551,7 @@ fn disable_in(paths: &HostPaths, uid: u32, folder: &Path) -> Result<Change> {
     }
     match login_file(folder, uid) {
         Err(_) => return left(Setting::On, Left::Unreadable),
-        Ok(now) if now != recorded => {
+        Ok(now) if !now.is_the_file_of(recorded) => {
             remove_marker(paths)?;
             return left(Setting::On, Left::NotThisCommands);
         }
@@ -457,7 +587,8 @@ fn marker_path(paths: &HostPaths) -> PathBuf {
     paths.state_root().join(MARKER_FILE)
 }
 
-/// What the record holds, where it is there, is this user's and reads as one this command wrote.
+/// What the record in `state_root` holds, where it is there, is this user's and reads as one this
+/// command wrote.
 fn marker(state_root: &Path) -> Option<Identity> {
     kr_ipc::paths::read_owner_only_file(&state_root.join(MARKER_FILE), MARKER_LIMIT)
         .ok()
@@ -465,15 +596,17 @@ fn marker(state_root: &Path) -> Option<Identity> {
         .and_then(|bytes| Identity::parse(&bytes))
 }
 
-/// Whether the record still fits: lingering is on, and the login manager's file is the one the
-/// record names.
+/// Whether the record in `state_root` still fits: lingering is on, and the login manager's file is
+/// the one the record names.
 fn fits(state_root: &Path, uid: u32, folder: &Path) -> bool {
     marker(state_root).is_some_and(|recorded| {
-        present(uid) == Setting::On && login_file(folder, uid).is_ok_and(|now| now == recorded)
+        present(uid) == Setting::On
+            && login_file(folder, uid).is_ok_and(|now| now.is_the_file_of(recorded))
     })
 }
 
-/// Whether this command turned lingering on and nothing has changed it since. This is the one
+/// Whether this command turned lingering on and nothing has changed it since: the record in
+/// `state_root` fits what stands now. A record that only parses is no such sign. This is the one
 /// test of the record: the offer of the later uninstall, the take-back of the boot start and what
 /// `kr host startup --clear` says of lingering all ask it.
 #[must_use]
