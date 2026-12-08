@@ -459,16 +459,19 @@
  * The words of a press that the change of the button dropped. They stand on the composer's top edge, out of the
  * composer's flow and out of the reach of a finger, so that no control moves under a finger and none is covered
  * or kept from a tap: the controls that lie under the words take the tap as they do without them. The element is
- * always in the page, empty and with no box, so that a screen reader that watches it hears each drop.
+ * always in the page, empty and with no box, so that a screen reader that watches it hears each drop. It is as
+ * wide as the composer, and its type is in the bars' unit: it grows with the text up to one and a half times the
+ * base size and holds there, as a sheet's head does, so that the whole sentence stands above the composer at the
+ * largest text. A person who reads at that size gets this one line at one and a half times.
  */
 .ms-dropped {
   position: absolute;
   z-index: 4;
-  inset-inline: var(--gap-3);
+  inset-inline: 0;
   inset-block-end: 100%;
   margin: 0 0 var(--gap-1);
   pointer-events: none;
-  font-size: var(--text-caption, 0.8125rem);
+  font-size: calc(var(--chrome-unit) * 0.8125);
   line-height: 1.4;
   color: var(--text);
 }
