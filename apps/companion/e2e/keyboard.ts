@@ -11,51 +11,94 @@
  * A phone shows a keyboard while a text field has the focus and takes it away when none has: the
  * stand-in does the same. It comes up when a text field takes the focus (at once, when one has it
  * as the stand-in is set), stays while the focus goes from one text field to another, and goes when
- * the focus goes to anything else or is lost. It never stands while no text field has the focus.
+ * the focus goes to anything else or is lost, after the time a phone's keyboard takes to leave
+ * (`KEYBOARD_FALL_MS`). It never stands while no text field has the focus once that time has passed.
  */
 
 import { expect, type Locator, type Page } from '@playwright/test'
+
+/**
+ * What a phone's keyboard takes to leave once the focus has left a text field: about a quarter of a
+ * second. The page learns that the keyboard has gone only when it has, which is after a press that
+ * took the focus has ended; a stand-in that fell in the press's own task would carry the control from
+ * under the pointer before the press ended, which no phone does. The one value of the stand-in: no
+ * case sets its own. A keyboard comes up at once.
+ */
+export const KEYBOARD_FALL_MS = 250
 
 /**
  * Sets the stand-in for a software keyboard that covers the bottom `inset` pixels of the screen
  * while a text field has the focus. An `inset` of 0 takes the stand-in away.
  */
 export async function keyboard(page: Page, inset: number): Promise<void> {
-  await page.evaluate((covered) => {
-    const viewport = window.visualViewport
-    if (viewport === null) throw new Error('the page has no visual viewport')
-    const held = window as typeof window & { standInKeyboardOff?: () => void }
-    held.standInKeyboardOff?.()
-    let up = false
-    Object.defineProperty(viewport, 'height', {
-      configurable: true,
-      get: () => window.innerHeight - (up ? covered : 0)
-    })
-    const takesText = (node: Element | null): boolean =>
-      node instanceof HTMLTextAreaElement ||
-      (node instanceof HTMLInputElement &&
-        /^(text|search|email|url|tel|password|number)$/.test(node.type)) ||
-      (node instanceof HTMLElement && node.isContentEditable)
-    // The focus is read once the engine has moved it: a focus that leaves one field for another
-    // does not lower the keyboard.
-    const follow = (): void => {
-      const now = covered > 0 && takesText(document.activeElement)
-      if (now === up) return
-      up = now
+  await page.evaluate(
+    ([covered, fall]) => {
+      const viewport = window.visualViewport
+      if (viewport === null) throw new Error('the page has no visual viewport')
+      const held = window as typeof window & { standInKeyboardOff?: () => void }
+      held.standInKeyboardOff?.()
+      let up = false
+      let falling: number | null = null
+      Object.defineProperty(viewport, 'height', {
+        configurable: true,
+        get: () => window.innerHeight - (up ? covered : 0)
+      })
+      const takesText = (node: Element | null): boolean =>
+        node instanceof HTMLTextAreaElement ||
+        (node instanceof HTMLInputElement &&
+          /^(text|search|email|url|tel|password|number)$/.test(node.type)) ||
+        (node instanceof HTMLElement && node.isContentEditable)
+      const holdsText = (): boolean => covered > 0 && takesText(document.activeElement)
+      const set = (now: boolean): void => {
+        if (now === up) return
+        up = now
+        viewport.dispatchEvent(new Event('resize'))
+      }
+      // The focus is read once the engine has moved it: a focus that leaves one field for another
+      // does not lower the keyboard, and one that leaves a field lowers it once the fall has passed,
+      // unless a field has the focus again by then.
+      const follow = (): void => {
+        if (holdsText()) {
+          if (falling !== null) window.clearTimeout(falling)
+          falling = null
+          set(true)
+          return
+        }
+        if (!up || falling !== null) return
+        falling = window.setTimeout(() => {
+          falling = null
+          if (!holdsText()) set(false)
+        }, fall)
+      }
+      const later = (): void => {
+        window.setTimeout(follow, 0)
+      }
+      document.addEventListener('focusin', later, true)
+      document.addEventListener('focusout', later, true)
+      held.standInKeyboardOff = () => {
+        document.removeEventListener('focusin', later, true)
+        document.removeEventListener('focusout', later, true)
+        if (falling !== null) window.clearTimeout(falling)
+        falling = null
+      }
+      up = holdsText()
       viewport.dispatchEvent(new Event('resize'))
-    }
-    const later = (): void => {
-      window.setTimeout(follow, 0)
-    }
-    document.addEventListener('focusin', later, true)
-    document.addEventListener('focusout', later, true)
-    held.standInKeyboardOff = () => {
-      document.removeEventListener('focusin', later, true)
-      document.removeEventListener('focusout', later, true)
-    }
-    up = covered > 0 && takesText(document.activeElement)
-    viewport.dispatchEvent(new Event('resize'))
-  }, inset)
+    },
+    [inset, KEYBOARD_FALL_MS] as const
+  )
+}
+
+/** Waits until the stand-in keyboard is down: the visual viewport has the height of the window. */
+export async function expectKeyboardDown(page: Page, message: string): Promise<void> {
+  await expect
+    .poll(
+      () =>
+        page.evaluate(
+          () => window.visualViewport !== null && Math.abs(window.visualViewport.height - window.innerHeight) < 0.5
+        ),
+      { message }
+    )
+    .toBe(true)
 }
 
 /**
