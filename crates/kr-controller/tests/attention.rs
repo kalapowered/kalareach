@@ -3453,6 +3453,82 @@ where
         .expect("decodes")
 }
 
+/// The record of an item that a program of a session offered, as the controller reads it.
+fn an_item(session_id: SessionId, sequence: u64) -> kr_attention::SourceEvent {
+    kr_attention::SourceEvent::new(
+        kr_attention::EventCursor::in_session(session_id, AttentionSource::Questions, sequence),
+        TimestampMs::new(kr_ipc::now_ms().get()),
+        kr_attention::EventKind::ItemPending {
+            question_id: kr_protocol::ids::QuestionId::new(kr_ipc::new_uuid()),
+            session_id,
+        },
+    )
+}
+
+/// The entry of a quiet item reaches one reader only: a paired owner device whose build offered
+/// the capability. The owner at the daemon's own socket, an owner device that did not offer it and
+/// a device that offered it and is no owner device read the same inbox with no entry in it, and
+/// each of them is told no more than that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_item_entry_is_read_only_by_an_owner_device_that_offered_the_capability() {
+    let owner_keys = DeviceKeys::generate().expect("owner keys");
+    let host = net_support::Host::start(&owner_keys).await;
+    let session_id = SessionId::new(kr_ipc::new_uuid());
+    let owner_rights = [ActionRight::SessionView, ActionRight::HostManage];
+
+    let offering_owner = net_support::Device::create().await;
+    let record = net_support::pair_with(
+        &host,
+        &offering_owner,
+        &owner_keys,
+        net_support::proposal(&owner_rights),
+    )
+    .await;
+    let offering_owner = net_support::connect_offering_items(&host, &offering_owner, &record).await;
+    let (_silent, silent_owner) =
+        net_support::paired_device(&host, &owner_keys, &owner_rights).await;
+    let viewer = net_support::Device::create().await;
+    let record = net_support::pair_with(
+        &host,
+        &viewer,
+        &owner_keys,
+        net_support::proposal(&[ActionRight::SessionView]),
+    )
+    .await;
+    let offering_viewer = net_support::connect_offering_items(&host, &viewer, &record).await;
+
+    // Before there is an item: every reader reads an empty inbox.
+    assert!(device_inbox(&offering_owner).await.items.is_empty());
+    host.controller()
+        .attention()
+        .observe(&[an_item(session_id, 1)])
+        .expect("the store records the item");
+
+    let entries = |items: &[AttentionItem]| of_rule(items, AttentionRule::QuietItem).len();
+    let read = device_inbox(&offering_owner).await;
+    assert_eq!(entries(&read.items), 1, "the owner device that offered it");
+    assert!(
+        read.items.iter().all(|item| item.summary.0.is_none()),
+        "and the entry holds no words"
+    );
+    assert_eq!(
+        entries(&device_inbox(&silent_owner).await.items),
+        0,
+        "an owner device that did not offer the capability"
+    );
+    assert_eq!(
+        entries(&device_inbox(&offering_viewer).await.items),
+        0,
+        "a device that offered it and is no owner device"
+    );
+    let mut control = host.client().await;
+    assert_eq!(
+        entries(&owner_inbox(&mut control).await),
+        0,
+        "the owner at the daemon's own socket"
+    );
+}
+
 async fn device_inbox(device: &kr_client::session::Session) -> AttentionReadResult {
     device
         .read(

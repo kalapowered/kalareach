@@ -2129,6 +2129,23 @@ impl Device {
         identity.max_receive = max_receive;
         Arc::new(identity)
     }
+
+    /// The identity of a device whose build offers the capability of the quiet item kind, which no
+    /// build of a phone offers yet: a case plays one that does.
+    pub fn paired_identity_offering_items(&self, device_id: DeviceId) -> Arc<LocalIdentity> {
+        let mut identity = LocalIdentity::new(
+            device_id,
+            DeviceKeyRevision::new(1),
+            *self.keys.transport.public(),
+            self.keys.authorisation.clone(),
+            build(),
+        );
+        identity.capabilities.insert(
+            kr_protocol::ids::CapabilityId::new(kr_protocol::question::QUESTION_ITEMS_CAPABILITY)
+                .expect("a capability identifier"),
+        );
+        Arc::new(identity)
+    }
 }
 
 /// A grant carrying exactly the rights named, over every environment and session.
@@ -2286,6 +2303,17 @@ pub async fn pair_keeping_the_invitation(
 /// Connects a paired device to the host it was paired with.
 pub async fn connect(host: &Host, device: &Device, record: &DeviceRecord) -> Session {
     Session::start(Arc::new(paired_dial(host, device, record).dial().await)).expect("a session")
+}
+
+/// As [`connect`], for a device whose build offers the capability of the quiet item kind.
+pub async fn connect_offering_items(
+    host: &Host,
+    device: &Device,
+    record: &DeviceRecord,
+) -> Session {
+    let mut dial = paired_dial(host, device, record);
+    dial.identity = device.paired_identity_offering_items(record.device_id);
+    Session::start(Arc::new(dial.dial().await)).expect("a session")
 }
 
 /// What a paired device needs to dial the host it was paired with, again and again, with nothing of
