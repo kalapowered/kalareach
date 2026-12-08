@@ -4348,6 +4348,11 @@ async fn a_credential_the_service_will_not_admit_names_the_clock_and_the_origin(
         remedy.contains("clock") && remedy.contains("relay.origin"),
         "{remedy}"
     );
+    // The command that says whether this host is signed in is `kr account show`.
+    assert!(
+        remedy.contains("`kr account show`") && !remedy.contains("account status"),
+        "{remedy}"
+    );
 }
 
 /// KR-REQ-17.35: what the host holds belongs to the key that asked for it. A host that signs with
