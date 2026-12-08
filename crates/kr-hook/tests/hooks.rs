@@ -304,6 +304,7 @@ fn question_of(
                 include_resolved: true,
             },
             now(at),
+            false,
         )
         .expect("the answering surface reads")
         .0
