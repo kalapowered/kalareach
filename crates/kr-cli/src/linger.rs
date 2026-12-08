@@ -641,7 +641,7 @@ fn loginctl(arguments: &[&str]) -> std::result::Result<Ran, Unrun> {
         Duration::ZERO
     };
     let printed = reader
-        .map(|reader| String::from_utf8_lossy(&reader.finish(wait)).into_owned())
+        .map(|reader| String::from_utf8_lossy(&reader.finish(wait).bytes).into_owned())
         .unwrap_or_default();
     Ok(Ran {
         ok: status.is_some_and(|status| status.success()),
