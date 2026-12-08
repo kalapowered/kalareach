@@ -425,6 +425,64 @@ fn replace_settings(path: &Path, read: Option<&Snapshot>, edited: &str) -> Step<
     })
 }
 
+/// Gives the file just written the access mode the file it replaced had, or the mode a new
+/// settings file is created with, and reads it back: the process's creation mask narrows what the
+/// copy was created with. Returns the words for why the mode could not be kept, or nothing. A file
+/// that is not what was written is somebody else's save and is left as it is. This is this layer's
+/// own step after its write: the shared write only creates the copy with the mode it asks for.
+fn keep_mode(path: &Path, read: Option<&Snapshot>, edited: &str) -> Option<String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let wanted = read.map_or(PRIVATE, |read| {
+            u32::try_from(read.identity[4] & 0o777).unwrap_or(PRIVATE)
+        });
+        let unkept = |why: &str| {
+            Some(format!(
+                "{} was written, but its access mode could not be kept ({why})",
+                display(path)
+            ))
+        };
+        let Ok(mut file) = kr_ipc::install::open_regular_file(path) else {
+            return unkept("it cannot be opened to check it");
+        };
+        let mut bytes = Vec::new();
+        if (&mut file)
+            .take(SETTINGS_LIMIT + 1)
+            .read_to_end(&mut bytes)
+            .is_err()
+            || bytes != edited.as_bytes()
+        {
+            return None;
+        }
+        let held = |file: &std::fs::File| {
+            file.metadata()
+                .ok()
+                .map(|metadata| metadata.permissions().mode() & 0o777)
+        };
+        if held(&file) == Some(wanted) {
+            return None;
+        }
+        if file
+            .set_permissions(std::fs::Permissions::from_mode(wanted))
+            .is_err()
+        {
+            return unkept("the file system refused to set it");
+        }
+        match held(&file) {
+            Some(now) if now == wanted => None,
+            Some(now) => unkept(&format!("it reads {now:o} and not {wanted:o}")),
+            None => unkept("it cannot be read back"),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (path, read, edited);
+        None
+    }
+}
+
 /// Deletes the settings file that was read as `read`, only if it is still exactly that.
 fn remove_settings_file(path: &Path, read: &Snapshot) -> Step<Replaced> {
     if superseded(path, Some(read)).map_err(refusal_of)? {
@@ -973,7 +1031,9 @@ impl Installer {
                 }
                 retire(record, path, &plan.retired);
                 self.write(params, record)?;
+                let mode_line = keep_mode(path, read.as_ref(), &plan.edited);
                 let mut lines = plan.lines;
+                lines.extend(mode_line);
                 if document.agent == "codex" && !plan.written.is_empty() {
                     lines.push(CODEX_TRUST.to_owned());
                 }
@@ -1198,7 +1258,11 @@ fn remove_hooks_from(
             replace_settings(path, Some(&read), &plan.edited)?
         };
         if outcome == Replaced::Done {
-            return Ok((plan.removed, plan.stays));
+            let mut stays = plan.stays;
+            if !plan.delete_file {
+                stays.extend(keep_mode(path, Some(&read), &plan.edited));
+            }
+            return Ok((plan.removed, stays));
         }
     }
     Err(refusal(
