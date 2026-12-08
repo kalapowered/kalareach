@@ -299,7 +299,7 @@ fn closing_words(results: &[(Step, Outcome)], recorded: &Recorded) -> Vec<Shown>
         .count();
     let pending = results
         .iter()
-        .filter(|(_, outcome)| matches!(outcome, Outcome::Pending(_)))
+        .filter(|(_, outcome)| matches!(outcome, Outcome::Pending(_) | Outcome::Blocked(_)))
         .count();
     let mut words = vec![Shown::said("")];
     // What could not be kept is said before anything that says the run is done.

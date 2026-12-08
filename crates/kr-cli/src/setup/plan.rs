@@ -205,6 +205,10 @@ pub enum Outcome {
     NotNeeded,
     /// The step could not finish yet, and says what to run later. The run still succeeds.
     Pending(Shown),
+    /// The step could not finish, and something else must be put right first: the words name that
+    /// first step. The run still succeeds, and what the step's own command would do next fails
+    /// until the first step is done.
+    Blocked(Shown),
     /// The step failed. The run fails.
     Failed(Shown),
     /// The run refused to start, and nothing was changed.
@@ -221,7 +225,7 @@ impl Outcome {
             Self::Skipped => "skipped",
             Self::Declined => "declined",
             Self::NotNeeded => "nothing to do",
-            Self::Pending(_) => "not done yet",
+            Self::Pending(_) | Self::Blocked(_) => "not done yet",
             Self::Failed(_) => "failed",
             Self::Refused(_) => "refused",
         }
@@ -231,7 +235,10 @@ impl Outcome {
     #[must_use]
     pub const fn detail(&self) -> Option<&Shown> {
         match self {
-            Self::Pending(detail) | Self::Failed(detail) | Self::Refused(detail) => Some(detail),
+            Self::Pending(detail)
+            | Self::Blocked(detail)
+            | Self::Failed(detail)
+            | Self::Refused(detail) => Some(detail),
             _ => None,
         }
     }
@@ -249,22 +256,25 @@ impl Outcome {
     }
 }
 
-/// The sentence that ends a run in which the account step did not sign this computer in: the step
-/// was skipped or declined, or it is not done yet.
+/// The sentence that ends a run in which the account step did not sign this computer in. Where the
+/// sign-in can work as the next act (the step was skipped or declined, or a sign-in did not
+/// finish) it names the sign-in. Where something else comes first (no host answers, the
+/// configuration lets the host sign in nowhere, the relay's right is missing) it is the step's own
+/// words, which name that first step.
 #[must_use]
 pub fn account_later(results: &[(Step, Outcome)]) -> Option<Shown> {
-    results
-        .iter()
-        .any(|(step, outcome)| {
-            *step == Step::Account
-                && matches!(
-                    outcome,
-                    Outcome::Skipped | Outcome::Declined | Outcome::Pending(_)
-                )
-        })
-        .then(|| {
-            Shown::said("To use your phone away from your home network, run `kr account sign-in`.")
-        })
+    results.iter().find_map(|(step, outcome)| {
+        if *step != Step::Account {
+            return None;
+        }
+        match outcome {
+            Outcome::Skipped | Outcome::Declined | Outcome::Pending(_) => Some(Shown::said(
+                "To use your phone away from your home network, run `kr account sign-in`.",
+            )),
+            Outcome::Blocked(words) => Some(words.clone()),
+            _ => None,
+        }
+    })
 }
 
 /// Whether a step of this run ran by a yes, which is a question that got yes or `--yes`: only
