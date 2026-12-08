@@ -2798,7 +2798,7 @@ fn a_signed_in_computer_without_the_relays_right_is_not_done_and_the_words_say_w
     let words_of = |results: &[(Step, Outcome)]| {
         let account = outcome(results, Step::Account);
         assert!(
-            matches!(account, Outcome::Pending(_)) && !account.fails(),
+            matches!(account, Outcome::Blocked(_)) && !account.fails(),
             "{account:?}"
         );
         account.detail().expect("words").to_string()
@@ -2871,9 +2871,11 @@ fn an_answer_of_the_account_command_that_cannot_be_read_is_never_a_sign_in_that_
             &stand,
             &mut Record::default(),
         );
+        // A command that failed has no daemon behind it: the host comes first. Any other answer
+        // that is not the document is read as pending.
         let account = outcome(&results, Step::Account);
         assert!(
-            matches!(account, Outcome::Pending(_)) && !account.fails(),
+            matches!(account, Outcome::Pending(_) | Outcome::Blocked(_)) && !account.fails(),
             "{account:?}"
         );
         assert!(!stand.sign_in_started());
@@ -3246,41 +3248,127 @@ fn the_sign_in_says_why_before_it_asks_and_names_the_case_of_no_display_only_the
     }
 }
 
-/// The ends that the account step can come to, each as a run of every step: the run's name, whether
-/// its closing words hold the sentence, the plan and the stand-in.
-fn account_runs() -> Vec<(&'static str, bool, Plan, Stand)> {
+/// What the closing words of a run hold of the account step.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Closes {
+    /// The sentence that names `kr account sign-in`: the sign-in can work as the next act.
+    SignInSentence,
+    /// The step's own words, which name the first thing to put right: the sign-in fails until then.
+    FirstFix,
+    /// Nothing of the account step: it is done.
+    Nothing,
+}
+
+/// One end of the account step as a run: its name, what its closing words hold, the plan, the
+/// stand-in and the change to the host.
+type AccountRun = (&'static str, Closes, Plan, Stand, fn(&mut Host));
+
+/// A host as it stands.
+fn as_it_is(_: &mut Host) {}
+
+/// A host on which no start has made an identity.
+fn with_no_identity(host: &mut Host) {
+    host.environment = Environment::Absent;
+}
+
+/// The ends that the account step can come to, each as a run of every step.
+fn account_runs() -> Vec<AccountRun> {
+    let said = |text: &str| Ran {
+        ok: true,
+        output: text.as_bytes().to_vec(),
+    };
     vec![
         (
             "skipped",
-            true,
+            Closes::SignInSentence,
             skipping(&["account"]),
             Stand::new(Answers::Always(true)),
+            as_it_is,
         ),
         (
             "declined",
-            true,
+            Closes::SignInSentence,
             asking(),
             Stand::new(Answers::Always(false)),
+            as_it_is,
         ),
         // Under `--yes` the step starts nothing, so it is not done yet.
-        ("yes", true, yes(), Stand::new(Answers::Always(true))),
+        (
+            "yes",
+            Closes::SignInSentence,
+            yes(),
+            Stand::new(Answers::Always(true)),
+            as_it_is,
+        ),
         (
             "unread",
-            true,
+            Closes::SignInSentence,
+            asking(),
+            Stand::new(Answers::Always(true)).account_says(vec![said("not a document")]),
+            as_it_is,
+        ),
+        (
+            "not-finished",
+            Closes::SignInSentence,
+            asking(),
+            Stand::new(Answers::Always(true)).account_says(vec![
+                account_document("signed_out"),
+                account_document("waiting_for_browser"),
+            ]),
+            as_it_is,
+        ),
+        // The sign-in fails until the host runs, the configuration is right, or the relay's right
+        // is there: the closing words name that first.
+        (
+            "no-daemon",
+            Closes::FirstFix,
             asking(),
             Stand::new(Answers::Always(true)).account_says(vec![Ran::default()]),
+            as_it_is,
+        ),
+        (
+            "unavailable",
+            Closes::FirstFix,
+            asking(),
+            Stand::new(Answers::Always(true)).account_says(vec![account_document("unavailable")]),
+            as_it_is,
+        ),
+        (
+            "withheld",
+            Closes::FirstFix,
+            asking(),
+            Stand::new(Answers::Always(true))
+                .account_says(vec![account_document("signed_in_withheld")]),
+            as_it_is,
+        ),
+        (
+            "no-relay-right",
+            Closes::FirstFix,
+            asking(),
+            Stand::new(Answers::Always(true))
+                .account_says(vec![account_document("signed_in_without_the_right")]),
+            as_it_is,
+        ),
+        (
+            "no-identity",
+            Closes::FirstFix,
+            asking(),
+            Stand::new(Answers::Always(false)),
+            with_no_identity,
         ),
         (
             "signed-in",
-            false,
+            Closes::Nothing,
             asking(),
             Stand::new(Answers::Always(true)),
+            as_it_is,
         ),
         (
             "already",
-            false,
+            Closes::Nothing,
             asking(),
             Stand::new(Answers::Always(true)).holding("signed-in"),
+            as_it_is,
         ),
     ]
 }
@@ -3306,10 +3394,12 @@ fn the_closing_words_of_each_end_of_the_account_step() {
     }
     // The harness has written the start of its own line: the first name begins a line of its own.
     println!();
-    for (name, _, plan, stand) in account_runs() {
+    for (name, _, plan, stand, edit) in account_runs() {
         let world = World::new();
         println!("== {name}");
-        let _completion = run_steps(&world.with_everything(), &plan, &stand, false);
+        let mut host = world.with_everything();
+        edit(&mut host);
+        let _completion = run_steps(&host, &plan, &stand, false);
     }
     println!("== end");
 }
@@ -3379,21 +3469,36 @@ fn closing_words_of_each_run() -> BTreeMap<String, Vec<String>> {
 
 #[test]
 fn a_skipped_declined_or_pending_account_step_adds_the_sentence_to_the_closing_words() {
-    // The rule that picks the sentence, from the outcomes of a run of the steps.
+    // The rule that picks the sentence, from the outcomes of a run of the steps: the sentence that
+    // names the sign-in only where it can work next, the step's own first fix where it cannot.
     let world = World::new();
-    for (name, due, plan, stand) in account_runs() {
-        let results = execute(
-            &world.with_everything(),
-            &plan,
-            &stand,
-            &mut Record::default(),
-        );
+    let mut own_words: BTreeMap<&str, String> = BTreeMap::new();
+    for (name, closes, plan, stand, edit) in account_runs() {
+        let mut host = world.with_everything();
+        edit(&mut host);
+        let results = execute(&host, &plan, &stand, &mut Record::default());
         let sentence = account_later(&results).map(|line| line.to_string());
-        assert_eq!(sentence.as_deref(), due.then_some(AWAY_FROM_HOME), "{name}");
+        match closes {
+            Closes::SignInSentence => {
+                assert_eq!(sentence.as_deref(), Some(AWAY_FROM_HOME), "{name}")
+            }
+            Closes::Nothing => assert_eq!(sentence, None, "{name}"),
+            Closes::FirstFix => {
+                let blocked = outcome(&results, Step::Account);
+                assert!(
+                    matches!(blocked, Outcome::Blocked(_)),
+                    "{name}: {blocked:?}"
+                );
+                let words = blocked.detail().expect("words").to_string();
+                assert_eq!(sentence.as_deref(), Some(words.as_str()), "{name}");
+                assert_ne!(sentence.as_deref(), Some(AWAY_FROM_HOME), "{name}");
+                own_words.insert(name, words);
+            }
+        }
     }
     // The call that says it: the closing words that `run_steps` prints for each end of the step.
     let printed = closing_words_of_each_run();
-    for (name, due, _, _) in account_runs() {
+    for (name, closes, _, _, _) in account_runs() {
         let words = printed
             .get(name)
             .unwrap_or_else(|| panic!("the observer ran {name}: {printed:?}"));
@@ -3401,23 +3506,31 @@ fn a_skipped_declined_or_pending_account_step_adds_the_sentence_to_the_closing_w
             .iter()
             .position(|line| line == "Setup is done." || line.contains("step(s)"))
             .unwrap_or_else(|| panic!("the run {name} ended with closing words: {words:?}"));
-        let sentences: Vec<usize> = words
-            .iter()
-            .enumerate()
-            .filter(|(_, line)| *line == AWAY_FROM_HOME)
-            .map(|(place, _)| place)
-            .collect();
-        if due {
-            assert_eq!(sentences.len(), 1, "the run {name} says it once: {words:?}");
-            assert!(
-                sentences[0] > ending,
-                "after what the run came to: {words:?}"
-            );
-        } else {
-            assert!(
-                sentences.is_empty(),
-                "the run {name} says it not: {words:?}"
-            );
+        // The lines after what the run came to, that say something of the account step.
+        let after = &words[ending + 1..];
+        let said_after = |text: &str| after.iter().filter(|line| *line == text).count();
+        match closes {
+            Closes::SignInSentence => {
+                assert_eq!(
+                    said_after(AWAY_FROM_HOME),
+                    1,
+                    "{name} says it once: {words:?}"
+                );
+            }
+            Closes::Nothing => {
+                assert!(
+                    !words.iter().any(|line| line == AWAY_FROM_HOME),
+                    "the run {name} says it not: {words:?}"
+                );
+            }
+            Closes::FirstFix => {
+                let own = &own_words[name];
+                assert_eq!(said_after(own), 1, "{name} says its own words: {words:?}");
+                assert!(
+                    !words.iter().any(|line| line == AWAY_FROM_HOME),
+                    "the run {name} sends to the sign-in first: {words:?}"
+                );
+            }
         }
     }
 }
@@ -4089,7 +4202,7 @@ fn no_status_command_that_makes_the_identity_runs_before_a_yes() {
     // The account step, with no identity and no start in this run, runs no command, starts no
     // sign-in and says why.
     assert!(
-        matches!(outcome(&results, Step::Account), Outcome::Pending(_)),
+        matches!(outcome(&results, Step::Account), Outcome::Blocked(_)),
         "{:?}",
         outcome(&results, Step::Account)
     );
