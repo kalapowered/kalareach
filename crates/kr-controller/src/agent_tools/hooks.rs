@@ -137,7 +137,9 @@ const SETTINGS_LIMIT: u64 = 4 * 1024 * 1024;
 /// How many times an operation starts again from its read when the file changed under it.
 const ATTEMPTS: usize = 3;
 
-/// What follows a refusal of the hooks: what is not there, and what the person can do.
+/// What follows a refusal of the hooks where no element of this host stands in the file: what is
+/// not there, and what the person can do. Where earlier elements stand, `HOOKS_UNCHANGED` says
+/// that they keep running.
 const HOOKS_UNWRITTEN: &str = "no hook element is written, so the phone hears nothing of this \
                                agent's waits, until this is changed and `kr skill install` runs again";
 
@@ -457,8 +459,12 @@ fn check_access(path: &Path) -> Result<()> {
     {
         return answer;
     }
-    guard_access_controls(path, HOOKS_UNWRITTEN)
+    guard_access_controls(path, ACCESS_REMEDY)
 }
+
+/// What the person can do about an access control that stops the hooks: it says no more than that,
+/// so that the words of an install, a status and a removal each add their own consequence once.
+const ACCESS_REMEDY: &str = "restore the file's own access, or leave it as it is";
 
 /// A step that a case puts into the writer: it is given the path and may end the step with an error.
 #[cfg(test)]
@@ -1361,7 +1367,10 @@ impl Installer {
                         if let ChangeOperation::AddConfigurationEntry { entry, .. } = operation
                             && let Some((event, _)) = parse_entry(entry)
                         {
-                            retained.push(format!("hooks.{event} in {path}: {why}"));
+                            retained.push(format!(
+                                "hooks.{event} in {path}: {why}; no record of it is kept after \
+                                 this removal, so remove it by hand from {path}"
+                            ));
                         }
                     }
                 }
@@ -1522,7 +1531,8 @@ impl Installer {
             if !document.events.iter().any(|(held, _)| held == event) {
                 gaps.push(format!(
                     "hooks.{event} in {} is no longer hooked by this release; the next \
-                     installation takes it out",
+                     installation takes it out where it is unchanged, and an element that was \
+                     changed stays until you remove it",
                     display(path)
                 ));
             }
@@ -1713,6 +1723,19 @@ fn only_the_person_can_write(program: &Path, home: &Path) -> std::result::Result
                 return Err(format!(
                     "{} belongs to an account that is neither the person's nor the superuser's, so \
                      it could replace the program that every hook runs",
+                    display(item)
+                ));
+            }
+            // The settings file's own check of access lists, on each step: an account that a list
+            // names could replace the program through it. A step whose answer cannot be read has
+            // passed the mode and owner checks above and is not refused for that alone.
+            if matches!(
+                crate::catalogue::files::extended_access_controls(item),
+                Ok(true)
+            ) {
+                return Err(format!(
+                    "{} carries an access control list, so an account that the list names could \
+                     replace the program that every hook runs",
                     display(item)
                 ));
             }
