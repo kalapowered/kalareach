@@ -42,11 +42,11 @@ export function NotificationsGroup({ surface }: { readonly surface: Surface }): 
     <Group title="Notifications">
       <ControlRow
         surface={surface}
-        title="Notify me"
+        title="Tell me when an agent needs me"
         detail={stopped?.words ?? (on ? "Turn off in the phone's Settings" : undefined)}
         testId="settings-notifications"
       >
-        <Switch checked={on} label="Notify me" disabled={hosts.length === 0} onChange={turn} />
+        <Switch checked={on} label="Tell me when an agent needs me" disabled={hosts.length === 0} onChange={turn} />
       </ControlRow>
       <ControlRow surface={surface} title="Show previews" testId="settings-previews">
         <Switch
