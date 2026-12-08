@@ -284,10 +284,19 @@ impl Surface for Stand {
             }
             Call::StartupStandalone => make("startup".to_owned()),
             Call::NetworkJoin => make("network".to_owned()),
-            Call::SkillStatus(agent) => self.answer(format!(
-                r#"{{"ok":true,"status":{{"installed":{}}}}}"#,
-                done(agent.id())
-            )),
+            // The shape of `kr skill status --json`: `drift` lists what no longer matches the
+            // record, and a fact `drift-<agent>` gives an agent one gap.
+            Call::SkillStatus(agent) => {
+                let drift = if done(&format!("drift-{}", agent.id())) {
+                    r#""the hook element for the end of a turn is missing""#
+                } else {
+                    ""
+                };
+                self.answer(format!(
+                    r#"{{"ok":true,"status":{{"installed":{},"drift":[{drift}]}}}}"#,
+                    done(agent.id())
+                ))
+            }
             Call::SkillInstall(agent) => make(agent.id().to_owned()),
             Call::ProfileStatus => {
                 let listed: Vec<String> = self
@@ -1726,6 +1735,61 @@ fn an_agent_that_is_not_on_the_search_path_is_left_alone() {
 }
 
 #[test]
+fn an_agent_whose_status_holds_drift_is_offered_the_install_again() {
+    let world = World::new();
+    world.program("git");
+    world.program("codex");
+    let installs = |stand: &Stand| {
+        stand
+            .calls()
+            .into_iter()
+            .filter(|call| matches!(call, Call::SkillInstall(Agent::Codex)))
+            .count()
+    };
+    // Installed and whole: already connected, no install.
+    let whole = Stand::new(Answers::Defaults).holding("codex");
+    let results = execute(&world.host(), &yes(), &whole, &mut Record::default());
+    assert_eq!(installs(&whole), 0, "an agent that is whole is left alone");
+    assert!(matches!(
+        outcome(&results, Step::Agents),
+        Outcome::AlreadyDone
+    ));
+    // Installed with a gap: the install is offered again, and it runs.
+    let gap = Stand::new(Answers::Defaults)
+        .holding("codex")
+        .holding("drift-codex");
+    execute(&world.host(), &yes(), &gap, &mut Record::default());
+    assert_eq!(
+        installs(&gap),
+        1,
+        "an agent with a gap gets the install again"
+    );
+}
+
+#[test]
+fn setup_says_the_codex_trust_step_itself_after_an_install() {
+    let world = World::new();
+    world.program("git");
+    world.program("codex");
+    let stand = Stand::new(Answers::Defaults);
+    let results = execute(&world.host(), &yes(), &stand, &mut Record::default());
+    match outcome(&results, Step::Agents) {
+        Outcome::DoneThen(words) => assert!(
+            words.to_string().contains("Trust all and continue"),
+            "the trust step is in the step's own words: {words}"
+        ),
+        other => panic!("a Codex install says the trust step: {}", other.word()),
+    }
+    // An agent that has no trust step adds nothing.
+    let other_world = World::new();
+    other_world.program("git");
+    other_world.program("claude");
+    let plain = Stand::new(Answers::Defaults);
+    let results = execute(&other_world.host(), &yes(), &plain, &mut Record::default());
+    assert!(matches!(outcome(&results, Step::Agents), Outcome::Done));
+}
+
+#[test]
 fn the_check_names_the_way_to_get_git_on_a_mac() {
     let world = World::new();
     world.program("kr");
@@ -1946,16 +2010,20 @@ fn the_mark_of_the_daily_read_goes_down_only_where_the_words_were_said_and_a_ste
         &mut Record::default(),
     );
     assert!(!marked(&host), "nothing ran, so no mark");
-    // A step ran: the mark stands.
-    execute(
-        &host,
-        &yes(),
-        &Stand::new(Answers::Defaults),
-        &mut Record::default(),
-    );
+    // A step ran: the words were said once, and the mark stands.
+    let ran = Stand::new(Answers::Defaults);
+    execute(&host, &yes(), &ran, &mut Record::default());
     assert!(
         marked(&host),
         "the person was told and a step ran, so the mark stands"
+    );
+    assert_eq!(
+        ran.said()
+            .iter()
+            .filter(|line| line.contains("updates.check"))
+            .count(),
+        1,
+        "the words are said once"
     );
     // A build that holds no address of the pointer says nothing and marks nothing.
     let other = World::new();

@@ -186,6 +186,8 @@ impl Step {
 pub enum Outcome {
     /// The step changed something, and said what.
     Done,
+    /// The step changed something, and the person has one more thing to do, said in these words.
+    DoneThen(Shown),
     /// The step found its work already done and changed nothing.
     AlreadyDone,
     /// The person named the step in `--skip`.
@@ -207,7 +209,7 @@ impl Outcome {
     #[must_use]
     pub const fn word(&self) -> &'static str {
         match self {
-            Self::Done => "done",
+            Self::Done | Self::DoneThen(_) => "done",
             Self::AlreadyDone => "already done",
             Self::Skipped => "skipped",
             Self::Declined => "declined",
@@ -222,7 +224,10 @@ impl Outcome {
     #[must_use]
     pub const fn detail(&self) -> Option<&Shown> {
         match self {
-            Self::Pending(detail) | Self::Failed(detail) | Self::Refused(detail) => Some(detail),
+            Self::DoneThen(detail)
+            | Self::Pending(detail)
+            | Self::Failed(detail)
+            | Self::Refused(detail) => Some(detail),
             _ => None,
         }
     }
@@ -236,7 +241,7 @@ impl Outcome {
     /// Whether the step's work stands after this outcome.
     #[must_use]
     pub const fn holds(&self) -> bool {
-        matches!(self, Self::Done | Self::AlreadyDone)
+        matches!(self, Self::Done | Self::DoneThen(_) | Self::AlreadyDone)
     }
 }
 
@@ -245,9 +250,9 @@ impl Outcome {
 /// that found its work done, or that was declined, skipped or left pending, ran nothing.
 #[must_use]
 pub fn acted(results: &[(Step, Outcome)]) -> bool {
-    results
-        .iter()
-        .any(|(step, outcome)| *step != Step::Check && matches!(outcome, Outcome::Done))
+    results.iter().any(|(step, outcome)| {
+        *step != Step::Check && matches!(outcome, Outcome::Done | Outcome::DoneThen(_))
+    })
 }
 
 /// Which steps run, and whether the questions are asked.

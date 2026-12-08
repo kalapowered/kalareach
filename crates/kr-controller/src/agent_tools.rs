@@ -44,6 +44,10 @@ use crate::given::Recorded;
 
 mod hooks;
 
+/// The one sentence that tells the person the trust step of Codex after its hook elements were
+/// written. `kr skill install` and `kr setup` both say it.
+pub use hooks::CODEX_TRUST;
+
 /// The skill instructions, compiled in.
 pub const SKILL_MD: &str = include_str!("../../../skills/kalareach-contact/SKILL.md");
 
