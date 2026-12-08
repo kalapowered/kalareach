@@ -88,7 +88,7 @@ function asOwnerNamed(name: string): HostPort {
   }
 }
 
-/** The value of the System row in a computer's details on a phone: its system and its account. */
+/** The line of a computer's details that names its system and account, on a phone: the System row's value. */
 async function phoneEnvironmentLine(): Promise<string> {
   await userEvent.click(await screen.findByTestId('computer-details-toggle'))
   const row = await screen.findByTestId('host-system')
