@@ -112,9 +112,11 @@ function caretLine(field: HTMLTextAreaElement | HTMLInputElement): { readonly to
   const copy = document.createElement('div')
   const end = document.createElement('span')
   for (const name of TEXT_STYLE) copy.style.setProperty(name, style.getPropertyValue(name))
+  // An empty box of no size, aligned with the top of its line: its offset is the line's own, where an
+  // inline word's would be the top of the word's glyphs, a few points under it.
+  end.style.cssText = 'display:inline-block;width:0;height:0;vertical-align:top'
   copy.style.cssText += `;position:absolute;visibility:hidden;left:-9999px;top:0;box-sizing:border-box;width:${String(field.clientWidth)}px;white-space:pre-wrap;overflow-wrap:break-word`
   copy.textContent = field.value.slice(0, field.selectionStart)
-  end.textContent = '​'
   copy.append(end)
   document.body.append(copy)
   const down = end.offsetTop
@@ -402,6 +404,23 @@ function Request({
   useLayoutEffect(() => {
     restart()
   }, [held, short, restart])
+  // In the short form the foot is the one scroller and the answer that commits stands last in it: where
+  // such an answer stands, the foot is at its end when the answers are drawn or the form changes, so the
+  // sentence and the answer are in view together and the other answers are reached by scrolling up.
+  const reachCommit = useCallback(() => {
+    if (!short) return
+    const foot = body.current?.closest('.sheet')?.querySelector<HTMLElement>('[data-testid="needs-you-foot"]')
+    const commit = foot?.querySelector('.nu-foot-pair')
+    if (foot === null || foot === undefined || commit === null || commit === undefined || commit.childElementCount === 0) {
+      return
+    }
+    foot.scrollTop = foot.scrollHeight
+  }, [short])
+  // Said by the answers each time they are drawn (and again when this changes with the form).
+  const stood = useCallback(() => {
+    restart()
+    reachCommit()
+  }, [restart, reachCommit])
 
   // While a field of the request has the focus, the line that holds the caret is kept inside the
   // body's visible box: at the focus, at each change of the field, and whenever the body's size
@@ -524,7 +543,7 @@ function Request({
     lead,
     pair,
     takes,
-    stood: restart,
+    stood,
     // The approval draws the answers as this says: one strong answer where the reviewed table names
     // it, every other answer quiet, and every answer alike where it does not.
     emphasis: chooseEmphasis
