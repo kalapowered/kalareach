@@ -495,6 +495,17 @@ test.describe('at the largest text size on a screen 320 points wide', () => {
       const release = page.getByRole('button', { name: 'I checked; send anyway' })
       await expect(release).toBeVisible()
       await expect(release).toBeEnabled()
+      // The words of the reason are drawn: they have a width and a height, and lie whole across the screen.
+      const reason = page.locator('.ms-reason-line .ms-reason')
+      await expect(reason).toContainText('no confirmed outcome yet')
+      const words = await reason.boundingBox()
+      expect(words, 'the reason is drawn').not.toBeNull()
+      expect(words?.width ?? 0, "the reason's width").toBeGreaterThan(0)
+      expect(words?.height ?? 0, "the reason's height").toBeGreaterThan(0)
+      expect(words?.x ?? -1, 'the reason starts inside the screen').toBeGreaterThanOrEqual(0)
+      expect((words?.x ?? 0) + (words?.width ?? 0), 'the reason ends inside the screen').toBeLessThanOrEqual(
+        page.viewportSize()?.width ?? 0
+      )
 
       await release.scrollIntoViewIfNeeded()
       await page.screenshot({

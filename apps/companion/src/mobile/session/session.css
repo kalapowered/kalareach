@@ -234,7 +234,11 @@
   margin-inline-start: auto;
 }
 
-/* The reason sending is held back, and the control that belongs to it, in one line. */
+/*
+ * The reason sending is held back, and the control that belongs to it: side by side where both fit across
+ * the line, the words first and the control on a row of its own under them where they do not. The words
+ * wrap inside the line and are never cut; a control wider than the line takes the line's width.
+ */
 .ms-reason-line {
   display: flex;
   flex-wrap: wrap;
@@ -269,9 +273,10 @@
 }
 
 /*
- * The short form. The field takes the room of the lines it shows; the first reason is one line above
- * the row, with its control; every other hint stays in the page for a screen reader and is not drawn;
- * the state of the newest send stands above the row; the row, with the controls, is nearest the keyboard.
+ * The short form. The field takes the room of the lines it shows; the first reason stands above the
+ * row, with its control beside it where both fit and under it where they do not (the words wrap and are
+ * never cut); every other hint stays in the page for a screen reader and is not drawn; the state of the
+ * newest send stands above the row; the row, with the controls, is nearest the keyboard.
  */
 .m-session[data-composer='line'] .ms-guidance {
   position: absolute !important;
@@ -283,20 +288,6 @@
   clip-path: inset(50%);
   white-space: nowrap;
   border: 0;
-}
-
-.m-session[data-composer='line'] .ms-reason-line {
-  flex-wrap: nowrap;
-}
-
-.m-session[data-composer='line'] .ms-reason-line > .ms-reason {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.m-session[data-composer='line'] .ms-reason-line > :not(.ms-reason) {
-  flex: none;
 }
 
 .m-session[data-pane='semantic'][data-composer='line'] .m-composer-line {
