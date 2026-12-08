@@ -216,11 +216,13 @@
 
 .m-tabbar {
   /*
-   * A label grows with the text up to 1.25 times its size at the default setting (12 px, so 15 px)
-   * and stays there, as the system's own bars hold theirs: the bar is one row at every text size, and
-   * the content above it is what takes the larger text.
+   * A label grows with the text up to 14 px (a little over 1.15 times its size at the default
+   * setting, 12 px) and stays there, as the system's own bars hold theirs: the bar is one row at every
+   * text size, and the content above it is what takes the larger text. The cap leaves the widest
+   * label its room in a third of the narrowest screen (320 px), also in a face whose bold letters are
+   * spaced much wider than the regular's, where 15 px cut the last letters of the longest word.
    */
-  --tab-label-size: min(calc(var(--chrome-unit) * 0.75), 15px);
+  --tab-label-size: min(calc(var(--chrome-unit) * 0.75), 14px);
   display: grid;
   grid-auto-flow: column;
   grid-auto-columns: minmax(0, 1fr);
