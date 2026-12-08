@@ -441,8 +441,12 @@ describe("the phone's session list shows each session's description", () => {
     await waitFor(() => {
       expect(
         [...document.querySelectorAll('.pl-meta')].map((row) => row.textContent)
-      ).toEqual(['Claude Code · Open on 2 screens', 'Codex · Open on 1 screen', 'Open on 0 screens'])
+      ).toEqual(['Claude Code · Open on 2 screens', 'Codex · Open on 1 screen'])
     })
+    // A session open on no screen says nothing of screens, so its row has no meta line at all.
+    expect(document.querySelectorAll('.pl-row[data-session]').length).toBeGreaterThan(
+      document.querySelectorAll('.pl-meta').length
+    )
   })
 
   // KR-REQ-13.10: the application is the host's name for it, a shell at its prompt is the shell,

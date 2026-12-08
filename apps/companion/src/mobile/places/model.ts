@@ -65,8 +65,9 @@ export function sessionStatus(session: Pick<Summary, 'state' | 'application_stat
   }
 }
 
-/** How many screens a session is open on, as a row says it. */
-export function viewsAttached(attachments: string): string {
+/** How many screens a session is open on, as a row says it; a session open on none says nothing of it. */
+export function viewsAttached(attachments: string): string | null {
+  if (attachments === '0') return null
   return `Open on ${attachments} ${attachments === '1' ? 'screen' : 'screens'}`
 }
 
