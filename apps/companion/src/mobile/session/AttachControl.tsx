@@ -1,92 +1,60 @@
 /**
- * The composer's one attach control: it opens the choices of where a file comes from.
+ * The composer's one attach control: it opens the choices of where a file comes from, in the look's
+ * sheet.
  *
- * The choices stay mounted while the panel is closed, hidden: a file field that is taken out of the
- * page while the system's picker is open can lose the file it was opened for. The panel opens by
- * itself when the camera was refused, so the words that say why are not left in a hidden place.
+ * Each choice hands the page to the system's own picker, and the sheet stays open under it: a file
+ * field that is taken out of the page while the picker is open can lose the file it was opened for,
+ * and the sheet takes its content out of the page once it has left. The sheet closes when a pick
+ * returns with a file (the caller closes it); a pick that is cancelled leaves it open, and so does a
+ * camera that was refused, whose notice is drawn inside it. Only a press on this control opens it.
+ *
+ * Opening takes the focus from the field, so no keyboard stands over the sheet. At the close the focus
+ * goes to this control, never back to the field.
  */
 
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
+
+import { Sheet } from '../../components/ui'
+
+/** The sheet's name, which is the control's own. */
+const TITLE = 'Attach a photo or file'
 
 export function AttachControl({
   disabled,
-  refused,
   target,
-  focusField,
+  leaveField,
+  focusWhenGone,
   children
 }: {
   readonly disabled: boolean
-  /** True at the moment the camera was refused. */
-  readonly refused: boolean
   readonly target: number
-  /** Puts the focus on the draft field. */
-  readonly focusField: () => void
-  /**
-   * The choices, given a way to close the panel once one is made. It puts the focus back on the
-   * attach control, which is where the person was before the system's picker opened.
-   */
+  /** Takes the focus from the field as the sheet opens. */
+  readonly leaveField: () => void
+  /** Where the focus goes at the close when this control has gone or cannot hold it. */
+  readonly focusWhenGone: () => HTMLElement | null
+  /** The choices, given a way to close the sheet once a pick has come back. */
   readonly children: (close: () => void) => ReactNode
 }): ReactNode {
   const [open, setOpen] = useState(false)
-  const panelId = useId()
-  const root = useRef<HTMLDivElement | null>(null)
   const toggle = useRef<HTMLButtonElement | null>(null)
-
-  // A choice goes with the panel that held it: once the panel has closed, the focus goes to the
-  // attach control, or to the field where that control is off.
-  const [chosen, setChosen] = useState(0)
-  const toField = useRef(focusField)
-  useEffect(() => {
-    toField.current = focusField
-  })
-  useEffect(() => {
-    if (chosen === 0) return
-    const button = toggle.current
-    if (button !== null && !button.disabled) button.focus()
-    else toField.current()
-  }, [chosen])
-
-  // The panel opens at the moment the camera is refused, so the words that say why are in view.
-  const [wasRefused, setWasRefused] = useState(false)
-  if (refused !== wasRefused) {
-    setWasRefused(refused)
-    if (refused) setOpen(true)
+  const close = () => {
+    setOpen(false)
   }
 
-  useEffect(() => {
-    if (!open) return undefined
-    const away = (event: PointerEvent) => {
-      if (event.target instanceof Node && root.current?.contains(event.target) !== true) setOpen(false)
-    }
-    document.addEventListener('pointerdown', away)
-    return () => {
-      document.removeEventListener('pointerdown', away)
-    }
-  }, [open])
-
   return (
-    <div
-      className="ms-attach"
-      ref={root}
-      onKeyDown={(event) => {
-        if (event.key === 'Escape' && open) {
-          event.stopPropagation()
-          setOpen(false)
-          toggle.current?.focus()
-        }
-      }}
-    >
+    <div className="ms-attach">
       <button
         ref={toggle}
         type="button"
         className="ms-attach-button"
-        aria-label="Attach a photo or file"
+        aria-label={TITLE}
+        aria-haspopup="dialog"
         aria-expanded={open}
-        aria-controls={panelId}
         disabled={disabled}
         style={{ minBlockSize: target, minInlineSize: target }}
         onClick={() => {
-          setOpen((now) => !now)
+          leaveField()
+          setOpen(true)
         }}
       >
         <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false">
@@ -100,12 +68,16 @@ export function AttachControl({
           />
         </svg>
       </button>
-      <div className="ms-attach-panel" id={panelId} hidden={!open}>
-        {children(() => {
-          setOpen(false)
-          setChosen((count) => count + 1)
-        })}
-      </div>
+      <Sheet
+        open={open}
+        title={TITLE}
+        closeLabel="Close attach"
+        onClose={close}
+        returnTo={toggle}
+        focusWhenGone={focusWhenGone}
+      >
+        {children(close)}
+      </Sheet>
     </div>
   )
 }

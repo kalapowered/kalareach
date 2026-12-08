@@ -171,9 +171,8 @@
 /*
  * The composer is its line, with the reason sending is held back above it, so the room above the
  * line is small: the list of commands takes a command and a half at most and scrolls, the half
- * telling that there is more. The composer itself does not scroll, so what opens above its controls
- * (the attach choices, the panel of Send) is not cut. The ring that shows the focus is drawn inside
- * the button, which the list's own scrolling would otherwise cut at its edges.
+ * telling that there is more. The ring that shows the focus is drawn inside the button, which the
+ * list's own scrolling would otherwise cut at its edges.
  */
 .m-session[data-pane='semantic'] .m-slash-commands {
   max-block-size: calc(var(--target) * 1.5 + var(--gap-2));
@@ -186,24 +185,11 @@
 }
 
 /*
- * The line is what the two panels (attach, and the ways to send) stand against: each is as wide as its
- * words ask and no wider than the line, so it stays inside the screen's edges at any text size, and
- * as tall as its items and no taller than the room the screen has, scrolling inside where they do not
- * fit. That room runs from under the bar at the top to the line's foot: the window's height less what
- * a keyboard covers, what lies under the session and the bar, and a little under the line. A panel
- * stands on the line when the room above the line holds it at six targets or more (room for a whole
- * item of the Send panel at the largest text); where the line (wrapped at the largest text) leaves
- * less, the panel is lowered over the line until it has that room or all the room there is, so it is
- * never cut by the bar and every item is in reach by scrolling inside it. The
- * percentage in `--panel-lift` is the line's own height, which the panels' containing block is.
+ * The line holds the field and the controls beside it. The two panels (attach, and the ways to send)
+ * are the look's sheets and stand against the screen, not against the line, so the line has nothing
+ * to keep clear for them.
  */
 .ms-composer-line {
-  --panel-above: calc(
-    100dvh - var(--keyboard, 0px) - max(0px, var(--under-session, 0px) - var(--keyboard, 0px)) -
-      var(--safe-top, 0px) - var(--gap-2) * 2 - var(--chrome-unit, 1rem) * 5
-  );
-  --panel-floor: min(calc(var(--target) * 6), var(--panel-above));
-  --panel-lift: max(0px, min(calc(100% + var(--gap-2)), calc(var(--panel-above) - var(--panel-floor))));
   display: flex;
   align-items: flex-end;
   gap: var(--gap-2);
@@ -249,14 +235,11 @@
 
 .ms-attach-button:focus-visible,
 .ms-send-more:focus-visible,
-.ms-key:focus-visible,
-.ms-send-item:focus-visible {
+.ms-key:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 
-.ms-attach-panel,
-.ms-send-panel,
 .ms-tray {
   z-index: 3;
   padding: var(--gap-2);
@@ -267,25 +250,11 @@
   animation: ms-rise 160ms var(--ease-out);
 }
 
-.ms-attach-panel {
-  position: absolute;
-  inset-inline-start: 0;
-  inset-block-end: var(--panel-lift);
-  min-inline-size: min(13rem, 100%);
-  max-inline-size: 100%;
-  max-block-size: max(calc(var(--target) * 2), calc(var(--panel-above) - var(--panel-lift)));
-  overflow-y: auto;
-  overscroll-behavior-y: contain;
-}
-
-.ms-attach-panel[hidden] {
-  display: none;
-}
-
-.ms-attach-panel .m-composer-actions {
+/* The attach choices stand in the sheet's body, one under the other. */
+.ms-attach .m-composer-actions {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: var(--gap-1);
+  gap: var(--gap-2);
 }
 
 /* ---- Send ------------------------------------------------------------------------------------ */
@@ -314,39 +283,19 @@
   color: var(--danger);
 }
 
-.ms-send-panel {
-  position: absolute;
-  inset-inline-end: 0;
-  inset-block-end: var(--panel-lift);
+/* The sheet's items, one under the other: the name, and under it what the action does. */
+.ms-send-items {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: var(--gap-1);
-  min-inline-size: min(15rem, 100%);
-  max-inline-size: 100%;
-  max-block-size: max(calc(var(--target) * 2), calc(var(--panel-above) - var(--panel-lift)));
-  overflow-y: auto;
-  overscroll-behavior-y: contain;
+  gap: var(--gap-2);
 }
 
-.ms-send-item {
+.ms-send-items > .btn {
   display: grid;
+  justify-items: start;
   gap: 2px;
   overflow-wrap: anywhere;
-  padding: var(--gap-2) var(--gap-3);
-  border: 0;
-  border-radius: var(--radius-control, 12px);
-  background: transparent;
-  color: var(--text);
-  font: inherit;
   text-align: start;
-}
-
-.ms-send-item:active:not(:disabled) {
-  background: var(--subtle);
-}
-
-.ms-send-item:disabled {
-  color: var(--faint);
 }
 
 .ms-send-item-name {
@@ -648,8 +597,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .ms-attach-panel,
-  .ms-send-panel,
   .ms-tray {
     animation-name: ms-fade;
   }
