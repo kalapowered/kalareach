@@ -45,9 +45,9 @@ else, and these checks hold every step of that:
     `--exact`, and no `continue-on-error`. The check reads the step's lines and runs nothing. A step
     taken out of the workflow, or a line of it changed, is refused.
 
-The program is read and never run: a release program is not started by a check, and three of the four
-targets cannot run on a runner's neighbour. Only Python's standard library is used and nothing is
-started. `self-test` plants every file it reads in a temporary folder of its own, starts nothing but
+The program is read and never run: a program whose address makes no place to read from reads nothing
+and says nothing, so a run of it would show nothing. Only Python's standard library is used and nothing
+is started. `self-test` plants every file it reads in a temporary folder of its own, starts nothing but
 this program, and writes nowhere else; it puts each check through what it must refuse, and given the
 name of one case it runs that case alone.
 """
