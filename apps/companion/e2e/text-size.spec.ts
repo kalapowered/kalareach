@@ -373,11 +373,21 @@ test.describe('at the largest text size on a screen 320 points wide', () => {
     ]
   ]
 
-  for (const surface of ['ios', 'android'] as const) {
+  // The reach of every control holds at the ordinary size and at 150 per cent, where the room exists, as
+  // well as at the largest size, where it is cut down.
+  for (const { surface, size, ratio } of (['ios', 'android'] as const).flatMap((surface) =>
+    (
+      [
+        ['the ordinary text size', 1],
+        ['150 per cent text', 1.5],
+        ['the largest text size', LARGEST]
+      ] as const
+    ).map(([size, ratio]) => ({ surface, size, ratio }))
+  )) {
     for (const [name, address, open, feature] of SCREENS) {
-      test(`keeps ${name} whole and every control on it reachable on ${surface}`, async ({ page }) => {
+      test(`keeps ${name} whole and every control on it reachable on ${surface} at ${size}`, async ({ page }) => {
         if (feature !== undefined) needs(feature)
-        await withSystemTextScale(page, LARGEST)
+        await withSystemTextScale(page, ratio)
         await page.setViewportSize({ width: 320, height: 720 })
         await page.goto(`/harness.html?surface=${surface}${address}`)
         await expect(page.locator('.m-shell')).toBeVisible()
