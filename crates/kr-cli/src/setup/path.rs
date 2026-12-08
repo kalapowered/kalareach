@@ -764,10 +764,7 @@ fn lock(profile: &Profile, file: &File) -> Result<(), Shown> {
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use super::{
-        Appended, Open, Profile, Syntax, append_whole, directory_of, line, line_words, open_with,
-        read_bounded,
-    };
+    use super::{Appended, Open, Profile, Syntax, append_whole, open_with, read_bounded};
 
     #[test]
     fn a_path_that_walks_out_makes_no_folder() {
@@ -891,7 +888,9 @@ mod tests {
         assert_eq!(kept, "export A=1\n0123456export B=2\n");
         let words = failure.to_string();
         assert!(words.contains("partial block"), "{words}");
-        assert!(words.contains("/home/someone/.zshrc"), "{words}");
+        // The words say the path with the platform's own separator, as every path is said.
+        let file = kr_client::shown::spelled(&profile().file);
+        assert!(words.contains(&file), "{words}");
         assert!(!words.contains("as it was"), "{words}");
     }
 
@@ -906,8 +905,13 @@ mod tests {
         assert_eq!(file.content, b"x\nblock\n");
     }
 
+    /// The line is for a Unix shell's start file: a directory whose name has a backslash or a colon
+    /// gets none, and no absolute Windows path is free of both, so the case is for Unix.
+    #[cfg(unix)]
     #[test]
     fn the_words_of_a_line_are_the_line() {
+        use super::{directory_of, line, line_words};
+
         let directory = Path::new("/opt/kr/bin");
         for syntax in [Syntax::Posix, Syntax::Fish] {
             let text = line(syntax, directory).expect("a line");
