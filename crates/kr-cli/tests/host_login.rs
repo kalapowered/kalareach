@@ -1397,6 +1397,12 @@ fn a_clean_chain_in_the_cases_tree_passes_and_a_link_to_an_open_folder_does_not(
     let said = format!("{why}");
     assert!(said.contains("can be written by a group"), "{said}");
     assert!(said.contains("open"), "{said}");
+    // The words give the cure as a command that names the folder.
+    let folder = fs::canonicalize(&open).expect("the folder");
+    assert!(
+        said.contains(&format!("chmod g-w {}", folder.display())),
+        "the words give chmod g-w for the folder: {said}"
+    );
     // A chain that holds a folder of another account is refused.
     if uid() != 0 {
         let other = kr_cli::writers::check(&program, top, uid() + 1, None)
