@@ -764,8 +764,12 @@ describe("the phone's actions made in one tick of the clock (KR-REQ-13.12)", () 
   })
 })
 
-describe("the phone's actions through a window made short and tall again (KR-REQ-13.12)", () => {
-  /** Makes the window `height` points high and tells the page, as a turn of the phone does. */
+describe("the phone's actions through the resize events of a turn of the phone (KR-REQ-13.12)", () => {
+  /**
+   * Makes the window `height` points high and tells the page, as a turn of the phone does. This environment lays
+   * nothing out, so the composer keeps the one form that it measures here at both heights: its form never changes.
+   * The browser cases of `e2e/phone-composer.spec.ts` cross the short form and the tall one.
+   */
   function resizeTo(height: number): void {
     Object.defineProperty(window, 'innerHeight', { configurable: true, value: height })
     act(() => {
@@ -782,7 +786,7 @@ describe("the phone's actions through a window made short and tall again (KR-REQ
       .filter((name) => name !== 'Close')
   }
 
-  it('keeps the actions of the panel in one order, and the focus on the action that has it', async () => {
+  it('keeps the actions of the panel in one order, and the focus on the action that has it, at each resize event', async () => {
     const person = userEvent.setup()
     const was = Object.getOwnPropertyDescriptor(window, 'innerHeight')
     try {
