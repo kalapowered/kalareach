@@ -435,17 +435,20 @@ pub(crate) fn write_atomically_unless(
     write_atomically_reporting(path, bytes, default_mode, superseded).map_err(|failure| {
         match failure {
             WriteFailure::System(error) => storage(error),
-            WriteFailure::Checked(error) => error,
+            WriteFailure::Checked(error) | WriteFailure::Unsynced(error) => error,
         }
     })
 }
 
-/// Why a write did not replace the file.
+/// Why a write did not finish.
 pub(crate) enum WriteFailure {
-    /// The file system refused or failed a step, and this is its own error.
+    /// The file system refused or failed a step before the replacement, and this is its own error.
     System(std::io::Error),
-    /// A check around the replacement refused, or the directory could not be made durable.
+    /// A check around the replacement refused, and the file was not replaced.
     Checked(ControllerError),
+    /// The file was replaced, and the directory that holds it could not be made durable. The path
+    /// holds the new bytes.
+    Unsynced(ControllerError),
 }
 
 /// [`write_atomically_unless`], with the file system's own error where a step of the file system
@@ -558,7 +561,7 @@ pub(crate) fn write_atomically_reporting(
     // that says it could not be written.
     sync_directory(parent, NameKind::File)
         .map(|()| true)
-        .map_err(WriteFailure::Checked)
+        .map_err(WriteFailure::Unsynced)
 }
 
 fn file_name(path: &Path) -> String {
