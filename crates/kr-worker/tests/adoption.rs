@@ -1111,8 +1111,12 @@ fn a_tie_is_resolved_to_the_package_that_remains_when_the_other_is_held_back() {
 
 /// A package of another publisher takes no program from a package that names it, while that
 /// package is admitted. Where a snapshot holds the first back, the two of the other publisher that
-/// remain are one publisher's choice, and the exact one takes the program: what a package that is
-/// missing from the store does too.
+/// remain are one publisher's choice, and the one whose rule names the installation location takes
+/// the program: what a package that is missing from the store does too. Neither rule names a
+/// distribution, so the exact confidence that `bold` declares counts for nothing: a program
+/// recognised by its name and location alone is recognised as a guess (`MatchRule::candidate`),
+/// and it is the location that `resolve` ranks among rules of one publisher through one
+/// repository.
 #[test]
 fn a_ranking_without_the_package_that_held_the_program_is_decided_among_the_others() {
     let imposter = |store: &Path, name: &str, suffix: serde_json::Value, confidence: &str| {
@@ -1141,8 +1145,10 @@ fn a_ranking_without_the_package_that_held_the_program_is_decided_among_the_othe
     setup.admit_only(2, &[1, 2]);
     assert_eq!(
         selected(&decision(&setup)).as_deref(),
-        Some(testing::admitted(&setup.packages[1]).plugin_id.to_string()).as_deref(),
-        "the first package held back, the exact rule of the one publisher left takes the program"
+        Some(testing::admitted(&setup.packages[2]).plugin_id.to_string()).as_deref(),
+        "the first package held back, the rule that names the installation location takes the \
+         program from the rule that declares itself exact: neither names a distribution, so both \
+         recognise it as a guess"
     );
 }
 
