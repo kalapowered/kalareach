@@ -121,11 +121,12 @@ const NAMED_SHELL_NEEDS_TYPING: &str = "naming the shell of a new session needs 
 /// both, and a device that may create sessions and may not type cannot make the host start a
 /// program that it names.
 ///
-/// A create that names no shell is unchanged, and so is every create at a local door: the host
-/// starts its own shell in the folder that the request names, and that shell reads the person's own
-/// start-up files. Where a start-up file of the person's runs a file of the current folder, a
-/// device that can put a file there through another right decides what runs: that is the person's
-/// own configuration, and this rule does not reach it.
+/// A create that names no shell is unchanged: the host starts its own shell in the folder that the
+/// request names, and that shell reads the person's own start-up files. Where a start-up file of
+/// the person's runs a file of the current folder, a device that can put a file there through
+/// another right decides what runs: that is the person's own configuration, and this rule does not
+/// reach it. Every create at a local door is unchanged too: a local create that names a shell still
+/// starts that program.
 ///
 /// The network door asks this before it claims the request's action identifier, so a fresh, valid
 /// create that is refused here leaves nothing behind: no claim, no reservation, no recorded

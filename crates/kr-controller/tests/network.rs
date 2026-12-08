@@ -5539,7 +5539,7 @@ async fn device_creates(
 #[cfg(unix)]
 #[ignore = "launches a worker process; run through scripts/end-to-end.sh"]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_device_that_may_not_type_cannot_make_the_host_start_a_program() {
+async fn a_device_that_may_not_type_cannot_make_the_host_start_a_program_it_names() {
     let host = Host::create();
     let owner = DeviceKeys::generate().expect("owner keys");
     let daemon = host.start(loopback(), &owner).await;

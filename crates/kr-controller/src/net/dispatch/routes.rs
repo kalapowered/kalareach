@@ -1093,8 +1093,8 @@ impl RemoteConnection {
             // because a peer went away.
             DeviceWrite::SessionCreate => {
                 // A create that names the shell its session starts is refused to a device that may
-                // not type in terminals, before it claims anything: a refused create uses no
-                // action identifier.
+                // not type in terminals in every session, before it claims anything: a refused
+                // create uses no action identifier.
                 if let Some(refusal) = crate::service::named_shell_refusal(
                     &mutation.params,
                     &rights,
