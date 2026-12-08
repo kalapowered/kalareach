@@ -301,8 +301,9 @@ fn the_login_start_seams_are_in_the_suites_kr_only(held: &[String], shipped: &[S
 }
 
 /// The seams of `kr agent hook`: the names of the variables that make its test build fail the start
-/// of the thread of its deadline and panic in its work. The test build of `kr` holds them, so that a
-/// search which finds nothing is not one that cannot find; no shipped program holds either.
+/// of the thread of its deadline, panic in its work and hold the thread that writes its answer. The
+/// test build of `kr` holds them, so that a search which finds nothing is not one that cannot find;
+/// no shipped program holds any of them.
 fn the_agent_hook_seams_are_in_the_suites_kr_only(held: &[String], shipped: &[String]) {
     let needles = [
         (
@@ -312,6 +313,10 @@ fn the_agent_hook_seams_are_in_the_suites_kr_only(held: &[String], shipped: &[St
         (
             "the variable that makes the work panic",
             "KR_TEST_HOOK_PANIC",
+        ),
+        (
+            "the variable that holds the thread that writes the answer",
+            "KR_TEST_HOOK_HOLD_WRITER",
         ),
     ];
     for program in held {
