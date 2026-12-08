@@ -1,6 +1,6 @@
 # KalaReach
 
-KalaReach lets you keep terminal sessions running on your computer and access them from your phone. Download the app on iOS and Android, and pair your phone with your computer. They’ll communicate over a relay, so when Claude Code or Codex waits for you in one of the sessions, you get a notification on your phone. KalaReach is open source, licensed under the terms of the BSD 3-Clause License.
+KalaReach allows you to keep terminal sessions running on your computer and interact with them from your phone. To use KalaReach, download and install the app on your iOS and/or Android phone(s), then pair your phone with your computer. Once paired, your phone will communicate directly with your computer when they're on the same network, and via a relay server when they're not. To use the relay, you'll need to sign your computer in to a KalaReach account. When Claude Code or Codex waits for you in one of the sessions, KalaReach will send a notification to your phone. This software is open source, licensed under the BSD 3-Clause License.
 
 ## What works today
 
@@ -39,16 +39,22 @@ On unsupported systems, the script will print an explanation and will not downlo
    settings.
 6. The start of the daemon, with no session.
 7. Start at login, on macOS and on a Linux desktop. The default is no.
-8. On Linux, start at boot, and the lingering setting that boot needs. The default is no for each.
-9. On a computer with a battery, keeping the computer awake while an agent works. The default is
-   no.
-10. Claude Code and Codex, when it finds them on the search path: it connects each one. The default
+8. On Linux, start at boot. The default is no.
+9. On Linux, the lingering setting that boot needs. The default is no.
+10. On a computer with a battery, keeping the computer awake while an agent works. The default is
+    no.
+11. Claude Code and Codex, when it finds them on the search path: it connects each one. The default
     is yes.
-11. A terminal profile for each supported terminal program that is installed. The default is no.
-12. Pairing your phone: it tells you how to get the application, waits for Enter, then runs
+12. A terminal profile for each supported terminal program that is installed. The default is no.
+13. Do you want to sign this computer in to a KalaReach account? To use the relay server, you must
+    sign in. To sign in, your computer will either open your web browser or print a web address for
+    you to open. Then you'll type in your email address on the website, and then the code you
+    receive in an email. You can choose not to sign in, but then your phone will only be able to
+    connect to your computer when they're both on the same network. The default is yes.
+14. Pairing your phone: it tells you how to get the application, waits for Enter, then runs
     `kr pair`.
 
-In all questions, pressing enter will accept the default answer. Pass `--yes` to `kr setup` to accept all default answers without asking. It will not ask any questions. It stops before the step that needs you at the keyboard. Pass `--skip <step>` to `kr setup` to skip any of the steps listed above. If a step fails, `kr setup` will still complete but will indicate failure upon exit. You can run it again at any time and it will indicate which steps have already been done. For each step it was not able to complete, it will give you the command to run to do that step yourself.
+In all questions, pressing enter will accept the default answer. Pass `--yes` to `kr setup` to accept all default answers without asking. It will not ask any questions. It exits before signing in and pairing, since those steps require user interaction. Pass `--skip <step>` to `kr setup` to skip any of the steps listed above. If a step fails, `kr setup` will still complete but will indicate failure upon exit. You can run it again at any time and it will indicate which steps have already been done. For each step it was not able to complete, it will give you the command to run to do that step yourself. [Setup](docs/host/setup.md) describes each step.
 
 ### Install from a release archive
 
@@ -121,7 +127,7 @@ If Claude Code or Codex are in your search path when you set up KalaReach, the s
 
 If a terminal is attached to the session, KalaReach will wait 20 seconds before sending the first "needs you" notification to your phone, to give you time to respond in the terminal. If you typed anything at an attached terminal in the last 120 seconds, a finished turn sends no notification. If no terminal is attached, these notifications happen immediately.
 
-Waiting agents are listed under "Needs you" on your phone, with KalaReach's description of why it needs you (eg "Claude Code needs you, session 12") and "Open terminal". The notification on a locked screen is one of six fixed sentences, and its preview is sealed to your phone. For a permission prompt, the phone opens the session's terminal, and you answer the agent's own prompt there. Allow and Deny buttons on the phone are not in this build. An agent in a KalaReach session can also ask you a question, and you answer it on your phone or in the terminal.
+Waiting agents are listed under "Needs you" on your phone, with KalaReach's description of why it needs you (eg "Claude Code needs you") and "Open terminal". The notification on a locked screen is one of six fixed sentences, and its preview is sealed to your phone. For a permission prompt, the phone opens the session's terminal, and you answer the agent's own prompt there. Allow and Deny buttons on the phone are not in this build. An agent in a KalaReach session can also ask you a question, and you answer it on your phone or in the terminal.
 
 A laptop sleeps while an agent works unless you choose otherwise. Setup asks. `kr host power`
 shows the choice and `kr host power --set mains_only` or `--set battery_too` changes it.
@@ -215,6 +221,11 @@ with that licence's text beside them.
 
 The Kala typeface, in `apps/companion/src/assets/Kala.woff` and `Kala.woff2`, is an original work
 of KalaReach contributors and is licensed under this repository's BSD 3-Clause License.
+
+The phone app's user interface uses the Lexend typeface from `apps/companion/src/assets/fonts/`,
+which is copyright 2018 by The Lexend Project Authors and licensed under the SIL Open Font License,
+Version 1.1. Its licence can be found in the `OFL.txt` file in the same directory, and also in the
+phone app's third-party notices.
 
 ## Repository layout
 
