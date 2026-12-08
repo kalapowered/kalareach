@@ -62,6 +62,7 @@ function Harness({
       onPress={() => undefined}
       typedRef={mark ?? { current: typing }}
       pressed={pressed}
+      onDropped={() => undefined}
       focusWhenGone={() => null}
     />
   )

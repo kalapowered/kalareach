@@ -16,7 +16,9 @@ import { AppProvider } from '../../src/app/state'
 import { fakeHost } from '../../src/host/fake'
 import { useCompositionGuard } from '../../src/mobile/session/composition-guard'
 import { LONG_PRESS_MS } from '../../src/mobile/session/long-press'
-import { STOP_QUIET_MS } from '../../src/mobile/session/SendControl'
+import { AttachControl } from '../../src/mobile/session/AttachControl'
+import { SendControl, createPressRecord, type Role, type SendAction } from '../../src/mobile/session/SendControl'
+import { SETTLE_MS } from '../../src/mobile/session/settle'
 import { MobileSession } from '../../src/mobile/views/MobileSession'
 import { useLifecycle } from '../../src/mobile/useLifecycle'
 
@@ -117,58 +119,69 @@ async function turns(limit: number): Promise<void> {
 
 const stopShown = () => screen.queryByTestId('composer-interrupt') !== null
 
+/** Lets the settle time of a control that has just taken the place pass, in real time. */
+async function settled(): Promise<void> {
+  await act(async () => {
+    await new Promise<void>((done) => setTimeout(done, SETTLE_MS + 50))
+  })
+}
+
+/** Lets what a press started run to its end in real time; a press that commits nothing has nothing to wait for. */
+async function quiet(): Promise<void> {
+  await act(async () => {
+    await new Promise<void>((done) => setTimeout(done, 20))
+  })
+}
+
+const NOT_STOPPED = 'Not stopped: the button had just changed. Press Stop again.'
+const NOT_SENT = 'Not sent: the button had just changed. Press Send again.'
+
 describe("the phone's Stop beside Send", () => {
-  it('ignores the second tap of a double tap, and interrupts once after the quiet time', async () => {
+  it('ignores the second tap of a double tap, says so, and interrupts once after the settle time', async () => {
     const { seen, person } = await open()
     await person.type(screen.getByLabelText('Message this session'), 'ls')
-    const send = screen.getByRole('button', { name: 'Send' })
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
 
     // The host takes the text while the turn runs, the field empties, and Stop stands in Send's place.
-    tap(send)
-    await until(stopShown)
-    const stop = screen.getByTestId('composer-interrupt')
+    tap(screen.getByRole('button', { name: 'Send' }))
+    const stop = await screen.findByTestId('composer-interrupt')
     tap(stop)
-    await turns(50)
+    await quiet()
     expect(seen.interrupted).toEqual([])
-    expect(stop).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.getByTestId('press-dropped').textContent).toBe(NOT_STOPPED)
 
-    act(() => {
-      vi.advanceTimersByTime(STOP_QUIET_MS)
-    })
-    expect(stop).not.toHaveAttribute('aria-disabled')
+    await settled()
     tap(stop)
-    await until(() => seen.interrupted.length > 0)
-    expect(seen.interrupted).toHaveLength(1)
+    await waitFor(() => {
+      expect(seen.interrupted).toHaveLength(1)
+    })
+    expect(screen.getByTestId('press-dropped').textContent).toBe('')
   })
 
-  it('ignores the click of a press that was already down when Stop took the slot', async () => {
+  it('commits nothing for a press that was already down when Stop took the slot, and says so', async () => {
     const { seen, person } = await open()
     const field = screen.getByLabelText('Message this session')
     await person.type(field, 'ls')
     const send = screen.getByRole('button', { name: 'Send' })
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
 
     // The finger goes down on Send, the field empties under it, and Stop takes the slot.
     fireEvent.pointerDown(send, FINGER)
     fireEvent.change(field, { target: { value: '' } })
-    await until(stopShown)
-    const stop = screen.getByTestId('composer-interrupt')
-    act(() => {
-      vi.advanceTimersByTime(STOP_QUIET_MS)
-    })
+    const stop = await screen.findByTestId('composer-interrupt')
+    await settled()
     fireEvent.pointerUp(stop, FINGER)
     fireEvent.click(stop, { detail: 1 })
-    await turns(50)
+    await quiet()
     expect(seen.interrupted).toEqual([])
+    expect(screen.getByTestId('press-dropped').textContent).toBe(NOT_SENT)
 
     // The next press begins on Stop and is a press on Stop.
     tap(stop)
-    await until(() => seen.interrupted.length > 0)
-    expect(seen.interrupted).toHaveLength(1)
+    await waitFor(() => {
+      expect(seen.interrupted).toHaveLength(1)
+    })
   })
 
-  it('acts on a click that has no pointer press before it, on Send and on an armed Stop', async () => {
+  it('acts on a click that has no pointer press before it, on Send and on Stop once it has settled', async () => {
     const { seen, person } = await open()
     await person.type(screen.getByLabelText('Message this session'), 'ls')
     act(() => {
@@ -179,12 +192,7 @@ describe("the phone's Stop beside Send", () => {
     })
 
     const stop = await screen.findByTestId('composer-interrupt')
-    await waitFor(
-      () => {
-        expect(stop).not.toHaveAttribute('aria-disabled')
-      },
-      { timeout: 3000 }
-    )
+    await settled()
     act(() => {
       stop.click()
     })
@@ -193,30 +201,32 @@ describe("the phone's Stop beside Send", () => {
     })
   })
 
-  it('puts the focus on the field when Stop takes the slot from under Send, so a second Enter interrupts nothing', async () => {
+  it('puts the focus on the line of the send when Stop takes the slot from under Send, so a second Enter interrupts nothing', async () => {
     const { seen, person } = await open()
-    const field = screen.getByLabelText('Message this session')
-    await person.type(field, 'ls')
+    await person.type(screen.getByLabelText('Message this session'), 'ls')
     const send = screen.getByRole('button', { name: 'Send' })
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
 
     // Enter on a focused button is a click with no pointer press.
     act(() => {
       send.focus()
     })
     fireEvent.click(send)
-    await until(stopShown)
-    expect(document.activeElement).toBe(field)
+    await waitFor(() => {
+      expect(stopShown()).toBe(true)
+    })
+    await waitFor(() => {
+      expect(document.activeElement).toBe(screen.getByTestId('send-state'))
+    })
 
     // The second Enter goes where the focus is: a button would take it as a click.
     const second = document.activeElement
     fireEvent.keyDown(second ?? document.body, { key: 'Enter' })
     if (second instanceof HTMLButtonElement) fireEvent.click(second)
-    await turns(50)
+    await quiet()
     expect(seen.interrupted).toEqual([])
   })
 
-  it('sends nothing for a press that began on Stop as the turn ends', async () => {
+  it('sends nothing for a press that began on Stop as the turn ends, and says so', async () => {
     const { host, seen } = await open()
     const stop = await screen.findByTestId('composer-interrupt')
     fireEvent.pointerDown(stop, FINGER)
@@ -235,11 +245,139 @@ describe("the phone's Stop beside Send", () => {
     const send = screen.getByRole('button', { name: 'Send' })
     fireEvent.pointerUp(send, FINGER)
     fireEvent.click(send, { detail: 1 })
-    await act(async () => {
-      await new Promise<void>((done) => setTimeout(done, 0))
-    })
+    await quiet()
     expect(seen.submitted).toEqual([])
     expect(seen.interrupted).toEqual([])
+    expect(screen.getByTestId('press-dropped').textContent).toBe(NOT_STOPPED)
+  })
+})
+
+const SECOND = { pointerId: 2, isPrimary: false, pointerType: 'touch', clientX: 0, clientY: 0 } as const
+
+interface Log {
+  readonly sent: string[]
+  readonly stopped: string[]
+  readonly pressed: string[]
+  readonly dropped: (Role | null)[]
+}
+
+const logged = (): Log => ({ sent: [], stopped: [], pressed: [], dropped: [] })
+
+function actionOf(id: string, run: () => void): SendAction {
+  return { id, testId: id, disabled: false, run }
+}
+
+/** The send control on its own, with a record of what it was asked to do. */
+function Bare({ empty, log }: { readonly empty: boolean; readonly log: Log }): ReactNode {
+  const [record] = useState(createPressRecord)
+  return (
+    <SendControl
+      sendId="send"
+      describedBy={undefined}
+      sendDisabled={false}
+      onSend={() => log.sent.push('send')}
+      fieldEmpty={empty}
+      steer={null}
+      queue={actionOf('queue', () => undefined)}
+      stop={actionOf('stop', () => log.stopped.push('stop'))}
+      target={44}
+      leaveField={() => undefined}
+      onPress={() => log.pressed.push('press')}
+      typedRef={{ current: false }}
+      pressed={record}
+      onDropped={(dropped) => log.dropped.push(dropped)}
+      focusWhenGone={() => null}
+    />
+  )
+}
+
+describe("the phone's record of a press on Send or Stop", () => {
+  /** A press begun on Send, with Stop standing in its place by the time the settle time has passed. */
+  function pressedOnSendThenStop(): { log: Log; stop: HTMLElement } {
+    vi.useFakeTimers({ toFake: ['performance'] })
+    const log = logged()
+    const view = render(<Bare empty={false} log={log} />)
+    act(() => {
+      vi.advanceTimersByTime(2000)
+    })
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Send' }), FINGER)
+    view.rerender(<Bare empty log={log} />)
+    act(() => {
+      vi.advanceTimersByTime(SETTLE_MS + 100)
+    })
+    return { log, stop: screen.getByRole('button', { name: 'Stop' }) }
+  }
+
+  it('belongs to its own pointer: another finger that lifts or cancels changes nothing', () => {
+    const { log, stop } = pressedOnSendThenStop()
+    fireEvent.pointerDown(stop, SECOND)
+    fireEvent.pointerCancel(stop, SECOND)
+    fireEvent.pointerUp(stop, FINGER)
+    fireEvent.click(stop, { detail: 1 })
+    expect(log.stopped).toEqual([])
+  })
+
+  it('ends a key press at the change of the place, so a later activation is not refused by it', () => {
+    vi.useFakeTimers({ toFake: ['performance'] })
+    const log = logged()
+    const view = render(<Bare empty={false} log={log} />)
+    act(() => {
+      vi.advanceTimersByTime(2000)
+    })
+    // Space goes down on Send, Stop takes the place, and the key's release lands on the new control.
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Send' }), { key: ' ' })
+    view.rerender(<Bare empty log={log} />)
+    const stop = screen.getByRole('button', { name: 'Stop' })
+    fireEvent.keyUp(stop, { key: ' ' })
+    act(() => {
+      vi.advanceTimersByTime(SETTLE_MS + 100)
+    })
+    fireEvent.click(stop)
+    expect(log.stopped).toEqual(['stop'])
+  })
+
+  it('takes the end of a press from its own record, whatever the click says of how it was made', () => {
+    const { log, stop } = pressedOnSendThenStop()
+    fireEvent.pointerUp(stop, FINGER)
+    fireEvent.click(stop, { detail: 0 })
+    expect(log.stopped).toEqual([])
+  })
+
+  it('leaves no record behind a click that lands beside the control, so a later activation acts', () => {
+    const { log, stop } = pressedOnSendThenStop()
+    fireEvent.pointerUp(stop, FINGER)
+    // The control was re-made under the press: the click lands on the wrapper, not on the control.
+    const wrapper = stop.closest('.ms-send')
+    if (wrapper === null) throw new Error('no wrapper')
+    fireEvent.click(wrapper, { detail: 1 })
+    fireEvent.click(stop)
+    expect(log.stopped).toEqual(['stop'])
+  })
+
+  it('takes its snapshot at a click that no pointer press came before, on every control that can take the focus', () => {
+    const log = logged()
+    const view = render(<Bare empty={false} log={log} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    fireEvent.click(screen.getByRole('button', { name: 'More ways to send' }))
+    expect(log.pressed).toHaveLength(2)
+    view.rerender(<Bare empty log={log} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
+    expect(log.pressed).toHaveLength(3)
+    cleanup()
+    const attached: string[] = []
+    render(
+      <AttachControl
+        disabled={false}
+        target={44}
+        leaveField={() => undefined}
+        onPress={() => attached.push('press')}
+        focusWhenGone={() => null}
+      >
+        {() => null}
+      </AttachControl>
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Attach a photo or file' }))
+    expect(attached).toHaveLength(1)
   })
 })
 
@@ -429,6 +567,8 @@ describe("the phone's panels behind Send and Attach", () => {
     })
     expect(seen.submitted).toEqual([])
     expect(seen.interrupted).toEqual([])
+    // A press that crossed a session says nothing in the new one.
+    expect(screen.getByTestId('press-dropped').textContent).toBe('')
   })
 
   it('puts the focus back on the control that opened the Send panel after a choice', async () => {
