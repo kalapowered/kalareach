@@ -192,6 +192,7 @@ export function MobileHosts({
           chooseHost={chooseHost}
           forgetHost={forgetHost}
           notifications={notifications}
+          showBuiltInService={false}
         />
       </div>
     )
