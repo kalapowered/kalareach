@@ -4480,7 +4480,8 @@ jobs:
       # Shard 1 of each system keeps, beside its record, the whole list of the browser tests as
       # this system makes it: every case of the configuration's two projects, with no shard. The
       # job after this one holds the shards of the system to that list. It is made before the
-      # browser run, so that a run that fails or is stopped leaves the list in the evidence. A list
+      # browser run, so that a run that fails leaves the list in the evidence; a list step that
+      # fails stops shard 1's browser run, and the check then fails with the list absent. A list
       # runs no case and serves nothing, but the configuration reads the two ports of the servers
       # that a run starts, and any value stands for them here.
       - name: Make the whole list of the browser tests
