@@ -1470,13 +1470,21 @@ export function MobileSession({
   const thinLine = (
     <>
       {presented === null || presented.state === 'direct' ? null : (
-        <span
-          className="ms-thin-line ms-thin-statement"
+        // The line is one line and cuts a long sentence; the control that it is opens the tray, which holds all of it.
+        <button
+          type="button"
+          className="ms-thin-line ms-thin-statement ms-thin-opener"
           data-testid="terminal-presentation"
           data-presentation={presented.state}
+          aria-label={`${presented.sentence} Show all of it.`}
+          aria-expanded={trayOpen}
+          aria-controls={trayOpen ? trayId : undefined}
+          onClick={() => {
+            setTrayOpen(true)
+          }}
         >
           {presented.sentence}
-        </span>
+        </button>
       )}
       {unconfirmed || notSent ? (
         <button
@@ -1848,13 +1856,16 @@ export function MobileSession({
                         <span data-testid="terminal-presentation" data-presentation="attaching">
                           {ATTACHING}
                         </span>
-                      ) : presented?.state === 'direct' ? (
-                        // Any other presentation is said on the thin line, which stands in the page whether
-                        // this tray is open or shut.
-                        <span data-testid="terminal-presentation" data-presentation={presented.state}>
+                      ) : presented === null ? null : (
+                        // Every presentation is said here whole and wrapped; the thin line, which stands in the page
+                        // whether this tray is open or shut, says any other than a direct one on one line that may cut.
+                        <span
+                          data-testid={presented.state === 'direct' ? 'terminal-presentation' : 'terminal-presentation-whole'}
+                          data-presentation={presented.state}
+                        >
                           {presented.sentence}
                         </span>
-                      ) : null}
+                      )}
                     </p>
                   </div>
                 </div>
