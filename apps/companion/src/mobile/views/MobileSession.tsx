@@ -148,7 +148,7 @@ import { AttachControl } from '../session/AttachControl'
 import { BannerStack } from '../session/BannerStack'
 import { useCompositionGuard } from '../session/composition-guard'
 import { fitField } from '../session/field-fit'
-import { SendControl, createPressRecord, type SendAction } from '../session/SendControl'
+import { SendControl, createPressRecord, type Role, type SendAction } from '../session/SendControl'
 import { tapKey } from '../session/key-send'
 import { TerminalDock } from '../session/TerminalDock'
 import '../session/session.css'
@@ -194,6 +194,12 @@ const NO_IMAGES: ReadonlyMap<string, string> = new Map()
 
 /** What a submission of an interrupt is called where it is listed: it carries no text of its own. */
 const INTERRUPT_LABEL = 'Interrupt the turn'
+
+/** What the line of the send's state says of a press on Send or Stop that the button's change dropped. */
+const DROPPED_WORDS: Readonly<Record<Role, string>> = {
+  send: 'Not sent: the button had just changed. Press Send again.',
+  stop: 'Not stopped: the button had just changed. Press Stop again.'
+}
 
 /** Actions made so far by this window, which keeps two apart even if the random source repeats itself. */
 let actionsMade = 0
@@ -321,6 +327,9 @@ export function MobileSession({
   // controls: a press that began in an earlier mount (another session shown under the finger) commits
   // nothing in the present one.
   const [sendPress] = useState(createPressRecord)
+  // Which press on Send or Stop was dropped, so that the line of the send's state says so. The control
+  // clears it at the next press on it and at the next change of its slot.
+  const [dropped, setDropped] = useState<Role | null>(null)
   const [fit, setFit] = useState<{ readonly lines: number } | null>(null)
   const sessionRef = useRef<HTMLDivElement | null>(null)
   // Where the focus goes as one of the composer's sheets closes when the control that opened it has
@@ -2025,11 +2034,20 @@ export function MobileSession({
                   onPress={guard.pressed}
                   typedRef={typedHere}
                   pressed={sendPress}
+                  onDropped={setDropped}
                   focusWhenGone={focusAfterSheet}
                 />
                 </div>
               </div>
               {lastState}
+              {/* Always drawn, so a screen reader that watches it hears the words once, when they arrive. */}
+              <p
+                className={dropped === null ? 'visually-hidden' : 'ms-state'}
+                role="status"
+                data-testid="press-dropped"
+              >
+                {dropped === null ? null : DROPPED_WORDS[dropped]}
+              </p>
             </>
           ) : null}
         </div>

@@ -57,6 +57,8 @@ export function AttachControl({
         style={{ minBlockSize: target, minInlineSize: target }}
         onPointerDown={onPress}
         onClick={() => {
+          // A click that no press came before (a reader's) takes its snapshot here, before the focus leaves.
+          onPress()
           leaveField()
           setOpen(true)
         }}
