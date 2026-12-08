@@ -473,7 +473,12 @@ A release is taken in only whole and checked:
   but a file or a directory, whose path is absolute or climbs out of the top directory, or that
   repeats a file. A file is written whole: an archiver that leaves the holes of a sparse file out,
   in GNU's form or in the POSIX form that carries `GNU.sparse` keys, writes an archive this host
-  does not take. An archive that is not a regular file, a pipe among them, is refused at once.
+  does not take. An archive that is not a regular file, a pipe among them, is refused at once. The
+  reader also refuses a size field that is not spaces, octal digits and then spaces or NUL bytes,
+  and a file whose name ends with a slash. It reads an extended header by its records' lengths and
+  refuses a key that begins with a blank or holds a NUL byte, a second `path`, a `path` in a global
+  header, a long name and an extended header's `path` for one entry, and the keys `size`,
+  `SCHILY.realsize` and `SUN.holesdata`. A release's archive has none of these forms.
 - The manifest is signed by a threshold of the release keys the update channel's root names for
   its targets role. The root the host trusts is the newest of the one the current release carries,
   at `share/update-root.json`, the one `install.json` recorded when the host last switched to
