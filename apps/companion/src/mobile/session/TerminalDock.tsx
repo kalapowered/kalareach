@@ -14,7 +14,7 @@
  * not resize the terminal and tell the host a new size.
  */
 
-import { useEffect, useRef, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, type ReactNode } from 'react'
 
 import { AccessoryRow } from '../components/keys'
 import { MORE_KEYS, ROW_KEYS, type AccessoryKey, type Latch } from '../model/accessory'
@@ -69,6 +69,49 @@ export function TerminalDock({
 }): ReactNode {
   const labelId = `${control.id}-label`
   const more = useRef<HTMLButtonElement | null>(null)
+  const dock = useRef<HTMLDivElement | null>(null)
+
+  // The tray rises from the dock and lies whole in the window: its greatest height is the smaller of its own limit and
+  // the room above the dock, from the top of what a person sees (the window, or the box that clips the page) down to
+  // the dock. The room is written for the style sheet (`--tray-room`) and is read again as that room changes.
+  useLayoutEffect(() => {
+    const element = dock.current
+    if (!trayOpen || element === null) return undefined
+    let written = ''
+    const measure = () => {
+      const box = element.getBoundingClientRect()
+      if (box.width === 0 && box.height === 0) {
+        // No layout (a page that is not drawn): the style sheet's own limit stands.
+        element.style.removeProperty('--tray-room')
+        written = ''
+        return
+      }
+      let top = 0
+      for (let around = element.parentElement; around !== null; around = around.parentElement) {
+        const style = getComputedStyle(around)
+        if (style.overflowY === 'visible' && style.overflowX === 'visible') continue
+        top = Math.max(top, around.getBoundingClientRect().top)
+      }
+      const room = `${String(Math.max(0, Math.floor(box.top - top)))}px`
+      if (room === written) return
+      written = room
+      element.style.setProperty('--tray-room', room)
+    }
+    measure()
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
+    observer?.observe(element)
+    if (element.parentElement !== null) observer?.observe(element.parentElement)
+    window.addEventListener('resize', measure)
+    window.visualViewport?.addEventListener('resize', measure)
+    document.addEventListener('scroll', measure, { capture: true, passive: true })
+    return () => {
+      observer?.disconnect()
+      window.removeEventListener('resize', measure)
+      window.visualViewport?.removeEventListener('resize', measure)
+      document.removeEventListener('scroll', measure, { capture: true })
+      element.style.removeProperty('--tray-room')
+    }
+  }, [trayOpen])
 
   // Escape closes the tray and gives the focus back to the control that opened it.
   useEffect(() => {
@@ -85,7 +128,7 @@ export function TerminalDock({
   }, [trayOpen, onTray])
 
   return (
-    <div className="ms-dock" data-held={control.held ? '' : undefined}>
+    <div ref={dock} className="ms-dock" data-held={control.held ? '' : undefined}>
       {/* Mounted before it has words, so a screen reader that watches it hears them when they come. */}
       <p className="ms-thin" role="status">
         {thin}

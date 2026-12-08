@@ -2000,6 +2000,7 @@ test.describe('how the host presents a raw view', () => {
       })
       console.log(`TRAY ${test.info().project.name}, ${String(width)}x${String(height)}, ${size.percent}: ${held.numbers}, together ${String(held.together)}, unreached ${JSON.stringify(held.unreached)}`)
       expect(held.cut, 'elements of the tray that cut or hold the sentence on one line').toEqual([])
+      expect(held.trayInWindow, `the tray lies whole in the window: ${held.numbers}`).toBe(true)
       expect(held.unreached, `lines of the sentence that the tray's scroll does not bring into the tray and the window (of ${String(held.lines)}): ${held.numbers}`).toEqual([])
       expect(held.together, `a sentence that is not taller than the tray lies whole in it in one view: ${held.numbers}`).not.toBe(false)
       if (width === 320 && size.percent === '312%') {

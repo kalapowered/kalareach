@@ -351,6 +351,43 @@ describe('the keys of the row, on their own', () => {
     expect(taps).toEqual([])
   })
 
+  it('give an open tray the room above the dock for its greatest height, and take it away as the tray shuts', () => {
+    const props = {
+      surface: 'ios',
+      latch: NO_LATCH,
+      keysOff: false,
+      onKey: () => undefined,
+      control,
+      stop: null,
+      thin: null,
+      trayId: 'tray',
+      onTray: () => undefined,
+      tray: null
+    } as const
+    const shown = render(<TerminalDock {...props} trayOpen={true} />)
+    const element = shown.container.querySelector<HTMLElement>('.ms-dock')
+    if (element === null) throw new Error('the dock is not in the page')
+    // jsdom lays nothing out: the dock's box is given by hand, 300 px below the top of the window.
+    vi.spyOn(element, 'getBoundingClientRect').mockImplementation(() => ({
+      x: 0,
+      y: 300,
+      top: 300,
+      bottom: 400,
+      left: 0,
+      right: 320,
+      width: 320,
+      height: 100,
+      toJSON: () => ({})
+    }))
+    expect(element.style.getPropertyValue('--tray-room'), 'no room is written for a page that is not laid out').toBe('')
+    act(() => {
+      window.dispatchEvent(new Event('resize'))
+    })
+    expect(element.style.getPropertyValue('--tray-room')).toBe('300px')
+    shown.rerender(<TerminalDock {...props} trayOpen={false} />)
+    expect(element.style.getPropertyValue('--tray-room')).toBe('')
+  })
+
   it('call the key handler once for a press while this device holds the control', async () => {
     const person = userEvent.setup()
     const { taps } = dock(false)
