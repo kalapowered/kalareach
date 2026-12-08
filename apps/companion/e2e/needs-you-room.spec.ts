@@ -578,6 +578,48 @@ test('an answer that the stuck sentence covers: a press with no pointer brings i
   expect(await sent(page), 'nothing was sent').toBe(0)
 })
 
+// The sentence stands in its place below the room, and the allowing answer is out of view: a press with no
+// pointer scrolls the set in under the sentence once, and the sheet does not say to turn the phone.
+test('an answer out of view with the sheet at its start and the sentence in its place: a press with no pointer brings the set into the room below the sentence, and the sheet does not say to turn the phone', async ({
+  page
+}) => {
+  await withSystemTextScale(page, LARGEST)
+  await openSheet(page, { width: 320, height: 568 }, APPROVAL)
+  await recordAnswers(page)
+  await scrollSheet(page, 'start')
+  await page.waitForTimeout(AFTER_THE_TIME)
+  const allow = page.locator('.approval-pair [data-option]').last()
+  const reading = () =>
+    allow.evaluate((element) => {
+      const at = element.getBoundingClientRect()
+      const sentence = document.querySelector('[data-testid="approval-authority"]')
+      const grip = document.querySelector('.sheet-grip')
+      if (sentence === null || grip === null) throw new Error('the sheet is not drawn')
+      const hit = document.elementFromPoint((at.left + at.right) / 2, (at.top + at.bottom) / 2)
+      return {
+        found: hit !== null && element.contains(hit),
+        belowTheSentence: at.top >= sentence.getBoundingClientRect().bottom - 1,
+        sentenceStuck: sentence.getBoundingClientRect().top <= grip.getBoundingClientRect().bottom + 1
+      }
+    })
+  expect(await reading(), 'at the start the answer is out of view and the sentence is not stuck').toMatchObject({
+    found: false,
+    sentenceStuck: false
+  })
+  await allow.evaluate((element) => (element as HTMLElement).click())
+  await expect(refusedLine(page), 'the refused press says so').toBeVisible()
+  expect(await refusedLine(page).innerText(), 'a scroll brings the set in, so the sheet does not say to turn the phone').not.toMatch(
+    /Turn the phone upright/
+  )
+  expect(await refusedLine(page).innerText(), 'the line says that the answers show in full').toMatch(/now show in full/)
+  expect(await reading(), 'the answer is then below the sentence, and a finger finds it').toMatchObject({
+    found: true,
+    belowTheSentence: true
+  })
+  expect(await whole(page), 'the set is whole in the room').toMatchObject({ allow: true, refuse: true, sentence: true })
+  expect(await sent(page), 'nothing was sent').toBe(0)
+})
+
 test("a computer named by 63 characters at 320 by 568 and the largest text: one scroll reaches the head's last word and the request's first line, and the allowing answer sends one", async ({
   page
 }) => {
