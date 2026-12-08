@@ -849,10 +849,10 @@ test('the message stays clear of the composer and of Send when the place scrolls
   await openSessionConversation(page, 'ios', SCREENS[1], 1)
   await fillTooLong(page)
   await raiseOnSession(page)
-  // The keyboard comes with nothing in the composer focused, so the page does not scroll the place to a field.
-  await page.evaluate(() => {
-    if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
-  })
+  // A keyboard stands only while a text field has the focus, so the field takes it. The page may scroll the place
+  // to the field as the keyboard comes; the place is then brought back to its top, as a person scrolls it, so
+  // that the reading starts where the place rests before any scroll of the case's own.
+  await page.getByLabel('Message this session').focus()
   await keyboard(page, TALL_KEYBOARD)
   await expect
     .poll(async () => (await readScrolled(page)).room, {
@@ -860,6 +860,13 @@ test('the message stays clear of the composer and of Send when the place scrolls
       timeout: PRESENTATION_DEADLINE
     })
     .toBeGreaterThanOrEqual(LEAST_SCROLL)
+  await page.evaluate(() => {
+    const place = document.querySelector<HTMLElement>('.m-main')
+    if (place === null) throw new Error('the place is not drawn')
+    place.scrollTop = 0
+  })
+  await settle(page)
+  await holdMessage(page)
   // The reach that the message rests above is the composer's: the difference of the two is read until it is none.
   await expect
     .poll(
@@ -917,6 +924,34 @@ test('the message stays clear of the composer and of Send when the place scrolls
       timeout: PRESENTATION_DEADLINE
     })
     .toBe(1)
+})
+
+/** What a software keyboard covers on a screen 390 by 844: the session still fits the room above it. */
+const SHORT_KEYBOARD = 336
+
+/**
+ * Where the keyboard leaves the session its room, the place has nothing to scroll, and the message that stands
+ * lies clear of the composer all the same.
+ */
+test('the message stays clear of the composer when the place has no scroll room under a keyboard', async ({ page }) => {
+  await openSessionConversation(page, 'ios', SCREENS[0], 1)
+  await fillTooLong(page)
+  await raiseOnSession(page)
+  await page.getByLabel('Message this session').focus()
+  await keyboard(page, SHORT_KEYBOARD)
+  await expect
+    .poll(() => page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--keyboard').trim()), {
+      message: 'the page measures the keyboard',
+      timeout: PRESENTATION_DEADLINE
+    })
+    .toBe(`${String(SHORT_KEYBOARD)}px`)
+  await settle(page)
+  await holdMessage(page)
+  const reading = await readScrolled(page)
+  expect(reading.room, 'the place has no room to scroll').toBe(0)
+  expect(reading.toast.bottom, "the message's foot against the top of the composer, in pixels").toBeLessThanOrEqual(
+    reading.composer.top + 0.5
+  )
 })
 
 test('with no composer drawn the message on the session rests above the tab bar', async ({ page }) => {
