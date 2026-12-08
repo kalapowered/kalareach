@@ -135,6 +135,14 @@ pub fn installed(result: &AgentToolsInstallResult) -> Document {
                 .collect::<Vec<_>>(),
         )
         .with(
+            "next_steps",
+            result
+                .next_steps
+                .iter()
+                .map(|step| asked_path(step))
+                .collect::<Vec<_>>(),
+        )
+        .with(
             "operations",
             result
                 .manifest
@@ -236,6 +244,15 @@ pub fn install_lines(result: &AgentToolsInstallResult) -> Vec<Line> {
         lines.push(stdout_line!(
             "this installation is not finished while anything above is unresolved"
         ));
+    }
+    // What only the person can do next. The installation is finished without it.
+    match result.next_steps.len() {
+        0 => {}
+        1 => lines.push(stdout_line!("One step is yours:")),
+        count => lines.push(stdout_line!("{} steps are yours:", count)),
+    }
+    for step in &result.next_steps {
+        lines.push(stdout_line!("  {}", asked_path(step)));
     }
     lines
 }
@@ -435,6 +452,7 @@ mod tests {
             "skill_version",
             "entry_point[]",
             "unresolved[]",
+            "next_steps[]",
             "operations[].path",
             "operations[].entry",
             "files[].path",
@@ -446,6 +464,36 @@ mod tests {
                 "{asked} shows what was asked for: {shown:?}"
             );
         }
+    }
+
+    /// A step that is the person's does not make the installation unfinished: the document says
+    /// finished and the lines name the step under words that say it is the person's; a line the
+    /// installation could not resolve still ends it as not finished.
+    #[test]
+    fn a_step_that_is_the_persons_does_not_leave_an_installation_unfinished() {
+        let mut result = planted::<AgentToolsInstallResult>()
+            .into_iter()
+            .next()
+            .expect("a planted result");
+        result.unresolved = Vec::new();
+        result.next_steps = vec!["trust the hooks".to_owned()];
+        let said = |result: &AgentToolsInstallResult| {
+            install_lines(result)
+                .iter()
+                .map(|line| line.text().to_owned())
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let text = said(&result);
+        assert!(text.contains("One step is yours:"), "{text}");
+        assert!(text.contains("trust the hooks"), "{text}");
+        assert!(!text.contains("not finished"), "{text}");
+        assert_eq!(installed(&result).json()["finished"], true);
+        result.unresolved = vec!["a hook was refused".to_owned()];
+        let text = said(&result);
+        assert!(text.contains("not finished"), "{text}");
+        assert!(text.contains("One step is yours:"), "{text}");
+        assert_eq!(installed(&result).json()["finished"], false);
     }
 
     #[test]
