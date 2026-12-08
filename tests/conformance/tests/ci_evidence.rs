@@ -13,10 +13,10 @@
 //! line by line, which holds its layout (jobs at two spaces, steps at six, a trigger or a key on a
 //! line of its own, no comment after a compared value, though a comment after a job's name is read
 //! as that job's header): a reformatting fails it loudly. What it does not read is what a step's
-//! command does, except for the one step that runs the release tree's ignored cases, whose keys and
-//! command block the case for the shell-packages job holds whole: any other step that swallows its
-//! failure (`|| true`), runs no test (`--no-run`), leaves early or changes the shell it runs in is
-//! not looked for.
+//! command does, except for the step that runs the release tree's ignored cases and the two steps
+//! of the browser shards' check, whose keys and command blocks their cases hold whole: any other
+//! step that swallows its failure (`|| true`), runs no test (`--no-run`), leaves early or changes
+//! the shell it runs in is not looked for.
 
 #![cfg(unix)]
 
@@ -1261,10 +1261,13 @@ fn each_class_of_test_has_a_job_that_runs_its_tool_on_a_runner_that_has_it() {
 /// KR-REQ-21.01, the browser tests in shards: the job that holds the four shards of each system to
 /// the whole list is part of the gate and never reads as skipped where the shards ran. It waits
 /// for the shard job, it runs whenever the run is not cancelled (a failed, skipped or cancelled
-/// leg of the shard job does not skip it), it takes the systems that the shards take and reads the
-/// records of each on the Linux runner, it has a limit of its own, it holds the shards to the
-/// whole list for the number of shards that the shard job divides by, both of its steps that do so
-/// are switched on, and its last step fails it when a leg of the shard job did not succeed.
+/// leg of the shard job does not skip it), it takes the systems that the shards take, with no leg
+/// taken out of its matrix or added to it, and reads the records of each on the Linux runner, it
+/// has a limit of its own, it downloads the artifacts of its own system's shards into the
+/// directory that the check reads, under the prefix of the names that the shards upload, it holds
+/// the shards to the whole list for the number of shards that the shard job divides by, and both
+/// of its steps that do so (the check and the last step) are switched on and hold their commands
+/// whole, the last step failing the job when a leg of the shard job did not succeed.
 #[test]
 fn the_check_of_the_browser_shards_runs_unless_the_run_is_cancelled_and_fails_with_a_leg_that_did_not_succeed()
  {
@@ -1314,19 +1317,87 @@ fn the_check_of_the_browser_shards_runs_unless_the_run_is_cancelled_and_fails_wi
             "the browser run is not given its shard of four"
         );
     }
-    for step in steps_running(&check, "python3 -I -B scripts/check-e2e-shards.py check") {
+    // No leg of the matrix is taken out or added to: the legs are the shard job's systems.
+    for key in ["exclude", "include"] {
+        assert!(
+            !head
+                .lines()
+                .filter_map(key_value)
+                .any(|(_, name, _)| name == key),
+            "the check of the shards has `{key}` in its strategy, which takes a leg out of its matrix or adds one"
+        );
+    }
+    // The leg's system is the one whose shards it downloads and reads: the artifacts' pattern, the
+    // check's prefix and the names that the shards upload under all stand on the leg's own `os`,
+    // and the directory that the artifacts go into is the one the check reads.
+    let downloads = steps_holding(&check, "actions/download-artifact@");
+    assert_eq!(
+        downloads.len(),
+        1,
+        "the check of the shards does not download the shards' artifacts in one step"
+    );
+    let download = &downloads[0];
+    assert!(
+        !is_disabled(download),
+        "the step that downloads the shards' artifacts is disabled or lets its failure pass"
+    );
+    assert_eq!(
+        step_condition(download),
+        Some(compact("${{ !cancelled() }}")),
+        "the step that downloads the shards' artifacts does not run whenever the run is not cancelled"
+    );
+    let pattern = value_at(download, 10, "pattern")
+        .expect("the step that downloads the shards' artifacts names a pattern");
+    let directory = value_at(download, 10, "path")
+        .expect("the step that downloads the shards' artifacts names a path");
+    let stem = pattern
+        .strip_suffix('*')
+        .expect("the pattern of the shards' artifacts ends in the shard's number and attempt");
+    assert_eq!(
+        stem, "companion-e2e-evidence-${{ matrix.os }}-",
+        "the check of the shards does not download the artifacts of its own system's shards"
+    );
+    let uploaded = format!("{stem}${{{{ matrix.shard }}}}-${{{{ github.run_attempt }}}}");
+    for upload in steps_holding(&shards, "actions/upload-artifact@") {
+        assert_eq!(
+            value_at(&upload, 10, "name"),
+            Some(uploaded.clone()),
+            "a shard keeps its evidence under a name that the check does not read"
+        );
+    }
+    // The check's command, whole: a line before it that ends the step, or text after it that
+    // swallows its failure, is another command.
+    let checking = steps_running(&check, "python3 -I -B scripts/check-e2e-shards.py check");
+    assert_eq!(
+        checking.len(),
+        1,
+        "the check of the shards has not one step that holds the shards to the whole list"
+    );
+    let command = vec![
+        "python3 -I -B scripts/check-e2e-shards.py check \\".to_owned(),
+        format!("--directory {directory} \\"),
+        format!("--prefix \"{stem}\" \\"),
+        "--shards 4".to_owned(),
+    ];
+    for step in checking {
         assert!(
             !is_disabled(&step),
             "the step that holds the shards to the whole list is disabled or lets its failure pass"
-        );
-        assert!(
-            step.contains("--shards 4"),
-            "the check of the shards does not divide by four"
         );
         assert_eq!(
             step_condition(&step),
             Some(compact("${{ !cancelled() }}")),
             "the check of the shards does not run whenever the run is not cancelled"
+        );
+        assert_eq!(
+            value_at(&step, 8, "shell"),
+            None,
+            "the step that holds the shards to the whole list names a shell, which can drop its failure"
+        );
+        assert_eq!(
+            run_lines(&step),
+            command,
+            "the command that holds the shards to the whole list is not the check over the downloaded artifacts, for the system's prefix and four shards, alone"
         );
     }
     let last = steps_of(&check)
@@ -1343,9 +1414,18 @@ fn the_check_of_the_browser_shards_runs_unless_the_run_is_cancelled_and_fails_wi
         )),
         "the last step of the check of the shards does not fail it where a shard did not succeed"
     );
-    assert!(
-        last.lines().any(|line| line.trim() == "exit 1"),
-        "the last step of the check of the shards does not fail"
+    assert_eq!(
+        value_at(&last, 8, "shell"),
+        None,
+        "the last step of the check of the shards names a shell, which can drop its failure"
+    );
+    assert_eq!(
+        run_lines(&last),
+        [
+            "echo \"::error::the shards of the browser tests ended with ${{ needs.companion-e2e.result }}\"",
+            "exit 1",
+        ],
+        "the last step of the check of the shards does not say so and fail, as its two lines"
     );
 }
 
