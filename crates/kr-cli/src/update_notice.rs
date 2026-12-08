@@ -870,36 +870,58 @@ mod tests {
         }
     }
 
-    /// KR-REQ-26.09: of several commands that run at once, one asks for the day's read.
+    /// KR-REQ-26.09: of several commands that run at once, one asks for the day's read. The pointer's
+    /// answer is held until the three commands that make no request have ended, so that none of
+    /// them holds the record's lock when the answer is written: a command that finds the lock held
+    /// leaves an answer unwritten, and the case does not depend on which one gets there first.
     #[test]
     fn commands_at_once_make_one_request() {
         let standin = Standin::start();
         let places = served(&standin, 5);
+        let gate = standin.hold("/tester/latest.json");
         let (_temp, paths) = host(|_| {});
         told(&paths);
 
         // The four runs start together when the flag is set; none waits for it longer than the bound.
+        // Each says on the channel that it has ended.
         let go = Arc::new(AtomicBool::new(false));
+        let (ended, ends) = std::sync::mpsc::channel();
         let runs: Vec<_> = (0..4)
             .map(|_| {
-                let (paths, places, go) = (paths.clone(), places.clone(), Arc::clone(&go));
+                let (paths, places, go, ended) = (
+                    paths.clone(),
+                    places.clone(),
+                    Arc::clone(&go),
+                    ended.clone(),
+                );
                 std::thread::spawn(move || {
                     let waiting = Instant::now();
                     while !go.load(Ordering::SeqCst) && waiting.elapsed() < Duration::from_secs(5) {
                         std::thread::sleep(Duration::from_millis(1));
                     }
-                    after(
+                    let said = after(
                         &paths,
                         &places,
                         &at_a_terminal(10_000),
                         Instant::now(),
                         &|| standing(1),
                     )
-                    .len()
+                    .len();
+                    let _ = ended.send(());
+                    said
                 })
             })
             .collect();
+        drop(ended);
         go.store(true, Ordering::SeqCst);
+        // The three that make no request end at once; the fourth waits for the held answer. The
+        // answer is let go when three have ended, or when no more end inside the bound, so that no
+        // run waits for it past its own limit.
+        let mut ended_without_a_request = 0;
+        while ended_without_a_request < 3 && ends.recv_timeout(Duration::from_secs(5)).is_ok() {
+            ended_without_a_request += 1;
+        }
+        gate.store(true, Ordering::SeqCst);
         let said: Vec<usize> = runs
             .into_iter()
             .map(|run| {
@@ -908,11 +930,16 @@ mod tests {
                     .expect("a run")
             })
             .collect();
+        let requests = standin.requests();
         assert_eq!(
-            standin.requests().len(),
+            requests.len(),
             1,
-            "four commands at once: {:?}",
-            standin.requests()
+            "four commands at once made {} requests: {requests:?}",
+            requests.len()
+        );
+        assert_eq!(
+            ended_without_a_request, 3,
+            "three of the four commands end before the answer comes"
         );
         assert_eq!(said.len(), 4);
         let last = last_read(&paths).expect("the record");
