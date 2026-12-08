@@ -19,6 +19,7 @@ use kr_plugin_sdk::version::PackageVersion;
 
 use crate::db::Records;
 use crate::error::{CatalogueError, CatalogueResult};
+use crate::install::Installation;
 use crate::repository::EnrolmentKey;
 use crate::seed::{Permitted, SEEDED, SeedTrust, root_role};
 use crate::trust::Met;
@@ -191,27 +192,7 @@ impl TesterPin {
     /// Returns what differs from the pin.
     pub fn check(&self, entry: &IndexEntry) -> Result<(), PinRefusal> {
         let plugin_id = entry.plugin_id.clone();
-        let Some(pinned) = self
-            .packages
-            .iter()
-            .find(|pinned| pinned.plugin_id == entry.plugin_id)
-        else {
-            return Err(PinRefusal::NotPinned { plugin_id });
-        };
-        if pinned.version != entry.version {
-            return Err(PinRefusal::Version {
-                plugin_id,
-                found: entry.version.clone(),
-                pinned: pinned.version.clone(),
-            });
-        }
-        if pinned.manifest_digest != entry.manifest_digest {
-            return Err(PinRefusal::Digest {
-                plugin_id,
-                found: entry.manifest_digest,
-                pinned: pinned.manifest_digest,
-            });
-        }
+        let pinned = self.named(&entry.plugin_id, &entry.version, entry.manifest_digest)?;
         if pinned
             .builds
             .iter()
@@ -228,6 +209,59 @@ impl TesterPin {
             return Err(PinRefusal::BuildUnpinned { plugin_id });
         }
         Ok(())
+    }
+
+    /// Checks a release that no entry of the current generation describes: an installation whose
+    /// identity may be the pinned one, but whose build records the generation no longer carries.
+    /// What the pin requires of its records cannot be shown, so it refuses.
+    ///
+    /// # Errors
+    ///
+    /// Returns what differs from the pin, and [`PinRefusal::BuildAbsent`] where the identity is the
+    /// pinned one.
+    pub fn check_without_entry(
+        &self,
+        plugin_id: &PluginId,
+        version: &PackageVersion,
+        manifest_digest: PayloadDigest,
+    ) -> Result<(), PinRefusal> {
+        self.named(plugin_id, version, manifest_digest)?;
+        Err(PinRefusal::BuildAbsent {
+            plugin_id: plugin_id.clone(),
+        })
+    }
+
+    /// The pinned package of this identifier, version and manifest digest, or what differs.
+    fn named(
+        &self,
+        plugin_id: &PluginId,
+        version: &PackageVersion,
+        manifest_digest: PayloadDigest,
+    ) -> Result<&PinnedPackage, PinRefusal> {
+        let Some(pinned) = self
+            .packages
+            .iter()
+            .find(|pinned| &pinned.plugin_id == plugin_id)
+        else {
+            return Err(PinRefusal::NotPinned {
+                plugin_id: plugin_id.clone(),
+            });
+        };
+        if &pinned.version != version {
+            return Err(PinRefusal::Version {
+                plugin_id: plugin_id.clone(),
+                found: version.clone(),
+                pinned: pinned.version.clone(),
+            });
+        }
+        if pinned.manifest_digest != manifest_digest {
+            return Err(PinRefusal::Digest {
+                plugin_id: plugin_id.clone(),
+                found: manifest_digest,
+                pinned: pinned.manifest_digest,
+            });
+        }
+        Ok(pinned)
     }
 }
 
@@ -362,6 +396,69 @@ pub(crate) fn refuse(
     }
     Ok(())
 }
+
+/// Why a release of an enrolment this build honours is not the one its pin holds, for an
+/// installation that came through the tester catalogue; nothing else is held to the pin. `entry` is
+/// the current generation's entry for the release, `None` where the generation no longer carries
+/// it, as after a cut that changed the package's version.
+///
+/// # Errors
+///
+/// Returns [`CatalogueError::StorageUnavailable`] when the records cannot be read.
+pub(crate) fn unpinned(
+    trust: &SeedTrust,
+    records: &Records<'_>,
+    installation: &Installation,
+    entry: Option<&IndexEntry>,
+) -> CatalogueResult<Option<PinRefusal>> {
+    let Some(set) = trust.tester() else {
+        return Ok(None);
+    };
+    if origin(records, &installation.enrolment)? != Origin::Tester {
+        return Ok(None);
+    }
+    Ok(match entry {
+        Some(entry) => set.pin().check(entry).err(),
+        None => set
+            .pin()
+            .check_without_entry(
+                &installation.plugin_id,
+                &installation.version,
+                installation.package_digest,
+            )
+            .err(),
+    })
+}
+
+/// Refuses an install of a release of the tester catalogue that is not the one the build's pin
+/// holds. An enrolment that is not the tester catalogue's, and a build with no tester set (which
+/// leaves such a release out at admission), are not held to a pin here.
+///
+/// # Errors
+///
+/// Returns [`CatalogueError::Untrusted`] with what differs from the pin, and
+/// [`CatalogueError::StorageUnavailable`] when the records cannot be read.
+pub(crate) fn refuse_unpinned(
+    trust: &SeedTrust,
+    records: &Records<'_>,
+    key: &EnrolmentKey,
+    entry: &IndexEntry,
+) -> CatalogueResult<()> {
+    let Some(set) = trust.tester() else {
+        return Ok(());
+    };
+    if origin(records, key)? != Origin::Tester {
+        return Ok(());
+    }
+    set.pin()
+        .check(entry)
+        .map_err(|refusal| CatalogueError::Untrusted {
+            detail: refusal.to_string(),
+        })
+}
+
+/// What the doctor adds to the reason a release is left out because it is not the pinned one.
+pub const INSTALL_AGAIN: &str = "install it again to use the release this build carries";
 
 /// The refusal of `what`, with the reason that holds for every one of them.
 pub(crate) fn refusal(what: &str) -> CatalogueError {

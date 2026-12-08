@@ -17,7 +17,7 @@ use aws_lc_rs::signature::Ed25519KeyPair;
 use kr_plugin_sdk::capability::{CapabilityRequest, PluginCapability};
 use kr_plugin_sdk::catalogue::{CatalogueIndex, INDEX_VERSION, IndexEntry, PublisherRecord};
 use kr_plugin_sdk::digest::PayloadDigest;
-use kr_plugin_sdk::ids::{PluginName, PublisherId};
+use kr_plugin_sdk::ids::{PluginId, PluginName, PublisherId};
 use kr_plugin_sdk::plugin::PluginManifest;
 use kr_plugin_sdk::text::{Label, Summary};
 use kr_plugin_sdk::version::PackageVersion;
@@ -1335,17 +1335,30 @@ pub fn seed_trust_of(root: &[u8]) -> kr_plugin_catalogue::SeedTrust {
     kr_plugin_catalogue::SeedTrust::named(Vec::new(), 1, Some(keys))
 }
 
-/// What a test trusts for a root as the tester root: its root keys as the tester set, with a pin
-/// that names no package, and no development set, as a tester release has.
-pub fn tester_trust_of(root: &[u8]) -> kr_plugin_catalogue::SeedTrust {
-    let keys = root_keys(root);
+/// What a test trusts for a generation's root as the tester root: its root keys as the tester set,
+/// with a pin that names the package the generation publishes, and no development set, as a tester
+/// release has.
+pub fn tester_trust_of(generation: &Generation) -> kr_plugin_catalogue::SeedTrust {
+    let keys = root_keys(&generation.root_bytes_highest());
     kr_plugin_catalogue::SeedTrust::named(Vec::new(), 1, None).with_tester(
-        kr_plugin_catalogue::tester::TesterSet::new(
-            keys,
-            1,
-            kr_plugin_catalogue::tester::TesterPin::new(Vec::new()),
-        ),
+        kr_plugin_catalogue::tester::TesterSet::new(keys, 1, generation.pin()),
     )
+}
+
+impl Generation {
+    /// The pin that names the package this generation publishes, with the version, the manifest
+    /// digest and the build records of its index entry.
+    pub fn pin(&self) -> kr_plugin_catalogue::tester::TesterPin {
+        kr_plugin_catalogue::tester::TesterPin::new(vec![
+            kr_plugin_catalogue::tester::PinnedPackage {
+                plugin_id: PluginId::new("kalareach/example-declarative")
+                    .expect("a plugin identifier"),
+                version: PackageVersion::parse(&self.spec.package_version).expect("a version"),
+                manifest_digest: self.manifest_digest,
+                builds: self.spec.builds.clone(),
+            },
+        ])
+    }
 }
 
 /// The key identifiers of a root's own role, sorted.

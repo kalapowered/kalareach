@@ -1998,10 +1998,7 @@ fn seeded_record(catalogue: &Catalogue) -> (kr_plugin_catalogue::EnrolmentKey, S
 async fn the_seed_writes_the_mark_only_for_a_tester_root() {
     let home = tempfile::tempdir().expect("a temporary directory");
     let generation = adapter(home.path()).await;
-    let bundle = seed_bundle_trusting(
-        &generation,
-        support::tester_trust_of(&generation.root_bytes_highest()),
-    );
+    let bundle = seed_bundle_trusting(&generation, support::tester_trust_of(&generation));
     let mut catalogue = offline(home.path());
     assert_eq!(
         recorded_format(home.path()),
@@ -2093,10 +2090,7 @@ async fn a_release_from_before_the_mark_refuses_a_marked_store_and_changes_nothi
 
     let marked = tempfile::tempdir().expect("a temporary directory");
     let mut catalogue = offline(marked.path());
-    let bundle = seed_bundle_trusting(
-        &generation,
-        support::tester_trust_of(&generation.root_bytes_highest()),
-    );
+    let bundle = seed_bundle_trusting(&generation, support::tester_trust_of(&generation));
     let outcome = catalogue.seed(&bundle, environment(), budgets()).await;
     assert!(outcome.failure.is_none(), "{}", outcome.report());
     let before = records(&catalogue);
@@ -2135,7 +2129,7 @@ async fn a_tester_seed_grants_no_launch_and_no_approval() {
     spec.capabilities.extend(asked);
     let home = tempfile::tempdir().expect("a temporary directory");
     let generation = Generation::build(home.path(), spec).await;
-    let trust = support::tester_trust_of(&generation.root_bytes_highest());
+    let trust = support::tester_trust_of(&generation);
     let bundle = seed_bundle_trusting(&generation, trust.clone());
     let none_is_effective = |catalogue: &Catalogue, when: &str| {
         let effective = catalogue
@@ -2212,8 +2206,8 @@ async fn a_change_of_tester_root_disables_removes_and_never_carries_a_grant() {
     let second_directory = tempfile::tempdir().expect("a temporary directory");
     let first = Generation::build(first_directory.path(), adapter_spec(1)).await;
     let second = Generation::build(second_directory.path(), adapter_spec(1)).await;
-    let first_trust = support::tester_trust_of(&first.root_bytes_highest());
-    let second_trust = support::tester_trust_of(&second.root_bytes_highest());
+    let first_trust = support::tester_trust_of(&first);
+    let second_trust = support::tester_trust_of(&second);
     let old_bundle = seed_bundle_trusting(&first, first_trust.clone());
     let new_bundle = seed_bundle_trusting(&second, second_trust.clone());
     let home = tempfile::tempdir().expect("a temporary directory");
