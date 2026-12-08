@@ -236,15 +236,25 @@ configuration's single worker, and keeps Playwright's JSON report of the shard's
 system and both on the Linux runner, makes the whole list of cases with `playwright test --list`
 there and runs `scripts/check-e2e-shards.py` over the records of its system's shards. A case that
 only one system defines is therefore lost or foreign for the other system and fails the check: the
-remedy is to define the case on both systems and skip it at run time. That script fails when a case of the whole list ran in no shard or in
-two, when a shard's record is absent, unreadable or empty, or when a record holds a case that the
-list does not; it prints each shard's counts of passed, failed, skipped and flaky cases and their
-sum. No count of cases stands in a file, because the list is made in every run. A shard that is run
-again keeps its record under the number of its attempt, and the check reads the highest attempt of
-each shard. The check job runs unless the run is cancelled, and it fails when a leg of the shard job
-did not succeed. The evidence check runs in each shard over that shard's own pictures. A shard that
-fails it with every case green was given no case that writes a screenshot, which is rare. The cure
-is a test that writes one, so that the division gives every shard one; the check stays as it is.
+remedy is to define the case on both systems and skip it at run time. A case is its project, its
+file and the sequence of its titles. The script fails when a case of the whole list ran in no shard
+or in two, when a shard's record is absent, unreadable or empty, when a record holds a case that
+the list does not, and when the list itself cannot be read or holds one case twice. It also fails
+for a case of a record that is no pass, by Playwright's own fields: the outcome `unexpected` (a
+failure or a timeout), the outcome `flaky`, and the outcome `skipped` with an expected status other
+than `skipped`, which is a case that did not run because the run stopped or was interrupted; a case
+that the test skips itself has the expected status `skipped` and is no fault. The gate's
+configuration allows no retry, so a flaky case cannot occur and that line is a guard. The script
+prints each shard's counts of passed, failed, skipped and flaky cases and their sum. No count of
+cases stands in a file, because the list is made in every run. A shard that is run again keeps its
+record under the number of its attempt, and the check reads the highest attempt of each shard. The
+check job runs unless the run is cancelled, and it fails when a leg of the shard job did not
+succeed. The evidence check runs in each shard over that shard's own pictures. A shard that fails
+it with every case green either kept no picture, or left one where the run loses it. If it kept
+none, it was given no case that writes a screenshot, which is rare: the cure is a test that writes
+one, so that the division gives every shard one. If a picture named `kr-*.png` lies in the
+temporary directory, a test wrote it outside the evidence directory: the cure is to write it under
+the evidence directory. The check stays as it is in both cases.
 
 The opted-in terminal profile's windows run apart from the landing workflow, in `.github/workflows/window-legs.yml`: on a hosted `macos-15` account it installs a published host release, writes the profile into Terminal's real preferences and opens a window, a tab and a second window through Terminal's Shell menu, and each `check=<name> ok=<0|1>` line of its log is one decision: about a set-up step, a menu click, the session list, the application's windows and tabs, the shell startup files or Terminal's profiles, and a read that fails (a window count, a tab count, the session list) fails its decision. The leg runs the windows twice, in the release's default store and in a store with no space in its path, because Terminal splits a command at a space: for the pinned release, the first pass's decisions about sessions are a named known red (`check=known-red-...`, also printed as a warning) until a release carries the fix, and do not fail the job; every menu click, window count, tab count and other decision is a gate, and a decision of the first pass that fails counts as the finding only when the session list answers with no session. It runs when its own files change and once a week, shows that release's writers and `kr new` on that image's account, and does not show a person's own Mac.
 
