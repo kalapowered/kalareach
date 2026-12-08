@@ -182,6 +182,21 @@ function takeTheClock(): void {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
 }
 
+/**
+ * Takes the clock in hand and lets the answers stand still on it. The sheet's own clock ran on the page's
+ * time, so the moment from which a press counts is a reading of that time, and a press dated on the case's
+ * clock before the clock has run on it again is refused whatever a cause does. A keyboard that comes starts
+ * the clock on the case's time, and one whole time later it has run on it.
+ */
+async function standStillOnTheCaseClock(): Promise<void> {
+  takeTheClock()
+  act(() => {
+    document.documentElement.style.setProperty('--keyboard', '200px')
+  })
+  await flush()
+  pass(ANSWERS_SETTLE_MS)
+}
+
 /** Lets what a press or a read started run, with the clock in hand and no time passing. */
 async function flush(): Promise<void> {
   await act(async () => {
@@ -251,12 +266,21 @@ describe('the answers of the sheet after each cause that moves them', () => {
     await userEvent.click(inFoot().getByRole('button', { name: 'Allow once' }))
     await screen.findByTestId('needs-you-ended')
     expect(world.sent).toEqual(['accept'])
-    takeTheClock()
+    await standStillOnTheCaseClock()
+    // Before the cause the answers take a press on the case's clock, so a refusal after it is the cause's.
+    expect(screen.getByTestId('needs-you-sheet'), 'the answers stand still on the case clock and take a press').toHaveAttribute(
+      'data-settled',
+      'true'
+    )
     act(() => {
       fireEvent.click(screen.getByRole('button', { name: /^Next request/ }))
     })
     await until(() => screen.queryByRole('heading', { name: SECOND_WORDS }) !== null)
     await until(() => inFoot().queryByRole('button', { name: 'Decline' })?.hasAttribute('disabled') === false)
+    expect(screen.getByTestId('needs-you-sheet'), 'a new request under the sheet starts the time again').toHaveAttribute(
+      'data-settled',
+      'false'
+    )
     pass(ANSWERS_SETTLE_MS - 1)
     tap(answer('Decline'))
     await flush()
@@ -303,7 +327,12 @@ describe('the answers of the sheet after each cause that moves them', () => {
     const world = host()
     await openApproval(world.port)
     expect(screen.getByTestId('needs-you-foot').querySelector('.approval-pair'), 'the table names the request: a pair').not.toBeNull()
-    takeTheClock()
+    await standStillOnTheCaseClock()
+    // Before the cause the answers take a press on the case's clock, so a refusal after it is the cause's.
+    expect(screen.getByTestId('needs-you-sheet'), 'the answers stand still on the case clock and take a press').toHaveAttribute(
+      'data-settled',
+      'true'
+    )
     // The request's package moves while it waits: the same answers, no longer in the reviewed table, are all alike.
     world.state.digest = OTHER_DIGEST
     await act(async () => {
@@ -311,6 +340,10 @@ describe('the answers of the sheet after each cause that moves them', () => {
       await vi.advanceTimersByTimeAsync(0)
     })
     await until(() => screen.getByTestId('needs-you-foot').querySelector('.approval-pair') === null)
+    expect(screen.getByTestId('needs-you-sheet'), 'a new shape of the same answers starts the time again').toHaveAttribute(
+      'data-settled',
+      'false'
+    )
     pass(ANSWERS_SETTLE_MS - 1)
     tap(answer('Allow once'))
     await flush()
