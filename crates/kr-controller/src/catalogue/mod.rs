@@ -292,10 +292,11 @@ pub struct CatalogueModule {
     /// long as it runs. For this host's own tests, which fetch through it.
     #[cfg(feature = "testing")]
     transport: Arc<RepositoryTransport>,
-    /// The last snapshot of admissions computed, with the revision and the live releases it was
-    /// computed for: rounds at an unchanged revision reuse it. Nothing a snapshot carries moves
-    /// without the revision moving, the bridges included (see [`Self::write`]).
-    snapshots: Arc<std::sync::Mutex<Option<CachedSnapshot>>>,
+    /// The last whole snapshot of admissions computed, with the revision and the live releases it
+    /// was computed for: rounds at an unchanged revision reuse it. Nothing a snapshot carries
+    /// moves without the revision moving, the bridges included (see [`Self::write`]). A partial
+    /// snapshot is never kept, and removes the one that is.
+    snapshots: Arc<std::sync::Mutex<SnapshotCache>>,
     /// Why this host is not on the network when its route to its services is closed, which a
     /// confirmed method says in place of "select a network", or none.
     off_the_network_clause: Option<String>,
@@ -420,6 +421,16 @@ impl std::fmt::Debug for TestingHook {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str("TestingHook")
     }
+}
+
+/// What the cache of snapshots holds.
+#[derive(Debug, Default)]
+struct SnapshotCache {
+    /// Raised by every partial snapshot. A computation reads it when it starts and writes the
+    /// cache only if it is unchanged when the computation ends: one that began before a partial
+    /// snapshot ended says what the index held before that, and must not stand over it.
+    epoch: u64,
+    held: Option<CachedSnapshot>,
 }
 
 /// One computed snapshot and what it was computed for.
@@ -548,7 +559,7 @@ impl CatalogueModule {
             setting_adapters: std::sync::atomic::AtomicBool::new(false),
             #[cfg(feature = "testing")]
             transport,
-            snapshots: Arc::new(std::sync::Mutex::new(None)),
+            snapshots: Arc::new(std::sync::Mutex::new(SnapshotCache::default())),
             budgets: std::sync::Mutex::new(budgets),
             limits,
             #[cfg(feature = "testing")]
@@ -613,7 +624,8 @@ impl CatalogueModule {
     ) -> Answer<admissions::Snapshot> {
         enum First {
             Cached(admissions::Snapshot),
-            Planned(Box<admissions::Planned>),
+            /// A plan, and the cache's epoch when the computation began.
+            Planned(Box<admissions::Planned>, u64),
         }
         let catalogue = tokio::time::timeout_at(deadline, Arc::clone(&self.catalogue).lock_owned())
             .await
@@ -627,15 +639,18 @@ impl CatalogueModule {
             let revision = catalogue
                 .admission_revision()
                 .map_err(ProtocolError::from)?;
-            if let Some(held) = snapshots
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .as_ref()
-                && held.revision == revision
-                && held.live == live
-            {
-                return Ok(First::Cached(held.snapshot.clone()));
-            }
+            let began = {
+                let cache = snapshots
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(held) = cache.held.as_ref()
+                    && held.revision == revision
+                    && held.live == live
+                {
+                    return Ok(First::Cached(held.snapshot.clone()));
+                }
+                cache.epoch
+            };
             let planned = admissions::plan(
                 &catalogue,
                 &bridges,
@@ -644,16 +659,16 @@ impl CatalogueModule {
                 &kr_plugin_catalogue::this_host(),
             )
             .map_err(ProtocolError::from)?;
-            Ok(First::Planned(Box::new(planned)))
+            Ok(First::Planned(Box::new(planned), began))
         });
-        let planned = match tokio::time::timeout_at(deadline, first)
+        let (planned, began) = match tokio::time::timeout_at(deadline, first)
             .await
             .map_err(|_| busy())?
             .map_err(|error| {
                 ProtocolError::new(ErrorCode::StorageUnavailable, error.to_string())
             })?? {
             First::Cached(snapshot) => return Ok(snapshot),
-            First::Planned(planned) => *planned,
+            First::Planned(planned, began) => (*planned, began),
         };
         let revision = planned.revision();
         let snapshots = Arc::clone(&self.snapshots);
@@ -672,13 +687,22 @@ impl CatalogueModule {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .push(snapshot.policy);
-            *snapshots
+            let mut cache = snapshots
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(CachedSnapshot {
-                revision,
-                live: key,
-                snapshot: snapshot.clone(),
-            });
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if snapshot.is_partial() {
+                // What the cache holds says what an index held before it could not be read, and
+                // must not be served when the same releases are asked for again.
+                cache.epoch = cache.epoch.saturating_add(1);
+                cache.held = None;
+            } else if cache.epoch == began {
+                cache.held = Some(CachedSnapshot {
+                    revision,
+                    live: key,
+                    snapshot: snapshot.clone(),
+                });
+            }
+            drop(cache);
             Ok(snapshot)
         });
         tokio::time::timeout_at(deadline, second)
