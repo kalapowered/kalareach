@@ -1691,6 +1691,9 @@ pub struct Asked {
 pub struct Verified {
     record: Record,
     expected: Definition,
+    /// The earlier release's unit's file, as a sentence says it, where the checked definition is
+    /// one.
+    earlier: Option<Shown>,
     _lock: Lock,
 }
 
@@ -1699,7 +1702,9 @@ pub struct Verified {
 ///
 /// One that is not exactly what kr recorded writing and what this installation writes now, in the
 /// domain the environment's default execution profile implies, is a refusal with the setup action,
-/// and so is a manager holding anything under its label but that definition. Nothing is written or
+/// and so is a manager holding anything under its label but that definition. A unit that an
+/// earlier release wrote, and nobody changed, is not: the start goes on, and
+/// [`Verified::earlier_release`] says so to a caller that has to refuse it. Nothing is written or
 /// started, the daemon's log included.
 ///
 /// # Errors
@@ -1741,7 +1746,10 @@ pub fn verify(environment: &EnvironmentPaths) -> std::result::Result<Verified, R
         .map_err(|error| Refusal::NotSetUp(shown!("{}; {}", error, SETUP_ACTION)))?;
     let found = state(&record.path, Some(&record), &expected);
     let place = Place::recorded(&record.path, Some(&expected.path), environment);
-    if let Some(trouble) = found.trouble(&place.said()) {
+    let earlier = (found == State::Earlier).then(|| place.said());
+    if earlier.is_none()
+        && let Some(trouble) = found.trouble(&place.said())
+    {
         return Err(Refusal::NotSetUp(trouble));
     }
     // What the manager holds, last: it has to be this definition, or nothing yet.
@@ -1749,11 +1757,20 @@ pub fn verify(environment: &EnvironmentPaths) -> std::result::Result<Verified, R
     Ok(Verified {
         record,
         expected,
+        earlier,
         _lock: lock,
     })
 }
 
 impl Verified {
+    /// The file of the unit, as a sentence says it, where the checked definition is an earlier
+    /// release's unit. A start goes on from it. A caller that stops the daemon first has to say
+    /// that the stop ends the sessions: the unit does not end the daemon alone.
+    #[must_use]
+    pub fn earlier_release(&self) -> Option<&Shown> {
+        self.earlier.as_ref()
+    }
+
     /// The manager that the checked definition is for, which a start request is made to.
     #[must_use]
     pub const fn manager(&self) -> Manager {

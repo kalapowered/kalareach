@@ -656,6 +656,49 @@ fn the_inspection_names_an_earlier_releases_unit_and_says_what_a_stop_of_the_dae
 }
 
 #[test]
+fn an_earlier_releases_unit_starts_the_daemon_and_nothing_is_written_at_the_start() {
+    let world = World::new();
+    let chosen = world.kr(&["host", "startup", "--set", "service"], &[]);
+    assert!(chosen.success, "{}", chosen.said);
+    let (_, this_release) = world.unit().expect("the unit");
+    let earlier = the_text_an_earlier_release_wrote(&this_release);
+    let (unit, record) = leave(&world, &earlier, &earlier);
+    let unit_before = fs::read(&unit).expect("the unit");
+    let record_before = fs::read(&record).expect("the record");
+    let reloads = world.called("systemctl daemon-reload");
+
+    let started = new_session(&world);
+    // The stand-in manager answers a start with a failure: the one request is what the case sees.
+    assert_eq!(
+        world.called("systemctl start"),
+        1,
+        "the manager is asked for one start: {:?} {}",
+        world.calls(),
+        started.said
+    );
+    assert!(
+        !started.said.contains("HOST_NOT_CONFIGURED"),
+        "the unit does not refuse the start: {}",
+        started.said
+    );
+    assert_eq!(
+        fs::read(&unit).expect("the unit"),
+        unit_before,
+        "the unit is as it was"
+    );
+    assert_eq!(
+        fs::read(&record).expect("the record"),
+        record_before,
+        "and so is its record"
+    );
+    assert_eq!(
+        world.called("systemctl daemon-reload"),
+        reloads,
+        "nothing is loaded again"
+    );
+}
+
+#[test]
 fn one_changed_byte_in_an_earlier_releases_unit_is_changed_and_nothing_is_asked_of_the_manager() {
     let world = World::new();
     let chosen = world.kr(&["host", "startup", "--set", "service"], &[]);
@@ -821,6 +864,32 @@ fn doctor_names_an_earlier_releases_unit_and_says_what_a_stop_of_the_daemon_does
     ] {
         assert!(doctor.contains(said), "doctor says {said:?}: {doctor}");
     }
+}
+
+#[test]
+fn a_restart_refuses_an_earlier_releases_unit_before_it_stops_anything() {
+    let world = World::new();
+    let _daemon = world.first_start();
+    let chosen = world.kr(&["host", "startup", "--set", "service"], &[]);
+    assert!(chosen.success, "{}", chosen.said);
+    let (_, this_release) = world.unit().expect("the unit");
+    let earlier = the_text_an_earlier_release_wrote(&this_release);
+    leave(&world, &earlier, &earlier);
+
+    let restarted = world.kr(&["host", "restart"], &[]);
+    let said = words(&restarted.said);
+    assert!(!restarted.success, "{said}");
+    for part in [
+        "an earlier release's",
+        "Nothing was stopped",
+        "kr host startup --set service",
+    ] {
+        assert!(said.contains(part), "the refusal says {part:?}: {said}");
+    }
+    assert!(
+        words(&world.kr(&["doctor"], &[]).said).contains("an earlier release wrote"),
+        "the daemon still answers"
+    );
 }
 
 #[test]
