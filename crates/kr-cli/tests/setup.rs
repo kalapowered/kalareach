@@ -3659,11 +3659,11 @@ fn no_status_command_that_makes_the_identity_runs_before_a_yes() {
     host.environment = Environment::Absent;
     // Every status command of the steps, the terminal's among them.
     let stand = Stand::new(Answers::Always(false)).with_terminal("terminal");
-    execute(&host, &skipping(&["pair"]), &stand, &mut Record::default());
+    let results = execute(&host, &skipping(&["pair"]), &stand, &mut Record::default());
     let asked_for_state = stand.calls().iter().any(|call| {
         matches!(
             call,
-            Call::StartupShow | Call::SkillStatus(_) | Call::ProfileStatus
+            Call::StartupShow | Call::SkillStatus(_) | Call::ProfileStatus | Call::AccountShow
         )
     });
     assert!(
@@ -3671,6 +3671,14 @@ fn no_status_command_that_makes_the_identity_runs_before_a_yes() {
         "{:?}",
         stand.calls().iter().map(Call::retry).collect::<Vec<_>>()
     );
+    // The account step, with no identity and no start in this run, runs no command, starts no
+    // sign-in and says why.
+    assert!(
+        matches!(outcome(&results, Step::Account), Outcome::Pending(_)),
+        "{:?}",
+        outcome(&results, Step::Account)
+    );
+    assert!(!stand.sign_in_started());
     // Under `--yes` the terminal step is declined, with words, and reads nothing.
     let stand = Stand::new(Answers::Always(true)).with_terminal("terminal");
     let results = run_yes(&host, &stand);
