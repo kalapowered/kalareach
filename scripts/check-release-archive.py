@@ -17,7 +17,8 @@ refuse, from the archive alone and never from a host:
     compressed any way but stored or deflated;
   * an entry that is a link, a hard link, a device, a pipe or a sparse file, or anything but a file
     or a directory, and a zip entry that its name, its Unix mode and its DOS attributes do not give
-    as one kind (a directory's mode with no slash at the end of the name, for one);
+    as one kind (a directory's mode with no slash at the end of the name, for one, or a name that
+    ends in a slash with the DOS directory bit clear where the entry's host system is MS-DOS);
   * an absolute path, a path that climbs out of the top directory (`..`), a path with a backslash,
     a NUL or a drive letter, a path outside the one top directory, a file where the top directory
     is, a path that is a file and a directory, and two paths that are one path on a system that
@@ -173,8 +174,12 @@ def members(archive):
                 ways = {info.is_dir()}
                 if mode & 0o170000:
                     ways.add((mode & 0o170000) == 0o040000)
-                if info.external_attr & 0x10:
-                    ways.add(True)
+                # The DOS attributes are the low byte of the external attributes. They apply where the
+                # entry says its host is MS-DOS (host system 0): there the directory bit is clear for a
+                # file, so a clear bit is an answer. Where the host is another, as for an entry made
+                # on a Unix system, a writer may leave the byte empty, and only a set bit is an answer.
+                if info.create_system == 0 or info.external_attr & 0x10:
+                    ways.add(bool(info.external_attr & 0x10))
                 if len(ways) > 1:
                     raise Refused(f"{info.filename!r} is given as a file and as a directory by different parts of its entry")
                 if info.is_dir():
@@ -337,11 +342,14 @@ def write_tar(path, top, files, extra=(), manifest=None):
             archive.addfile(info, io.BytesIO(data) if info.size else None)
 
 
-def write_zip(path, top, files, extra=(), comment=b"", entry_comment=b"", entry_extra=b"", compression=zipfile.ZIP_STORED, attributes=None):
+def write_zip(path, top, files, extra=(), comment=b"", entry_comment=b"", entry_extra=b"", compression=zipfile.ZIP_STORED, attributes=None, dos=(), host_system=None):
     """A zip of `files` under `top`, with each of `extra` added: (name, unix mode, data).
 
-    `comment` is the archive's, `entry_comment` and `entry_extra` the manifest's entry's, and
-    `attributes` gives the external attributes of the listed files it names.
+    `comment` is the archive's, `entry_comment` and `entry_extra` the manifest's entry's,
+    `attributes` gives the external attributes of the listed files it names, `dos` adds entries
+    that say their host is MS-DOS: (name, DOS attributes, data), and `host_system` is the host that
+    the listed files say (the one the zip library says where it is None, which is MS-DOS on Windows,
+    where the release's zip is packed).
     """
     with zipfile.ZipFile(path, "w", compression) as archive:
         archive.comment = comment
@@ -350,6 +358,8 @@ def write_zip(path, top, files, extra=(), comment=b"", entry_comment=b"", entry_
         for name, data in sorted(body.items()):
             info = zipfile.ZipInfo(f"{top}/{name}")
             info.compress_type = compression
+            if host_system is not None:
+                info.create_system = host_system
             if name == MANIFEST:
                 info.comment = entry_comment
                 info.extra = entry_extra
@@ -359,6 +369,11 @@ def write_zip(path, top, files, extra=(), comment=b"", entry_comment=b"", entry_
         for name, mode, data in extra:
             info = zipfile.ZipInfo(name)
             info.external_attr = mode << 16
+            archive.writestr(info, data)
+        for name, attributes_of_name, data in dos:
+            info = zipfile.ZipInfo(name)
+            info.create_system = 0
+            info.external_attr = attributes_of_name
             archive.writestr(info, data)
 
 
@@ -584,6 +599,17 @@ def self_test(only=None):
             lambda: zipped([(f"{ztop}/bin/folder/", 0o100644, b"")]),
             says=says_two_ways,
         )
+        # The two ways of the DOS directory bit, for an entry whose host system is MS-DOS: a directory's
+        # name with the bit clear is refused, a file's name with the bit clear (as the Windows run's
+        # packer writes, which sets no DOS bit) and a directory's name with the bit set pass.
+        expect_zip(
+            "a zip with a directory that the DOS attributes call a file",
+            True,
+            lambda: zipped(dos=[(f"{ztop}/bin/folder/", 0x20, b"")]),
+            says=says_two_ways,
+        )
+        expect_zip("a zip packed on a host that says MS-DOS, with no DOS bit set", False, lambda: zipped(host_system=0))
+        expect_zip("a zip with a directory that the DOS attributes call a directory", False, lambda: zipped(dos=[(f"{ztop}/bin/folder/", 0x10, b"")]))
         expect_zip("a zip with a link", True, lambda: zipped([(f"{ztop}/bin/link", 0o120777, b"kr")]))
         expect_zip("a zip with a file where the top directory is", True, lambda: zipped([(ztop, 0o100644, b"x")]))
         expect_zip("a zip with a file that is also a directory", True, lambda: zipped([(f"{ztop}/bin/kr/", 0o040755, b"")]))
