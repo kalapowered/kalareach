@@ -48,8 +48,10 @@ else, and these checks hold every step of that:
     address are not tested: a Rust string constant has no terminator, and the linker lays constants
     one after another in an order that differs by target, so what stands beside a copy is the
     neighbour's.
-  * `check --none`: a build that must hold no pointer. No record line has a value, and the program
-    holds no text that begins with the address's scheme, host and folder.
+  * `check --none`: a build that must hold no pointer. It decides as the cut's path does: no record
+    line has a value (the variable was not set for the crate that reads it), and the program holds no
+    copy of the address itself. The text of the address's folder is not refused: other constants of
+    the program may hold it.
   * `check-workflow`: the release workflow has exactly one step that runs the library case above,
     for the Linux target alone, with the variable set from the file in that step and exported, the
     case listed before it is run (a filter that matches no case passes) and then run alone with
@@ -165,11 +167,6 @@ def address_from(path):
     return address
 
 
-def folder_of(address):
-    """The scheme, the host and the folder of the address: `https://host/tester/`."""
-    return address[: address.rindex("/") + 1]
-
-
 def shown(data):
     return repr(data[:96])
 
@@ -246,10 +243,11 @@ def check_workflow(path):
 def check_bytes(data, address, none):
     needle = address.encode("ascii")
     if none:
-        folder = folder_of(address).encode("ascii")
-        home = data.find(folder)
+        # Only the address itself: the text of its folder stands in other constants of the program (the
+        # phone page names it), and the linker lays the constants one after another.
+        home = data.find(needle)
         if home >= 0:
-            raise Refused(f"the program holds text that begins {folder.decode()}: {shown(data[home : home + 96])}")
+            raise Refused(f"the program holds a copy of the address {address}: {shown(data[home : home + 96])}")
         return
     if needle not in data:
         raise Refused(f"the program holds no copy of the address {address}")
@@ -526,9 +524,16 @@ def case_a_program_that_must_hold_no_pointer_passes_only_without_one(scratch):
     path, deps, stamp = build_of(os.path.join(scratch, "no-line"), plain, "/a/b.rs: /a/b.rs\n")
     passes(lambda: check_program(path, ADDRESS, deps, stamp, True))
     path, deps, stamp = build_of(os.path.join(scratch, "holds"), plain + ADDRESS.encode(), said(None))
-    refuses(lambda: check_program(path, ADDRESS, deps, stamp, True), "begins https://reach.kala.to/tester/")
-    path, deps, stamp = build_of(os.path.join(scratch, "another"), plain + b"https://reach.kala.to/tester/other.json", said(None))
-    refuses(lambda: check_program(path, ADDRESS, deps, stamp, True), "begins https://reach.kala.to/tester/")
+    refuses(lambda: check_program(path, ADDRESS, deps, stamp, True), "holds a copy of the address")
+    # The text of the address's folder is not the address: another file of the folder, and the phone
+    # page's text followed by another constant that begins with a slash, pass with a record of no value.
+    for name, tail in (
+        ("another", b"https://reach.kala.to/tester/other.json"),
+        ("neighbour", b"https://reach.kala.to/tester" + b"/setup\x00"),
+        ("folder", b"https://reach.kala.to/tester/\x00"),
+    ):
+        path, deps, stamp = build_of(os.path.join(scratch, name), plain + tail, said(None))
+        passes(lambda path=path, deps=deps, stamp=stamp: check_program(path, ADDRESS, deps, stamp, True))
     path, deps, stamp = build_of(os.path.join(scratch, "valued"), plain, said(ADDRESS))
     refuses(lambda: check_program(path, ADDRESS, deps, stamp, True), "was set to")
     path, deps, stamp = build_of(os.path.join(scratch, "empty-value"), plain, said(""))
