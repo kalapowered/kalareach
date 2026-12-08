@@ -1767,9 +1767,9 @@ describe('what the entry to the kept drafts says', () => {
 
   it('says it in the line a phone shows, when there are kept drafts as well', () => {
     expect(keptEntry({ ...none, kept: [kept], unstored: [one] }, EMPTY_SHELF)?.title).toBe(
-      'One kept draft, and text held in this window only'
+      'One saved draft, and text held in this window only'
     )
-    expect(keptEntry({ ...none, kept: [kept] }, EMPTY_SHELF)?.title).toBe('One kept draft')
+    expect(keptEntry({ ...none, kept: [kept] }, EMPTY_SHELF)?.title).toBe('One saved draft')
   })
 })
 

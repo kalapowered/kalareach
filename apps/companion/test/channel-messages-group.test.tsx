@@ -550,6 +550,28 @@ describe('the messages kept apart, listed whole on the Kept drafts page', () => 
       ['draft and message', 'One kept draft and one channel message', 'are not in a composer.'],
       ['drafts unreadable only', 'Some drafts', 'could not be read.']
     ])
+    // The phone's button says the same in its own words: saved drafts, messages waiting to send, or
+    // that they could not be loaded.
+    const unread = 'Could not load your saved drafts'
+    expect(forms.map(([name, entry]) => [name, entry?.title ?? null])).toEqual([
+      ['nothing', null],
+      ['ledger', unread],
+      ['ledger and read', unread],
+      ['failed read', unread],
+      ['drafts and messages unreadable', unread],
+      ['drafts and holds unreadable', unread],
+      ['messages unreadable', unread],
+      ['holds unreadable', unread],
+      ['one hold', 'One message waiting to send'],
+      ['holds', '2 messages waiting to send'],
+      ['one hold that waits', 'One message waiting to send'],
+      ['holds, one that waits', '2 messages waiting to send'],
+      ['holds that wait', '2 messages waiting to send'],
+      ['one message', 'One message waiting to send'],
+      ['messages', '2 messages waiting to send'],
+      ['draft and message', 'One saved draft and one message waiting to send'],
+      ['drafts unreadable only', unread]
+    ])
   })
 
   it('K6b shows the warning that a draft can be a message that was sent beside every reason it is listed, while sources are unknown', async () => {
