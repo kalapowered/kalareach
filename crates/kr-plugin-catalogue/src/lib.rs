@@ -380,6 +380,9 @@ pub struct Catalogue {
     /// The generation compiled into the host, where the host has given it: payloads an accepted
     /// generation pins by digest are served from its bytes when they are not cached.
     embedded: Option<SeedBundle>,
+    /// What this build trusts, which decides what stands of an enrolment the seed made and which
+    /// repositories are never synchronised.
+    trust: SeedTrust,
     /// Where a test stops the next seed.
     #[cfg(any(test, feature = "testing"))]
     seed_stop: Option<seed::SeedPoint>,
@@ -433,9 +436,65 @@ impl Catalogue {
             limits: LimitsInForce::default(),
             allowed_adapters: None,
             embedded: None,
+            trust: SeedTrust::compiled(),
             #[cfg(any(test, feature = "testing"))]
             seed_stop: None,
         })
+    }
+
+    /// Makes this catalogue read the trust a test names where it reads this build's own.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn trust_as(&mut self, trust: SeedTrust) {
+        self.trust = trust;
+    }
+
+    /// Refuses what `what` names where the enrolment is the tester catalogue's, before anything
+    /// else of it is decided.
+    fn refuse_for_tester(&self, key: &EnrolmentKey, what: &str) -> CatalogueResult<()> {
+        self.db
+            .read(|records| tester::refuse(&self.trust, records, key, what))
+    }
+
+    /// Makes the admission revision follow what this build honours. The enrolments the seed made
+    /// that this build does not honour are recorded as a list; where the list differs from the one
+    /// recorded, the new one is recorded and the revision rises in the same commit, so that a
+    /// worker that outlived the last daemon is sent the admissions again. Where no enrolment is
+    /// left out and none was, nothing is written.
+    ///
+    /// Runs before the first admission and before any seed, because a seed can end before it reads
+    /// the old state.
+    ///
+    /// # Errors
+    ///
+    /// Returns what the authority refused, and [`CatalogueError::StorageUnavailable`] when the
+    /// records cannot be read or written.
+    pub fn settle_tester_standing(&mut self, authority: &dyn Authority) -> CatalogueResult<bool> {
+        const RECORD: &str = "tester_standing";
+        let trust = self.trust.clone();
+        let (now, recorded) = self.db.read(|records| {
+            Ok((
+                tester::dishonoured(&trust, records)?.join(","),
+                records.setting(RECORD)?.unwrap_or_default(),
+            ))
+        })?;
+        if now == recorded {
+            return Ok(false);
+        }
+        committing(
+            &mut self.db,
+            &*self.broker,
+            &mut Change::new(authority),
+            |changes| {
+                if now.is_empty() {
+                    changes.delete_setting(RECORD)?;
+                } else {
+                    changes.put_setting(RECORD, &now)?;
+                }
+                changes.raise_admission_revision()?;
+                Ok(((), Transition::SeedRecorded))
+            },
+        )?;
+        Ok(true)
     }
 
     /// Whether the seed made the enrolment under the tester root: the mark, read in every build.
@@ -919,6 +978,7 @@ impl Catalogue {
                 host,
                 limits,
                 allowed,
+                &self.trust,
             )
         })
     }
@@ -958,10 +1018,16 @@ impl Catalogue {
         installation: &Installation,
         entry: Option<&IndexEntry>,
     ) -> Option<NotAdmittedReason> {
+        // A record that cannot be read does not stand: what cannot be read cannot be honoured.
+        let honoured = self
+            .db
+            .read(|records| tester::honours(&self.trust, records, &installation.enrolment))
+            .unwrap_or(false);
         admission::left_out_by_standing(
             installation,
             entry.and_then(|entry| entry.revocation.0.clone()),
             self.allowed_adapters.as_ref(),
+            honoured,
         )
     }
 
@@ -1309,6 +1375,13 @@ impl Catalogue {
         let authority = change.authority;
         authority.check()?;
         let enrolled = self.enrolled(id)?;
+        // The tester catalogue changes only with a release: no repository sync of it, over the
+        // network, from a file address or for a second enrolment of its root, whatever its name,
+        // kind, addresses or pin say. Decided before the store is held, reachability is asked or a
+        // transport is chosen, and again where the sync commits.
+        if matches!(via, Via::Repository) {
+            self.refuse_for_tester(&enrolled.key, "a repository sync")?;
+        }
         #[cfg(test)]
         sync_pause::run();
         // What the sync verifies from is read once the store is held: a sync that waited may find
@@ -1319,8 +1392,10 @@ impl Catalogue {
         if seeded {
             self.require_seeded(&enrolled.key)?;
         } else {
+            self.refuse_for_tester(&enrolled.key, "a repository sync")?;
             self.check_reachable(&enrolled.enrolment)?;
         }
+        let build_trust = self.trust.clone();
         // The limits in force are read once, so every check this synchronisation makes is held to
         // the same ones.
         let limits = self.limits.get();
@@ -1369,6 +1444,11 @@ impl Catalogue {
                     // after a load that failed part way along a chain.
                     if let Via::Bundle(bundle) = via {
                         bundle.trust().permit(&new_root)?;
+                    }
+                    // A successor root is never followed from a repository where it names a key of
+                    // the tester set: such a root is carried by a release or not at all.
+                    if matches!(via, Via::Repository) && build_trust.names_a_tester_key(&new_root) {
+                        return Err(tester::refusal("a root that names a tester key"));
                     }
                     let reset = trust::resets_floors(accepted_root, &new_root)?;
                     let pending = db.begin()?;
@@ -1516,6 +1596,9 @@ impl Catalogue {
                     // The admission is asked first, so a sync whose admission lapsed is refused for
                     // that and not for what the check finds.
                     authority.check()?;
+                    if matches!(via, Via::Repository) {
+                        tester::refuse(&build_trust, records, &key, "a repository sync")?;
+                    }
                     let current = records.enrolment_by_key(&key)?.ok_or_else(|| {
                         CatalogueError::NotFound {
                             detail: format!("{id} was removed while it synchronised"),
@@ -2039,6 +2122,10 @@ impl Catalogue {
         // A host that cannot reach the repository is told so before it has made room for what it
         // could not fetch: nothing is evicted for a package that cannot arrive.
         if needs_the_network {
+            // A tester package's payload comes from the store or from the release's own bundle,
+            // or not at all: the request itself is refused, at an install, the preparation of a
+            // confirmation, an enable and an application's start alike.
+            self.refuse_for_tester(&enrolled.key, "a fetch from outside the release")?;
             self.check_reachable(&enrolled.enrolment)?;
         }
         reclaim(
@@ -2203,6 +2290,7 @@ impl Catalogue {
                     ),
                 });
             }
+            self.refuse_for_tester(&enrolled.key, "a fetch from outside the release")?;
             self.check_reachable(&enrolled.enrolment)?;
         }
         reclaim(

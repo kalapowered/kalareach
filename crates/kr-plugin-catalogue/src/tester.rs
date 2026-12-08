@@ -18,9 +18,10 @@ use kr_plugin_sdk::ids::PluginId;
 use kr_plugin_sdk::version::PackageVersion;
 
 use crate::db::Records;
-use crate::error::CatalogueResult;
+use crate::error::{CatalogueError, CatalogueResult};
 use crate::repository::EnrolmentKey;
-use crate::seed::SEEDED;
+use crate::seed::{Permitted, SEEDED, SeedTrust, root_role};
+use crate::trust::Met;
 
 /// The value of the seed's record for an enrolment whose root the build trusted as a tester root.
 pub const MARK: &str = "tester";
@@ -255,4 +256,116 @@ pub(crate) fn origin(records: &Records<'_>, key: &EnrolmentKey) -> CatalogueResu
             Some(_) => Origin::Seeded,
         },
     )
+}
+
+impl SeedTrust {
+    /// Whether the root's own role names a key of the tester set this build knows. A root that
+    /// cannot be read names none.
+    pub(crate) fn names_a_tester_key(&self, root: &[u8]) -> bool {
+        let Some(set) = self.tester() else {
+            return false;
+        };
+        root_role(root, Met::Rotation)
+            .is_ok_and(|(keys, _)| keys.iter().any(|key| set.keys().contains(key)))
+    }
+
+    /// Whether this build trusts the root as the tester root.
+    pub(crate) fn permits_tester(&self, root: &[u8]) -> bool {
+        matches!(self.permit_met(root, Met::Rotation), Ok(Permitted::Tester))
+    }
+}
+
+/// Whether this build honours the enrolment: false for one whose releases admission leaves out
+/// with an empty cap.
+///
+/// A marked enrolment stands only where this build trusts its present root as the tester root; a
+/// marked enrolment that has been removed has no root to test and does not stand. In a build WITH
+/// the tester set, an enrolment the seed made under another set stands only where this build
+/// trusts its root: a kept development store gives no tester Allow and Deny. Everything else
+/// stands, as it did before the mark: the owner's enrolments and, in a build without the set,
+/// every seeded one.
+///
+/// # Errors
+///
+/// Returns [`CatalogueError::StorageUnavailable`] when the records cannot be read.
+pub(crate) fn honours(
+    trust: &SeedTrust,
+    records: &Records<'_>,
+    key: &EnrolmentKey,
+) -> CatalogueResult<bool> {
+    let origin = origin(records, key)?;
+    if origin == Origin::Owner {
+        return Ok(true);
+    }
+    let Some(enrolled) = records.enrolment_by_key(key)? else {
+        return Ok(origin != Origin::Tester);
+    };
+    let root = &enrolled.enrolment.root;
+    Ok(match origin {
+        Origin::Owner => true,
+        Origin::Tester => trust.permits_tester(root),
+        Origin::Seeded => trust.tester().is_none() || trust.permit_met(root, Met::Rotation).is_ok(),
+    })
+}
+
+/// The keys of every enrolment the seed made that this build does not honour, in order: what the
+/// admission revision has to follow.
+///
+/// # Errors
+///
+/// Returns [`CatalogueError::StorageUnavailable`] when the records cannot be read.
+pub(crate) fn dishonoured(
+    trust: &SeedTrust,
+    records: &Records<'_>,
+) -> CatalogueResult<Vec<String>> {
+    let mut found = Vec::new();
+    for (name, _) in records.settings_with_prefix(SEEDED)? {
+        let key = EnrolmentKey::parse(&name[SEEDED.len()..])?;
+        if !honours(trust, records, &key)? {
+            found.push(key.to_string());
+        }
+    }
+    Ok(found)
+}
+
+/// Whether the enrolment is the tester catalogue's: it has the mark, or its present root names a
+/// key of the tester set this build knows.
+pub(crate) fn bound_to_the_tester_catalogue(
+    trust: &SeedTrust,
+    records: &Records<'_>,
+    key: &EnrolmentKey,
+) -> CatalogueResult<bool> {
+    if origin(records, key)? == Origin::Tester {
+        return Ok(true);
+    }
+    Ok(records
+        .enrolment_by_key(key)?
+        .is_some_and(|enrolled| trust.names_a_tester_key(&enrolled.enrolment.root)))
+}
+
+/// Refuses what `what` names for an enrolment that is the tester catalogue's: a repository sync,
+/// or a fetch from outside the build's own cut. Nothing of the enrolment but its key and its root
+/// is read for it: its name, kind, addresses and pin cannot turn the refusal off.
+///
+/// # Errors
+///
+/// Returns [`CatalogueError::Untrusted`] with the words of the refusal, and
+/// [`CatalogueError::StorageUnavailable`] when the records cannot be read.
+pub(crate) fn refuse(
+    trust: &SeedTrust,
+    records: &Records<'_>,
+    key: &EnrolmentKey,
+    what: &str,
+) -> CatalogueResult<()> {
+    if bound_to_the_tester_catalogue(trust, records, key)? {
+        return Err(refusal(what));
+    }
+    Ok(())
+}
+
+/// The refusal of `what`, with the reason that holds for every one of them.
+pub(crate) fn refusal(what: &str) -> CatalogueError {
+    CatalogueError::Untrusted {
+        detail: format!("{what} is refused: {REFUSAL}"),
+    }
 }

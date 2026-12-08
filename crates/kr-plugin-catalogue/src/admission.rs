@@ -36,7 +36,9 @@ use crate::error::CatalogueResult;
 use crate::install::{DisablePolicy, Installation};
 use crate::platform::{HostPlatform, Unsupported};
 use crate::repository::{EnrolmentKey, RepositoryId};
+use crate::seed::SeedTrust;
 use crate::store::{PackageCheck, Store};
+use crate::tester;
 
 /// The directory under the catalogue's own that holds every repository's store, which a
 /// component's path is named relative to.
@@ -171,6 +173,9 @@ pub enum NotAdmittedReason {
     Revoked(RevocationRecord),
     /// The organisation's allowlist does not name its package.
     NotAllowed,
+    /// The enrolment it came through is the tester catalogue's, and this build does not honour
+    /// it.
+    TesterCatalogueNotTrusted,
     /// Its manifest does not support this host.
     Unsupported {
         /// What it does not support.
@@ -263,6 +268,9 @@ impl NotAdmitted {
             }
             NotAdmittedReason::Revoked(record) => {
                 format!("{subject}{REVOKED_CLAUSE}: {}", record.statement.as_str())
+            }
+            NotAdmittedReason::TesterCatalogueNotTrusted => {
+                format!("{subject} is left out: {}", crate::tester::NOT_TRUSTED)
             }
             NotAdmittedReason::Unsupported {
                 what,
@@ -441,8 +449,9 @@ impl AdmissionPlan {
 }
 
 /// Says why an installation is left out by its standing alone, before anything about its package
-/// is read: it is disabled, its release is revoked, or the organisation's allowlist does not name
-/// it. `None` where it stands.
+/// is read: it is disabled, its release is revoked, the enrolment it came through is the tester
+/// catalogue's and this build does not honour it (`honoured` is false), or the organisation's
+/// allowlist does not name it. `None` where it stands.
 ///
 /// This is the one place that decides it, for the admissions and for everything else that acts on
 /// an installation in an application's name (a native bridge), so no second reading of "may this
@@ -452,12 +461,16 @@ pub(crate) fn left_out_by_standing(
     installation: &Installation,
     revocation: Option<RevocationRecord>,
     allowed: Option<&BTreeSet<PluginId>>,
+    honoured: bool,
 ) -> Option<NotAdmittedReason> {
     if !installation.enabled {
         return Some(NotAdmittedReason::Disabled);
     }
     if let Some(record) = revocation {
         return Some(NotAdmittedReason::Revoked(record));
+    }
+    if !honoured {
+        return Some(NotAdmittedReason::TesterCatalogueNotTrusted);
     }
     if allowed.is_some_and(|allowed| !allowed.contains(&installation.plugin_id)) {
         return Some(NotAdmittedReason::NotAllowed);
@@ -471,6 +484,7 @@ pub(crate) fn left_out_by_standing(
 ///
 /// Returns [`crate::CatalogueError::StorageUnavailable`] when a record or an index cannot be read,
 /// and [`crate::CatalogueError::Integrity`] when an index is not the one its generation names.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn plan(
     root: &Path,
     records: &Records<'_>,
@@ -479,7 +493,19 @@ pub(crate) fn plan(
     host: &HostPlatform,
     limits: PackageLimits,
     allowed: Option<&BTreeSet<PluginId>>,
+    trust: &SeedTrust,
 ) -> CatalogueResult<AdmissionPlan> {
+    // Whether this build honours the enrolment a release came through: a release of one it does
+    // not honour gets an empty cap and an end at the next boundary, installed, retired or live.
+    let mut standing: BTreeMap<EnrolmentKey, bool> = BTreeMap::new();
+    let mut honours = |key: &EnrolmentKey| -> CatalogueResult<bool> {
+        if let Some(known) = standing.get(key) {
+            return Ok(*known);
+        }
+        let honoured = tester::honours(trust, records, key)?;
+        standing.insert(key.clone(), honoured);
+        Ok(honoured)
+    };
     let permitted =
         |plugin_id: &PluginId| allowed.is_none_or(|allowed| allowed.contains(plugin_id));
     let revision = records.admission_revision()?;
@@ -514,6 +540,7 @@ pub(crate) fn plan(
             &installation.ceiling,
             &installation.grant,
         );
+        let honoured = honours(&installation.enrolment)?;
         states.insert(
             (
                 installation.plugin_id.clone(),
@@ -525,8 +552,14 @@ pub(crate) fn plan(
                 package_digest: installation.package_digest,
                 origin: origin.clone(),
                 revocation: revocation.clone(),
-                grant_cap: grants.clone(),
-                ends_at_next_boundary: !installation.enabled || !permitted(&installation.plugin_id),
+                grant_cap: if honoured {
+                    grants.clone()
+                } else {
+                    BTreeSet::new()
+                },
+                ends_at_next_boundary: !installation.enabled
+                    || !permitted(&installation.plugin_id)
+                    || !honoured,
             },
         );
         let refuse = |reason| NotAdmitted {
@@ -534,7 +567,7 @@ pub(crate) fn plan(
             package_digest: installation.package_digest,
             reason,
         };
-        if let Some(reason) = left_out_by_standing(installation, revocation, allowed) {
+        if let Some(reason) = left_out_by_standing(installation, revocation, allowed, honoured) {
             not_admitted.push(refuse(reason));
             continue;
         }
@@ -572,10 +605,15 @@ pub(crate) fn plan(
                 release.package_digest,
             )?
             .and_then(|entry| entry.revocation.0);
-        let grant_cap = retired
-            .get(&key)
-            .map(|row| row.cap.clone())
-            .unwrap_or_default();
+        let honoured = honours(&release.origin.enrolment_key)?;
+        let grant_cap = if honoured {
+            retired
+                .get(&key)
+                .map(|row| row.cap.clone())
+                .unwrap_or_default()
+        } else {
+            BTreeSet::new()
+        };
         states.insert(
             key,
             ReleaseState {
@@ -585,7 +623,8 @@ pub(crate) fn plan(
                 revocation,
                 grant_cap,
                 ends_at_next_boundary: !installed.is_some_and(|installation| installation.enabled)
-                    || !permitted(&release.plugin_id),
+                    || !permitted(&release.plugin_id)
+                    || !honoured,
             },
         );
     }
