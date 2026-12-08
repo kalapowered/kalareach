@@ -300,3 +300,60 @@ test('a question whose keyboard the shell measures as none, under a visual viewp
   await expect(refusedLine(page), 'the refused press says so').toBeVisible()
   await expect(page.getByTestId('needs-you-locked'), 'nothing was sent').toHaveCount(0)
 })
+
+test('a question whose sheet a keyboard covers with no change of the visual viewport: a press on Send answer sends nothing', async ({
+  page
+}) => {
+  await openSheet(page, { width: 390, height: 844 }, QUESTION)
+  await page.getByRole('radio', { name: 'Something else' }).last().check()
+  await page.waitForTimeout(AFTER_THE_TIME)
+  // The shell measures a keyboard of 300, and the sheet stays at the screen's foot (it is not lifted by
+  // it), so the keyboard's strip lies over the sheet's block while the visual viewport is whole.
+  await page.evaluate(() => {
+    document.documentElement.style.setProperty('--keyboard', '300px')
+    const sheet = document.querySelector<HTMLElement>('.sheet')
+    if (sheet === null) throw new Error('the sheet is not drawn')
+    sheet.style.setProperty('inset-block-end', '0px', 'important')
+  })
+  await page.getByTestId('question-send').evaluate((element) => (element as HTMLElement).click())
+  await expect(refusedLine(page), 'the refused press says so').toBeVisible()
+  await expect(page.getByTestId('needs-you-locked'), 'nothing was sent').toHaveCount(0)
+})
+
+test('a press that begins on a whole set and ends after the set was cut sends nothing', async ({ page }) => {
+  await openSheet(page, { width: 390, height: 844 }, APPROVAL)
+  await recordAnswers(page)
+  await page.waitForTimeout(AFTER_THE_TIME)
+  const at = await page.locator('.approval-pair [data-option]').last().boundingBox()
+  if (at === null) throw new Error('the allowing answer has no box')
+  await page.mouse.move(at.x + at.width / 2, at.y + at.height / 2)
+  await page.mouse.down()
+  // Between the press and its release the allowing answer's lower edge is taken out of the room.
+  await cutOut(page, 'allow')
+  await page.mouse.up()
+  await expect(refusedLine(page), 'the refused press says so').toBeVisible()
+  expect(await sent(page), 'nothing was sent').toBe(0)
+})
+
+for (const size of [
+  { width: 320, height: 568, scale: LARGEST },
+  { width: 390, height: 844, scale: 1 }
+]) {
+  test(`a paired approval at ${String(size.width)} by ${String(size.height)}: the allowing answer has the strong look only where the block fits`, async ({
+    page
+  }) => {
+    await withSystemTextScale(page, size.scale)
+    await openSheet(page, size, APPROVAL)
+    const state = await page.evaluate(() => ({
+      fit: document.querySelector('[data-testid="needs-you-sheet"]')?.getAttribute('data-fit') ?? null,
+      allow: document.querySelector('.approval-pair [data-option]:last-child')?.getAttribute('data-emphasis') ?? null,
+      refuse: document.querySelector('.approval-pair [data-option]:first-child')?.getAttribute('data-emphasis') ?? null,
+      quiet: Array.from(document.querySelectorAll('.approval-decisions [data-option]')).map((each) =>
+        each.getAttribute('data-emphasis')
+      )
+    }))
+    expect(state.quiet.every((each) => each === 'quiet'), 'the quiet answers stay quiet in both states').toBe(true)
+    expect(state.refuse, 'the refusal is drawn as the pair draws it').toBe(state.fit === 'fits' ? 'refuse' : 'neutral')
+    expect(state.allow, 'the allowing answer is strong only where the block fits').toBe(state.fit === 'fits' ? 'strong' : 'neutral')
+  })
+}
