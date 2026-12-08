@@ -54,13 +54,80 @@ pub fn collect(
     Ok(Collected { bytes, done })
 }
 
+/// What a reader gave, and whether it is the whole answer.
+pub struct Answer {
+    /// What was read, at most the limit that was asked.
+    pub bytes: Vec<u8>,
+    /// Whether the pipe ended within the wait. Where it did not, a program that the child started
+    /// may hold the pipe open, and `bytes` may be the front of the answer only: a caller that needs
+    /// the whole answer takes this as a failure.
+    pub complete: bool,
+}
+
 impl Collected {
     /// What was read: once the pipe has ended, or after `wait` where it has not. A reader that is
     /// still reading is left alone, and what it reads later is not looked at. Use
     /// [`Duration::ZERO`] after the child was ended at its limit.
     #[must_use]
-    pub fn finish(self, wait: Duration) -> Vec<u8> {
-        let _ = self.done.recv_timeout(wait);
-        std::mem::take(&mut *self.bytes.lock().unwrap_or_else(PoisonError::into_inner))
+    pub fn finish(self, wait: Duration) -> Answer {
+        let complete = self.done.recv_timeout(wait).is_ok();
+        let bytes = std::mem::take(&mut *self.bytes.lock().unwrap_or_else(PoisonError::into_inner));
+        Answer { bytes, complete }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Read;
+    use std::sync::mpsc::{Receiver, channel};
+    use std::time::Duration;
+
+    use super::collect;
+
+    /// A pipe that gives its first bytes at once, and then stays open until the case lets go of
+    /// the sender, or for thirty seconds at most.
+    struct Held {
+        first: Option<Vec<u8>>,
+        hold: Receiver<()>,
+    }
+
+    impl Read for Held {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            if let Some(first) = self.first.take() {
+                buffer[..first.len()].copy_from_slice(&first);
+                return Ok(first.len());
+            }
+            let _ = self.hold.recv_timeout(Duration::from_secs(30));
+            Ok(0)
+        }
+    }
+
+    #[test]
+    fn a_pipe_that_stays_open_past_the_wait_is_not_a_whole_answer() {
+        let (release, hold) = channel::<()>();
+        let held = Held {
+            first: Some(b"half an answer".to_vec()),
+            hold,
+        };
+        let reader = collect(held, 1024, "case reader").expect("the reader starts");
+        let answer = reader.finish(Duration::from_millis(100));
+        assert!(!answer.complete, "the pipe did not end within the wait");
+        assert_eq!(answer.bytes, b"half an answer".to_vec());
+        drop(release);
+    }
+
+    #[test]
+    fn a_pipe_that_ends_within_the_wait_is_a_whole_answer() {
+        let (release, hold) = channel::<()>();
+        let held = Held {
+            first: Some(b"the answer".to_vec()),
+            hold,
+        };
+        let reader = collect(held, 1024, "case reader").expect("the reader starts");
+        // Letting go of the sender ends the pipe at once.
+        drop(release);
+        let answer = reader.finish(Duration::from_secs(5));
+        assert!(answer.complete, "the pipe ended within the wait");
+        assert_eq!(answer.bytes, b"the answer".to_vec());
     }
 }

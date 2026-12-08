@@ -123,7 +123,7 @@ fn pmset_batt() -> Option<String> {
         }
     }
     reader.map(|reader| {
-        String::from_utf8_lossy(&reader.finish(crate::child_output::GRACE)).into_owned()
+        String::from_utf8_lossy(&reader.finish(crate::child_output::GRACE).bytes).into_owned()
     })
 }
 

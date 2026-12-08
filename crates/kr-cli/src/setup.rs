@@ -15,10 +15,9 @@ pub mod plan;
 pub mod start;
 pub mod steps;
 
-use std::io::{IsTerminal as _, Read as _};
+use std::io::IsTerminal as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use kr_client::shown;
@@ -500,7 +499,10 @@ fn run_own_program(
     let Ok(mut child) = command.spawn() else {
         return Ran::default();
     };
-    let reader = child.stdout.take().and_then(collect);
+    let reader = child
+        .stdout
+        .take()
+        .and_then(|pipe| crate::child_output::collect(pipe, OUTPUT_LIMIT, "setup answer").ok());
     let deadline = Instant::now() + bound;
     let status = loop {
         match child.try_wait() {
@@ -523,46 +525,26 @@ fn run_own_program(
             }
         }
     };
-    // The wait for the answer ends at the child's own deadline, even where a process that the
-    // child started keeps the pipe open.
-    let output = match reader {
-        None => Some(Vec::new()),
-        Some(receiver) => receiver
-            .recv_timeout(
-                deadline
-                    .saturating_duration_since(Instant::now())
-                    .max(Duration::from_millis(200)),
-            )
-            .ok(),
+    // A program that the child started can hold its pipe open: the reader is not waited for after
+    // the child was ended at its limit, and only for a short time after it ended on its own. An
+    // answer whose pipe did not end in that time may be the front of the answer only, and that is
+    // a failure, never a done.
+    let wait = if status.is_some() {
+        crate::child_output::GRACE
+    } else {
+        Duration::ZERO
+    };
+    let (output, complete) = match reader {
+        None => (Vec::new(), true),
+        Some(reader) => {
+            let answer = reader.finish(wait);
+            (answer.bytes, answer.complete)
+        }
     };
     Ran {
-        ok: status.is_some_and(|status| status.success()) && output.is_some(),
-        output: output.unwrap_or_default(),
+        ok: status.is_some_and(|status| status.success()) && complete,
+        output,
     }
-}
-
-/// Reads a child's output on a thread of its own: keeps the first [`OUTPUT_LIMIT`] bytes, reads
-/// and drops the rest, and sends what it kept when the pipe closes.
-fn collect(mut pipe: std::process::ChildStdout) -> Option<mpsc::Receiver<Vec<u8>>> {
-    let (sender, receiver) = mpsc::channel();
-    std::thread::Builder::new()
-        .name("setup answer".to_owned())
-        .spawn(move || {
-            let mut kept = Vec::new();
-            let mut chunk = [0_u8; 8192];
-            loop {
-                match pipe.read(&mut chunk) {
-                    Ok(0) | Err(_) => break,
-                    Ok(count) => {
-                        let room = OUTPUT_LIMIT.saturating_sub(kept.len());
-                        kept.extend_from_slice(&chunk[..count.min(room)]);
-                    }
-                }
-            }
-            let _ = sender.send(kept);
-        })
-        .ok()?;
-    Some(receiver)
 }
 
 /// Ends a child that outlasted its bound: asks it to end, waits [`POLITE_WAIT`] at most, and then
