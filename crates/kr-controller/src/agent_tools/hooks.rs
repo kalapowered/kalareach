@@ -99,7 +99,7 @@ pub fn hooked_events(agent: AgentTarget) -> Vec<&'static str> {
 /// What the person does after an installation wrote or changed Codex's hook elements: Codex runs a
 /// new or changed hook only after the person trusts it. It is a thing to do and not a gap of the
 /// installation: the trust is Codex's own record, and this host does not read it.
-pub const CODEX_TRUST: &str = "Codex runs new or changed hooks only after you trust them: start \
+const CODEX_TRUST: &str = "Codex runs new or changed hooks only after you trust them: start \
                            Codex once, review them at 'Hooks need review', and then choose \
                            'Trust all and continue'; a later change of the hook line asks for that \
                            trust again";
