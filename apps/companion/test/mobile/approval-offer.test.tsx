@@ -156,7 +156,14 @@ describe.each(PLATFORMS)('the %s inbox sheet of an approval that cannot be answe
 })
 
 describe.each(PLATFORMS)('the %s session screen of an agent that asks for approvals in its terminal', (surface) => {
-  const notice = () => screen.findByRole('region', { name: 'Approvals' })
+  /** The screen opens on its terminal, so the conversation is taken first. */
+  const inConversation = async (): Promise<void> => {
+    await userEvent.click(await screen.findByRole('tab', { name: 'Conversation' }))
+  }
+  const notice = async () => {
+    await inConversation()
+    return await screen.findByRole('region', { name: 'Approvals' })
+  }
 
   it('draws_the_notice_the_desktop_draws_and_offers_the_terminal', async () => {
     start(
@@ -213,6 +220,7 @@ describe.each(PLATFORMS)('the %s session screen of an agent that asks for approv
 
   it('a_live_channel_shows_no_notice', async () => {
     start(surface, () => undefined, { inSession: true })
+    await inConversation()
     await screen.findByTestId('mobile-conversation')
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 0))
@@ -228,6 +236,7 @@ describe.each(PLATFORMS)('the %s session screen of an agent that asks for approv
       },
       { channel: false, inSession: true }
     )
+    await inConversation()
     await screen.findByTestId('mobile-conversation')
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 0))

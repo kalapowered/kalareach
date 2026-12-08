@@ -14,6 +14,7 @@ import { AppProvider } from '../../src/app/state'
 import { fakeHost } from '../../src/host/fake'
 import { MobileApp } from '../../src/mobile/MobileApp'
 import type { MobilePlatform } from '../../src/mobile/platform'
+import { openRow } from './open-row'
 
 const SURFACES: readonly MobilePlatform[] = ['ios', 'android']
 
@@ -39,7 +40,7 @@ function start(surface: MobilePlatform) {
 /** Opens the first session, as a person does from the list. */
 async function inSession(person: ReturnType<typeof userEvent.setup>): Promise<void> {
   await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
-  await person.click(await screen.findByRole('button', { name: /Session 1/ }))
+  await openRow(person)
   await screen.findByLabelText('Message this session')
 }
 
@@ -53,7 +54,7 @@ describe('settings without leaving a live session', () => {
       </AppProvider>
     )
     await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
-    await person.click(await screen.findByRole('button', { name: /Session 1/ }))
+    await openRow(person)
     await screen.findByLabelText('Message this session')
     await person.click(await screen.findByRole('button', { name: /Settings/ }, { timeout: 2000 }))
     expect(screen.getByLabelText('Message this session')).toBeInTheDocument()

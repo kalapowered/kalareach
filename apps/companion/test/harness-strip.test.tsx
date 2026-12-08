@@ -14,6 +14,7 @@ import { AppProvider } from '../src/app/state'
 import { fakeHost } from '../src/host/fake'
 import { HarnessStrip, TapAwayPutsTheKeyboardAway, applyPendingReset } from '../src/harness-strip'
 import { MobileApp } from '../src/mobile/MobileApp'
+import { openRow } from './mobile/open-row'
 import { FAKE_CHANNEL_MESSAGES_KEY } from '../src/host/fake-channel-messages'
 import { FAKE_DRAFTS_KEY, FakeDraftStore } from '../src/host/fake-drafts'
 
@@ -164,7 +165,7 @@ describe('the harness control strip', () => {
       </AppProvider>
     )
     await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
-    await person.click(await screen.findByRole('button', { name: /Session 1/ }))
+    await openRow(person)
     await person.type(await screen.findByLabelText('Message this session'), 'a draft')
     expect(storage.getItem(FAKE_DRAFTS_KEY)).not.toBeNull()
 

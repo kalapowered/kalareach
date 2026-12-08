@@ -48,7 +48,15 @@ const SCREENS: ReadonlyArray<{
   { name: 'Sessions', url: '/harness.html?surface=ios&tab=sessions', title: 'Sessions' },
   { name: 'Computers', url: '/harness.html?surface=ios&tab=hosts', title: 'Computers' },
   { name: 'the account page', url: '/harness.html?surface=ios&tab=account', title: 'Account' },
-  { name: 'a session', url: `/harness.html?surface=ios&session=${SESSION}`, title: 'Session' },
+  {
+    name: 'a session',
+    url: `/harness.html?surface=ios&session=${SESSION}`,
+    title: 'Session',
+    prepare: async (page) => {
+      await page.getByRole('tab', { name: 'Conversation' }).click()
+      await expect(page.getByTestId('mobile-conversation')).toBeVisible()
+    }
+  },
   {
     name: "a session's terminal",
     url: `/harness.html?surface=ios&session=${SESSION}`,

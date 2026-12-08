@@ -13,6 +13,7 @@ import { AppProvider, useApp } from '../../src/app/state'
 import { fakeHost } from '../../src/host/fake'
 import type { AttachmentHandle, OpenUpload } from '../../src/host/port'
 import { MobileApp } from '../../src/mobile/MobileApp'
+import { openRow } from './open-row'
 import { usePairedFiles } from '../../src/mobile/usePairedFiles'
 import type { AccountView } from '../../src/model/account'
 import { startDraft, type DraftAttachment } from '../../src/model/drafts'
@@ -82,7 +83,7 @@ describe('a file being read when the account changes', () => {
     )
     const person = userEvent.setup({ applyAccept: false })
     await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
-    await person.click(await screen.findByRole('button', { name: /Session 1/ }))
+    await openRow(person)
     await attachControl()
     // The window has read the account once: what follows is a change.
     await waitFor(() => {
@@ -145,7 +146,7 @@ describe('files picked on the phone, when the account changes before their turn'
     )
     const person = userEvent.setup({ applyAccept: false })
     await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
-    await person.click(await screen.findByRole('button', { name: /Session 1/ }))
+    await openRow(person)
     await attachControl()
     await waitFor(() => {
       expect(status).toHaveBeenCalled()
@@ -576,7 +577,7 @@ describe('the files the device kept for the account in force, after a change of 
     )
     const person = userEvent.setup({ applyAccept: false })
     await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
-    await person.click(await screen.findByRole('button', { name: /Session 1/ }))
+    await openRow(person)
     // The kept draft's file has a card when the session opens, with nothing sent from this window.
     await waitFor(() => {
       expect(screen.getAllByTestId('m-upload')).toHaveLength(1)
@@ -624,7 +625,7 @@ describe('a submission whose commands wait while the account changes', () => {
     await Promise.all(status.mock.results.map((result) => result.value as Promise<unknown>))
     const person = userEvent.setup({ applyAccept: false })
     await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
-    await person.click(await screen.findByRole('button', { name: /Session 1/ }))
+    await openRow(person)
     await waitFor(() => {
       expect(screen.getAllByTestId('m-upload')).toHaveLength(1)
     })
@@ -922,7 +923,7 @@ describe('the host the window was last connected to, as the phone follows the co
     )
     const person = userEvent.setup({ applyAccept: false })
     await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
-    await person.click(await screen.findByRole('button', { name: /Session 1/ }))
+    await openRow(person)
     await attachControl()
     await waitFor(() => {
       expect(status).toHaveBeenCalled()
