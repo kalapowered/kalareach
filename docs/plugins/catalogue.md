@@ -367,7 +367,10 @@ a package runs against an application:
 The control daemon decides what is admitted, from the catalogue's current records, and hands each
 session's worker the whole set with the state of every release a live binding holds: with the
 worker's launch, after every change that could alter it, and every 30 seconds while the worker has
-not answered at the current admission revision or holds a release no installation describes. A
+not answered at the current admission revision or holds a release no installation describes. The
+whole set is the whole set less any enrolment whose index cannot be read: that enrolment's
+releases are held back, the worker is sent a round at each pass until it has answered a whole one,
+and the whole set follows on the first pass after the index can be read. A
 worker binds only a package the admissions it holds admit, at the frame they were handed over in. It
 reads each admitted package itself, from its checked copy and with the check a publisher's build
 runs, so the match rules, the actions, the connector table and the command integration all come from
@@ -420,7 +423,9 @@ build for that program named then, where the index names one; a later index for 
 version.
 
 What a binding may do follows its installation. A grant the owner withdraws reaches every live
-binding of the package, on every release it holds, and the next action that needs it is refused. A
+binding of the package, on every release it holds, and the next action that needs it is refused,
+except for a release whose enrolment's index cannot be read, which is sent only the end that the
+host's own records decide. A
 grant the owner confirms reaches only bindings on the installed release: a release the installation
 left is held to what it could do when it was left, and never gains. A package disabled or removed,
 or one the organisation's adapter allowlist no longer names ([Applying a
@@ -428,14 +433,19 @@ policy](../host/README.md#applying-a-policy) says how the list reaches a host), 
 at the next snapshot, each once no request it admitted is still open, and a
 binding is reported as ending until it has closed. A binding closes only at a snapshot, so while a
 worker reports one as ending, the host sends that worker a snapshot every 30 seconds: the binding
-closes within about 30 seconds of its last request finishing, with no other change.
+closes within about 30 seconds of its last request finishing, with no other change. A disable, a
+removal and the allowlist's exclusion act the same way while an enrolment's index cannot be read:
+the host's own records decide them with no entry of the index, so the end reaches the worker at the
+next pass.
 
 `plugin.list` counts each installation's live bindings, and every release a worker still holds that
 no installation describes, from reports every worker makes after the read began. While a worker
 has not answered, a count is null rather than a guess. It also says whether the admissions in force
 let new bindings use each installation and, where they do not, why: disabled, revoked, not among the
 adapters the organisation allows, not for this host, not whole in the store, past a package limit,
-or a record the host cannot hand to a worker, each by kind and in words that name the package.
+or a record the host cannot hand to a worker, each by kind and in words that name the package. An
+installation whose enrolment's index cannot be read is listed as not whole, with the cause named,
+and shows no revocation: nothing is known of it until the index reads.
 `plugin.remove` answers with the bindings its own refresh found, which are the ones the workers are
 told to end, and with null when a worker did not answer or the admissions moved before the removal
 committed.

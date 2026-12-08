@@ -1184,6 +1184,28 @@ standing of a store the development seed made, as the sentence above says. On th
 package the host does not allow; the doctor's catalogue check gives the true reason once, in the
 repository's own line: "this build does not trust the tester catalogue".
 
+**While an index cannot be read.** Admission reads the current index of each enrolment. Where the
+index of one enrolment cannot be read (a document damaged or missing), the host still makes the
+admissions of every other enrolment and sends them to its workers, and holds back only the releases
+that index would decide: no package and no state is made from one, `plugin.list` shows its
+installations as not whole and names the cause, and the doctor says it once for the catalogue. The
+host keeps sending a round at each pass while the index stays unreadable, and the whole set follows
+on the first pass after it can be read, at the same admission revision. Two sentences say what that
+comes to. *The set of packages:* with the withheld enrolment's packages gone, the survivor of a tie,
+of a ranking or of a command conflict binds, a worker binds each unbound instance to a survivor at
+once, and that binding stays after the repair; a typed path that only a withheld package declares
+is answered as not known now, and the answer is not kept; a damaged or missing package copy does
+the same. *The states:* for a withheld release nothing is lifted and nothing is granted. Its only
+state is the empty cap and the end, and only where the host's own records decide it with no entry
+of the index: the person's disable, an installation removed while a binding still holds its
+release, the allowlist's exclusion, and a build that does not honour the enrolment. A revocation, a
+narrowing, a widening and a cap that is not empty need the entry, and nothing of them is sent. The
+states of the readable enrolments are made as a whole round makes them, and can restore a grant or
+lift a restriction as a whole round does; the policy that only warns lifts a revocation's
+restriction too. A worker's notice can say that a revocation was cleared beside such an end; the
+worker is not changed. This promises no unchanged service of the withheld enrolment, no closing at
+once, and no protection against a person or a program that damages the store on purpose.
+
 **What is refused.** No repository sync runs for a marked enrolment, or for any enrolment whose
 present root names a key of the tester set that the build knows: not over the network, not from a
 file address, and not for a second enrolment. The refusal is made inside the sync, before
