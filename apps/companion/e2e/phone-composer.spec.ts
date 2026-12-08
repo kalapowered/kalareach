@@ -21,16 +21,28 @@ import { overrunning } from './layout'
 test.use({ actionTimeout: 5_000 })
 
 // A page error (an exception that nothing catches, such as React's limit on nested updates, which takes the whole
-// screen away) fails the case that met it, whatever that case asserts.
+// screen away) fails the case that met it, whatever that case asserts. ONE notice is allowed, by its whole text: the
+// browser's own 'ResizeObserver loop completed with undelivered notifications.' It is no exception of the page: an
+// observer's callback changed a layout that it observes, and the browser delivers the rest one frame later. A loop
+// through the observers is not caught here but by the cases' steady reads, which compare the page's state over a moment.
+// The count of the notices that a case met is printed under OBSERVER-NOTICE.
+const OBSERVER_NOTICE = 'ResizeObserver loop completed with undelivered notifications.'
 const pageErrors = new WeakMap<Page, string[]>()
+const observerNotices = new WeakMap<Page, number>()
 test.beforeEach(({ page }) => {
   const seen: string[] = []
   pageErrors.set(page, seen)
   page.on('pageerror', (error) => {
+    if (error.message === OBSERVER_NOTICE) {
+      observerNotices.set(page, (observerNotices.get(page) ?? 0) + 1)
+      return
+    }
     seen.push(error.message.slice(0, 200))
   })
 })
 test.afterEach(({ page }) => {
+  const noticed = observerNotices.get(page) ?? 0
+  if (noticed > 0) console.log(`OBSERVER-NOTICE ${test.info().project.name}, ${test.info().title}: ${String(noticed)}`)
   expect(pageErrors.get(page) ?? [], 'uncaught page errors during the case').toEqual([])
 })
 
@@ -1374,12 +1386,176 @@ for (const phone of PHONES) {
   })
 }
 
+/**
+ * A test face for the figure two alone, twice as wide as the system face's, first in the mark's font list: the system
+ * face's figures are equal in width, and a face whose figures are not draws '20 lines' wider than '31 lines'. The face is
+ * a system sans (the build has no face file of its own), limited to that one character, and `expectWideTwo` reads that it
+ * took effect, so that a case never passes on a stand-in that did not load.
+ */
+async function installWideTwo(page: Page): Promise<void> {
+  await page.addStyleTag({
+    content: [
+      "@font-face { font-family: 'KrWideTwo'; unicode-range: U+0032; size-adjust: 200%;",
+      " src: local('Liberation Sans'), local('DejaVu Sans'), local('Arimo'), local('Noto Sans'), local('FreeSans'), local('Arial'), local('Helvetica'); }",
+      ".ms-field-more, .ms-field-more * { font-family: 'KrWideTwo', var(--font-ui) !important; }"
+    ].join('\n')
+  })
+}
+
+/** The figure two is at least one and a half times as wide as the figure three in the mark's own font. */
+async function expectWideTwo(page: Page): Promise<void> {
+  const widths = await page.evaluate(async () => {
+    // The face loads when it is first needed: ask for it, then read. A face that cannot load fails the reading below.
+    await document.fonts.load("16px 'KrWideTwo'", '2').catch(() => [])
+    await document.fonts.ready
+    const mark = document.querySelector<HTMLElement>('.ms-field-more')
+    if (mark === null) return null
+    const wide = (text: string): number => {
+      const probe = document.createElement('span')
+      probe.style.cssText = 'position:absolute;visibility:hidden;white-space:pre'
+      probe.textContent = text
+      mark.appendChild(probe)
+      const width = probe.getBoundingClientRect().width
+      probe.remove()
+      return width
+    }
+    return { two: wide('2222'), three: wide('3333') }
+  })
+  expect(widths, 'the mark is in the page').not.toBeNull()
+  expect(
+    (widths?.two ?? 0) / Math.max(1, widths?.three ?? 1),
+    `the test face for the figure two took effect (four 2s against four 3s): ${JSON.stringify(widths)}`
+  ).toBeGreaterThanOrEqual(1.5)
+}
+
+/** What the composer shows at one moment: the mark's label, the count of lines that the field draws, the form, the field's height. */
+interface Rest {
+  readonly standing: boolean
+  readonly label: string | null
+  readonly drawn: number | null
+  readonly form: string | null
+  readonly field: number | null
+  readonly mark: boolean
+}
+
+async function readRest(page: Page): Promise<Rest> {
+  return page.evaluate(() => {
+    const session = document.querySelector('.m-session')
+    const area = document.querySelector<HTMLTextAreaElement>('.ms-composer-line .ms-field > textarea')
+    const mark = document.querySelector<HTMLElement>('.ms-field-more')
+    if (session === null || area === null) return { standing: false, label: null, drawn: null, form: null, field: null, mark: false }
+    const style = getComputedStyle(area)
+    const inner = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0)
+    return {
+      standing: true,
+      label: mark?.textContent ?? null,
+      drawn: Math.round((area.scrollHeight - inner) / parseFloat(style.lineHeight)),
+      form: session.getAttribute('data-composer'),
+      field: Math.round(area.getBoundingClientRect().height),
+      mark: mark !== null
+    }
+  })
+}
+
+/**
+ * Waits for the layout to rest, then reads the composer twice, a moment apart: the page still stands, the two readings
+ * are the same (nothing changes by itself), and a label that stands says the count of lines that the field draws.
+ */
+async function expectRest(page: Page, where: string): Promise<Rest> {
+  await page.waitForTimeout(220)
+  const first = await readRest(page)
+  await page.waitForTimeout(120)
+  const second = await readRest(page)
+  expect(first.standing && second.standing, `the page still stands ${where}`).toBe(true)
+  expect(second, `the composer rests ${where}: ${JSON.stringify([first, second])}`).toEqual(first)
+  if (second.label !== null) {
+    expect(second.label, `the label says the count of lines that the field draws ${where}: ${JSON.stringify(second)}`).toBe(
+      `${String(second.drawn)} lines`
+    )
+  }
+  return second
+}
+
+interface SizedRow {
+  readonly frame: number
+  readonly size: number
+  readonly standing: boolean
+  readonly first: Omit<Rest, 'standing'> | null
+  readonly second: Omit<Rest, 'standing'> | null
+}
+
+/**
+ * Takes the text size (the document's font size, in percent) through `sizes` for each frame width in `frames` (0 leaves
+ * the width as it is), in the page, and reads the composer twice at each, a moment apart.
+ */
+async function sweepSizes(page: Page, frames: readonly number[], sizes: readonly number[]): Promise<SizedRow[]> {
+  return page.evaluate(
+    async ({ frames: widths, sizes: percents }) => {
+      const rest = (ms: number): Promise<void> =>
+        new Promise<void>((resolve) => {
+          setTimeout(resolve, ms)
+        })
+      const read = (): Omit<Rest, 'standing'> | null => {
+        const area = document.querySelector<HTMLTextAreaElement>('.ms-composer-line .ms-field > textarea')
+        const session = document.querySelector('.m-session')
+        const mark = document.querySelector<HTMLElement>('.ms-field-more')
+        if (area === null || session === null) return null
+        const style = getComputedStyle(area)
+        const inner = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0)
+        return {
+          label: mark?.textContent ?? null,
+          drawn: Math.round((area.scrollHeight - inner) / parseFloat(style.lineHeight)),
+          form: session.getAttribute('data-composer'),
+          field: Math.round(area.getBoundingClientRect().height),
+          mark: mark !== null
+        }
+      }
+      const taken: SizedRow[] = []
+      for (const frame of widths) {
+        const box = document.querySelector<HTMLElement>('.ms-composer-line .ms-field')
+        if (box !== null && frame > 0) {
+          box.style.flex = 'none'
+          box.style.inlineSize = `${String(frame)}px`
+        }
+        for (const size of percents) {
+          document.documentElement.style.fontSize = `${String(size)}%`
+          await rest(120)
+          const first = read()
+          await rest(100)
+          const second = read()
+          taken.push({ frame, size, standing: document.querySelector('.m-session') !== null, first, second })
+          if (first === null || second === null) return taken
+        }
+      }
+      document.documentElement.style.fontSize = ''
+      return taken
+    },
+    { frames, sizes }
+  )
+}
+
+/** At every row the page stands, the two readings are the same, and a label says the count of lines that the field draws. */
+function expectSteadyRows(rows: readonly SizedRow[], what: string): void {
+  for (const row of rows) {
+    const said = JSON.stringify(row)
+    expect(row.standing && row.first !== null && row.second !== null, `the page still stands ${what} at a frame of ${String(row.frame)} px and a text of ${String(row.size)}%: ${said}`).toBe(true)
+    if (row.first === null || row.second === null) return
+    expect(row.second, `the composer rests ${what} at a frame of ${String(row.frame)} px and a text of ${String(row.size)}%: ${said}`).toEqual(row.first)
+    if (row.second.label !== null) {
+      expect(row.second.label, `the label says the count of lines that the field draws ${what} at ${String(row.frame)} px and ${String(row.size)}%: ${said}`).toBe(
+        `${String(row.second.drawn)} lines`
+      )
+    }
+  }
+}
+
 // KR-REQ-13.12, rule B: a draft on the edge of the text's column comes to rest. The mark's label sets the room the
 // text has (the text ends where the mark begins), and the room sets the count in the label. Where the labels of two
 // counts differ in width (a face with proportional figures draws '20 lines' wider than '31 lines'), a draft that takes
 // 20 lines in the wider room of the narrow label and 31 in the narrower room of the wide one has no count that agrees
 // with its own label, and the screen must still stop at one of them. This build's face has figures of equal width, so a
-// style gives the labels that begin with a 2 six pixels more room than the others, as that face does. The field's frame
+// test face for the one figure two, twice as wide, stands first in the mark's font list (see installWideTwo), as a face
+// with a wide two does; the mark's room then follows its number's shape, not only its count of figures. The field's frame
 // is set one pixel at a time over a range that crosses the edge in each engine; at each width, once the layout rests,
 // the page still stands with its mark, the label does not change over a moment, and it says the count of lines that the
 // field draws. The labels met and the widths at which they changed are printed under FIELD-EDGE.
@@ -1389,12 +1565,13 @@ test(`a draft on the edge of the text's column comes to rest with labels of uneq
   test.setTimeout(240_000)
   const phone = PHONES[1]
   await openSession(page, phone)
-  await page.addStyleTag({ content: ".ms-field-more[aria-label^='2'] { padding-inline: calc(var(--gap-2) + 6px); }" })
+  await installWideTwo(page)
   const field = page.getByLabel('Message this session')
   await field.focus()
   await keyboard(page, phone.keyboard)
   await field.fill(Array.from({ length: 20 }, (_, index) => `line ${String(index + 1)}`).join('\n'))
   await expect(page.getByRole('button', { name: /^\d+ lines\. Show more of the draft$/ })).toBeVisible()
+  await expectWideTwo(page)
   const rows = await page.evaluate(async () => {
     interface Reading {
       readonly label: string
@@ -1449,12 +1626,137 @@ test(`a draft on the edge of the text's column comes to rest with labels of uneq
   expect(met.length, `the sweep crosses the edge between two counts: ${met.join('; ')}`).toBeGreaterThanOrEqual(2)
 })
 
+// KR-REQ-13.12, rule B: the mark's room follows the count of figures in its label and nothing else, so a count that gains
+// a figure (9 to 10 lines, 99 to 100) moves the text's room once, and the label still says the lines that the field draws.
+// The draft is one letter to a line, so that the count is the same at any column. Up and down through both changes.
+test(`the mark's label stays true when the count of lines gains or loses a figure, on ${PHONES[1].label}`, async ({ page }) => {
+  test.setTimeout(120_000)
+  const phone = PHONES[1]
+  await openSession(page, phone)
+  const field = page.getByLabel('Message this session')
+  await field.focus()
+  await keyboard(page, phone.keyboard)
+  for (const count of [9, 10, 99, 100, 99, 10, 9]) {
+    await field.fill(Array.from({ length: count }, () => 'a').join('\n'))
+    const rest = await expectRest(page, `with ${String(count)} lines`)
+    expect(rest.label, `the label with ${String(count)} lines`).toBe(`${String(count)} lines`)
+  }
+})
+
+// KR-REQ-13.12, rule B: the field's least height is the same with the mark and without it, so a mark never comes or goes
+// by itself. A draft of two lines in the short form, at a text size where two lines are about as high as the least height,
+// would be not whole without the mark and whole with it if the mark raised the floor. The text size is taken in steps of a
+// half percent over a range that holds that size, with the keyboard up at the smallest phone; at each size the mark and
+// the field's height are the same over a moment, and the page stands. Where the mark stands is printed under FLOOR-EDGE.
+test(`a draft of two lines at the edge of the field's least height keeps its mark or its absence, on ${PHONES[1].label}`, async ({
+  page
+}) => {
+  test.setTimeout(180_000)
+  const phone = PHONES[1]
+  await openSession(page, phone)
+  const field = page.getByLabel('Message this session')
+  await field.fill('line one\nline two')
+  await field.focus()
+  await keyboard(page, phone.keyboard)
+  const sizes = Array.from({ length: 161 }, (_, index) => 60 + index / 2)
+  const rows = await sweepSizes(page, [0], sizes)
+  expectSteadyRows(rows, 'with two lines')
+  const met: string[] = []
+  for (const row of rows) {
+    const said = `${row.second?.mark === true ? 'mark' : 'no mark'}, field ${String(row.second?.field)} px`
+    if (met.at(-1)?.split(' from ')[0] !== said) met.push(`${said} from ${String(row.size)}%`)
+  }
+  console.log(`FLOOR-EDGE ${test.info().project.name}, ${phone.label}: ${met.join('; ')}`)
+})
+
+// KR-REQ-13.12, rule B: a keystroke between two widths of the edge changes nothing that breaks the rest. At each width of
+// a range around the edge (with the test face for the figure two, as in the sweep above) a letter is typed and taken away
+// again, and after each the page stands, the composer rests, and the label says the count of lines that the field draws.
+test(`a letter typed and taken away at each width of the edge leaves the composer at rest, on ${PHONES[1].label}`, async ({ page }) => {
+  test.setTimeout(240_000)
+  const phone = PHONES[1]
+  await openSession(page, phone)
+  await installWideTwo(page)
+  const field = page.getByLabel('Message this session')
+  await field.focus()
+  await keyboard(page, phone.keyboard)
+  await field.fill(Array.from({ length: 20 }, (_, index) => `line ${String(index + 1)}`).join('\n'))
+  await expect(page.getByRole('button', { name: /^\d+ lines\. Show more of the draft$/ })).toBeVisible()
+  await expectWideTwo(page)
+  for (let width = 120; width <= 200; width += 2) {
+    await page.evaluate((px) => {
+      const box = document.querySelector<HTMLElement>('.ms-composer-line .ms-field')
+      if (box === null) return
+      box.style.flex = 'none'
+      box.style.inlineSize = `${String(px)}px`
+    }, width)
+    await field.press('x')
+    await expectRest(page, `after a letter at a frame of ${String(width)} px`)
+    await field.press('Backspace')
+    await expectRest(page, `after the letter is taken away at a frame of ${String(width)} px`)
+  }
+})
+
+// KR-REQ-13.12, rule B: the keyboard closed and raised at widths of the edge. With the keyboard gone the mark goes and the
+// whole field returns; raised again the mark comes back with the count of lines that the field draws, at each width.
+test(`the keyboard closed and raised at each width of the edge leaves the composer at rest, on ${PHONES[1].label}`, async ({
+  page
+}) => {
+  test.setTimeout(240_000)
+  const phone = PHONES[1]
+  await openSession(page, phone)
+  await installWideTwo(page)
+  const field = page.getByLabel('Message this session')
+  await field.focus()
+  await keyboard(page, phone.keyboard)
+  await field.fill(Array.from({ length: 20 }, (_, index) => `line ${String(index + 1)}`).join('\n'))
+  await expect(page.getByRole('button', { name: /^\d+ lines\. Show more of the draft$/ })).toBeVisible()
+  await expectWideTwo(page)
+  for (let width = 120; width <= 200; width += 4) {
+    await page.evaluate((px) => {
+      const box = document.querySelector<HTMLElement>('.ms-composer-line .ms-field')
+      if (box === null) return
+      box.style.flex = 'none'
+      box.style.inlineSize = `${String(px)}px`
+    }, width)
+    await keyboard(page, 0)
+    const gone = await expectRest(page, `with the keyboard gone at a frame of ${String(width)} px`)
+    expect(gone.mark, `no mark with the keyboard gone at a frame of ${String(width)} px`).toBe(false)
+    await field.focus()
+    await keyboard(page, phone.keyboard)
+    const back = await expectRest(page, `with the keyboard raised again at a frame of ${String(width)} px`)
+    expect(back.mark, `the mark with the keyboard raised again at a frame of ${String(width)} px`).toBe(true)
+  }
+})
+
+// KR-REQ-13.12, rule B: a change of the text size on a standing draft at widths of the edge: the size is taken up from 90%
+// to 130% and down again, in steps of two percent, at three frame widths; at each size the page stands, the composer
+// rests, and the label says the count of lines that the field draws.
+test(`a change of the text size on a standing draft at the edge leaves the composer at rest, on ${PHONES[1].label}`, async ({ page }) => {
+  test.setTimeout(240_000)
+  const phone = PHONES[1]
+  await openSession(page, phone)
+  await installWideTwo(page)
+  const field = page.getByLabel('Message this session')
+  await field.focus()
+  await keyboard(page, phone.keyboard)
+  await field.fill(Array.from({ length: 20 }, (_, index) => `line ${String(index + 1)}`).join('\n'))
+  await expect(page.getByRole('button', { name: /^\d+ lines\. Show more of the draft$/ })).toBeVisible()
+  await expectWideTwo(page)
+  const up = Array.from({ length: 21 }, (_, index) => 90 + index * 2)
+  const rows = await sweepSizes(page, [130, 150, 170], [...up, ...up.slice(0, -1).reverse()])
+  expectSteadyRows(rows, 'on a standing draft')
+})
+
 // KR-REQ-13.12, rule B: the window's height sets the composer's form (the short form where the session shows fewer lines
 // of the field's text than the style file's room says) and the form sets the composer's height, which can move what the
-// session shows. A window whose room lies near that line, in steps of two pixels across a range wider than the composer's
-// change of height, never leaves the form changing under a person's eyes: at each height, once the layout rests, the page
-// still stands and the form and the field's height are the same over a moment. Without a keyboard, and with one over the
-// field. The heights at which the form changed are printed under FORM-EDGE.
+// session shows. The window's height is taken up and down in coarse steps (twenty pixels) over a range that holds the
+// line, to find where the form changes in each direction (the case fails where the range never crosses it), then up and
+// down in steps of two pixels from eighty pixels before the first change to twenty after the last, a band wider than the
+// composer's change of height. At each height, once the layout rests, the page still stands and the form and the field's
+// height are the same over a moment: the form never changes under a person's eyes. Without a keyboard, and with one over
+// the field. Where the form changes going up and going down is printed under FORM-EDGE: where the two differ, a window
+// inside that band shows the short or the whole form by the way it was reached.
 for (const keyboardUp of [false, true]) {
   test(`the form of the composer rests at each height of a window across the line of the low room, ${keyboardUp ? 'with' : 'without'} a keyboard, on ${PHONES[1].label}`, async ({
     page
@@ -1479,19 +1781,46 @@ for (const keyboardUp of [false, true]) {
           mark: document.querySelector('.ms-field-more') !== null
         }
       })
-    const met: string[] = []
-    for (let height = 500; height <= 700; height += 2) {
+    // The form at a height, once the layout rests (the same over a moment), as a short word: the form, how much the field
+    // shows (one line, or more) and whether the mark stands.
+    const at = async (height: number): Promise<string> => {
       await page.setViewportSize({ width: phone.width, height })
-      await page.waitForTimeout(260)
+      await page.waitForTimeout(220)
       const first = await form()
-      await page.waitForTimeout(150)
+      await page.waitForTimeout(120)
       const second = await form()
       expect(first !== null && second !== null, `the page still stands at a window of ${String(height)} px`).toBe(true)
       expect(second, `the form and the field rest at a window of ${String(height)} px: ${JSON.stringify([first, second])}`).toEqual(first)
-      const said = `${second?.composer ?? 'whole'} form, field ${String(second?.field)} px${second?.mark === true ? ', mark' : ''}`
+      return `${second?.composer ?? 'whole'} form, ${(second?.field ?? 0) <= 60 ? 'one line' : 'more lines'}${second?.mark === true ? ', mark' : ''}`
+    }
+    const heights = (from: number, to: number, step: number): number[] => {
+      const out: number[] = []
+      for (let height = from; step > 0 ? height <= to : height >= to; height += step) out.push(height)
+      return out
+    }
+    // Where the form first differs from the first height's, going up from 500 and going down from 1000.
+    let up: number | null = null
+    const bottom = await at(500)
+    for (const height of heights(520, 1000, 20)) {
+      if (up === null && (await at(height)) !== bottom) up = height
+    }
+    let down: number | null = null
+    const top = await at(1000)
+    for (const height of heights(980, 500, -20)) {
+      if (down === null && (await at(height)) !== top) down = height
+    }
+    expect(up !== null && down !== null, `the range of 500 to 1000 px crosses the line of the low room (going up ${String(up)}, going down ${String(down)})`).toBe(true)
+    const low = Math.min(up ?? 500, down ?? 500) - 80
+    const high = Math.max(up ?? 1000, down ?? 1000) + 20
+    // The two-pixel passes, up and then down: the forms met, in order, with the heights at which they began.
+    const met: string[] = []
+    for (const height of [...heights(low, high, 2), ...heights(high, low, -2)]) {
+      const said = await at(height)
       if (met.at(-1)?.split(' from ')[0] !== said) met.push(`${said} from ${String(height)} px`)
     }
-    console.log(`FORM-EDGE ${test.info().project.name}, ${phone.label}, ${keyboardUp ? 'keyboard up' : 'no keyboard'}: ${met.join('; ')}`)
+    console.log(
+      `FORM-EDGE ${test.info().project.name}, ${phone.label}, ${keyboardUp ? 'keyboard up' : 'no keyboard'}: coarse change going up at ${String(up)} px, going down at ${String(down)} px; fine passes from ${String(low)} to ${String(high)} px: ${met.join('; ')}`
+    )
   })
 }
 
