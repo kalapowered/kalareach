@@ -250,6 +250,8 @@ fn second() -> Assembled {
 
 /// A host whose current release is `first`.
 fn installed() -> Host {
+    // Before any program of the set-up starts: with an address built in, no case may run.
+    assert_no_built_in_address();
     let host = Host::bare();
     host.install(&first());
     host
@@ -686,6 +688,7 @@ fn a_manifest_that_names_another_sequence_than_the_pointer_is_refused() {
 /// back: the update finds nothing newer, asks for no archive and changes nothing.
 #[test]
 fn a_pointer_that_names_an_older_release_changes_nothing() {
+    assert_no_built_in_address();
     let host = Host::bare();
     host.install(&second());
     let archive = packed(&host, &first());
