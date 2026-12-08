@@ -190,7 +190,7 @@ async fn a_device_reads_and_prompts_an_agent_on_a_worker_the_daemon_adopted() {
         .broker()
         .observe(
             instance,
-            "message",
+            kr_worker::broker::HistoryKind::Notification,
             "ready when you are",
             TimestampMs::new(2),
         )

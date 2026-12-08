@@ -240,7 +240,7 @@ async fn kr_req_19_08_a_phone_reads_prompts_and_answers_a_paired_hosts_session()
         .broker()
         .observe(
             instance,
-            "message",
+            kr_worker::broker::HistoryKind::Notification,
             "ready when you are",
             TimestampMs::new(2),
         )

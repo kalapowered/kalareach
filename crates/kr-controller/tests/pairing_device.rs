@@ -1333,7 +1333,7 @@ impl Run {
             .broker()
             .observe(
                 application,
-                "message",
+                kr_worker::broker::HistoryKind::Notification,
                 &format!("The guide is ready: [{LINK_WORDS}]({link})"),
                 kr_ipc::now_ms(),
             )

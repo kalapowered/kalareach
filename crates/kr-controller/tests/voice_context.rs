@@ -177,7 +177,12 @@ impl World {
         self.worker()
             .service
             .broker()
-            .observe(instance, "message", text, TimestampMs::new(at))
+            .observe(
+                instance,
+                kr_worker::broker::HistoryKind::Notification,
+                text,
+                TimestampMs::new(at),
+            )
             .expect("the agent has said something");
     }
 

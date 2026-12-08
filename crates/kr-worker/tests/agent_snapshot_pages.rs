@@ -31,7 +31,7 @@ use kr_protocol::local::{ForwardedRequest, LocalClientKind};
 use kr_protocol::method::{Method, MethodVersion};
 use kr_protocol::scalars::{Nullable, TimestampMs, U64, Uuid};
 use kr_protocol::session::{Dimensions, DisplayNumber, ShellMode};
-use kr_worker::broker::subject;
+use kr_worker::broker::{HistoryKind, subject};
 use kr_worker::runtime::SessionRuntime;
 use kr_worker::service::{ServiceBinding, WorkerService};
 use kr_worker::session::{Session as TerminalSession, SessionConfig};
@@ -157,7 +157,12 @@ fn converse(host: &Host, said: &[(&str, u64)]) {
     let broker = host.service.broker();
     for (text, at) in said {
         broker
-            .observe(instance(), "message", text, TimestampMs::new(*at))
+            .observe(
+                instance(),
+                HistoryKind::Notification,
+                text,
+                TimestampMs::new(*at),
+            )
             .expect("observed");
     }
 }

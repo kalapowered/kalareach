@@ -162,7 +162,8 @@ pub use crate::broker::profiles::{
     RegistrationRefused, new_profile_id,
 };
 pub use crate::broker::semantic::{
-    Exhausted, GrantLowerBound, HistoryFilter, ObservedUnder, Replay, SemanticLog, SnapshotCarried,
+    AgentWords, Exhausted, GrantLowerBound, HistoryFilter, HistoryKind, NotWords, ObservedUnder,
+    Replay, SemanticLog, SnapshotCarried, WordsPlaces, WordsRefused,
 };
 pub use crate::broker::tokens::{Invocation, TokenStore};
 pub use crate::broker::volatile::{VolatileState, VolatileTransition};
@@ -546,7 +547,7 @@ impl Instance {
     ///
     /// A history that has given every entry number it has takes no more: the entry is lost, and
     /// the transition it describes is not.
-    fn note(&mut self, kind: &str, text: &str, now: TimestampMs) {
+    fn note(&mut self, kind: HistoryKind, text: &str, now: TimestampMs) {
         let under = self.observed_under();
         let _ = self.semantic.append(kind, text, now, under);
     }
@@ -4381,7 +4382,7 @@ impl Broker {
     pub fn observe(
         &self,
         application_instance_id: ApplicationInstanceId,
-        kind: &str,
+        kind: HistoryKind,
         text: &str,
         now: TimestampMs,
     ) -> Result<StreamCursor> {
@@ -4647,7 +4648,7 @@ impl BrokerState {
         // A turn still running belonged to the owner the binding is leaving, so it is recorded as
         // dropped under the revision it ran in, before that revision is left.
         if let Some(turn) = instance.turn_id.clone() {
-            instance.note("turn.dropped", turn.as_str(), now);
+            instance.note(HistoryKind::TurnDropped, turn.as_str(), now);
         }
         instance.binding_revision =
             AgentBindingRevision::new(instance.binding_revision.get().saturating_add(1));

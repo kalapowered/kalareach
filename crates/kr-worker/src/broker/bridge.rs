@@ -50,6 +50,7 @@ use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 
 use crate::broker::error::{BrokerError, Result};
 use crate::broker::framing::Framing;
+use crate::broker::semantic::HistoryKind;
 
 /// How long an admitted bridge has to send a frame the host is waiting for.
 ///
@@ -674,15 +675,15 @@ pub enum ObservedEvent {
 impl ObservedEvent {
     /// The kind the observed history records it under.
     #[must_use]
-    pub const fn kind(self) -> &'static str {
+    pub const fn kind(self) -> HistoryKind {
         match self {
-            Self::ThreadStarted => "thread.started",
-            Self::ThreadContinued => "thread.continued",
-            Self::ThreadEnded => "thread.ended",
-            Self::ToolFinished => "tool.finished",
-            Self::ToolFailed => "tool.failed",
-            Self::Notification => "notification",
-            Self::TurnEnded => "turn.ended",
+            Self::ThreadStarted => HistoryKind::ThreadStarted,
+            Self::ThreadContinued => HistoryKind::ThreadContinued,
+            Self::ThreadEnded => HistoryKind::ThreadEnded,
+            Self::ToolFinished => HistoryKind::ToolFinished,
+            Self::ToolFailed => HistoryKind::ToolFailed,
+            Self::Notification => HistoryKind::Notification,
+            Self::TurnEnded => HistoryKind::TurnEnded,
         }
     }
 }
@@ -1604,7 +1605,7 @@ mod tests {
             return;
         };
         assert_eq!(observation.event, ObservedEvent::TurnEnded);
-        assert_eq!(observation.event.kind(), "turn.ended");
+        assert_eq!(observation.event.kind(), HistoryKind::TurnEnded);
         assert!(
             Observation::from_frame(
                 br#"{"kr_observation":{"event":"turn_ended","thread":"t1","contact_request":"r-1"}}"#,
@@ -2202,7 +2203,7 @@ mod tests {
         let notifications: Vec<_> = replay
             .entries
             .iter()
-            .filter(|entry| entry.kind == ObservedEvent::Notification.kind())
+            .filter(|entry| entry.kind == ObservedEvent::Notification.kind().as_str())
             .map(|entry| (entry.binding_revision, entry.turn_id.0.clone()))
             .collect();
         let now = revision(&broker, id);
@@ -2344,7 +2345,7 @@ mod tests {
         let notifications: Vec<_> = replay
             .entries
             .iter()
-            .filter(|entry| entry.kind == ObservedEvent::Notification.kind())
+            .filter(|entry| entry.kind == ObservedEvent::Notification.kind().as_str())
             .map(|entry| (entry.binding_revision, entry.turn_id.0.clone()))
             .collect();
         let now = revision(&broker, id);
