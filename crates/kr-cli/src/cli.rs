@@ -31,23 +31,123 @@ pub struct Cli {
     pub command: Command,
 }
 
-/// The words the parser reads for a command line.
-///
-/// A line that holds the program's name alone is `kr new` when it is typed where standard input and
-/// standard output are both terminals, so a person starts a session by typing `kr`. Anywhere else
-/// it is read as it stands and the parser refuses it for want of a command, which a script reads as
-/// the usage mistake it is. Every other line is read as it stands: `kr --json` alone stays a
-/// refusal, and so does a line of any other single word.
-#[must_use]
-pub fn parser_words(
-    line: impl IntoIterator<Item = std::ffi::OsString>,
+/// Where a run of the program stands, as far as `kr` typed alone is concerned.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Surroundings {
+    /// Standard input, standard output and standard error are all terminals: a person at a
+    /// terminal has all three, and `kr 2>/dev/null` is not that person's request.
     at_a_terminal: bool,
-) -> Vec<std::ffi::OsString> {
+    /// The system answers that another process group holds the foreground of the terminal, as it
+    /// does for `kr &`, whose attachment would stop at its first read.
+    in_the_background: bool,
+    /// `KR_SESSION` or `KR_ATTACHMENT` is set, as the guard of the commands that stay outside a
+    /// session reads it.
+    in_a_session: bool,
+    /// The effective user is root.
+    as_root: bool,
+}
+
+impl Surroundings {
+    /// What this process stands in.
+    fn of_this_process() -> Self {
+        use std::io::IsTerminal as _;
+
+        let at_a_terminal = std::io::stdin().is_terminal()
+            && crate::output::is_terminal()
+            && crate::report::is_terminal();
+        Self {
+            at_a_terminal,
+            in_the_background: at_a_terminal && in_the_background(),
+            in_a_session: crate::bind::variable_set_here().is_some(),
+            as_root: is_root(),
+        }
+    }
+}
+
+/// Whether the terminal's answer to which process group holds its foreground names another group
+/// than `own`. Where the question itself fails, because the terminal is not this process's
+/// controlling terminal, job control cannot stop an attachment there, and the answer is no.
+#[cfg(unix)]
+fn another_group_holds_the_foreground(
+    answer: rustix::io::Result<rustix::process::Pid>,
+    own: rustix::process::Pid,
+) -> bool {
+    answer.is_ok_and(|group| group != own)
+}
+
+#[cfg(unix)]
+fn in_the_background() -> bool {
+    another_group_holds_the_foreground(
+        rustix::termios::tcgetpgrp(std::io::stdin()),
+        rustix::process::getpgrp(),
+    )
+}
+
+/// A system without foreground groups has no such test to fail.
+#[cfg(not(unix))]
+fn in_the_background() -> bool {
+    false
+}
+
+#[cfg(unix)]
+fn is_root() -> bool {
+    rustix::process::geteuid().is_root()
+}
+
+#[cfg(not(unix))]
+fn is_root() -> bool {
+    false
+}
+
+/// What `kr` typed alone says where it starts nothing because a session is where it was typed.
+const IN_A_SESSION: &str = "You are in a KalaReach session. To start another one, run `kr new`.";
+
+/// What `kr` typed alone says for the root account.
+const AS_ROOT: &str =
+    "`kr` alone starts no session for the root account. Run `kr new` if you mean it.";
+
+/// The words the parser reads for a command line, or the sentence that refuses the line.
+///
+/// A line of one word is `kr new` when it is typed at a terminal, so a person starts a session by
+/// typing `kr`. The parser does not read the line's first word, so a line of one word is rewritten
+/// whatever that word is. Every other line is read as it stands, and so is a line of one word
+/// anywhere else: the parser refuses it for want of a command, which a script reads as the usage
+/// mistake it is. `kr --json` alone has two words and stays that refusal.
+///
+/// The rewritten line is the explicit `kr new`, which does what it does everywhere. The bare form
+/// alone refuses, before anything is started or written, inside a session and for the root account:
+/// it is a request that a person makes by typing it, and a start file or a root shell that runs it
+/// again and again is not that person.
+///
+/// # Errors
+///
+/// Returns the sentence that refuses the bare form inside a session or for the root account.
+fn parser_words(
+    line: impl IntoIterator<Item = std::ffi::OsString>,
+    here: Surroundings,
+) -> Result<Vec<std::ffi::OsString>, &'static str> {
     let mut words: Vec<std::ffi::OsString> = line.into_iter().collect();
-    if at_a_terminal && words.len() == 1 {
+    if here.at_a_terminal && !here.in_the_background && words.len() == 1 {
+        if here.in_a_session {
+            return Err(IN_A_SESSION);
+        }
+        if here.as_root {
+            return Err(AS_ROOT);
+        }
         words.push("new".into());
     }
-    words
+    Ok(words)
+}
+
+/// The words the parser reads for this run's own command line, or the sentence that refuses it.
+/// The program and the handover to the store's release both read the line through it.
+///
+/// # Errors
+///
+/// Returns the sentence that refuses the bare form inside a session or for the root account.
+#[doc(hidden)]
+pub fn words_of_this_run() -> Result<Vec<std::ffi::OsString>, &'static str> {
+    parser_words(std::env::args_os(), Surroundings::of_this_process())
 }
 
 /// One KalaReach command.
@@ -3022,6 +3122,170 @@ mod tests {
                 .resolve(false)
                 .expect("a presentation was given"),
             kr_protocol::session::Presentation::Invisible
+        );
+    }
+
+    /// A person at a terminal, who is not in a session and is not root.
+    const PERSON: Surroundings = Surroundings {
+        at_a_terminal: true,
+        in_the_background: false,
+        in_a_session: false,
+        as_root: false,
+    };
+
+    /// The words of a run whose line is `kr` and then `line`.
+    fn typed(line: &[&str]) -> Vec<std::ffi::OsString> {
+        std::iter::once("kr")
+            .chain(line.iter().copied())
+            .map(std::ffi::OsString::from)
+            .collect()
+    }
+
+    fn read(line: &[&str], here: Surroundings) -> Result<Vec<std::ffi::OsString>, &'static str> {
+        parser_words(typed(line), here)
+    }
+
+    /// A bare `kr` reads as the line of `kr new` where a person is at a terminal, so a person starts
+    /// a session by typing `kr`. Anywhere else it is a line that lacks a command, and no other line
+    /// reads as anything but what it says: `kr --json` alone is refused. The first word is not
+    /// read, so a line of one word is rewritten whatever that word is, an empty one included.
+    #[test]
+    fn a_bare_kr_is_kr_new_at_a_terminal_and_a_missing_command_anywhere_else() {
+        let matches =
+            |words: Vec<std::ffi::OsString>| Cli::command().try_get_matches_from(words).ok();
+
+        // At a terminal the parsed value of `kr` is the parsed value of `kr new`.
+        let bare = read(&[], PERSON).expect("a bare kr at a terminal is read");
+        assert_eq!(bare, ["kr", "new"]);
+        assert!(
+            matches(bare.clone()).is_some(),
+            "a bare kr at a terminal parses"
+        );
+        assert_eq!(matches(bare.clone()), matches(typed(&["new"])));
+        assert!(matches!(
+            Cli::try_parse_from(bare).map(|cli| cli.command),
+            Ok(Command::New(_))
+        ));
+        for first in ["", "kalareach", "list"] {
+            let renamed = parser_words([std::ffi::OsString::from(first)], PERSON)
+                .expect("a line of one word is read");
+            assert_eq!(renamed, [first, "new"]);
+            assert!(
+                matches!(
+                    Cli::try_parse_from(renamed).map(|cli| cli.command),
+                    Ok(Command::New(_))
+                ),
+                "a first word of {first:?} is not read"
+            );
+        }
+
+        // Where a person is not at a terminal it is the line that lacks a command it always was,
+        // and the parser itself still asks for one.
+        let away = Surroundings {
+            at_a_terminal: false,
+            ..PERSON
+        };
+        assert_eq!(read(&[], away).expect("read as typed"), ["kr"]);
+        assert!(Cli::try_parse_from(typed(&[])).is_err());
+
+        // No other line is read differently, at a terminal or away from one.
+        let lines: [&[&str]; 4] = [
+            &["--json"],
+            &["list"],
+            &["new", "--invisible"],
+            &["--version"],
+        ];
+        for line in lines {
+            for here in [PERSON, away] {
+                assert_eq!(
+                    read(line, here).expect("read as typed"),
+                    typed(line),
+                    "kr {}",
+                    line.join(" ")
+                );
+            }
+        }
+        assert!(
+            Cli::try_parse_from(read(&["--json"], PERSON).expect("read as typed")).is_err(),
+            "kr --json alone is still refused at a terminal"
+        );
+    }
+
+    /// The bare form refuses inside a session and for the root account, with one sentence that names
+    /// `kr new`; the explicit `kr new` and every line away from a terminal are read as before.
+    #[test]
+    fn a_bare_kr_inside_a_session_or_as_root_is_refused_and_kr_new_is_not() {
+        let inside = Surroundings {
+            in_a_session: true,
+            ..PERSON
+        };
+        let root = Surroundings {
+            as_root: true,
+            ..PERSON
+        };
+        assert_eq!(
+            read(&[], inside),
+            Err("You are in a KalaReach session. To start another one, run `kr new`.")
+        );
+        assert_eq!(
+            read(&[], root),
+            Err("`kr` alone starts no session for the root account. Run `kr new` if you mean it.")
+        );
+        assert_eq!(
+            read(
+                &[],
+                Surroundings {
+                    as_root: true,
+                    ..inside
+                }
+            ),
+            read(&[], inside),
+            "in a session and root is refused for the session"
+        );
+
+        for here in [inside, root] {
+            assert_eq!(
+                read(&["new"], here).expect("read as typed"),
+                typed(&["new"]),
+                "kr new is read as typed"
+            );
+            let away = Surroundings {
+                at_a_terminal: false,
+                ..here
+            };
+            assert_eq!(
+                read(&[], away).expect("read as typed"),
+                typed(&[]),
+                "away from a terminal the line is the usage mistake it always was"
+            );
+        }
+    }
+
+    /// Only an answer that another process group holds the terminal's foreground stops the bare form:
+    /// where the question itself fails, the terminal is not the process's controlling terminal and
+    /// job control cannot stop an attachment there.
+    #[cfg(unix)]
+    #[test]
+    fn a_bare_kr_in_the_background_of_its_terminal_is_a_missing_command() {
+        use rustix::process::Pid;
+
+        let own = Pid::from_raw(4242).expect("a process group");
+        let other = Pid::from_raw(4243).expect("a process group");
+        assert!(!another_group_holds_the_foreground(Ok(own), own));
+        assert!(another_group_holds_the_foreground(Ok(other), own));
+        assert!(!another_group_holds_the_foreground(
+            Err(rustix::io::Errno::NOTTY),
+            own
+        ));
+
+        let background = Surroundings {
+            in_the_background: true,
+            ..PERSON
+        };
+        assert_eq!(
+            read(&[], background).expect("read as typed"),
+            typed(&[]),
+            "kr in the background of its terminal is the line that lacks a command"
         );
     }
 
