@@ -4450,14 +4450,18 @@ jobs:
       # Playwright), given its shard, and a reporter beside the two that the configuration names:
       # the JSON report is this shard's record of the cases it ran with the outcome of each, which
       # the job after this one reads. The list and the HTML report stay as the configuration has
-      # them, and the HTML report stays where the configuration puts it.
+      # them, and the HTML report stays where the configuration puts it. Both paths come from the
+      # evidence directory that the shell reader returns, as the evidence check below takes it.
       - name: Drive the built interface
         env:
           KR_TEST_ARTIFACTS_DIR: /tmp/kr-test-artifacts
-          PLAYWRIGHT_JSON_OUTPUT_FILE: ${{ env.KR_TEST_ARTIFACTS_DIR }}/companion-e2e-record.json
-          PLAYWRIGHT_HTML_OUTPUT_DIR: ${{ env.KR_TEST_ARTIFACTS_DIR }}/companion-e2e-report
           PLAYWRIGHT_HTML_OPEN: never
-        run: pnpm -C apps/companion run e2e --shard=${{ matrix.shard }}/4 --reporter=list,html,json
+        run: |
+          . scripts/lib/artifacts-dir.sh
+          kr_artifacts_dir
+          export PLAYWRIGHT_JSON_OUTPUT_FILE="$kr_artifacts/companion-e2e-record.json"
+          export PLAYWRIGHT_HTML_OUTPUT_DIR="$kr_artifacts/companion-e2e-report"
+          pnpm -C apps/companion run e2e --shard=${{ matrix.shard }}/4 --reporter=list,html,json
 
       # Section 21 collects the tests' screenshots into the run's evidence. A run that drove the
       # interface and kept no picture of it, or whose pictures went to the runner's temporary
