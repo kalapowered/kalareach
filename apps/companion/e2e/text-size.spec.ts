@@ -1526,7 +1526,7 @@ test.describe('a held message over the composer, with a keyboard up', () => {
       await page.goto(`/harness.html?surface=ios&session=${SESSION}`)
       await expect(page.locator('.m-tabbar')).toBeVisible()
       const opened = page.waitForEvent('filechooser')
-      await page.getByRole('button', { name: 'Files', exact: true }).click()
+      await chooseFiles(page)
       await (await opened).setFiles({ name: 'notes.png', mimeType: 'image/png', buffer: Buffer.from('a picked file') })
       const toast = page.locator('.toast')
       await expect(toast).toContainText('notes.png')
