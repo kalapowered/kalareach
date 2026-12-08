@@ -350,6 +350,10 @@ describe('the answers of an approval on the phone', () => {
       scene: { source: sourceOf(`{"command":"ls${String.fromCodePoint(0x2028)}build"}`) }
     },
     {
+      name: 'the source holds a braille pattern blank',
+      scene: { source: sourceOf(`{"command":"ls${String.fromCodePoint(0x2800)}build"}`) }
+    },
+    {
       name: 'the source holds a control character below the space',
       scene: { source: sourceOf(`{"command":"ls${String.fromCodePoint(0x01)}build"}`) }
     },
