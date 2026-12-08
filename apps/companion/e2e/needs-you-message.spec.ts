@@ -295,10 +295,14 @@ function atRest(page: Page): Promise<void> {
  * read. `watchedWay` stops the reading and returns the worst reach and every element of `same` whose
  * rectangle took more than one value, so that the message's whole way, from the first frame of its
  * coming to the last frame of its going, is held to one bound and not only the moment it rests.
+ *
+ * A box that holds rows of its own which change by their own cause (the composer holds the draft's upload
+ * row, whose line the host's finish changes) is read with the height of the elements that match `rows`
+ * inside it taken out: what the message pushes still shows, and what the row does with its own words does not.
  */
-function watchWay(page: Page, under: string, same: readonly string[] = []): Promise<void> {
+function watchWay(page: Page, under: string, same: readonly string[] = [], rows: string | null = null): Promise<void> {
   return page.evaluate(
-    ({ selector, fixed }) => {
+    ({ selector, fixed, own }) => {
       const seen = { worst: Number.NEGATIVE_INFINITY, frames: 0, stop: false, boxes: {} as Record<string, string[]> }
       ;(window as unknown as { krWay?: typeof seen }).krWay = seen
       const frame = () => {
@@ -309,8 +313,13 @@ function watchWay(page: Page, under: string, same: readonly string[] = []): Prom
           seen.frames += 1
         }
         for (const each of fixed) {
-          const box = document.querySelector(each)?.getBoundingClientRect()
-          const text = box === undefined ? 'none' : [box.left, box.top, box.width, box.height].map((value) => value.toFixed(2)).join(',')
+          const element = document.querySelector(each)
+          const box = element?.getBoundingClientRect()
+          let height = box?.height ?? 0
+          if (element !== null && own !== null) {
+            for (const row of Array.from(element.querySelectorAll(own))) height -= row.getBoundingClientRect().height
+          }
+          const text = box === undefined ? 'none' : [box.left, box.top, box.width, height].map((value) => value.toFixed(2)).join(',')
           const values = (seen.boxes[each] ??= [])
           if (!values.includes(text)) values.push(text)
         }
@@ -318,7 +327,7 @@ function watchWay(page: Page, under: string, same: readonly string[] = []): Prom
       }
       requestAnimationFrame(frame)
     },
-    { selector: under, fixed: same }
+    { selector: under, fixed: same, own: rows }
   )
 }
 
@@ -708,11 +717,13 @@ for (const place of SESSION_SCREENS) {
     await page.addStyleTag({ content: '.m-shell > .toast { transition-duration: 4s !important; }' })
     // The terminal's own place, the composer's place under it and the dock in that place: each is found
     // before the watch starts, since a selector that matches nothing reads as one value all through it.
+    // The composer also holds the draft's upload row under the dock, and the host's finish changes that
+    // row's own line: the composer is read with the row's height taken out (the last argument).
     const watched = ['.m-session > .m-composer', '.m-session > .m-pane', '.m-session > .m-composer .ms-dock']
     for (const selector of watched) {
       await expect(page.locator(selector), `the watched element ${selector} is drawn once`).toHaveCount(1)
     }
-    await watchWay(page, '.m-session > .m-composer', watched)
+    await watchWay(page, '.m-session > .m-composer', watched, '[data-testid="m-upload"]')
     // The host ends the file's way to the draft: the message comes over the terminal view.
     await page.evaluate((id) => {
       window.krTestHost?.pairedUploads.finish(id)
