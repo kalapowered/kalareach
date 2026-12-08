@@ -506,6 +506,9 @@ impl Surface for Stand {
                 if read >= 400 {
                     return account_document("signed_out");
                 }
+                // A read ends at its bound where that is sooner than the two minutes that every
+                // command has: the words of the surface's own contract.
+                let bound = bound.min(Duration::from_secs(120));
                 self.account_bounds.borrow_mut().push(bound);
                 // A read that hangs takes all the time it is given, and fails at the end of it.
                 if read >= self.account_hangs_from {
