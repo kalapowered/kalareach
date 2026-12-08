@@ -141,8 +141,12 @@ export interface PinnedRequest {
    * nothing and changes nothing.
    */
   readonly takes: (began: number) => boolean
-  /** The answers have just been drawn where they were not: the clock that `takes` reads starts again. */
-  readonly stood: () => void
+  /**
+   * What the answers say of themselves as they are drawn: their shape, or `null` as they go. The sheet
+   * starts the clock that `takes` reads again when answers come back after they were away and when
+   * their shape changes.
+   */
+  readonly shown: (shape: string | null) => void
   /**
    * Where the pair of answers that takes the strong look stands, under the foot's answers and out of
    * any scroll they have. Absent or null, the pair follows the other answers wherever they are drawn.
@@ -676,6 +680,9 @@ export function ApprovalRequests({
         const shape = pin?.emphasis?.({ ...asked, answerable: true, locked: false })
         const look = pin?.emphasis?.({ ...asked, answerable: offer.offered, locked: busy })
         const drawn = drawnAnswers(decoding.projection.decisions, shape, look)
+        // The shape of the answers: which answers stand in the rows and which in the pair. What looks
+        // each one takes, and whether it can be pressed, are not part of it.
+        const shapeKey = `${shape?.kind ?? 'alike'}:${drawn.rows.map((each) => each.decision.option_id).join(',')}|${drawn.pair.map((each) => each.decision.option_id).join(',')}`
         const button = ({ decision, mark }: Drawn) => (
           <CommitButton
             key={decision.option_id}
@@ -717,7 +724,7 @@ export function ApprovalRequests({
         )
         const answerParts = (
           <>
-            {pin === undefined ? null : <AnswersStood onStood={pin.stood} />}
+            {pin === undefined ? null : <AnswersStood shape={shapeKey} onShown={pin.shown} />}
             {sentenceBy === 'rows' ? sentence : null}
             <div
               className="row wrap approval-decisions"

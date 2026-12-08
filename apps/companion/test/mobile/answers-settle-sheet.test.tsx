@@ -1,0 +1,350 @@
+/**
+ * The answers of the sheet's foot take a press only after they have stood still, and the time starts
+ * again at each cause that moves an answer or gives the person something new to read. Each case here
+ * makes one cause through the real sheet (the phone's inbox, its card and the sheet it opens), holds
+ * the clock in its hand, and presses an answer inside the time and again after it: the first sends
+ * nothing, the second sends the pressed answer once.
+ */
+
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import type { AgentApprovalInspectResult, OfferedDecision, PendingResource } from '@kalareach/protocol'
+
+import { AppProvider } from '../../src/app/state'
+import { fakeHost } from '../../src/host/fake'
+import { QUESTION_SELECT } from '../../src/host/fake-questions'
+import type { HostPort } from '../../src/host/port'
+import table from '../../src/mobile/approval-emphasis/answers.json'
+import { MobileApp } from '../../src/mobile/MobileApp'
+import { ANSWERS_SETTLE_MS } from '../../src/mobile/needs-you/settle'
+
+afterEach(() => {
+  cleanup()
+  vi.useRealTimers()
+  document.documentElement.style.removeProperty('--keyboard')
+})
+
+const SECOND ='second-request'
+const SECOND_WORDS = 'pnpm lint'
+const APPROVAL_CARD = /Review\. Waiting for you\. An approval is waiting for you\./
+const QUESTION_CARD = /Review\. Waiting for you\. A question is waiting for an answer\./
+/** The answer that the scripted host itself knows: it takes this one for whatever the phone sent. */
+const TAKEN_BY_THE_HOST = 'approved'
+/** A digest that the reviewed table does not hold: the same answers are then all alike. */
+const OTHER_DIGEST = 'B'.repeat(42) + 'A'
+
+interface Entry {
+  digest: string
+  name: string
+  version: string
+  methods: Record<string, Record<string, string>>
+}
+
+function codexEntry(): Entry {
+  const found = (table.packages as unknown as readonly Entry[]).find(
+    (entry) => entry.name === 'codex' && entry.version === '0.4.0'
+  )
+  if (found === undefined) throw new Error('the table has no entry for codex')
+  return found
+}
+
+const CODEX = codexEntry()
+const METHOD = Object.keys(CODEX.methods).at(0) ?? ''
+const DECISIONS: readonly OfferedDecision[] = [
+  { option_id: 'accept', label: 'Allow once' },
+  { option_id: 'accept-for-session', label: 'Allow for this session' },
+  { option_id: 'decline', label: 'Decline' },
+  { option_id: 'decline-and-stop', label: 'Decline and stop' }
+]
+
+/** A paired device's host: a second approval can arrive, the read can fail, and the digest can move. */
+function host() {
+  const { port, controls } = fakeHost()
+  controls.reachAsPairedDevice()
+  const state = { second: false, failRead: false, digest: null as string | null }
+  const sent: string[] = []
+  let template: PendingResource | null = null
+  let firstRead: AgentApprovalInspectResult | null = null
+  const listed = port.sessionAgents.bind(port)
+  const inspect = port.approvalInspect.bind(port)
+  const respond = port.approvalRespond.bind(port)
+  const decodingOf = (decoding: AgentApprovalInspectResult['decoding'], summary: string | null) => ({
+    ...decoding,
+    package_digest: state.digest ?? CODEX.digest,
+    method: METHOD,
+    projection: {
+      ...decoding.projection,
+      summary: summary ?? decoding.projection.summary,
+      decisions: [...DECISIONS]
+    }
+  })
+  const wrapped: HostPort = {
+    ...port,
+    sessionAgents: async (sessionId, opening) => {
+      if (state.failRead) throw new Error('The host cannot be reached.')
+      const found = await listed(sessionId, opening)
+      template ??= found.resources.find((each) => each.kind === 'approval' && each.state === 'pending') ?? null
+      if (template === null || !state.second) return found
+      const newer: PendingResource = {
+        ...template,
+        resource_id: SECOND,
+        recorded_at: String(Number(template.recorded_at) + 1000)
+      }
+      return { ...found, resources: [...found.resources, newer] }
+    },
+    approvalInspect: async (params) => {
+      if (params.resource_id === SECOND) {
+        if (firstRead === null) throw new Error('the first request was never read')
+        return { ...firstRead, decoding: decodingOf(firstRead.decoding, SECOND_WORDS) }
+      }
+      const found = await inspect(params)
+      firstRead ??= found
+      return { ...found, decoding: decodingOf(found.decoding, null) }
+    },
+    approvalRespond: async (params) => {
+      sent.push(params.option_id)
+      return respond({ ...params, option_id: TAKEN_BY_THE_HOST })
+    }
+  }
+  return { port: wrapped, controls, state, sent }
+}
+
+function start(port: HostPort): void {
+  render(
+    <AppProvider port={port}>
+      <MobileApp surface="ios" storage={null} />
+    </AppProvider>
+  )
+}
+
+function inFoot() {
+  return within(screen.getByTestId('needs-you-foot'))
+}
+
+/** Waits (on the real clock) until the sheet's answers take a press. */
+async function stoodStill(): Promise<void> {
+  await waitFor(() => {
+    expect(screen.getByTestId('needs-you-sheet')).toHaveAttribute('data-settled', 'true')
+  })
+}
+
+/** Waits until every answer of the foot is drawn and turned on. */
+async function answersOn(): Promise<void> {
+  await waitFor(() => {
+    const buttons = Array.from(screen.getByTestId('needs-you-foot').querySelectorAll<HTMLButtonElement>('[data-option]'))
+    expect(buttons.length).toBeGreaterThan(0)
+    for (const each of buttons) expect(each).toBeEnabled()
+  })
+}
+
+/** Has every read that happens while the page is shown happen now. */
+async function readNow(): Promise<void> {
+  await act(async () => {
+    document.dispatchEvent(new Event('visibilitychange'))
+    await Promise.resolve()
+  })
+}
+
+/** Takes the clock in hand: the timers and `performance`, which `CommitButton` and the settle time read. */
+function takeTheClock(): void {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+}
+
+/** Lets what a press or a read started run, with the clock in hand and no time passing. */
+async function flush(): Promise<void> {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(0)
+  })
+}
+
+/** Lets the page run, with no time passing, until `done` holds. */
+async function until(done: () => boolean): Promise<void> {
+  for (let turn = 0; turn < 60 && !done(); turn += 1) await flush()
+  expect(done(), 'what the case waits for came').toBe(true)
+}
+
+function pass(milliseconds: number): void {
+  act(() => {
+    vi.advanceTimersByTime(milliseconds)
+  })
+}
+
+/** Where a control stands on a phone, which the stand-in page lacks. */
+const AT = { clientX: 195, clientY: 782 }
+
+function place(control: HTMLElement): HTMLElement {
+  vi.spyOn(control, 'getBoundingClientRect').mockReturnValue({
+    left: 24,
+    top: 760,
+    right: 366,
+    bottom: 804,
+    width: 342,
+    height: 44,
+    x: 24,
+    y: 760,
+    toJSON: () => ({})
+  })
+  return control
+}
+
+/** A complete tap of a pointer on the control. */
+function tap(control: HTMLElement): void {
+  fireEvent.pointerDown(control, { ...AT, button: 0, pointerId: 1 })
+  fireEvent.pointerUp(control, { ...AT, button: 0, pointerId: 1 })
+  fireEvent.click(control, { ...AT, detail: 1 })
+}
+
+/** The answer of the foot with this name, placed. */
+function answer(name: string): HTMLElement {
+  return place(inFoot().getByRole('button', { name }))
+}
+
+/**
+ * A press inside the time answers nothing and one after it answers once: `name` is pressed 1 ms before
+ * the time has passed, and again when it has.
+ */
+async function insideThenAfter(name: string, sent: () => readonly string[], answered: readonly string[]): Promise<void> {
+  const before = [...sent()]
+  pass(ANSWERS_SETTLE_MS - 1)
+  tap(answer(name))
+  await flush()
+  expect(sent(), 'a press that began 1 ms short of the time sends nothing').toEqual(before)
+  pass(1)
+  tap(answer(name))
+  await flush()
+  expect(sent(), 'a press that began when the time had passed sends the pressed answer, once').toEqual([
+    ...before,
+    ...answered
+  ])
+}
+
+async function openApproval(port: HostPort): Promise<void> {
+  start(port)
+  await userEvent.click(await screen.findByRole('button', { name: APPROVAL_CARD }))
+  await screen.findByTestId('approval')
+  await answersOn()
+  await stoodStill()
+}
+
+describe('the answers of the sheet after each cause that moves them', () => {
+  it('sends nothing for a press inside the time after a new request is under the sheet, and the pressed answer once after it', async () => {
+    const world = host()
+    await openApproval(world.port)
+    world.state.second = true
+    await readNow()
+    await waitFor(() => {
+      expect(screen.getByTestId('needs-you-step')).toHaveTextContent(/^Request \d of 2$/)
+    })
+    await userEvent.click(inFoot().getByRole('button', { name: 'Allow once' }))
+    await screen.findByTestId('needs-you-ended')
+    expect(world.sent).toEqual(['accept'])
+    takeTheClock()
+    act(() => {
+      fireEvent.click(screen.getByRole('button', { name: /^Next request/ }))
+    })
+    await until(() => screen.queryByRole('heading', { name: SECOND_WORDS }) !== null)
+    await until(() => inFoot().queryByRole('button', { name: 'Decline' })?.hasAttribute('disabled') === false)
+    await insideThenAfter('Decline', () => world.sent, ['decline'])
+  })
+
+  it('sends nothing for a press inside the time after the answers come back with Try again, and the pressed answer once after it', async () => {
+    const world = host()
+    world.state.failRead = true
+    start(world.port)
+    await userEvent.click(await screen.findByRole('button', { name: APPROVAL_CARD }))
+    await screen.findByText('The requests waiting here could not be read')
+    // The clock of the sheet runs out with nothing to press; the host is reachable again.
+    await stoodStill()
+    world.state.failRead = false
+    takeTheClock()
+    act(() => {
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    })
+    await until(() => {
+      const buttons = Array.from(screen.getByTestId('needs-you-foot').querySelectorAll<HTMLButtonElement>('[data-option]'))
+      return buttons.length > 0 && buttons.every((each) => !each.disabled)
+    })
+    await insideThenAfter('Allow once', () => world.sent, ['accept'])
+  })
+
+  it('sends nothing for a press inside the time after the same request takes a new shape, and the pressed answer once after it', async () => {
+    const world = host()
+    await openApproval(world.port)
+    expect(screen.getByTestId('needs-you-foot').querySelector('.approval-pair'), 'the table names the request: a pair').not.toBeNull()
+    takeTheClock()
+    // The request's package moves while it waits: the same answers, no longer in the reviewed table, are all alike.
+    world.state.digest = OTHER_DIGEST
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'))
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    await until(() => screen.getByTestId('needs-you-foot').querySelector('.approval-pair') === null)
+    await insideThenAfter('Allow once', () => world.sent, ['accept'])
+  })
+
+  it('sends nothing for a press inside the time after the sheet is opened again while it leaves, and the pressed answer once after it', async () => {
+    const world = host()
+    await openApproval(world.port)
+    // The clock of the first opening has run out. The sheet is closed and, while it leaves, opened again.
+    await userEvent.click(screen.getByRole('button', { name: 'Close item' }))
+    const card = document.querySelector('[data-attention^="attention.pending_approval"]')
+    if (card === null) throw new Error('the list draws no card for the approval')
+    await userEvent.click(card)
+    expect(screen.getByTestId('needs-you-sheet'), 'the clock does not carry over from the opening before').toHaveAttribute(
+      'data-settled',
+      'false'
+    )
+    tap(answer('Decline'))
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(world.sent, 'a press at once after the reopen sends nothing').toEqual([])
+    await stoodStill()
+    tap(answer('Decline'))
+    await waitFor(() => {
+      expect(world.sent, 'a press after the time sends the pressed answer, once').toEqual(['decline'])
+    })
+  })
+
+  it('sends nothing for Send answer inside the time after a keyboard comes in a sheet that is already short, and the answer once after it', async () => {
+    const { port, controls } = host()
+    start(port)
+    await userEvent.click(await screen.findByRole('button', { name: QUESTION_CARD }))
+    const question = await screen.findByTestId('question')
+    await userEvent.click(within(question).getByRole('radio', { name: 'main' }))
+    // A room too low for the ordinary form, as the style file declares it: the sheet is short already.
+    const sheet = screen.getByTestId('needs-you-sheet')
+    sheet.style.setProperty('--nu-calm', '100px')
+    sheet.style.setProperty('--nu-line', '50px')
+    sheet.style.setProperty('--nu-short-lines', '7.5')
+    sheet.style.setProperty('--nu-short-room', '200px')
+    act(() => {
+      window.dispatchEvent(new Event('resize'))
+    })
+    await waitFor(() => {
+      expect(sheet).toHaveAttribute('data-form', 'short')
+    })
+    await stoodStill()
+    takeTheClock()
+    // The keyboard comes: the form stays short, so only the keyboard itself is the cause.
+    act(() => {
+      document.documentElement.style.setProperty('--keyboard', '200px')
+    })
+    await flush()
+    expect(sheet, 'the keyboard does not change the form of a sheet that is short').toHaveAttribute('data-form', 'short')
+    expect(sheet, 'the answer stands still no longer').toHaveAttribute('data-settled', 'false')
+    pass(ANSWERS_SETTLE_MS - 1)
+    // A click that no press led to counts as a press that begins when it comes: inside the time, nothing.
+    fireEvent.click(place(inFoot().getByRole('button', { name: 'Send answer' })), { detail: 0 })
+    tap(place(inFoot().getByRole('button', { name: 'Send answer' })))
+    await flush()
+    expect(controls.questions.sent, 'a press and an activation 1 ms short of the time send nothing').toHaveLength(0)
+    pass(1)
+    tap(place(inFoot().getByRole('button', { name: 'Send answer' })))
+    await until(() => controls.questions.sent.length > 0)
+    expect(controls.questions.sent, 'a press after the time sends the answer, once').toHaveLength(1)
+    expect(controls.questions.sent[0]?.question_id).toBe(QUESTION_SELECT)
+  })
+})
