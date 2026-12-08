@@ -578,7 +578,13 @@ for (const place of SESSION_SCREENS) {
     await settle(page)
     // The motion is made slow, so that the page is read on many frames of the way in and of the way out.
     await page.addStyleTag({ content: '.m-shell > .toast { transition-duration: 4s !important; }' })
-    await watchWay(page, '.m-session > .m-composer', ['.m-session > .m-composer', '[data-watch="send"]', '.m-session > .m-pane'])
+    // A selector that matches nothing is read as one value, 'none', all through the watch: each element is
+    // found before the watch starts.
+    const watched = ['.m-session > .m-composer', '[data-watch="send"]', '.m-session > .m-pane']
+    for (const selector of watched) {
+      await expect(page.locator(selector), `the watched element ${selector} is drawn once`).toHaveCount(1)
+    }
+    await watchWay(page, '.m-session > .m-composer', watched)
     const over = await raiseOnSession(page)
 
     // At rest it lies above the composer, and no control of the composer has the message at its centre.
@@ -875,7 +881,7 @@ test('the end room of a list takes a motion, none with reduced motion, and the s
   expect(Math.max(...(await seconds())), 'the session screen has no end room that moves').toBe(0)
 })
 
-test('a press on a row of a list while the end room is on its way out lands on the row under the finger at its start, or on nothing', async ({
+test('a press on a row of a list while the end room is on its way out lands on the row under the finger at its start', async ({
   page
 }) => {
   await openThreeWaiting(page, 'ios', SCREENS[1], LARGEST)
@@ -961,18 +967,20 @@ test('a press on a row of a list while the end room is on its way out lands on t
       session: dialog?.querySelector('h2')?.textContent?.trim() ?? ''
     }
   })
-  // A card opens, if one does, for the kind of item that lay under the finger at the start, and for its
-  // session; nothing is answered.
-  if (opened.dialogs > 0) {
-    expect(opened.session, "the card that the press opened is the session's of the row under the finger").toBe(started?.session)
-    expect(opened.approval ? 'approval' : opened.question ? 'question' : 'other', 'the card that the press opened').toBe(
-      started?.kind === 'attention.pending_input'
-        ? 'question'
-        : started?.kind === 'attention.pending_approval'
-          ? 'approval'
-          : 'other'
-    )
-  }
+  // A card opens for the kind of item that lay under the finger at the start, and for its session;
+  // nothing is answered. The words that are compared are read first: two empty texts are equal, and a
+  // press that opened nothing has no heading.
+  expect(started?.session ?? '', "the pressed row's session is named").not.toBe('')
+  expect(opened.dialogs, 'the press opened a sheet').toBeGreaterThan(0)
+  expect(opened.session, "the sheet's heading is not empty").not.toBe('')
+  expect(opened.session, "the card that the press opened is the session's of the row under the finger").toBe(started?.session)
+  expect(opened.approval ? 'approval' : opened.question ? 'question' : 'other', 'the card that the press opened').toBe(
+    started?.kind === 'attention.pending_input'
+      ? 'question'
+      : started?.kind === 'attention.pending_approval'
+        ? 'approval'
+        : 'other'
+  )
   expect(await page.evaluate(() => window.krTestHost?.submissions ?? -1), 'the press committed nothing').toBe(0)
 })
 
