@@ -1378,9 +1378,24 @@ export function MobileSession({
         : (control?.ended ?? 'Viewing only. Turn this on to type.')
   // What the view says of its mode, in full; the switch's line already says it where the words are its own.
   const modeWords = describeMode(control ?? { number: 0, state: 'watching', ended: null }, frame?.wheel ?? null)
-  // The thin line under the terminal shows only when something needs saying: the place note first,
-  // then the first warning. All of it is in the tray.
-  const thinLine = note !== null ? noteWords(note) : (terminalWarnings[0]?.words ?? null)
+  // The thin line under the terminal shows only when something needs saying. While the host does not
+  // show the view directly, what it says of the view comes first, so a person who takes control has
+  // read it before typing; the place note or the first warning follows. The tray holds all of it.
+  const placeWords = note !== null ? noteWords(note) : (terminalWarnings[0]?.words ?? null)
+  const thinLine = (
+    <>
+      {presented === null || presented.state === 'direct' ? null : (
+        <span
+          className="ms-thin-line ms-thin-statement"
+          data-testid="terminal-presentation"
+          data-presentation={presented.state}
+        >
+          {presented.sentence}
+        </span>
+      )}
+      {placeWords === null ? null : <span className="ms-thin-line">{placeWords}</span>}
+    </>
+  )
 
   return (
     <div
@@ -1697,7 +1712,9 @@ export function MobileSession({
                         <span data-testid="terminal-presentation" data-presentation="attaching">
                           {ATTACHING}
                         </span>
-                      ) : presented ? (
+                      ) : presented?.state === 'direct' ? (
+                        // Any other presentation is said on the thin line, which stands in the page whether
+                        // this tray is open or shut.
                         <span data-testid="terminal-presentation" data-presentation={presented.state}>
                           {presented.sentence}
                         </span>
