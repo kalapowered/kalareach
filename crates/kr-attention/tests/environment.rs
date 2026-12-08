@@ -2591,6 +2591,145 @@ fn a_store_from_before_the_waiting_agent_rule_was_read_is_brought_forward_once()
     assert_eq!(stored_version(), after, "and is left as it was");
 }
 
+/// A store written under schema 15, which does not read the rule for a quiet link item, differs from
+/// this build's schema in no table. It is brought forward once as it opens, every row it held is
+/// read back as it was written, and a store of any schema after this build's is still refused.
+#[test]
+fn a_store_from_before_the_quiet_item_rule_was_read_is_brought_forward_with_every_row_equal() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let path = directory.path().join("attention.db");
+    let mut attention =
+        Attention::open(&path, reading(0), &opener()).expect("the feature store opens");
+    attention
+        .apply(&approval(session(1), 1, "req-1"), reading(1_000))
+        .expect("the store records the approval");
+    attention
+        .apply(&failed(2, 2_000), reading(2_000))
+        .expect("the store records the failed command");
+    let written = owner_inbox(&attention);
+    drop(attention);
+    assert_eq!(written.len(), 2, "both rows were written");
+
+    run_sql(&path, "UPDATE attention_schema SET version = 15;");
+    let attention =
+        Attention::open(&path, reading(3_000), &opener()).expect("a store of schema 15 opens");
+    assert_eq!(
+        owner_inbox(&attention),
+        written,
+        "every row is read back as it was written"
+    );
+    drop(attention);
+    let recorded: i64 = rusqlite::Connection::open(&path)
+        .expect("the file opens")
+        .query_row("SELECT version FROM attention_schema", [], |row| row.get(0))
+        .expect("a version");
+    assert_eq!(
+        recorded,
+        kr_attention::store::SCHEMA_VERSION,
+        "a store of schema 15 is brought forward to this build's schema as it opens"
+    );
+
+    run_sql(
+        &path,
+        &format!(
+            "UPDATE attention_schema SET version = {};",
+            kr_attention::store::SCHEMA_VERSION + 1
+        ),
+    );
+    assert!(
+        matches!(
+            Attention::open(&path, reading(4_000), &opener()),
+            Err(kr_attention::Error::StoreUnreadable {
+                field: "schema version"
+            })
+        ),
+        "a store of a schema after this build's is refused rather than read"
+    );
+}
+
+/// A store that holds the entry of a quiet link item reads it back with the rule's word, as this
+/// build wrote it and as a store of schema 15 brought forward, and every opening writes the whole
+/// state again without losing it. The owner at this machine is shown none of it; a device that
+/// selected the item capability is.
+#[test]
+fn a_store_that_holds_a_quiet_link_entry_reads_it_back_with_the_rules_word() {
+    for found in [15, kr_attention::store::SCHEMA_VERSION] {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let path = directory.path().join("attention.db");
+        let mut attention =
+            Attention::open(&path, reading(0), &opener()).expect("the feature store opens");
+        attention
+            .apply(
+                &in_session(
+                    session(1),
+                    AttentionSource::Questions,
+                    1,
+                    1_000,
+                    EventKind::ItemPending {
+                        question_id: question(9),
+                        session_id: session(1),
+                    },
+                ),
+                reading(1_000),
+            )
+            .expect("the store records the item");
+        drop(attention);
+        run_sql(
+            &path,
+            &format!("UPDATE attention_schema SET version = {found};"),
+        );
+
+        for opening in 1..=2u64 {
+            let attention = Attention::open(&path, reading(1_000 * (opening + 1)), &opener())
+                .expect("the store opens");
+            let admits_all = |_: SessionId| true;
+            let device = Viewer::Device(DeviceScope {
+                grant_id: grant(1),
+                session_view: true,
+                automation_manage: false,
+                host_manage: true,
+                items_readable: true,
+                admits_session: &admits_all,
+                history_from_ms: 0,
+                change_set_floor: &|_| None,
+                change_set_holds: &|_, _| false,
+            });
+            let listed: Vec<String> = attention
+                .inbox(&actor("device:phone"), &device, true)
+                .expect("the store is this owner's")
+                .iter()
+                .map(|item| item.rule.as_str().to_owned())
+                .collect();
+            assert_eq!(
+                listed,
+                ["attention.quiet_item"],
+                "opening {opening} of a store found at {found} lists the entry with the rule's word"
+            );
+            assert!(
+                owner_inbox(&attention).is_empty(),
+                "the owner at this machine is shown no entry of a quiet item"
+            );
+            drop(attention);
+            let stored: Vec<String> = {
+                let raw = rusqlite::Connection::open(&path).expect("the file opens");
+                let mut statement = raw
+                    .prepare("SELECT rule FROM attention_items")
+                    .expect("a statement");
+                statement
+                    .query_map([], |row| row.get(0))
+                    .expect("the rows")
+                    .collect::<Result<_, _>>()
+                    .expect("the rules")
+            };
+            assert_eq!(
+                stored,
+                ["attention.quiet_item"],
+                "the write of opening {opening} keeps the entry and its word"
+            );
+        }
+    }
+}
+
 /// A bringing forward that cannot record the schema it reached is refused whole: what it made
 /// before it failed goes with it, the store stays at the schema it was, and once nothing refuses
 /// the write the same store is brought forward.

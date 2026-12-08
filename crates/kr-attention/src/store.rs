@@ -118,10 +118,11 @@ use crate::visit::{Change, Omitted, SessionLog, Visit};
 /// read; its tables are those of version 12. Version 15 adds the rule for a workflow's notice and
 /// the rule for an agent that waits for the person; its tables are those of version 13. No release
 /// wrote version 14, which an earlier build read as version 13's tables with the first of the two
-/// words, and a store at 14 is brought forward like any other. A row of a rule that a build does
-/// not know is refused whole, so a store whose item names a later release's rule is not opened by
-/// a build that lacks it.
-pub const SCHEMA_VERSION: i64 = 15;
+/// words, and a store at 14 is brought forward like any other. Version 16 adds the rule for a quiet
+/// link item; its tables are those of version 15. A row of a rule that a build does not know is
+/// refused whole, so a store whose item names a later release's rule is not opened by a build that
+/// lacks it.
+pub const SCHEMA_VERSION: i64 = 16;
 
 /// The oldest schema this build brings forward rather than refusing: see `migrate_forward`.
 pub const OLDEST_SCHEMA_VERSION: i64 = 9;
@@ -582,6 +583,9 @@ fn file_control<T>(connection: &Connection, question: i32, answer: *mut T) -> Re
 ///
 /// From schema 13 or 14, nothing in the tables changes: no row names the rule for a workflow's
 /// notice or the rule for an agent that waits for the person until an item of one is raised.
+///
+/// From schema 15, nothing in the tables changes: no row names the rule for a quiet link item until
+/// an item of one is raised.
 ///
 /// Remove the step from schema 9, with its column check, once no supported upgrade starts from a
 /// store written under schema 9; `OLDEST_SCHEMA_VERSION` then moves up to 10.
