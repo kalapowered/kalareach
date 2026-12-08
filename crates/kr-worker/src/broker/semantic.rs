@@ -51,7 +51,9 @@ use kr_protocol::semantic::{
 
 mod agent_words;
 
-pub use agent_words::{AgentWords, NotWords, WordsPlaces, WordsRefused};
+pub use agent_words::{
+    AgentWords, MAX_MESSAGE_BYTES, MAX_MESSAGE_ENTRIES, NotWords, WordsPlaces, WordsRefused,
+};
 
 /// How many semantic entries one instance's log retains.
 ///
@@ -66,12 +68,12 @@ pub const MAX_RETAINED_ENTRIES: usize = 4096;
 /// event, and the retained history is bounded in bytes by this and by [`MAX_RETAINED_ENTRIES`]
 /// together, whatever a producer offers.
 ///
-/// The two bounds together are 256 MiB of text for one instance at the most. Every producer that
-/// records an entry keeps far less: a gateway frame records an identifier, and a bridge
-/// report is cut at 4,096 bytes before it gets here, so only a producer that offers an entry
-/// through [`Broker::observe`](crate::broker::Broker::observe) can reach this one. It is the ceiling for such a producer, set so
-/// that an entry is long enough to be worth reading and a snapshot still carries several of them
-/// in a part.
+/// The two bounds together are 256 MiB of text for one instance at the most. No hook or note
+/// reaches it: a gateway frame records an identifier, and a bridge report is cut at 4,096 bytes
+/// before it gets here. An agent's own words do reach this bound, so they have a budget of their
+/// own for one instance ([`MAX_MESSAGE_ENTRIES`] and [`MAX_MESSAGE_BYTES`]). It is the ceiling for
+/// one entry, set so that an entry is long enough to be worth reading and a snapshot still
+/// carries several of them in a part.
 pub const MAX_ENTRY_TEXT_BYTES: usize = 64 * 1024;
 
 /// What one actor may see of an instance's history.

@@ -3080,8 +3080,11 @@ MiB across the parts, sixteen levels of depth and twenty thousand nodes. `agent.
 agent's retained history, a flat list of at most 4,096 entries, so its depth is one. An entry keeps
 at most 64 KiB of text, cut at a character boundary; what it left out is counted in the entry's
 `omitted_text_bytes`, so a cut text is not read as the whole of what was said. Together with the
-4,096 entries that makes 256 MiB of text for one instance at the most, which no producer of entries
-reaches: a gateway frame records an identifier, and a bridge report is cut at 4,096 bytes first.
+4,096 entries that makes 256 MiB of text for one instance at the most. No hook or note reaches it:
+a gateway frame records an identifier, and a bridge report is cut at 4,096 bytes first. An agent's
+own words, the entries of the kind `message`, do reach the entry bound, so they have a budget of
+their own for one instance: 1,024 entries and 4 MiB of text. Past either, the oldest entries of
+the log go, whatever their kind, and a reader that asked for one of them is told there is a gap.
 A part travels
 in one control frame, so it is cut to what the reader's connection said it receives once the rest
 of the answer is in it, and an entry larger than that on its own is carried with its text cut,
