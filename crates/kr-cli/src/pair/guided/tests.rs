@@ -999,25 +999,40 @@ fn a_note_is_removed_only_when_it_names_the_invitation() {
     );
 }
 
-/// Only a pairing the host committed holds its result through the end of the command; a pairing
-/// that ended otherwise holds nothing, so a line that could not be written still changes such a
-/// run's status. Nothing but [`completed`] makes the proof that holds it.
+/// Only a pairing the host committed holds its result through the end of the command: after a stream
+/// refused what was written, the command ends with the status of that answer, 0, where any other
+/// command that succeeded ends with the failure for the stream. A pairing that ended otherwise holds
+/// nothing, and a command that failed keeps its own failure. The status is asked of the function that
+/// the end of the command calls. Nothing but [`completed`] makes the proof that holds the result.
 #[test]
 fn only_a_committed_pairing_holds_its_result() {
-    assert!(
-        !crate::report::committed_result_is_held(),
+    use std::process::ExitCode;
+
+    let _alone = crate::report::committed_result_alone();
+    let unwritten = CliError::Terminal(Shown::said("standard output could not be written"));
+    let for_the_stream = ExitCode::from(unwritten.exit_code());
+    assert_eq!(
+        crate::report::status_after_unwritten(ExitCode::SUCCESS, &unwritten),
+        for_the_stream,
         "nothing holds a result before a pairing ends"
     );
     let cancelled = completed(Err(CliError::PairingCancelled(Shown::said("withdrawn"))));
     assert!(cancelled.is_err(), "a cancelled pairing is an error");
-    assert!(
-        !crate::report::committed_result_is_held(),
+    assert_eq!(
+        crate::report::status_after_unwritten(ExitCode::SUCCESS, &unwritten),
+        for_the_stream,
         "a pairing that did not commit holds nothing"
     );
     assert!(matches!(completed(Ok(())), Ok(Completion::Done)));
-    assert!(
-        crate::report::committed_result_is_held(),
-        "a committed pairing holds its result"
+    assert_eq!(
+        crate::report::status_after_unwritten(ExitCode::SUCCESS, &unwritten),
+        ExitCode::SUCCESS,
+        "a committed pairing ends 0 after a stream refused what was written"
+    );
+    assert_eq!(
+        crate::report::status_after_unwritten(ExitCode::from(10), &unwritten),
+        ExitCode::from(10),
+        "a command that failed keeps its own failure"
     );
 }
 

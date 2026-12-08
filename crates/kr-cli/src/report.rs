@@ -152,22 +152,19 @@ pub fn ending(ended: std::process::ExitCode) -> std::process::ExitCode {
     } else {
         return ended;
     };
-    status_after_unwritten(
-        ended,
-        &unwritten,
-        RESULT_COMMITTED.load(std::sync::atomic::Ordering::SeqCst),
-    )
+    status_after_unwritten(ended, &unwritten)
 }
 
 /// The status a command ends with after a stream refused what it wrote: its own failure, else the
-/// failure for the stream, else, when `committed` says its result is the host's committed answer,
-/// success. A program that runs the command reads the status as that answer.
-fn status_after_unwritten(
+/// failure for the stream, else, when its result is a pairing the host committed, success. A program
+/// that runs the command reads the status as that answer.
+pub(crate) fn status_after_unwritten(
     ended: std::process::ExitCode,
     unwritten: &CliError,
-    committed: bool,
 ) -> std::process::ExitCode {
-    if ended == std::process::ExitCode::SUCCESS && !committed {
+    if ended == std::process::ExitCode::SUCCESS
+        && !RESULT_COMMITTED.load(std::sync::atomic::Ordering::SeqCst)
+    {
         std::process::ExitCode::from(unwritten.exit_code())
     } else {
         ended
@@ -184,10 +181,33 @@ pub(crate) fn hold_committed_result(_committed: &crate::pair::guided::Committed)
     RESULT_COMMITTED.store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
-/// Whether [`hold_committed_result`] has been called.
+/// The cases that set or read the committed-result flag take turns on this lock.
 #[cfg(test)]
-pub(crate) fn committed_result_is_held() -> bool {
-    RESULT_COMMITTED.load(std::sync::atomic::Ordering::SeqCst)
+static COMMITTED_RESULT_CASES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// What a case holds for its whole body while it sets or reads the committed-result flag: no other
+/// such case runs meanwhile, the flag is clear when the case starts, and it is put back when the case
+/// ends, however it ends. The order of the cases does not matter.
+#[cfg(test)]
+pub(crate) struct CommittedResultAlone {
+    _turn: std::sync::MutexGuard<'static, ()>,
+}
+
+#[cfg(test)]
+impl Drop for CommittedResultAlone {
+    fn drop(&mut self) {
+        RESULT_COMMITTED.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Waits for the turn of a case that sets or reads the committed-result flag, and clears the flag.
+#[cfg(test)]
+pub(crate) fn committed_result_alone() -> CommittedResultAlone {
+    let turn = COMMITTED_RESULT_CASES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    RESULT_COMMITTED.store(false, std::sync::atomic::Ordering::SeqCst);
+    CommittedResultAlone { _turn: turn }
 }
 
 /// Prints the preview of a content export on standard error, and flushes it.
@@ -1168,23 +1188,20 @@ mod tests {
     use crate::shown::marker::MARKER;
 
     /// A stream that could not be written to changes the status of a command that succeeded to the
-    /// failure for the stream, except for a pairing the host committed, whose status is that answer.
+    /// failure for the stream, and leaves the status of a command that failed as it was. A pairing
+    /// the host committed is the exception, which the guided pairing's cases show.
     #[test]
-    fn a_failed_write_does_not_change_a_committed_result() {
+    fn a_failed_write_changes_the_status_of_a_command_that_did_not_commit() {
+        let _alone = committed_result_alone();
         let unwritten = CliError::Terminal(Shown::said("standard output could not be written"));
+        assert_eq!(unwritten.exit_code(), 6);
         assert_eq!(
-            status_after_unwritten(std::process::ExitCode::SUCCESS, &unwritten, true),
-            std::process::ExitCode::SUCCESS,
-            "a committed pairing ends 0"
-        );
-        assert_eq!(
-            status_after_unwritten(std::process::ExitCode::SUCCESS, &unwritten, false),
+            status_after_unwritten(std::process::ExitCode::SUCCESS, &unwritten),
             std::process::ExitCode::from(unwritten.exit_code()),
             "a command that did not commit ends with the failure for the stream"
         );
-        assert_eq!(unwritten.exit_code(), 6);
         assert_eq!(
-            status_after_unwritten(std::process::ExitCode::from(10), &unwritten, true),
+            status_after_unwritten(std::process::ExitCode::from(10), &unwritten),
             std::process::ExitCode::from(10),
             "a command that failed keeps its own failure"
         );
