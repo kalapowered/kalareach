@@ -976,9 +976,11 @@ const answersSent = (page: Page, rule: Rule) =>
     ? page.evaluate(() => window.krTestHost?.questions.sent.length ?? 0)
     : answersGiven(page).then((given) => given.length)
 
-/** The answer that commits: Send answer of a question, the allowing answer of an approval's pair. */
+/** The answer that commits: Send answer of a question, the last answer of an approval's foot. */
 const committing = (page: Page, rule: Rule) =>
-  rule === 'attention.pending_input' ? page.getByTestId('question-send') : page.locator('.approval-pair [data-option]').last()
+  rule === 'attention.pending_input'
+    ? page.getByTestId('question-send')
+    : page.locator('[data-testid="needs-you-foot"] [data-option]').last()
 
 /** The room left over for the request's first line above the block, as the sheet draws it now. */
 const spareOf = (page: Page) =>
@@ -1097,8 +1099,8 @@ async function walkOver(page: Page, rule: Rule, scale: number, disturbance: Dist
 for (const where of [
   { rule: 'attention.pending_input', words: 'a question', scale: 1.5 },
   { rule: 'attention.pending_input', words: 'a question', scale: LARGEST },
-  { rule: 'attention.pending_approval', words: 'a paired approval', scale: 1.5 },
-  { rule: 'attention.pending_approval', words: 'a paired approval', scale: LARGEST }
+  { rule: 'attention.pending_approval', words: 'an approval', scale: 1.5 },
+  { rule: 'attention.pending_approval', words: 'an approval', scale: LARGEST }
 ] as const) {
   test(`${where.words} holds the form it opened in while the banner of a failed read comes and goes, 390 by 844 at text ${String(Math.round(where.scale * 100))}%`, async ({
     page
@@ -1109,7 +1111,7 @@ for (const where of [
 }
 
 for (const scale of [1.5, LARGEST]) {
-  test(`a paired approval holds the form it opened in while a second request arrives and goes, 390 by 844 at text ${String(Math.round(scale * 100))}%`, async ({
+  test(`an approval holds the form it opened in while a second request arrives and goes, 390 by 844 at text ${String(Math.round(scale * 100))}%`, async ({
     page
   }) => {
     test.setTimeout(120_000)
@@ -1119,7 +1121,7 @@ for (const scale of [1.5, LARGEST]) {
 
 // The press that is refused needs no scroll where the block stands at the sheet's lower edge, which the default text
 // gives at this size in both engines (about 230 px to spare).
-test('a paired approval holds the form it opened in while the message of a refused answer comes and goes, 390 by 844 at text 100%', async ({
+test('an approval holds the form it opened in while the message of a refused answer comes and goes, 390 by 844 at text 100%', async ({
   page
 }) => {
     test.setTimeout(120_000)
@@ -1174,10 +1176,10 @@ test('a paired approval holds the form it opened in while the message of a refus
 
 // A sheet that opens over a banner counts it and keeps its form when the banner goes: the held request ends, the
 // next read fails, and Next request draws the next request under the banner. A question at the largest text and
-// a paired approval with 60 px to spare both open in 'fits', and the banner is taller than what they have to spare.
+// an approval with 60 px to spare both open in 'fits', and the banner is taller than what they have to spare.
 for (const where of [
   { rule: 'attention.pending_input', words: 'a question', scale: LARGEST, spare: null },
-  { rule: 'attention.pending_approval', words: 'a paired approval', scale: 1, spare: 60 }
+  { rule: 'attention.pending_approval', words: 'an approval', scale: 1, spare: 60 }
 ] as const) {
   test(`${where.words} that opens over a banner counts it, and keeps its form when the banner goes, 390 wide at text ${String(Math.round(where.scale * 100))}%`, async ({
     page
@@ -1247,30 +1249,32 @@ test('a question whose asker adds a line to the head opens with its first line w
 })
 
 // Each of these decides the form again, and the form it gives is the one the new size, room or keyboard gives.
-test('a change of the text size decides the form again: a paired approval in fits at 100% scrolls at the largest text', async ({
+// The form is read at once and again where the new layout has stood: the new form is the claim, so it is asked for
+// with a bound (the sheet takes a frame or two to draw the new size).
+test('a change of the text size decides the form again: an approval among several in fits at 100% scrolls at the largest text', async ({
   page
 }) => {
-  await openSheet(page, { width: 390, height: 844 }, 'attention.pending_approval')
+  await openSheetOfSeveral(page, { width: 390, height: 844 }, 'attention.pending_approval')
   const opened = await lookOfBlock(page)
   await page.evaluate((ratio) => {
     document.documentElement.style.setProperty('--text-scale', String(ratio))
   }, LARGEST)
-  await expect(theSheet(page)).toHaveAttribute('data-settled', 'true', { timeout: READ_BOUND })
-  const after = await lookOfBlock(page)
   expect(opened.form, "the sheet opens in 'fits' at the default text").toBe('fits')
-  expect(after.form, 'the form is decided again at the largest text').toBe('scrolls')
+  await expect(theSheet(page), 'the form is decided again at the largest text').toHaveAttribute('data-fit', 'scrolls', {
+    timeout: READ_BOUND
+  })
 })
 
-test('a turn of the phone decides the form again: a paired approval in fits at 390 by 844 scrolls at 844 by 390', async ({
+test('a turn of the phone decides the form again: a question among several in fits at 390 by 844 scrolls at 667 by 375', async ({
   page
 }) => {
-  await openSheet(page, { width: 390, height: 844 }, 'attention.pending_approval')
+  await openSheetOfSeveral(page, { width: 390, height: 844 }, 'attention.pending_input')
   const opened = await lookOfBlock(page)
-  await page.setViewportSize({ width: 844, height: 390 })
-  await expect(theSheet(page)).toHaveAttribute('data-settled', 'true', { timeout: READ_BOUND })
-  const after = await lookOfBlock(page)
+  await page.setViewportSize({ width: 667, height: 375 })
   expect(opened.form, "the sheet opens in 'fits' upright").toBe('fits')
-  expect(after.form, 'the form is decided again on its side').toBe('scrolls')
+  await expect(theSheet(page), 'the form is decided again on its side').toHaveAttribute('data-fit', 'scrolls', {
+    timeout: READ_BOUND
+  })
 })
 
 test('a keyboard decides the form again: a question in fits at the largest text scrolls with 400 px of keyboard', async ({
@@ -1280,8 +1284,8 @@ test('a keyboard decides the form again: a question in fits at the largest text 
   await openSheet(page, { width: 390, height: 844 }, 'attention.pending_input')
   const opened = await lookOfBlock(page)
   await keyboard(page, 400)
-  await expect(theSheet(page)).toHaveAttribute('data-settled', 'true', { timeout: READ_BOUND })
-  const after = await lookOfBlock(page)
   expect(opened.form, "the sheet opens in 'fits' with no keyboard").toBe('fits')
-  expect(after.form, 'the form is decided again with the keyboard up').toBe('scrolls')
+  await expect(theSheet(page), 'the form is decided again with the keyboard up').toHaveAttribute('data-fit', 'scrolls', {
+    timeout: READ_BOUND
+  })
 })
