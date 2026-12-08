@@ -496,7 +496,7 @@ export function MobileSession({
 
   // A press on a control that takes the focus from the field keeps what the field showed in the draft,
   // until a prompt is sent from it.
-  const guard = useCompositionGuard(fieldRef, typeInto, draftsStatus !== 'opening', sessionId, draft.text)
+  const guard = useCompositionGuard(fieldRef, typeInto, sessionId, draft.text)
   const guardCommitted = guard.committed
 
   /** Changes the files on this session's draft, whatever else changed it meanwhile. */

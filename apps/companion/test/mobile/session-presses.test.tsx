@@ -1249,7 +1249,6 @@ function GuardedField({ scope, restored }: { readonly scope: string; readonly re
       restored.push(value)
       setText(value)
     },
-    true,
     scope,
     text
   )
@@ -1316,5 +1315,31 @@ describe("the phone's composition guard at a send", () => {
     })
     expect(field).toHaveValue('')
     expect(seen.submitted).toEqual(['はい'])
+  })
+})
+
+describe("the phone's composition guard after the field is drawn again", () => {
+  it('guards the new field that conversation, terminal view and conversation draw', async () => {
+    const { person } = await open()
+    const before = screen.getByLabelText<HTMLTextAreaElement>('Message this session')
+    await person.click(screen.getByRole('tab', { name: 'Terminal' }))
+    await person.click(screen.getByRole('tab', { name: 'Conversation' }))
+    const field = await screen.findByLabelText<HTMLTextAreaElement>('Message this session')
+    expect(field).not.toBe(before)
+
+    // A composition in the new field, and a press that takes the focus from it.
+    field.focus()
+    fireEvent.compositionStart(field, { data: '' })
+    fireEvent.change(field, { target: { value: 'good mornin' } })
+    field.setSelectionRange(11, 11)
+    fireEvent.compositionUpdate(field, { data: 'mornin' })
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Attach a photo or file' }))
+
+    // The engine drops the marked text at the blur and says the composition has ended.
+    fireEvent.change(field, { target: { value: 'good ' } })
+    fireEvent.compositionEnd(field, { data: '' })
+    await waitFor(() => {
+      expect(field).toHaveValue('good mornin')
+    })
   })
 })
