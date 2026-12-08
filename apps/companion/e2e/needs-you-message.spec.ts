@@ -570,6 +570,11 @@ for (const place of SESSION_SCREENS) {
     const before = await gridsTold(page)
     expect(before.length, 'the terminal told the host its size once it was shown').toBeGreaterThan(0)
     await fillTooLong(page)
+    // The composer scrolls under the terminal where it holds more than its room (a long prompt, a large
+    // text), and a press on a control that it clips scrolls it to the control. Send is brought into view
+    // before the reading starts, so that what is read is the message's way and not the press's scroll.
+    await page.getByRole('button', { name: 'Send', exact: true }).scrollIntoViewIfNeeded()
+    await settle(page)
     // The motion is made slow, so that the page is read on many frames of the way in and of the way out.
     await page.addStyleTag({ content: '.m-shell > .toast { transition-duration: 4s !important; }' })
     await watchWay(page, '.m-session > .m-composer', ['.m-session > .m-composer', '[data-watch="send"]', '.m-session > .m-pane'])
