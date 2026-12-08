@@ -381,7 +381,8 @@ export function SendControl({
         {...slotProps}
         type="button"
         style={{ minBlockSize: target, minInlineSize: target }}
-        data-armed={armed === role && canOpen ? 'true' : undefined}
+        // Its own name, so that the look's two-press rule (`data-armed`: the next press commits) never draws it.
+        data-long-press-reached={armed === role && canOpen ? 'true' : undefined}
         onPointerDown={(event) => {
           // The line of the press before stays: it leaves at the commit, and taking it away here would move the
           // controls under the finger that has just gone down on one of them.
