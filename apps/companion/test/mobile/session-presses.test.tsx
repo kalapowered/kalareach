@@ -360,6 +360,9 @@ describe("the phone's panels behind Send and Attach", () => {
       await new Promise<void>((done) => setTimeout(done, 0))
     })
     expect(screen.queryAllByRole('group', MORE)).toHaveLength(0)
+    // The old controls went with the old session: one attach control stands, not two.
+    expect(screen.queryAllByRole('button', { name: 'Attach a photo or file' })).toHaveLength(1)
+    expect(screen.queryAllByRole('button', { name: 'Send' })).toHaveLength(1)
   })
 
   it('puts the focus back on the control that opened the Send panel after a choice', async () => {
