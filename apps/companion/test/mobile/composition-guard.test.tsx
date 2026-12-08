@@ -21,7 +21,8 @@ function Field({ restored }: { readonly restored: string[] }): ReactNode {
       setText(value)
     },
     true,
-    'one'
+    'one',
+    text
   )
   return (
     <>
@@ -35,6 +36,17 @@ function Field({ restored }: { readonly restored: string[] }): ReactNode {
       />
       <button type="button" onPointerDown={guard.pressed}>
         opener
+      </button>
+      {/* A press that sends the draft: the host's answer empties the field. */}
+      <button
+        type="button"
+        onPointerDown={guard.pressed}
+        onClick={() => {
+          guard.committed()
+          setText('')
+        }}
+      >
+        sender
       </button>
     </>
   )
@@ -87,5 +99,34 @@ describe('a press that takes the focus from a field in the middle of a compositi
     fireEvent.change(field, { target: { value: 'plain' } })
     await new Promise<void>((done) => setTimeout(done, 20))
     expect(restored).toEqual([])
+  })
+
+  it('puts nothing back after a press that sends the draft, when the answer has emptied the field', async () => {
+    const restored: string[] = []
+    render(<Field restored={restored} />)
+    // The whole draft is marked text, so the field without it is empty, as the answer to the send leaves it.
+    const field = composing('', 'はい')
+    const sender = screen.getByRole('button', { name: 'sender' })
+    fireEvent.pointerDown(sender)
+    fireEvent.click(sender)
+    expect(field).toHaveValue('')
+    fireEvent.compositionEnd(field, { data: '' })
+    await new Promise<void>((done) => setTimeout(done, 20))
+    expect(restored).toEqual([])
+    expect(field).toHaveValue('')
+  })
+
+  it('puts nothing back once the draft is a text other than the two it recorded', async () => {
+    const restored: string[] = []
+    render(<Field restored={restored} />)
+    const field = composing('good ', 'mornin')
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'opener' }))
+    // The draft is changed after the press, and then holds what the field held without the marked text.
+    fireEvent.change(field, { target: { value: 'other' } })
+    fireEvent.change(field, { target: { value: 'good ' } })
+    fireEvent.compositionEnd(field, { data: '' })
+    await new Promise<void>((done) => setTimeout(done, 20))
+    expect(restored).toEqual([])
+    expect(field).toHaveValue('good ')
   })
 })
