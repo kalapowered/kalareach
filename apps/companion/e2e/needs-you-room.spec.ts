@@ -8,6 +8,7 @@
 
 import { expect, test, type Locator, type Page } from '@playwright/test'
 
+import { pressAnswer, showAnswer } from './answer-press'
 import { PRESENTATION_DEADLINE } from './bounds'
 import { nameTheRequest } from './named-request'
 import { defineSeenRoom, type SeenRoom } from './seen-room'
@@ -133,8 +134,17 @@ const sent = (page: Page) =>
 
 const whole = (page: Page) => page.evaluate(() => (window as unknown as RoomHelpers).whole())
 
+/** The allowing answer of the pair. */
+const allowingAnswer = (page: Page) => page.locator('.approval-pair [data-option]').last()
+
+/** What a press on the allowing answer needs besides the answer: the pair's other answer and the safety sentence. */
+const theSetOf = (page: Page) => ({
+  'the refusal': page.locator('.approval-pair [data-option]').first(),
+  'the sentence': page.getByTestId('approval-authority')
+})
+
 /** Presses the allowing answer of the pair. */
-const pressAllow = (page: Page) => press(page, page.locator('.approval-pair [data-option]').last())
+const pressAllow = (page: Page) => press(page, allowingAnswer(page))
 
 const refusedLine = (page: Page) => page.getByTestId('needs-you-refused')
 
@@ -155,14 +165,9 @@ for (const scale of [1, 2]) {
     await withSystemTextScale(page, scale)
     await openSheet(page, { width: 390, height: 844 }, APPROVAL)
     await recordAnswers(page)
-    await page.waitForTimeout(AFTER_THE_TIME)
-    expect(await whole(page), 'the allowing answer, the refusal and the sentence are whole at rest').toEqual({
-      allow: true,
-      refuse: true,
-      sentence: true,
-      send: true
-    })
-    await pressAllow(page)
+    // Whatever form the sheet takes at this size, the allowing answer, the refusal and the sentence are whole at rest
+    // before the press, as a person's scroll leaves them.
+    await pressAnswer(page, allowingAnswer(page), theSetOf(page))
     await expect.poll(() => sent(page), { message: 'the press after the time sends the pressed answer once' }).toBe(1)
   })
 }
@@ -381,8 +386,8 @@ async function holdTheAllowingAnswer(page: Page, scale: number): Promise<void> {
   await withSystemTextScale(page, scale)
   await openSheet(page, { width: 390, height: 844 }, APPROVAL)
   await recordAnswers(page)
-  await page.waitForTimeout(AFTER_THE_TIME)
-  await holdOn(page, page.locator('.approval-pair [data-option]').last())
+  await showAnswer(page, allowingAnswer(page), theSetOf(page))
+  await holdOn(page, allowingAnswer(page))
 }
 
 test('a press that is held for a quarter of a second at text 100% sends the pressed answer once', async ({ page }) => {
@@ -398,7 +403,7 @@ test('a press that is held for a quarter of a second at text 200% sends the pres
 test('a press on Send answer that is held for a quarter of a second sends the answer once', async ({ page }) => {
   await openSheet(page, { width: 390, height: 844 }, QUESTION)
   await page.getByTestId('question').first().getByRole('radio').first().check()
-  await page.waitForTimeout(AFTER_THE_TIME)
+  await showAnswer(page, page.getByTestId('question-send'))
   await holdOn(page, page.getByTestId('question-send'))
   await expect
     .poll(() => page.evaluate(() => window.krTestHost?.questions.sent.length ?? 0), {
