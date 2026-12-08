@@ -4134,6 +4134,127 @@ mod tests {
         );
     }
 
+    /// Gives a folder its access back when a case ends, even by a failed assertion, so that the
+    /// tree it is in can be removed.
+    #[cfg(unix)]
+    struct FolderAccess(PathBuf);
+
+    #[cfg(unix)]
+    impl Drop for FolderAccess {
+        fn drop(&mut self) {
+            use std::os::unix::fs::PermissionsExt as _;
+
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+        }
+    }
+
+    /// Takes the right to add a file from a folder. `None` where the account still may (the
+    /// superuser), and the case ends there.
+    #[cfg(unix)]
+    fn folder_without_write(folder: &Path) -> Option<FolderAccess> {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let access = FolderAccess(folder.to_path_buf());
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o555)).expect("sets it");
+        let probe = folder.join("probe");
+        if std::fs::File::create(&probe).is_ok() {
+            let _ = std::fs::remove_file(&probe);
+            return None;
+        }
+        Some(access)
+    }
+
+    /// A readable settings file in a folder that this account cannot write: a removal takes the
+    /// skill and the server entry, names each hook element that stays, and leaves the file as it is.
+    #[cfg(unix)]
+    #[test]
+    fn a_removal_with_the_settings_file_in_a_folder_without_write_permission_removes_the_rest() {
+        let tree = Tree::create();
+        put_settings(&tree, HAND_WRITTEN);
+        // The person's own folder for skills, so that no installation needs to write in `.claude`.
+        std::fs::create_dir_all(tree.home().join(".claude/skills")).expect("a directory");
+        let installer = tree.installer();
+        installer.install(&claude_params()).expect("installs");
+        let installed = std::fs::read_to_string(settings(&tree)).expect("reads");
+        let Some(_access) = folder_without_write(&tree.home().join(".claude")) else {
+            return;
+        };
+        let outcome = installer.remove(&claude_params());
+        assert!(
+            outcome.is_ok(),
+            "the removal goes on: {:?}",
+            outcome.as_ref().err()
+        );
+        let removed = outcome.expect("removes");
+        let stays: Vec<&String> = removed
+            .retained
+            .iter()
+            .filter(|line| line.contains("hooks."))
+            .collect();
+        assert_eq!(stays.len(), hooked_events().len(), "{:?}", removed.retained);
+        for (event, _) in hooked_events() {
+            assert!(
+                stays
+                    .iter()
+                    .any(|line| line.contains(&format!("hooks.{event} in "))
+                        && line.contains("cannot be written")),
+                "{event}: {stays:?}"
+            );
+        }
+        assert_eq!(
+            std::fs::read_to_string(settings(&tree)).expect("reads"),
+            installed,
+            "the file is as it was"
+        );
+        assert!(
+            !tree
+                .home()
+                .join(".claude/skills/kalareach-contact/SKILL.md")
+                .exists(),
+            "the skill is removed"
+        );
+        let configuration =
+            std::fs::read_to_string(tree.home().join(".claude.json")).unwrap_or_default();
+        assert!(
+            !configuration.contains("\"kalareach\""),
+            "the server entry is removed: {configuration}"
+        );
+    }
+
+    /// The same folder at an installation: the skill and the server entry are written, the hooks
+    /// are not, and the one line says why; the record is closed and holds no note.
+    #[cfg(unix)]
+    #[test]
+    fn an_installation_with_the_settings_file_in_a_folder_without_write_permission_installs_the_rest()
+     {
+        let tree = Tree::create();
+        put_settings(&tree, HAND_WRITTEN);
+        std::fs::create_dir_all(tree.home().join(".claude/skills")).expect("a directory");
+        let Some(_access) = folder_without_write(&tree.home().join(".claude")) else {
+            return;
+        };
+        let installer = tree.installer();
+        let outcome = installer.install(&claude_params());
+        assert!(
+            outcome.is_ok(),
+            "the rest installs: {:?}",
+            outcome.as_ref().err()
+        );
+        let result = outcome.expect("installs");
+        assert_hooks_stopped_alone(&tree, &result, "does not let this account add a file");
+        assert_eq!(
+            std::fs::read_to_string(settings(&tree)).expect("reads"),
+            HAND_WRITTEN,
+            "the file is as it was"
+        );
+        let record = installer
+            .recorded(&claude_params())
+            .expect("reads")
+            .expect("a record");
+        assert!(record.pending.is_empty(), "no note: {:?}", record.pending);
+        assert!(record.is_complete(), "the record is closed");
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_settings_file_with_a_byte_order_mark_or_over_the_limit_or_that_is_a_pipe_stops_the_hooks_alone()
