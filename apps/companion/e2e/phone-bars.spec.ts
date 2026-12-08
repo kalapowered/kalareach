@@ -87,7 +87,7 @@ for (const surface of ['ios', 'android'] as const) {
           const first = seen.tabs[0]
           expect(first !== undefined && inside(seen.badge, first.box), 'the badge lies whole inside its tab').toBe(true)
         }
-        expect(seen.labelSize, 'the labels stop growing at their cap').toBeLessThanOrEqual(15.01)
+        expect(seen.labelSize, 'the labels stop growing at their cap').toBeLessThanOrEqual(14.01)
 
         // The header: the title takes two lines at most; the control lies whole inside the header, inside
         // the screen, at the right edge, and is a finger's size.
