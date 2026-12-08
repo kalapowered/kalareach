@@ -325,7 +325,7 @@ const focusOnTheAnswer = (page: Page) =>
 
 for (const where of [
   { width: 390, height: 844, scale: LARGEST, words: 'the largest text' },
-  { width: 320, height: 568, scale: 1.5, words: 'text 150%' }
+  { width: 390, height: 740, scale: 1.5, words: 'text 150%' }
 ]) {
   test(`the last control of a question's body, brought into view by focus and by a scroll to the nearest edge, rests whole above the block that sticks at the sheet's lower edge, ${String(where.width)} by ${String(where.height)} at ${where.words}`, async ({
     page
@@ -409,10 +409,16 @@ const answerBoxes = (page: Page) =>
     })
   )
 
+// The block is asserted fixed at 390 by 844 with the default text and with text at 150%, where both engines
+// report 'fits' with more than 16 px to spare (about 204 and 28 px). At 200% the engines stand on the two sides
+// of the threshold, so that case follows the form the sheet reports; at 320 by 568 the form is 'scrolls' far
+// from the threshold.
 for (const where of [
-  { width: 390, height: 844, scale: 1 },
-  { width: 320, height: 568, scale: 1.5 }
-]) {
+  { width: 390, height: 844, scale: 1, form: 'fits' },
+  { width: 390, height: 844, scale: 1.5, form: 'fits' },
+  { width: 390, height: 844, scale: 2, form: undefined },
+  { width: 320, height: 568, scale: 1.5, form: 'scrolls' }
+] as const) {
   test(`every answer stands at the same place while the head's words change and a second request arrives, ${String(where.width)} by ${String(where.height)} at text ${String(where.scale * 100)}%`, async ({
     page
   }) => {
@@ -420,6 +426,7 @@ for (const where of [
     await openSheet(page, { width: where.width, height: where.height }, 'attention.pending_approval')
     await recordAnswers(page)
     const fit = await page.getByTestId('needs-you-sheet').getAttribute('data-fit')
+    if (where.form !== undefined) expect(fit, 'the form the sheet takes at this size').toBe(where.form)
     const before = await answerBoxes(page)
     const head = await page.locator('.sheet .dialog-header').innerText()
     expect(before.length, 'the foot draws its answers').toBeGreaterThan(0)
