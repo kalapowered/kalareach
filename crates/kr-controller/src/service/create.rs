@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use kr_protocol::envelope::{ControlFrame, MutationRequest, ParamsValue};
 use kr_protocol::error::{ErrorCode, ProtocolError};
+use kr_protocol::grant::{Grant, SessionSelector};
 use kr_protocol::identity::WorkerProfile;
 use kr_protocol::ids::{ActorId, SessionId};
 use kr_protocol::local::LocalClientKind;
@@ -102,13 +103,17 @@ pub(super) fn decide_origin(door: Door, create: &SessionCreateParams) -> Result<
     }
 }
 
-/// What a paired device is told when its create names a shell and its grant lacks the right to type
-/// in terminals.
+/// What a paired device is told when its create names a shell and it may not type in terminals in
+/// every session.
 const NAMED_SHELL_NEEDS_TYPING: &str = "naming the shell of a new session needs the right to type \
-     in terminals; a request with no shell starts this host's own";
+     in terminals in every session; a request with no shell starts this host's own";
 
 /// Refuses a create from a paired device that names a shell, unless `rights` hold the right to
-/// type in terminals.
+/// type in terminals and the acting `grant` selects every session.
+///
+/// A create names no session, so the grant's session selector is never asked of it by the decision:
+/// a device that may type in one named session only must not choose the program of a new one, as a
+/// workflow node that names a shell may not.
 ///
 /// A shell the request names is started as it stands, in either shell mode, so a device that may
 /// create sessions and may not type could otherwise make the host start any program its account
@@ -121,9 +126,12 @@ const NAMED_SHELL_NEEDS_TYPING: &str = "naming the shell of a new session needs 
 pub(crate) fn named_shell_refusal(
     params: &ParamsValue,
     rights: &CanonicalSet<ActionRight>,
+    grant: &Grant,
 ) -> Option<ProtocolError> {
     let create: SessionCreateParams = params.to_typed().ok()?;
-    (create.shell.0.is_some() && !rights.contains(&ActionRight::TerminalInput))
+    let may_choose = rights.contains(&ActionRight::TerminalInput)
+        && matches!(grant.session_selector, SessionSelector::Any);
+    (create.shell.0.is_some() && !may_choose)
         .then(|| ProtocolError::new(ErrorCode::PermissionDenied, NAMED_SHELL_NEEDS_TYPING))
 }
 

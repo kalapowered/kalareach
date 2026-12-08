@@ -18,8 +18,10 @@ mod net_support;
 use kr_crypto::keys::DeviceKeys;
 use kr_protocol::envelope::ActionTarget;
 use kr_protocol::error::{ErrorCode, ProtocolError};
-use kr_protocol::ids::ActionId;
+use kr_protocol::grant::SessionSelector;
+use kr_protocol::ids::{ActionId, SessionId};
 use kr_protocol::method::Method;
+use kr_protocol::pairing::ProposedGrant;
 use kr_protocol::rights::ActionRight;
 use kr_protocol::scalars::Nullable;
 use kr_protocol::session::{Presentation, SessionCreateParams, ShellMode};
@@ -52,6 +54,11 @@ struct World {
 
 impl World {
     async fn start(rights: &[ActionRight]) -> Self {
+        Self::start_granted(proposal(rights)).await
+    }
+
+    /// Starts the host and pairs a device with the grant given.
+    async fn start_granted(proposed: ProposedGrant) -> Self {
         let scratch = kr_ipc::testing::PrivateTempDir::create();
         let home = scratch.path().join("marge");
         std::fs::create_dir_all(&home).expect("a home directory");
@@ -59,7 +66,7 @@ impl World {
         let owner = DeviceKeys::generate().expect("owner keys");
         let host = Host::start_under(&owner, &home).await;
         let paired = Device::create().await;
-        let record = pair_with(&host, &paired, &owner, proposal(rights)).await;
+        let record = pair_with(&host, &paired, &owner, proposed).await;
         let device = RawDevice::connect(&host, &paired, &record).await;
         let workers = host.workers_dir();
         std::fs::remove_dir_all(&workers).expect("the directory is there to remove");
@@ -276,6 +283,40 @@ async fn a_refused_create_leaves_its_action_identifier_free() {
         world.reservations(),
         1,
         "the second create reserved its session"
+    );
+
+    world.stop().await;
+}
+
+/// A device that may type in one named session only holds the right to type, and not in every
+/// session. A create names no session, so the right alone would let such a device choose the
+/// program of a new one; it is served as a device that may not type is: a create with no shell is
+/// taken, and a create that names one is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_device_that_may_type_in_one_session_only_cannot_name_the_program_a_new_session_starts() {
+    let mut proposed = proposal(WITH_TYPING);
+    proposed.session_selector = SessionSelector::These {
+        session_ids: [SessionId::new(kr_ipc::new_uuid())].into_iter().collect(),
+    };
+    let world = World::start_granted(proposed).await;
+
+    let unnamed = world
+        .create(a_new_action(), &world.params(None, ShellMode::NativeCompat))
+        .await;
+    assert_eq!(unnamed.code, ErrorCode::ResourceUnavailable, "{unnamed:?}");
+    let named = world
+        .create(
+            a_new_action(),
+            &world.params(Some(&world.program), ShellMode::NativeCompat),
+        )
+        .await;
+
+    assert_eq!(named.code, ErrorCode::PermissionDenied, "{named:?}");
+    assert!(named.message.contains(THE_MISSING_RIGHT), "{named:?}");
+    assert_eq!(
+        world.reservations(),
+        1,
+        "the refused create reserved no session of its own"
     );
 
     world.stop().await;

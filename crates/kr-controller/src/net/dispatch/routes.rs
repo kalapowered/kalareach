@@ -1095,9 +1095,11 @@ impl RemoteConnection {
                 // A create that names the shell its session starts is refused to a device that may
                 // not type in terminals, before it claims anything: a refused create uses no
                 // action identifier.
-                if let Some(refusal) =
-                    crate::service::named_shell_refusal(&mutation.params, &rights)
-                {
+                if let Some(refusal) = crate::service::named_shell_refusal(
+                    &mutation.params,
+                    &rights,
+                    &decided.acting.grant,
+                ) {
                     return Err(refusal);
                 }
                 // A create claims the same action identity every other mutation claims, with this
