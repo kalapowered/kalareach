@@ -1944,10 +1944,11 @@ test.describe('how the host presents a raw view', () => {
       const whole = page.getByTestId('terminal-presentation-whole')
       expect(await whole.count(), 'the sentence in the tray').toBe(1)
       expect((await whole.textContent()) ?? '', 'the tray holds the whole sentence').toBe(sentence)
-      // The tray is capped in height and scrolls, and the sentence is the last thing in it: a line below the tray's
-      // foot is reached by the tray's own scroll, as a finger scrolls it. Each line is brought to the top of the tray
-      // in turn (the scroll stops at the tray's end) and must then lie whole inside the tray and the window; where the
-      // whole sentence is not taller than the tray, it lies whole there in one view. The tray itself lies in the window.
+      // The press opens the tray at the sentence: the first line is whole in the tray right after it, and where the whole
+      // sentence is not taller than the tray, all its lines are. The tray is capped in height and scrolls, and the
+      // sentence is the last thing in it: each line is then brought to the top of the tray in turn by the tray's own
+      // scroll, as a finger scrolls it (the scroll stops at the tray's end), and must lie whole inside the tray and the
+      // window. The tray itself lies in the window.
       const held = await whole.evaluate(async (node) => {
         const tray = node.closest<HTMLElement>('.ms-tray')
         if (tray === null) throw new Error('the sentence is not inside the tray')
@@ -1980,29 +1981,38 @@ test.describe('how the host presents a raw view', () => {
         const startBox = tray.getBoundingClientRect()
         const first = rect(lines()[0])
         const last = rect(lines()[count - 1])
+        // Right after the press, before this case scrolls anything: the first line is whole in the tray, and where the
+        // whole sentence is not taller than the tray's box, all of its lines are whole in view at once.
+        const firstWhole = inside(lines()[0])
+        const taller = (lines()[count - 1]?.bottom ?? 0) - (lines()[0]?.top ?? 0) > tray.clientHeight
+        const together = taller ? null : lines().every((line) => inside(line))
         const unreached: number[] = []
         for (let index = 0; index < count; index += 1) {
           toTop(lines()[index])
           if (!inside(lines()[index])) unreached.push(index)
         }
-        // The sentence in one view, where the tray is tall enough to hold it.
+        // Put the sentence's first line at the top again, so that the picture shows the tray as the press leaves it.
         toTop(lines()[0])
-        const taller = (lines()[count - 1]?.bottom ?? 0) - (lines()[0]?.top ?? 0) > tray.clientHeight
-        const together = taller ? null : lines().every((line) => inside(line))
         return {
           cut,
           lines: count,
           unreached,
+          firstWhole,
           together,
           trayInWindow: startBox.top >= -0.5 && startBox.bottom <= window.innerHeight + 0.5,
           numbers: `window ${String(window.innerWidth)}x${String(window.innerHeight)}, tray ${String(Math.round(startBox.top))} to ${String(Math.round(startBox.bottom))}, scrolls ${tray.scrollHeight > tray.clientHeight ? 'yes' : 'no'} (${String(tray.scrollHeight)} in ${String(tray.clientHeight)}), at ${String(Math.round(start))}, first line ${JSON.stringify(first)}, last line ${JSON.stringify(last)}`
         }
       })
-      console.log(`TRAY ${test.info().project.name}, ${String(width)}x${String(height)}, ${size.percent}: ${held.numbers}, together ${String(held.together)}, unreached ${JSON.stringify(held.unreached)}`)
+      console.log(`TRAY ${test.info().project.name}, ${String(width)}x${String(height)}, ${size.percent}: ${held.numbers}, first line whole after the press ${String(held.firstWhole)}, all lines whole after the press ${String(held.together)}, unreached ${JSON.stringify(held.unreached)}`)
       expect(held.cut, 'elements of the tray that cut or hold the sentence on one line').toEqual([])
       expect(held.trayInWindow, `the tray lies whole in the window: ${held.numbers}`).toBe(true)
       expect(held.unreached, `lines of the sentence that the tray's scroll does not bring into the tray and the window (of ${String(held.lines)}): ${held.numbers}`).toEqual([])
-      expect(held.together, `a sentence that is not taller than the tray lies whole in it in one view: ${held.numbers}`).not.toBe(false)
+      expect(held.firstWhole, `right after the press the first line of the sentence is whole in the tray: ${held.numbers}`).toBe(true)
+      expect(held.together, `a sentence that is not taller than the tray lies whole in it right after the press: ${held.numbers}`).not.toBe(false)
+      // The ordinary text at 390 points holds the sentence in the tray whole, in one view, with no scroll of a finger.
+      if (width === 390 && size.percent === '100%') {
+        expect(held.together, `the sentence fits the tray at this size: ${held.numbers}`).toBe(true)
+      }
       if (width === 320 && size.percent === '312%') {
         await page.screenshot({ path: shotFor(`terminal-presentation-tray-08.02-phone-${String(width)}-largest`) })
       }
