@@ -25,14 +25,16 @@ own would not change.
   folder.
 - It writes nothing before a yes, with one exception that is not setup's own: a `kr` that a package
   manager installed is admitted to its store by its first command, before setup starts. A run in
-  which every question is declined, skipped or already
-  done, on a host with no record, creates no file, no directory and no record: the record is kept
-  only when at least one step ran by a yes, or by `--yes`, in this run. A status command that would
-  create the host's identity (`kr host startup`, `kr skill status` and `kr host terminal-profile
-  status` do) is not run where no identity is recorded yet: with none recorded, the terminal
-  question is asked without a count and the status is read only after a yes, and under `--yes` the
-  terminal step is declined. The other status command, `kr shell status`, reads the release's
-  manifest and the startup files and creates nothing.
+  which every question is declined, skipped or already done, on a host with no record, creates no
+  file, no directory and no record: the record is kept only when at least one step ran by a yes, or
+  by `--yes`, in this run. A status command that would create the host's identity (`kr host
+  startup`, `kr skill status` and `kr host terminal-profile status` do) is not run where no
+  identity is recorded yet: with none recorded, the terminal question is asked without a count and
+  the status is read only after a yes, and under `--yes` the terminal step is declined. On Linux
+  the boot and lingering steps read `kr host startup` too: where no identity is recorded and the
+  start step did not run in this run, they say that the host has not started yet, ask nothing and
+  read nothing. The other status command, `kr shell status`, reads the release's manifest and the
+  startup files and creates nothing.
 - Outside a program store, it runs only as a program named `kr`, with `kr-controller` and
   `kr-worker` beside it. Such a `kr` puts its own directory on the search path, and no update keeps
   that directory.
