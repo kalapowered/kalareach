@@ -8,6 +8,7 @@ import { expect, test, type Page } from '@playwright/test'
 import type { PendingResource } from '@kalareach/protocol'
 
 import { PRESENTATION_DEADLINE } from './bounds'
+import { screenshotPath } from './evidence'
 import { overrunning } from './layout'
 
 const SESSION_MAIN = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
@@ -257,7 +258,7 @@ const within = (box: { top: number; bottom: number }, frame: { top: number; bott
 for (const scale of [1, 1.5, LARGEST]) {
   test(`the sheet of a question keeps Send answer and the caret's line whole above a keyboard on a screen 320 by 568, at text ${String(Math.round(scale * 100))}%`, async ({
     page
-  }) => {
+  }, info) => {
     await withSystemTextScale(page, scale)
     await openSheet(page, { width: 320, height: 568 }, 'attention.pending_input')
     await expect(page.getByTestId('question').first()).toBeVisible()
@@ -287,6 +288,9 @@ for (const scale of [1, 1.5, LARGEST]) {
       )
       .toBe(true)
     const up = await questionLooks(page)
+    await page.screenshot({
+      path: screenshotPath(`needs-you-question-keyboard-${String(Math.round(scale * 100))}-light-${info.project.name}`)
+    })
     const numbers = JSON.stringify({
       sheet: [up.sheet.top, up.sheet.bottom],
       header: [up.header.top, up.header.height],
