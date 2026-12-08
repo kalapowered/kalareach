@@ -310,17 +310,22 @@ describe('the answers of an approval on the phone', () => {
     },
   ]
 
-  it.each(NEUTRAL)('keeps every answer neutral, in the data order, when $name', async ({ scene }) => {
-    await openApproval(host(scene).port)
-    const shown = drawn()
-    expect(shown.marks).toEqual(ALIKE)
-    expect(shown.ids).toEqual(IDS)
-    expect(shown.primary, 'no answer takes the strong look').toEqual([])
-    expect(
-      screen.getByTestId('needs-you-foot').querySelector('.approval-decisions')?.getAttribute('data-look')
-    ).toBe('neutral')
-    expect(screen.getByTestId('needs-you-foot').querySelector('.approval-pair'), 'no pair is drawn').toBeNull()
-  })
+  // The title is made with %s from the table's own words: a title made with $name is cut at forty
+  // characters, and a case whose title is cut cannot be run by its name.
+  it.each(NEUTRAL.map(({ name, scene }): [string, Scene] => [name, scene]))(
+    'keeps every answer neutral, in the data order, when %s',
+    async (_name, scene) => {
+      await openApproval(host(scene).port)
+      const shown = drawn()
+      expect(shown.marks).toEqual(ALIKE)
+      expect(shown.ids).toEqual(IDS)
+      expect(shown.primary, 'no answer takes the strong look').toEqual([])
+      expect(
+        screen.getByTestId('needs-you-foot').querySelector('.approval-decisions')?.getAttribute('data-look')
+      ).toBe('neutral')
+      expect(screen.getByTestId('needs-you-foot').querySelector('.approval-pair'), 'no pair is drawn').toBeNull()
+    }
+  )
 
   it('turns off every answer of a request that cannot be answered here, each in its place and neutral', async () => {
     await openApproval(host({ unanswerable: true }).port, true)
