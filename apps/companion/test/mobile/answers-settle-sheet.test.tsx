@@ -87,6 +87,8 @@ function host() {
     refuse: false,
     // The host answers with neither a receipt nor a result: what became of the answer is not known.
     unknown: false,
+    // The reads give this label to the answer 'accept': its identifier, and every other answer, stay.
+    relabel: null as string | null,
     release: null as (() => void) | null
   }
   const sent: string[] = []
@@ -102,7 +104,9 @@ function host() {
     projection: {
       ...decoding.projection,
       summary: summary ?? decoding.projection.summary,
-      decisions: [...DECISIONS]
+      decisions: DECISIONS.map((decision) =>
+        state.relabel !== null && decision.option_id === 'accept' ? { ...decision, label: state.relabel } : decision
+      )
     }
   })
   const wrapped: HostPort = {
@@ -354,6 +358,38 @@ describe('the answers of the sheet after each cause that moves them', () => {
     // The refused press started the clocks again: the next press comes one whole time after it.
     pass(ANSWERS_SETTLE_MS)
     tap(answer('Allow once'))
+    await flush()
+    expect(world.sent, 'a press that began when the time had passed sends the pressed answer, once').toEqual(['accept'])
+  })
+
+  it('sends nothing for a press inside the time after the same answers come back under another label, and the pressed answer once after it', async () => {
+    const world = host()
+    await openApproval(world.port)
+    await standStillOnTheCaseClock()
+    // Before the cause the answers take a press on the case's clock, so a refusal after it is the cause's.
+    expect(screen.getByTestId('needs-you-sheet'), 'the answers stand still on the case clock and take a press').toHaveAttribute(
+      'data-settled',
+      'true'
+    )
+    // A read gives the allowing answer another label under the same identifier: the answers keep every place.
+    world.state.relabel = 'Allow this once'
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'))
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    await until(() => inFoot().queryByRole('button', { name: 'Allow this once' }) !== null)
+    expect(inFoot().queryByRole('button', { name: 'Allow once' }), 'the old label is gone').toBeNull()
+    expect(
+      screen.getByTestId('needs-you-sheet').getAttribute('data-settled'),
+      'another label of the same answer starts the time again'
+    ).toBe('false')
+    pass(ANSWERS_SETTLE_MS - 1)
+    tap(answer('Allow this once'))
+    await flush()
+    expect(world.sent, 'a press that began 1 ms short of the time sends nothing').toEqual([])
+    // The refused press started the clocks again: the next press comes one whole time after it.
+    pass(ANSWERS_SETTLE_MS)
+    tap(answer('Allow this once'))
     await flush()
     expect(world.sent, 'a press that began when the time had passed sends the pressed answer, once').toEqual(['accept'])
   })

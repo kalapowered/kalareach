@@ -695,9 +695,14 @@ export function ApprovalRequests({
         const shape = pin?.emphasis?.({ ...asked, answerable: true, locked: false })
         const look = pin?.emphasis?.({ ...asked, answerable: offer.offered, locked: busy })
         const drawn = drawnAnswers(decoding.projection.decisions, shape, look, pin?.fit === 'scrolls')
-        // The shape of the answers: which answers stand in the rows and which in the pair. What looks
-        // each one takes, and whether it can be pressed, are not part of it.
-        const shapeKey = `${shape?.kind ?? 'alike'}:${drawn.rows.map((each) => each.decision.option_id).join(',')}|${drawn.pair.map((each) => each.decision.option_id).join(',')}`
+        // The shape of the answers: which answers stand in the rows and which in the pair, each with its
+        // label and the mark that the shape gives it. The look a lock or a read puts on an answer, and
+        // whether it can be pressed, are not part of it.
+        const shapeKey = (() => {
+          const asShaped = drawnAnswers(decoding.projection.decisions, shape, shape, false)
+          const each = ({ decision, mark }: Drawn) => [decision.option_id, decision.label, mark]
+          return JSON.stringify([shape?.kind ?? 'alike', asShaped.rows.map(each), asShaped.pair.map(each)])
+        })()
         const button = ({ decision, mark }: Drawn) => (
           <CommitButton
             key={decision.option_id}
