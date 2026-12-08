@@ -60,6 +60,7 @@ export function SendControl({
   stop,
   target,
   leaveField,
+  onPress,
   focusWhenGone
 }: {
   readonly sendId: string
@@ -75,6 +76,8 @@ export function SendControl({
   readonly target: number
   /** Takes the focus from the field as the sheet opens. */
   readonly leaveField: () => void
+  /** Called at the start of every press on Send, Stop and the small control, before the focus leaves the field. */
+  readonly onPress: () => void
   /** Where the focus goes at the close when the small control has gone or cannot hold it. */
   readonly focusWhenGone: () => HTMLElement | null
 }): ReactNode {
@@ -150,6 +153,7 @@ export function SendControl({
         type="button"
         style={{ minBlockSize: target, minInlineSize: target }}
         onPointerDown={(event) => {
+          onPress()
           if (event.isPrimary) pressed.current = { role, began: performance.now(), by: 'pointer' }
           if (!stopInSlot) press.handlers.onPointerDown(event)
         }}
@@ -179,6 +183,7 @@ export function SendControl({
           aria-haspopup="dialog"
           aria-expanded={open}
           style={{ minBlockSize: target, minInlineSize: target }}
+          onPointerDown={onPress}
           onClick={show}
         >
           <span aria-hidden="true">&#9662;</span>

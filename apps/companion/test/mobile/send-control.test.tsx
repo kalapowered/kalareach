@@ -46,6 +46,7 @@ function Harness({ empty, calls }: { readonly empty: boolean; readonly calls: Ca
       stop={action('stop', () => calls.stopped.push('stop'))}
       target={44}
       leaveField={() => calls.left.push('left')}
+      onPress={() => undefined}
       focusWhenGone={() => null}
     />
   )
@@ -212,6 +213,7 @@ describe('the sheet of the attach choices', () => {
         disabled={false}
         target={44}
         leaveField={() => left.push('left')}
+        onPress={() => undefined}
         focusWhenGone={() => null}
       >
         {(close) => (
