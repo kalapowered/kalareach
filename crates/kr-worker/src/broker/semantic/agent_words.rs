@@ -29,7 +29,7 @@ use crate::broker::gateway::member_at;
 use crate::broker::observation::PrivacyMark;
 
 /// The kind an agent's own words are recorded under.
-const MESSAGE_KIND: &str = "message";
+const MESSAGE_KIND: &str = kr_protocol::agent::AGENT_WORDS_KIND;
 
 /// The most bytes of a connector's own identity for a message that a value keeps.
 pub const MAX_UPSTREAM_MESSAGE_BYTES: usize = 256;

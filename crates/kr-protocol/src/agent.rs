@@ -217,6 +217,11 @@ pub struct AgentSnapshotParams {
     pub from_node: Nullable<U64>,
 }
 
+/// The kind of an entry that holds an agent's own words, as a qualified connector's table routes
+/// them. Only the host's one writer of those words makes an entry of this kind, and it stays where
+/// the history's entries go: it is no part of a voice call's default context.
+pub const AGENT_WORDS_KIND: &str = "message";
+
 /// One entry of a bound agent's shared state.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

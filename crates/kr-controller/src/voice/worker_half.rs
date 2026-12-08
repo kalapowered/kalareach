@@ -30,7 +30,7 @@
 //! of privacy mode is kept out by the privacy cutoff above, whatever the grant's bound.
 
 use crate::privacy::{CutoffSource, Published};
-use kr_protocol::agent::AgentSnapshotEntry;
+use kr_protocol::agent::{AGENT_WORDS_KIND, AgentSnapshotEntry};
 use kr_protocol::gateway::{PendingKind, PendingResource};
 use kr_protocol::question::Question;
 use kr_voice::seams::{ContextItem, WithheldRun};
@@ -137,20 +137,26 @@ impl WorkerHalf {
 
 /// One semantic entry as a message: what kind of event it was and what it said, at the moment it
 /// was observed. A text the worker cut says so.
+///
+/// An entry that holds an agent's own words makes no message: the default context of a call goes
+/// off the host, and the words stay on it until a person decides otherwise.
 #[must_use]
-pub fn message(entry: &AgentSnapshotEntry) -> ContextItem {
+pub fn message(entry: &AgentSnapshotEntry) -> Option<ContextItem> {
+    if entry.kind == AGENT_WORDS_KIND {
+        return None;
+    }
     let mut text = format!("{}: {}", entry.kind, entry.text);
     if entry.omitted_text_bytes.get() > 0 {
         text.push_str(" (text cut)");
     }
-    ContextItem::new(text, entry.observed_at.get())
+    Some(ContextItem::new(text, entry.observed_at.get()))
 }
 
 /// The messages of several agents as one run, oldest first. Entries observed at one moment stay in
-/// the order the agents are given in.
+/// the order the agents are given in. An agent's own words are left out ([`message`]).
 #[must_use]
 pub fn messages(agents: Vec<Vec<AgentSnapshotEntry>>) -> Vec<ContextItem> {
-    let mut all: Vec<ContextItem> = agents.iter().flatten().map(message).collect();
+    let mut all: Vec<ContextItem> = agents.iter().flatten().filter_map(message).collect();
     all.sort_by_key(|item| item.produced_at_ms);
     all
 }
@@ -201,9 +207,13 @@ mod tests {
     use kr_worker::privacy::PrivacyGeneration;
 
     fn entry(node: u64, text: &str, at: u64, omitted: u64) -> AgentSnapshotEntry {
+        entry_of("notification", node, text, at, omitted)
+    }
+
+    fn entry_of(kind: &str, node: u64, text: &str, at: u64, omitted: u64) -> AgentSnapshotEntry {
         AgentSnapshotEntry {
             node: U64::new(node),
-            kind: "message".to_owned(),
+            kind: kind.to_owned(),
             text: text.to_owned(),
             omitted_text_bytes: U64::new(omitted),
             observed_at: TimestampMs::new(at),
@@ -223,18 +233,41 @@ mod tests {
         let texts: Vec<&str> = run.iter().map(|item| item.text.as_str()).collect();
         assert_eq!(
             texts,
-            ["message: a1", "message: b1", "message: b2", "message: a2"]
+            [
+                "notification: a1",
+                "notification: b1",
+                "notification: b2",
+                "notification: a2"
+            ]
         );
     }
 
     /// A text the worker cut is carried as cut.
     #[test]
     fn a_text_the_worker_cut_says_so() {
-        assert_eq!(message(&entry(1, "start", 1, 0)).text, "message: start");
         assert_eq!(
-            message(&entry(1, "start", 1, 9)).text,
-            "message: start (text cut)"
+            message(&entry(1, "start", 1, 0)).expect("a message").text,
+            "notification: start"
         );
+        assert_eq!(
+            message(&entry(1, "start", 1, 9)).expect("a message").text,
+            "notification: start (text cut)"
+        );
+    }
+
+    /// An agent's own words are no part of a call's default context, whatever else the agent's
+    /// history holds: the context goes off the host.
+    #[test]
+    fn the_agents_own_words_are_not_in_the_default_context() {
+        let words = entry_of(AGENT_WORDS_KIND, 2, "a private sentence", 20, 0);
+        assert!(message(&words).is_none());
+        let run = messages(vec![vec![
+            entry(1, "a1", 10, 0),
+            words,
+            entry(3, "a3", 30, 0),
+        ]]);
+        let texts: Vec<&str> = run.iter().map(|item| item.text.as_str()).collect();
+        assert_eq!(texts, ["notification: a1", "notification: a3"]);
     }
 
     /// The state a context is read under, with its line drawn at `since_ms` for `source`.

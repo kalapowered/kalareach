@@ -136,3 +136,55 @@ fn every_kind_on_the_closed_list_is_written_by_something() {
         );
     }
 }
+
+/// The files, below the worker's `src`, that feed the facts from which the lists' title and
+/// activity line are made, besides the module that keeps them. Each reads what a person typed or
+/// what a hook reported, and none reads an entry of the log.
+const FACT_FEEDERS: &[&str] = &["broker/bridge.rs", "broker/methods.rs"];
+
+/// What a file holds outside its comments and its test module, which is what runs in the product.
+fn code_of(text: &str) -> String {
+    production(text)
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn the_agents_words_reach_no_fact_notice_journal_or_file() {
+    let sources = sources();
+    for needle in [".note_event(", ".note_thread(", ".note_intent("] {
+        let feeders: Vec<&str> = files_that_hold(&sources, needle)
+            .into_iter()
+            .filter(|path| *path != "description_facts.rs")
+            .collect();
+        assert!(
+            feeders.iter().all(|path| FACT_FEEDERS.contains(path)),
+            "`{needle}` feeds the lists' facts from a file that is not named for it: {feeders:?}"
+        );
+    }
+    let code = code_of(
+        &sources
+            .iter()
+            .find(|(path, _)| path == "broker/words.rs")
+            .expect("the entry of the agent's words")
+            .1,
+    );
+    for needle in [
+        "description_facts",
+        "session_notices",
+        "ledger",
+        "journal",
+        "std::fs",
+        "tokio::fs",
+        "println!",
+        "tracing::",
+        "format!",
+    ] {
+        assert!(
+            !code.contains(needle),
+            "the entry of the agent's words names `{needle}`, a place the words may not go"
+        );
+    }
+}
