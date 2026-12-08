@@ -79,8 +79,12 @@ use crate::error::{DeliveryError, Result};
 /// nothing else: its tables, columns and rows are version 10's. Version 12 adds to each
 /// notification the record of what an agent's signal caused it to be about, so that the dispatch
 /// reads it from the delivery and not from the notice of its event; a journal of version 11 is
-/// brought forward once as it is opened, and each delivery that had not settled takes the record
-/// from its event's notice. A journal written under any other version is refused rather than read
+/// brought forward once as it is opened, and each delivery that had not settled and whose event
+/// holds the notice of a signal's push takes the record from that notice. The others keep what the
+/// older build did for them, which is no second test of the wait before the send and no count
+/// against the session's limits: a delivery that had settled, one that no signal caused, and the
+/// alert of privacy mode, whose event holds no notice. A journal written under any other version is
+/// refused rather than read
 /// with the columns of another shape, matched against bindings this build no longer computes the
 /// same way, or trusted to hold no request it should not.
 pub const SCHEMA_VERSION: i64 = 12;
@@ -852,7 +856,8 @@ impl DeliveryJournal {
     /// column that keeps what an agent's signal caused a delivery to be about is added, and each
     /// delivery that has not settled and was caused by a signal gets it from the notice of its event,
     /// the one place version 11 kept it. A delivery that has settled needs none, since nothing of it
-    /// can leave. This and [`crate::producer::signal_of_stored_notice`] go when version 11 is no
+    /// can leave, and a delivery whose event holds no notice, as the alert of privacy mode does, gets
+    /// none and keeps what the older build did: no second test of the wait and no count. This and [`crate::producer::signal_of_stored_notice`] go when version 11 is no
     /// longer opened.
     ///
     /// The step can be repeated. The transaction takes the write lock before it reads anything, so
