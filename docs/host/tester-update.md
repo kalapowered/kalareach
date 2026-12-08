@@ -17,6 +17,13 @@ Only a tester build holds the address of the pointer. A tester cut sets the vari
 Every other build holds none: it reads nothing, prints no notice, and `kr doctor` says that the
 build holds no update pointer.
 
+The cut checks the value it builds in. Its step sets a second variable, `KR_TESTER_POINTER_CUT`,
+to `1` in the same environment and runs the library case
+`the_address_this_build_holds_makes_a_place_to_read_from`: with the second variable set, the case
+fails where the address is absent, misspelled or not an `https` address with a host and no user
+information, query or fragment, so a cut that loses the address cannot pass as a build that reads
+nothing. Without the second variable the case stands down with a notice.
+
 The reader is strict. It refuses a file longer than 65,536 bytes, a member that is not `schema`,
 `release`, `sequence` or `targets`, a release name that is not `<version>+<twelve hexadecimal
 digits>`, a target that is missing, repeated or out of its place, a length outside 1 to
