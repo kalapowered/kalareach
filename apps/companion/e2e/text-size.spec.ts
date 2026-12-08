@@ -1123,6 +1123,14 @@ test.describe('a passing message', () => {
       // the control takes its pressed state, and its size changes only when a frame is drawn between the
       // two, after which it eases back, so the box is read once that has ended.
       await atRest(page)
+      // One line of information: where Dismiss stands as time passes after the message has come to rest, in
+      // pixels from the screen's top, at 0, 150, 500 and 1500 ms.
+      const trail: string[] = []
+      for (const wait of [0, 150, 350, 1000]) {
+        await page.waitForTimeout(wait)
+        trail.push(String((await toast.getByRole('button', { name: 'Dismiss' }).boundingBox())?.y ?? 'none'))
+      }
+      console.log(`DISMISS-TRAIL ${test.info().project.name}, ${surface}: y after rest at 0, 150, 500 and 1500 ms: ${trail.join(', ')}`)
       const before = await toast.getByRole('button', { name: 'Dismiss' }).boundingBox()
       await toast.locator('.toast-text').evaluate((element) => {
         element.scrollTop = element.scrollHeight
