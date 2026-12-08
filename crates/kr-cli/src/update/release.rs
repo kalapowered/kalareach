@@ -868,10 +868,17 @@ fn pax_records(body: &[u8]) -> Option<Vec<(&[u8], &[u8])>> {
     Some(records)
 }
 
+/// Whether `key` is a key that a release's archive has: it does not begin with a space or a tab and
+/// holds no NUL byte.
+#[cfg(unix)]
+fn plain_key(key: &[u8]) -> bool {
+    !matches!(key.first(), Some(b' ' | b'\t')) && !key.contains(&0)
+}
+
 /// Reads the records of an extended header and refuses what a raw reading cannot honour: a body
-/// that is not records, a `GNU.sparse.*` key (the POSIX form of a sparse file, which is not
-/// expanded) and a `size` key (it overrides the size the header gives, and a file of the sizes a
-/// release holds never needs one). Returns the first `path` it gives.
+/// that is not records, a key that is not plain, a `GNU.sparse.*` key (the POSIX form of a sparse
+/// file, which is not expanded) and a `size` key (it overrides the size the header gives, and a
+/// file of the sizes a release holds never needs one). Returns the first `path` it gives.
 ///
 /// # Errors
 ///
@@ -880,6 +887,12 @@ fn pax_records(body: &[u8]) -> Option<Vec<(&[u8], &[u8])>> {
 fn pax_path(archive: &Path, body: &[u8]) -> Result<Option<Vec<u8>>> {
     let records = pax_records(body)
         .ok_or_else(|| refused_archive(archive, "has an extended header that cannot be read"))?;
+    if !records.iter().all(|(key, _)| plain_key(key)) {
+        return Err(refused_archive(
+            archive,
+            "has an extended header with a record key that begins with a blank or holds a NUL byte, a form that a release's archive does not use",
+        ));
+    }
     if records
         .iter()
         .any(|(key, _)| key.starts_with(b"GNU.sparse."))
@@ -1957,6 +1970,25 @@ mod tests {
             })
     }
 
+    /// What unpacking an archive of `parts` gives: the archive is `<name>.tar.gz` in `directory` and
+    /// its staging folder is `<name>`, so that no two of a case's archives share a path.
+    #[cfg(unix)]
+    fn unpacked_of(directory: &Path, name: &str, parts: &[Vec<u8>]) -> Result<(PathBuf, Written)> {
+        let archive = gzip_archive(directory, &format!("{name}.tar.gz"), parts, false);
+        unpack_within(&archive, &staged_in(directory, name), &Limits::DEFAULT)
+    }
+
+    /// The words of the refusal that unpacking an archive of `parts` ends with, as `unpacked_of`
+    /// names it: nothing where it unpacks.
+    #[cfg(unix)]
+    fn said_of(directory: &Path, name: &str, parts: &[Vec<u8>]) -> String {
+        unpacked_of(directory, name, parts)
+            .err()
+            .map_or_else(String::new, |refused| {
+                kr_client::shown::Said::said(&refused).to_string()
+            })
+    }
+
     /// KR-REQ-26.09: a folder declares no data. One that declares some is refused as soon as its
     /// header is read, and its data is never inflated: the archive's end is damaged, so a reader
     /// that went on past the folder would fail with another refusal. A folder that declares none
@@ -2031,6 +2063,17 @@ mod tests {
         tar_entry(
             tar::EntryType::XHeader,
             "././@PaxHeader",
+            u64::try_from(records.len()).expect("a size"),
+            records,
+        )
+    }
+
+    /// A global extended header entry that holds `records`.
+    #[cfg(unix)]
+    fn pax_global_entry(records: &[u8]) -> Vec<u8> {
+        tar_entry(
+            tar::EntryType::XGlobalHeader,
+            "pax_global_header",
             u64::try_from(records.len()).expect("a size"),
             records,
         )
@@ -2362,6 +2405,10 @@ mod tests {
             ("a record with no line end", b"9 a=bcde ".to_vec()),
             ("no key", b"7 =abc\n".to_vec()),
             (
+                "a byte other than a space after the length",
+                b"7xa=bc\n".to_vec(),
+            ),
+            (
                 "bytes after the records",
                 [pax_record("comment", "x"), b"junk".to_vec()].concat(),
             ),
@@ -2395,6 +2442,57 @@ mod tests {
         )
         .expect("records read by their lengths");
         assert!(written.contains_key("pax-named"), "{:?}", written.keys());
+    }
+
+    /// KR-REQ-26.09: a record's key that begins with a space or a tab, or holds a NUL byte, is
+    /// refused in a local header and in a global one. A key with no blank at its start unpacks,
+    /// whatever a blank or a NUL byte does inside the record's value.
+    #[cfg(unix)]
+    #[test]
+    fn a_record_key_that_begins_with_a_blank_or_holds_a_nul_is_refused() {
+        use tar::EntryType;
+
+        let directory = tempfile::tempdir().expect("a directory");
+        let file = tar_entry(EntryType::Regular, "r/x", 3, b"abc");
+        let words =
+            "has an extended header with a record key that begins with a blank or holds a NUL";
+
+        for (what, record) in [
+            ("two spaces before a size", pax_record(" size", "99")),
+            ("a tab before a size", pax_record("\tsize", "99")),
+            ("a blank before a path", pax_record(" path", "r/other")),
+            ("a NUL inside a key", pax_record("a\0b", "1")),
+            ("a NUL before a size", pax_record("\0size", "99")),
+        ] {
+            let body = [pax_record("comment", "x"), record].concat();
+            assert!(
+                said_of(directory.path(), "local", &[pax_entry(&body), file.clone()])
+                    .contains(words),
+                "{what}, in an extended header"
+            );
+            assert!(
+                said_of(
+                    directory.path(),
+                    "global",
+                    &[pax_global_entry(&body), file.clone()]
+                )
+                .contains(words),
+                "{what}, in a global header"
+            );
+        }
+
+        // The control: a key with no blank at its start, and a blank or a NUL byte in a value or
+        // inside a key's text after its first byte, unpack.
+        let plain = [
+            pax_record("comment", "x"),
+            pax_record("a b", "1"),
+            pax_record("note", "a\0b"),
+            pax_record("path", "r/plain-named"),
+        ]
+        .concat();
+        let (_, written) = unpacked_of(directory.path(), "plain", &[pax_entry(&plain), file])
+            .expect("keys with no blank at their start");
+        assert!(written.contains_key("plain-named"), "{:?}", written.keys());
     }
 
     /// KR-REQ-26.09: a long name, a long link name and an extended header each wait for the one
