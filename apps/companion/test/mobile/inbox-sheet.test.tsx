@@ -644,7 +644,14 @@ describe('the request, as the sheet draws it', () => {
     const group = inFoot().getByRole('group', { name: heading.textContent })
     expect(group.getAttribute('aria-labelledby')).toBe(heading.id)
     expect(within(group).getByRole('button', { name: 'Allow once' })).toBeInTheDocument()
-    expect(within(group).getByTestId('approval-authority')).toBeInTheDocument()
+    // The sentence about what an answer allows stands in the foot's part that never scrolls, before the
+    // group of answers that it speaks of: it is no longer one of the group's rows.
+    const sentence = inFoot().getByTestId('approval-authority')
+    expect(group.contains(sentence)).toBe(false)
+    expect(
+      sentence.compareDocumentPosition(group) & Node.DOCUMENT_POSITION_FOLLOWING,
+      'the sentence comes before the answers'
+    ).toBeGreaterThan(0)
   })
 
   it('draws_every_decision_as_a_neutral_button_and_none_as_the_strong_one', async () => {
@@ -774,6 +781,7 @@ describe('the locks of the sheet', () => {
     hold()
     start(port)
     await userEvent.click(await openedBy('attention.pending_approval'))
+    await stoodStill()
     await userEvent.click(await inFoot().findByRole('button', { name: 'Allow once' }))
     await waitFor(() => {
       expect(answers).toHaveLength(1)
@@ -801,6 +809,7 @@ describe('the locks of the sheet', () => {
     start(port)
     await userEvent.click(await openedBy(MAIN_QUESTION))
     const question = await screen.findByTestId('question')
+    await stoodStill()
     await userEvent.type(within(question).getByRole('textbox'), 'v1.2')
     await userEvent.click(inFoot().getByRole('button', { name: 'Send answer' }))
     await waitFor(() => {
@@ -1108,6 +1117,7 @@ describe('the locks of the sheet', () => {
     hold()
     start(port)
     await userEvent.click(await openedBy('attention.pending_approval|~7f1e2d3c'))
+    await stoodStill()
     await userEvent.click(await inFoot().findByRole('button', { name: 'Allow once' }))
     await waitFor(() => {
       expect(answers).toHaveLength(1)
