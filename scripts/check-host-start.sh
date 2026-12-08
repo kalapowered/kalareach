@@ -247,8 +247,8 @@ KR
         # real doctor writes for the check, of a build that holds a pointer (read turned off here) and
         # of one that holds none.
         case "$1" in
-            pointer_held) asks=1; printf '%s\n' '{"doctor":{"checks":[{"id":"update-check","status":"ok","detail":"KR_NO_UPDATE_CHECK is set, so kr reads no update pointer"}]}}' > "$work/state/doctor.json" ;;
-            no_pointer) asks=1; printf '%s\n' '{"doctor":{"checks":[{"id":"update-check","status":"not_applicable","detail":"this build holds no update pointer, so kr reads none"}]}}' > "$work/state/doctor.json" ;;
+            pointer_held) asks=1; printf '%s\n' '{"doctor":{"checks":[{"id":"update-check","status":"ok","detail":"KR_NO_UPDATE_CHECK is set, so the daily read does not run"}]}}' > "$work/state/doctor.json" ;;
+            no_pointer) asks=1; printf '%s\n' '{"doctor":{"checks":[{"id":"update-check","status":"not_applicable","detail":"this build holds no update pointer, so the daily read does not run"}]}}' > "$work/state/doctor.json" ;;
             doctor_fails | doctor_hangs) asks=1 ;;
         esac
         out="$(SCENARIO="$1" KR_HOST_START_EXPECTS_UPDATE_POINTER="$asks" KR_STAND_IN_STATE="$work/state" TMPDIR="$work/tmp" KR_START_CLOSE_SECONDS=2 KR_START_STOP_SECONDS=2 KR_START_DOCTOR_SECONDS=2 bash -c 'set -euo pipefail; . "$1"; start_and_check "$2"' check-host-start "${BASH_SOURCE[0]}" "$work/kr" 2>&1)" || rc=$?
