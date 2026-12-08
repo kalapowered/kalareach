@@ -88,9 +88,16 @@ describe('the notice of lost contact stands first and whole', () => {
     expect(notice?.parentElement?.className).toBe('ms-banners-lead')
     expect(notice?.hasAttribute('data-rest')).toBe(false)
     expect(lost.closest('.ms-banners-list')).toBeNull()
-    // Whole: both of its sentences are there, and the control that shows the rest counts the two others.
+    // Whole: both of its sentences are there.
     expect(notice?.textContent).toContain('Its processes may still be running. Nothing here says they are not.')
-    expect(screen.getByRole('button', { name: '1 more, notices' })).toBeInTheDocument()
+    // The two others stand in the list: the first shows and the second is behind the fold. The control
+    // that shows the rest counts the notices behind the fold and the lost-contact notice is not one.
+    const behind = () => document.querySelectorAll('.ms-banners-list > [data-rest]').length
+    await waitFor(() => {
+      expect(behind()).toBe(1)
+    })
+    const control = await screen.findByRole('button', { name: /, notices$/ })
+    expect(control.textContent).toBe(`${String(behind())} more`)
     // And first: it comes before the standing notice and the one about drafts.
     const standing = screen.getByTestId('standing-banner')
     expect(notice?.compareDocumentPosition(standing)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
