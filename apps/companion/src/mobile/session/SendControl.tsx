@@ -195,11 +195,17 @@ export function SendControl({
   }, [role, focusWhenGone])
   const mount = useId()
 
-  // The press counts as long at its release, and it is then the sheet's: a tap that follows is no tap.
-  const press = useLongPress(() => {
-    if (canOpen) {
+  // The press counts as long at its release, and it is then the sheet's: a tap that follows is no tap. Only
+  // a press that began with something to open is long; choices that are gone at the release open nothing.
+  // The snapshot is taken again at the release, before the sheet takes the focus from the field: the guard's
+  // window from the pointer's start has ended by then.
+  const press = useLongPress({
+    canOpen: () => canOpen,
+    open: () => {
+      if (!canOpen) return false
       onPress()
       show()
+      return true
     }
   })
 
@@ -229,7 +235,7 @@ export function SendControl({
     onPress()
     const held = pressed.read()
     pressed.write(null)
-    // The click that ends a long press belongs to the press, which opened the sheet.
+    // The first click after a long press belongs to the press, which opened the sheet or was cancelled.
     if (press.swallowClick()) return
     // A press that began in an earlier mount (a session shown under the finger) is no press of this one.
     if (held !== null && held.mount !== mount) return
@@ -303,9 +309,6 @@ export function SendControl({
           if (!stopInSlot) press.handlers.onPointerDown(event)
         }}
         onPointerMove={stopInSlot ? undefined : press.handlers.onPointerMove}
-        onPointerUp={stopInSlot ? undefined : press.handlers.onPointerUp}
-        onPointerCancel={stopInSlot ? undefined : press.handlers.onPointerCancel}
-        onPointerLeave={stopInSlot ? undefined : press.handlers.onPointerLeave}
         onContextMenu={stopInSlot ? undefined : press.handlers.onContextMenu}
         onKeyDown={(event) => {
           if ((event.key === 'Enter' || event.key === ' ') && !event.repeat) {

@@ -67,14 +67,17 @@ function programInputs(host: Host) {
   )
 }
 
-/** Presses `send` for as long as a long press takes, and releases it as a finger does. */
+/**
+ * Presses `send` for as long as a long press takes, and releases it as a finger does. A page with no layout
+ * has every box at the origin, so the finger stands on the control where it is at the origin.
+ */
 function longPress(send: HTMLElement): void {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-  fireEvent.pointerDown(send, { pointerId: 1, isPrimary: true, pointerType: 'touch', clientX: 10, clientY: 10 })
+  fireEvent.pointerDown(send, { pointerId: 1, isPrimary: true, pointerType: 'touch', clientX: 0, clientY: 0 })
   act(() => {
     vi.advanceTimersByTime(LONG_PRESS_MS + 1)
   })
-  fireEvent.pointerUp(send, { pointerId: 1, isPrimary: true, pointerType: 'touch', clientX: 10, clientY: 10 })
+  fireEvent.pointerUp(send, { pointerId: 1, isPrimary: true, pointerType: 'touch', clientX: 0, clientY: 0 })
   fireEvent.click(send)
   vi.useRealTimers()
 }
