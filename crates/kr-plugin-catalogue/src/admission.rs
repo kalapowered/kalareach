@@ -566,7 +566,15 @@ pub(crate) fn plan(
         // A release of the tester catalogue that is not the one the build's pin holds stands no
         // better than one this build does not honour: an empty cap and an end at the next boundary.
         let unpinned = if honoured {
-            tester::unpinned(trust, records, installation, entry.as_ref())?
+            tester::unpinned(
+                trust,
+                records,
+                &installation.enrolment,
+                &installation.plugin_id,
+                &installation.version,
+                installation.package_digest,
+                entry.as_ref(),
+            )?
         } else {
             None
         };
@@ -631,19 +639,35 @@ pub(crate) fn plan(
             .find(|installation| installation.plugin_id == release.plugin_id);
         let honoured = honours(&release.origin.enrolment_key)?;
         // As for an installation: no index is read for a release of an enrolment not honoured.
-        let revocation = if honoured {
-            indexes
-                .entry(
-                    records,
-                    &release.origin.enrolment_key,
-                    &release.plugin_id,
-                    release.package_digest,
-                )?
-                .and_then(|entry| entry.revocation.0)
+        let entry = if honoured {
+            indexes.entry(
+                records,
+                &release.origin.enrolment_key,
+                &release.plugin_id,
+                release.package_digest,
+            )?
         } else {
             None
         };
-        let grant_cap = if honoured {
+        let revocation = entry.as_ref().and_then(|entry| entry.revocation.0.clone());
+        // A live release of the tester catalogue is held to the build's pin as an installed one
+        // is: one the pin does not hold keeps no cap its retirement recorded and ends at the next
+        // boundary, whether or not an installation still describes the package.
+        let unpinned = if honoured {
+            tester::unpinned(
+                trust,
+                records,
+                &release.origin.enrolment_key,
+                &release.plugin_id,
+                &release.version,
+                release.package_digest,
+                entry.as_ref(),
+            )?
+        } else {
+            None
+        };
+        let stands = honoured && unpinned.is_none();
+        let grant_cap = if stands {
             retired
                 .get(&key)
                 .map(|row| row.cap.clone())
@@ -661,7 +685,7 @@ pub(crate) fn plan(
                 grant_cap,
                 ends_at_next_boundary: !installed.is_some_and(|installation| installation.enabled)
                     || !permitted(&release.plugin_id)
-                    || !honoured,
+                    || !stands,
             },
         );
     }

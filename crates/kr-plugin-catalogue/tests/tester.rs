@@ -13,9 +13,9 @@ use std::sync::Arc;
 use kr_plugin_catalogue::tester::{self, TesterPin, TesterSet};
 use kr_plugin_catalogue::transport::RepositoryTransport;
 use kr_plugin_catalogue::{
-    CapabilityCeiling, Catalogue, CatalogueError, Enrolment, Installation, LiveRelease,
-    NotAdmittedReason, ReleaseOrigin, ReleaseState, RepositoryId, RepositoryKind, SeedTrust,
-    this_host,
+    BrokerBridge, CapabilityCeiling, Catalogue, CatalogueError, Enrolment, Installation,
+    LiveRelease, NotAdmittedReason, ReleaseOrigin, ReleaseState, RepositoryId, RepositoryKind,
+    SeedTrust, this_host,
 };
 use kr_plugin_sdk::capability::PluginCapability;
 use kr_plugin_sdk::catalogue::QualifiedBuild;
@@ -228,6 +228,65 @@ async fn a_release_not_honoured_is_ended_whatever_state_its_index_is_in() {
             assert!(state.ends_at_next_boundary, "an end at the next boundary");
         }
     }
+}
+
+/// A release that a binding still holds and no installation describes any more is held to the
+/// build's pin as an installed one is: one the pin does not hold keeps no cap its retirement
+/// recorded. The control: the same release, where the pin holds it, keeps that cap.
+#[tokio::test]
+async fn a_live_release_the_pin_does_not_hold_keeps_no_retired_cap() {
+    let home = tempfile::tempdir().expect("a temporary directory");
+    let (catalogue, generation, installation) = tester_store(home.path()).await;
+    drop(catalogue);
+    let release = LiveRelease {
+        package_digest: installation.package_digest,
+        ..earlier_release(&installation)
+    };
+    // The owner removes the package while a binding holds it: the release is retired with the
+    // cap the installation held.
+    let broker = Arc::new(support::HoldingBroker::default());
+    broker.hold(vec![release.clone()]);
+    let mut catalogue = Catalogue::with_broker(
+        &home.path().join("catalogue"),
+        Arc::clone(&broker) as Arc<dyn BrokerBridge>,
+        Arc::new(RepositoryTransport::local_only(
+            "a test reads its repositories from disk",
+        )),
+    )
+    .expect("a catalogue");
+    catalogue.set_fetches_network(false);
+    catalogue.trust_as(tester_trust_of(&generation));
+    catalogue
+        .uninstall(environment(), &plugin())
+        .expect("uninstalled");
+    let live = [release];
+
+    let held = states(&catalogue, &live);
+    assert_eq!(held.len(), 1, "{held:?}");
+    assert!(
+        held[0].grant_cap.contains(&PluginCapability::MetadataMatch),
+        "the control: the release the pin holds keeps the cap its retirement recorded: {held:?}"
+    );
+
+    // The build's pin now names another version of the package.
+    let other = tester::PinnedPackage {
+        plugin_id: plugin(),
+        version: PackageVersion::parse("9.9.9").expect("a version"),
+        manifest_digest: installation.package_digest,
+        builds: Vec::new(),
+    };
+    catalogue.trust_as(no_tester_set().with_tester(TesterSet::new(
+        support::root_keys(&generation.root_bytes_highest()),
+        1,
+        TesterPin::new(vec![other]),
+    )));
+    let elsewhere = states(&catalogue, &live);
+    assert_eq!(elsewhere.len(), 1, "{elsewhere:?}");
+    assert!(
+        elsewhere[0].grant_cap.is_empty(),
+        "an empty cap for a release the pin does not hold: {elsewhere:?}"
+    );
+    assert!(elsewhere[0].ends_at_next_boundary, "{elsewhere:?}");
 }
 
 /// In a build WITH a tester set, an enrolment the development seed made, whose root the build does

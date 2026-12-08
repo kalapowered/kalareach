@@ -1043,7 +1043,17 @@ impl Catalogue {
         // caller that has read no entry asks only the standing the records alone give.
         let unpinned = entry.and_then(|entry| {
             self.db
-                .read(|records| tester::unpinned(&self.trust, records, installation, Some(entry)))
+                .read(|records| {
+                    tester::unpinned(
+                        &self.trust,
+                        records,
+                        &installation.enrolment,
+                        &installation.plugin_id,
+                        &installation.version,
+                        installation.package_digest,
+                        Some(entry),
+                    )
+                })
                 .unwrap_or(None)
         });
         admission::left_out_by_standing(
