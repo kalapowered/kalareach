@@ -11,10 +11,20 @@
  * A press is the control's own only if it began on the control that stands there at the release, and,
  * for Stop, only if it began a moment after Stop took the place: a second tap that was meant for Send
  * can land on Stop and end the turn, and one meant for Stop can land on Send and send a draft that
- * nobody meant to send. Such a press commits nothing.
+ * nobody meant to send. Such a press commits nothing, and the line of the send's state says so.
  */
 
-import { useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+  type RefObject
+} from 'react'
 
 import { CommitButton, Sheet } from '../../components/ui'
 import { useLongPress } from './long-press'
@@ -40,18 +50,23 @@ const WHAT: Readonly<Record<'steer' | 'queue' | 'stop', string>> = {
 const TITLE = 'More ways to send'
 
 /** The two controls that stand in the one place. */
-type Role = 'send' | 'stop'
+export type Role = 'send' | 'stop'
 
 /**
  * A press that has begun on the control in the place: in which mount of the control, what it was, when it
  * began, and by what. The screen holds ONE record and hands it down, so a press that began in an earlier
  * mount (another session was shown under the finger) is found by the present one, and commits nothing.
+ * A pointer press belongs to its own pointer: only that pointer's release or cancel ends it. `ended` says
+ * that the press has just ended on this control, so the click that follows is its click; a click that
+ * finds no such record begins when it comes.
  */
 export interface Press {
   readonly mount: string
   readonly role: Role
   readonly began: number
   readonly by: 'pointer' | 'key'
+  readonly pointer: number
+  readonly ended: boolean
 }
 
 /** The screen's one holder of the press under way: a control reads and writes it by these two calls. */
@@ -85,6 +100,7 @@ export function SendControl({
   onPress,
   typedRef,
   pressed,
+  onDropped,
   focusWhenGone
 }: {
   readonly sendId: string
@@ -100,17 +116,23 @@ export function SendControl({
   readonly target: number
   /** Takes the focus from the field as the sheet opens. */
   readonly leaveField: () => void
-  /** Called at the start of every press on Send, Stop and the small control, before the focus leaves the field. */
+  /** Called before the focus can leave the field by any activation of Send, Stop or the small control. */
   readonly onPress: () => void
   /** True while the change being drawn was made by a letter that the person typed in the field. */
   readonly typedRef: RefObject<boolean>
   /** The screen's one record of the press that is under way on Send or Stop, whichever mount it began in. */
   readonly pressed: PressRecord
-  /** Where the focus goes at the close when the small control has gone or cannot hold it. */
+  /** Tells the screen which press was dropped (so it can say so), or that none stands. */
+  readonly onDropped: (dropped: Role | null) => void
+  /** Where the focus goes where the control that held it has gone. */
   readonly focusWhenGone: () => HTMLElement | null
 }): ReactNode {
   const [open, setOpen] = useState(false)
   const toggle = useRef<HTMLButtonElement | null>(null)
+  const slot = useRef<HTMLButtonElement | null>(null)
+  // Whether the focus stood on a control of this wrapper: a control that is taken out of the page gives no
+  // blur, so the mark is what tells the drawing of a change that the focus was here.
+  const focusWas = useRef(false)
 
   // While the field is empty, Stop is the one control of the slot. Otherwise Stop is one more item
   // of the sheet, so every action stays reachable whatever the field holds.
@@ -132,6 +154,11 @@ export function SendControl({
     setOpen(true)
   }
 
+  // A new mount starts with nothing dropped: a press that crossed a session says nothing in the new one.
+  useEffect(() => {
+    onDropped(null)
+  }, [onDropped])
+
   // When the control in the place took it. A press that began less than the settle time after it
   // commits nothing; the control is drawn ready all the same. One change has no settle: Send taking
   // the place back because the person wrote a letter in the field, which is their own act (a 'y' and a
@@ -145,32 +172,85 @@ export function SendControl({
     typedRef.current = false
     if (took.current.role !== role) {
       took.current = { role, at: role === 'send' && typed ? Number.NEGATIVE_INFINITY : performance.now() }
+      // A key press ends with the change: its release lands elsewhere, and no old record may refuse a later
+      // activation. A pointer press stays until its own release or cancel.
+      const held = pressed.read()
+      if (held !== null && held.by === 'key') pressed.write(null)
+      onDropped(null)
     }
   })
+  // The control that held the focus is gone with the change of the place: the focus goes to the line that
+  // says what became of the send, never to the field, whose focus raises the keyboard, and never to the
+  // control that took the place, so a second press of the same key does not reach it. This runs after the
+  // drawing's refs are set, so that the line of a send that this drawing shows is there to take it.
+  const shown = useRef(role)
+  useEffect(() => {
+    if (shown.current === role) return
+    shown.current = role
+    const active = document.activeElement
+    if (focusWas.current && (active === null || active === document.body)) {
+      focusWas.current = false
+      focusWhenGone()?.focus({ preventScroll: true })
+    }
+  }, [role, focusWhenGone])
   const mount = useId()
 
+  // The press counts as long at its release, and it is then the sheet's: a tap that follows is no tap.
   const press = useLongPress(() => {
-    if (canOpen) show()
+    if (canOpen) {
+      onPress()
+      show()
+    }
   })
 
-  const commit = (event: { readonly detail: number }) => {
-    const mine = pressed.read()
+  // The end of a pointer press, heard on the wrapper so that a release after the control was re-made
+  // under the finger is heard too. Only the press's own pointer ends it.
+  const released = (event: ReactPointerEvent<HTMLElement>) => {
+    const held = pressed.read()
+    if (held === null || held.mount !== mount || held.by !== 'pointer' || held.pointer !== event.pointerId) return
+    pressed.write({ ...held, ended: true })
+    // The slot was re-made under the finger: the press is dropped, and the line says so.
+    if (held.role !== role) onDropped(held.role)
+  }
+  const cancelled = (event: ReactPointerEvent<HTMLElement>) => {
+    const held = pressed.read()
+    if (held === null || held.mount !== mount || held.by !== 'pointer' || held.pointer !== event.pointerId) return
+    pressed.write(null)
+  }
+  // A click that lands on the wrapper, not on the control (the control was re-made between the press and
+  // its release), is the end of the press that made it: no record is left to refuse a later activation.
+  const stray = (event: ReactMouseEvent<HTMLElement>) => {
+    if (event.target === slot.current) return
+    const held = pressed.read()
+    if (held !== null && held.mount === mount) pressed.write(null)
+  }
+
+  const commit = () => {
+    onPress()
+    const held = pressed.read()
     pressed.write(null)
     // The click that ends a long press belongs to the press, which opened the sheet.
     if (press.swallowClick()) return
     // A press that began in an earlier mount (a session shown under the finger) is no press of this one.
-    if (mine !== null && mine.mount !== mount) return
-    // A click that no press of this control came before (a script's, or a reader's activation) begins
-    // when it comes. One that does is the end of that press.
-    const counted = mine !== null && mine.by === (event.detail > 0 ? 'pointer' : 'key') ? mine : null
-    if (counted !== null && counted.role !== role) return
+    if (held !== null && held.mount !== mount) return
+    // A click is the end of a recorded press only where the record says that its press has just ended; any
+    // other click begins when it comes. How the click was made (its `detail`) decides nothing.
+    const counted = held !== null && held.ended ? held : null
+    if (counted !== null && counted.role !== role) {
+      onDropped(counted.role)
+      return
+    }
     const began = counted === null ? performance.now() : counted.began
-    if (began < took.current.at + SETTLE_MS) return
+    if (began < took.current.at + SETTLE_MS) {
+      onDropped(role)
+      return
+    }
+    onDropped(null)
     if (role === 'stop' && stop !== null) stop.run()
     else onSend()
   }
 
-  const slot = stopInSlot
+  const slotProps = stopInSlot
     ? ({
         id: stop.id,
         className: 'btn ms-stop',
@@ -186,28 +266,71 @@ export function SendControl({
       } as const)
 
   return (
-    <div className="ms-send">
+    <div
+      className="ms-send"
+      onFocus={() => {
+        focusWas.current = true
+      }}
+      onBlur={(event) => {
+        // A blur of an element that is still in the page and goes to another place ends the mark; the
+        // blur of an element that was taken out of the page does not.
+        const gone = event.target instanceof Node && !event.target.isConnected
+        if (!gone && !event.currentTarget.contains(event.relatedTarget)) focusWas.current = false
+      }}
+      onPointerUp={released}
+      onPointerCancel={cancelled}
+      onClickCapture={stray}
+    >
       <button
-        {...slot}
+        key={role}
+        ref={slot}
+        {...slotProps}
         type="button"
         style={{ minBlockSize: target, minInlineSize: target }}
         onPointerDown={(event) => {
           onPress()
-          if (event.isPrimary) pressed.write({ mount, role, began: performance.now(), by: 'pointer' })
+          onDropped(null)
+          if (event.isPrimary) {
+            pressed.write({
+              mount,
+              role,
+              began: performance.now(),
+              by: 'pointer',
+              pointer: event.pointerId,
+              ended: false
+            })
+          }
           if (!stopInSlot) press.handlers.onPointerDown(event)
         }}
         onPointerMove={stopInSlot ? undefined : press.handlers.onPointerMove}
         onPointerUp={stopInSlot ? undefined : press.handlers.onPointerUp}
-        onPointerCancel={() => {
-          pressed.write(null)
-          if (!stopInSlot) press.handlers.onPointerCancel()
-        }}
+        onPointerCancel={stopInSlot ? undefined : press.handlers.onPointerCancel}
         onPointerLeave={stopInSlot ? undefined : press.handlers.onPointerLeave}
         onContextMenu={stopInSlot ? undefined : press.handlers.onContextMenu}
         onKeyDown={(event) => {
           if ((event.key === 'Enter' || event.key === ' ') && !event.repeat) {
-            pressed.write({ mount, role, began: performance.now(), by: 'key' })
+            onDropped(null)
+            // Enter clicks at the key's press, Space at its release: a press has ended when its click comes.
+            pressed.write({
+              mount,
+              role,
+              began: performance.now(),
+              by: 'key',
+              pointer: -1,
+              ended: event.key === 'Enter'
+            })
           }
+        }}
+        onKeyUp={(event) => {
+          const held = pressed.read()
+          if (event.key === ' ' && held !== null && held.mount === mount && held.by === 'key') {
+            pressed.write({ ...held, ended: true })
+          }
+        }}
+        onBlur={() => {
+          // The focus leaves the control: a key press that is still in the record ends here.
+          const held = pressed.read()
+          if (held !== null && held.mount === mount && held.by === 'key') pressed.write(null)
         }}
         onClick={commit}
       >
@@ -223,7 +346,10 @@ export function SendControl({
           aria-expanded={open}
           style={{ minBlockSize: target, minInlineSize: target }}
           onPointerDown={onPress}
-          onClick={show}
+          onClick={() => {
+            onPress()
+            show()
+          }}
         >
           <span aria-hidden="true">&#9662;</span>
         </button>
