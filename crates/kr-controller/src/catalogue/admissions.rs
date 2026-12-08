@@ -331,7 +331,9 @@ pub fn wire(
                 | NotAdmittedReason::TesterCatalogueNotTrusted
                 | NotAdmittedReason::TesterPackageNotPinned(_) => PluginLeftOutReason::NotAllowed,
                 NotAdmittedReason::Unsupported { .. } => PluginLeftOutReason::Unsupported,
-                NotAdmittedReason::Incomplete(_) => PluginLeftOutReason::Incomplete,
+                NotAdmittedReason::Incomplete(_) | NotAdmittedReason::IndexUnreadable(_) => {
+                    PluginLeftOutReason::Incomplete
+                }
                 NotAdmittedReason::PastALimit(_) => PluginLeftOutReason::PastALimit,
             },
             detail: refused.detail(),
