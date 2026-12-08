@@ -137,19 +137,6 @@ export function TerminalDock({
           <span className="switch-thumb" />
         </button>
       </div>
-      {trayOpen ? (
-        <div className="ms-tray" id={trayId}>
-          <AccessoryRow
-            keys={MORE_KEYS}
-            label="More terminal keys"
-            surface={surface}
-            latch={latch}
-            disabled={keysOff}
-            onKey={onKey}
-          />
-          {tray}
-        </div>
-      ) : null}
       <AccessoryRow
         keys={ROW_KEYS}
         label="Terminal keys"
@@ -176,6 +163,20 @@ export function TerminalDock({
           </button>
         }
       />
+      {/* After the control that opens it in the page, so Tab and a screen reader meet that control first; the style puts it above. */}
+      {trayOpen ? (
+        <div className="ms-tray" id={trayId}>
+          <AccessoryRow
+            keys={MORE_KEYS}
+            label="More terminal keys"
+            surface={surface}
+            latch={latch}
+            disabled={keysOff}
+            onKey={onKey}
+          />
+          {tray}
+        </div>
+      ) : null}
     </div>
   )
 }

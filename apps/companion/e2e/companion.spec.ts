@@ -1979,6 +1979,52 @@ test.describe('how the host presents a raw view', () => {
     }
   }
 
+  // KR-REQ-13.12: the control that opens the tray stands outside the keys that scroll, so it is whole
+  // in view at the narrowest phone at the largest text; the first and the last key are reached by
+  // scrolling the row, and a hit test at each one's centre finds that key (a control that is scrolled
+  // out of its row still passes `toBeVisible`, so the test is the hit).
+  for (const surface of ['ios', 'android'] as const) {
+    for (const width of [320, 360, 390]) {
+      test(`the opener and the first and last key are reached at ${String(width)} px on ${surface} at the largest text`, async ({
+        page
+      }) => {
+        await withTextSize(page, '312%')
+        await page.setViewportSize({ width, height: 720 })
+        await page.goto(`/harness.html?surface=${surface}&session=${SESSION_MAIN}`)
+        await page.getByRole('tab', { name: 'Terminal' }).click()
+        await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
+        const row = page.getByRole('group', { name: 'Terminal keys' })
+        const opener = page.getByRole('button', { name: 'More keys and options' })
+        const foundAtCentre = async (control: Locator): Promise<boolean> => {
+          await control.scrollIntoViewIfNeeded()
+          const box = await control.boundingBox()
+          if (box === null) return false
+          const at = [box.x + box.width / 2, box.y + box.height / 2] as const
+          return control.evaluate(
+            (node, [px, py]) => document.elementFromPoint(px, py)?.closest('button') === node,
+            at
+          )
+        }
+        const first = row.locator('[data-key]').first()
+        const last = row.locator('[data-key]').last()
+        expect(await foundAtCentre(opener), 'a hit test at the opener finds it').toBe(true)
+        const openerBox = await opener.boundingBox()
+        expect((openerBox?.x ?? -1) + (openerBox?.width ?? 0), 'the opener lies inside the window').toBeLessThanOrEqual(
+          width
+        )
+        // The opener is not in the part that scrolls.
+        expect(await opener.evaluate((node) => node.closest('.ms-keys') === null), 'outside the scrolling keys').toBe(
+          true
+        )
+        expect(await foundAtCentre(first), 'a hit test at the first key finds it').toBe(true)
+        expect(await foundAtCentre(last), 'a hit test at the last key finds it').toBe(true)
+        // At the end of the row no fade says that keys follow, and the opener has not moved.
+        await expect(page.locator('.ms-keys-reach').first()).not.toHaveAttribute('data-more-after', '')
+        expect(await foundAtCentre(opener), 'a hit test at the opener still finds it').toBe(true)
+      })
+    }
+  }
+
   // KR-REQ-13.12: in the terminal view, an action whose outcome nobody confirmed is said on the thin
   // line, and a tap on it shows the conversation, where its controls are.
   test('the terminal view says an action nobody confirmed, and a tap on it shows the conversation', async ({
