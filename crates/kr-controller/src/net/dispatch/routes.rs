@@ -656,7 +656,8 @@ impl RemoteConnection {
                 let caller = crate::attention::Caller::device(
                     &decided.acting.grant,
                     self.started_at_ms(&decided.acting),
-                );
+                )
+                .reading_items(self.may_see_items(&decided.acting));
                 let reach = self.controller.attention_reach();
                 // The summary of what changed is text a model wrote, so that read is released
                 // only under the privacy state it was read under, which is taken before it is
@@ -1093,7 +1094,8 @@ impl RemoteConnection {
             let caller = crate::attention::Caller::device(
                 &decided.acting.grant,
                 self.started_at_ms(&decided.acting),
-            );
+            )
+            .reading_items(self.may_see_items(&decided.acting));
             held = self
                 .controller
                 .attention()
@@ -1631,7 +1633,8 @@ impl RemoteConnection {
                 let caller = crate::attention::Caller::device(
                     &decided.acting.grant,
                     self.started_at_ms(&decided.acting),
-                );
+                )
+                .reading_items(self.may_see_items(&decided.acting));
                 let carried = crate::authority::AdmittedMutation {
                     connection_id: self.connection_id(),
                     admitted_revision: validated,

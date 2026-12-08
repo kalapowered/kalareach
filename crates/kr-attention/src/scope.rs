@@ -11,6 +11,7 @@
 //! | a session, or raised from a session's records | sees it | when its grant admits the session and carries `session.view` |
 //! | a workflow or a causal chain | sees it | when its grant carries `automation.manage` and the workflow or chain acts under that same grant |
 //! | the environment itself | sees it | when its grant carries `host.manage` |
+//! | a quiet item of a session | never | when its connection selected the item capability, it is a paired owner device, and its grant admits the session |
 //!
 //! The automation rule is the workflow journal's own rule for `workflow.read`: a device is shown the
 //! workflows that act under its own grant and the chains whose root run does, and nothing of
@@ -22,7 +23,7 @@
 //! host could not read has no date, so a device whose history does not reach every moment is told
 //! of none ([`Viewer::sees_gap`]).
 
-use kr_protocol::attention::{AttentionGap, AttentionSource};
+use kr_protocol::attention::{AttentionGap, AttentionRule, AttentionSource};
 use kr_protocol::ids::{ChangeSetId, GrantId, SessionId};
 use kr_protocol::scalars::TimestampMs;
 
@@ -38,6 +39,10 @@ pub struct DeviceScope<'a> {
     pub automation_manage: bool,
     /// Whether the grant carries `host.manage`.
     pub host_manage: bool,
+    /// Whether the request came through a paired owner device's own door and its connection
+    /// selected the capability of the quiet item kind. Without it, the entry of an item is not
+    /// counted, listed or found: the answer is the one for an identifier nobody holds.
+    pub items_readable: bool,
     /// Whether the grant's environment and session selectors admit one session.
     pub admits_session: &'a dyn Fn(SessionId) -> bool,
     /// The earliest moment, in UTC milliseconds, of what the grant's history reaches: a condition
@@ -67,6 +72,7 @@ impl core::fmt::Debug for DeviceScope<'_> {
             .field("session_view", &self.session_view)
             .field("automation_manage", &self.automation_manage)
             .field("host_manage", &self.host_manage)
+            .field("items_readable", &self.items_readable)
             .field("history_from_ms", &self.history_from_ms)
             .finish_non_exhaustive()
     }
@@ -94,6 +100,15 @@ impl Viewer<'_> {
     /// Whether this caller may see one item.
     #[must_use]
     pub fn sees(&self, item: &Item) -> bool {
+        // The entry of a quiet item is for a paired owner device that can draw it, and for no one
+        // else: not the owner at this machine, who is a local caller, and not a device whose
+        // connection did not select the item capability. The check is made before any other, so
+        // nothing about the entry reaches a caller it excludes.
+        if item.rule == AttentionRule::QuietItem
+            && !matches!(self, Self::Device(scope) if scope.items_readable)
+        {
+            return false;
+        }
         match self {
             Self::Owner => true,
             Self::Device(scope) => {

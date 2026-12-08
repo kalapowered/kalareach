@@ -4041,6 +4041,54 @@ mod tests {
             .collect()
     }
 
+    /// An entry of the quiet item rule is in the inbox and nowhere else: no announcement is taken
+    /// for it when it is raised, at the reminder interval or a day on, and nothing is produced for
+    /// a phone, so no push and no reminder is made for an item.
+    #[test]
+    fn a_quiet_item_is_never_taken_for_delivery_and_nothing_is_produced_for_it() {
+        let mut producer = producer();
+        let phone = push_destination("phone", true);
+        producer
+            .journal_mut()
+            .configure_destination(&phone)
+            .expect("a destination");
+        let mut attention = store();
+        let raised = attention
+            .apply(
+                &SourceEvent::new(
+                    EventCursor::in_session(session(1), AttentionSource::Questions, 1),
+                    TimestampMs::new(NOON),
+                    EventKind::ItemPending {
+                        question_id: kr_protocol::ids::QuestionId::new(Uuid::from_bytes([9; 16])),
+                        session_id: session(1),
+                    },
+                ),
+                reading(0, NOON),
+            )
+            .expect("the store records the item");
+        assert!(
+            raised.iter().any(|outcome| matches!(
+                outcome,
+                kr_attention::engine::Outcome::Raised {
+                    rule: AttentionRule::QuietItem,
+                    ..
+                }
+            )),
+            "the item raised its entry: {raised:?}"
+        );
+        assert_eq!(attention.awaiting_delivery().expect("a count"), 0);
+        for at in [0, FIVE_MINUTES_MS, 24 * 60 * 60 * 1_000] {
+            advance_to(&mut attention, at);
+            assert_eq!(
+                deliver(&mut producer, &mut attention, &phone),
+                (0, 0),
+                "nothing is taken at {at} ms"
+            );
+        }
+        assert!(producer.journal().deliveries().expect("a read").is_empty());
+        assert!(pending_rules(&producer).is_empty());
+    }
+
     /// KR-REQ-25.03, the idle reminder at the delivery consumer: a question the host verified is
     /// pending is announced when it is asked, and announced again once five minutes of it being
     /// pending have passed, and not a moment before. The journal then holds one notification for the
