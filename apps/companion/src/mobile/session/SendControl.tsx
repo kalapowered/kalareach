@@ -187,7 +187,7 @@ export function SendControl({
       <Sheet
         open={open}
         title={TITLE}
-        closeLabel="Close more ways to send"
+        closeLabel="Close"
         onClose={close}
         returnTo={toggle}
         focusWhenGone={focusWhenGone}

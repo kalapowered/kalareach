@@ -146,7 +146,7 @@ describe("the phone's Send", () => {
     expect(screen.getByRole('button', { name: 'Queue' })).toHaveAccessibleDescription(/Send after this turn ends/)
     // The sheet has the dialog role and a name, and the focus is on its first control.
     expect(screen.getByRole('dialog', { name: 'More ways to send' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Close more ways to send' })).toHaveFocus()
+    expect(screen.getByRole('button', { name: 'Close' })).toHaveFocus()
     await person.keyboard('{Escape}')
     await waitFor(() => {
       expect(screen.queryByRole('button', { name: 'Steer' })).toBeNull()

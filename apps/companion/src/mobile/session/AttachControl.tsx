@@ -71,7 +71,7 @@ export function AttachControl({
       <Sheet
         open={open}
         title={TITLE}
-        closeLabel="Close attach"
+        closeLabel="Close"
         onClose={close}
         returnTo={toggle}
         focusWhenGone={focusWhenGone}
