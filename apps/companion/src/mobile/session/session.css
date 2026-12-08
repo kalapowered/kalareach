@@ -493,14 +493,16 @@
 
 /*
  * While a software keyboard covers part of the session, the keys and the switch keep their place and
- * the thin line gives way, all but the host's statement of what the view is: while the view is not
- * shown directly, that one line stays in view, since a person can take control and type from here.
+ * the thin line gives way, all but the host's statement of what the view is and the link to a send that
+ * is held or not known: while the view is not shown directly, that one line stays in view, since a person
+ * can take control and type from here, and the link stays because a person who types to the program is
+ * the one who needs to know where their message is.
  */
-.m-session[data-keyboard] .ms-thin:not(:has(.ms-thin-statement)) {
+.m-session[data-keyboard] .ms-thin:not(:has(.ms-thin-statement, .ms-thin-link)) {
   display: none;
 }
 
-.m-session[data-keyboard] .ms-thin .ms-thin-line:not(.ms-thin-statement) {
+.m-session[data-keyboard] .ms-thin .ms-thin-line:not(.ms-thin-statement, .ms-thin-link) {
   display: none;
 }
 

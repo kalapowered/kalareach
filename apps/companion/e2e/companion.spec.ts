@@ -2336,6 +2336,38 @@ test.describe('how the host presents a raw view', () => {
     await expect(page.getByRole('tab', { name: 'Conversation' })).toHaveAttribute('aria-selected', 'true')
   })
 
+  // KR-REQ-13.12: with a keyboard up (a person types to the program), the thin line's link to a send that nobody
+  // confirmed stays in view and in the accessibility tree, and the line of the field still stands above the keyboard.
+  for (const [width, height, covered, size] of [
+    [390, 844, 336, { label: 'the ordinary text', percent: '100%' }],
+    [320, 568, 260, { label: 'the largest text', percent: '312%' }]
+  ] as const) {
+    test(`the link to a send that nobody confirmed stays with the keyboard up, at ${String(width)} by ${String(height)} at ${size.label}`, async ({
+      page
+    }) => {
+      await withTextSize(page, size.percent)
+      await withUnconfirmedAction(page, SESSION_MAIN)
+      await page.setViewportSize({ width, height })
+      await page.goto(`/harness.html?surface=ios&session=${SESSION_MAIN}`)
+      await page.getByRole('tab', { name: 'Terminal' }).click()
+      await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
+      await takeControl(page)
+      const field = page.getByLabel('Type to the program')
+      await field.focus()
+      await keyboard(page, covered)
+      const link = page.getByTestId('terminal-waiting')
+      expect(await link.count(), 'the link in the page with the keyboard up').toBe(1)
+      expect(
+        await page.getByRole('button', { name: 'Your computer did not confirm your message. Show the conversation.' }).count(),
+        'the link in the accessibility tree with the keyboard up'
+      ).toBe(1)
+      const seen = await bringAboveKeyboard(link, covered)
+      expect(seen.lacking, `what of the link a person does not see: ${JSON.stringify(seen)}`).toBeLessThanOrEqual(1)
+      expect(seen.found, `what a hit test at the link finds: ${JSON.stringify(seen)}`).toBe(true)
+      await expectCaretInView(field, covered)
+    })
+  }
+
   // KR-REQ-13.18: a zoom step answers at once. The last frame is drawn again at the new cell size
   // from its top-left corner, where the host anchors the smaller window, and the view reports the
   // grid its surface now holds; the host's next screen says how much of the session it shows.
