@@ -23,6 +23,7 @@ import { base64UrlToBytes } from '@kalareach/protocol'
 
 import { TechnicalWord } from '../components/TechnicalWord'
 import { Banner, Button, CommitButton } from '../components/ui'
+import { AnswersStood } from './AnswersStood'
 import { AGENT_READ_CADENCE_MS } from '../app/agent'
 import { readOnCadence } from '../app/cadence'
 import { useConnectionRights } from '../app/rights'
@@ -67,7 +68,11 @@ interface Waiting {
   readonly resource: PendingResource
   /** What the host read of the request, or null when that read failed ([`failure`]). */
   readonly inspection: AgentApprovalInspectResult | null
-  /** Why the host could not be asked what the request holds, shown apart from the facts it did give. */
+  /**
+   * Why the host could not be asked what the request holds, shown apart from the facts it did give.
+   * On the phone a request that was read before keeps that reading, and then both are given: what
+   * stands is what was read earlier.
+   */
   readonly failure: string | null
   readonly facts: AgentCapabilitiesResult
   /** Whether the request's instance takes answers over a channel that confirms nothing. */
@@ -125,6 +130,19 @@ export interface PinnedRequest {
    * without them.
    */
   readonly foot: HTMLElement | null
+  /**
+   * Where the sentence about what an answer allows stands when no pair stands under the answers: above
+   * them, and out of any scroll they have. Absent or null, the sentence stands with the answers.
+   */
+  readonly lead?: HTMLElement | null
+  /**
+   * Whether a press that began at this time (on the clock that `CommitButton` hands its commit) takes
+   * an answer: the answers have stood still since before it began. A press that began earlier sends
+   * nothing and changes nothing.
+   */
+  readonly takes: (began: number) => boolean
+  /** The answers have just been drawn where they were not: the clock that `takes` reads starts again. */
+  readonly stood: () => void
   /**
    * Where the pair of answers that takes the strong look stands, under the foot's answers and out of
    * any scroll they have. Absent or null, the pair follows the other answers wherever they are drawn.
@@ -291,6 +309,9 @@ export function ApprovalRequests({
   // cadence under one watch: one read at a time, only the newest read's answer shown.
   const reads = useRef<Watch | null>(null)
   const again = useRef<() => void>(() => undefined)
+  // The phone keeps the last good reading of each request it draws (see `load`).
+  const pinned = pin !== undefined
+  const inspected = useRef(new Map<string, AgentApprovalInspectResult>())
 
   // Answers a channel took end for good on the host's own word, and the connection stops counting
   // them. The word is the host's only once its receipt for the action reads unknown: an answer that
@@ -390,12 +411,19 @@ export function ApprovalRequests({
               subject: subjectOf(sessionId, resource.application_instance_id),
               resource_id: resource.resource_id
             })
+            if (pinned) inspected.current.set(resource.resource_id, inspection)
             return { ...known, inspection, failure: null }
           } catch (error: unknown) {
-            return { ...known, inspection: null, failure: failureMessage(error) }
+            // On the phone a request that was read keeps that reading while a later read fails, so
+            // that its answers stay where they are, and the failure is said beside it.
+            const earlier = pinned ? inspected.current.get(resource.resource_id) : undefined
+            return { ...known, inspection: earlier ?? null, failure: failureMessage(error) }
           }
         })
       )
+      for (const id of inspected.current.keys()) {
+        if (!open.some((resource) => resource.resource_id === id)) inspected.current.delete(id)
+      }
       return { requests, held }
     })
       .then(({ requests, held }) => {
@@ -407,7 +435,7 @@ export function ApprovalRequests({
         if (!current()) return
         setFailure({ visit, words: failureMessage(error) })
       })
-  }, [port, sessionId, visit, release])
+  }, [port, sessionId, visit, release, pinned])
 
   useEffect(() => {
     const cadence = readOnCadence(load, AGENT_READ_CADENCE_MS)
@@ -503,7 +531,10 @@ export function ApprovalRequests({
     onAsker?.(asker)
   }, [asker, onAsker])
 
-  if (refusal !== null) {
+  // On the phone a request that was read stays drawn, with its answers, while a later read fails: the
+  // failure is said above it, in the body, and nothing under a finger goes away.
+  const drawnNow = pin !== undefined && (requests?.length ?? 0) > 0
+  if (refusal !== null && !drawnNow) {
     return (
       <Banner
         tone="warning"
@@ -528,6 +559,14 @@ export function ApprovalRequests({
       }
       data-testid="approvals"
     >
+      {refusal !== null ? (
+        <Banner
+          tone="warning"
+          title="The requests waiting here were last read some time ago"
+          detail={`${refusal} The request below is what that read found.`}
+          action={<Button onClick={readAgain}>Try again</Button>}
+        />
+      ) : null}
       {requests.map((request) => {
         const { resource, inspection, facts } = request
         const offer = composerOffers({
@@ -645,7 +684,9 @@ export function ApprovalRequests({
             tone={mark === null ? 'default' : MARK_TONE[mark]}
             disabled={!offer.offered || busy}
             title={notice?.sentence ?? offer.reason ?? undefined}
-            onCommit={() => {
+            onCommit={(began) => {
+              // On the phone a press counts only if the answers had stood still when it began.
+              if (pin?.takes(began) === false) return
               answer(request, decision)
             }}
           >
@@ -665,11 +706,19 @@ export function ApprovalRequests({
               {drawn.pair.map(button)}
             </div>
           )
+        // The sentence about what an answer allows stands in the part of the foot that never scrolls:
+        // directly above the pair where one stands, else above the answers that scroll.
+        const leadTarget = pin === undefined || pin.foot === null ? null : (pin.lead ?? null)
+        const sentenceBy = pairPart !== null && pairTarget !== null ? 'pair' : leadTarget !== null ? 'lead' : 'rows'
+        const sentence = (
+          <p className="small faint" data-testid="approval-authority">
+            What you allow, the agent does with its own permissions on this computer.
+          </p>
+        )
         const answerParts = (
           <>
-            <p className="small faint" data-testid="approval-authority">
-              What you allow, the agent does with its own permissions on this computer.
-            </p>
+            {pin === undefined ? null : <AnswersStood onStood={pin.stood} />}
+            {sentenceBy === 'rows' ? sentence : null}
             <div
               className="row wrap approval-decisions"
               data-look={shape === undefined ? undefined : shape.kind}
@@ -704,6 +753,12 @@ export function ApprovalRequests({
               {readBy}
               {pin === undefined ? <> · asked {describeElapsed(now - Number(resource.recorded_at))} ago</> : null}
             </p>
+            {request.failure === null ? null : (
+              <p className="small warning-text" data-testid="approval-reread-failed">
+                This request could not be read again just now. What stands here was read before.{' '}
+                {request.failure}
+              </p>
+            )}
             {pin === undefined ? (
               <details className="approval-source">
                 <summary>What the agent sent</summary>
@@ -713,7 +768,16 @@ export function ApprovalRequests({
               pinnedSource
             )}
             {pin === undefined || pin.foot === null ? answers : createPortal(answers, pin.foot)}
-            {pairPart === null || pairTarget === null ? null : createPortal(pairPart, pairTarget)}
+            {sentenceBy === 'lead' && leadTarget !== null ? createPortal(sentence, leadTarget) : null}
+            {sentenceBy === 'pair' && pairPart !== null && pairTarget !== null
+              ? createPortal(
+                  <>
+                    {sentence}
+                    {pairPart}
+                  </>,
+                  pairTarget
+                )
+              : null}
             {notice !== null && openTerminal !== undefined ? (
               <ApprovalOffer notice={notice} onOpenTerminal={openTerminal} />
             ) : offer.reason !== null ? (

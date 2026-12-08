@@ -25,7 +25,7 @@
  * request has the focus, the line that holds the caret is kept inside the body's visible box.
  */
 
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 
 import { Button, Sheet } from '../../components/ui'
 import { ApprovalRequests } from '../../views/Approvals'
@@ -33,6 +33,7 @@ import { QuestionRequests } from '../../views/Questions'
 import { chooseEmphasis } from '../approval-emphasis/choose'
 import type { CardFacts } from './cards'
 import { useKeptAnswerLocks, type LockBook, type LockState } from './locks'
+import { useSettling } from './settle'
 
 /** What stands under a request while its answer is on its way. */
 const ON_ITS_WAY = 'Your answer is on its way.'
@@ -163,6 +164,45 @@ function useKeyboardUp(): boolean {
   return up
 }
 
+/**
+ * Whether the room is too low for the sheet's ordinary form: the room that the screen leaves it with
+ * no keyboard is under so many lines of the text. The style file declares the three values (the room,
+ * the text's line and the number of lines) as lengths, so each reads as a resolved number of pixels;
+ * nothing of what is drawn is measured. The answer follows a turn of the phone and a change of the
+ * window (the window's and the visual viewport's resizes), a change of the text size (the document's
+ * style, where the system's scale is written, and the sheet's own size, which a change of the
+ * browser's own text size moves).
+ */
+function useRoomShort(host: RefObject<HTMLElement | null>): boolean {
+  const [short, setShort] = useState(false)
+  useEffect(() => {
+    const element = host.current
+    if (element === null) return
+    const sheet = element.closest<HTMLElement>('.sheet')
+    const read = () => {
+      const style = getComputedStyle(element)
+      const room = Number.parseFloat(style.getPropertyValue('--nu-calm')) || 0
+      const line = Number.parseFloat(style.getPropertyValue('--nu-line')) || 0
+      const lines = Number.parseFloat(style.getPropertyValue('--nu-short-lines')) || 0
+      setShort(room > 0 && line > 0 && room < lines * line)
+    }
+    read()
+    window.addEventListener('resize', read)
+    window.visualViewport?.addEventListener('resize', read)
+    const root = new MutationObserver(read)
+    root.observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'class'] })
+    const resized = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(read)
+    if (sheet !== null) resized?.observe(sheet)
+    return () => {
+      window.removeEventListener('resize', read)
+      window.visualViewport?.removeEventListener('resize', read)
+      root.disconnect()
+      resized?.disconnect()
+    }
+  }, [host])
+  return short
+}
+
 /** The sheet for one waiting item, shut while there is none. */
 export function AnswerSheet({
   facts,
@@ -196,22 +236,54 @@ export function AnswerSheet({
   // An answer kept on this device holds its question's lock only while the copy is kept.
   useKeptAnswerLocks(book)
 
-  // Who asked the request that is drawn, as the request says it, for the sheet's header.
-  const [named, setNamed] = useState<{ readonly key: string; readonly name: string | null } | null>(null)
-  const askedBy = useCallback((forKey: string, name: string | null) => {
-    setNamed((held) => (held?.key === forKey && held.name === name ? held : { key: forKey, name }))
+  // The head's words are held with the request: the session and the computer as the list gave them
+  // when the item was drawn, and the asker that the request names. A later read changes none of
+  // them while the request is open; a fact that was not known when it was drawn keeps its place in
+  // the head and fills once.
+  const [head, setHead] = useState<{
+    readonly key: string
+    readonly session: string
+    readonly computer: string
+  } | null>(null)
+  if (facts !== null) {
+    const now = keyOf(facts)
+    if (head === null || head.key !== now) {
+      setHead({ key: now, session: facts.session, computer: facts.computer })
+    } else if ((head.session === '' && facts.session !== '') || (head.computer === '' && facts.computer !== '')) {
+      setHead({
+        key: now,
+        session: head.session === '' ? facts.session : head.session,
+        computer: head.computer === '' ? facts.computer : head.computer
+      })
+    }
+  }
+  const heldHead = head !== null && head.key === key ? head : null
+  const [named, setNamed] = useState<{
+    readonly key: string
+    readonly request: string | null
+    readonly name: string | null
+  } | null>(null)
+  const askedBy = useCallback((forKey: string, request: string | null, name: string | null) => {
+    setNamed((held) =>
+      held?.key === forKey && held.request === request && (held.name !== null || name === null)
+        ? held
+        : { key: forKey, request, name }
+    )
   }, [])
   const asker = named !== null && named.key === key ? named.name : null
+  const computerName = heldHead?.computer ?? shown?.computer ?? ''
 
-  // The places in the foot that the request fills: its answers that scroll, and the pair that does not.
+  // The places in the foot that the request fills: the sentence above answers that scroll, the answers
+  // that scroll, and the part that never scrolls (the sentence above the pair, "Send answer").
+  const [lead, setLead] = useState<HTMLElement | null>(null)
   const [answers, setAnswers] = useState<HTMLElement | null>(null)
   const [pair, setPair] = useState<HTMLElement | null>(null)
 
   return (
     <Sheet
       open={facts !== null}
-      title={shown?.session ?? ''}
-      description={shown === null ? undefined : asker === null ? shown.computer : `${asker} · ${shown.computer}`}
+      title={heldHead?.session ?? shown?.session ?? ''}
+      description={shown === null ? undefined : asker === null ? computerName : `${asker} · ${computerName}`}
       closeLabel="Close item"
       // The close control is in the header and the answers are in the foot: a message in a row of its
       // own would be squeezed over one or the other where the text is largest, so it is drawn first in
@@ -223,6 +295,9 @@ export function AnswerSheet({
         sessionId === null ? null : (
           // The foot that is leaving cannot be reached, as the body that is leaving cannot.
           <div className="nu-foot" data-testid="needs-you-foot" inert={facts === null}>
+            {/* Where the sentence about what an answer allows stands when no pair stands under the
+                rows: above them, and out of their scroll. */}
+            <div className="nu-foot-lead" ref={setLead} />
             {/* The rows scroll where the foot has less room than they need. */}
             <div className="nu-foot-rows" data-testid="needs-you-foot-rows">
               <div className="nu-foot-flow">
@@ -241,7 +316,7 @@ export function AnswerSheet({
               </div>
             </div>
             {/* The answer that commits (the pair of an approval, "Send answer" of a question) stands
-                under the rows and never scrolls with them. */}
+                under the rows and never scrolls with them, with the sentence directly above it. */}
             <div className="nu-foot-pair" ref={setPair} />
           </div>
         )
@@ -258,6 +333,7 @@ export function AnswerSheet({
             itemKey={key}
             computer={shown.computerKey}
             book={book}
+            lead={lead}
             answers={answers}
             pair={pair}
             askedBy={askedBy}
@@ -278,6 +354,7 @@ function Request({
   itemKey,
   computer,
   book,
+  lead,
   answers,
   pair,
   askedBy,
@@ -293,9 +370,11 @@ function Request({
   readonly book: LockBook
   /** Where the request's answers are drawn, in the sheet's foot; until the sheet has made it, in place. */
   readonly answers: HTMLElement | null
+  /** Where the sentence of an approval with no pair is drawn, above the answers; null as `answers` is. */
+  readonly lead: HTMLElement | null
   /** Where the pair of an approval is drawn, under the answers that scroll; null as `answers` is. */
   readonly pair: HTMLElement | null
-  readonly askedBy: (itemKey: string, name: string | null) => void
+  readonly askedBy: (itemKey: string, request: string | null, name: string | null) => void
   readonly onClose: () => void
   readonly onAnswered: () => void
   readonly onOpenTerminal?: (sessionId: string) => void
@@ -310,8 +389,17 @@ function Request({
   const firstRead = useRef(true)
   const body = useRef<HTMLDivElement | null>(null)
   const headingNext = useRef(false)
-  // The keyboard is one explicit state of a question's sheet, never of an approval's.
+  // The sheet has two forms. The short one has two causes: the keyboard, which is an explicit state of
+  // a question's sheet and never of an approval's, and a room too low for the ordinary form.
   const keyboardUp = useKeyboardUp() && !asksApproval
+  const roomShort = useRoomShort(body)
+  const short = keyboardUp || roomShort
+  // The answers of the foot take a press only after they have stood still: from the open, from each
+  // request that is drawn (see `stood`), and from each change of the sheet's form.
+  const { settled, takes, restart } = useSettling()
+  useLayoutEffect(() => {
+    restart()
+  }, [held, short, restart])
 
   // While a field of the request has the focus, the line that holds the caret is kept inside the
   // body's visible box: at the focus, at each change of the field, and whenever the body's size
@@ -376,9 +464,9 @@ function Request({
 
   const onAsker = useCallback(
     (name: string | null) => {
-      askedBy(itemKey, name)
+      askedBy(itemKey, held, name)
     },
-    [askedBy, itemKey]
+    [askedBy, itemKey, held]
   )
 
   const next = () => {
@@ -431,7 +519,10 @@ function Request({
     },
     onAsker,
     foot: answers,
+    lead,
     pair,
+    takes,
+    stood: restart,
     // The approval draws the answers as this says: one strong answer where the reviewed table names
     // it, every other answer quiet, and every answer alike where it does not.
     emphasis: chooseEmphasis
@@ -455,7 +546,9 @@ function Request({
     <div
       className="nu-sheet"
       data-testid="needs-you-sheet"
+      data-form={short ? 'short' : undefined}
       data-keyboard={keyboardUp ? 'up' : undefined}
+      data-settled={String(settled)}
       ref={body}
     >
       {/* Spoken from the first draw, so a screen reader that hears the sheet open hears what changes. */}
