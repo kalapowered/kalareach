@@ -565,6 +565,264 @@ fn the_unit_tells_the_manager_to_end_the_daemon_alone() {
     assert!(!unit.contains("KillMode=control-group"), "{unit}");
 }
 
+/// The line that ends the daemon alone when the unit stops, which no release before this one wrote.
+const KILL_MODE_LINE: &str = "KillMode=process\n";
+
+/// The text that a release before this one wrote for the unit that this release wrote.
+fn the_text_an_earlier_release_wrote(unit: &str) -> String {
+    let earlier = unit.replacen(KILL_MODE_LINE, "", 1);
+    assert_ne!(earlier, unit, "this release's unit holds the line: {unit}");
+    earlier
+}
+
+/// Leaves the unit's file holding `file` and its record holding `record`, as they stand after an
+/// update from the release that wrote them, through the owner-only writer that kr itself uses.
+/// Returns the file's path and the record's.
+fn leave(world: &World, file: &str, record: &str) -> (PathBuf, PathBuf) {
+    let environment = world.host.environment();
+    let (name, _) = world.unit().expect("the unit");
+    let unit = world.units.join(name);
+    let mut recorded = kr_cli::service_manager::Record::read(&environment)
+        .expect("the record can be read")
+        .expect("there is a record");
+    record.clone_into(&mut recorded.contents);
+    let path = environment
+        .state_dir()
+        .join(kr_cli::service_manager::RECORD_FILE);
+    kr_ipc::paths::write_owner_only_file(&unit, file.as_bytes()).expect("the unit's file");
+    kr_ipc::paths::write_owner_only_file(
+        &path,
+        &serde_json::to_vec_pretty(&recorded).expect("the record's text"),
+    )
+    .expect("the record's file");
+    (unit, path)
+}
+
+/// `kr new` for an invisible, headless session, which asks the service manager to start the
+/// daemon where none answers.
+fn new_session(world: &World) -> Done {
+    let folder = world.host.root().display().to_string();
+    world.kr(
+        &[
+            "--json",
+            "new",
+            "--shell-mode",
+            "native_compat",
+            "--invisible",
+            "--headless",
+            "--cwd",
+            &folder,
+            "--shell",
+            "/bin/sh",
+            "--startup",
+            "interactive",
+        ],
+        &[],
+    )
+}
+
+/// A command's words with every run of white space as one space, so that where its output wraps
+/// does not matter.
+fn words(said: &str) -> String {
+    said.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[test]
+fn the_inspection_names_an_earlier_releases_unit_and_says_what_a_stop_of_the_daemon_does() {
+    let world = World::new();
+    let chosen = world.kr(&["host", "startup", "--set", "service"], &[]);
+    assert!(chosen.success, "{}", chosen.said);
+    let (_, this_release) = world.unit().expect("the unit");
+    let earlier = the_text_an_earlier_release_wrote(&this_release);
+    leave(&world, &earlier, &earlier);
+
+    let told = words(&world.kr(&["host", "startup"], &[]).said);
+    for said in [
+        "is an earlier release's",
+        "when the daemon stops",
+        "the sessions end with it",
+        "kr host startup --set service",
+    ] {
+        assert!(told.contains(said), "the inspection says {said:?}: {told}");
+    }
+    let json = world.kr(&["host", "startup", "--json"], &[]);
+    assert!(
+        json.said
+            .replace([' ', '\n'], "")
+            .contains("\"state\":\"earlier\""),
+        "{}",
+        json.said
+    );
+}
+
+#[test]
+fn one_changed_byte_in_an_earlier_releases_unit_is_changed_and_nothing_is_asked_of_the_manager() {
+    let world = World::new();
+    let chosen = world.kr(&["host", "startup", "--set", "service"], &[]);
+    assert!(chosen.success, "{}", chosen.said);
+    let (_, this_release) = world.unit().expect("the unit");
+    let earlier = the_text_an_earlier_release_wrote(&this_release);
+    // One byte of a comment line, which no manager reads: the file is the record's but for it.
+    let edited = earlier.replacen("# The KalaReach", "# the KalaReach", 1);
+    assert_ne!(edited, earlier);
+    assert_eq!(edited.len(), earlier.len());
+    let (unit, record) = leave(&world, &edited, &earlier);
+    let record_before = fs::read(&record).expect("the record");
+    let calls = world.calls();
+
+    let started = new_session(&world);
+    assert_eq!(
+        world.calls(),
+        calls,
+        "the manager is asked nothing: {}",
+        started.said
+    );
+    assert!(
+        started.said.contains("HOST_NOT_CONFIGURED"),
+        "the start is refused as a setup that is wrong: {}",
+        started.said
+    );
+    let json = world.kr(&["host", "startup", "--json"], &[]);
+    assert!(
+        json.said
+            .replace([' ', '\n'], "")
+            .contains("\"state\":\"changed\""),
+        "{}",
+        json.said
+    );
+
+    let written = world.kr(&["host", "startup", "--set", "service"], &[]);
+    assert!(!written.success, "{}", written.said);
+    assert_eq!(
+        fs::read(&unit).expect("the unit"),
+        edited.as_bytes(),
+        "the changed file is left as it was"
+    );
+    assert_eq!(
+        fs::read(&record).expect("the record"),
+        record_before,
+        "and so is the record"
+    );
+}
+
+#[test]
+fn an_earlier_releases_unit_for_another_program_is_outdated_and_refused_in_true_words() {
+    let world = World::new();
+    let chosen = world.kr(&["host", "startup", "--set", "service"], &[]);
+    assert!(chosen.success, "{}", chosen.said);
+    let (_, this_release) = world.unit().expect("the unit");
+    let earlier = the_text_an_earlier_release_wrote(&this_release);
+    let program = fs::canonicalize(env!("CARGO_BIN_EXE_kr"))
+        .expect("the program")
+        .with_file_name("kr-controller");
+    let another = earlier.replace(&program.display().to_string(), "/opt/another/kr-controller");
+    assert_ne!(another, earlier, "the unit names the program: {earlier}");
+    leave(&world, &another, &another);
+    let calls = world.calls();
+
+    let started = new_session(&world);
+    assert_eq!(
+        world.calls(),
+        calls,
+        "the manager is asked nothing: {}",
+        started.said
+    );
+    assert!(
+        started.said.contains("HOST_NOT_CONFIGURED"),
+        "{}",
+        started.said
+    );
+    let said = words(&started.said);
+    assert!(
+        said.contains("is unchanged since kr wrote it")
+            && said.contains("would write it differently")
+            && said.contains("kr host startup --set service to write it again"),
+        "the words say what is true of an unchanged unit: {said}"
+    );
+    let json = world.kr(&["host", "startup", "--json"], &[]);
+    assert!(
+        json.said
+            .replace([' ', '\n'], "")
+            .contains("\"state\":\"outdated\""),
+        "{}",
+        json.said
+    );
+}
+
+#[test]
+fn an_earlier_releases_boot_unit_is_outdated_not_an_earlier_releases_unit() {
+    let world = World::new();
+    let _daemon = world.first_start();
+    if !chose_the_directory(&world) {
+        return;
+    }
+    let boot = world.kr(&["host", "startup", "--set", "service", "--boot"], &[]);
+    assert!(boot.success, "{}", boot.said);
+    let (_, this_release) = world.unit().expect("the boot unit");
+    let earlier = the_text_an_earlier_release_wrote(&this_release);
+    assert!(earlier.ends_with(BOOT_SECTION), "{earlier}");
+    leave(&world, &earlier, &earlier);
+
+    let json = world
+        .kr(&["host", "startup", "--json"], &[])
+        .said
+        .replace([' ', '\n'], "");
+    assert!(json.contains("\"boot\":true"), "{json}");
+    assert!(json.contains("\"state\":\"outdated\""), "{json}");
+}
+
+#[test]
+fn setting_the_service_start_writes_this_releases_text_over_an_earlier_releases_unit() {
+    let world = World::new();
+    let chosen = world.kr(&["host", "startup", "--set", "service"], &[]);
+    assert!(chosen.success, "{}", chosen.said);
+    let (_, this_release) = world.unit().expect("the unit");
+    let earlier = the_text_an_earlier_release_wrote(&this_release);
+    let (unit, _) = leave(&world, &earlier, &earlier);
+
+    let written = world.kr(&["host", "startup", "--set", "service"], &[]);
+    assert!(written.success, "{}", written.said);
+    assert_eq!(
+        fs::read_to_string(&unit).expect("the unit"),
+        this_release,
+        "this release's text is written"
+    );
+    let environment = world.host.environment();
+    let recorded = kr_cli::service_manager::Record::read(&environment)
+        .expect("the record can be read")
+        .expect("there is a record");
+    assert_eq!(recorded.contents, this_release, "and recorded");
+    let json = world.kr(&["host", "startup", "--json"], &[]);
+    assert!(
+        json.said
+            .replace([' ', '\n'], "")
+            .contains("\"state\":\"matches\""),
+        "{}",
+        json.said
+    );
+}
+
+#[test]
+fn doctor_names_an_earlier_releases_unit_and_says_what_a_stop_of_the_daemon_does() {
+    let world = World::new();
+    let _daemon = world.first_start();
+    let chosen = world.kr(&["host", "startup", "--set", "service"], &[]);
+    assert!(chosen.success, "{}", chosen.said);
+    let (_, this_release) = world.unit().expect("the unit");
+    let earlier = the_text_an_earlier_release_wrote(&this_release);
+    leave(&world, &earlier, &earlier);
+
+    let doctor = words(&world.kr(&["doctor"], &[]).said);
+    for said in [
+        "an earlier release wrote",
+        "when the daemon stops",
+        "the sessions end with it",
+        "kr host startup --set service",
+    ] {
+        assert!(doctor.contains(said), "doctor says {said:?}: {doctor}");
+    }
+}
+
 #[test]
 fn the_unit_holds_only_fixed_words_and_the_programs_stable_path() {
     let world = World::new();
