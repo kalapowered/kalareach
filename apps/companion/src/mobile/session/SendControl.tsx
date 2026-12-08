@@ -177,11 +177,25 @@ export function SendControl({
     ...(queue === null ? [] : [['queue', 'Queue', queue] as const]),
     ...(stop === null || stopInSlot ? [] : [['stop', 'Stop', stop] as const])
   ]
-  const panelShown = open && !stopInSlot && items.length > 0
+  const canShow = !stopInSlot && items.length > 0
+  // A panel that cannot show is shut in the same update, so it does not come back with the next
+  // letter or the next turn.
+  if (open && !canShow) setOpen(false)
+  const panelShown = open && canShow
+
+  // The control that opened the panel, where the focus goes back to after a choice.
+  const opener = useRef<'toggle' | 'send'>('toggle')
+  const send = useRef<HTMLButtonElement | null>(null)
+  const back = () => {
+    const from = opener.current === 'send' ? send.current : toggle.current
+    if (from !== null && from.isConnected && !from.disabled) from.focus()
+    else toField.current()
+  }
 
   // A long press owns its press only where it opened the panel; with nothing to open it is a tap.
   const press = useLongPress(() => {
-    if (items.length === 0 || stopInSlot) return false
+    if (!canShow) return false
+    opener.current = 'send'
     setOpen(true)
     return true
   })
@@ -214,7 +228,7 @@ export function SendControl({
         if (event.key === 'Escape' && panelShown) {
           event.stopPropagation()
           setOpen(false)
-          toggle.current?.focus()
+          back()
         }
       }}
     >
@@ -223,6 +237,7 @@ export function SendControl({
       ) : (
         <button
           key="send"
+          ref={send}
           type="button"
           id={sendId}
           className="btn btn-primary ms-send-button"
@@ -239,17 +254,17 @@ export function SendControl({
           Send
         </button>
       )}
-      {items.length > 0 && !stopInSlot ? (
+      {canShow ? (
         <button
           ref={toggle}
           type="button"
           className="ms-send-more"
           aria-label="More ways to send"
-          aria-haspopup="true"
           aria-expanded={panelShown}
           aria-controls={panelShown ? panelId : undefined}
           style={{ minBlockSize: target, minInlineSize: target }}
           onClick={() => {
+            opener.current = 'toggle'
             setOpen((now) => !now)
           }}
         >
@@ -271,6 +286,9 @@ export function SendControl({
               style={{ minBlockSize: target }}
               onClick={() => {
                 setOpen(false)
+                // The chosen item goes with the panel: the focus goes first to the control that
+                // opened it, or to the field where that control is gone.
+                back()
                 action.run()
               }}
             >

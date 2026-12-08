@@ -12,19 +12,39 @@ export function AttachControl({
   disabled,
   refused,
   target,
+  focusField,
   children
 }: {
   readonly disabled: boolean
   /** True at the moment the camera was refused. */
   readonly refused: boolean
   readonly target: number
-  /** The choices, given a way to close the panel once one is made. */
+  /** Puts the focus on the draft field. */
+  readonly focusField: () => void
+  /**
+   * The choices, given a way to close the panel once one is made. It puts the focus back on the
+   * attach control, which is where the person was before the system's picker opened.
+   */
   readonly children: (close: () => void) => ReactNode
 }): ReactNode {
   const [open, setOpen] = useState(false)
   const panelId = useId()
   const root = useRef<HTMLDivElement | null>(null)
   const toggle = useRef<HTMLButtonElement | null>(null)
+
+  // A choice goes with the panel that held it: once the panel has closed, the focus goes to the
+  // attach control, or to the field where that control is off.
+  const [chosen, setChosen] = useState(0)
+  const toField = useRef(focusField)
+  useEffect(() => {
+    toField.current = focusField
+  })
+  useEffect(() => {
+    if (chosen === 0) return
+    const button = toggle.current
+    if (button !== null && !button.disabled) button.focus()
+    else toField.current()
+  }, [chosen])
 
   // The panel opens at the moment the camera is refused, so the words that say why are in view.
   const [wasRefused, setWasRefused] = useState(false)
@@ -83,6 +103,7 @@ export function AttachControl({
       <div className="ms-attach-panel" id={panelId} hidden={!open}>
         {children(() => {
           setOpen(false)
+          setChosen((count) => count + 1)
         })}
       </div>
     </div>
