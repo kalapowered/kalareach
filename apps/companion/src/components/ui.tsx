@@ -1699,8 +1699,8 @@ export function ThemeChooser({ port }: { readonly port: HostPort }): ReactNode {
     )}
     {waiting ? (
       <p className="form-hint" data-testid="theme-waiting">
-        Another device changed this too, so your settings do not sync while the two differ. Choose
-        between the versions in your account.
+        Another phone or computer changed this too, so it does not sync yet. Choose which version to
+        keep in your account.
       </p>
     ) : null}
     </>
