@@ -808,6 +808,57 @@ fn a_link_record_that_does_not_fit_removes_nothing_and_is_deleted() {
     assert!(cleared.said.contains("did not fit"), "{}", cleared.said);
 }
 
+/// A host whose first start chose the owner-only directory, with no daemon running, and the boot
+/// unit installed: the unit's file name.
+fn boot_unit_without_a_daemon(world: &World) -> String {
+    {
+        let _closed = Switch::take("kalareach-host-login-case");
+        let opened = open_store(
+            "kalareach-host-login-case",
+            &world.secrets(),
+            KeyOwner::Host,
+        )
+        .expect("the first start's selection");
+        assert_eq!(opened.kind, StoreKind::FileFallback);
+    }
+    let boot = world.kr(&["host", "startup", "--set", "service", "--boot"], &[]);
+    assert!(boot.success, "{}", boot.said);
+    world.unit().expect("the boot unit").0
+}
+
+#[test]
+fn a_link_record_that_fits_again_after_a_rollback_is_deleted_at_the_installation() {
+    let world = World::new();
+    let name = boot_unit_without_a_daemon(&world);
+    let state = world.host.environment().state_dir().to_path_buf();
+    let record = state.join("controller-service-link.json");
+    assert!(record.exists(), "the enable's link was recorded");
+    // A rollback removes the unit's record; then another party makes a link at the same path.
+    fs::remove_file(state.join("controller-service.json")).expect("the unit's record goes");
+    let link = world.units.join("default.target.wants").join(&name);
+    fs::remove_file(&link).expect("the link goes");
+    symlink(world.units.join(&name), &link).expect("a link of the case's own");
+    let again = world.kr(&["host", "startup", "--set", "service", "--boot"], &[]);
+    assert!(again.success, "{}", again.said);
+    assert!(
+        !record.exists(),
+        "the old record is deleted before it can count again: {}",
+        again.said
+    );
+    assert!(
+        again.said.contains("no record of the unit"),
+        "the installation says so: {}",
+        again.said
+    );
+    let cleared = world.kr(&["host", "startup", "--clear"], &[]);
+    assert!(cleared.success, "{}", cleared.said);
+    assert!(
+        link.symlink_metadata().is_ok(),
+        "the link that the case made stays: {}",
+        cleared.said
+    );
+}
+
 #[test]
 fn clear_disables_only_what_the_record_holds() {
     // A plain definition: nothing was enabled, so nothing is taken back.
