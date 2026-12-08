@@ -35,10 +35,11 @@ pub const CHECK_KEY: &str = "updates.check";
 /// `0`.
 pub const CHECK_VARIABLE: &str = "KR_NO_UPDATE_CHECK";
 
-/// How long the notice may wait, from its start to its end: the machine's proxy settings, the
-/// client's set-up and the request all stand under this one deadline. What stands outside it is
-/// local and bounded: reading the configuration document and the record (a file of at most 4 KiB),
-/// taking the record's lock without waiting, and writing the record.
+/// How long the notice may wait, from its start to its end: the machine's proxy settings and the
+/// request stand under this one deadline. The making of the client between them is a plain call,
+/// which the deadline can cut only at the next wait. What stands outside it is local and bounded:
+/// reading the configuration document and the record (a file of at most 4 KiB), taking the
+/// record's lock without waiting, and writing the record.
 const LIMIT: Duration = Duration::from_secs(2);
 
 /// How long a read is good for, in seconds.
@@ -413,8 +414,8 @@ fn after(
 }
 
 /// Reads the pointer in this process, until `deadline` at the latest, and says the release and the
-/// sequence it names. The machine's proxy settings, the client's set-up and the request all stand
-/// under the deadline.
+/// sequence it names. The machine's proxy settings and the request stand under the deadline; the
+/// client is made between them by a plain call, which the deadline can cut only at the next wait.
 fn read(
     locations: &Locations,
     loaded: Loaded,
@@ -778,9 +779,10 @@ mod tests {
         assert_eq!(standin.requests().len(), 2, "one more read a day later");
     }
 
-    /// KR-REQ-26.09: the read is made in this process and ends inside two seconds against a server
-    /// that never answers, and it is done when the call returns: the settings reader has ended,
-    /// the request has been made and the record is written.
+    /// KR-REQ-26.09: the read is made in this process and ends in about two seconds against a server
+    /// that never answers: the call comes back after at least 1.5 and less than 3 seconds. It is
+    /// done when the call returns: the settings reader has ended, the request has been made and the
+    /// record is written.
     #[test]
     fn the_read_ends_inside_two_seconds_and_is_not_detached() {
         let standin = Standin::start();
@@ -1158,7 +1160,8 @@ mod tests {
     }
 
     /// KR-REQ-26.09: the machine's proxy settings stand under the deadline too: a store that does
-    /// not answer for four seconds costs the notice two, and no request is made.
+    /// not answer for four seconds costs the notice about two (the call comes back after at least
+    /// 1.5 and less than 3 seconds), and no request is made.
     #[test]
     fn a_settings_store_that_does_not_answer_ends_at_the_deadline() {
         let standin = Standin::start();
