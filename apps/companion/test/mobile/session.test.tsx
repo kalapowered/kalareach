@@ -15,6 +15,7 @@ import userEvent from '@testing-library/user-event'
 import { AppProvider } from '../../src/app/state'
 import { fakeHost, LOST_CONTROL, terminalScreen, type HeldReads } from '../../src/host/fake'
 import { receivedFailure } from '../../src/host/tauri'
+import { DraftBook } from '../../src/model/draft-book'
 import capacityRefusals from '../fixtures/capacity-refusals.json'
 import tieRefusals from '../../../../tests/fixtures/tie-refusals.json'
 import { MobileSession } from '../../src/mobile/views/MobileSession'
@@ -226,6 +227,80 @@ describe("the phone's session view keeps each read to its own session", () => {
 })
 
 describe("the phone's composer and the conversation it writes to (KR-REQ-13.12)", () => {
+  /** The session on its conversation, with the field filled and Send pressed. */
+  async function sendOn(port: Parameters<typeof AppProvider>[0]['port'], text: string) {
+    const person = userEvent.setup()
+    render(
+      <AppProvider port={port}>
+        <OnSession sessionId={SESSION_MAIN} />
+      </AppProvider>
+    )
+    const field = await screen.findByLabelText('Message this session')
+    await person.type(field, text)
+    await person.click(screen.getByRole('button', { name: 'Send' }))
+    return field
+  }
+
+  it('keeps every other reason Send is held back beside the field', async () => {
+    const { port } = fakeHost()
+    // The one answer that means nobody knows what became of a submission.
+    const uncertain = {
+      ...port,
+      composerSubmit: () =>
+        Promise.reject({
+          code: 'OUTCOME_UNKNOWN',
+          message: 'The host did not say what became of it.',
+          user_action: 'ask'
+        })
+    }
+    const field = await sendOn(uncertain, 'ls')
+    const reason = await screen.findByText(/no confirmed outcome yet/)
+    expect(field).toHaveAttribute('aria-describedby', reason.id)
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+    // The reason comes before the field's line, above it, where the composer yields first.
+    expect(reason.compareDocumentPosition(field) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('says a send the host cannot take now was not taken, and keeps what was typed', async () => {
+    const { port } = fakeHost()
+    // A transient code is the host saying it cannot take the send now; it is not a refusal.
+    const forNow = {
+      ...port,
+      composerSubmit: () =>
+        Promise.reject({
+          code: 'RESOURCE_UNAVAILABLE',
+          message: 'The host cannot take that now.',
+          user_action: 'retry',
+          retry: 'transient'
+        })
+    }
+    const field = await sendOn(forNow, 'ls')
+    expect(await screen.findByText('Not taken for now')).toBeInTheDocument()
+    expect(field).toHaveValue('ls')
+  })
+
+  it('ends a send as unknown when the host says so by the category of its code, and not only by the code', async () => {
+    const { port } = fakeHost()
+    const ends = vi.spyOn(DraftBook.prototype, 'endSend')
+    // A code this page has no word for, in the category the protocol gives only to a host that
+    // cannot say what became of a send. The category is what native code hands over with the code.
+    const uncertain = {
+      ...port,
+      composerSubmit: () =>
+        Promise.reject({
+          code: 'A_CODE_FROM_A_NEWER_HOST',
+          message: 'The host did not say what became of it.',
+          user_action: 'ask',
+          retry: 'outcome_unknown'
+        })
+    }
+    const field = await sendOn(uncertain, 'ls')
+    expect(await screen.findByText(/no confirmed outcome yet/)).toBeInTheDocument()
+    // The draft keeps its uncertain-send state: the book is told the send ended as unknown.
+    expect(ends.mock.calls.map((call) => call[1])).toEqual(['unknown'])
+    expect(field).toHaveValue('ls')
+  })
+
   it('asks before sending a draft to a conversation that moved on while it was written', async () => {
     const person = userEvent.setup()
     const { port, controls } = fakeHost()
@@ -1898,6 +1973,97 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
       expect(programKeyboard()).toBeNull()
     })
     expect(screen.getByRole('switch', { name: 'Take control', checked: false })).toHaveFocus()
+  })
+
+  it('lets the bar yield while a keyboard covers part of the session, and not for what lies under it', async () => {
+    const { port } = fakeHost()
+    // jsdom lays nothing out: a window 800 pixels high, and a session that ends 90 pixels above its
+    // bottom, over the shell's padding and its tab bar.
+    const window800 = Object.getOwnPropertyDescriptor(window, 'innerHeight')
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 800 })
+    const rects = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: Element
+    ) {
+      if (this.classList.contains('m-shell')) return DOMRect.fromRect({ x: 0, y: 0, width: 390, height: 800 })
+      return this.classList.contains('m-session')
+        ? DOMRect.fromRect({ x: 0, y: 100, width: 390, height: 610 })
+        : new DOMRect()
+    })
+    const root = document.documentElement
+    try {
+      await onTerminal(port)
+      const session = document.querySelector<HTMLElement>('.m-session')
+      expect(session?.style.getPropertyValue('--under-session')).toBe('90px')
+      expect(session).not.toHaveAttribute('data-keyboard')
+      // A keyboard that covers no more than what lies under the session covers none of it.
+      act(() => {
+        root.style.setProperty('--keyboard', '80px')
+      })
+      await act(async () => {
+        await Promise.resolve()
+      })
+      expect(session).not.toHaveAttribute('data-keyboard')
+      act(() => {
+        root.style.setProperty('--keyboard', '300px')
+      })
+      await waitFor(() => {
+        expect(session).toHaveAttribute('data-keyboard')
+      })
+      act(() => {
+        root.style.removeProperty('--keyboard')
+      })
+      await waitFor(() => {
+        expect(session).not.toHaveAttribute('data-keyboard')
+      })
+    } finally {
+      rects.mockRestore()
+      root.style.removeProperty('--keyboard')
+      if (window800 === undefined) Reflect.deleteProperty(window, 'innerHeight')
+      else Object.defineProperty(window, 'innerHeight', window800)
+    }
+  })
+
+  it('keeps its controls in keyboard order: the switch, the keys, the tray control and the program keyboard', async () => {
+    const { port, controls } = fakeHost()
+    const person = await onTerminal(port)
+    await waitFor(() => {
+      expect(screen.getAllByTestId('mobile-terminal-line')).toHaveLength(8)
+    })
+    // The tray is closed: its keys and the window's moves stand between the switch and the row when open.
+    const tray = screen.getByRole('button', { name: 'More keys and options' })
+    if (tray.getAttribute('aria-expanded') === 'true') await person.click(tray)
+    expect(screen.getByRole('button', { name: 'More keys and options' })).toHaveAttribute('aria-expanded', 'false')
+    /** The names of the controls Tab reaches from `start`, in order. */
+    const tabbing = async (start: HTMLElement): Promise<string[]> => {
+      start.focus()
+      const reached: string[] = []
+      for (let step = 0; step < 24; step += 1) {
+        await person.tab()
+        const focused = document.activeElement
+        reached.push(
+          focused?.tagName === 'TEXTAREA'
+            ? 'the program keyboard'
+            : (focused?.getAttribute('aria-label') ?? focused?.textContent ?? '')
+        )
+      }
+      return reached
+    }
+    const at = (reached: string[], name: string) => reached.indexOf(name)
+    // Watching: the switch, then the tray control. The keys wait for control, out of the way.
+    const watching = await tabbing(screen.getByRole('switch', { name: 'Take control' }))
+    expect(at(watching, 'More keys and options')).toBe(0)
+    expect(at(watching, 'Escape')).toBe(-1)
+    // Controlling: the switch, the keys, the tray control and the program's keyboard, which keeps
+    // Tab for the program: the focus stays in it.
+    await takeControl(person, controls)
+    const controlling = await tabbing(screen.getByRole('switch', { name: 'Take control' }))
+    expect(at(controlling, 'Escape')).toBe(0)
+    expect(at(controlling, 'More keys and options')).toBeGreaterThan(at(controlling, 'Escape'))
+    expect(at(controlling, 'the program keyboard')).toBeGreaterThan(at(controlling, 'More keys and options'))
+    expect(controlling.slice(at(controlling, 'the program keyboard'))).toEqual(
+      controlling.slice(at(controlling, 'the program keyboard')).map(() => 'the program keyboard')
+    )
+    expect(screen.queryByRole('button', { name: 'Send' })).toBeNull()
   })
 
   it('ends with the host words and attaches again when asked', async () => {
