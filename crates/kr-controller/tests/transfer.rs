@@ -1980,6 +1980,61 @@ async fn a_package_the_daemon_cannot_read_leaves_the_declaration_not_known_and_u
     );
 }
 
+/// A package whose catalogue's index the daemon cannot read is held back by the admissions in
+/// force, and no other package declares the path: the declaration is not known, which is a refusal
+/// of this attempt alone and is not retained, so the same action asked again once the index can be
+/// read binds. No snapshot is computed before the index is moved aside, so the admissions the bind
+/// meets are the ones made without it.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_index_the_daemon_cannot_read_leaves_the_declaration_not_known_and_unretained() {
+    use kr_protocol::transfer::InsertionMethod;
+
+    let temp = kr_ipc::testing::TempHost::create();
+    let _installed = declared_package::install(
+        &temp,
+        &kr_worker::broker::connectors::fixture::Shape::codex_backend_attaching(),
+    )
+    .await;
+    let catalogue = temp.environment().state_dir().join("catalogue");
+    let host = host_on(temp).await;
+    let mut control = client(&host).await;
+    let mut chunks = channel(&host).await;
+    let handle = published_through_the_daemon(&host, &mut control, &mut chunks, &pattern(64)).await;
+    let draft = a_draft_through_the_daemon(&host, &mut control).await;
+    let action = ActionId::new(kr_ipc::new_uuid());
+    let aside = declared_package::put_indexes_aside(&catalogue);
+
+    let unknown = bound_with(
+        &mut control,
+        &host,
+        action,
+        &draft,
+        &handle,
+        declared_contribution(&handle, InsertionMethod::TypedSubmission),
+    )
+    .await;
+    aside.restore();
+    let again = bound_with(
+        &mut control,
+        &host,
+        action,
+        &draft,
+        &handle,
+        declared_contribution(&handle, InsertionMethod::TypedSubmission),
+    )
+    .await;
+
+    assert_eq!(
+        (
+            unknown.as_ref().err().map(|error| error.code),
+            again.as_ref().err().map(|error| error.code),
+        ),
+        (Some(ErrorCode::ResourceUnavailable), None),
+        "{unknown:?} {again:?}"
+    );
+}
+
 /// Starts a daemon whose environment has the package of `first` installed and enabled, and the
 /// package of `second`, which names another package, beside it.
 #[cfg(unix)]

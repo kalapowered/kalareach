@@ -172,6 +172,35 @@ impl Aside {
     }
 }
 
+/// Every document of every index that a catalogue under `catalogue` holds, moved to a folder
+/// beside it, so that no index can be read; `restore` puts each back.
+///
+/// # Panics
+///
+/// Panics when the catalogue holds no index document or one cannot be moved.
+#[must_use]
+pub fn put_indexes_aside(catalogue: &Path) -> Aside {
+    let folder = catalogue.with_file_name("indexes-aside");
+    std::fs::create_dir_all(&folder).expect("a folder for the documents");
+    let mut moved = Vec::new();
+    for repository in
+        std::fs::read_dir(catalogue.join("repositories")).expect("the repositories directory")
+    {
+        let repository = repository.expect("a directory entry").path();
+        let Ok(documents) = std::fs::read_dir(repository.join("index")) else {
+            continue;
+        };
+        for document in documents {
+            let path = document.expect("a directory entry").path();
+            let aside = folder.join(format!("{}", moved.len()));
+            std::fs::rename(&path, &aside).expect("the document is moved aside");
+            moved.push((path, aside));
+        }
+    }
+    assert!(!moved.is_empty(), "the catalogue holds an index");
+    Aside { moved }
+}
+
 /// Moves aside the connector table of `plugin` that `catalogue` holds extracted next to its
 /// manifest.
 ///

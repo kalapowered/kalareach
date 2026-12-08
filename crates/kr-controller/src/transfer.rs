@@ -2381,7 +2381,8 @@ fn undeclared_path(method: kr_protocol::transfer::InsertionMethod) -> ProtocolEr
 /// - `Ok(false)` when no package declares it and each other package was read or left out for a
 ///   conflict, so that the caller refuses the path as undeclared;
 /// - `RESOURCE_UNAVAILABLE` when no package declares it and a package that was not left out for a
-///   conflict could not be read.
+///   conflict could not be read, or the snapshot holds a release back because the index that
+///   decides it cannot be read.
 ///
 /// # Errors
 ///
@@ -2426,6 +2427,10 @@ fn declaration_stands(
             }
             if unread {
                 Err(not_known("a package could not be read"))
+            } else if snapshot.is_partial() {
+                // A release the snapshot holds back may declare the path: the refusal would stand
+                // as the action's answer after the index reads again.
+                Err(not_known("the index of a catalogue could not be read"))
             } else {
                 Ok(false)
             }
