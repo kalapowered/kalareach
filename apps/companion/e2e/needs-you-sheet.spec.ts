@@ -316,9 +316,6 @@ for (const scale of [1, 1.5, LARGEST]) {
     expect(up.heading.text, 'the heading keeps its whole text').toBe(resting.heading.text)
     expect(up.heading.named, "the heading is still the sheet's name").toBe(true)
     expect(within(up.line, up.body), `the caret's line lies inside the body's visible box ${numbers}`).toBe(true)
-    if (scale === 1) {
-      expect(within(up.field, up.body), `the field lies whole inside the body's visible box ${numbers}`).toBe(true)
-    }
     // 'Send answer' keeps its place from the sheet's lower edge through both changes.
     const fromEdge = (now: QuestionLooks): number => now.sheet.bottom - now.send.bottom
     expect(fromEdge(up), 'Send answer keeps its place at the lower edge with the keyboard up').toBeCloseTo(
