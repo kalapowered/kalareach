@@ -134,9 +134,8 @@ crates/kr-ipc/src/paths.rs | create_new_through_temporary | Io | 2 | own | own |
 crates/kr-ipc/src/paths.rs | create_owner_only_file | Io | 2 | own | own | - | agrees
 crates/kr-ipc/src/paths.rs | create_private_directory | Io | 4 | own | own | - | agrees
 crates/kr-ipc/src/paths.rs | create_private_tree | Io | 2 | own | own | - | agrees
-crates/kr-ipc/src/paths.rs | default_runtime_root | IdentityUnavailable | 1 | own | own | - | agrees
-crates/kr-ipc/src/paths.rs | default_state_root | IdentityUnavailable | 1 | own | own | - | agrees
-crates/kr-ipc/src/paths.rs | home_directory | IdentityUnavailable | 1 | own | own | - | agrees
+crates/kr-ipc/src/paths.rs | home_in | IdentityUnavailable | 1 | own | own | - | agrees
+crates/kr-ipc/src/paths.rs | local_profile | IdentityUnavailable | 1 | own | own | - | agrees
 crates/kr-ipc/src/paths.rs | make_by_mode | Io | 1 | own | own | - | agrees
 crates/kr-ipc/src/paths.rs | make_in_directory_access | Io | 1 | own | own | - | agrees
 crates/kr-ipc/src/paths.rs | read_environment_id | IdentityUnavailable | 2 | own | own | - | agrees
