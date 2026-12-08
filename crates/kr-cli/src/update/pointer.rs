@@ -815,11 +815,15 @@ mod tests {
             })
         };
 
-        let one = get("/d").expect("one redirect is followed");
+        let one = get("/d");
+        assert!(one.is_ok(), "one redirect is followed: {one:?}");
+        let one = one.expect("checked above");
         assert!(one.status().is_success(), "{}", one.status());
         assert_eq!(standin.requests(), ["/d", "/c"]);
 
-        let two = get("/a").expect_err("a second redirect is refused");
+        let two = get("/a");
+        assert!(two.is_err(), "a second redirect is refused");
+        let two = two.expect_err("checked above");
         assert!(two.is_redirect(), "{two}");
         assert_eq!(
             standin.requests(),
@@ -827,7 +831,9 @@ mod tests {
             "the address of the second redirect was never asked for"
         );
 
-        let plain = get("/x").expect_err("a redirect to http is refused");
+        let plain = get("/x");
+        assert!(plain.is_err(), "a redirect to http is refused");
+        let plain = plain.expect_err("checked above");
         assert!(plain.is_redirect(), "{plain}");
         assert_eq!(standin.requests().len(), 5, "and nothing was asked for");
     }
