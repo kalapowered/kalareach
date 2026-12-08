@@ -4176,28 +4176,42 @@ fn no_status_command_that_makes_the_identity_runs_before_a_yes() {
     let world = World::new();
     let mut host = world.with_everything();
     host.environment = Environment::Absent;
-    // Every status command of the steps, the terminal's among them.
-    let stand = Stand::new(Answers::Always(false)).with_terminal("terminal");
-    let results = execute(&host, &skipping(&["pair"]), &stand, &mut Record::default());
-    let asked_for_state = stand.calls().iter().any(|call| {
-        matches!(
-            call,
-            Call::StartupShow | Call::SkillStatus(_) | Call::ProfileStatus | Call::AccountShow
-        )
-    });
-    assert!(
-        !asked_for_state,
-        "{:?}",
-        stand.calls().iter().map(Call::retry).collect::<Vec<_>>()
-    );
-    // The account step, with no identity and no start in this run, runs no command, starts no
-    // sign-in and says why.
-    assert!(
-        matches!(outcome(&results, Step::Account), Outcome::Blocked(_)),
-        "{:?}",
-        outcome(&results, Step::Account)
-    );
-    assert!(!stand.sign_in_started());
+    // Every status command of the steps, the terminal's and the start step's power reading among
+    // them, in three runs: the start step declined, the start step skipped, and the start step
+    // declined where an earlier run recorded the start as done.
+    let mut old_start = Record::default();
+    old_start.note(Step::Start, &Outcome::Done);
+    for (name, plan, mut record) in [
+        ("declined", skipping(&["pair"]), Record::default()),
+        ("skipped", skipping(&["pair", "start"]), Record::default()),
+        ("an old record", skipping(&["pair"]), old_start),
+    ] {
+        let stand = Stand::new(Answers::Always(false)).with_terminal("terminal");
+        let results = execute(&host, &plan, &stand, &mut record);
+        let asked_for_state = stand.calls().iter().any(|call| {
+            matches!(
+                call,
+                Call::StartupShow
+                    | Call::SkillStatus(_)
+                    | Call::ProfileStatus
+                    | Call::AccountShow
+                    | Call::PowerShow
+            )
+        });
+        assert!(
+            !asked_for_state,
+            "{name}: {:?}",
+            stand.calls().iter().map(Call::retry).collect::<Vec<_>>()
+        );
+        // The account step, with no identity and no start in this run, runs no command, starts no
+        // sign-in and says why.
+        assert!(
+            matches!(outcome(&results, Step::Account), Outcome::Blocked(_)),
+            "{name}: {:?}",
+            outcome(&results, Step::Account)
+        );
+        assert!(!stand.sign_in_started(), "{name}");
+    }
     // Under `--yes` the terminal step is declined, with words, and reads nothing.
     let stand = Stand::new(Answers::Always(true)).with_terminal("terminal");
     let results = run_yes(&host, &stand);

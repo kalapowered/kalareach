@@ -10,7 +10,7 @@ use std::path::Path;
 use kr_client::shown::Shown;
 
 use super::plan::{Outcome, Plan, Step};
-use super::steps::{Call, Host, Surface, goes_ahead};
+use super::steps::{Call, Environment, Host, Surface, goes_ahead};
 
 /// What setup reads of the machine and the way the person is connected to it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,7 +129,9 @@ fn pmset_batt() -> Option<String> {
 
 /// Starts the host's daemon with no session, where none answers yet.
 pub(super) fn start_daemon(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
-    if surface.invoke(&Call::PowerShow).ok {
+    // The read makes the host's identity where none is recorded, before the question below: with
+    // no identity no daemon has run, so nothing is read.
+    if !matches!(host.environment, Environment::Absent) && surface.invoke(&Call::PowerShow).ok {
         surface.say(&Shown::said("   the host's daemon already answers"));
         return Outcome::AlreadyDone;
     }
