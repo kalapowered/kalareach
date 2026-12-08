@@ -129,6 +129,8 @@ fn a_release_tree(parent: &Path) -> PathBuf {
     std::fs::create_dir_all(tree.join("share")).expect("share");
     std::fs::write(tree.join("bin/kr"), b"\x7fELF an ordinary program").expect("a program");
     std::fs::write(tree.join("share/LICENSE"), "A licence.\n").expect("a licence");
+    std::fs::write(tree.join("share/THIRD-PARTY-NOTICES.txt"), "The notices.\n")
+        .expect("the notices");
     std::fs::write(tree.join("share/update-root.json"), "{}\n").expect("a root");
     list_files(&tree, &[]);
     tree
