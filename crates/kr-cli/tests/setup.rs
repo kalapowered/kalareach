@@ -2422,8 +2422,8 @@ fn the_pairing_runs_attached_and_setup_reads_how_it_ended() {
         .expect("a pause");
     let attached = events
         .iter()
-        .position(|event| matches!(event, Event::Attached(_)))
-        .expect("an attach");
+        .position(|event| matches!(event, Event::Attached(Call::Pair)))
+        .expect("the pairing is attached");
     assert!(
         said("https://reach.kala.to/tester") < paused,
         "the phone links show before the wait"
