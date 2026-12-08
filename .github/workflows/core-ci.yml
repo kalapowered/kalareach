@@ -4560,6 +4560,13 @@ jobs:
   # failed, was cancelled by its limit or was skipped. A run that is cancelled has no verdict to
   # read, and a manual run started with the macOS jobs turned off has no macOS leg of either job.
   # A shard that was run again has an artifact for each attempt and the check reads the highest.
+  #
+  # Both legs run on the Linux runner. `matrix.os` names the system whose shards a leg reads and
+  # gives the leg its name; the records come from the run's artifacts, which any runner downloads,
+  # and the whole list is made on Linux for both systems. A leg on macOS would wait for a macOS
+  # runner after the last macOS shard had ended, behind the gate's other macOS jobs. A case that
+  # only one system defines is then lost or foreign for the other system's records, and fails the
+  # check: define the case on both systems and skip it at run time.
   companion-e2e-check:
     name: companion-e2e-check
     needs: companion-e2e
@@ -4568,7 +4575,7 @@ jobs:
       fail-fast: false
       matrix:
         os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && !inputs.macos && '["ubuntu-24.04"]' || '["ubuntu-24.04", "macos-15"]') }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - name: Check out
@@ -4598,8 +4605,9 @@ jobs:
           path: shards
 
       # Every case of the browser tests with the configuration's two projects, as the shards had
-      # them, on this system. A list runs none and serves nothing, but the configuration reads the
-      # two ports of the servers that a run starts, and any value stands for them here.
+      # them, made on this Linux runner for the shards of either system. A list runs none and serves
+      # nothing, but the configuration reads the two ports of the servers that a run starts, and any
+      # value stands for them here.
       - name: Make the whole list of the browser tests
         if: ${{ !cancelled() }}
         env:
