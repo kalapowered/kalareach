@@ -272,6 +272,11 @@ const WRITE_ROOM: Duration = Duration::from_millis(20);
 #[cfg(feature = "testing")]
 const NO_WATCHDOG_VARIABLE: &str = "KR_TEST_HOOK_NO_WATCHDOG";
 
+/// The variable that makes a build with the `testing` feature panic at the start of the work, so
+/// that a case can show what the agent gets from a panic. No other build reads it.
+#[cfg(feature = "testing")]
+const PANIC_VARIABLE: &str = "KR_TEST_HOOK_PANIC";
+
 /// Starts the deadline, does the work, and hands the one answer to the thread that writes it.
 ///
 /// Three threads end the command. The thread of the deadline ends the process at the deadline and
@@ -379,6 +384,12 @@ fn named_on_the_command_line() -> Option<HookAgent> {
 /// What the command does, in order, ending at the first step that has nothing to do. Every step that
 /// fails ends the work and nothing else: the answer is the caller's.
 fn work(entry: Entry, deadline: Instant) {
+    // A build with the `testing` feature panics here when a case asks for it.
+    #[cfg(feature = "testing")]
+    assert!(
+        std::env::var_os(PANIC_VARIABLE).is_none(),
+        "a panic that a case asked for"
+    );
     // Outside a session there is nothing to tell and nothing to open: this is what every tool call
     // of an agent pays on a computer where no session is running.
     let Some(session) = crate::resolve::current_session() else {
