@@ -1788,12 +1788,15 @@ impl DeliveryModule {
     ///
     /// Three short steps, none inside another: the delivery's own row says what it is for, the
     /// attention store says whether that wait still stands as the same occurrence and is still
-    /// routed to the owner's phones, and the session's limits count the push. The store is asked
-    /// outside the producer's lock, so no lock is held across the two. A row that says a signal
-    /// caused the delivery and cannot be read is a push that does not leave. The count is made for
-    /// every push that has not left yet, whatever its attempt's number, so a push that comes back
-    /// after a failed attempt, or after a settlement that was not written, meets the same limit; a
-    /// push whose gateway holds it already is read, never counted, and does not come here.
+    /// routed to the owner's phones, and the limits of the session and this phone count the push.
+    /// The store is asked outside the producer's lock, so no lock is held across the two. A row that
+    /// says a signal caused the delivery and cannot be read is a push that does not leave. The
+    /// claim is made for every push that has not left yet, whatever its attempt's number, against
+    /// the slots of the other notifications of the pair alone, and a claim that is allowed moves the
+    /// push's own slot: a push that comes back after a failed attempt, or after a settlement that
+    /// was not written, meets the other pushes' count again and never its own, and a push that
+    /// comes back after its slot's window is a new push in all but name. A push whose gateway holds
+    /// it already is read, never counted, and does not come here.
     ///
     /// The wait is asked about once more, directly before the send, by [`Self::signal_still_stands`]:
     /// the renewal of the credential and the placement of the detail wait in between. What is left
@@ -1832,13 +1835,20 @@ impl DeliveryModule {
             return Ok(Leave::No);
         }
         let counted = self.with(|producer| {
-            Ok(producer.count_signal_push(push.session, push.class, clock.steady_ms()))
+            Ok(producer.count_signal_push(
+                push.session,
+                &delivery.destination_id,
+                delivery.notification_id,
+                push.class,
+                clock.steady_ms(),
+            ))
         })?;
         if !counted {
             self.settle(
                 delivery,
                 DeliveryState::Cancelled,
-                "the session has pushed as often as the limits for an agent's signals allow",
+                "the session has pushed as often as the limits for an agent's signals allow it \
+                 to push this phone",
                 now_ms,
             )?;
             return Ok(Leave::No);

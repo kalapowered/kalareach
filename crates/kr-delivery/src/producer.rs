@@ -923,16 +923,16 @@ pub struct Producer {
     preview_key: kr_crypto::keys::NotificationPreviewKeyPair,
     mailbox_key: kr_crypto::keys::StoredEnvelopeKeyPair,
     collapse_secret: [u8; 32],
-    /// What each session has cost a phone in pushes for agents' signals, counted as a push leaves
-    /// ([`Producer::count_signal_push`]). It is kept in memory, so a restart of the host starts
-    /// the counts again: see [`crate::signal_limits`].
+    /// What each session has cost each phone in pushes for agents' signals, counted as a push
+    /// leaves ([`Producer::count_signal_push`]). It is kept in memory, so a restart of the host
+    /// starts the counts again: see [`crate::signal_limits`].
     limits: crate::signal_limits::SignalLimits,
     /// The reading of the process's steady clock that the pass being made tests the limits at.
     steady_ms: u64,
-    /// The pushes of each session that the pass being made has produced and that have not left,
-    /// counted beside those that have when a wait is tested against its session's cap. A pass starts
-    /// with none.
-    waiting: std::collections::BTreeMap<SessionId, crate::signal_limits::Waiting>,
+    /// The pushes of each session to each phone that the pass being made has produced and that have
+    /// not left, counted beside those that have when a wait is tested against its cap. A pass
+    /// starts with none.
+    waiting: std::collections::BTreeMap<(SessionId, DestinationId), crate::signal_limits::Waiting>,
 }
 
 /// How many unproduced events one page of recovery reads.
@@ -1017,16 +1017,21 @@ impl Producer {
         self.waiting.clear();
     }
 
-    /// Counts one push of an agent's signal against its session's limits, as it leaves, at
-    /// `steady_ms` of the process's steady clock. Returns false, and counts nothing, when the
-    /// session has already pushed as often as the limits allow.
+    /// Counts one claim of the push `notification_id` of an agent's signal against the limits of its
+    /// session and `destination`, as it leaves, at `steady_ms` of the process's steady clock. The
+    /// push's own earlier claims do not count against it, and the claim moves the push's one slot.
+    /// Returns false, and counts nothing, when the session has already pushed this phone as often as
+    /// the limits allow, other pushes counted.
     pub fn count_signal_push(
         &mut self,
         session: SessionId,
+        destination: &DestinationId,
+        notification_id: NotificationId,
         class: crate::signal_limits::Class,
         steady_ms: u64,
     ) -> bool {
-        self.limits.admit(session, class, steady_ms)
+        self.limits
+            .admit(session, destination, notification_id, class, steady_ms)
     }
 
     /// Takes every announcement one attention store is offering, and settles them afterwards.
@@ -1613,15 +1618,23 @@ impl Producer {
             .map(kr_cbor::to_canonical_vec)
             .transpose()?;
         if let Some(push) = &notice.signal {
-            // A wait over its session's cap is tested before the phone's half is touched, and the
-            // pushes of the session that this pass has produced count beside those that have left:
-            // a session that raises more waits than its cap allows spends none of the half for the
-            // rest, and every other session's waits find it.
-            let waiting = self.waiting.get(&push.session).copied().unwrap_or_default();
-            if !self
-                .limits
-                .allows(push.session, push.class, self.steady_ms, waiting)
-            {
+            // A wait over the cap of its session and this phone is tested before the phone's half
+            // is touched, and the pushes of the session to this phone that the pass has produced
+            // count beside those that have left: a session that raises more waits than its cap
+            // allows spends none of the half for the rest, and every other session's waits find it.
+            // Each phone has its own count, so a second phone gets the push of every wait.
+            let waiting = self
+                .waiting
+                .get(&(push.session, destination.id.clone()))
+                .copied()
+                .unwrap_or_default();
+            if !self.limits.allows(
+                push.session,
+                &destination.id,
+                push.class,
+                self.steady_ms,
+                waiting,
+            ) {
                 return Ok(Some((
                     DeliveryRecord {
                         notification_id,
@@ -1638,9 +1651,9 @@ impl Producer {
                         attempts: 0,
                         suppression: None,
                         detail: Some(
-                            "the session has already pushed, or has pushes on their way, as often \
-                             as the limits for an agent's signals allow, so nothing was sent and \
-                             none of the phone's allowance was used"
+                            "the session has already pushed this phone, or has pushes on their way \
+                             to it, as often as the limits for an agent's signals allow, so nothing \
+                             was sent and none of the phone's allowance was used"
                                 .to_owned(),
                         ),
                         dispatched: false,
@@ -1659,7 +1672,10 @@ impl Producer {
         if let (Some(push), Admission::Send | Admission::OpenUpdate { .. }) =
             (&notice.signal, &decision)
         {
-            let waiting = self.waiting.entry(push.session).or_default();
+            let waiting = self
+                .waiting
+                .entry((push.session, destination.id.clone()))
+                .or_default();
             waiting.pushes += 1;
             waiting.done += usize::from(push.class == crate::signal_limits::Class::Done);
         }
@@ -4611,6 +4627,96 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The cap is each phone's: where an owner has four phones, every phone is made a push of each
+    /// wait up to the cap, and the wait past it is collapsed for every phone, none for the fourth
+    /// alone. A later pass finds a phone's window full of pushes that have left and tests it apart
+    /// from the other phones'.
+    #[test]
+    fn each_phone_of_an_owner_has_the_cap_of_its_own() {
+        let mut producer = producer();
+        let phones: Vec<DestinationRecord> = ["phone-a", "phone-b", "phone-c", "phone-d"]
+            .iter()
+            .map(|name| push_destination(name, true))
+            .collect();
+        for phone in &phones {
+            producer
+                .journal_mut()
+                .configure_destination(phone)
+                .expect("a destination");
+        }
+        let mut attention = store();
+        let waits = crate::signal_limits::SHORT_LIMIT + 1;
+        for number in 1..=waits {
+            raise_agent_waiting_from(
+                &mut attention,
+                session(1),
+                u64::try_from(number).expect("a small number"),
+                NOON,
+                &format!("{number:02x}"),
+            );
+        }
+        let view = PrivacyView {
+            generation: 0,
+            private: false,
+        };
+        let taken = take(
+            &mut producer,
+            &mut attention,
+            &Everything(BTreeSet::new()),
+            view,
+        );
+        assert_eq!(taken.taken, waits);
+        producer
+            .finish_pending(&phones, &Everything(BTreeSet::new()), 1_000)
+            .expect("a production pass");
+        let counted = pushes_and_collapses_of(&producer);
+        assert_eq!(
+            counted[&session(1)],
+            (
+                crate::signal_limits::SHORT_LIMIT * phones.len(),
+                phones.len()
+            ),
+            "each phone has the pushes up to the cap and one collapsed wait past it"
+        );
+
+        // A later pass finds the first phone's window full of pushes that have left, and the
+        // others' empty: the wait is collapsed for the first phone alone.
+        for number in 1..=u8::try_from(crate::signal_limits::SHORT_LIMIT).expect("a small limit") {
+            assert!(
+                producer.count_signal_push(
+                    session(1),
+                    &phones[0].id,
+                    NotificationId::new(Uuid::from_bytes([number; 16])),
+                    crate::signal_limits::Class::Waiting,
+                    5_000,
+                ),
+                "push {number} of the first phone leaves"
+            );
+        }
+        producer.observe_steady(5_000);
+        raise_agent_waiting_from(&mut attention, session(1), 10, NOON, "0a");
+        let taken = take(
+            &mut producer,
+            &mut attention,
+            &Everything(BTreeSet::new()),
+            view,
+        );
+        assert_eq!(taken.taken, 1);
+        producer
+            .finish_pending(&phones, &Everything(BTreeSet::new()), 1_000)
+            .expect("a production pass");
+        let counted = pushes_and_collapses_of(&producer);
+        assert_eq!(
+            counted[&session(1)],
+            (
+                crate::signal_limits::SHORT_LIMIT * phones.len() + phones.len() - 1,
+                phones.len() + 1
+            ),
+            "the later wait is a push for the three phones whose windows are empty, and collapsed \
+             for the one whose window is full"
+        );
     }
 
     /// In privacy mode the delivery's row records that a signal caused it, with the item, the
