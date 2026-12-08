@@ -221,38 +221,76 @@ fn a_shipped_program_holds_none_of_the_launchd_refusal() {
     the_agent_hook_seams_are_in_the_suites_kr_only(&held, &shipped);
 }
 
+/// The system a program is built for, read from the first bytes of the file, which no list of the
+/// system that runs the test can replace.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum System {
+    Linux,
+    Mac,
+}
+
+/// The system of the program at `path`: an ELF file is Linux's, a Mach-O file (thin or universal)
+/// is macOS's. Any other format fails the test, since a search that cannot tell where a program's
+/// code is compiled cannot say what it should find.
+fn system_of(path: &str) -> System {
+    use std::io::Read as _;
+
+    let mut magic = [0_u8; 4];
+    std::fs::File::open(path)
+        .and_then(|mut file| file.read_exact(&mut magic))
+        .unwrap_or_else(|error| panic!("{path} cannot be read: {error}"));
+    match magic {
+        [0x7f, b'E', b'L', b'F'] => System::Linux,
+        [0xcf | 0xce, 0xfa, 0xed, 0xfe]
+        | [0xfe, 0xed, 0xfa, 0xce | 0xcf]
+        | [0xca, 0xfe, 0xba, 0xbe] => System::Mac,
+        other => panic!("{path} is a program of a format this test does not know: {other:02x?}"),
+    }
+}
+
 /// The three inputs that a test build of `kr` takes from its environment for the start at login and
 /// at boot: the folder at which the check of who can write a unit's program stops, the login
 /// manager's folder, and the number of the account that the root refusal reads. Each would be a way
-/// around a safety check in a program a person runs. The test build of `kr` holds all three names,
-/// so that a search which finds nothing is not one that cannot find; no shipped program holds one.
+/// around a safety check in a program a person runs. The test build of `kr` holds each name where
+/// the code that reads it is compiled for the program's system, so that a search which finds
+/// nothing is not one that cannot find; no shipped program of any system holds one.
+///
+/// The check of who can write a unit is called on Linux alone, and the login manager's folder is
+/// read by the lingering command, which only Linux runs: a macOS program drops both. The account's
+/// number is read on both systems.
 fn the_login_start_seams_are_in_the_suites_kr_only(held: &[String], shipped: &[String]) {
     let needles = [
         (
             "the variable that stops the writers' check",
             "KR_TESTING_WRITERS_TOP",
+            &[System::Linux][..],
         ),
         (
             "the variable that names the login manager's folder",
             "KR_TESTING_LOGIN_FOLDER",
+            &[System::Linux][..],
         ),
         (
             "the variable that sets the account's number",
             "KR_TESTING_ACCOUNT_NUMBER",
+            &[System::Linux, System::Mac][..],
         ),
     ];
     for program in held {
         if is_named_kr(program) {
-            for (what, needle) in needles {
-                assert!(
-                    holds(program, needle),
-                    "{program} is built with the feature and does not hold {what}"
-                );
+            let system = system_of(program);
+            for (what, needle, compiled_for) in needles {
+                if compiled_for.contains(&system) {
+                    assert!(
+                        holds(program, needle),
+                        "{program} is built with the feature for {system:?} and does not hold {what}"
+                    );
+                }
             }
         }
     }
     for program in shipped {
-        for (what, needle) in needles {
+        for (what, needle, _) in needles {
             assert!(
                 !holds(program, needle),
                 "{program} is a shipped program and holds {what}"
