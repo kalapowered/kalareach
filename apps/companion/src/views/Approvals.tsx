@@ -189,9 +189,18 @@ const MARK_TONE: Record<Mark, 'default' | 'primary' | 'quiet'> = {
 }
 
 /**
+ * What a person reading the text cannot be shown as it stands: the replacement character that stands
+ * for bytes that could not be read, the format characters (the direction controls and marks, the
+ * zero-width characters and the rest of the class), which are not drawn or change the order of the
+ * characters about them, and the C1 controls.
+ */
+const NOT_SHOWN_AS_SENT = /[�\p{Cf}\u0080-\u009F]/u
+
+/**
  * The request the agent sent, as text a person can read, how much of it is not shown, and whether
- * what is shown is all of it: bytes that cannot be read, bytes that were replaced as they were read,
- * and a cut each leave something of what the agent sent unseen.
+ * what is shown is all of it, as it was sent: bytes that cannot be read, characters that are not drawn
+ * or that change what is drawn beside them, and a cut each leave something of what the agent sent
+ * unseen or read otherwise.
  */
 function sourceText(encoded: string): {
   readonly text: string
@@ -206,7 +215,7 @@ function sourceText(encoded: string): {
   }
   return text.length > SHOWN_SOURCE_CHARS
     ? { text: text.slice(0, SHOWN_SOURCE_CHARS), more: text.length - SHOWN_SOURCE_CHARS, whole: false }
-    : { text, more: 0, whole: !text.includes('�') }
+    : { text, more: 0, whole: !NOT_SHOWN_AS_SENT.test(text) }
 }
 
 /**

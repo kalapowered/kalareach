@@ -291,6 +291,18 @@ describe('the answers of an approval on the phone', () => {
       scene: { source: bytesToBase64Url(new Uint8Array([0x61, 0xff, 0x62])) }
     },
     {
+      name: 'the source holds a right-to-left override inside a command',
+      scene: { source: bytesToBase64Url(new TextEncoder().encode('{"command":"ls ‮gpj.txt"}')) }
+    },
+    {
+      name: 'the source holds a zero-width space',
+      scene: { source: bytesToBase64Url(new TextEncoder().encode('{"command":"rm​ -rf build"}')) }
+    },
+    {
+      name: 'the source holds a C1 control character',
+      scene: { source: bytesToBase64Url(new TextEncoder().encode('{"command":"ls\u0085build"}')) }
+    },
+    {
       name: 'the request cannot be answered here',
       scene: { unanswerable: true }
     }
