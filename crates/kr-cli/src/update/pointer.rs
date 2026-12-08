@@ -861,13 +861,13 @@ mod tests {
     /// `KR_TESTER_POINTER_CUT` as well, in the build environment that makes it, and runs this case
     /// (`cargo test -p kr-cli --lib the_address_this_build_holds`): with the switch set, the case
     /// fails for an address that is absent or makes no place to read from. Without the switch the
-    /// case stands down with a notice.
+    /// case returns early and says so on a line that the report reads as a skip.
     #[test]
     fn the_address_this_build_holds_makes_a_place_to_read_from() {
         if option_env!("KR_TESTER_POINTER_CUT").is_none() && BUILT_IN_ADDRESS.is_none() {
             println!(
-                "stood down the_address_this_build_holds_makes_a_place_to_read_from: this is not \
-                 a tester cut (KR_TESTER_POINTER_CUT is not set)"
+                "the_address_this_build_holds_makes_a_place_to_read_from: skipped, because this \
+                 is not a tester cut (KR_TESTER_POINTER_CUT is not set)"
             );
             return;
         }
