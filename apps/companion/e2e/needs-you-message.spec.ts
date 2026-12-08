@@ -9,6 +9,8 @@
  * is first brought into view by scrolling the box that holds it, as a finger or the focus does.
  */
 
+import { Buffer } from 'node:buffer'
+
 import { expect, test, type Locator, type Page } from '@playwright/test'
 
 import { PRESENTATION_DEADLINE } from './bounds'
@@ -518,8 +520,12 @@ const SESSION_SCREENS = [
   { surface: 'ios', screen: SCREENS[1], scale: LARGEST, text: 'the largest text' }
 ] as const
 
-/** Opens the session on the phone with its terminal showing, and waits until the page holds still. */
-async function openSessionTerminal(
+/**
+ * Opens the session on the phone with its conversation showing, the field and Send under it, and waits
+ * until the page holds still. The terminal view draws its dock in the composer's place: it has no field
+ * and no Send, so a prompt too long to send cannot be written there.
+ */
+async function openSessionConversation(
   page: Page,
   surface: 'ios' | 'android',
   screen: { readonly width: number; readonly height: number },
@@ -529,8 +535,6 @@ async function openSessionTerminal(
   await page.setViewportSize(screen)
   await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
   await expect(page.getByLabel('Message this session')).toBeVisible()
-  await page.getByRole('tab', { name: 'Terminal' }).click()
-  await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
   // The elements whose rectangles are read are named for the reading.
   await page.getByRole('button', { name: 'Send', exact: true }).evaluate((send) => {
     send.setAttribute('data-watch', 'send')
@@ -564,14 +568,12 @@ function gridsTold(page: Page): Promise<string[]> {
 }
 
 for (const place of SESSION_SCREENS) {
-  test(`the session keeps its layout while a message comes, stands and goes, and the message rests above the composer, on ${place.surface} at ${String(place.screen.width)} by ${String(place.screen.height)} with ${place.text}`, async ({
+  test(`the conversation keeps its layout while a message comes, stands and goes, and the message rests above the composer, on ${place.surface} at ${String(place.screen.width)} by ${String(place.screen.height)} with ${place.text}`, async ({
     page
   }) => {
-    await openSessionTerminal(page, place.surface, place.screen, place.scale)
-    const before = await gridsTold(page)
-    expect(before.length, 'the terminal told the host its size once it was shown').toBeGreaterThan(0)
+    await openSessionConversation(page, place.surface, place.screen, place.scale)
     await fillTooLong(page)
-    // The composer scrolls under the terminal where it holds more than its room (a long prompt, a large
+    // The composer scrolls under the conversation where it holds more than its room (a long prompt, a large
     // text), and a press on a control that it clips scrolls it to the control. Send is brought into view
     // before the reading starts, so that what is read is the message's way and not the press's scroll.
     await page.getByRole('button', { name: 'Send', exact: true }).scrollIntoViewIfNeeded()
@@ -597,7 +599,7 @@ for (const place of SESSION_SCREENS) {
       for (const control of Array.from(composer.querySelectorAll<HTMLElement>('button, textarea, input'))) {
         const box = control.getBoundingClientRect()
         if (box.width === 0 && box.height === 0) continue
-        // A composer that scrolls (under the terminal, at a large text) clips what lies outside its own
+        // A composer that scrolls (under the conversation, at a large text) clips what lies outside its own
         // box, and a person reaches that by scrolling it: only a control whose centre is drawn is read.
         const x = box.left + box.width / 2
         const y = box.top + box.height / 2
@@ -614,8 +616,102 @@ for (const place of SESSION_SCREENS) {
     await expect(over, 'the message is gone').toHaveCount(0, { timeout: 10_000 })
     const way = await watchedWay(page)
     expect(way.frames, 'frames read over the way in, the rest and the way out').toBeGreaterThan(60)
-    expect(way.moved, 'the composer, Send and the terminal keep their rectangles').toEqual([])
+    expect(way.moved, 'the composer, Send and the conversation keep their rectangles').toEqual([])
     expect(way.worst, "the message's foot against the top of the composer, at its worst, in pixels").toBeLessThanOrEqual(0.5)
+  })
+}
+
+/** What a phone paired with a host may do: see the session, send files and prompts, and type into the terminal. */
+const PAIRED_RIGHTS = ['session.view', 'files.upload', 'agent.prompt', 'terminal.input'] as const
+
+// The terminal view has no field and no Send, so a prompt too long to send raises no message there. A
+// message arises on it from the host: a file that the phone sent while the conversation showed ends its
+// way to the draft once the person has turned to the terminal. The terminal tells the host its size, and
+// a new size would reflow the program's screen: the message that stands over the terminal tells it none.
+for (const place of SESSION_SCREENS) {
+  test(`the terminal view keeps its layout while a message from the host comes, stands and goes, and the message rests above the dock, on ${place.surface} at ${String(place.screen.width)} by ${String(place.screen.height)} with ${place.text}`, async ({
+    page
+  }) => {
+    await withSystemTextScale(page, place.scale)
+    await page.setViewportSize(place.screen)
+    await page.goto(`/harness.html?surface=${place.surface}`)
+    await expect(page.locator('.m-shell')).toBeVisible()
+    await page.evaluate((rights) => {
+      window.krTestHost?.reachAsPhone({ rights: [...rights] })
+    }, PAIRED_RIGHTS)
+    await page.getByRole('button', { name: /^Sessions/ }).click()
+    await page.getByRole('button', { name: /Session 1/ }).click()
+    // A file is picked on the conversation and waits on the host.
+    await page.getByRole('button', { name: 'Attach a photo or file' }).click()
+    await expect(page.getByRole('group', { name: 'Add an attachment' })).toBeVisible()
+    await page.locator('input[type="file"][accept="*/*"]').setInputFiles({
+      name: 'notes.png',
+      mimeType: 'image/png',
+      buffer: Buffer.from('a picked file')
+    })
+    await expect(page.getByTestId('upload-line')).toBeVisible()
+    const key = await page.evaluate(async () => {
+      for (let waited = 0; waited < 5000; waited += 20) {
+        const started = window.krTestHost?.pairedUploads.started[0]?.key
+        if (started !== undefined) return started
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      throw new Error('the upload was not started')
+    })
+    await expect(page.getByRole('dialog'), 'the sheet that the pick came from has left').toHaveCount(0)
+    await page.getByRole('tab', { name: 'Terminal' }).click()
+    await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
+    await settle(page)
+    const before = await gridsTold(page)
+    expect(before.length, 'the terminal told the host its size once it was shown').toBeGreaterThan(0)
+    // The motion is made slow, so that the page is read on many frames of the way in and of the way out.
+    await page.addStyleTag({ content: '.m-shell > .toast { transition-duration: 4s !important; }' })
+    // The terminal's own place, the composer's place under it and the dock in that place: each is found
+    // before the watch starts, since a selector that matches nothing reads as one value all through it.
+    const watched = ['.m-session > .m-composer', '.m-session > .m-pane', '.m-session > .m-composer .ms-dock']
+    for (const selector of watched) {
+      await expect(page.locator(selector), `the watched element ${selector} is drawn once`).toHaveCount(1)
+    }
+    await watchWay(page, '.m-session > .m-composer', watched)
+    // The host ends the file's way to the draft: the message comes over the terminal view.
+    await page.evaluate((id) => {
+      window.krTestHost?.pairedUploads.finish(id)
+    }, key)
+    const over = page.locator('.m-shell > .toast')
+    await expect(over, 'the message stands over the session').toContainText('notes.png')
+    await atRest(page)
+    // The pointer is on its words, so that it stands until the case sends it away.
+    const words = await over.locator('.toast-text').boundingBox()
+    if (words === null) throw new Error('the message has no words drawn')
+    await page.mouse.move(words.x + words.width / 2, words.y + words.height / 2)
+
+    // At rest it lies above the dock, and no control of the dock has the message at its centre.
+    const rest = await page.evaluate(() => {
+      const toast = document.querySelector('.m-shell > .toast')
+      const dock = document.querySelector('.m-session > .m-composer')
+      if (toast === null || dock === null) throw new Error('the message or the dock is not drawn')
+      const covered: string[] = []
+      const inside = dock.getBoundingClientRect()
+      for (const control of Array.from(dock.querySelectorAll<HTMLElement>('button, textarea, input'))) {
+        const box = control.getBoundingClientRect()
+        if (box.width === 0 && box.height === 0) continue
+        const x = box.left + box.width / 2
+        const y = box.top + box.height / 2
+        if (y < inside.top || y > inside.bottom) continue
+        const at = document.elementFromPoint(x, y)
+        if (at !== null && toast.contains(at)) covered.push(control.getAttribute('aria-label') ?? control.textContent ?? control.tagName)
+      }
+      return { gap: dock.getBoundingClientRect().top - toast.getBoundingClientRect().bottom, covered }
+    })
+    expect(rest.gap, 'the message rests above the dock, in pixels').toBeGreaterThanOrEqual(-0.5)
+    expect(rest.covered, 'controls of the dock with the message at their centre').toEqual([])
+
+    await over.getByRole('button', { name: 'Dismiss' }).click()
+    await expect(over, 'the message is gone').toHaveCount(0, { timeout: 10_000 })
+    const way = await watchedWay(page)
+    expect(way.frames, 'frames read over the way in, the rest and the way out').toBeGreaterThan(60)
+    expect(way.moved, 'the terminal and the dock keep their rectangles').toEqual([])
+    expect(way.worst, "the message's foot against the top of the dock, at its worst, in pixels").toBeLessThanOrEqual(0.5)
     expect(await gridsTold(page), 'the terminal tells the host no new size for the message').toEqual(before)
   })
 }
@@ -623,7 +719,7 @@ for (const place of SESSION_SCREENS) {
 test('on the session a press on the message opens and sends nothing, and a press on Send sends while it stands', async ({
   page
 }) => {
-  await openSessionTerminal(page, 'ios', SCREENS[0], 1)
+  await openSessionConversation(page, 'ios', SCREENS[0], 1)
   await fillTooLong(page)
   const over = await raiseOnSession(page)
   const sent = await page.evaluate(() => window.krTestHost?.submissions ?? -1)
@@ -698,7 +794,7 @@ function readScrolled(page: Page) {
 test('the message stays clear of the composer and of Send when the place scrolls under a keyboard, and Send sends', async ({
   page
 }) => {
-  await openSessionTerminal(page, 'ios', SCREENS[1], 1)
+  await openSessionConversation(page, 'ios', SCREENS[1], 1)
   await fillTooLong(page)
   await raiseOnSession(page)
   // The keyboard comes with nothing in the composer focused, so the page does not scroll the place to a field.
@@ -772,7 +868,7 @@ test('the message stays clear of the composer and of Send when the place scrolls
 })
 
 test('with no composer drawn the message on the session rests above the tab bar', async ({ page }) => {
-  await openSessionTerminal(page, 'ios', SCREENS[0], 1)
+  await openSessionConversation(page, 'ios', SCREENS[0], 1)
   await fillTooLong(page)
   await raiseOnSession(page)
   const readings = () =>
@@ -805,7 +901,7 @@ test('with no composer drawn the message on the session rests above the tab bar'
 for (const scheme of ['light', 'dark'] as const) {
   test(`the session at 390 by 844 with a message standing, ${scheme}`, async ({ page }, info) => {
     await page.emulateMedia({ colorScheme: scheme })
-    await openSessionTerminal(page, 'ios', SCREENS[0], 1)
+    await openSessionConversation(page, 'ios', SCREENS[0], 1)
     await fillTooLong(page)
     await raiseOnSession(page)
     await page.screenshot({ path: screenshotPath(`session-message-${scheme}-${info.project.name}`) })
@@ -877,7 +973,7 @@ test('the end room of a list takes a motion, none with reduced motion, and the s
   await page.emulateMedia({ reducedMotion: 'reduce' })
   expect(Math.max(...(await seconds())), 'with reduced motion the end room moves not at all').toBe(0)
   await page.emulateMedia({ reducedMotion: 'no-preference' })
-  await openSessionTerminal(page, 'ios', SCREENS[0], 1)
+  await openSessionConversation(page, 'ios', SCREENS[0], 1)
   expect(Math.max(...(await seconds())), 'the session screen has no end room that moves').toBe(0)
 })
 
