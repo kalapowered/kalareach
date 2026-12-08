@@ -1,13 +1,14 @@
 //! What each remover does, in the order `Remover::ORDER` gives, and what is said of each.
 
 use std::io::{BufRead as _, IsTerminal as _};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use kr_client::shown;
 use kr_client::shown::Shown;
 use kr_ipc::install::Store;
 use kr_ipc::paths::HostPaths;
+use kr_protocol::skill::{AgentTarget, AgentToolsParams};
 use kr_shell_integration::host::startup::{EntryRecord, HomeLayout};
 use kr_shell_integration::host::terminal_profile::record::ProfileRecord;
 
@@ -20,7 +21,7 @@ use crate::cli::{
 use crate::error::{CliError, Result};
 use crate::output::{self, Document, Line};
 use crate::report::Completion;
-use crate::{host_stop, linger, login_item, service_manager, shell, terminal_profile};
+use crate::{host_stop, linger, login_item, service_manager, shell, skill, terminal_profile};
 
 /// How long the offer to turn lingering off waits for an answer.
 const OFFER_BOUND: Duration = Duration::from_secs(120);
@@ -252,6 +253,15 @@ async fn take_out(
                     account.refused(shown!("{}", kr_client::Said::said(&error)));
                     return Flow::Stop;
                 }
+            }
+        }
+        Remover::AgentHooks => {
+            if let Err(error) = agent_hooks(host, account).await {
+                account.failed(
+                    &error,
+                    "The agents' hook entries stay. Run this again, or run for each agent that \
+                     you connected: kr skill remove --agent <agent> --scope user",
+                );
             }
         }
         Remover::LoginItem => match records::login_item(host.paths, &host.home) {
@@ -511,11 +521,88 @@ fn shell_entry(host: &Host<'_>, account: &mut Account) -> Result<()> {
     Ok(())
 }
 
+/// The agents whose user-scope installation this environment records, each with the parameters of
+/// the command that removes it.
+fn recorded_agents(state_dir: &Path) -> Vec<(AgentTarget, AgentToolsParams)> {
+    AgentTarget::ALL
+        .iter()
+        .filter(|agent| kr_controller::agent_tools::holds_user_installation(state_dir, **agent))
+        .filter_map(|agent| Some((*agent, skill::parse(agent.as_str(), "user", None).ok()?)))
+        .collect()
+}
+
+/// Takes out what each recorded installation wrote, through the daemon, which is what `kr skill
+/// remove --agent <agent> --scope user` does: the agent's hook elements that the record names, and
+/// with them the skill and the tool server entry. An element that a person wrote or changed stays,
+/// and the line says so. The daemon has to run: it holds the installer.
+async fn agent_hooks(host: &Host<'_>, account: &mut Account) -> Result<()> {
+    let Some(environment_id) = host.paths.recorded_environment_id()? else {
+        return Ok(());
+    };
+    let environment = host.paths.environment(environment_id);
+    let recorded = recorded_agents(environment.state_dir());
+    if recorded.is_empty() {
+        return Ok(());
+    }
+    let mut client = match crate::resolve::open_controller(&environment, crate::build_id()).await {
+        Ok(client) => client,
+        Err(error) => {
+            for (agent, _) in &recorded {
+                agent_stays(account, &error, *agent);
+            }
+            return Ok(());
+        }
+    };
+    for (agent, params) in recorded {
+        match skill::remove(&mut client, environment_id, &params).await {
+            Ok(result) => {
+                account.removed(shown!("what kr installed for {}", agent.as_str()));
+                account.notes.extend(skill::remove_lines(&result));
+            }
+            Err(error) => agent_stays(account, &error, agent),
+        }
+    }
+    Ok(())
+}
+
+/// What an agent's entries that stay are told with: the cause, and the command that takes them out
+/// later.
+fn agent_stays(account: &mut Account, error: &CliError, agent: AgentTarget) {
+    account.refused(shown!(
+        "{}. What kr installed for {} stays. Run this again, or run: kr skill remove --agent {} \
+         --scope user",
+        kr_client::Said::said(error),
+        agent.as_str(),
+        agent.as_str()
+    ));
+}
+
 /// What each remover would take out, by the records that name it. A remover with nothing in the
 /// list has nothing recorded.
 fn found(host: &Host<'_>) -> Vec<(Remover, Shown)> {
     let mut found = Vec::new();
     let state = host.paths.state_root();
+    let connected = host
+        .paths
+        .recorded_environment_id()
+        .ok()
+        .flatten()
+        .map(|id| recorded_agents(host.paths.environment(id).state_dir()))
+        .unwrap_or_default();
+    if !connected.is_empty() {
+        found.push((
+            Remover::AgentHooks,
+            shown!(
+                "what kr installed for {}",
+                Shown::joined(
+                    connected
+                        .iter()
+                        .map(|(agent, _)| Shown::said(agent.as_str())),
+                    ", "
+                )
+            ),
+        ));
+    }
     let in_environment = |name: &str| {
         host.paths
             .recorded_environment_id()
