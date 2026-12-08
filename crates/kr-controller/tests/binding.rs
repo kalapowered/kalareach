@@ -2002,10 +2002,6 @@ async fn a_worker_started_while_one_index_cannot_be_read_binds_the_readable_cata
     let member = created.session.session_id;
     let frames = || controller.frames_sent();
     let ended = || !controller.admission_round_out(member);
-    until("the new worker's first round is answered", || {
-        frames() >= 2 && ended()
-    })
-    .await;
 
     // Both programs run in the terminal's foreground, which is what a worker adopts from: a
     // pipeline holds them in one process group.
@@ -2042,10 +2038,28 @@ async fn a_worker_started_while_one_index_cannot_be_read_binds_the_readable_cata
     started_as(&example_running).await;
     started_as(&second_running).await;
 
+    // Asks the worker again until it reports a release of the readable catalogue, for as long as
+    // the patience lasts; what it reports is then read once more, as the claim.
+    let readable_reported = || {
+        controller
+            .reported_releases()
+            .iter()
+            .any(|(release, _)| release.origin.enrolment_key == hosted.example.origin.enrolment_key)
+    };
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    while !readable_reported() && tokio::time::Instant::now() < deadline {
+        let _ = hosted.counted().await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert!(
+        readable_reported(),
+        "the readable catalogue's package binds in the new worker: {:?}",
+        controller.reported_releases()
+    );
     assert_eq!(
         hosted.counted_as(1).await,
         Nullable::some(U64::new(1)),
-        "the readable catalogue's package binds in the new worker"
+        "and it is counted as one live binding"
     );
     assert_eq!(
         hosted.summary_of(&second_plugin()).await.live_bindings,
