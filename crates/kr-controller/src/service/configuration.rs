@@ -1056,7 +1056,7 @@ mod tests {
 
         use crate::registry::AcceptedConfiguration;
         use crate::service::Controller;
-        use crate::service::a_floor_owed_its_record::daemon;
+        use crate::service::a_floor_owed_its_record::{daemon, until};
         use crate::service::net::tests::daemon_after_its_first_passes;
 
         const LISTED: &str = "kalareach/gemini-cli";
@@ -1232,13 +1232,24 @@ mod tests {
         /// document is hand-written with its own spacing and the registry's copy differs from it, so
         /// a write-back of the canonical text or a record of the reading would show.
         ///
-        /// The daemon starts once its first passes are over. They write the host's clock floor into
-        /// the folder that this case lists, and a write that landed between the two snapshots
-        /// would show as a change that answering did not make.
+        /// The daemon starts once its first passes are over. They write the host's clock floor and
+        /// the automation journal into the folder that this case lists, and a write that landed
+        /// between the two snapshots would show as a change that answering did not make.
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn answering_writes_nothing() {
             let temp = kr_ipc::testing::TempHost::create();
             let controller = daemon_after_its_first_passes(&temp).await;
+            // The automation journal (`workflows.db`, with its journal file) is written by the
+            // sweep and dispatch tasks that the start spawns last, which the wait above does not
+            // cover.
+            until(
+                "the daemon's first automation passes are over",
+                async || {
+                    controller.automation().dispatch_passes() >= 1
+                        && controller.automation().sweep_passes() >= 1
+                },
+            )
+            .await;
             let folder = kr_worker::config::document_path(&controller.paths)
                 .parent()
                 .expect("a folder")
