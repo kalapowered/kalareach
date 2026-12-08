@@ -95,6 +95,27 @@ export function IconButton({
 }
 
 /**
+ * The cross that closes a sheet or dismisses a message card: the look's icon weight (a stroke of 1.8
+ * with round ends on a 24 grid) at the size of the other icons in a head (20), so it reads as the
+ * settings control and the back control do. It draws nothing the button does not: the target, the
+ * name and the press are the button's.
+ */
+export function CloseGlyph(): ReactNode {
+  return (
+    <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
+      <path
+        d="M6 6l12 12M18 6 6 18"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  )
+}
+
+/**
  * A control that commits only on a deliberate, completed action.
  *
  * Approving a command is the one place in this product where a mistaken press has a consequence
@@ -1039,7 +1060,7 @@ function ToastCard({
             leave()
           }}
         >
-          ×
+          <CloseGlyph />
         </IconButton>
       </div>
     </div>
@@ -1047,26 +1068,6 @@ function ToastCard({
 }
 
 /* ---- The sheet ------------------------------------------------------------------------------- */
-
-/**
- * The cross that closes a sheet: the look's icon weight (a stroke of 1.8 with round ends on a 24 grid)
- * at the size of the other icons in a head (20), so it reads as the settings control and the back
- * control do. It draws nothing the button does not: the target, the name and the press are the button's.
- */
-export function CloseGlyph(): ReactNode {
-  return (
-    <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
-      <path
-        d="M6 6l12 12M18 6 6 18"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.8"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  )
-}
 
 /** How long the reduced-motion cross-fade lasts. */
 const REDUCED_MOTION_FADE_MS = 120
