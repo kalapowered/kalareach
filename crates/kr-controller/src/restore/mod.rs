@@ -7,7 +7,12 @@
 //!   that volume. A device number is not saved: it can change at a restart. A part of the identity
 //!   that cannot be read leaves the entry saying so, and a later check of it answers "cannot
 //!   check". The read never holds the create: it runs on a thread of its own, with a short bound
-//!   on how long its answer is taken, and a create whose read is late has an entry with no folder.
+//!   on how long its answer is taken. A read that answers in time and finds that the path is no
+//!   folder leaves the entry with no folder (the session started somewhere else). A read that is
+//!   late, that cannot read the path or that cannot be started leaves the entry with the path that
+//!   the create asked for, with no volume and no number: the folder that the session was asked to
+//!   start in, which this host could not check. The worker's own report does not say which folder
+//!   it used.
 //! * **Which sessions a restart closed.** The list holds every session that a shell root made and
 //!   that has not left it. A session leaves the list at once when a person or a client asked it to
 //!   close. After any other close (the shell ended, the worker crashed, the desktop went, a signal)
@@ -435,6 +440,14 @@ impl Restore {
     /// the list's own.
     pub fn created(&self, session_id: SessionId, requested: Option<&str>) {
         let requested = requested.unwrap_or("/");
+        // Until a look that answers in time says more, the entry holds the path that the create
+        // asked for, with no volume and no number. That form means: the folder that the session
+        // was asked to start in, which this host could not check.
+        let asked = record::path_is_kept(requested).then(|| Folder {
+            path: requested.to_owned(),
+            volume: None,
+            file_id: None,
+        });
         {
             let mut inner = self.shared.lock();
             if inner
@@ -462,7 +475,7 @@ impl Restore {
             inner.list.entries.push(Entry {
                 session_id,
                 order,
-                folder: None,
+                folder: asked,
                 closed_at_ms: early.map(|(_, closed_at_ms)| closed_at_ms),
                 state: State::Listed,
                 offered_at_ms: None,
@@ -494,8 +507,12 @@ impl Restore {
             .spawn(move || {
                 let _place = place;
                 let look = probe.look(std::path::Path::new(&path));
-                if shared.clock.boot_ms() <= began.saturating_add(bound) {
-                    shared.fill(session_id, folder_of(&look));
+                // A look that answers late, or that could not read the path, leaves the entry
+                // with the path that was asked for.
+                if shared.clock.boot_ms() <= began.saturating_add(bound)
+                    && let Some(folder) = found_folder(&look)
+                {
+                    shared.fill(session_id, folder);
                 }
             });
         if started.is_err() {
@@ -680,13 +697,15 @@ impl Shared {
         }
     }
 
+    /// Puts what a look in time found into the session's entry: the folder, or nothing where the
+    /// path is no folder.
     fn fill(&self, session_id: SessionId, folder: Option<Folder>) {
         let mut inner = self.lock();
         if let Some(entry) = inner
             .list
             .entries
             .iter_mut()
-            .find(|entry| entry.session_id == session_id && entry.folder.is_none())
+            .find(|entry| entry.session_id == session_id)
         {
             entry.folder = folder;
             self.snapshot(&mut inner);
@@ -741,18 +760,24 @@ fn start_writer(outbox: &Arc<Outbox>) -> Option<std::thread::JoinHandle<()>> {
     }
 }
 
-/// The folder a look found, in the form the list keeps.
-fn folder_of(look: &Look) -> Option<Folder> {
-    let Look::Present { real, .. } = look else {
-        return None;
-    };
-    let path = real.to_str().filter(|path| record::path_is_kept(path))?;
-    let (volume, file_id) = folder::identity_of(look);
-    Some(Folder {
-        path: path.to_owned(),
-        volume,
-        file_id,
-    })
+/// What a look that answered in time says of the entry's folder, in the form the list keeps: the
+/// folder as it was found, nothing where the path is not a folder (the session started somewhere
+/// else, so the entry names no folder), and no word where the look could not read the path or the
+/// path it found cannot be kept (the entry keeps the path that was asked for).
+fn found_folder(look: &Look) -> Option<Option<Folder>> {
+    match look {
+        Look::Missing => Some(None),
+        Look::Unreadable => None,
+        Look::Present { real, .. } => {
+            let path = real.to_str().filter(|path| record::path_is_kept(path))?;
+            let (volume, file_id) = folder::identity_of(look);
+            Some(Some(Folder {
+                path: path.to_owned(),
+                volume,
+                file_id,
+            }))
+        }
+    }
 }
 
 /// Makes room for one more entry by dropping the oldest one that is no longer live: a dismissed or

@@ -769,7 +769,7 @@ fn a_look_is_taken_to_answer_by_the_boots_clock_and_no_setting_of_the_wall_clock
     settled(&restore);
     assert_eq!(
         entries(&restore)[0].folder,
-        None,
+        Some(asked_only("/work")),
         "a late answer is not taken, whatever the wall clock reads"
     );
 
@@ -1097,6 +1097,11 @@ fn a_create_whose_look_could_not_be_started_sets_the_notice_while_its_entry_stan
     settled(&restore);
 
     assert_eq!(entries(&restore).len(), 2, "the entry is made all the same");
+    assert_eq!(
+        entries(&restore)[1].folder,
+        Some(asked_only("/work")),
+        "the entry whose look was never started keeps the path that was asked for"
+    );
     assert!(
         restore.notice().is_some(),
         "an entry whose folder was never read is said so in the notice"
@@ -1233,8 +1238,9 @@ fn a_create_does_not_wait_for_the_read_of_its_folder() {
 
     assert_eq!(listed.len(), 1, "the create returned with its entry");
     assert_eq!(
-        listed[0].folder, None,
-        "the entry is made before the folder is read"
+        listed[0].folder,
+        Some(asked_only("/work")),
+        "the entry is made before the folder is read, with the path that was asked for"
     );
     assert_eq!(under_way, 1, "the look was still under way");
 
@@ -1246,8 +1252,62 @@ fn a_create_does_not_wait_for_the_read_of_its_folder() {
     );
 }
 
+/// The form of an entry whose folder no look in time confirmed: the path that the create asked
+/// for, with no volume and no number.
+fn asked_only(path: &str) -> Folder {
+    Folder {
+        path: path.to_owned(),
+        volume: None,
+        file_id: None,
+    }
+}
+
 #[test]
-fn a_look_that_answers_after_its_bound_leaves_the_entry_without_a_folder() {
+fn a_look_that_finds_no_folder_leaves_none_and_one_that_cannot_read_leaves_the_asked_path() {
+    let (probe, clock) = (Arc::new(FakeProbe::default()), TestClock::at(1_000));
+    probe.put("/work", present("/work", 5, VOLUME_A, 7));
+    probe.put("/denied", Look::Unreadable);
+    let directory = tempfile::tempdir().expect("a directory");
+    let restore = Restore::open(directory.path().join(RESTORE_FILE), seams(&probe, &clock));
+
+    restore.created(session(1), Some("/work"));
+    restore.created(session(2), Some("/gone"));
+    restore.created(session(3), Some("/denied"));
+    settled(&restore);
+
+    let listed = entries(&restore);
+    assert_eq!(
+        listed[0].folder,
+        Some(saved("/work", VOLUME_A, 7)),
+        "control: a folder that was found is kept as it was found"
+    );
+    assert_eq!(
+        listed[1].folder, None,
+        "a path that is no folder keeps no folder: the session started somewhere else"
+    );
+    assert_eq!(
+        listed[2].folder,
+        Some(asked_only("/denied")),
+        "a path that could not be read keeps the path that was asked for"
+    );
+    assert_eq!(restore.notice(), None);
+}
+
+#[test]
+fn a_path_that_is_a_file_is_no_folder_to_the_hosts_own_look() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let file = directory.path().join("a-file");
+    std::fs::write(&file, b"not a folder").expect("a file");
+
+    assert_eq!(SystemProbe.look(&file), Look::Missing);
+    assert!(
+        matches!(SystemProbe.look(directory.path()), Look::Present { .. }),
+        "control: a folder is found"
+    );
+}
+
+#[test]
+fn a_look_that_answers_after_its_bound_leaves_the_entry_with_the_path_that_was_asked_for() {
     let (probe, clock) = (Arc::new(FakeProbe::default()), TestClock::at(1_000));
     probe.put("/work", present("/work", 5, VOLUME_A, 7));
     let directory = tempfile::tempdir().expect("a directory");
@@ -1266,7 +1326,11 @@ fn a_look_that_answers_after_its_bound_leaves_the_entry_without_a_folder() {
 
     let listed = entries(&restore);
     assert_eq!(listed.len(), 1);
-    assert_eq!(listed[0].folder, None, "a late answer is not taken");
+    assert_eq!(
+        listed[0].folder,
+        Some(asked_only("/work")),
+        "a late answer is not taken, and the path that was asked for stays"
+    );
 }
 
 #[test]

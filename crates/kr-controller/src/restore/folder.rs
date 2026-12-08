@@ -33,7 +33,7 @@ pub enum Look {
         /// The object's number on the volume, where it could be read.
         file_id: Option<u64>,
     },
-    /// The path, or a folder above it, is not there.
+    /// The path, or a folder above it, is not there, or the path is not a folder.
     Missing,
     /// The path could not be looked at for any other reason.
     Unreadable,
@@ -70,6 +70,10 @@ impl Probe for SystemProbe {
         let Ok(metadata) = std::fs::metadata(&real) else {
             return Look::Unreadable;
         };
+        // A path that is a file, a socket or a device is no folder to start a session in.
+        if !metadata.is_dir() {
+            return Look::Missing;
+        }
         let volume = kr_ipc::volume::volume_of(&real)
             .ok()
             .map(|volume| volume.as_str().to_owned());

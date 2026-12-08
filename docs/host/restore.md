@@ -62,6 +62,15 @@ A part of the identity that the host cannot read in a short time is left out, an
 A check of that entry then answers "cannot check". The read never holds up the creation of the
 session.
 
+An entry holds one of three things as its folder. Where the read answers in time and finds the
+folder, it holds the folder's real path with its volume and its number. Where the read answers in
+time and finds that the path is not a folder (it is not there, or it is a file), the entry holds no
+folder, because the session started somewhere else. Where no read answered in time (it was late, it
+could not read the path, or no thread was free to start it), the entry holds the path that the
+create asked for, with no volume and no number. That form means the folder that the session was
+asked to start in, which this host could not check; it does not say where the session ran, because
+the worker's own report does not say which folder it used.
+
 Comparing an entry with the folder as it is now gives one of five answers:
 
 | Answer | Meaning |

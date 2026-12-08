@@ -86,7 +86,13 @@ pub struct Entry {
     pub session_id: SessionId,
     /// The place in the order the sessions were made in: a lower number was made first.
     pub order: u64,
-    /// Where the session started, or nothing where that could not be read.
+    /// The folder the session was started in. A look that answered in time gives the folder's real
+    /// path with its volume and its number. Where no look answered in time (it was late, could
+    /// not read the path, or could not be started), the entry holds the path that the create
+    /// asked for with no volume and no number: that form means the folder that the session was
+    /// asked to start in, which this host could not check. Nothing where the look found that the
+    /// path is no folder, because the session then started somewhere else, or where the path
+    /// cannot be kept.
     pub folder: Option<Folder>,
     /// When the session closed, by the wall clock, for a close that did not remove it at once. The
     /// ten minutes that follow are counted on the boot's clock, from this time at a start.
