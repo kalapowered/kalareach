@@ -28,6 +28,7 @@ import { readOnCadence } from '../app/cadence'
 import { useConnectionRights } from '../app/rights'
 import { useApp } from '../app/state'
 import { failureCode, failureMessage, failureRetry, watch, type Watch } from '../host/port'
+import type { Choice, Emphasis } from '../mobile/approval-emphasis/choose'
 import { ask } from '../mobile/model/call'
 import {
   actionableApprovals,
@@ -124,19 +125,72 @@ export interface PinnedRequest {
    * without them.
    */
   readonly foot: HTMLElement | null
+  /**
+   * Which answer, if any, takes the strong look, given what the sheet knows of the request. Absent,
+   * every answer is drawn alike, in the data's order, with no mark of its own.
+   */
+  readonly emphasis?: (choice: Choice) => Emphasis
 }
 
-/** The request the agent sent, as text a person can read, and how much of it is not shown. */
-function sourceText(encoded: string): { readonly text: string; readonly more: number } {
+/** The look of one drawn answer. */
+type Mark = 'strong' | 'refuse' | 'quiet' | 'neutral'
+
+/**
+ * The answers in the order they are drawn, each with its mark. With no emphasis asked for they stand
+ * in the data's order with no mark. The shape is the function's answer with no lock held: a pair puts
+ * the other answers first, in the data's order, then the refusal, then the answer that allows this
+ * one request, last. The look is its answer with the lock as it is: while a lock holds a pair, every
+ * answer keeps its place and carries the neutral mark, so that a press moves nothing.
+ */
+function drawnAnswers(
+  decisions: readonly OfferedDecision[],
+  shape: Emphasis | undefined,
+  look: Emphasis | undefined
+): readonly { readonly decision: OfferedDecision; readonly mark: Mark | null }[] {
+  if (shape === undefined || look === undefined) return decisions.map((decision) => ({ decision, mark: null }))
+  if (shape.kind === 'neutral') return decisions.map((decision) => ({ decision, mark: 'neutral' }))
+  const { allowOnce, refuse } = shape
+  const looks = look.kind === 'pair'
+  const among = (mark: Exclude<Mark, 'neutral'>) =>
+    decisions
+      .filter((decision) =>
+        mark === 'strong'
+          ? decision.option_id === allowOnce
+          : mark === 'refuse'
+            ? decision.option_id === refuse
+            : decision.option_id !== allowOnce && decision.option_id !== refuse
+      )
+      .map((decision) => ({ decision, mark: looks ? mark : ('neutral' as const) }))
+  return [...among('quiet'), ...among('refuse'), ...among('strong')]
+}
+
+/** The button look of each mark: the strong answer is the look's primary button, the others stay quiet. */
+const MARK_TONE: Record<Mark, 'default' | 'primary' | 'quiet'> = {
+  strong: 'primary',
+  refuse: 'default',
+  quiet: 'quiet',
+  neutral: 'default'
+}
+
+/**
+ * The request the agent sent, as text a person can read, how much of it is not shown, and whether
+ * what is shown is all of it: bytes that cannot be read, bytes that were replaced as they were read,
+ * and a cut each leave something of what the agent sent unseen.
+ */
+function sourceText(encoded: string): {
+  readonly text: string
+  readonly more: number
+  readonly whole: boolean
+} {
   let text: string
   try {
     text = new TextDecoder('utf-8', { fatal: false }).decode(base64UrlToBytes(encoded))
   } catch {
-    return { text: 'These bytes could not be read as text.', more: 0 }
+    return { text: 'These bytes could not be read as text.', more: 0, whole: false }
   }
   return text.length > SHOWN_SOURCE_CHARS
-    ? { text: text.slice(0, SHOWN_SOURCE_CHARS), more: text.length - SHOWN_SOURCE_CHARS }
-    : { text, more: 0 }
+    ? { text: text.slice(0, SHOWN_SOURCE_CHARS), more: text.length - SHOWN_SOURCE_CHARS, whole: false }
+    : { text, more: 0, whole: !text.includes('�') }
 }
 
 /**
@@ -540,16 +594,35 @@ export function ApprovalRequests({
         // What the person is told of the authority, and the decisions. On the phone they stand in
         // the sheet's foot, always in view; the lines that come and go stay in the body.
         const headingId = `approval-title-${resource.resource_id}`
+        // Which answer, if any, takes the strong look: only where the table names this package and
+        // method, and the sheet shows all of what the agent sent, no lock holds the answers and the
+        // request can be answered here. The order and the rows of the answers never depend on the
+        // lock, so a press moves nothing: the shape is asked with no lock, the look with the lock as
+        // it is.
+        const asked = {
+          digest: decoding.package_digest,
+          method: decoding.method,
+          decisions: decoding.projection.decisions.map((decision) => decision.option_id),
+          sourceWhole: source.whole,
+          answerable: offer.offered
+        }
+        const shape = pin?.emphasis?.({ ...asked, locked: false })
+        const look = pin?.emphasis?.({ ...asked, locked: busy })
         const answerParts = (
           <>
             <p className="small faint" data-testid="approval-authority">
               What you allow, the agent does with its own permissions on this computer.
             </p>
-            <div className="row wrap approval-decisions">
-              {decoding.projection.decisions.map((decision) => (
+            <div
+              className="row wrap approval-decisions"
+              data-look={shape === undefined ? undefined : shape.kind}
+            >
+              {drawnAnswers(decoding.projection.decisions, shape, look).map(({ decision, mark }) => (
                 <CommitButton
                   key={decision.option_id}
                   data-option={decision.option_id}
+                  data-emphasis={mark ?? undefined}
+                  tone={mark === null ? 'default' : MARK_TONE[mark]}
                   disabled={!offer.offered || busy}
                   title={notice?.sentence ?? offer.reason ?? undefined}
                   onCommit={() => {

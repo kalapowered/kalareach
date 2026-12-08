@@ -14,6 +14,10 @@
  * as its last row. The request draws its answers into the foot, so that they keep their state and
  * their locks where the request keeps them. While a request is open the foot's own height does not
  * change: every line that comes and goes stands in the body.
+ *
+ * Where a reviewed table names the request's package and method, the foot draws the one answer that
+ * allows this request in the look's primary button, with the refusal beside it, as its last row; every
+ * other answer is quiet and stands above that row. The focus never opens on an allowing answer.
  */
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
@@ -21,6 +25,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Button, Sheet } from '../../components/ui'
 import { ApprovalRequests } from '../../views/Approvals'
 import { QuestionRequests } from '../../views/Questions'
+import { chooseEmphasis } from '../approval-emphasis/choose'
 import type { CardFacts } from './cards'
 import { useKeptAnswerLocks, type LockBook, type LockState } from './locks'
 
@@ -273,7 +278,10 @@ function Request({
       book.follow(kind, computer, id, action, attempt)
     },
     onAsker,
-    foot: answers
+    foot: answers,
+    // The approval draws the answers as this says: one strong answer where the reviewed table names
+    // it, every other answer quiet, and every answer alike where it does not.
+    emphasis: chooseEmphasis
   }
   // The line that says why the decisions stand still, true of the state the answer is in.
   const answerState = held === null ? null : book.stateOf(kind, computer, held)
