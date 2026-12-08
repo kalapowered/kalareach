@@ -17,8 +17,9 @@
 #     the simulator shows until the page has loaded and drawn;
 #   * the screen shows the interface and not some other page: the system's own text recognition
 #     (the Vision framework, through the Swift the Xcode in use provides) reads the labels of the
-#     interface's tab bar off the screenshot. The interface's document holds an empty root that its
-#     script fills, so a page whose script failed has none of them;
+#     first launch's first page off the screenshot, which is the page a freshly installed
+#     application opens with. The interface's document holds an empty root that its script fills,
+#     so a page whose script failed has none of them;
 #   * the system wrote no crash report for the application in this simulator (a report names the
 #     simulator's identifier, in the path of the program it is about and in its coalition);
 #
@@ -37,12 +38,13 @@ deadline="${KR_LAUNCH_DEADLINE:-240}"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 reader="$here/lib/ios-read-labels.swift"
 
-# The labels of the interface's tab bar (apps/companion/src/mobile/MobileApp.tsx), one a line.
-labels=(
-    "Attention"
-    "Sessions"
-    "Hosts"
-    "Account"
+# The labels of the first launch's first page (`Start` in apps/companion/src/mobile/first-run/screens.tsx):
+# its heading and the action that the page always draws. The application is freshly installed, so no
+# computer is paired and this is the page it opens with. Each label is a whole line of the page, in
+# plain letters and spaces. A unit case of the companion holds the page to this list.
+first_page_labels=(
+    "Pair your computer"
+    "Enter code"
 )
 
 die() {
@@ -184,14 +186,14 @@ wait_for "the screen to show the page" screen_shows_the_page
 # libraries (`reader`). Swift is run as a script, which Xcode provides.
 screen_names_the_interface() {
     xcrun simctl io "$udid" screenshot --type=png "$work/labels.png" > /dev/null 2>&1 || return 1
-    xcrun swift "$reader" "$work/labels.png" "${labels[@]}" > "$work/labels.txt" 2> "$work/labels.err"
+    xcrun swift "$reader" "$work/labels.png" "${first_page_labels[@]}" > "$work/labels.txt" 2> "$work/labels.err"
     local status=$?
     if [ "$status" -eq 2 ]; then
         fail "the screen's text could not be read: $(cat "$work/labels.err")"
     fi
     [ "$status" -eq 0 ]
 }
-wait_for "the screen to show the labels of the interface's tab bar" screen_names_the_interface
+wait_for "the screen to show the labels of the first launch's first page" screen_names_the_interface
 cut -c1-300 "$work/labels.txt" | while IFS= read -r line; do say "$line"; done
 
 # The system writes a crash report of a simulator's process to the host's directory of reports, which
