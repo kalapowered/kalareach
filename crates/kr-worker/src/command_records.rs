@@ -68,7 +68,7 @@ impl CommandRecords {
         let of_withheld = self
             .withheld
             .filter(|withheld| withheld.generation == generation);
-        if of_withheld.is_some() || !retaining {
+        if self.leaves_out(generation, retaining) {
             let repeated = of_withheld.is_some_and(|withheld| withheld.ended);
             self.withheld = Some(Withheld {
                 generation,
@@ -92,6 +92,19 @@ impl CommandRecords {
         }
         self.blocks.push_back(block);
         failed
+    }
+
+    /// Returns whether the command accepted at `generation` is left out: records are not kept now,
+    /// or it is the command that was left out last.
+    ///
+    /// What a command that is left out reports goes to no other store either, so the caller asks
+    /// this before it hands a report to one.
+    #[must_use]
+    pub fn leaves_out(&self, generation: PromptGeneration, retaining: bool) -> bool {
+        !retaining
+            || self
+                .withheld
+                .is_some_and(|withheld| withheld.generation == generation)
     }
 
     /// Returns the record of the command that was accepted last.

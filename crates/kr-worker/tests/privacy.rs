@@ -1944,3 +1944,51 @@ fn a_failed_command_under_privacy_mode_reaches_the_attention_path_with_its_statu
         "it holds nothing of the line or the directory: {detail:?}"
     );
 }
+
+/// KR-REQ-24.27: a command that the records leave out gives the description facts nothing, however
+/// late its reports come. After privacy mode is off again, the question and the ending of a
+/// command that began under it leave the facts with no program, no directory and no completion.
+#[test]
+fn a_late_report_of_a_private_command_gives_the_description_facts_nothing() {
+    let (_temp, mut session) = session_on_disk();
+    let session_id = session.summary().session_id;
+    session
+        .enable_privacy(PrivacyGeneration::new(1), &mut [])
+        .expect("enables");
+    report(&mut session, 1, "deploy --token s3cret", None);
+    session
+        .disable_privacy(PrivacyGeneration::new(2))
+        .expect("disables");
+
+    // The file the shell's search found for the command: this test's own executable.
+    let executable = std::env::current_exe()
+        .expect("this test's own executable")
+        .to_string_lossy()
+        .into_owned();
+    session.feed_command_resolve(kr_protocol::root::RootCommandResolveParams {
+        session_id,
+        prompt_generation: kr_protocol::root::PromptGeneration::new(1),
+        argv: vec![
+            "deploy".to_owned(),
+            "--token".to_owned(),
+            "s3cret".to_owned(),
+        ],
+        executable,
+        interactive: true,
+        cwd: "/home/a/work".to_owned(),
+        cwd_revision: kr_protocol::root::CwdRevision::new(1),
+    });
+    report(&mut session, 1, "deploy --token s3cret", Some(0));
+
+    let facts = session
+        .description_facts()
+        .read(0, Some(2))
+        .facts
+        .expect("the facts are read");
+    assert_eq!(facts.application.0, None, "no program is named");
+    assert_eq!(facts.directory.0, None, "no directory is named");
+    assert_eq!(
+        facts.completion.0, None,
+        "and the late ending is not described"
+    );
+}

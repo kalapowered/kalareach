@@ -1248,8 +1248,14 @@ impl Session {
                 // root shell.
                 self.activity.note();
                 // The file the shell's own search found is what names the program a description
-                // shows, whatever answer the command is given.
-                self.description_facts.note_resolved(&params);
+                // shows, whatever answer the command is given. A command that the records leave
+                // out gives the facts nothing.
+                if !self
+                    .command_records
+                    .leaves_out(params.prompt_generation, self.retains_content())
+                {
+                    self.description_facts.note_resolved(&params);
+                }
                 let answer = self.resolve_invocation(&params);
                 self.answered.record(
                     params.prompt_generation,
@@ -1425,11 +1431,17 @@ impl Session {
     /// ends it is taken, and a block that ends a command already taken as ended is a repeat. What
     /// is queued is the status and nothing of the line.
     fn record_command_block(&mut self, block: kr_protocol::root::RootCommandBlockParams) {
-        // The place a command's directory and ending are decided, and the first thing done with
-        // it: the description facts take the directory and the ending and never the command line.
-        let shell = self.root_identity().map(|identity| identity.pid.get());
-        self.description_facts.note_command(&block, shell);
+        // The place a command's directory and ending are decided. Whether the command is kept is
+        // decided first, and the description facts take the directory and the ending of a command
+        // that is kept, and never the command line.
         let retaining = self.retains_content();
+        if !self
+            .command_records
+            .leaves_out(block.prompt_generation, retaining)
+        {
+            let shell = self.root_identity().map(|identity| identity.pid.get());
+            self.description_facts.note_command(&block, shell);
+        }
         if let Some(exit_status) = self.command_records.take(block, retaining) {
             self.command_failed(exit_status);
         }
@@ -1466,6 +1478,13 @@ impl Session {
     #[cfg(feature = "testing")]
     pub fn feed_command_block(&mut self, block: kr_protocol::root::RootCommandBlockParams) {
         self.record_command_block(block);
+    }
+
+    /// Takes the shell's question in front of a command, as its hook asks it, for this host's own
+    /// tests. Compiled away in every shipped build.
+    #[cfg(feature = "testing")]
+    pub fn feed_command_resolve(&mut self, params: kr_protocol::root::RootCommandResolveParams) {
+        let _answer = self.answer_command_hook(crate::fence::CommandHook::Resolve(params));
     }
 
     /// Returns the queue of this session's own work that its journal is to take.
