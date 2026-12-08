@@ -6,12 +6,27 @@ small fact: this agent works, waits for something, or has ended a turn. It write
 newline and exits with status 0.
 
 It carries no decision. `{}` is what an agent reads as "no opinion", so the command never allows,
-denies or holds a tool call. The command's contract is its own, whatever line runs it: it answers
-within half a second of its first line, it writes nothing to standard error, and it writes `{}` and
-exits 0 on every path. That holds for a refused call, a worker that is gone or does not answer,
-input that cannot be read, an event it does not know, a missing or unknown agent name, a release
-that is being removed, an output that nobody reads or that is closed, and a fault of the command
-itself.
+denies or holds a tool call.
+
+The command's contract holds for the plain line alone: the program's path, then `agent`, `hook` and
+the hook's own options, which is the one form that the host's installer writes. On the plain line
+the command answers within half a second of its first line, writes nothing to standard error and
+exits 0, and it writes `{}` and a newline when it can. That holds for a refused call, a worker that
+is gone or does not answer, input that cannot be read, an event it does not know, a missing or
+unknown agent name, a release that is being removed, an output that nobody reads or that is closed,
+and a fault of the command itself.
+
+The answer is whole on a pipe, which is what an agent gives a hook: its three bytes go in one write,
+and a pipe takes such a write whole or not at all. On another kind of output, a file or a terminal
+for instance, a write can be cut, and the agent then reads less than `{}`. Where the thread that
+bounds the command cannot be started, nothing would bound a write: the command then writes nothing
+and exits 0. An empty output with status 0 is a hook with no opinion for both agents of the table
+below, by each agent's own hook documentation; no live run drove it.
+
+A line that reaches the parser first can do more than the plain line promises: it can wait at the
+release hold, admit a package manager's copy and hand over to it, end with status 2 on a bad agent
+name, which Claude Code reads as an answer that blocks, and lose the answer at a full output. "How
+it ends" says which steps those are.
 
 One line is a person's question and not an agent's call: a line with `--help` or `-h` after `hook`
 (before a literal `--`) goes to the command parser, which prints the usage and exits 0.
@@ -19,8 +34,8 @@ One line is a person's question and not an agent's call: a line with `--help` or
 ## When it does anything
 
 - Without a `KR_SESSION` that parses, it writes `{}` and exits before it opens a file, reads input
-  or builds anything. This is what every tool call of an agent costs on a computer where no session
-  runs. `KR_ATTACHMENT` alone names no worker.
+  or builds anything. This is all that a call does where no session runs. `KR_ATTACHMENT` alone
+  names no worker.
 - With one, it takes its release's hold, reads the event, finds the worker, makes one connection
   and sends one call. It never searches for a session: a variable that names no worker sends
   nothing.
@@ -34,12 +49,14 @@ not. What the command sends is never proof that a prompt exists and never an app
 
 ## What it opens, what it sends
 
-The command is taken over by its own entry before `kr` parses its arguments, so nothing that can
-wait, read or refuse stands in front of it. Inside a session it opens its release's manifest and
+On the plain line the command is taken over by its own entry before `kr` parses its arguments, so
+nothing that can wait, read or refuse stands in front of it. Inside a session it opens its release's manifest and
 takes the hold on it first, in a form that never waits: a manifest that another program holds, a
-release that is being removed or replaced, a copy that no store admitted and any error in this give
-the answer `{}` and nothing else. It admits nothing, recovers nothing and writes nothing, and it
-never shows the notice of a newer release.
+release that is being removed or replaced, a copy of `kr` in a package manager's prefix and any
+error in this give the answer `{}` and nothing else. A copy in a package manager's prefix never
+sends, admitted or not, so a hook's line must name the path of the store's own `kr`, which the
+installer writes. The command admits nothing, recovers nothing and writes nothing, and it never
+shows the notice of a newer release.
 
 Inside a session the worker receives, in this order:
 
@@ -141,16 +158,22 @@ that no runtime drives, so the command can start its own runtime there on every 
 line that reaches the parser, which runs inside the command's runtime. The work runs under a
 boundary that turns a panic into the same answer.
 
-A line that puts a word before `agent hook`, such as the option `--json`, reaches the parser first.
-The steps that every command takes before its own run (the release hold with its wait, the
-admission of an unadmitted copy, the parser itself) are not under the deadline there, and the
-deadline counts from the command's own start. The plain line, `kr agent hook` and the agent's name,
-takes the early entry and has none of those steps. On a parsed line the security library is already
-started, and the command does not start it a second time.
+The deadline holds for the plain line alone. A line that puts a word before `agent hook`, such as
+the option `--json`, reaches the parser first, and the steps that every command takes before its own
+run are not under the deadline there: the release hold waits for a release that another program
+holds, for at most 30 seconds; a copy in a package manager's prefix is admitted, and the command
+hands over to it; a bad agent name ends with status 2, which Claude Code reads as an answer that
+blocks; and a full output loses the answer. The deadline counts from the command's own start. The
+plain line, the program's path and `agent hook` with the agent's name, takes the early entry and has
+none of those steps. When the thread of the deadline or the writer cannot be started, the command
+writes nothing and exits 0. On a parsed line the security library is already started, and the
+command does not start it a second time.
 
 ## What a call costs
 
-Measured on a debug build, over 20 runs of the whole command each (median, then largest):
+Observed by the case `the_cost_of_a_call`, which times the command from the start of its process to
+its end, over 20 runs each, in a debug build on Ubuntu 26.04 with an AMD EPYC 7502P processor
+(median, then largest):
 
 | A call | Median | Largest |
 | --- | --- | --- |
@@ -158,7 +181,6 @@ Measured on a debug build, over 20 runs of the whole command each (median, then 
 | in a session whose worker refuses the call | 27.4 ms | 52 ms |
 | in a session whose worker never answers | 488.1 ms | 493 ms |
 
-The first figure is what every tool call of an agent pays on a computer where no session runs.
-Before the early entry, which skips the parser and the release hold with its wait, the same call
-took 24 to 53 ms on a development computer. In the last row the command writes its answer 20 ms
-before the deadline of half a second, which is why the median is a little under it.
+These are observations of one method on one system, not a promise for another. With no session
+variable the command ends before it opens a file. In the last row the command writes its answer 20
+ms before the deadline of half a second, which is why the median is a little under it.
