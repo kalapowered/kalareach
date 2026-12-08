@@ -17,7 +17,11 @@
 //! * **The leases.** What the records say the session's application is doing counts only while a
 //!   lease holds ([`Agents::evidence`]): an agent's work for [`WORK_LEASE_MS`] from its last counted
 //!   signal, and a wait for [`WAIT_LEASE_MS`] from when it was set. A lease ends with no row and
-//!   leaves the wait itself, its item and its pushes as they are: the person must still answer.
+//!   leaves the wait itself, its item and its pushes as they are: the person must still answer. A
+//!   `blocked` that joins a wait whose lease holds renews nothing, and a record that holds a wait
+//!   gives the evidence of its waits alone. A `blocked` after the lease sets a new time and adds to
+//!   the count, so a program that repeats the call holds the computer for as long as it repeats,
+//!   each hold lasting two hours from a call.
 //! * **The clock.** Every time here is a reading of the machine's own continuous clock, which a
 //!   change of the wall clock cannot move and which counts the time a computer sleeps. A change's
 //!   time is read at the change, under the lock of the records, so the times of two changes follow
@@ -348,8 +352,19 @@ impl Table {
             }
         });
         record.product = product;
-        // Any counted signal renews the work lease of a record that works.
-        record.touched_ms = now;
+        // Any counted signal renews the work lease of a record that works, except a `blocked` that
+        // joins a wait whose lease still holds: that call renews nothing, neither the wait's time nor
+        // the record's work, so a program that repeats it cannot lengthen what the first call began.
+        let joins = matches!(state, AgentSignalState::Blocked)
+            && key.is_some_and(|key| {
+                record
+                    .waits
+                    .get(&key)
+                    .is_some_and(|wait| now.saturating_sub(wait.set_ms) < WAIT_LEASE_MS)
+            });
+        if !joins {
+            record.touched_ms = now;
+        }
         let was_waiting = !record.waits.is_empty();
         let was_phase = record.phase;
         // The row that follows, and whether the queue may shed it, and whether a row that ends the
@@ -374,17 +389,16 @@ impl Table {
                 if let Some(key) = key
                     && (record.waits.len() < MAX_WAITS || record.waits.contains_key(&key))
                 {
-                    // A repeat joins the wait that stands and keeps the time it was set; once that
-                    // wait's lease has ended, the repeat makes a new wait with a time of its own.
+                    // A repeat joins the wait that stands and keeps the time it was set. Once that
+                    // wait's lease has ended, the call sets a time of its own and adds to the count:
+                    // nothing but the wait's own end brings the count to nothing, so the clear of an
+                    // older call never ends the wait that a later call made.
                     let wait = record.waits.entry(key).or_insert(Wait {
                         count: 0,
                         set_ms: now,
                     });
                     if now.saturating_sub(wait.set_ms) >= WAIT_LEASE_MS {
-                        *wait = Wait {
-                            count: 0,
-                            set_ms: now,
-                        };
+                        wait.set_ms = now;
                     }
                     wait.count = wait.count.saturating_add(1);
                 }
@@ -540,23 +554,24 @@ impl Table {
 
     /// What the held records say the application is doing at `now`: a wait over work, each while its
     /// lease holds.
+    ///
+    /// A record that holds a wait gives the evidence of its waits alone: once their leases have
+    /// ended it gives none, however lately it counted a signal, so a wait never falls back to work.
     fn evidence(&self, now: u64) -> Option<Evidence> {
-        let waits = self.records.values().any(|record| {
-            record
+        let mut working = false;
+        for record in self.records.values() {
+            if record.waits.is_empty() {
+                working |= record.phase == Phase::Working
+                    && now.saturating_sub(record.touched_ms) < WORK_LEASE_MS;
+            } else if record
                 .waits
                 .values()
                 .any(|wait| now.saturating_sub(wait.set_ms) < WAIT_LEASE_MS)
-        });
-        if waits {
-            return Some(Evidence::Blocked);
+            {
+                return Some(Evidence::Blocked);
+            }
         }
-        self.records
-            .values()
-            .any(|record| {
-                record.phase == Phase::Working
-                    && now.saturating_sub(record.touched_ms) < WORK_LEASE_MS
-            })
-            .then_some(Evidence::Working)
+        working.then_some(Evidence::Working)
     }
 }
 
@@ -1314,7 +1329,9 @@ mod tests {
     }
 
     /// A repeat of a standing key joins the wait and does not renew its time, so the lease runs from
-    /// the first set; a repeat after the lease has ended makes a new wait that one clear ends.
+    /// the first set; a call after the lease has ended sets a new time and adds to the count, so
+    /// each call of the key needs its own clear and the clear of an older call never ends the wait
+    /// that a later call made.
     #[test]
     fn a_repeated_blocked_joins_its_wait_and_keeps_its_time_until_the_lease_ends() {
         let rig = Rig::new();
@@ -1335,13 +1352,64 @@ mod tests {
         assert_eq!(
             set_times(&rig),
             [AT + 130 * MINUTE],
-            "a blocked after the lease ended makes a new wait"
+            "a blocked after the lease ended sets a new time"
         );
         assert_eq!(rig.evidence(AT + 131 * MINUTE), Some(Evidence::Blocked));
+        // Three calls of the key stand. The clear of an older call does not end the wait that a
+        // later call made, and only the third clear brings the count to nothing.
         assert_eq!(
             rig.apply(AT + 132 * MINUTE, 1, AgentSignalState::Clear, Some(7)),
+            [],
+            "one clear of three ends nothing"
+        );
+        assert_eq!(
+            rig.apply(AT + 133 * MINUTE, 1, AgentSignalState::Clear, Some(7)),
+            [],
+            "two clears of three end nothing"
+        );
+        assert_eq!(rig.evidence(AT + 134 * MINUTE), Some(Evidence::Blocked));
+        assert_eq!(
+            rig.apply(AT + 135 * MINUTE, 1, AgentSignalState::Clear, Some(7)),
             [AgentSignalChange::Working],
-            "one clear ends the new wait"
+            "the clear of the last call ends the wait"
+        );
+    }
+
+    /// A `blocked` that joins a wait whose lease holds renews nothing, neither the wait's time nor
+    /// the record's work, and a record that holds a wait gives the evidence of its waits alone:
+    /// when their leases have ended it gives none, however lately it counted a signal.
+    #[test]
+    fn a_repeat_at_the_end_of_a_wait_lease_holds_the_computer_no_longer() {
+        // A repeat at minute 119 joins the wait set at minute 0.
+        let rig = Rig::new();
+        let _ = rig.apply(AT, 1, AgentSignalState::Blocked, Some(7));
+        let _ = rig.apply(AT + 119 * MINUTE, 1, AgentSignalState::Blocked, Some(7));
+        assert_eq!(set_times(&rig), [AT], "the repeat renewed no time");
+        assert_eq!(rig.evidence(AT + 120 * MINUTE - 1), Some(Evidence::Blocked));
+        assert_eq!(
+            rig.evidence(AT + 121 * MINUTE),
+            None,
+            "the repeat renewed neither the wait nor the work lease of the record"
+        );
+        assert_eq!(
+            rig.evidence(AT + 179 * MINUTE),
+            None,
+            "the repeat held the computer for no further hour"
+        );
+
+        // A counted signal that is not a wait renews the record's work, and the record still gives
+        // none once its wait's lease has ended.
+        let rig = Rig::new();
+        let _ = rig.apply(AT, 1, AgentSignalState::Blocked, Some(7));
+        assert_eq!(
+            rig.apply(AT + 119 * MINUTE, 1, AgentSignalState::Clear, Some(8)),
+            [],
+            "a clear that finds no wait changes nothing"
+        );
+        assert_eq!(
+            rig.evidence(AT + 121 * MINUTE),
+            None,
+            "a record with a wait gives that wait's evidence alone, and it has ended"
         );
     }
 
