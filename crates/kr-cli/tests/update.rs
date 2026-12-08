@@ -12598,7 +12598,8 @@ async fn no_file_of_a_state_root_goes_unnamed() {
     // What the daily notice leaves once setup has told the person and a read has been reserved: the
     // mark, which the notice's own function writes, the record of the last read and the lock that
     // keeps two commands from asking for the same day.
-    kr_cli::update_notice::mark_told(host.tree.paths()).expect("the mark that setup writes");
+    kr_cli::update_notice::mark_told(host.tree.paths().state_root())
+        .expect("the mark that setup writes");
     let notice = root.join("update-notice");
     std::fs::write(
         notice.join("last.json"),
