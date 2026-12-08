@@ -1155,4 +1155,13 @@ describe('the step names nothing to buy and links nowhere (the store-build rule)
       for (const word of PURCHASE_WORDS) expect(text, `${reason}: ${word}`).not.toContain(word)
     }
   })
+
+  it('says a failed read in the phone words on a phone and in the desktop words on the desktop', () => {
+    const phone = render(<DeleteAccount flow={flowAt({ name: 'failed' })} surface="ios" />)
+    expect(phone.container).toHaveTextContent('Could not load what deleting does. Try again.')
+    phone.unmount()
+    const desktop = render(<DeleteAccount flow={flowAt({ name: 'failed' })} surface="desktop" />)
+    expect(desktop.container).toHaveTextContent('KalaReach could not read what deleting does.')
+    desktop.unmount()
+  })
 })
