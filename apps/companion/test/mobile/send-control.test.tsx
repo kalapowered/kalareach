@@ -104,6 +104,32 @@ describe('Send and Stop, which stand in one place', () => {
     expect(seen.stopped).toEqual(['stop'])
   })
 
+  it('takes no press for the settle time after its mount, and one at once when a letter that the person typed has been drawn', () => {
+    vi.useFakeTimers({ toFake: ['performance'] })
+    const seen = calls()
+    const view = render(<Harness empty={false} calls={seen} />)
+    // The control took the place at its mount: a press that begins now commits nothing.
+    tap(screen.getByRole('button', { name: 'Send' }))
+    expect(seen.sent).toEqual([])
+    // A letter that the person typed on a Send that stands is their own act, and the settle time is over.
+    view.rerender(<Harness empty={false} typing calls={seen} />)
+    tap(screen.getByRole('button', { name: 'Send' }))
+    expect(seen.sent).toEqual(['send'])
+  })
+
+  it('takes no press for the settle time after the mount of Stop, and one after it', () => {
+    vi.useFakeTimers({ toFake: ['performance'] })
+    const seen = calls()
+    render(<Harness empty calls={seen} />)
+    tap(screen.getByRole('button', { name: 'Stop' }))
+    expect(seen.stopped).toEqual([])
+    act(() => {
+      vi.advanceTimersByTime(SETTLE_MS)
+    })
+    tap(screen.getByRole('button', { name: 'Stop' }))
+    expect(seen.stopped).toEqual(['stop'])
+  })
+
   it('takes a press at once when Send has taken the place for a letter that the person typed', () => {
     vi.useFakeTimers({ toFake: ['performance'] })
     const seen = calls()

@@ -188,11 +188,15 @@ export function SendControl({
   }, [onDropped])
 
   // When the control in the place took it. A press that began less than the settle time after it
-  // commits nothing; the control is drawn ready all the same. One change has no settle: Send taking
-  // the place back because the person wrote a letter in the field, which is their own act (a 'y' and a
-  // tap on Send send). Send appearing because a draft or a file arrived from elsewhere settles as any
-  // other change does, so a press meant for Stop sends no text that the person did not write here.
-  const took = useRef<{ readonly role: Role; readonly at: number }>({ role, at: Number.NEGATIVE_INFINITY })
+  // commits nothing; the control is drawn ready all the same. A control that a new mount draws took the
+  // place at the mount (another session, a new opening, the way back from the terminal view): a second tap
+  // of a double tap that crosses the mount is dropped as it is at any other change. One kind of drawing has
+  // no settle: a letter that the person wrote in the field, which is their own act (a 'y' and a tap on
+  // Send send), whether it made Send take the place or Send stood already. Send appearing because a draft
+  // or a file arrived from elsewhere settles as any other change does, so a press meant for Stop sends no
+  // text that the person did not write here.
+  const [mounted] = useState(() => performance.now())
+  const took = useRef<{ readonly role: Role; readonly at: number }>({ role, at: mounted })
   // The control the place shows now, read by what listens on the page when a pointer ends.
   const roleNow = useRef(role)
   // The mark of a typed letter is read and cleared at every drawing, by the step that sees the change of the
@@ -208,6 +212,8 @@ export function SendControl({
       const held = pressed.read()
       if (held !== null && held.by === 'key') pressed.write(null)
       onDropped(null)
+    } else if (typed && role === 'send') {
+      took.current = { role, at: Number.NEGATIVE_INFINITY }
     }
   })
   // The control that held the focus is gone with the change of the place: the focus goes to the line that

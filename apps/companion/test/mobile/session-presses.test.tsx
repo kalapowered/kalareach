@@ -300,6 +300,77 @@ describe("the phone's Stop beside Send", () => {
     expect(seen.interrupted).toEqual([])
     expect(screen.getByTestId('press-dropped').textContent).toBe(NOT_STOPPED)
   })
+
+  // A tap that lands on a control that a new mount has just drawn is the second tap of a double tap as much as
+  // one that lands after a change of the slot: it is dropped and said, and the next one after the settle time acts.
+  it('drops the tap on the Stop that a new opening draws, says so, and interrupts once after the settle time', async () => {
+    const { seen, rerender } = await open()
+    const before = await screen.findByTestId('composer-interrupt')
+    await settled()
+    rerender(SESSION_MAIN, GRANT)
+    await waitFor(() => {
+      expect(before.isConnected).toBe(false)
+    })
+    const stop = await screen.findByTestId('composer-interrupt')
+    tap(stop)
+    await quiet()
+    expect(seen.interrupted).toEqual([])
+    expect(screen.getByTestId('press-dropped').textContent).toBe(NOT_STOPPED)
+
+    await settled()
+    tap(stop)
+    await waitFor(() => {
+      expect(seen.interrupted).toHaveLength(1)
+    })
+  })
+
+  it('drops the tap on the Stop that the way back from the terminal view draws, and acts after the settle time', async () => {
+    const { seen, person } = await open()
+    await screen.findByTestId('composer-interrupt')
+    await settled()
+    await person.click(screen.getByRole('tab', { name: 'Terminal' }))
+    await person.click(screen.getByRole('tab', { name: 'Conversation' }))
+    const stop = await screen.findByTestId('composer-interrupt')
+    tap(stop)
+    await quiet()
+    expect(seen.interrupted).toEqual([])
+    expect(screen.getByTestId('press-dropped').textContent).toBe(NOT_STOPPED)
+
+    await settled()
+    tap(stop)
+    await waitFor(() => {
+      expect(seen.interrupted).toHaveLength(1)
+    })
+  })
+
+  it('drops the tap on the Send that another session shows with its draft, and sends it once after the settle time', async () => {
+    const { person, rerender, seen } = await open((host) => {
+      host.controls.records.endTurn(SESSION_MAIN)
+    })
+    await person.type(screen.getByLabelText('Message this session'), 'x')
+    rerender(SESSION_BUILD)
+    await waitFor(() => {
+      expect(shows(SESSION_BUILD)).toBe(true)
+    })
+    await person.type(screen.getByLabelText('Message this session'), 'ls')
+    rerender(SESSION_MAIN)
+    await waitFor(() => {
+      expect(shows(SESSION_MAIN)).toBe(true)
+    })
+    // The draft of the session that is shown again stands in the field, and no letter has been typed in this mount.
+    const send = await screen.findByRole('button', { name: 'Send' })
+    expect(screen.getByLabelText('Message this session')).toHaveValue('x')
+    tap(send)
+    await quiet()
+    expect(seen.submitted).toEqual([])
+    expect(screen.getByTestId('press-dropped').textContent).toBe(NOT_SENT)
+
+    await settled()
+    tap(send)
+    await waitFor(() => {
+      expect(seen.submitted).toEqual(['x'])
+    })
+  })
 })
 
 const SECOND = { pointerId: 2, isPrimary: false, pointerType: 'touch', clientX: 0, clientY: 0 } as const
@@ -771,6 +842,10 @@ describe("the phone's long press on Send", () => {
     holdLong(send)
     fireEvent.pointerUp(document.body, OFF)
     fireEvent.pointerDown(document.body, SECOND)
+    // The control has settled since it was drawn.
+    act(() => {
+      vi.advanceTimersByTime(SETTLE_MS)
+    })
     fireEvent.click(send)
     expect(log.sent).toEqual(['send'])
   })
@@ -1001,7 +1076,9 @@ describe("the phone's panels behind Send and Attach", () => {
     const next = await screen.findByRole('button', { name: 'Send' })
     // The finger lifts on the page, outside the control, and no click comes of it.
     fireEvent.pointerUp(document.body, FINGER)
-    // An activation that no pointer made, as a screen reader's, acts: the old press left no record to refuse it.
+    // An activation that no pointer made, as a screen reader's, acts once the control has settled: the old press
+    // left no record to refuse it.
+    await settled()
     fireEvent.click(next, { detail: 0 })
     await waitFor(() => {
       expect(seen.submitted).toEqual(['x'])
