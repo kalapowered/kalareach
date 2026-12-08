@@ -1487,7 +1487,8 @@ interface SizedRow {
 
 /**
  * Takes the text size (the document's font size, in percent) through `sizes` for each frame width in `frames` (0 leaves
- * the width as it is), in the page, and reads the composer twice at each, a moment apart.
+ * the width as it is), in the page, and reads the composer twice at each: at 320 ms after the change, twice the time the
+ * session takes to settle, and again 100 ms later.
  */
 async function sweepSizes(page: Page, frames: readonly number[], sizes: readonly number[]): Promise<SizedRow[]> {
   return page.evaluate(
@@ -1520,7 +1521,9 @@ async function sweepSizes(page: Page, frames: readonly number[], sizes: readonly
         }
         for (const size of percents) {
           document.documentElement.style.fontSize = `${String(size)}%`
-          await rest(120)
+          // Twice the time the session takes to settle after a change (150 ms): the composer fits again once the
+          // observers have run and the settle has passed, and a reading before that holds the size before.
+          await rest(320)
           const first = read()
           await rest(100)
           const second = read()
@@ -1547,8 +1550,10 @@ function steadyProblems(rows: readonly SizedRow[], what: string): string[] {
       problems.push(`the page does not stand ${at}: ${JSON.stringify(row)}`)
     } else if (JSON.stringify(row.second) !== JSON.stringify(row.first)) {
       problems.push(`the composer does not rest ${at}: ${JSON.stringify([row.first, row.second])}`)
+    } else if (row.first.label !== null && row.first.label !== `${String(row.first.drawn)} lines`) {
+      problems.push(`the label does not say the count of lines that the field draws ${at}, at the first reading: ${JSON.stringify(row.first)}`)
     } else if (row.second.label !== null && row.second.label !== `${String(row.second.drawn)} lines`) {
-      problems.push(`the label does not say the count of lines that the field draws ${at}: ${JSON.stringify(row.second)}`)
+      problems.push(`the label does not say the count of lines that the field draws ${at}, at the second reading: ${JSON.stringify(row.second)}`)
     }
     if (problems.length >= 3 || !row.standing) break
   }
