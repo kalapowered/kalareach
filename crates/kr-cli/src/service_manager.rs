@@ -1286,7 +1286,9 @@ pub fn install(
             && !existed
             && points_at(&link, &expected.path)
         {
-            LinkRecord::write(environment, &expected.path, &link)?;
+            if let Err(error) = LinkRecord::write(environment, &expected.path, &link) {
+                return Err(take_back_unrecorded_link(&link, &error));
+            }
         }
         enabled.map_err(CliError::HostUnavailable)?;
         notes.extend(told(vec![Shown::said(
@@ -1433,6 +1435,9 @@ pub fn remove(environment: &EnvironmentPaths, _held: &Lock) -> Result<Removal> {
         .map_err(|error| CliError::Ipc(kr_ipc::IpcError::io("remove", &record_file, error)))?;
     removal.removed.push(record_file);
     removal.notes.extend(told(platform::forget(&record)));
+    // Every link of the unit that stands now is one that kr did not make, or did not record.
+    #[cfg(target_os = "linux")]
+    removal.notes.extend(told(links_left(&record.path)));
     Ok(removal)
 }
 
@@ -1493,6 +1498,66 @@ fn forget_link_without_unit(environment: &EnvironmentPaths) -> Result<Removal> {
             .extend(told(vec![link_record_without_unit_said()]));
     }
     Ok(removal)
+}
+
+/// The enable made `link` and its record could not be written: the link is removed again, so that
+/// no link stands that kr holds no record of, and the command fails with what happened. Where the
+/// link cannot be removed either, the words name it and say that kr holds no record of it.
+#[cfg(target_os = "linux")]
+fn take_back_unrecorded_link(link: &Path, why: &CliError) -> CliError {
+    match std::fs::remove_file(link) {
+        Ok(()) => {
+            // The manager reads its units again; a failure of that read changes nothing here.
+            let _ = platform::reread();
+            CliError::HostUnavailable(shown!(
+                "the enable made the link {} and its record could not be written ({}), so kr \
+                 removed it again: the unit is not enabled",
+                Shown::root(link),
+                *why
+            ))
+        }
+        Err(error) => CliError::HostUnavailable(shown!(
+            "the enable made the link {}, its record could not be written ({}) and the link could \
+             not be removed ({}): kr holds no record of it, so remove it yourself",
+            Shown::root(link),
+            *why,
+            Shown::io(&error)
+        )),
+    }
+}
+
+/// What is said, for each link of the unit that `--clear` leaves standing, and why.
+#[cfg(target_os = "linux")]
+fn links_left(unit: &Path) -> Vec<Shown> {
+    let (Some(folder), Some(name)) = (unit.parent(), unit.file_name()) else {
+        return Vec::new();
+    };
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return Vec::new();
+    };
+    let mut found: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "wants" || extension == "requires")
+        })
+        .map(|folder| folder.join(name))
+        .filter(|link| {
+            std::fs::symlink_metadata(link).is_ok_and(|metadata| metadata.file_type().is_symlink())
+        })
+        .collect();
+    found.sort();
+    found
+        .iter()
+        .map(|link| {
+            shown!(
+                "the link {} of the unit stays: kr holds no record of making it, so it is not \
+                 kr's to remove",
+                Shown::root(link)
+            )
+        })
+        .collect()
 }
 
 /// What is said where a record of the enable's link does not fit the unit's record.
