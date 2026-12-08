@@ -7196,7 +7196,7 @@ summary.
 | `attention.pending_input` | A verified source is waiting for an answer | notable | announced once |
 | `attention.input_idle_reminder` | A verified request has waited five minutes | urgent | announced again every five minutes |
 | `attention.command_failed` | A command exited nonzero | notable | announced once |
-| `attention.review_ready` | A turn finished and is waiting to be reviewed | notable | announced once |
+| `attention.review_ready` | A turn finished and is waiting to be reviewed. A turn that an agent's hook signal says finished has the line "Claude Code finished a turn" or "Codex finished a turn", and "An agent finished a turn" where the host's table of products does not know the program | notable | announced once; the item of a hook's signal ends at the next signal of any agent in that session or when the session closes, and a turn that the worker recorded itself stays until it is acknowledged |
 | `attention.adapter_failed` | An adapter failed | notable | urgent after five minutes, then every five |
 | `attention.host_contact_lost` | A host-contact-lost event, which the daemon does not send | notable | urgent after a minute, then every five |
 | `attention.application_notice` | An `OSC 9`, `OSC 99` or `OSC 777` sequence | informational | announced once |
@@ -7205,7 +7205,7 @@ summary.
 | `attention.receipt_uncertain` | An action's upstream result is unknown, so the host cannot say whether it took effect; nothing raises it in this release | notable | announced once |
 | `attention.receipts_gap` | The host cannot read some of a session's action results, so it cannot say whether any of them is unknown; nothing raises it in this release | notable | announced once |
 | `attention.automation_notice` | A notice node of a workflow settled and asks to tell the person; nothing raises it in this release | notable | announced once; the inbox may let go of it when it is full |
-| `attention.agent_waiting` | The host's record of an agent's hook signal says the agent in a session waits for the person; a hint, never an approval | urgent | announced again every five minutes, at most twice; stands until the record ends; with privacy mode on it is sent as the generic alert and names no program |
+| `attention.agent_waiting` | The host's record of an agent's hook signal says the agent in a session waits for the person; a hint, never an approval. Its line is "Claude Code needs you" or "Codex needs you", and "An agent needs you" where the host's table of products does not know the program | urgent | announced again every five minutes, at most twice; stands until the record ends; with privacy mode on it is sent as the generic alert and names no program |
 
 The idle reminder counts from the moment the request became pending, not from the last output: a
 session printing continuously while a question waits still owes the reminder, and a silent session

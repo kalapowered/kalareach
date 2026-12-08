@@ -251,6 +251,28 @@ impl Item {
         self.session_id.or_else(|| self.origin.session())
     }
 
+    /// Whether an agent's signal raised this item: a waiting agent, or a finished turn.
+    ///
+    /// What makes a finished turn a signal's is how its item was raised, not what it says: it is
+    /// the review rule's item from a session's own records, and its line is the host's own words.
+    /// The worker's own record of a turn is read from the record, so its text is a cursor, and an
+    /// event of the environment's belongs to no session's records.
+    #[must_use]
+    pub fn raised_by_signal(&self) -> bool {
+        match self.rule {
+            AttentionRule::AgentWaiting => true,
+            AttentionRule::ReviewReady => self.is_finished_turn_of_a_signal(),
+            _ => false,
+        }
+    }
+
+    /// Whether this is the review rule's item that an agent's finished turn raised.
+    fn is_finished_turn_of_a_signal(&self) -> bool {
+        self.rule == AttentionRule::ReviewReady
+            && self.origin.session().is_some()
+            && matches!(self.text, Text::Host(_))
+    }
+
     /// Returns this item as the wire type, for one actor, carrying `revision` as the number the
     /// caller is shown for the item's revision ([`Engine::shown_revision`]).
     ///
@@ -397,24 +419,61 @@ pub struct Announcement {
     pub session_id: Option<SessionId>,
     /// Where its one line of text comes from. A consumer reads a session's text when it sends.
     pub text: Text,
+    /// Whether an agent's signal raised the item: see [`Item::raised_by_signal`].
+    pub by_signal: bool,
 }
 
-/// The one line of an item that the host raised from an agent's finished turn, as its hook said.
-pub const AGENT_DONE_WORDS: &str = "An agent finished a turn.";
+/// What the host calls an agent when its table of products does not know the program.
+const UNKNOWN_AGENT: &str = "An agent";
+
+/// The one line of the item of a waiting agent: `<Product> needs you`, or `An agent needs you`
+/// where the host's table names no product. The six lines an agent's signal can give an item, the
+/// three for a wait and the three for a finished turn, are made here and nowhere else. None ends
+/// in a full stop, as the words of the rules in a client do not. `product` is the product's name
+/// from the host's table or an empty text, and is clipped to the bound a summary has.
+#[must_use]
+pub fn agent_waiting_words(product: &str) -> String {
+    agent_words(product, "needs you")
+}
+
+/// The one line of the item of a turn that an agent finished: `<Product> finished a turn`, or
+/// `An agent finished a turn` where the host's table names no product.
+#[must_use]
+pub fn agent_done_words(product: &str) -> String {
+    agent_words(product, "finished a turn")
+}
+
+/// Whether `words` is one of the three lines of a waiting agent's item: for each product the host's
+/// table knows, and for none. A consumer that sends the line outside the host reads this, so that
+/// only a line the host made can pass.
+#[must_use]
+pub fn is_agent_waiting_words(words: &str) -> bool {
+    std::iter::once("")
+        .chain(
+            kr_protocol::signal::SignalAgent::ALL
+                .iter()
+                .map(|product| product.product_name()),
+        )
+        .any(|name| agent_waiting_words(name) == words)
+}
+
+fn agent_words(product: &str, rest: &str) -> String {
+    let product = clip_summary(product);
+    let name = if product.is_empty() {
+        UNKNOWN_AGENT
+    } else {
+        &product
+    };
+    format!("{name} {rest}")
+}
 
 impl Announcement {
     /// Whether this announcement is about an agent's signal: a waiting agent, or a finished turn
     /// that the host raised from a signal. A consumer that limits what signals send reads this, so
     /// that the rule is stated once.
     #[must_use]
-    pub fn is_agent_signal(&self) -> bool {
-        match self.rule {
-            AttentionRule::AgentWaiting => true,
-            AttentionRule::ReviewReady => {
-                matches!(&self.text, Text::Host(words) if words == AGENT_DONE_WORDS)
-            }
-            _ => false,
-        }
+    pub const fn is_agent_signal(&self) -> bool {
+        self.by_signal
     }
 }
 
@@ -950,15 +1009,17 @@ impl Engine {
 
     /// Ends the live conditions of a session that has closed.
     ///
-    /// A pending approval, a pending question and its reminder, and an agent that waits, leave the
-    /// inbox as [`Outcome::Ended`]: a closed session's request can no longer be answered, and the
-    /// closure is a fact the host holds rather than something read from a gap. Nothing about how
-    /// the request would have been answered is inferred. A request ends when the session it names
-    /// has ended, and when the session whose records it came from has, because no answer can
-    /// arrive from either. A wait ends here whether or not its worker wrote a last row, since a
-    /// worker that was killed writes none.
-    /// Review work, failed commands, notices and gaps stay: completed work awaiting review outlives
-    /// the session that produced it. Records of the session that arrive afterwards change nothing.
+    /// A pending approval, a pending question and its reminder, an agent that waits, and a turn
+    /// that an agent's signal ended, leave the inbox as [`Outcome::Ended`]: a closed session's
+    /// request can no longer be answered, and the closure is a fact the host holds rather than
+    /// something read from a gap. Nothing about how the request would have been answered is
+    /// inferred. A request ends when the session it names has ended, and when the session whose
+    /// records it came from has, because no answer can arrive from either. A wait ends here whether
+    /// or not its worker wrote a last row, since a worker that was killed writes none, and the
+    /// finished turn of a signal ends with the agent's record as the wait does.
+    /// Review work from the worker's own record of a turn, failed commands, notices and gaps stay:
+    /// completed work awaiting review outlives the session that produced it. Records of the
+    /// session that arrive afterwards change nothing.
     /// Ending a session twice changes nothing the second time.
     pub fn finalise(&mut self, session_id: SessionId) -> Vec<Outcome> {
         self.finalised.insert(session_id);
@@ -967,13 +1028,13 @@ impl Engine {
             .values()
             .filter(|item| {
                 (item.origin == Origin::Session(session_id) || item.session_id == Some(session_id))
-                    && matches!(
+                    && (matches!(
                         item.rule,
                         AttentionRule::PendingApproval
                             | AttentionRule::PendingInput
                             | AttentionRule::InputIdleReminder
                             | AttentionRule::AgentWaiting
-                    )
+                    ) || item.is_finished_turn_of_a_signal())
             })
             .map(|item| item.key.clone())
             .collect();
@@ -1073,6 +1134,7 @@ impl Engine {
                     routing: item.routing,
                     session_id: item.session(),
                     text: item.text.clone(),
+                    by_signal: item.raised_by_signal(),
                 })
             })
             .collect()
@@ -1448,33 +1510,41 @@ impl Engine {
                 &Subject::adapter(origin, plugin_id),
             ),
             // The words are the host's own: a product its table knows, or none. Nothing a caller
-            // wrote reaches them.
+            // wrote reaches them. Every signal of an agent ends the turn that it finished before.
             EventKind::AgentWaiting {
                 session_id,
                 pid,
                 start_value,
                 source,
                 product,
-            } => self.raise(
-                raise(
-                    AttentionRule::AgentWaiting,
-                    Subject::agent(*session_id, *pid, *start_value, source),
-                    Some(*session_id),
-                    Text::Host(clip_summary(product)),
-                    AttentionRouting::OwnerPolicy,
-                ),
-                reading,
-                mode,
-            ),
+            } => {
+                let mut outcomes = self.end_finished_turns_of(*session_id);
+                outcomes.extend(self.raise(
+                    raise(
+                        AttentionRule::AgentWaiting,
+                        Subject::agent(*session_id, *pid, *start_value, source),
+                        Some(*session_id),
+                        Text::Host(agent_waiting_words(product)),
+                        AttentionRouting::OwnerPolicy,
+                    ),
+                    reading,
+                    mode,
+                ));
+                outcomes
+            }
             EventKind::AgentSettled {
                 session_id,
                 pid,
                 start_value,
                 source,
-            } => self.resolve(
-                AttentionRule::AgentWaiting,
-                &Subject::agent(*session_id, *pid, *start_value, source),
-            ),
+            } => {
+                let mut outcomes = self.end_finished_turns_of(*session_id);
+                outcomes.extend(self.resolve(
+                    AttentionRule::AgentWaiting,
+                    &Subject::agent(*session_id, *pid, *start_value, source),
+                ));
+                outcomes
+            }
             // The person is at the terminal: the item stays, and what ends is its pushes. The
             // announcement waiting to be taken and every repeat read the item's routing when they
             // are taken, so they go to the terminal's holder and not to a phone.
@@ -1484,6 +1554,7 @@ impl Engine {
                 start_value,
                 source,
             } => {
+                let outcomes = self.end_finished_turns_of(*session_id);
                 let key = self.keys.attention_key(
                     AttentionRule::AgentWaiting,
                     Subject::agent(*session_id, *pid, *start_value, source).as_str(),
@@ -1491,31 +1562,37 @@ impl Engine {
                 if let Some(item) = self.items.get_mut(&key) {
                     item.routing = AttentionRouting::LeaseHolder;
                 }
-                Vec::new()
+                outcomes
             }
             // The review rule's turn, raised from a signal: its words are the host's own, which is
             // how a push that carries them is known for a signal's, and a person who is typing at
-            // an attached terminal is told there and not on a phone.
+            // an attached terminal is told there and not on a phone. A turn that finished before
+            // ends first, so one item at most stands for an agent's finished turn.
             EventKind::AgentDone {
                 session_id,
                 turn_id,
                 at_terminal,
+                product,
                 ..
-            } => self.raise(
-                raise(
-                    AttentionRule::ReviewReady,
-                    Subject::turn(*session_id, turn_id),
-                    Some(*session_id),
-                    Text::Host(AGENT_DONE_WORDS.to_owned()),
-                    if *at_terminal {
-                        AttentionRouting::LeaseHolder
-                    } else {
-                        AttentionRouting::OwnerPolicy
-                    },
-                ),
-                reading,
-                mode,
-            ),
+            } => {
+                let mut outcomes = self.end_finished_turns_of(*session_id);
+                outcomes.extend(self.raise(
+                    raise(
+                        AttentionRule::ReviewReady,
+                        Subject::turn(*session_id, turn_id),
+                        Some(*session_id),
+                        Text::Host(agent_done_words(product)),
+                        if *at_terminal {
+                            AttentionRouting::LeaseHolder
+                        } else {
+                            AttentionRouting::OwnerPolicy
+                        },
+                    ),
+                    reading,
+                    mode,
+                ));
+                outcomes
+            }
             EventKind::HostContactLost { detail } => self.raise(
                 raise(
                     AttentionRule::HostContactLost,
@@ -1930,6 +2007,10 @@ impl Engine {
     /// outstanding any more.
     fn resolve(&mut self, id: AttentionRule, subject: &Subject) -> Vec<Outcome> {
         let key = self.keys.attention_key(id, subject.as_str());
+        self.resolve_key(key)
+    }
+
+    fn resolve_key(&mut self, key: AttentionKey) -> Vec<Outcome> {
         if self.items.remove(&key).is_none() {
             return Vec::new();
         }
@@ -1937,6 +2018,27 @@ impl Engine {
             acks.remove(&key);
         }
         vec![Outcome::Resolved { key }]
+    }
+
+    /// Ends the finished turns that an agent's signals raised in a session, which an agent's next
+    /// signal does: the agent has gone on, so the turn is no longer the last word.
+    ///
+    /// An agent's finished turn is found by what the item is (see [`Item::raised_by_signal`]) and
+    /// the session it belongs to. The item holds no more of the agent than that. The same rule's
+    /// item from the worker's own record of a turn is another source's, and no signal touches it.
+    fn end_finished_turns_of(&mut self, session_id: SessionId) -> Vec<Outcome> {
+        let ending: Vec<AttentionKey> = self
+            .items
+            .values()
+            .filter(|item| {
+                item.is_finished_turn_of_a_signal() && item.session() == Some(session_id)
+            })
+            .map(|item| item.key.clone())
+            .collect();
+        ending
+            .into_iter()
+            .flat_map(|key| self.resolve_key(key))
+            .collect()
     }
 
     /// Settles every item's level against its origin's certified reading, without announcing

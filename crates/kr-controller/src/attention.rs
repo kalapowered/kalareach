@@ -4619,6 +4619,9 @@ pub fn host_event(session_id: SessionId, record: &AttentionHostRecord) -> Source
             // record ends it. A turn that ended is review work, once: the row's sequence is the
             // turn's identity, so a record rebuilt from the journal raises the same item. A turn
             // that was cut short (idle) and the end of a record raise nothing, and end the wait.
+            // Every change also ends the finished turn that an earlier change raised. The product
+            // is the name the host's table gives the program, or empty: it is all of the program
+            // that reaches the item's words.
             kr_protocol::attention::SessionEventNotice::AgentSignal(signal) => {
                 use kr_protocol::signal::AgentSignalChange;
                 let pid = signal.process.pid.get();
@@ -4629,16 +4632,17 @@ pub fn host_event(session_id: SessionId, record: &AttentionHostRecord) -> Source
                     .iter()
                     .map(|byte| format!("{byte:02x}"))
                     .collect();
+                let product = signal
+                    .product
+                    .0
+                    .map_or_else(String::new, |product| product.product_name().to_owned());
                 match signal.change {
                     AgentSignalChange::Waiting => EventKind::AgentWaiting {
                         session_id,
                         pid,
                         start_value,
                         source,
-                        product: signal
-                            .product
-                            .0
-                            .map_or_else(String::new, |product| product.product_name().to_owned()),
+                        product,
                     },
                     AgentSignalChange::Done => {
                         match kr_protocol::ids::AgentTurnId::new(format!(
@@ -4650,6 +4654,7 @@ pub fn host_event(session_id: SessionId, record: &AttentionHostRecord) -> Source
                                 turn_id,
                                 version: record.sequence.get(),
                                 at_terminal: signal.terminal && signal.typed,
+                                product,
                             },
                             Err(_) => EventKind::Observed,
                         }
@@ -9241,6 +9246,42 @@ pub(crate) mod tests {
             matches!(
                 host_event(session_id, &known).kind,
                 EventKind::AgentWaiting { ref product, .. } if product == "Claude Code"
+            ),
+            "the control: a row of a known product names it"
+        );
+    }
+
+    /// The finished turn a row raises names a product the same way: only where the row carries
+    /// one, and with the product's own name.
+    #[test]
+    fn a_finished_turn_of_a_program_the_table_does_not_know_raises_it_with_no_product() {
+        let session_id = SessionId::new(kr_ipc::new_uuid());
+        let mut known = waiting_page(session_id, CLOCK_START, false)
+            .host_events
+            .records
+            .remove(0);
+        if let Some(kr_protocol::attention::SessionEventNotice::AgentSignal(signal)) =
+            known.session_event.as_mut()
+        {
+            signal.change = kr_protocol::signal::AgentSignalChange::Done;
+        }
+        let mut unknown = known.clone();
+        if let Some(kr_protocol::attention::SessionEventNotice::AgentSignal(signal)) =
+            unknown.session_event.as_mut()
+        {
+            signal.product = Nullable(None);
+        }
+        assert!(
+            matches!(
+                host_event(session_id, &unknown).kind,
+                EventKind::AgentDone { ref product, .. } if product.is_empty()
+            ),
+            "a row that names no product raises a finished turn that names none"
+        );
+        assert!(
+            matches!(
+                host_event(session_id, &known).kind,
+                EventKind::AgentDone { ref product, .. } if product == "Claude Code"
             ),
             "the control: a row of a known product names it"
         );

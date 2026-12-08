@@ -376,6 +376,8 @@ pub enum EventKind {
         /// Whether a terminal that can give input is attached and a person typed into the session
         /// lately.
         at_terminal: bool,
+        /// The product the host's own table names for the program, or empty for an unknown one.
+        product: String,
     },
     /// Contact with the host was lost.
     HostContactLost {
