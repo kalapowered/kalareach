@@ -1093,7 +1093,7 @@ for (const phone of PHONES) {
     const short = await field.boundingBox()
     await mark.click()
     await expect(field).not.toBeFocused()
-    expect(await keyboardIsDown(page), 'the keyboard after the press on the mark').toBe(true)
+    await expectKeyboardDown(page, 'the keyboard after the press on the mark')
     await expect(field).toHaveValue(twenty)
     await expect(mark).toHaveCount(0)
     const whole = await field.boundingBox()
