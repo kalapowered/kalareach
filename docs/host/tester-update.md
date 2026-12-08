@@ -22,13 +22,20 @@ executables, and the step that runs the library case
 `the_address_this_build_holds_makes_a_place_to_read_from` of `kr-cli`. The second step also sets
 `KR_TEST_EXPECTED_POINTER_ADDRESS` to the same line. The case asks `locations()`, the function that
 `kr` reads its place through, and holds the place it keeps to that line. It runs on Linux x86-64
-only.
+only, in a build with debug assertions, which is the form of `locations()` that tests use.
 
 The checks on the built program each show one thing. The compiler's record gives the value it took
 in for the crate that reads the variable. The stamp shows that the record and the program are not
 older than the build step. The bytes show that the address is in the program. None of the three
-shows which constant the program reads. The case does, on Linux x86-64, and the installed program's
-own doctor does, on every target: the step that installs and starts the tree sets
+shows which address the program reads. The record, the bytes and the case together do: the case
+shows that the place `locations()` keeps is the line of the file. It runs the debug form of the
+function. The release form has no override variables, and its arm for the built-in value is the
+same expression as the debug form's. Reading the two forms side by side in
+`crates/kr-cli/src/update/pointer.rs` shows that, and no check runs the release form against the
+line of the file.
+
+The installed program's own doctor shows that the build holds a pointer, on every target, and not
+which address. The step that installs and starts the tree sets
 `KR_HOST_START_EXPECTS_UPDATE_POINTER`, which makes `scripts/check-host-start.sh` run
 `kr --json doctor` while its daemon is up and refuse a build whose `update-check` gives the
 sentence `this build holds no update pointer, so kr reads none`. The step prints one line when the
