@@ -100,6 +100,8 @@ for (const surface of ['ios', 'android'] as const) {
       await page.evaluate(() => {
         window.krTestHost?.questions.setReachable(false)
       })
+      // The answers of the foot take a press only after they have stood still.
+      await expect(page.getByTestId('needs-you-sheet')).toHaveAttribute('data-settled', 'true')
       await page.getByTestId('needs-you-foot').getByRole('button', { name: 'Send answer' }).click()
       const message = page.locator('.sheet .toast')
       await expect(message, 'the message stands in the sheet').toContainText('The host did not confirm that')

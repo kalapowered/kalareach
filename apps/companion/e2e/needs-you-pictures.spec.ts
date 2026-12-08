@@ -50,13 +50,24 @@ const measured = (page: Page) =>
     if (foot === undefined || sheet === undefined) throw new Error('the sheet is not drawn')
     const inView = (box: DOMRect): boolean =>
       box.top >= 0 && box.left >= 0 && box.bottom <= window.innerHeight + 0.5 && box.right <= window.innerWidth + 0.5
+    const within = (box: DOMRect, outer: DOMRect): boolean =>
+      box.top >= outer.top - 0.5 && box.bottom <= outer.bottom + 0.5 && box.left >= outer.left - 0.5 && box.right <= outer.right + 0.5
+    const controls = Array.from(document.querySelectorAll<HTMLElement>('[data-testid="needs-you-foot"] button'))
     return {
       footBottom: foot.bottom,
       footHeight: foot.height,
       sheetHeight: sheet.height,
       screen: window.innerHeight,
-      controlsOutside: Array.from(document.querySelectorAll<HTMLElement>('[data-testid="needs-you-foot"] button'))
-        .filter((each) => !inView(each.getBoundingClientRect()))
+      // How many answers the foot draws: one that is absent leaves nothing to measure.
+      count: controls.length,
+      // A control counts as in view only inside the screen, the foot and the sheet that clip it, and
+      // where a finger at its centre finds it.
+      controlsOutside: controls
+        .filter((each) => {
+          const box = each.getBoundingClientRect()
+          const found = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+          return !(inView(box) && within(box, foot) && within(box, sheet) && (found === each || each.contains(found)))
+        })
         .map((each) => each.textContent ?? ''),
       messageInView: (() => {
         const heading = document.querySelector<HTMLElement>('[data-testid="approval"] h3, [data-testid="question-text"]')
@@ -92,7 +103,8 @@ for (const scheme of ['light', 'dark'] as const) {
     await page.setViewportSize({ width: 390, height: 844 })
     await openSheet(page, 'attention.pending_approval')
     const box = await measured(page)
-    expect(box.controlsOutside, 'controls of the foot that lie outside the screen').toEqual([])
+    expect(box.count, 'the foot draws the three decisions and the way to the session').toBe(4)
+    expect(box.controlsOutside, 'controls of the foot that lie outside it, the sheet or the screen, or that a finger misses').toEqual([])
     expect(box.messageInView, 'the summary of the request is in view').toBe(true)
     await page.screenshot({ path: screenshotPath(`needs-you-approval-${scheme}-${info.project.name}`) })
   })
@@ -102,7 +114,8 @@ for (const scheme of ['light', 'dark'] as const) {
     await page.setViewportSize({ width: 390, height: 844 })
     await openSheet(page, 'attention.pending_input')
     const box = await measured(page)
-    expect(box.controlsOutside, 'controls of the foot that lie outside the screen').toEqual([])
+    expect(box.count, 'the foot draws Send answer and the way to the session').toBe(2)
+    expect(box.controlsOutside, 'controls of the foot that lie outside it, the sheet or the screen, or that a finger misses').toEqual([])
     await page.screenshot({ path: screenshotPath(`needs-you-question-none-${scheme}-${info.project.name}`) })
     await page.getByTestId('question').first().getByRole('radio').first().check()
     await page.screenshot({ path: screenshotPath(`needs-you-question-chosen-${scheme}-${info.project.name}`) })
