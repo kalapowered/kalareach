@@ -1414,8 +1414,9 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
         { number: 2, live: true }
       ])
 
-      // The same with the view ending under the finger.
-      await person.click(screen.getByRole('switch', { name: 'Take control', checked: true }))
+      // The same with the view ending under the finger. The host's grant comes on a turn of its own, so
+      // the switch is waited for in its on state, with a bound.
+      await person.click(await screen.findByRole('switch', { name: 'Take control', checked: true }, { timeout: 3000 }))
       finger('pointerdown', 1, 100, 100)
       finger('pointermove', 1, 100, 108)
       act(() => {
