@@ -443,7 +443,7 @@ test.describe('at the largest text size on a screen 320 points wide', () => {
         // at the centre of its box once it is scrolled to, and says why it is off to a screen reader.
         // Two switches of the settings sheet are left out: their screen holds no host to enable them.
         const named = await Promise.all(
-          ['Notify me', 'Show previews'].map((switchName) =>
+          ['Tell me when an agent needs me', 'Show previews'].map((switchName) =>
             scope.getByRole('switch', { name: switchName }).elementHandle({ timeout: 500 }).catch(() => null)
           )
         )
