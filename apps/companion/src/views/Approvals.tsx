@@ -148,8 +148,14 @@ export interface PinnedRequest {
    */
   readonly shown: (shape: string | null) => void
   /**
-   * Where the pair of answers that takes the strong look stands, under the foot's answers and out of
-   * any scroll they have. Absent or null, the pair follows the other answers wherever they are drawn.
+   * Whether the block that commits fits the room ('fits': the strong look may be drawn) or goes by
+   * with the request ('scrolls': the refusal and the allowing answer take one default look, and the
+   * quiet answers stay quiet).
+   */
+  readonly fit: 'fits' | 'scrolls'
+  /**
+   * Where the pair of answers that takes the strong look stands, after the answers that are quiet.
+   * Absent or null, the pair follows the other answers wherever they are drawn.
    */
   readonly pair?: HTMLElement | null
   /**
@@ -175,12 +181,15 @@ interface Drawn {
  * answers in the rows, in the data's order, and the refusal then the answer that allows this one
  * request in the pair. The look is its answer with both as they are: while a lock holds a pair, or
  * where the request cannot be answered here, every answer keeps its place and carries the neutral
- * mark, so that neither a press nor a read moves anything.
+ * mark, so that neither a press nor a read moves anything. Where the block that commits goes by with
+ * the request (`plain`), the refusal and the allowing answer take the one default look, the refusal
+ * first, and the quiet answers stay quiet.
  */
 function drawnAnswers(
   decisions: readonly OfferedDecision[],
   shape: Emphasis | undefined,
-  look: Emphasis | undefined
+  look: Emphasis | undefined,
+  plain: boolean
 ): { readonly rows: readonly Drawn[]; readonly pair: readonly Drawn[] } {
   if (shape === undefined || look === undefined) {
     return { rows: decisions.map((decision) => ({ decision, mark: null })), pair: [] }
@@ -199,7 +208,10 @@ function drawnAnswers(
             ? decision.option_id === refuse
             : decision.option_id !== allowOnce && decision.option_id !== refuse
       )
-      .map((decision) => ({ decision, mark: looks ? mark : ('neutral' as const) }))
+      .map((decision) => ({
+        decision,
+        mark: !looks ? ('neutral' as const) : plain && mark !== 'quiet' ? ('neutral' as const) : mark
+      }))
   return { rows: among('quiet'), pair: [...among('refuse'), ...among('strong')] }
 }
 
@@ -665,6 +677,7 @@ export function ApprovalRequests({
         // What the person is told of the authority, and the decisions. On the phone they stand in
         // the sheet's foot, always in view; the lines that come and go stay in the body.
         const headingId = `approval-title-${resource.resource_id}`
+        const sentenceId = `approval-authority-${resource.resource_id}`
         // Which answer, if any, takes the strong look: only where the table names this package and
         // method, and the sheet shows all of what the agent sent, no lock holds the answers and the
         // request can be answered here. The order and the rows of the answers depend on neither the
@@ -681,7 +694,7 @@ export function ApprovalRequests({
         }
         const shape = pin?.emphasis?.({ ...asked, answerable: true, locked: false })
         const look = pin?.emphasis?.({ ...asked, answerable: offer.offered, locked: busy })
-        const drawn = drawnAnswers(decoding.projection.decisions, shape, look)
+        const drawn = drawnAnswers(decoding.projection.decisions, shape, look, pin?.fit === 'scrolls')
         // The shape of the answers: which answers stand in the rows and which in the pair. What looks
         // each one takes, and whether it can be pressed, are not part of it.
         const shapeKey = `${shape?.kind ?? 'alike'}:${drawn.rows.map((each) => each.decision.option_id).join(',')}|${drawn.pair.map((each) => each.decision.option_id).join(',')}`
@@ -690,6 +703,7 @@ export function ApprovalRequests({
             key={decision.option_id}
             data-option={decision.option_id}
             data-emphasis={mark ?? undefined}
+            aria-describedby={pin === undefined ? undefined : sentenceId}
             tone={mark === null ? 'default' : MARK_TONE[mark]}
             disabled={!offer.offered || busy}
             title={notice?.sentence ?? offer.reason ?? undefined}
@@ -715,12 +729,12 @@ export function ApprovalRequests({
               {drawn.pair.map(button)}
             </div>
           )
-        // The sentence about what an answer allows stands in the part of the foot that never scrolls:
-        // directly above the pair where one stands, else above the answers that scroll.
+        // The sentence about what an answer allows is the first part of the block that commits, above
+        // every answer, and it describes each answer for a person who hears the sheet.
         const leadTarget = pin === undefined || pin.foot === null ? null : (pin.lead ?? null)
-        const sentenceBy = pairPart !== null && pairTarget !== null ? 'pair' : leadTarget !== null ? 'lead' : 'rows'
+        const sentenceBy = leadTarget !== null ? 'lead' : 'rows'
         const sentence = (
-          <p className="small faint" data-testid="approval-authority">
+          <p className="small faint" id={sentenceId} data-testid="approval-authority">
             What you allow, the agent does with its own permissions on this computer.
           </p>
         )
@@ -778,15 +792,7 @@ export function ApprovalRequests({
             )}
             {pin === undefined || pin.foot === null ? answers : createPortal(answers, pin.foot)}
             {sentenceBy === 'lead' && leadTarget !== null ? createPortal(sentence, leadTarget) : null}
-            {sentenceBy === 'pair' && pairPart !== null && pairTarget !== null
-              ? createPortal(
-                  <>
-                    {sentence}
-                    {pairPart}
-                  </>,
-                  pairTarget
-                )
-              : null}
+            {pairPart !== null && pairTarget !== null ? createPortal(pairPart, pairTarget) : null}
             {notice !== null && openTerminal !== undefined ? (
               <ApprovalOffer notice={notice} onOpenTerminal={openTerminal} />
             ) : offer.reason !== null ? (

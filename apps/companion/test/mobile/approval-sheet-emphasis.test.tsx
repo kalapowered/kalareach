@@ -238,13 +238,22 @@ describe('the answers of an approval on the phone', () => {
     ).toBe('pair')
   })
 
-  it('stands the pair under the rows that scroll, outside them', async () => {
+  it('stands the sentence first in the block, then the quiet rows, then the pair, and the way to the session outside it', async () => {
     await openApproval(host().port)
     const foot = screen.getByTestId('needs-you-foot')
     const rows = within(foot).getByTestId('needs-you-foot-rows')
     const place = foot.querySelector('.nu-foot-pair')
     expect(place, 'the foot has a place for the pair').not.toBeNull()
-    expect(rows.querySelector('.approval-pair'), 'the pair is not among the rows that scroll').toBeNull()
+    expect(rows.querySelector('.approval-pair'), 'the pair is not among the quiet rows').toBeNull()
+    const sentence = within(foot).getByTestId('approval-authority')
+    expect(
+      sentence.compareDocumentPosition(rows) & Node.DOCUMENT_POSITION_FOLLOWING,
+      'the sentence stands before the quiet rows'
+    ).not.toBe(0)
+    expect(sentence.id, 'the sentence can describe an answer').not.toBe('')
+    for (const answer of Array.from(foot.querySelectorAll('[data-option]'))) {
+      expect(answer.getAttribute('aria-describedby'), 'every answer is described by the sentence').toBe(sentence.id)
+    }
     expect(
       Array.from(place?.querySelectorAll('[data-option]') ?? []).map((each) => each.getAttribute('data-option')),
       'the refusal, then the allowing answer'
@@ -253,7 +262,8 @@ describe('the answers of an approval on the phone', () => {
       Array.from(rows.querySelectorAll('[data-option]')).map((each) => each.getAttribute('data-option')),
       'the other answers stand in the rows'
     ).toEqual(['accept-for-session', 'decline-and-stop'])
-    expect(rows.querySelector('.nu-open'), 'the way to the session is the last row of the rows').not.toBeNull()
+    expect(foot.querySelector('.nu-open'), 'the way to the session is not an answer: it is not in the block').toBeNull()
+    expect(document.querySelector('.sheet .nu-open'), 'the way to the session goes by with the request').not.toBeNull()
     expect(
       rows.compareDocumentPosition(place as Node) & Node.DOCUMENT_POSITION_FOLLOWING,
       'the pair follows the rows'

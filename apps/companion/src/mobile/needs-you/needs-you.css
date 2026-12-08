@@ -397,254 +397,152 @@ li:has(> .nu-line) {
   initial-value: 0px;
 }
 
-@property --nu-short-lines {
-  syntax: '<number>';
-  inherits: true;
-  initial-value: 0;
-}
-
-@property --nu-short-room {
-  syntax: '<length>';
-  inherits: true;
-  initial-value: 0px;
-}
-
 @property --nu-room {
   syntax: '<length>';
   inherits: true;
   initial-value: 0px;
 }
 
-@property --nu-tight-room {
-  syntax: '<length>';
-  inherits: true;
-  initial-value: 0px;
-}
-
 /*
- * Above a software keyboard the sheet rests on the keyboard's top edge, by the measure the phone
- * keeps (`--keyboard`, less what the platform has panned the page by), and is no taller than what is
- * left above it: the answer field and "Send answer" stay in view while a person types.
+ * THE SHEET'S COLUMN. The sheet is ONE scroll, in both its states. The grip sticks at its top edge; the
+ * head's words (who asks, whole), the request and the way to the session go by under it; and the block
+ * that commits ends the column: the safety sentence, the quiet answers, the refusal and the allowing
+ * answer of an approval, or "Send answer" of a question, then a line that says why a press sent nothing.
+ * The sheet rests on the keyboard's top edge by the measure the phone keeps (`--keyboard`, less what the
+ * platform has panned the page by) and is no taller than what is left above it.
  *
- * The answer that commits (the pair of an approval, "Send answer" of a question) stands in the part
- * of the foot that never scrolls, so nothing can squeeze it: it keeps its own height. The body takes
- * what is left of the room and may shrink to nothing; the head and the foot never shrink. The foot's
- * height depends on the room and on its own words, never on what stands above it.
- *
- * The keyboard of a question is one explicit state, `data-keyboard="up"` on the request (the sheet
- * sets it only for a question, from the keyboard's measure that the shell keeps). In it the foot's
- * rows are at nothing, the head is one row, and the body, which is the one scroller, takes the rest.
- * An approval's sheet never has the state: its head and its foot are the same at every moment.
+ * The sheet measures the block's own height against that room, less a floor of the grip, one row of the
+ * head and one line of the request, and says what it found as `data-fit` on the request. 'fits': the
+ * block sticks at the sheet's lower edge and the scroll goes by above it, and neither scrolls nor
+ * shrinks. 'scrolls': the block is the last part of the scroll, after the request. Its box is the same
+ * in both states (the same width, padding and parts), so the measure cannot change at one size; only
+ * where it stands, and the tone of the allowing answer, change.
  */
 .sheet:has(.nu-sheet) {
   --nu-lift: max(0px, calc(var(--keyboard, 0px) - var(--pan, 0px)));
   /* What the screen leaves the sheet with no keyboard. The gap under the top edge is in the bars'
      unit: a gap in the text's own unit would take the screen at the largest size. */
   --nu-calm: min(88vh, 88dvh, calc(100dvh - var(--safe-top, 0px) - var(--gap-3)));
-  /* The text's own line, and below how many of them the room is too low for the sheet's ordinary
-     form (see the short form below), and below how many points it is too low at any text size (a
-     phone on its side). The sheet reads these four as lengths and a number. */
+  /* The text's own line, which the sheet reads as a length. */
   --nu-line: calc(var(--text-body) * 1.45);
-  --nu-short-lines: 7.5;
-  --nu-short-room: 420px;
-  /* What is left of the screen for the sheet: the foot's share is measured against it. */
+  /* What is left of the screen for the sheet. */
   --nu-room: min(var(--nu-calm), calc(100dvh - var(--nu-lift) - var(--safe-top, 0px) - var(--gap-3)));
-  /* The foot's lower padding has two values. The first is the foot's own, at rest and above a keyboard
-     wherever the room allows it. The second is the keyboard form's, smaller, and applies only while a
-     keyboard is up and the room above it is under the tight room: the text's one line (the body's floor)
-     and 220 points, which are the head's one row and the grabber above it, the body's padding around its
-     line, and "Send answer" with the foot's whole padding. Nothing else gives the foot's padding up. */
+  /* The block's lower padding, and the grip's height, at which the sentence sticks under the grip. */
   --nu-foot-end: 17px;
-  --nu-foot-end-tight: 4px;
-  --nu-tight-room: calc(var(--nu-line) + 220px);
-  /* Every answer of the foot, the pair and the others and the one that sends a question, takes this
-     one size, which grows with the person's setting only up to one and a half times the base size,
-     the cap that the safety sentence above them has. The body keeps the person's whole size. */
+  --nu-grip: 21px;
+  /* Every answer of the block, the pair and the others and the one that sends a question, takes this
+     one size, which grows with the person's setting only up to one and a half times the base size, the
+     cap that the safety sentence above them has. The request keeps the person's whole size. */
   --pair-text: min(var(--text-body), calc(var(--chrome-unit) * 1.0625));
+  --nu-note: min(0.75rem, calc(var(--chrome-unit) * 0.75));
+  display: block;
   inset-block-end: var(--nu-lift);
   max-height: var(--nu-room);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  scroll-padding-block-start: var(--nu-grip);
+  /* The sheet is the one scroll; the grip alone is a handle that moves the sheet. */
+  touch-action: pan-y;
+}
+
+.sheet:has(.nu-sheet) > .sheet-grip {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 3;
+  box-sizing: border-box;
+  block-size: var(--nu-grip);
+  background: var(--raised);
+  touch-action: none;
+}
+
+/* The body is a part of the sheet's scroll, not a scroll of its own. */
+.sheet:has(.nu-sheet) > .dialog-body {
+  overflow: visible;
 }
 
 /*
- * THE SHORT FORM. The sheet has two forms and no shrink factors beyond them. The ordinary form: the
- * head whole, the body takes what is left and scrolls, the foot as below. The short form, for every
- * request, has two causes that the sheet reads into one attribute, `data-form="short"`: a keyboard
- * that is up over a question, and a low room: under `--nu-short-lines` lines of the text, or under
- * `--nu-short-room` points whatever the text size (so low that the ordinary form would leave the
- * request less than a line). In it: the head is one row (the close
- * control whole, the heading on one line cut with an ellipsis at the size that the bars have, its
- * whole text still its name, and no line under it); the body never has less than one line of its
- * text in view; and the foot takes what is left of the room and scrolls inside itself where its
- * answers do not fit, never under one answer's height. When the form goes the head comes back whole.
- */
-.sheet:has(.nu-sheet[data-form='short']) > .dialog-header {
-  align-items: center;
-  padding-block: var(--gap-2);
-}
-
-.sheet:has(.nu-sheet[data-form='short']) > .dialog-header h2 {
-  margin: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-.sheet:has(.nu-sheet[data-form='short']) > .dialog-header p {
-  display: none;
-}
-
-/* One line of the text and the body's own padding above and below it. The request's first line is the
-   body's first line at open: the count of requests, which stands above it in the ordinary form, is not
-   drawn here. */
-.sheet:has(.nu-sheet[data-form='short']) > .dialog-body {
-  min-block-size: calc(var(--nu-line) + 48px);
-}
-
-.sheet:has(.nu-sheet[data-form='short']) .nu-step {
-  display: none;
-}
-
-/* With the keyboard up the line that the body must hold is the caret's, and the field's own line is
-   shorter than the text's: a line and the padding above it, so that the head, the body and the pinned
-   answer fit the room above the keyboard at every text size. */
-.sheet:has(.nu-sheet[data-keyboard='up']) > .dialog-body {
-  min-block-size: calc(var(--nu-line) + 24px);
-}
-
-/* In the keyboard's tight form the head and the foot (with its second padding) take what they need and
-   the body takes what is left of the room: its floor is the text's one line, under its ordinary floor
-   by the padding that it gives up, never a number that the sum can exceed. */
-.sheet:has(.nu-sheet[data-keyboard='up'][data-room='tight']) > .dialog-body {
-  min-block-size: var(--nu-line);
-}
-
-/*
- * The foot: always in view at the sheet's bottom, above the safe area that the sheet keeps. The
- * answers stand first and the way to the session last. The foot takes up to half of the sheet; where
- * its rows need more (the largest text, three answers) the rows scroll inside that half, from their
- * first row, and the body above, where the whole of the request is, keeps its room. The foot has two
- * parts: the rows, which scroll, and under them the answer that commits (the pair of an approval that
- * the reviewed table names, or "Send answer" of a question), which never scrolls, so that it is in
- * view whatever the rows show. The rows clip at their own edge and stand on the sheet's own surface:
- * nothing of them is drawn over the body. The footer holds the foot's own height: it does not give
- * way to the body.
+ * The block that commits. It sticks at the sheet's lower edge where it fits; where it does not it is
+ * the last part of the scroll. It has one box in both states.
  */
 .dialog-footer:has(> .nu-foot) {
-  display: flex;
-  flex: none;
-  flex-direction: column;
-  flex-wrap: nowrap;
-  justify-content: flex-start;
-  align-items: stretch;
-  min-block-size: 0;
+  display: block;
   padding: 0;
+  position: sticky;
+  inset-block-end: 0;
+  z-index: 2;
+}
+
+.sheet:has(.nu-sheet[data-fit='scrolls']) .dialog-footer:has(> .nu-foot) {
+  position: static;
 }
 
 .nu-foot {
-  display: flex;
-  flex-direction: column;
+  display: block;
   box-sizing: border-box;
   inline-size: 100%;
   min-inline-size: 0;
-  min-block-size: 0;
-  max-block-size: calc(var(--nu-room) / 2);
-  /* The rows' own top padding (below) brings the first row to 17 pixels under the foot's edge. */
   padding: 13px 24px var(--nu-foot-end);
 }
 
-/* The keyboard form's lower padding, where the room above the keyboard is under the tight room. */
-.sheet:has(.nu-sheet[data-keyboard='up'][data-room='tight']) .nu-foot {
-  padding-block-end: var(--nu-foot-end-tight);
+/* The safety sentence is the first part of the block. It is the block's own child (its place is a
+   wrapper that draws no box), so it sticks inside the block at the top edge of what is seen, under the
+   grip, while any answer of the block is in view, and goes by with the block after that. */
+.nu-foot-lead {
+  display: contents;
 }
 
-/* The rows scroll inside what is left of the foot's half. With the keyboard up they are nothing, and
-   leave no gap behind: their padding is inside, where the scroller clips it. */
-.nu-foot-rows {
-  flex: 0 1 auto;
-  min-block-size: 0;
-  min-inline-size: 0;
-  /* Room at the sides for the focus ring of a control at the rows' edge, which the scroller would clip. */
-  margin-inline: -4px;
-  padding-inline: 4px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
+.nu-foot-lead > p {
+  position: sticky;
+  inset-block-start: var(--nu-grip);
+  z-index: 1;
+  margin: 0 0 var(--gap-3);
+  padding-block: 4px;
   background: var(--raised);
+}
+
+/* The quiet answers: rows of full width, one under the other. */
+.nu-foot-rows {
+  display: block;
+  margin-block-end: var(--gap-3);
+}
+
+.nu-foot-rows:has(> .nu-foot-flow > .nu-foot-answers:empty) {
+  display: none;
 }
 
 .nu-foot-flow {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: var(--gap-2);
-  /* Room above and below for the focus ring of a control at the rows' edge, and the gap to the pair. */
-  padding-block: 4px var(--gap-2);
 }
 
-/* With no pair under them the rows end at the foot's own padding: the last row stands 17 pixels
-   above its edge, as the first stands under the top one. */
-.nu-foot:has(> .nu-foot-pair:empty) {
-  padding-block-end: 13px;
-}
-
-.nu-foot-rows:has(+ .nu-foot-pair:empty) > .nu-foot-flow {
-  padding-block-end: 4px;
-}
-
-/* The parts that never scroll: the sentence above the rows where no pair stands, and under the rows
-   the answer that commits with the sentence directly above it. */
-.nu-foot-lead,
+/* The answer that commits: the refusal and the allowing answer of an approval, "Send answer". */
 .nu-foot-pair {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--gap-3);
-  flex: none;
+  display: block;
   min-inline-size: 0;
 }
 
-.nu-foot-lead {
-  padding-block-end: var(--gap-3);
-}
-
-.nu-foot-lead p,
-.nu-foot-pair p {
-  margin: 0;
-}
-
-.nu-foot-lead:empty,
 .nu-foot-pair:empty {
   display: none;
 }
 
-/* In the short form the foot is the one scroller: the sentence, the rows and the pair go by together,
-   and the foot never gives up less than the room of one answer. The footer holds what the foot
-   needs, and gives the rest to the body first (the body's shrink is the greater), then to the foot. */
-.sheet:has(.nu-sheet[data-form='short']) .dialog-footer:has(> .nu-foot) {
-  flex: 0 1 auto;
-  min-block-size: calc(max(54px, var(--target)) + 30px);
+.nu-foot-pair p {
+  margin: 0;
 }
 
-.sheet:has(.nu-sheet[data-form='short']) .nu-foot {
-  flex: 0 1 auto;
-  max-block-size: none;
-  overflow-y: auto;
-  overscroll-behavior: contain;
+/* The line that says why a press sent nothing. Its room is always counted, whether it holds a line or
+   not, so that the line moves nothing when it fills. */
+.nu-foot-line {
+  min-block-size: calc(var(--nu-note) * 2.8);
+  margin-block-start: var(--gap-3);
+  font-size: var(--nu-note);
+  line-height: 1.4;
 }
 
-.sheet:has(.nu-sheet[data-form='short']) .nu-foot-rows {
-  flex: none;
-  overflow: visible;
-}
-
-/* With the keyboard up over a question the rows (the way to the session) are nothing, and the foot
-   holds "Send answer" alone, whole above the keyboard. It never shrinks there, so that no padding of
-   it can be squeezed: the body gives what the sum needs (its floor, below). */
-.sheet:has(.nu-sheet[data-keyboard='up']) .nu-foot-rows {
-  max-block-size: 0;
-  overflow: hidden;
-}
-
-.sheet:has(.nu-sheet[data-keyboard='up']) .dialog-footer:has(> .nu-foot),
-.sheet:has(.nu-sheet[data-keyboard='up']) .nu-foot {
-  flex: none;
+.nu-foot-line p {
+  margin: 0;
 }
 
 /* The safety sentence grows with the text up to one and a half times the base size and holds there,
@@ -722,7 +620,8 @@ li:has(> .nu-line) {
    grows with the text up to one and a half times the base size and holds there, as the safety
    sentence's does, and its box is one line of it: it never reaches over an answer. */
 .nu-open {
-  justify-self: center;
+  display: block;
+  margin: var(--gap-4) auto 0;
   font-size: min(var(--text-small), calc(var(--chrome-unit) * 0.875));
   line-height: 1.25;
 }
