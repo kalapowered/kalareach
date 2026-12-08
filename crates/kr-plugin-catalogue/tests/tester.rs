@@ -611,7 +611,9 @@ async fn an_unreadable_index_holds_back_only_the_releases_it_decides() {
 async fn a_release_the_records_end_gets_the_empty_cap_and_the_end_while_its_index_is_unreadable() {
     let ended = |plan: &kr_plugin_catalogue::AdmissionPlan,
                  key: &(PluginId, PayloadDigest, ReleaseOrigin)| {
-        let state = state_of(plan.releases(), key).expect("the end is sent");
+        let sent = state_of(plan.releases(), key);
+        assert!(sent.is_some(), "the end is sent: {:?}", plan.releases());
+        let state = sent.expect("asserted above");
         assert!(state.revocation.is_none(), "{state:?}");
         assert!(state.grant_cap.is_empty(), "an empty cap: {state:?}");
         assert!(state.ends_at_next_boundary, "the end: {state:?}");
