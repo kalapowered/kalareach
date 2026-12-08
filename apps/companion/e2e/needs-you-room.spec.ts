@@ -520,6 +520,64 @@ for (const part of ['sentence', 'allow', 'refuse'] as const) {
   })
 }
 
+// The safety sentence sticks at the top edge of what is seen and covers what goes by under it. At the end of
+// the sheet's scroll the first answer of the block lies under it: a finger on it meets the sentence, so a
+// pointer's press sends nothing. A press with no pointer reaches the answer: the sheet scrolls it out from
+// under the sentence and says that the answers show in full. Only where no scroll can make it whole (a room
+// shorter than the answer) does the sheet say to turn the phone.
+test('an answer that the stuck sentence covers: a press with no pointer brings it out from under the sentence, and only a room too small for it says to turn the phone', async ({
+  page
+}) => {
+  await withSystemTextScale(page, LARGEST)
+  await openSheet(page, { width: 320, height: 568 }, APPROVAL)
+  await recordAnswers(page)
+  await scrollSheet(page, 'end')
+  await page.waitForTimeout(AFTER_THE_TIME)
+  const first = page.locator('[data-testid="needs-you-foot"] [data-option]').first()
+  const standsAt = () =>
+    first.evaluate((element) => {
+      const at = element.getBoundingClientRect()
+      const hit = document.elementFromPoint((at.left + at.right) / 2, (at.top + at.bottom) / 2)
+      const sentence = document.querySelector('[data-testid="approval-authority"]')
+      if (sentence === null) throw new Error('the sentence is not drawn')
+      return {
+        found: hit !== null && element.contains(hit),
+        underTheSentence: at.top < sentence.getBoundingClientRect().bottom - 1
+      }
+    })
+  expect(await standsAt(), 'at the sheet end the first answer lies under the sentence, and a finger meets the sentence').toEqual({
+    found: false,
+    underTheSentence: true
+  })
+  await first.evaluate((element) => (element as HTMLElement).click())
+  await expect(refusedLine(page), 'the refused press says so').toBeVisible()
+  expect(await refusedLine(page).innerText(), 'a scroll frees the answer, so the sheet does not say to turn the phone').not.toMatch(
+    /Turn the phone upright/
+  )
+  expect(await refusedLine(page).innerText(), 'the line says that the answers show in full').toMatch(/now show in full/)
+  expect(await standsAt(), 'the answer is then whole under the sentence, and a finger finds it').toEqual({
+    found: true,
+    underTheSentence: false
+  })
+  // A room shorter than the answer: no scroll makes it whole, and the sheet says to turn the phone.
+  await page.waitForTimeout(AFTER_THE_TIME)
+  await page.evaluate(() => {
+    const viewport = {
+      offsetLeft: 0,
+      offsetTop: 0,
+      width: window.innerWidth,
+      height: 20,
+      scale: 1,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined
+    }
+    Object.defineProperty(window, 'visualViewport', { configurable: true, value: viewport })
+  })
+  await first.evaluate((element) => (element as HTMLElement).click())
+  await expect(refusedLine(page), 'a room too small for the answer says to turn the phone').toContainText(/Turn the phone upright/)
+  expect(await sent(page), 'nothing was sent').toBe(0)
+})
+
 test("a computer named by 63 characters at 320 by 568 and the largest text: one scroll reaches the head's last word and the request's first line, and the allowing answer sends one", async ({
   page
 }) => {

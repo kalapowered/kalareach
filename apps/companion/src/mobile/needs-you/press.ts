@@ -39,6 +39,28 @@ export function answerOf(control: HTMLElement): string {
   return control.getAttribute('data-option') ?? control.getAttribute('data-testid') ?? ''
 }
 
+/** The safety sentence of the block that holds `control`, where the block has one. */
+function sentenceOf(control: HTMLElement): HTMLElement | null {
+  return control.closest('.nu-foot')?.querySelector<HTMLElement>('[data-testid="approval-authority"]') ?? null
+}
+
+/** The safety sentence where it sticks at the top edge of what is seen: it covers what goes by under it. */
+function stuckSentence(control: HTMLElement): HTMLElement | null {
+  const sentence = sentenceOf(control)
+  return sentence !== null && getComputedStyle(sentence).position === 'sticky' ? sentence : null
+}
+
+/**
+ * The room less the part that the stuck sentence covers, for every part of the press but the sentence
+ * itself: an answer under the sentence is out of the room, though the sheet's clip shows its place. A
+ * finger on such an answer meets the sentence, so a pointer's press sends nothing; a press with no pointer
+ * reaches the answer, and is judged in this room.
+ */
+function clearOfTheSentence(room: Frame, sentence: HTMLElement | null): Frame {
+  if (sentence === null) return room
+  return { ...room, top: Math.max(room.top, frameOfElement(sentence).bottom) }
+}
+
 /**
  * What a press on `control` needs, whole: the answer; for an approval the safety sentence; and for an
  * answer of the strong pair, both answers of the pair. It asks for nothing more (not the request, not
@@ -46,8 +68,8 @@ export function answerOf(control: HTMLElement): string {
  */
 export function neededBy(control: HTMLElement): HTMLElement[] {
   const needs = [control]
-  const sentence = control.closest('.nu-foot')?.querySelector<HTMLElement>('[data-testid="approval-authority"]')
-  if (sentence !== null && sentence !== undefined) needs.push(sentence)
+  const sentence = sentenceOf(control)
+  if (sentence !== null) needs.push(sentence)
   const pair = control.closest('.approval-pair')
   if (pair !== null) {
     for (const other of Array.from(pair.querySelectorAll<HTMLElement>(ANSWER))) {
@@ -80,7 +102,9 @@ function shownWhole(control: HTMLElement): boolean {
   const sheet = control.closest('.sheet')
   if (sheet?.getAttribute('data-presentation') !== 'here') return false
   const room = pressRoom(control)
-  if (!neededBy(control).every((each) => isWhole(frameOfElement(each), room))) return false
+  const sentence = stuckSentence(control)
+  const clear = clearOfTheSentence(room, sentence)
+  if (!neededBy(control).every((each) => isWhole(frameOfElement(each), each === sentence ? room : clear))) return false
   const at = control.getBoundingClientRect()
   const found = document.elementFromPoint(at.left + at.width / 2, at.top + at.height / 2)
   return found !== null && control.contains(found)
@@ -88,19 +112,31 @@ function shownWhole(control: HTMLElement): boolean {
 
 /**
  * Scrolls the sheet by the least that brings what `control` needs whole into the room, where a scroll
- * can: a set that is taller than the room is aligned with the room's top.
+ * can: a set that is taller than the room is aligned with the room's top, under the stuck sentence where
+ * the sentence is stuck.
  */
 function bringIntoView(control: HTMLElement): void {
   const sheet = control.closest<HTMLElement>('.sheet')
   if (sheet === null) return
-  const room = pressRoom(control)
-  const frames = neededBy(control).map(frameOfElement)
-  const top = Math.min(...frames.map((each) => each.top))
-  const bottom = Math.max(...frames.map((each) => each.bottom))
-  let by = 0
-  if (bottom > room.bottom) by = bottom - room.bottom
-  if (top - by < room.top) by = top - room.top
-  if (by !== 0) sheet.scrollTop += by > 0 ? Math.ceil(by) : Math.floor(by)
+  const sentence = stuckSentence(control)
+  // The room is the one that `shownWhole` judges in: a scroll moves what the sentence covers (it sticks
+  // once the block has gone up far enough), so the scroll is made again from where it ended, at most twice.
+  for (let pass = 0; pass < 3; pass += 1) {
+    const room = pressRoom(control)
+    const clear = clearOfTheSentence(room, sentence)
+    // The sentence itself sticks where the room has it, whenever any part of its block is in view.
+    const frames = neededBy(control)
+      .filter((each) => each !== sentence)
+      .map(frameOfElement)
+    const top = Math.min(...frames.map((each) => each.top))
+    const bottom = Math.max(...frames.map((each) => each.bottom))
+    let by = 0
+    if (bottom > room.bottom) by = bottom - room.bottom
+    if (top - by < clear.top) by = top - clear.top
+    // Under a pixel is what the tolerance allows, and a scroll in whole pixels would only step over it.
+    if (Math.abs(by) < 1) return
+    sheet.scrollTop += by > 0 ? Math.ceil(by) : Math.floor(by)
+  }
 }
 
 /**
