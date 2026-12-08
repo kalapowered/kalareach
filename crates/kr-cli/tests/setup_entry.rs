@@ -29,16 +29,22 @@ fn text(output: &Output) -> String {
 }
 
 /// A host tree with nothing at the store's place, and the `kr` that a package manager put in its
-/// prefix: the program that the entry would admit to the store on its first command.
+/// prefix: the program that the entry would admit to the store on its first command. The person's
+/// home and working folders stand in the tree from the start, so that a listing taken before a run
+/// does not differ from one taken after it by the folders that the run's environment makes.
 struct Prefixed {
     host: Host,
     kr: PathBuf,
     search: PathBuf,
+    home: PathBuf,
 }
 
 impl Prefixed {
     fn new() -> Self {
         let host = Host::bare();
+        let home = StartedEnvironment::within(host.tree.root())
+            .home()
+            .to_path_buf();
         let release = Assembled::at_this_level("0.1.0+aaaaaaaaaaaa", 1);
         let tree = host
             .scratch("Cellar")
@@ -49,19 +55,21 @@ impl Prefixed {
         start_each_once(&tree);
         let kr = tree.join("bin").join(Program::Kr.file_name());
         let search = host.scratch("search");
-        Self { host, kr, search }
+        Self {
+            host,
+            kr,
+            search,
+            home,
+        }
     }
 
     /// Runs `program` with `arguments` as the case's person, with the empty folder as the whole
     /// search path, and ends it at five minutes.
     fn run(&self, program: &Path, arguments: &[&str]) -> Output {
-        let home = StartedEnvironment::within(self.host.tree.root())
-            .home()
-            .to_path_buf();
         let child = self
             .host
             .command(program, arguments)
-            .env("HOME", home)
+            .env("HOME", &self.home)
             .env("PATH", &self.search)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
