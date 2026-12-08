@@ -359,7 +359,8 @@ pub enum EventKind {
     },
     /// A person's local input reached a session while an agent in it waited. The wait stands and
     /// stays in the inbox; what ends is its pushes, the first and every repeat, because the person
-    /// is at the terminal that shows the prompt.
+    /// is at the terminal that shows the prompt. It shows the agent went on, so it also ends the
+    /// finished turn that an earlier signal raised in the session.
     AgentAttended {
         /// The session the agent runs in.
         session_id: SessionId,

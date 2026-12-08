@@ -994,10 +994,14 @@ fn a_finished_turn_ends_at_the_next_signal_and_nothing_else_does() {
     ];
     for (what, next, standing) in next_signals {
         let mut attention = engine();
+        // Another session's finished turn: a signal of session one is not its signal.
+        attention
+            .apply(&agent_done_in(2, 1, "Codex"), reading(500))
+            .expect("the store records the decision");
         attention
             .apply(&agent_done_in(1, 1, "Claude Code"), reading(1_000))
             .expect("the store records the decision");
-        assert_eq!(lines_of(&attention, AttentionRule::ReviewReady).len(), 1);
+        assert_eq!(lines_of(&attention, AttentionRule::ReviewReady).len(), 2);
         let outcomes = attention
             .apply(&next, reading(2_000))
             .expect("the store records the decision");
@@ -1007,11 +1011,12 @@ fn a_finished_turn_ends_at_the_next_signal_and_nothing_else_does() {
             }),
             "{what}: the finished turn ends"
         );
-        assert!(
-            lines_of(&attention, AttentionRule::ReviewReady).is_empty(),
-            "{what}"
+        assert_eq!(
+            lines_of(&attention, AttentionRule::ReviewReady),
+            ["Codex finished a turn"],
+            "{what}: the other session's finished turn stands, and this session's does not"
         );
-        assert_eq!(whole_inbox(&attention).len(), standing, "{what}");
+        assert_eq!(whole_inbox(&attention).len(), standing + 1, "{what}");
     }
 }
 
@@ -1079,9 +1084,53 @@ fn a_finished_turn_stands_when_the_agents_record_ends_or_a_turn_is_cut_short() {
     );
 }
 
-/// A finished turn that a signal raised ends with the agent's record when its session closes, as a
-/// wait does, though no later row came. The worker's own record of a turn stays: finished work
-/// outlives its session. Another session's finished turn stands.
+/// The end of a finished turn's item is the end of the inbox's card and nothing more: the turn's
+/// review state stands as it was, and a person can still review it.
+#[test]
+fn the_review_state_of_a_finished_turn_is_unchanged_after_its_item_ended() {
+    let mut attention = engine();
+    attention
+        .apply(&agent_done_in(1, 1, "Claude Code"), reading(1_000))
+        .expect("the store records the decision");
+    let before = review_states(&attention, "local:501", session(1));
+    assert_eq!(before.len(), 1, "the turn is review work");
+
+    let outcomes = attention
+        .apply(&agent_settled_of(2), reading(2_000))
+        .expect("the store records the decision");
+    assert_eq!(
+        outcomes,
+        [Outcome::Resolved {
+            key: finished_turn_key(&attention, 1)
+        }],
+        "the item ended"
+    );
+    assert_eq!(
+        review_states(&attention, "local:501", session(1)),
+        before,
+        "the turn's review state did not move"
+    );
+}
+
+/// An event of the environment's: a completed turn that names a session and belongs to none of
+/// its records, which is review work of another source than an agent's signal.
+fn environment_turn() -> SourceEvent {
+    SourceEvent::new(
+        EventCursor::new(AttentionSource::Semantic, 1),
+        TimestampMs::new(NOON + 1_000),
+        EventKind::TurnCompleted {
+            session_id: session(1),
+            turn_id: AgentTurnId::new("turn-2").expect("an identifier"),
+            version: 1,
+            change_set: None,
+            summary: "Renamed the parser's entry points".to_owned(),
+        },
+    )
+}
+
+/// A finished turn that a signal raised ends when its session closes, as a wait does, though no
+/// later row came. The worker's own record of a turn stays: finished work outlives its session,
+/// and so does an event of the environment's. Another session's finished turn stands.
 #[test]
 fn a_finished_turn_ends_with_its_session_and_the_workers_own_turn_stays() {
     let mut attention = engine();
@@ -1094,7 +1143,10 @@ fn a_finished_turn_ends_with_its_session_and_the_workers_own_turn_stays() {
     attention
         .apply(&agent_done_in(2, 1, "Codex"), reading(3_000))
         .expect("the store records the decision");
-    assert_eq!(lines_of(&attention, AttentionRule::ReviewReady).len(), 3);
+    attention
+        .apply(&environment_turn(), reading(3_500))
+        .expect("the store records the decision");
+    assert_eq!(lines_of(&attention, AttentionRule::ReviewReady).len(), 4);
 
     let outcomes = attention
         .finalise(session(1), reading(4_000))
@@ -1106,16 +1158,18 @@ fn a_finished_turn_ends_with_its_session_and_the_workers_own_turn_stays() {
         }],
         "the signal's turn ends with its session, and nothing else does"
     );
-    let left: BTreeSet<_> = whole_inbox(&attention)
-        .into_iter()
-        .map(|item| item.session_id.0)
-        .collect();
     assert_eq!(
-        left,
-        BTreeSet::from([Some(session(1)), Some(session(2))]),
-        "the worker's turn of the closed session and the other session's turn stand"
+        whole_inbox(&attention).len(),
+        3,
+        "the worker's turn of the closed session, the environment's turn and the other session's \
+         turn stand"
     );
-    assert_eq!(whole_inbox(&attention).len(), 2);
+    assert!(
+        whole_inbox(&attention)
+            .iter()
+            .any(|item| item.session_id.0 == Some(session(2))),
+        "the other session's finished turn stands"
+    );
 }
 
 /// An item of the review rule from another source than an agent's signal stands through every
@@ -1126,19 +1180,8 @@ fn an_item_of_the_review_rule_from_another_source_stands_through_an_agents_signa
     attention
         .apply(&worker_turn(1, "turn-1"), reading(1_000))
         .expect("the store records the decision");
-    let environment_turn = SourceEvent::new(
-        EventCursor::new(AttentionSource::Semantic, 1),
-        TimestampMs::new(NOON + 1_000),
-        EventKind::TurnCompleted {
-            session_id: session(1),
-            turn_id: AgentTurnId::new("turn-2").expect("an identifier"),
-            version: 1,
-            change_set: None,
-            summary: "Renamed the parser's entry points".to_owned(),
-        },
-    );
     attention
-        .apply(&environment_turn, reading(1_000))
+        .apply(&environment_turn(), reading(1_000))
         .expect("the store records the decision");
     let standing: BTreeSet<_> = whole_inbox(&attention)
         .into_iter()
