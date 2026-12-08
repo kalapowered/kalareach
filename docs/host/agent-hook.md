@@ -10,7 +10,8 @@ denies or holds a tool call.
 
 The command's contract holds for the plain line alone: the program's path, then `agent`, `hook` and
 the hook's own options, which is the one form that the host's installer writes. On the plain line
-the command answers within half a second of its first line, writes nothing to standard error and
+the command answers within half a second of its first line (0.6 seconds at the longest, in the one
+case where the thread that writes is held up at the deadline), writes nothing to standard error and
 exits 0, and it writes `{}` and a newline when it can. That holds for a refused call, a worker that
 is gone or does not answer, input that cannot be read, an event it does not know, a missing or
 unknown agent name, a release that is being removed, an output that nobody reads or that is closed,
@@ -18,9 +19,12 @@ and a fault of the command itself.
 
 The answer is whole on a pipe, which is what an agent gives a hook: its three bytes go in one write,
 and a pipe takes such a write whole or not at all. On another kind of output, a file or a terminal
-for instance, a write can be cut, and the agent then reads less than `{}`. Where the thread that
-bounds the command cannot be started, nothing would bound a write: the command then writes nothing
-and exits 0. An empty output with status 0 is a hook with no opinion for both agents of the table
+for instance, a write can be cut, and the agent then reads less than `{}`. On a Unix system the
+command writes only where the output has room at once, which it asks with a poll that waits for no
+time: a pipe that nobody reads is full, one whose reading end is closed has hung up, and the command
+writes nothing to either and exits 0. Where the thread that bounds the command cannot be started,
+nothing would bound a write: the command then writes nothing and exits 0. An empty output with
+status 0 is a hook with no opinion for both agents of the table
 below, by each agent's own hook documentation; no live run drove it.
 
 A line that reaches the parser first can do more than the plain line promises: it can wait at the
@@ -149,11 +153,16 @@ another type than the one it expects counts as absent.
 
 One deadline of half a second, counted from the command's first line, covers the release hold, the
 input, the lookup of the worker, the connection and the call. Three threads share the end, and the
-thread that started the command only waits for them. The thread of the deadline only sleeps and
-then ends the process, so a read, a write or a lock that blocks cannot hold it. One writer thread
-writes `{}` and a newline through its own copy of the output's descriptor, never through the
-shared one's flags, and ignores a failure: a closed output is not an error, and an output that
-nobody reads costs the answer and not the deadline. The thread that does the work is a new thread
+thread that started the command only waits for them. The thread of the deadline sleeps and then
+ends the process, so a read or a lock that blocks cannot hold it. The writer thread writes `{}` and
+a newline through its own copy of the output's descriptor, never through the shared one's flags,
+and ignores a failure: a closed output is not an error, and an output that nobody reads costs the
+answer and not the deadline. The answer is written once, by whichever of the writer and the thread
+of the deadline takes it first. When the writer is late, so that the deadline comes before it has
+taken the answer, the thread of the deadline writes the answer itself; when the writer has taken
+it, the thread of the deadline waits up to 0.1 seconds for the writer to end the process, and ends
+it itself after that. On a system that is not a Unix one the thread of the deadline writes nothing.
+The thread that does the work is a new thread
 that no runtime drives, so the command can start its own runtime there on every path, including a
 line that reaches the parser, which runs inside the command's runtime. The work runs under a
 boundary that turns a panic into the same answer.

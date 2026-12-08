@@ -962,15 +962,20 @@ pub fn write_prompt(writer: &mut impl std::io::Write, prompt: &Line) -> std::io:
 }
 
 /// Writes `text` on a copy of standard output's descriptor, and does nothing when the copy cannot
-/// be made or the write fails.
+/// be made, the output does not take a write at once or the write fails.
 ///
 /// The copy is a file of its own: the library's lock of standard output is not taken, no buffer
 /// stands between the text and the descriptor, and the descriptor's flags, which belong to whoever
-/// started the command and to whatever shares the stream, stay as they are. A write that blocks, on
-/// a pipe that nobody reads or a terminal that is stopped, holds its caller and nothing else; the
-/// caller sees to its own end. A write that fails is no error: a reader that closed its end wants
-/// nothing. The call an agent makes into a session writes its one answer here, because it must end
-/// by a deadline whatever its output does.
+/// started the command and to whatever shares the stream, stay as they are. On a Unix system a poll
+/// that waits for no time asks the copy first, and the write is made only if the output has room: a
+/// pipe that nobody reads is full, one whose reading end is closed has hung up, and neither is
+/// written to. For a text of a few bytes that room is the whole of the write, so the write does not
+/// block. The answer is the moment's: it holds until another writer of the same stream takes the
+/// room, which the command does not do and an agent that shares one stream among processes could.
+/// A system that is not a Unix one has no such question to ask: there a write that blocks holds its
+/// caller and nothing else, and the caller sees to its own end. A write that fails is no error: a
+/// reader that closed its end wants nothing. The call an agent makes into a session writes its one
+/// answer here, because it must end by a deadline whatever its output does.
 pub fn write_through_a_copy(text: &[u8]) {
     use std::io::Write as _;
 
@@ -985,8 +990,38 @@ pub fn write_through_a_copy(text: &[u8]) {
         std::io::stdout().as_handle().try_clone_to_owned()
     };
     if let Ok(copy) = copy {
+        #[cfg(unix)]
+        if !has_room_at_once(&copy) {
+            return;
+        }
         let _ = std::fs::File::from(copy).write_all(text);
     }
+}
+
+/// Whether `descriptor` has room to write to now: it is ready for a write, and it is not in error,
+/// hung up or closed. The question takes no time.
+#[cfg(unix)]
+fn has_room_at_once(descriptor: &std::os::fd::OwnedFd) -> bool {
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+
+    let no_time = Timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    let mut asked = [PollFd::new(descriptor, PollFlags::OUT)];
+    // A signal can cut the call short; the question is asked again a few times, never without end.
+    for _ in 0..3 {
+        match poll(&mut asked, Some(&no_time)) {
+            Ok(_) => {
+                let seen = asked[0].revents();
+                return seen.contains(PollFlags::OUT)
+                    && !seen.intersects(PollFlags::ERR | PollFlags::HUP | PollFlags::NVAL);
+            }
+            Err(rustix::io::Errno::INTR) => {}
+            Err(_) => return false,
+        }
+    }
+    false
 }
 
 /// Writes one machine-readable document on standard output.
