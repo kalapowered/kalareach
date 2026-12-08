@@ -521,7 +521,21 @@ struct Started {
 impl Started {
     fn end(mut self) {
         let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.wait_for_the_end();
+    }
+
+    /// Waits for the child to end, for at most ten seconds, and fails the case when it does not.
+    fn wait_for_the_end(&mut self) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            match self.child.try_wait() {
+                Ok(None) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                Ok(None) => panic!("the program did not end within ten seconds"),
+                Ok(Some(_)) | Err(_) => return,
+            }
+        }
     }
 
     /// Asks the shell [`WRAPPER`] runs to end, which ends the program it started, and waits for it.
@@ -531,7 +545,7 @@ impl Started {
                 .expect("a process"),
             rustix::process::Signal::TERM,
         );
-        let _ = self.child.wait();
+        self.wait_for_the_end();
     }
 }
 
