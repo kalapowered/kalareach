@@ -51,14 +51,18 @@ own would not change.
 | 8 | `boot` | On Linux, where the first start recorded the owner-only directory as the key store, runs `kr host startup --set service --boot`: the user's service manager starts the daemon when it starts itself. A host whose keys are in the system's keyring is not offered it. | yes | **no** |
 | 9 | `linger` | After a boot start, reads the lingering setting and, where it is off, runs `kr host linger --enable`: the daemon then starts at boot, not at your next login. It never uses `sudo`; where the system refuses it prints the administrator's command. | yes | **no** |
 | 10 | `power` | On a computer with a battery, runs `kr host power --set <choice>`: `mains_only` or `battery_too`, whichever you choose, so that the computer stays awake while an agent works. | yes | **no** |
-| 11 | `agents` | For `claude` and `codex` found on the search path, runs `kr skill install --agent <agent> --scope user`. | one for each agent | yes |
+| 11 | `agents` | For `claude` and `codex` found on the search path, runs `kr skill install --agent <agent> --scope user`. An agent is "already connected" only where its status says installed and lists nothing that no longer matches (a hook element that is missing, an older skill); otherwise the install is offered again. After a Codex install the step says the one thing left to do, that Codex runs the hook elements only after you trust them, and under `--json` that sentence is the step's `detail`. | one for each agent | yes |
 | 12 | `terminal` | For each supported terminal program that is installed and has no profile, runs `kr host terminal-profile install <terminal>`. | one | **no** |
 | 13 | `pair` | Says how to get the phone app, waits for Enter, then runs `kr pair`. See below. | Enter | |
 
-Before the first step, setup says that an interactive `kr` command reads the update pointer once a
-day, where it reads it, what the site sees (the address the read comes from, the time of the request
-and a fixed program name), and the two ways to stop it: the configuration value `updates.check`
-set to `off`, or `KR_NO_UPDATE_CHECK=1` for one command.
+Before the first step, in a build that holds the address of the update pointer, setup says the
+notice's own words: that `kr` reads one small file once a day from the site that served its install
+script, what the site sees (the network address the read comes from and the time of the request,
+and no other identifier), and the two ways to stop it: the configuration value `updates.check` set
+to `off`, or `KR_NO_UPDATE_CHECK=1` in the environment. Where at least one step ran by a yes, or by
+`--yes`, setup then records that you were told, and only then may the daily read happen; a run
+in which every step was declined or skipped records nothing. Under `--json` setup says none of it
+and records nothing.
 
 A step that fails does not stop the run. The run ends with a failure status and each failed step
 names the command to run by hand. A step that cannot read what is already done (a status command
@@ -74,7 +78,10 @@ pairing, and an Enter is a whole line, one that ends with a line feed. Text that
 input follows with no line feed (a lone `y`, or a space), the end of the input itself (Ctrl-D), a
 read error and an interrupt leave the step "not done yet" and start nothing. A question counts an
 answer the same way: text with no line feed is no yes and not the default answer, and gives no. Then it runs `kr pair` as one child that holds this terminal's own input, output
-and errors, and reads only how the child ended. The word you type and the value the phone shows are
+and errors, and reads only the code it exited with: 0 is done; 10 (you cancelled) and 11 (the
+invitation ended and you asked for no new one) mean nothing is paired and the step is not done yet,
+with `kr pair` as the command to run later; 1 means the outcome is not known, so the phone may be
+paired, and the words say to run `kr pair status` to look; every other code is a failure. The word you type and the value the phone shows are
 typed in `kr pair`, never in setup: nothing is piped, no pseudo-terminal stands between, and no
 output is captured. With `--yes` or `--json`, and inside a KalaReach session (`KR_SESSION` or
 `KR_ATTACHMENT` is set), setup stops before the step and prints `kr pair` as the command to run.
@@ -83,7 +90,9 @@ A command that outlasts its limit gets a request to end, by its own process numb
 seconds, then an end by force. Where waiting for a command fails, the command may be collected
 already and its number may belong to another process, so setup treats it as ended, says so, and
 sends it no signal. Of the output that setup captures to read a status, it keeps the first
-megabyte and waits for it no longer than for the command; the summary lines of an action and the
+megabyte and waits for the end of the pipe for two seconds after the command ended, and not at all
+after it was ended by force; an answer whose pipe did not end in that time is a failure, never a
+done. The summary lines of an action and the
 pairing stream are the command's own and are not limited by setup.
 
 ## After a restart: login, boot and sleep

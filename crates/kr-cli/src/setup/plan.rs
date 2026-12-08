@@ -299,8 +299,9 @@ impl Plan {
 }
 
 /// What setup recorded in the state directory: the steps whose work stands, and the files that
-/// hold the search path block. It is a summary for the person and for "already done"; no removal
-/// works from it, because each integration keeps a record of its own.
+/// hold the search path block (the startup files). It is a summary for the person and for "already
+/// done", and `kr host uninstall` takes the search path block out of each startup file that it
+/// names; every other integration keeps a record of its own, which its own removal reads.
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Record {
     /// The record's format.
