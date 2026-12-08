@@ -63,7 +63,15 @@ const DECISIONS: readonly OfferedDecision[] = [
 function host() {
   const { port, controls } = fakeHost()
   controls.reachAsPairedDevice()
-  const state = { second: false, failRead: false, digest: null as string | null }
+  const state = {
+    second: false,
+    failRead: false,
+    digest: null as string | null,
+    // The host keeps an answer until the case lets it go (`release`), and then does not take it.
+    hold: false,
+    refuse: false,
+    release: null as (() => void) | null
+  }
   const sent: string[] = []
   let template: PendingResource | null = null
   let firstRead: AgentApprovalInspectResult | null = null
@@ -105,7 +113,13 @@ function host() {
     },
     approvalRespond: async (params) => {
       sent.push(params.option_id)
-      return respond({ ...params, option_id: TAKEN_BY_THE_HOST })
+      if (state.hold) {
+        await new Promise<void>((resolve) => {
+          state.release = resolve
+        })
+      }
+      const done = await respond({ ...params, option_id: TAKEN_BY_THE_HOST })
+      return state.refuse && done.receipt !== null ? { ...done, receipt: { ...done.receipt, state: 'refused' as const } } : done
     }
   }
   return { port: wrapped, controls, state, sent }
@@ -290,6 +304,45 @@ describe('the answers of the sheet after each cause that moves them', () => {
     tap(answer('Allow once'))
     await flush()
     expect(world.sent, 'a press that began when the time had passed sends the pressed answer, once').toEqual(['accept'])
+  })
+
+  it('sends nothing for a press inside the time after a lock on the request ends, the answers where they stood, and the pressed answer once after it', async () => {
+    const world = host()
+    await openApproval(world.port)
+    takeTheClock()
+    // The clock of the opening ran on the page's own time: a keyboard that comes starts it again on the case's.
+    act(() => {
+      document.documentElement.style.setProperty('--keyboard', '200px')
+    })
+    await flush()
+    pass(ANSWERS_SETTLE_MS)
+    expect(screen.getByTestId('needs-you-sheet'), 'the answers stand still on the case clock').toHaveAttribute('data-settled', 'true')
+    // The host keeps the answer for a long while and then does not take it: the lock begins at the press and ends at the reply.
+    world.state.hold = true
+    world.state.refuse = true
+    tap(answer('Decline'))
+    await until(() => world.state.release !== null)
+    expect(world.sent, 'the press that the settled answers take reaches the host').toEqual(['decline'])
+    expect(inFoot().getByRole('button', { name: 'Decline' }), 'the lock holds the answers').toBeDisabled()
+    pass(ANSWERS_SETTLE_MS * 2)
+    world.state.hold = false
+    act(() => {
+      world.state.release?.()
+    })
+    await until(() => inFoot().queryByRole('button', { name: 'Decline' })?.hasAttribute('disabled') === false)
+    pass(ANSWERS_SETTLE_MS - 1)
+    tap(answer('Decline'))
+    await flush()
+    expect(world.sent, 'a press that began 1 ms short of the time after the lock ended sends nothing').toEqual(['decline'])
+    // The refused press started the clocks again: the next press comes one whole time after it.
+    world.state.refuse = false
+    pass(ANSWERS_SETTLE_MS)
+    tap(answer('Decline'))
+    await flush()
+    expect(world.sent, 'a press that began when the time had passed sends the pressed answer, once').toEqual([
+      'decline',
+      'decline'
+    ])
   })
 
   it('sends nothing for a press inside the time after the sheet is opened again while it leaves, and the pressed answer once after it', async () => {
