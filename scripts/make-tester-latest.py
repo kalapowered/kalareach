@@ -229,10 +229,11 @@ def check_copy(check_archive, copy, name):
     """The archive check on the one copy, before anything is unpacked. It refuses what a host refuses:
     a link or a special file, a sparse entry, a name with a backslash or a NUL, an absolute path, a
     parent or current-folder component, an entry outside the one top folder, an entry twice, two
-    names that differ only in case, a file where a folder stands, and a manifest that does not match
-    the files. The tool keeps no refusal of these of its own."""
+    names that differ only in case, a file where a folder stands, a manifest that does not match
+    the files, and an archive that does not carry the licence and the notices as files with
+    something in them. The tool keeps no refusal of these of its own."""
     try:
-        check_archive.check(copy)
+        check_archive.check(copy, required=check_archive.CARRIED)
     except check_archive.Refused as refusal:
         raise Refused("%s: %s" % (name, refusal)) from None
     except (ValueError, KeyError, TypeError) as problem:
@@ -419,12 +420,24 @@ class Fixture:
         return build(self.archives, self.sums, self.verifier, self.root, self.script)
 
 
-def stage_tree(folder, target, used, sequence, refuse, tree_root):
+def stage_tree(folder, target, used, sequence, refuse, tree_root, carried=None):
     top = "kalareach-%s-%s" % (target, used)
     stage = os.path.join(folder, "stage-" + target)
     os.makedirs(os.path.join(stage, top, "bin"))
     os.makedirs(os.path.join(stage, top, "share"))
-    texts = {"bin/kr": "a program of %s\n" % target, "share/update-root.json": tree_root}
+    texts = {
+        "bin/kr": "a program of %s\n" % target,
+        "share/update-root.json": tree_root,
+        "share/LICENSE": "the licence of %s\n" % target,
+        "share/THIRD-PARTY-NOTICES.txt": "the notices of %s\n" % target,
+    }
+    # `carried` changes what a tree holds of the two files that every release tree carries: the text
+    # to hold in place of the fixture's, or None to leave the file out.
+    for relative, text in (carried or {}).items():
+        if text is None:
+            del texts[relative]
+        else:
+            texts[relative] = text
     if refuse:
         texts["REFUSE"] = "x"
     listed = []
@@ -441,14 +454,14 @@ def stage_tree(folder, target, used, sequence, refuse, tree_root):
     return stage, top
 
 
-def make_archives(folder, release="0.1.0+0123456789ab", sequence="7", refuse_target=None, other_release=None, other_root=None):
+def make_archives(folder, release="0.1.0+0123456789ab", sequence="7", refuse_target=None, other_release=None, other_root=None, carried=None):
     archives = os.path.join(folder, "archives")
     os.mkdir(archives)
     lines = []
     for index, target in enumerate(TARGETS):
         used = other_release if other_release and index == 1 else release
         tree_root = other_root if other_root and index == 2 else ROOT_TEXT
-        stage, top = stage_tree(folder, target, used, sequence, target == refuse_target, tree_root)
+        stage, top = stage_tree(folder, target, used, sequence, target == refuse_target, tree_root, carried)
         path = os.path.join(archives, top + ".tar.gz")
         with tarfile.open(path, "w:gz") as handle:
             handle.add(os.path.join(stage, top), arcname=top)
@@ -546,6 +559,23 @@ def case_refuses_a_missing_target(folder):
     fixture = make_archives(folder)
     os.remove(os.path.join(fixture.archives, archive_name("x86_64-apple-darwin", "0.1.0+0123456789ab")))
     refused_with(fixture, "must be for")
+
+
+def case_refuses_an_archive_without_the_licence_or_the_notices(folder):
+    # Each archive is a release tree that the archive check reads before anything is unpacked, and
+    # every release tree carries both files with something in them.
+    for number, (path, text, words) in enumerate(
+        (
+            ("share/LICENSE", None, "share/LICENSE is not in the archive"),
+            ("share/THIRD-PARTY-NOTICES.txt", None, "share/THIRD-PARTY-NOTICES.txt is not in the archive"),
+            ("share/LICENSE", "", "share/LICENSE is empty"),
+            ("share/THIRD-PARTY-NOTICES.txt", "", "share/THIRD-PARTY-NOTICES.txt is empty"),
+        )
+    ):
+        work = os.path.join(folder, "carried-%d" % number)
+        os.mkdir(work)
+        refused_with(make_archives(work, carried={path: text}), words)
+        assert not os.path.exists(os.path.join(work, "verified")), "a tree was verified: " + words
 
 
 def case_refuses_a_root_that_install_does_not_hold(folder):
