@@ -4388,6 +4388,89 @@ mod tests {
         }
     }
 
+    /// With privacy mode on, the names that the case above plants reach nothing of the alert of a
+    /// wait: not its request, which holds no sealed body, not the delivery row's detail and not the
+    /// stored record of what the signal caused it. They are planted as the words of the item, where
+    /// the table of products would otherwise stand between a program's name and the host, so that
+    /// the case holds whatever the words are; the known product's name is the control. This crate
+    /// writes no log line at all (a search of its sources and its manifest for `tracing`, `log::`,
+    /// `println!` and `eprintln` finds none), so there is none to capture and this case reads
+    /// what the crate stores and builds.
+    #[test]
+    fn the_planted_names_of_a_wait_reach_nothing_of_the_alert_in_privacy_mode() {
+        let planted = [
+            "Bash rm -rf the-secrets-folder",
+            "rm -rf",
+            "the-secrets-folder",
+            "rotate-the-deploy-key",
+            "Claude",
+            "Codex",
+        ];
+        for words in [
+            "rotate-the-deploy-key Bash rm -rf the-secrets-folder",
+            "Claude Code",
+        ] {
+            let mut producer = producer();
+            let _phones = two_phones(&mut producer);
+            let mut attention = store();
+            attention
+                .apply(
+                    &SourceEvent::new(
+                        EventCursor::in_session(session(1), AttentionSource::HostEvents, 1),
+                        TimestampMs::new(NOON),
+                        EventKind::AgentWaiting {
+                            session_id: session(1),
+                            pid: 41,
+                            start_value: 9,
+                            source: "aa".to_owned(),
+                            product: words.to_owned(),
+                        },
+                    ),
+                    reading(0, NOON),
+                )
+                .expect("the store records the wait");
+            producer.journal_mut().fence(1).expect("a fence");
+            let private = PrivacyView {
+                generation: 1,
+                private: true,
+            };
+            let taken = take(
+                &mut producer,
+                &mut attention,
+                &Everything(BTreeSet::new()),
+                private,
+            );
+            assert_eq!(taken.alerts, 2, "{words}: the wait, once for each phone");
+            let deliveries = producer.journal().deliveries().expect("a read");
+            assert_eq!(deliveries.len(), 2, "{words}");
+            for delivery in &deliveries {
+                let content = delivery.content.as_deref().expect("a request");
+                let request: PushDeliveryRequest =
+                    serde_json::from_slice(content).expect("a push request");
+                assert!(
+                    request.preview.as_ref().is_none(),
+                    "{words}: the alert holds no sealed body"
+                );
+                let signal = delivery
+                    .signal
+                    .as_deref()
+                    .expect("the delivery records that a signal caused it");
+                for (place, text) in [
+                    ("request", String::from_utf8_lossy(content)),
+                    ("detail", delivery.detail.as_deref().unwrap_or("").into()),
+                    ("stored signal", String::from_utf8_lossy(signal)),
+                ] {
+                    for name in planted {
+                        assert!(
+                            !text.contains(name),
+                            "{words}: {name:?} in the {place}: {text}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     /// Agents' signals may take half of a phone's burst allowance and no more, however many
     /// sessions signal, and every push that leaves counts: a send and an attention update alike.
     /// An approval finds the other half whole.
