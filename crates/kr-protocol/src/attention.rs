@@ -1046,6 +1046,19 @@ pub struct AttentionQuestionRecord {
     /// The question's wording, clipped to [`MAX_ATTENTION_SUMMARY_LEN`], when the session serves
     /// it now, and null when it does not.
     pub text: Nullable<String>,
+    /// Whether the question is a quiet item, which the store keeps in the inbox and announces to
+    /// nobody. It is the item's own mark: `verified` keeps its meaning, and an item holds no
+    /// address here or in any record of this feed.
+    ///
+    /// Absent from the wire unless it is true, so the record of every other question is what it
+    /// always was.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub quiet_item: bool,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+const fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// One transition of a pending resource the session's broker holds, as the attention store reads
@@ -1400,8 +1413,9 @@ mod tests {
         // add, the one that tells the owner a host's authority feed was removed, the one a later
         // release raises for an action whose upstream result is unknown, the one it raises when
         // it cannot read some of a session's action results, and the one a workflow's notice node
-        // raises when it settles, and the one that tells the person an agent in a session waits.
-        assert_eq!(AttentionRule::ALL.len(), 14);
+        // raises when it settles, the one that tells the person an agent in a session waits, and
+        // the quiet one that offers an owner's phone a web address.
+        assert_eq!(AttentionRule::ALL.len(), 15);
     }
 
     #[test]
@@ -1411,28 +1425,30 @@ mod tests {
             "attention.receipts_gap",
             "attention.automation_notice",
             "attention.agent_waiting",
+            "attention.quiet_item",
         ] {
             assert!(
                 AttentionRule::from_wire(word).is_some(),
                 "{word} is a rule word"
             );
         }
-        let last_four: Vec<&str> = AttentionRule::ALL
+        let last_five: Vec<&str> = AttentionRule::ALL
             .iter()
             .rev()
-            .take(4)
+            .take(5)
             .rev()
             .map(|rule| rule.as_str())
             .collect();
         assert_eq!(
-            last_four,
+            last_five,
             [
                 "attention.receipt_uncertain",
                 "attention.receipts_gap",
                 "attention.automation_notice",
-                "attention.agent_waiting"
+                "attention.agent_waiting",
+                "attention.quiet_item"
             ],
-            "the receipt words come after the words an earlier release wrote, the automation notice after them, and the waiting agent last, in that order"
+            "the receipt words come after the words an earlier release wrote, the automation notice after them, the waiting agent after that, and the quiet item last, in that order"
         );
     }
 
@@ -1509,6 +1525,36 @@ mod tests {
         assert!(json.contains("\"change_set\""));
         let back: ReviewSubject = serde_json::from_str(&json).expect("a review subject decodes");
         assert_eq!(back, subject);
+    }
+
+    fn a_question_record(quiet_item: bool) -> AttentionQuestionRecord {
+        AttentionQuestionRecord {
+            sequence: U64::new(3),
+            kind: QuestionEventKind::Created,
+            question_id: QuestionId::new(crate::scalars::Uuid::from_bytes([6; 16])),
+            session_id: SessionId::new(crate::scalars::Uuid::from_bytes([7; 16])),
+            verified: false,
+            pending_since_ms: TimestampMs::new(1_000),
+            recorded_at_ms: TimestampMs::new(1_000),
+            text: Nullable::null(),
+            quiet_item,
+        }
+    }
+
+    /// A quiet item is marked by a member of its own, which is absent from the wire unless it is
+    /// true, so the record of every other question is what it always was, and which an older
+    /// writer's record reads as false.
+    #[test]
+    fn a_question_record_marks_a_quiet_item_by_a_member_that_is_absent_unless_true() {
+        let ordinary = serde_json::to_string(&a_question_record(false)).expect("encodes");
+        assert!(!ordinary.contains("quiet_item"), "{ordinary}");
+        let back: AttentionQuestionRecord = serde_json::from_str(&ordinary).expect("decodes");
+        assert!(!back.quiet_item);
+
+        let item = serde_json::to_string(&a_question_record(true)).expect("encodes");
+        assert!(item.contains("\"quiet_item\":true"), "{item}");
+        let back: AttentionQuestionRecord = serde_json::from_str(&item).expect("decodes");
+        assert_eq!(back, a_question_record(true));
     }
 
     fn a_receipt_record() -> AttentionReceiptRecord {

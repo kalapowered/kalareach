@@ -1058,6 +1058,9 @@ pub fn check_text(params: &QuestionCreateParams) -> Result<(), QuestionFormError
 /// Returns [`QuestionFormError`] when the arm does not belong to this kind, names a choice the
 /// question does not offer, or carries more than [`MAX_ANSWER_BYTES`].
 pub fn check_answer(question: &Question, answer: &QuestionAnswer) -> Result<(), QuestionFormError> {
+    if question.kind == QuestionKind::Item {
+        return Err(refuse("an item takes no answer"));
+    }
     if let Some(text) = answer.text() {
         if text.len() > MAX_ANSWER_BYTES {
             return Err(refuse(format!(

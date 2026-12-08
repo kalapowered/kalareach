@@ -6013,6 +6013,7 @@ pub(crate) mod tests {
                     pending_since_ms: now,
                     recorded_at_ms: now,
                     text: Nullable::null(),
+                    quiet_item: false,
                 }],
             },
             approvals: AttentionApprovalSlice {

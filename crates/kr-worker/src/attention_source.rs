@@ -346,7 +346,9 @@ pub fn question_record(
     event: &kr_protocol::question::QuestionEvent,
     served: bool,
 ) -> AttentionQuestionRecord {
-    let text = (served && event.kind == QuestionEventKind::Created)
+    let text = (served
+        && event.kind == QuestionEventKind::Created
+        && event.question.kind != kr_protocol::question::QuestionKind::Item)
         .then(|| clip(&event.question.question));
     AttentionQuestionRecord {
         sequence: U64::new(sequence),
@@ -357,6 +359,7 @@ pub fn question_record(
         pending_since_ms: event.pending_since_ms,
         recorded_at_ms: event.recorded_at_ms,
         text: Nullable(text),
+        quiet_item: event.question.kind == kr_protocol::question::QuestionKind::Item,
     }
 }
 
