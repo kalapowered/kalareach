@@ -15,7 +15,9 @@ same table, read from that file, so that neither can change without the other.
 
 It holds the steps that every leg leans on to the application's screens (the first launch that ends in the
 application, the tab bar's three places, the way to the pairing flow of the Computers place), on a fake phone whose
-pages are the ones the application draws.
+pages are the ones the application draws. The way to a session is held to the same pages: the computer in use that the
+Computers place shows, the cards that a computer's heading holds in the Sessions place, the card that is pressed, and
+the session left only once the Sessions title is drawn.
 
 It also runs the reconnection leg's loss and return (`reconnect_network`) against a fake phone on a clock the cases
 move, so that the leg's own guards are held to account: the airplane-mode command's result and the phone's networks
@@ -330,6 +332,8 @@ class ReconnectFakePhone(pairing.Phone):
 
     SEND = [100, 1000, 300, 1100]
     ROW = [100, 300, 900, 500]
+    TITLE = [0, 40, 300, 100]
+    BAR = [0, 2000, 300, 2100]
 
     def __init__(self, clock: Clock, shots: Path, **how):
         super().__init__("adb", "fake", shots)
@@ -476,12 +480,20 @@ class ReconnectFakePhone(pairing.Phone):
         }
         nodes = []
         if self.screen_name == "list":
-            nodes.append(node("Sessions", [0, 2000, 300, 2100]))
-            nodes.append(node("Session 1", self.ROW) if self.row_shown() else node("No host is being reached.", [0, 0, 1, 1]))
+            # The Sessions place: its title above the tab bar's `Sessions` button, then its list. A card's label
+            # runs its parts together: the title, the status, the second line with the number and the folder.
+            nodes.append(node("Sessions", self.TITLE))
+            nodes.append(node("Sessions", self.BAR))
+            nodes.append(
+                node("project IdleSession 1 · /work/project", self.ROW) if self.row_shown() else node("Reading the sessions…", [0, 0, 1, 1])
+            )
         elif self.send_pressed and self.how["blank_after_send"]:
             pass
         elif self.clock.now - self.opened_at >= (self.how["composer_after_tap"] if self.reopened else 0):
             bound = self.bound()
+            # A session is a screen of its own under the title `Session`, and the tab bar stays drawn under it.
+            nodes.append(node("Session", self.TITLE))
+            nodes.append(node("Sessions", self.BAR))
             nodes.append(node(pairing.DRAFT, [0, 800, 900, 900], "android.widget.EditText"))
             nodes.append(node("Send", self.SEND, "android.widget.Button", enabled=bound and not self.send_pressed))
             if not bound:
@@ -1087,6 +1099,146 @@ class ShellSteps(unittest.TestCase):
         leads = {("sessions", "Computers"): "computers", ("computers", "Pair another computer"): "flow"}
         phone = self.run_steps(pages, leads, "sessions", pairing.open_pairing_flow)
         self.assertEqual(phone.page, "flow")
+
+
+class BackPhone(PagedFakePhone):
+    """A paged phone that also answers the system's Back: the page that the key `back` names, and reads of the input
+    method that say no keyboard is up."""
+
+    def run(self, *arguments, timeout=60):
+        if arguments[:2] == ("shell", "dumpsys"):
+            return subprocess.CompletedProcess(arguments, 0, b"mInputShown=false", b"")
+        if arguments == ("shell", "input", "keyevent", "KEYCODE_BACK"):
+            self.page, self.shown_at = self.leads[(self.page, "back")], self.clock.now
+            return subprocess.CompletedProcess(arguments, 0, b"", b"")
+        return super().run(*arguments, timeout=timeout)
+
+
+class SessionsPlace(unittest.TestCase):
+    """The way from the Computers place and the Sessions place to a session: which computer is in use, which cards a
+    computer's heading holds, which card is pressed, and when a session has been left."""
+
+    BAR = PagedFakePhone.BAR
+    TOP = PagedFakePhone.TOP
+    TABS = ShellSteps.TABS
+    FIRST, SECOND = "aaaaaaaa", "bbbbbbbb"
+
+    def name(self, environment):
+        return f"environment {environment} on linux"
+
+    def place(self):
+        """The Sessions place of a phone that holds two computers: the computer in use under its heading with its two
+        sessions (a card's label runs the title and the status into the second line), and the other computer under
+        its own with its one session, listed by number."""
+        return [
+            node("Sessions", box=self.TOP),
+            node(self.name(self.FIRST), box=[0, 120, 600, 170]),
+            node(f"{self.name(self.FIRST)}", box=[0, 120, 400, 170]),
+            node("alphaIdleSession 1 · /work/alpha", box=[0, 180, 900, 330]),
+            node("Session 1 · /work/alpha", box=[100, 250, 600, 320]),
+            node("Session 2 · /work/beta", box=[0, 340, 900, 490]),
+            node(self.name(self.SECOND), box=[0, 520, 600, 570]),
+            node("Session 1", box=[0, 580, 900, 700]),
+            *[node(label, box=box) for label, box in self.TABS],
+        ]
+
+    def test_the_cards_of_a_computer_are_the_cards_under_its_heading(self):
+        nodes = self.place()
+        self.assertEqual(pairing.cards_listed(nodes, self.FIRST), [1, 2])
+        self.assertEqual(pairing.cards_listed(nodes, self.SECOND), [1])
+        self.assertEqual(pairing.cards_listed(nodes, "cccccccc"), [])
+        # A phone with one computer draws no heading, and every card is its own.
+        self.assertEqual(pairing.cards_listed([each for each in nodes if not each["label"].startswith("environment")]), [1, 2, 1])
+
+    def test_a_card_that_the_tree_gives_as_two_nodes_is_one_card(self):
+        found = pairing.cards_in(self.place(), self.FIRST)
+        self.assertEqual([number for number, _ in found], [1, 2])
+        # The card is the wide node: a tap at its centre is a tap on the row, and not on the title inside it.
+        self.assertEqual(found[0][1]["box"], [0, 180, 900, 330])
+
+    def test_a_session_number_is_not_taken_for_a_longer_one_and_a_place_name_is_no_card(self):
+        nodes = [node("Sessions", box=[0, 40, 300, 100]), node("Needs you, 2 waiting for you", box=[0, 2000, 300, 2100]), node("Session 12 · /work", box=[0, 200, 900, 300])]
+        self.assertEqual(pairing.cards_listed(nodes), [12])
+
+    def test_the_computer_in_use_is_the_name_nearest_the_line_that_ends_in_in_use(self):
+        card_in_use = [
+            node(self.name(self.FIRST), box=[0, 200, 700, 250]),
+            node("Linux · 2 sessions · In use", box=[0, 250, 700, 300]),
+            node(f"Details of {self.name(self.FIRST)}", box=[800, 200, 900, 300]),
+        ]
+        other = [node(f"{self.name(self.SECOND)}Linux · 1 sessionUse this computer", box=[0, 400, 700, 520])]
+        self.assertEqual(pairing.host_in_use_of(card_in_use + other), self.FIRST)
+        # The line may stand alone, as it does before the host has told the system and the count of sessions.
+        alone = [node(self.name(self.FIRST), box=[0, 200, 700, 250]), node("In use", box=[0, 250, 700, 300])]
+        self.assertEqual(pairing.host_in_use_of(other + alone), self.FIRST)
+        self.assertIsNone(pairing.host_in_use_of(other))
+        self.assertTrue(pairing.in_use_line("In use"))
+        self.assertFalse(pairing.in_use_line(other[0]["label"]))
+
+    def test_the_card_that_is_pressed_stands_under_the_computers_heading(self):
+        for computer, number, label in ((self.FIRST, 1, "alphaIdleSession 1 · /work/alpha"), (self.SECOND, 1, "Session 1"), (self.FIRST, 2, "Session 2 · /work/beta")):
+            clock = Clock()
+            with tempfile.TemporaryDirectory() as folder, contextlib.ExitStack() as stack:
+                stack.enter_context(mock.patch.object(pairing.time, "monotonic", clock.monotonic))
+                stack.enter_context(mock.patch.object(pairing.time, "sleep", clock.sleep))
+                pages = {"sessions": [(each["label"], each["box"]) for each in self.place()]}
+                phone = PagedFakePhone(clock, Path(folder), pages, {}, "sessions")
+                pairing.tap_the_row(phone, number, computer, "the row", 20)
+                self.assertEqual(phone.taps, [label], (computer, number))
+
+    def test_a_card_of_the_other_computer_is_no_row_of_the_computer_in_use(self):
+        clock = Clock()
+        with tempfile.TemporaryDirectory() as folder, contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(pairing.time, "monotonic", clock.monotonic))
+            stack.enter_context(mock.patch.object(pairing.time, "sleep", clock.sleep))
+            # The first computer lists session 1 only: its session 2 is a card of the other computer.
+            nodes = [each for each in self.place() if each["label"] != "Session 2 · /work/beta"]
+            nodes.append(node("Session 2", box=[0, 710, 900, 800]))
+            phone = PagedFakePhone(clock, Path(folder), {"sessions": [(each["label"], each["box"]) for each in nodes]}, {}, "sessions")
+            with self.assertRaises(SystemExit) as stopped:
+                pairing.tap_the_row(phone, 2, self.FIRST, "session 2 in the list", 20)
+            self.assertIn("timed out waiting for session 2 in the list", str(stopped.exception))
+            # The waits that draw the place again press the bar's buttons; no card is pressed.
+            self.assertNotIn("Session 2", phone.taps)
+            self.assertTrue(all(each in ("Needs you", "Sessions") for each in phone.taps), phone.taps)
+
+    def test_the_bar_is_found_by_its_buttons_when_the_tree_has_no_navigation_view(self):
+        nodes = [node("Computers", box=self.TOP), *[node(label, box=box) for label, box in self.TABS]]
+        self.assertEqual(pairing.bar_top(nodes), 2000)
+        nodes.append(node("", cls="com.google.android.material.navigation.NavigationView", box=[0, 1900, 300, 2100]))
+        self.assertEqual(pairing.bar_top(nodes), 1900)
+
+    def test_a_button_is_pressed_once_it_stands_clear_of_the_bar(self):
+        clock = Clock()
+        with tempfile.TemporaryDirectory() as folder, contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(pairing.time, "monotonic", clock.monotonic))
+            stack.enter_context(mock.patch.object(pairing.time, "sleep", clock.sleep))
+            pages = {"computers": [("environment bbbbbbbb on linuxUse this computer", [0, 900, 700, 1000]), *self.TABS]}
+            phone = PagedFakePhone(clock, Path(folder), pages, {}, "computers")
+            pairing.press_clear_of_the_bar(phone, "Use this computer", 20)
+            self.assertEqual(phone.taps, ["environment bbbbbbbb on linuxUse this computer"])
+
+    def leave(self, back_to, within=30):
+        clock = Clock()
+        pages = {
+            "session": [("Session", self.TOP), *self.TABS],
+            "sessions": [("Sessions", self.TOP), *self.TABS],
+        }
+        with tempfile.TemporaryDirectory() as folder, contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(pairing.time, "monotonic", clock.monotonic))
+            stack.enter_context(mock.patch.object(pairing.time, "sleep", clock.sleep))
+            phone = BackPhone(clock, Path(folder), pages, {("session", "back"): back_to}, "session")
+            pairing.leave_session(phone, within)
+            return phone
+
+    def test_a_session_is_left_when_the_sessions_title_is_drawn(self):
+        self.assertEqual(self.leave("sessions").page, "sessions")
+
+    def test_the_bar_button_alone_is_not_a_session_left(self):
+        # The bar names `Sessions` in a session too: a Back that leaves the session open must not count.
+        with self.assertRaises(SystemExit) as stopped:
+            self.leave("session", within=5)
+        self.assertIn("timed out waiting for the Sessions place after the session was left", str(stopped.exception))
 
 
 if __name__ == "__main__":

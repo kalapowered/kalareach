@@ -903,7 +903,7 @@ def paired_host_used(phone: Phone, directory: Path) -> None:
     phone.wait_gone(lambda each: "is out of contact" in each, "the host out of contact", 180)
 
     start_on(phone, COMPUTERS)
-    phone.wait(lambda each: each == "In use", "the computer in use", 60)
+    phone.wait(in_use_line, "the computer in use", 60)
     phone.shot("tab-hosts")
     open_the_session(phone)
     phone.shot("tab-sessions-open-session")
@@ -1095,8 +1095,10 @@ def a_host_that_refuses(phone: Phone, directory: Path, port: str) -> None:
     phone.press("Close")
     phone.wait(lambda each: each == "Pair another computer", "the pairing screen after the second host")
     # The host the phone uses stays the first: a phone that already reaches a host keeps it.
-    phone.wait(lambda each: each == "Use this computer", "the second host listed to be used", 60)
-    phone.wait(lambda each: each == "In use", "the first host still in use", 60)
+    # The other computer's card is one button whose name ends with the hidden words `Use this computer`; the card
+    # in use is no button, and its line ends in `In use`.
+    phone.wait(lambda each: "Use this computer" in each, "the second host listed to be used", 60)
+    phone.wait(in_use_line, "the first host still in use", 60)
     phone.shot("tab-hosts-two-hosts")
     say("the second host is paired by the same scan and listed beside the first, which stays in use")
 
@@ -1389,50 +1391,108 @@ def keep(directory: Path, name: str, as_name: str) -> str:
     return text
 
 
-def session_row(number: int):
-    """Whether a label is the row of session `number` in the list, and not a tab's name."""
-    return lambda each: f"Session {number}" in each and not each.startswith((SESSIONS, NEEDS_YOU))
+# A computer's name as the host gives it: `environment <eight hexadecimal characters> on <system>`. The
+# eight characters tell the computers of one run apart. A computer's heading in the Sessions place and
+# its card in the Computers place both start with the name.
+COMPUTER_NAME = re.compile(r"environment ([0-9a-f]{8}) on ")
 
 
-def cards_listed(nodes: list[dict]) -> list[int]:
-    """The display numbers of the session cards on the screen, one for each card, from the top down. A
-    card shows its name twice, as its own label and as the title inside it, so the nodes that name a
-    session are counted by card: a node whose centre lies inside the box of a wider node that names a
-    session is part of that node's card."""
+def computer_headings(nodes: list[dict]) -> list[tuple[str, int]]:
+    """The computers whose names the screen draws as headings, from the top down: the eight characters
+    of each and the top of its heading. Once more than one computer is paired the Sessions place groups
+    the cards under one heading for each computer, the one in use first. A heading may reach the tree as
+    one node or as two (the heading and its name), so the highest of them stands for it."""
+    tops: dict[str, int] = {}
+    for each in nodes:
+        named = COMPUTER_NAME.match(each["label"])
+        if named is not None:
+            tops[named.group(1)] = min(tops.get(named.group(1), each["box"][1]), each["box"][1])
+    return sorted(tops.items(), key=lambda each: each[1])
+
+
+def cards_in(nodes: list[dict], computer: str | None = None) -> list[tuple[int, dict]]:
+    """The session cards on the screen, one for each card, from the top down, as the session's display
+    number and the card's own node. A card names its session in its second line (`Session N` and its
+    folder) and may name it again as its title, so the nodes that name a session are counted by card: a
+    node whose centre lies inside the box of a wider node that names a session is part of that node's
+    card, and the wider node is the card. With `computer` (the eight characters of its name) only the
+    cards of the group that computer's heading opens count, down to the next computer's heading; with
+    none, every card does, which is the list of a phone that holds one computer and draws no heading."""
     named = []
     for node in nodes:
-        found = re.search(r"\bSession (\d+)\b", node["label"])
+        found = re.search(r"Session (\d+)(?!\d)", node["label"])
         if found is not None and not node["label"].startswith((SESSIONS, NEEDS_YOU)):
-            named.append((int(found.group(1)), node["box"]))
-    named.sort(key=lambda each: -(each[1][2] - each[1][0]) * (each[1][3] - each[1][1]))
-    cards: list[tuple[int, list[int]]] = []
-    for number, box in named:
+            named.append((int(found.group(1)), node))
+    if computer is not None:
+        headings = computer_headings(nodes)
+        index = next((at for at, (name, _) in enumerate(headings) if name == computer), None)
+        if index is None:
+            return []
+        top = headings[index][1]
+        end = headings[index + 1][1] if index + 1 < len(headings) else None
+        named = [each for each in named if each[1]["box"][1] >= top and (end is None or each[1]["box"][1] < end)]
+    named.sort(key=lambda each: -(each[1]["box"][2] - each[1]["box"][0]) * (each[1]["box"][3] - each[1]["box"][1]))
+    cards: list[tuple[int, dict]] = []
+    for number, node in named:
+        box = node["box"]
         across, down = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
-        if not any(held[0] <= across <= held[2] and held[1] <= down <= held[3] for _, held in cards):
-            cards.append((number, box))
-    return [number for number, _ in sorted(cards, key=lambda each: each[1][1])]
+        if not any(held["box"][0] <= across <= held["box"][2] and held["box"][1] <= down <= held["box"][3] for _, held in cards):
+            cards.append((number, node))
+    return sorted(cards, key=lambda each: each[1]["box"][1])
 
 
-def rows_listed(phone: Phone, numbers: list[int], what: str) -> None:
-    """Waits until the list shows one card for each of these sessions and no other card. The first host
-    holds sessions 1 and 2 and the second host holds session 1, so the list of one host is told from the
-    other's by how many cards it shows, and by the host in use."""
-    phone.wait_screen(lambda nodes: sorted(cards_listed(nodes)) == sorted(numbers), what, 90, nudging=True, settle_on="Sessions")
+def cards_listed(nodes: list[dict], computer: str | None = None) -> list[int]:
+    """The display numbers of the session cards `cards_in` finds, from the top down."""
+    return [number for number, _ in cards_in(nodes, computer)]
 
 
-def host_in_use(phone: Phone) -> str | None:
-    """The first eight characters of the environment the Hosts tab shows as in use: the name of the
-    host row whose centre is nearest the words `In use`, among the rows that name an environment."""
-    nodes = phone.screen()
-    used = next((each for each in nodes if each["label"] == "In use"), None)
-    if used is None:
-        return None
-    names = [each for each in nodes if re.match(r"environment [0-9a-f]{8} on ", each["label"])]
-    if not names:
+def rows_listed(phone: Phone, numbers: list[int], what: str, computer: str | None = None) -> None:
+    """Waits until the list shows one card for each of these sessions and no other card, under the heading
+    of `computer` when more than one is paired. The first host holds sessions 1 and 2 and the second host
+    holds session 1, and the place lists the computer in use in full and each other computer by the
+    numbers of its sessions, so the list of one host is told from the other's by the heading it stands under."""
+    phone.wait_screen(
+        lambda nodes: sorted(cards_listed(nodes, computer)) == sorted(numbers), what, 90, nudging=True, settle_on=SESSIONS
+    )
+
+
+def in_use_line(label: str) -> bool:
+    """Whether a label is the line of the computer in use: its card's line ends in `In use`, alone or after
+    the system and the count of sessions (`places/computers.tsx:224-230` joins them with ` · `). No other
+    card says it."""
+    return label.endswith("In use")
+
+
+def host_in_use_of(nodes: list[dict]) -> str | None:
+    """The eight characters of the computer the Computers place shows as in use: the name nearest the line
+    that ends in `In use`, among the nodes that start with a computer's name (a card's `Details of <name>`
+    control starts with other words)."""
+    used = next((each for each in nodes if in_use_line(each["label"])), None)
+    names = [each for each in nodes if COMPUTER_NAME.match(each["label"])]
+    if used is None or not names:
         return None
     centre = (used["box"][1] + used["box"][3]) / 2
     nearest = min(names, key=lambda each: abs((each["box"][1] + each["box"][3]) / 2 - centre))
-    return nearest["label"].split()[1]
+    return COMPUTER_NAME.match(nearest["label"]).group(1)
+
+
+def host_in_use(phone: Phone) -> str | None:
+    """`host_in_use_of` the screen as it is now."""
+    return host_in_use_of(phone.screen())
+
+
+def bar_top(nodes: list[dict]) -> int | None:
+    """The top of the tab bar: of a native navigation view where the tree has one, else of the highest of
+    the bar's three buttons (for each place's name the lowest node that the name starts)."""
+    bar = next((each for each in nodes if each["class"].endswith("NavigationView")), None)
+    if bar is not None:
+        return bar["box"][1]
+    lowest = []
+    for place in (NEEDS_YOU, SESSIONS, COMPUTERS):
+        named = [each for each in nodes if each["label"].startswith(place) and len(each["label"]) < 60]
+        if named:
+            lowest.append(max(named, key=lambda each: each["box"][1]))
+    return min((each["box"][1] for each in lowest), default=None)
 
 
 def press_clear_of_the_bar(phone: Phone, label: str, timeout: float = 60) -> None:
@@ -1442,9 +1502,9 @@ def press_clear_of_the_bar(phone: Phone, label: str, timeout: float = 60) -> Non
     end = time.monotonic() + timeout
     while time.monotonic() < end:
         nodes = phone.screen()
-        bar = next((each for each in nodes if each["class"].endswith("NavigationView")), None)
+        top = bar_top(nodes)
         button = next((each for each in nodes if label.lower() in each["label"].lower()), None)
-        if button is not None and (bar is None or button["box"][3] <= bar["box"][1]):
+        if button is not None and (top is None or button["box"][3] <= top):
             phone.tap(button)
             return
         if button is not None:
@@ -1454,15 +1514,33 @@ def press_clear_of_the_bar(phone: Phone, label: str, timeout: float = 60) -> Non
 
 
 def leave_session(phone: Phone, within: float = 30) -> None:
-    """Leaves the open session by the system's back, which leaves it as the bar's control does."""
+    """Leaves the open session by the system's back, which leaves it as the bar's control does (the
+    application's own history entry), and waits for the Sessions place: the bar's `Sessions` button is
+    drawn in a session too, so the place is open once its title, which a session's own title (`Session`)
+    is not, is drawn above that button."""
     hide_keyboard(phone)
     phone.run("shell", "input", "keyevent", "KEYCODE_BACK")
-    phone.wait(lambda each: each.startswith("Sessions"), "the tab bar after the session was left", within)
+    phone.wait_screen(lambda nodes: place_is_open(nodes, SESSIONS), "the Sessions place after the session was left", within)
 
 
-def open_a_session(phone: Phone, number: int) -> None:
+def tap_the_row(phone: Phone, number: int, computer: str | None, what: str, seconds: float) -> None:
+    """Waits for the card of session `number` in the list (under `computer`'s heading where more than one
+    computer is paired) and taps it."""
+    found: list[dict] = []
+
+    def listed(nodes: list[dict]) -> bool:
+        card = next((node for each, node in cards_in(nodes, computer) if each == number), None)
+        if card is not None:
+            found.append(card)
+        return card is not None
+
+    phone.wait_screen(listed, what, seconds, nudging=True, settle_on=SESSIONS)
+    phone.tap(found[-1])
+
+
+def open_a_session(phone: Phone, number: int, computer: str | None = None) -> None:
     """Opens the session `number` from the list and waits for its composer."""
-    phone.tap(phone.wait(session_row(number), f"session {number} in the list", 90, nudging=True, settle_on="Sessions"))
+    tap_the_row(phone, number, computer, f"session {number} in the list", 90)
     phone.wait(lambda each: each == "Message this session", "the composer", 60)
 
 
@@ -1646,7 +1724,8 @@ def sessions(adb: str, serial: str, directory: Path, shots: Path, port: str) -> 
     for environment in (first, second):
         if re.fullmatch(r"[0-9a-f]{8}", environment) is None:
             raise SystemExit(f"a host named no environment: {environment!r}")
-    phone.wait(lambda each: each == "Use this computer", "the second host listed to be used", 60)
+    phone.wait(lambda each: "Use this computer" in each, "the second host listed to be used", 60)
+    phone.wait(in_use_line, "the first host in use", 60)
     if host_in_use(phone) != first:
         phone.give_up(f"the host in use is not the first ({first}): {host_in_use(phone)}")
     phone.shot("hosts-two-hosts")
@@ -1654,15 +1733,17 @@ def sessions(adb: str, serial: str, directory: Path, shots: Path, port: str) -> 
 
     # The first host's sessions: what the phone lists is what the host lists.
     start_on(phone, "Sessions")
-    rows_listed(phone, [1, 2], "the first host's two sessions")
+    # The place groups its cards by computer: the one in use is listed in full under its own heading, and the
+    # other by the numbers of its sessions under its heading, so each list is read under the heading it stands under.
+    rows_listed(phone, [1, 2], "the first host's two sessions", first)
     ask_about(directory, "listed", "1")
     if read(directory, "listed-1.txt") != "host=1 sessions=1,2":
         raise SystemExit(f"the first host lists other sessions: {read(directory, 'listed-1.txt')}")
     phone.shot("sessions-first-host")
-    say("the phone lists the first host's two sessions and none of the second host's, as the host lists them")
+    say("the phone lists the first host's two sessions under that host's heading, as the host lists them")
 
     # The second of them, and a message written in it.
-    open_a_session(phone, 2)
+    open_a_session(phone, 2, first)
     phone.shot("session-two-open")
     write_and_send(phone, COMMAND_FIRST)
     phone.shot("session-two-message-sent")
@@ -1709,22 +1790,22 @@ def sessions(adb: str, serial: str, directory: Path, shots: Path, port: str) -> 
     # A computer's card is one button whose name holds its facts and, last, `Use this computer`.
     phone.wait(lambda each: "Use this computer" in each, "the second host listed to be used", 60)
     press_clear_of_the_bar(phone, "Use this computer")
-    phone.wait_screen(lambda nodes: host_in_use(phone) == second, "the second host to be in use", 60)
+    phone.wait_screen(lambda nodes: host_in_use_of(nodes) == second, "the second host to be in use", 60)
     phone.shot("hosts-second-in-use")
     ask_about(directory, "chosen", "2")
     chosen = read(directory, "chosen-2.txt")
     if re.fullmatch(r"host=2 h1=[0-9]+ h2=[1-9][0-9]*", chosen) is None:
         raise SystemExit(f"the second host serves no connection of the phone: {chosen}")
     open_tab(phone, "Sessions")
-    rows_listed(phone, [1], "the second host's one session, and not the first host's two")
+    rows_listed(phone, [1], "the second host's one session, and not the first host's two", second)
     ask_about(directory, "listed", "2")
     if read(directory, "listed-2.txt") != "host=2 sessions=1":
         raise SystemExit(f"the second host lists other sessions: {read(directory, 'listed-2.txt')}")
     phone.shot("sessions-second-host")
-    say("the phone chose the second host and lists its one session in place of the first host's two, as that host lists it")
+    say("the phone chose the second host and lists its one session under that host's heading, as that host lists it")
 
     # A message written in the second host's session reaches that host's agent, and nothing reaches the first's.
-    open_a_session(phone, 1)
+    open_a_session(phone, 1, second)
     write_and_send(phone, COMMAND_SECOND)
     phone.shot("second-host-session-message-sent")
     ask_about(directory, "received", "2:1")
@@ -1738,14 +1819,14 @@ def sessions(adb: str, serial: str, directory: Path, shots: Path, port: str) -> 
     open_tab(phone, COMPUTERS)
     phone.wait(lambda each: "Use this computer" in each, "the first host listed to be used", 60)
     press_clear_of_the_bar(phone, "Use this computer")
-    phone.wait_screen(lambda nodes: host_in_use(phone) == first, "the first host to be in use", 60)
+    phone.wait_screen(lambda nodes: host_in_use_of(nodes) == first, "the first host to be in use", 60)
     phone.shot("hosts-first-in-use-again")
     ask_about(directory, "chosen", "1")
     chosen = read(directory, "chosen-1.txt")
     if re.fullmatch(r"host=1 h1=[1-9][0-9]* h2=[0-9]+", chosen) is None:
         raise SystemExit(f"the first host serves no connection of the phone: {chosen}")
     open_tab(phone, "Sessions")
-    rows_listed(phone, [1, 2], "the first host's two sessions again")
+    rows_listed(phone, [1, 2], "the first host's two sessions again", first)
     phone.shot("sessions-first-host-again")
     ask_about(directory, "received", "1:2")
     if read(directory, "received-1-2.txt") != f"h1s1=0 h1s2=1 h2s1=1 target=h1s2 text={COMMAND_FIRST}":
@@ -1754,7 +1835,7 @@ def sessions(adb: str, serial: str, directory: Path, shots: Path, port: str) -> 
 
     # A message written in the first host's first session reaches that host's agent: the phone sends it to the host
     # in use again, which the host's connection count alone does not show (the phone keeps both).
-    open_a_session(phone, 1)
+    open_a_session(phone, 1, first)
     write_and_send(phone, COMMAND_THIRD)
     phone.shot("first-host-session-one-message-sent")
     ask_about(directory, "received", "1:1")
@@ -2259,7 +2340,7 @@ def open_a_session_holding(phone: Phone, number: int, text: str, limit: Limit | 
         return seconds if limit is None else limit.cap(phone, what, seconds)
 
     row = f"session {number} in the list{after}"
-    phone.tap(phone.wait(session_row(number), row, within(row, 90), nudging=True, settle_on="Sessions"))
+    tap_the_row(phone, number, None, row, within(row, 90))
     composer = f"the composer{after}"
     phone.wait(lambda each: each in ("Message this session", text), composer, within(composer, 60))
 
