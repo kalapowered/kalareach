@@ -128,6 +128,16 @@ pub struct RemoteConnection {
     items_selected: bool,
 }
 
+/// Whether a request decided under `acting`, on a connection that did or did not select the item
+/// capability, is one whose caller may be shown a quiet item: the one place the rule is decided.
+fn sees_items(selected: bool, acting: &acting::Acting) -> bool {
+    selected
+        && matches!(acting.held, acting::Held::Pairing)
+        && acting
+            .grant
+            .permits(kr_protocol::rights::ActionRight::HostManage)
+}
+
 impl std::fmt::Debug for RemoteConnection {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
@@ -206,11 +216,7 @@ impl RemoteConnection {
     /// device an owner device. The device record and the grant's lifetime were read when the
     /// request was admitted. A local caller never reaches this door, and its frames say nothing.
     fn may_see_items(&self, acting: &acting::Acting) -> bool {
-        self.items_selected
-            && matches!(acting.held, acting::Held::Pairing)
-            && acting
-                .grant
-                .permits(kr_protocol::rights::ActionRight::HostManage)
+        sees_items(self.items_selected, acting)
     }
 
     /// Has the detach of an attachment, which this connection forwards, told `inputs`.
@@ -481,6 +487,9 @@ mod a_session_image_list;
 
 #[cfg(test)]
 mod a_draft_a_device_ends;
+
+#[cfg(test)]
+mod an_item_reader_at_the_door;
 
 #[cfg(test)]
 mod an_answer_read_from_a_record_after_a_withdrawal;
