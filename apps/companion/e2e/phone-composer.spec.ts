@@ -1191,6 +1191,67 @@ for (const phone of PHONES) {
   })
 }
 
+// KR-REQ-13.12, rule B: the mark of more lines stands beside the field's text inside the field's frame, never over
+// it: the text's box ends where the mark begins and the text wraps before it, and the mark is whole inside the frame
+// and a finger's size. A draft of six lines (more than the short form shows), with a keyboard up, at the ordinary
+// text size on 390 by 844 and at the largest on 320 by 568. The room left to the text is printed under FIELD-MARK.
+for (const [phone, percent] of [
+  [PHONES[0], '100%'],
+  [PHONES[1], '312%']
+] as const) {
+  test(`the mark of more lines stands beside the field's text and not over it, with the text at ${percent}, on ${phone.label}`, async ({
+    page
+  }) => {
+    await atTextSize(page, percent)
+    await openSession(page, phone)
+    const field = page.getByLabel('Message this session')
+    await field.focus()
+    await keyboard(page, phone.keyboard)
+    await field.fill(Array.from({ length: 6 }, (_, index) => `line ${String(index + 1)} of the draft`).join('\n'))
+    const mark = page.getByRole('button', { name: /^\d+ lines, show the whole draft$/ })
+    await expect(mark).toBeVisible()
+    await expect(mark).toHaveText(/^\d+ lines$/)
+    await expectCaretInView(field, phone.keyboard)
+    const read = await field.evaluate((area) => {
+      const control = area.parentElement?.querySelector('.ms-field-more')
+      if (!(area instanceof HTMLTextAreaElement) || control === null || control === undefined) return null
+      const frame = area.getBoundingClientRect()
+      const own = getComputedStyle(area)
+      const sides = (name: 'Left' | 'Right' | 'Top' | 'Bottom') => ({
+        border: parseFloat(own.getPropertyValue(`border-${name.toLowerCase()}-width`)) || 0,
+        padding: parseFloat(own.getPropertyValue(`padding-${name.toLowerCase()}`)) || 0
+      })
+      const drawn = control.getBoundingClientRect()
+      return {
+        frame: { left: frame.left, right: frame.right, top: frame.top, bottom: frame.bottom },
+        text: {
+          left: frame.left + sides('Left').border + sides('Left').padding,
+          right: frame.right - sides('Right').border - sides('Right').padding
+        },
+        mark: { left: drawn.left, right: drawn.right, top: drawn.top, bottom: drawn.bottom },
+        wrapsInside: area.scrollWidth <= area.clientWidth + 1
+      }
+    })
+    expect(read, 'the field and its mark are drawn').not.toBeNull()
+    if (read === null) return
+    // The text's box ends where the mark begins: no pixel of the mark lies over it.
+    expect(read.mark.left, `where the mark begins, against where the text's box ends: ${JSON.stringify(read)}`).toBeGreaterThanOrEqual(read.text.right - 0.5)
+    // The mark is whole inside the field's frame, and a finger's size.
+    expect(read.mark.left, 'the mark inside the frame, at its start').toBeGreaterThanOrEqual(read.frame.left - 0.5)
+    expect(read.mark.right, 'the mark inside the frame, at its end').toBeLessThanOrEqual(read.frame.right + 0.5)
+    expect(read.mark.top, 'the mark inside the frame, at its top').toBeGreaterThanOrEqual(read.frame.top - 0.5)
+    expect(read.mark.bottom, 'the mark inside the frame, at its foot').toBeLessThanOrEqual(read.frame.bottom + 0.5)
+    expect(read.mark.right - read.mark.left, "the mark's width against a finger's size").toBeGreaterThanOrEqual(phone.target - 0.5)
+    expect(read.mark.bottom - read.mark.top, "the mark's height against a finger's size").toBeGreaterThanOrEqual(phone.target - 0.5)
+    // The words wrap inside the text's box: the field scrolls up and down, never across.
+    expect(read.wrapsInside, "the shown line's words wrap inside the text's box").toBe(true)
+    console.log(
+      `FIELD-MARK ${phone.label} at ${percent}: the room for the text beside the mark is ${String(Math.round((read.text.right - read.text.left) * 10) / 10)} px of a frame ${String(Math.round((read.frame.right - read.frame.left) * 10) / 10)} px wide, the mark is ${String(Math.round((read.mark.right - read.mark.left) * 10) / 10)} px wide`
+    )
+    await page.screenshot({ path: shot(`lines-mark-${String(phone.width)}x${String(phone.height)}-${percent.replace('%', '')}`) })
+  })
+}
+
 /** What a finger meets in the composer: the tops of the field, of the controls' row and of the control in the slot, and the height of the line of a dropped press. */
 interface Room {
   readonly form: string

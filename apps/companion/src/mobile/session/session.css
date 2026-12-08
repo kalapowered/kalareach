@@ -224,6 +224,13 @@
   inline-size: 100%;
   min-inline-size: 0;
   max-block-size: 40dvh;
+  /* While the mark of more lines shows, the text ends where the mark begins (the page sets `--field-end`). */
+  padding-inline-end: var(--field-end, var(--gap-3));
+}
+
+/* The mark of more lines stands in the field's frame, so the field is as high as the mark and its frame. */
+.ms-composer-line .ms-field:has(> .ms-field-more) > textarea {
+  min-block-size: calc(var(--target) + 2px);
 }
 
 /* The hint stands on one line and is cut at the field's edge where the line is too short. */
@@ -259,11 +266,14 @@
   margin: 0;
 }
 
-/* The mark that the draft holds more lines than the field shows: a press on it takes the keyboard away. */
+/*
+ * The mark that the draft holds more lines than the field shows: a press on it takes the keyboard away. It stands
+ * inside the field's frame (a pixel from the border) beside the text, never over it.
+ */
 .ms-field-more {
   position: absolute;
-  inset-block-start: 0;
-  inset-inline-end: 0;
+  inset-block-start: 1px;
+  inset-inline-end: 1px;
   display: inline-grid;
   place-items: center;
   padding-inline: var(--gap-2);
