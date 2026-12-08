@@ -64,9 +64,11 @@ pub fn check() -> DoctorCheck {
             None,
         );
     };
-    // The same question the notice asks: would `kr host update` take the release it names?
+    // The same question the notice asks: does the release it names earn a line? A host that rolled
+    // back gets none for a release at or below the one it left, though `kr host update` run by
+    // hand would take that release.
     let newer = last.sequence.is_some_and(|named| {
-        pointer::Standing::of_this_host().is_some_and(|host| host.would_take(named))
+        pointer::Standing::of_this_host().is_some_and(|host| host.worth_a_line(named))
     });
     if newer {
         return DoctorCheck::new(
