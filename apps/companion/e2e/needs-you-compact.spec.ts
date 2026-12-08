@@ -65,6 +65,7 @@ test('a compact line at 320 by 568 with the largest text puts the time on a row 
   expect(seen.wait.bottom, 'the time is above the title').toBeLessThanOrEqual(seen.title.top + 1)
   expect(seen.wait.right, 'the time is right-aligned in the line').toBeGreaterThan(seen.line.right - 40)
   expect(seen.title.bottom, 'the title is above the request').toBeLessThanOrEqual(seen.ask.top + 1)
-  await page.locator('.nu-line', { hasText: REQUEST }).scrollIntoViewIfNeeded()
+  // The picture starts at the line's top, where its time and its title are.
+  await page.locator('.nu-line', { hasText: REQUEST }).evaluate((line) => line.scrollIntoView({ block: 'start' }))
   await page.screenshot({ path: screenshotPath(`needs-you-compact-largest-${info.project.name}`) })
 })
