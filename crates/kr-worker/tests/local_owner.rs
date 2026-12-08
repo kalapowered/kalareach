@@ -4034,16 +4034,21 @@ async fn send_a_signal(
     wired: &Wired,
     params: &kr_protocol::signal::AgentSignalSetParams,
 ) -> Result<kr_protocol::signal::AgentSignalSetResult, ProtocolError> {
+    send_a_signal_under(wired, ActionId::new(kr_ipc::new_uuid()), params).await
+}
+
+/// The same, under the action identifier that the caller names.
+#[cfg(unix)]
+async fn send_a_signal_under(
+    wired: &Wired,
+    action: ActionId,
+    params: &kr_protocol::signal::AgentSignalSetParams,
+) -> Result<kr_protocol::signal::AgentSignalSetResult, ProtocolError> {
     let target = wired.target();
     let mut window = wired.window().await;
     within(
         "the signal",
-        window.mutate(
-            Method::AgentSignalSet,
-            ActionId::new(kr_ipc::new_uuid()),
-            target,
-            params,
-        ),
+        window.mutate(Method::AgentSignalSet, action, target, params),
     )
     .await
     .expect("the call reaches the worker")
@@ -4232,6 +4237,35 @@ async fn the_stored_intent_of_a_signal_holds_its_conversation_digest_and_no_byte
         !holds(&intents[0], &refused_source),
         "a refused call leaves nothing of its text"
     );
+    wired.close();
+}
+
+/// The receipt of a signal holds two digests of the call, and neither covers the wait's key: the
+/// call sent again under its action's identifier with another key is the same call, and is
+/// answered from the receipt. The control: a call that differs in what the digests do cover is a
+/// conflict under the same identifier.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_digests_of_a_signals_receipt_do_not_cover_its_key() {
+    let wired = wired("sleep 120").await;
+    adopt_the_test_process(&wired);
+    let action = ActionId::new(kr_ipc::new_uuid());
+    let mut call = a_wait(&wired);
+    send_a_signal_under(&wired, action, &call)
+        .await
+        .expect("a caller inside the session is taken");
+
+    call.key = Nullable::some(Digest256::from_bytes([0x55; 32]));
+    let again = send_a_signal_under(&wired, action, &call).await;
+    assert!(
+        again.is_ok(),
+        "a call that differs only in its key is the same call: {again:?}"
+    );
+
+    call.source = Digest256::from_bytes([0x66; 32]);
+    let different = send_a_signal_under(&wired, action, &call).await;
+    let conflict = different.expect_err("another conversation under the same identifier");
+    assert_eq!(conflict.code, ErrorCode::IdConflict, "{conflict:?}");
     wired.close();
 }
 
