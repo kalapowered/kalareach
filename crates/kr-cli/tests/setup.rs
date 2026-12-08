@@ -1668,13 +1668,13 @@ fn real_enable(ending: Ending) -> Option<Ran> {
         }
     }
     let answer = root.join("answer.json");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_kr"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_kr"));
+    command
         .args(["host", "linger", "--enable", "--json"])
         .env_clear()
         .env("HOME", root.join("home"))
         .env("PATH", &tools)
         .env("KR_TESTING_LOGIN_FOLDER", root.join("logind"))
-        .env("TMPDIR", std::env::var_os("TMPDIR").expect("TMPDIR is set"))
         .env(
             kr_ipc::paths::RUNTIME_DIR_VARIABLE,
             host.paths().runtime_root(),
@@ -1682,9 +1682,13 @@ fn real_enable(ending: Ending) -> Option<Ran> {
         .env(kr_ipc::paths::STATE_DIR_VARIABLE, &state)
         .stdin(Stdio::null())
         .stdout(fs::File::create(&answer).expect("an answer file"))
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("the command starts");
+        .stderr(Stdio::null());
+    // The command gets the temporary folder this test program has, and none where it has none (a
+    // hosted runner's temporary folder is `/tmp` itself).
+    if let Some(temporary) = std::env::var_os("TMPDIR") {
+        command.env("TMPDIR", temporary);
+    }
+    let mut child = command.spawn().expect("the command starts");
     let deadline = Instant::now() + Duration::from_secs(90);
     let status = loop {
         match child.try_wait().expect("the command can be waited for") {
