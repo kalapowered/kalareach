@@ -104,7 +104,10 @@ load, so a publisher replaces a root that fails with a root signed over it, whic
 Adopting a root is the owner's decision, and so is enlarging what a repository's packages may do
 without a further grant. The one root a host adopts without the owner is the bundled generation's:
 the build trusts it by committed key identifiers and enrols the official repository at start, and
-that enrolment widens nothing past the default ceiling ([Seeding](runtime.md#seeding)). Re-anchoring an existing repository is two deliberate acts, `catalogue.remove`
+that enrolment widens nothing past the default ceiling ([Seeding](runtime.md#seeding)). A production
+build never trusts the tester root automatically, and an owner's own enrolment stays the owner's act;
+the tester catalogue's own rules, among them that it is never synchronised, are in
+[The tester catalogue](runtime.md#the-tester-catalogue). Re-anchoring an existing repository is two deliberate acts, `catalogue.remove`
 and `catalogue.add`, so a root never changes underneath a repository somebody is already using.
 
 A version-control location is refused at enrolment, by name. A branch moves, and a repository whose
