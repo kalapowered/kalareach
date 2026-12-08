@@ -240,6 +240,9 @@ enum Wake {
 struct Held {
     evidence: Evidence,
     holder: Holder,
+    /// The place, among the readings of the agents' records, of the one that `evidence.signal`
+    /// holds.
+    signal_order: u64,
 }
 
 impl std::fmt::Debug for Producer {
@@ -359,10 +362,18 @@ impl Producer {
     }
 
     /// Takes what the agents' hook signals say now: a wait over work, or nothing.
-    pub fn observe_signals(&self, signal: Option<crate::signals::Evidence>) {
+    ///
+    /// A reading that was taken before the one already held is dropped, whoever brings it: two
+    /// paths read the records and publish after they let go of the records' lock, and the older
+    /// reading must never take the place of the newer one.
+    pub fn observe_signals(&self, reading: crate::signals::Reading) {
         self.join(|held| {
-            let changed = held.evidence.signal != signal;
-            held.evidence.signal = signal;
+            if reading.order < held.signal_order {
+                return false;
+            }
+            held.signal_order = reading.order;
+            let changed = held.evidence.signal != reading.evidence;
+            held.evidence.signal = reading.evidence;
             changed
         });
     }
@@ -785,22 +796,22 @@ impl Following {
     /// look. A look that cannot read the leader's identity ends no record that leaving would end: a
     /// program whose identity cannot be read now has not been shown to have left, and only a
     /// record's own lifetime ends it. The work is one identity read and the session's few records
-    /// ([`crate::signals::MAX_RECORDS`]).
+    /// ([`crate::signals::MAX_RECORDS`]). Every look publishes what the records say, even when none
+    /// is held, so that no state outlives the records that gave it.
     fn sweep_signals(&self, foreground: Option<&crate::broker::adoption::Foreground>) {
-        if !self.agents.holds_records() {
-            return;
+        if self.agents.holds_records() {
+            let identity = foreground.map(|foreground| {
+                leader_of(foreground)
+                    .and_then(|leader| kr_ipc::identity::process_start_identity(leader).ok())
+            });
+            let look = match identity.as_ref() {
+                None => crate::signals::Look::Empty,
+                Some(Some(program)) => crate::signals::Look::Program(program),
+                Some(None) => crate::signals::Look::Unreadable,
+            };
+            self.agents.sweep(look);
         }
-        let identity = foreground.map(|foreground| {
-            leader_of(foreground)
-                .and_then(|leader| kr_ipc::identity::process_start_identity(leader).ok())
-        });
-        let look = match identity.as_ref() {
-            None => crate::signals::Look::Empty,
-            Some(Some(program)) => crate::signals::Look::Program(program),
-            Some(None) => crate::signals::Look::Unreadable,
-        };
-        self.agents.sweep(look);
-        self.producer.observe_signals(self.agents.evidence());
+        self.producer.observe_signals(self.agents.reading());
     }
 
     /// Takes one look: `None` when the root shell holds the terminal, and what the watch read when
