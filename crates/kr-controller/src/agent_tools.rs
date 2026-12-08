@@ -181,7 +181,7 @@ impl Installer {
         let existing = self.recorded(params)?;
         if let Some(existing) = existing.as_ref()
             && existing.is_complete()
-            && self.drift(&existing.manifest)?.is_empty()
+            && self.drift(existing)?.is_empty()
         {
             return Ok(AgentToolsInstallResult {
                 manifest: existing.manifest.clone(),
@@ -515,7 +515,7 @@ impl Installer {
                 });
             }
         }
-        let mut drift = self.drift(manifest)?;
+        let mut drift = self.drift(&record)?;
         if !record.is_complete() {
             drift.push(format!(
                 "an installation of {} at {} scope was begun and did not finish; `kr skill \
@@ -660,7 +660,8 @@ impl Installer {
     }
 
     /// Returns what no longer matches the record, in the words a person reads.
-    fn drift(&self, manifest: &ChangeManifest) -> Result<Vec<String>> {
+    fn drift(&self, record: &InstallationRecord) -> Result<Vec<String>> {
+        let manifest = &record.manifest;
         let mut drift = Vec::new();
         for operation in &manifest.operations {
             match operation {
@@ -695,14 +696,14 @@ impl Installer {
                 }
             }
         }
-        drift.extend(self.hooks_drift(manifest)?);
+        drift.extend(self.hooks_drift(record)?);
         if manifest.skill_version != SKILL_VERSION {
             drift.push(format!(
                 "version {} is installed and this host carries {SKILL_VERSION}",
                 manifest.skill_version
             ));
         }
-        drift.extend(self.hook_gaps(manifest));
+        drift.extend(self.hook_gaps(record));
         Ok(drift)
     }
 
@@ -4133,6 +4134,108 @@ mod tests {
                 .filter(|operation| hooks::is_hook_operation(operation))
                 .count(),
             hooked_events().len() - 1
+        );
+    }
+
+    /// An element that runs the hook command and that appears after a complete installation: the
+    /// recorded digests still match once, and it is found all the same. The status names it, an
+    /// installation does not answer that it is installed already, and the words say that the
+    /// elements this host wrote stand.
+    #[cfg(unix)]
+    #[test]
+    fn an_element_that_appears_after_a_complete_installation_is_found_by_the_status_and_the_install()
+     {
+        let (tree, installer) = installed_over("{\"a\": 1}\n");
+        person_edits(&tree, |document| {
+            document["hooks"]["Stop"]
+                .as_array_mut()
+                .expect("an array")
+                .push(serde_json::json!({
+                    "hooks": [{ "type": "command", "command": "/elsewhere/kr agent hook claude-code" }]
+                }));
+        });
+        let status = installer.status(&claude_params()).expect("status");
+        assert!(
+            status
+                .drift
+                .iter()
+                .any(|line| line.contains("remove it by hand")),
+            "{:?}",
+            status.drift
+        );
+        let result = installer
+            .install(&claude_params())
+            .expect("the rest installs");
+        assert!(
+            !result.already_installed,
+            "the element is seen before the early return"
+        );
+        assert_eq!(result.unresolved.len(), 1, "{:?}", result.unresolved);
+        assert!(
+            result.unresolved[0].contains("remove it by hand"),
+            "{:?}",
+            result.unresolved
+        );
+        assert!(
+            result.unresolved[0].contains("stand and keep running"),
+            "the words say that the elements written stand: {:?}",
+            result.unresolved
+        );
+    }
+
+    /// After a first installation that refused the hooks the status gives the refusal's own words,
+    /// not only that no element is installed.
+    #[cfg(unix)]
+    #[test]
+    fn the_status_after_a_refused_first_installation_gives_the_reason() {
+        let tree = Tree::create();
+        put_settings(
+            &tree,
+            "{\"hooks\": {\"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"/elsewhere/kr agent hook claude-code\"}]}]}}\n",
+        );
+        let installer = tree.installer();
+        let result = installer
+            .install(&claude_params())
+            .expect("the rest installs");
+        assert_eq!(result.unresolved.len(), 1, "{:?}", result.unresolved);
+        let status = installer.status(&claude_params()).expect("status");
+        let line = status
+            .drift
+            .iter()
+            .find(|line| line.contains("no hook element is installed"));
+        assert!(line.is_some(), "{:?}", status.drift);
+        let line = line.map_or("", |line| line.as_str());
+        assert!(
+            line.contains("remove it by hand"),
+            "the refusal's own words: {line}"
+        );
+        assert!(
+            !line.contains("writes them"),
+            "no remedy that fails while the cause stays: {line}"
+        );
+    }
+
+    /// A later check that fails after elements were written: the status says that they stand.
+    #[cfg(unix)]
+    #[test]
+    fn the_status_says_that_elements_stand_where_a_later_check_fails() {
+        let (tree, _) = installed_over("{\"a\": 1}\n");
+        let records = tree.root.join("state").join("agent-tools");
+        let bare = Installer::new(tree.home(), records, "kr".to_owned());
+        let status = bare.status(&claude_params()).expect("status");
+        let line = status
+            .drift
+            .iter()
+            .find(|line| line.contains("no absolute path"));
+        assert!(line.is_some(), "{:?}", status.drift);
+        let line = line.map_or("", |line| line.as_str());
+        assert!(
+            line.contains("stand and keep running"),
+            "the elements that were written stand: {line}"
+        );
+        assert!(
+            !line.contains("no hook element is written"),
+            "no claim that nothing is written: {line}"
         );
     }
 
