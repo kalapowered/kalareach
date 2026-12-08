@@ -17,6 +17,10 @@ import { PRESENTATION_DEADLINE } from './bounds'
 import { screenshotPath } from './evidence'
 import { keyboard } from './keyboard'
 import { raiseRequests } from './phone-sizes'
+import { press } from './tap'
+
+/** How long a press is left to stand still before it comes: the settle time, with room to spare. */
+const AFTER_THE_TIME = 700
 
 /** The largest accessibility size's body text, 53 points, against 17 at the default setting. */
 const LARGEST = 53 / 17
@@ -100,9 +104,16 @@ for (const surface of ['ios', 'android'] as const) {
       await page.evaluate(() => {
         window.krTestHost?.questions.setReachable(false)
       })
-      // The answers of the foot take a press only after they have stood still.
+      // The answer is brought into view by the sheet's scroll, as a person does, and the answers of the foot
+      // take a press only after they have stood still: the sheet's mark, and the settle time that the scroll
+      // starts again for this answer. The press is held for the length of a tap.
+      const send = page.getByTestId('needs-you-foot').getByRole('button', { name: 'Send answer' })
+      await send.evaluate((element) => {
+        element.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+      })
       await expect(page.getByTestId('needs-you-sheet')).toHaveAttribute('data-settled', 'true')
-      await page.getByTestId('needs-you-foot').getByRole('button', { name: 'Send answer' }).click()
+      await page.waitForTimeout(AFTER_THE_TIME)
+      await press(page, send)
       const message = page.locator('.sheet .toast')
       await expect(message, 'the message stands in the sheet').toContainText('The host did not confirm that')
       await expect(message.getByRole('button', { name: 'Dismiss' })).toBeVisible()
