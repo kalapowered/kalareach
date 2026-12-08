@@ -521,8 +521,8 @@ async function recordAnswers(page: Page): Promise<void> {
 const answersGiven = (page: Page) =>
   page.evaluate(() => (window as unknown as { answersGiven?: string[] }).answersGiven ?? [])
 
-test('a press at the place of Next request, at once after it, answers nothing of the request that comes', async ({ page }) => {
-  await openSheet(page, { width: 390, height: 844 }, 'attention.pending_approval')
+/** A second request of the session arrives, and the sheet reads the session's requests again: the sheet counts 'Request 1 of 2'. */
+async function holdASecondRequest(page: Page): Promise<void> {
   await page.evaluate((session) => {
     const records = window.krTestHost?.records as unknown as
       | {
@@ -545,6 +545,101 @@ test('a press at the place of Next request, at once after it, answers nothing of
   }, SESSION_MAIN)
   await readNow(page)
   await expect(page.getByTestId('needs-you-step')).toHaveText('Request 1 of 2')
+}
+
+/**
+ * Opens the sheet of an item that is one of several: the questions of the harness come in twos, and an approval
+ * gets a second request while its sheet is open, as a request that arrives does. The count line stands.
+ */
+async function openSheetOfSeveral(page: Page, size: { readonly width: number; readonly height: number }, rule: Rule): Promise<void> {
+  await openSheet(page, size, rule)
+  if (rule === 'attention.pending_approval') {
+    await holdASecondRequest(page)
+    await expect(page.getByTestId('needs-you-sheet')).toHaveAttribute('data-settled', 'true')
+  }
+  await expect(page.getByTestId('needs-you-step')).toHaveText('Request 1 of 2')
+}
+
+/**
+ * What the sheet's form rests on, read at the sheet's start with no scroll of ours: the form it reports, the
+ * room, the block's height, the parts of the old floor (the grip, one row of the head, the body's padding, one
+ * line of the body's text), what the body holds above the request's first line (the count line with its gap),
+ * and where that first line lies against the block that commits.
+ */
+const formFigures = (page: Page) =>
+  page.evaluate(() => {
+    const sheet = document.querySelector<HTMLElement>('.sheet')
+    const block = sheet?.querySelector<HTMLElement>(':scope > .dialog-footer')
+    const body = sheet?.querySelector<HTMLElement>(':scope > .dialog-body')
+    const header = sheet?.querySelector<HTMLElement>(':scope > .dialog-header')
+    const grip = sheet?.querySelector<HTMLElement>(':scope > .sheet-grip')
+    const root = document.querySelector<HTMLElement>('[data-testid="needs-you-sheet"]')
+    const step = document.querySelector<HTMLElement>('[data-testid="needs-you-step"]')
+    const heading = document.querySelector<HTMLElement>('[data-testid="approval"] h3, [data-testid="question-text"]')
+    if (!sheet || !block || !body || !header || !grip || !root || !heading) throw new Error('the sheet is not drawn')
+    const pixels = (value: string) => Number.parseFloat(value) || 0
+    const close = header.querySelector<HTMLElement>('[data-sheet-close]')
+    const headStyle = getComputedStyle(header)
+    const bodyStyle = getComputedStyle(body)
+    const range = document.createRange()
+    range.selectNodeContents(heading)
+    const line = range.getClientRects()[0]
+    if (line === undefined) throw new Error('the request has no line')
+    const cap = pixels(getComputedStyle(sheet).maxHeight)
+    const seen = window.visualViewport?.height ?? window.innerHeight
+    const sheetTop = sheet.getBoundingClientRect().top - sheet.scrollTop
+    return {
+      fit: root.getAttribute('data-fit'),
+      counted: step !== null,
+      room: Number.isFinite(cap) ? Math.min(cap, seen) : seen,
+      block: block.offsetHeight,
+      blockTop: block.getBoundingClientRect().top,
+      grip: grip.offsetHeight,
+      header: header.offsetHeight,
+      headRow: Math.min(header.offsetHeight, (close?.offsetHeight ?? 0) + pixels(headStyle.paddingTop) + pixels(headStyle.paddingBottom)),
+      padding: pixels(bodyStyle.paddingTop) + pixels(bodyStyle.paddingBottom),
+      line: pixels(getComputedStyle(sheet).getPropertyValue('--nu-line')),
+      above: step === null ? 0 : heading.getBoundingClientRect().top - step.getBoundingClientRect().top,
+      firstTop: line.top - sheetTop,
+      firstBottom: line.bottom - sheetTop,
+      startsAt: sheet.scrollTop
+    }
+  })
+
+// The figures that the form rests on, printed, at each size and text size that the frame spec holds the sheet to,
+// for both kinds of request, each one of several so that the count line stands.
+test("the block's form and the request's first line at the sizes of the frame spec, each request one of several", async ({ page }) => {
+  test.setTimeout(240_000)
+  const sizes = [
+    { width: 390, height: 844, scale: 1 },
+    { width: 390, height: 844, scale: 1.5 },
+    { width: 320, height: 568, scale: 1 },
+    { width: 320, height: 568, scale: 1.5 },
+    { width: 320, height: 568, scale: LARGEST },
+    { width: 844, height: 390, scale: 1 },
+    { width: 844, height: 390, scale: LARGEST },
+    { width: 667, height: 375, scale: 1 },
+    { width: 667, height: 375, scale: LARGEST }
+  ]
+  const lines: string[] = []
+  for (const rule of ['attention.pending_approval', 'attention.pending_input'] as const) {
+    for (const size of sizes) {
+      await withSystemTextScale(page, size.scale)
+      await openSheetOfSeveral(page, { width: size.width, height: size.height }, rule)
+      const at = await formFigures(page)
+      const rounded = (value: number) => (Math.round(value * 100) / 100).toFixed(2)
+      const old = at.grip + at.headRow + at.padding + at.line
+      lines.push(
+        `${rule.replace('attention.pending_', '')} ${String(size.width)}x${String(size.height)} text ${String(Math.round(size.scale * 100))}%: fit ${String(at.fit)}, counted ${String(at.counted)}, room ${rounded(at.room)}, block ${rounded(at.block)}, old floor ${rounded(old)} (grip ${rounded(at.grip)}, head row ${rounded(at.headRow)} of ${rounded(at.header)}, padding ${rounded(at.padding)}, line ${rounded(at.line)}), above the first line ${rounded(at.above)}, first line ${rounded(at.firstTop)} to ${rounded(at.firstBottom)}, scroll ${rounded(at.startsAt)}, block top ${rounded(at.blockTop)}, left under the old floor ${rounded(at.room - at.block - old)}, with the count line ${rounded(at.room - at.block - old - at.above)}, with the first line ${rounded(at.room - at.block - at.firstBottom)}`
+      )
+    }
+  }
+  console.log(`FORM-FIGURES\n${lines.join('\n')}`)
+})
+
+test('a press at the place of Next request, at once after it, answers nothing of the request that comes', async ({ page }) => {
+  await openSheet(page, { width: 390, height: 844 }, 'attention.pending_approval')
+  await holdASecondRequest(page)
   await recordAnswers(page)
 
   // The first request is answered, and the line that says it ended stands with Next request.
