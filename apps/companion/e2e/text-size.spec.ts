@@ -1210,20 +1210,20 @@ test.describe('the connection text in the top bar', () => {
 })
 
 /**
- * Lets the page draw for a short, fixed time after a keyboard comes or goes: the message's foot moves
- * at once, and the composer's own resize, which the message is held by, follows a frame or two later.
+ * Waits, with a bound, until the composer's resize has published its reach on the document
+ * (`--toast-composer-room`, which the message is held by): when a keyboard comes, the message's foot
+ * moves at once and the composer's own resize follows a frame or two later. With a keyboard of
+ * `covered` pixels up, the composer lifted over it reaches at least that high. This waits for what the
+ * hold reads, never for the hold itself.
  */
-function settled(page: Page): Promise<void> {
-  return page.evaluate(
-    () =>
-      new Promise<void>((done) => {
-        requestAnimationFrame(() => {
-          requestAnimationFrame(() => {
-            setTimeout(done, 400)
-          })
-        })
-      })
-  )
+async function composerReaches(page: Page, covered: number): Promise<void> {
+  await expect
+    .poll(
+      () =>
+        page.evaluate(() => Number.parseFloat(document.documentElement.style.getPropertyValue('--toast-composer-room'))),
+      { message: "the composer's reach is published for the message", timeout: PRESENTATION_DEADLINE }
+    )
+    .toBeGreaterThanOrEqual(covered)
 }
 
 /** One gap of the phone's chrome (`--gap-2`) in pixels, as the style resolves it at this text size. */
@@ -1320,7 +1320,7 @@ test.describe('a passing message on the phone, above the bar and the keyboard', 
               return now === null ? false : now.bottom <= now.window - covered + 0.5
             }, 'the message ends above the keyboard')
             .toBe(true)
-          await settled(page)
+          await composerReaches(page, covered)
           // And it never reaches up over the top bar, at any size: its top lies one gap under the bar's
           // foot at the least, and never above the screen.
           const bars = await page.evaluate(() => ({
@@ -1419,7 +1419,7 @@ test.describe('a passing message on a short phone with a keyboard up', () => {
           return now !== null && now.bottom <= now.window - 336 + 0.5
         }, 'the message ends above the keyboard')
         .toBe(true)
-      await settled(page)
+      await composerReaches(page, 336)
       const now = await read()
       expect(now?.words ?? 0, 'at least a line of the words shows').toBeGreaterThanOrEqual((now?.line ?? 0) - 1)
       // Where there is no room it is held one gap under the top bar, never over it and never off the screen.
