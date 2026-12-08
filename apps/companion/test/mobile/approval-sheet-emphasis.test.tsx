@@ -79,6 +79,8 @@ interface Scene {
   readonly source?: string
   /** The request cannot be answered here. */
   readonly unanswerable?: boolean
+  /** The heading: the decoder's summary of the request. */
+  readonly summary?: string
 }
 
 function sceneOf(decoding: Decoding, scene: Scene, summary: string | null): Decoding {
@@ -89,7 +91,7 @@ function sceneOf(decoding: Decoding, scene: Scene, summary: string | null): Deco
     source_bytes: scene.source ?? decoding.source_bytes,
     projection: {
       ...decoding.projection,
-      summary: summary ?? decoding.projection.summary,
+      summary: summary ?? scene.summary ?? decoding.projection.summary,
       decisions: [...(scene.decisions ?? DECISIONS)]
     }
   }
@@ -323,6 +325,14 @@ describe('the answers of an approval on the phone', () => {
       name: 'the source holds a C1 control character',
       scene: { source: sourceOf(`{"command":"ls${String.fromCodePoint(0x85)}build"}`) }
     },
+    {
+      name: 'the source holds a delete control character',
+      scene: { source: sourceOf(`{"command":"ls${String.fromCodePoint(0x7f)}build"}`) }
+    },
+    {
+      name: 'the heading holds a right-to-left override',
+      scene: { summary: `ls ${String.fromCodePoint(0x202e)}gpj.txt` }
+    }
   ]
 
   // The title is made with %s from the table's own words: a title made with $name is cut at forty
