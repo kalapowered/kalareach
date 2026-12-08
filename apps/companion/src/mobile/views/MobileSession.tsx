@@ -1984,20 +1984,24 @@ export function MobileSession({
                 </div>
                 <div className="ms-composer-actions">
                 <AttachControl
-                  key={`attach:${sessionId}:${token ?? ''}`}
+                  session={sessionId}
                   disabled={!fileOffer.offered}
                   target={target}
                   leaveField={leaveField}
                   onPress={guard.pressed}
                   focusWhenGone={focusAfterSheet}
                 >
-                  {(close) => (
+                  {(close, asked) => (
                     <AttachmentPicker
                       surface={surface}
                       camera={camera}
                       disabled={!fileOffer.offered}
                       onPicked={(files) => {
                         close()
+                        // A file belongs to the session that asked for it, and goes to no other session's draft,
+                        // however long the system's picker stayed open. The same session under a new opening takes
+                        // it as it takes any picked file, whether attaching is offered again yet or not.
+                        if (asked !== sessionId) return
                         for (const { picked, file } of files) {
                           const admission = admit(picked, surface)
                           if (!admission.admitted) {

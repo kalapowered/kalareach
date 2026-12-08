@@ -3,7 +3,7 @@
  * opens, and what holds while a pick is under way.
  */
 
-import { useState, type ReactNode } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -306,24 +306,32 @@ describe('the sheet of the ways to send', () => {
 })
 
 describe('the sheet of the attach choices', () => {
-  function Attach({ left }: { readonly left: string[] }): ReactNode {
+  function Attach({ left, session = 'main' }: { readonly left: string[]; readonly session?: string }): ReactNode {
+    const line = useRef<HTMLParagraphElement | null>(null)
     return (
-      <AttachControl
-        disabled={false}
-        target={44}
-        leaveField={() => left.push('left')}
-        onPress={() => undefined}
-        focusWhenGone={() => null}
-      >
-        {(close) => (
-          <div role="group" aria-label="Add an attachment">
-            <input type="file" data-testid="field" hidden />
-            <button type="button" onClick={close}>
-              Pick done
-            </button>
-          </div>
-        )}
-      </AttachControl>
+      <>
+        <p ref={line} tabIndex={-1}>
+          where the focus goes
+        </p>
+        <AttachControl
+          session={session}
+          disabled={false}
+          target={44}
+          leaveField={() => left.push('left')}
+          onPress={() => undefined}
+          focusWhenGone={() => line.current}
+        >
+          {(close, asked) => (
+            <div role="group" aria-label="Add an attachment">
+              <input type="file" data-testid="field" hidden />
+              <span data-testid="asked">{asked}</span>
+              <button type="button" onClick={close}>
+                Pick done
+              </button>
+            </div>
+          )}
+        </AttachControl>
+      </>
     )
   }
 
@@ -352,5 +360,40 @@ describe('the sheet of the attach choices', () => {
       expect(screen.queryByRole('dialog')).toBeNull()
     })
     expect(toggle).toHaveFocus()
+  })
+
+  it('is shut in the drawing that shows another session, and the focus does not go back to its control', async () => {
+    const left: string[] = []
+    const view = render(<Attach left={left} session="one" />)
+    const toggle = screen.getByRole('button', { name: 'Attach a photo or file' })
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+
+    view.rerender(<Attach left={left} session="two" />)
+    // The same control stands, and it says at once that nothing is open.
+    expect(screen.getByRole('button', { name: 'Attach a photo or file' })).toBe(toggle)
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.getByTestId('sheet')).toHaveAttribute('data-open', 'false')
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).toBeNull()
+    })
+    expect(screen.getByText('where the focus goes')).toHaveFocus()
+
+    // It stays shut where the first session is shown again.
+    view.rerender(<Attach left={left} session="one" />)
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('keeps the session that its sheet was opened for through a change of session, and takes the next opening', () => {
+    const left: string[] = []
+    const view = render(<Attach left={left} session="one" />)
+    const toggle = screen.getByRole('button', { name: 'Attach a photo or file' })
+    fireEvent.click(toggle)
+    expect(screen.getByTestId('asked')).toHaveTextContent('one')
+    view.rerender(<Attach left={left} session="two" />)
+    expect(screen.getByTestId('asked')).toHaveTextContent('one')
+    fireEvent.click(toggle)
+    expect(screen.getByTestId('asked')).toHaveTextContent('two')
   })
 })

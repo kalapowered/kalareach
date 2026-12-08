@@ -25,13 +25,28 @@ import { useLifecycle } from '../../src/mobile/useLifecycle'
 const SESSION_MAIN = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 // The build session's agent offers neither Steer nor Queue, and runs no turn: nothing stands behind Send.
 const SESSION_BUILD = '8a7b6c50-22bb-4c3d-8e4f-000000000102'
+// A share under which the main session is opened again: the same session, a new opening.
+const GRANT = '5d0e2a40-77aa-4b2c-9d3e-000000000901'
 
 type Host = ReturnType<typeof fakeHost>
 
-function OnSession({ sessionId }: { readonly sessionId: string }): ReactNode {
+function OnSession({
+  sessionId,
+  grantId = null
+}: {
+  readonly sessionId: string
+  readonly grantId?: string | null
+}): ReactNode {
   const lifecycle = useLifecycle(null)
   return (
-    <MobileSession sessionId={sessionId} surface="ios" lifecycle={lifecycle} connected={true} onBack={() => undefined} />
+    <MobileSession
+      sessionId={sessionId}
+      grantId={grantId}
+      surface="ios"
+      lifecycle={lifecycle}
+      connected={true}
+      onBack={() => undefined}
+    />
   )
 }
 
@@ -54,8 +69,8 @@ async function open(
   host: Host
   seen: Seen
   person: ReturnType<typeof userEvent.setup>
-  /** Shows another session in the same screen, as the app does: no new mount. */
-  rerender: (sessionId: string) => void
+  /** Shows another session, or the same one under another opening, in the same screen: no new mount. */
+  rerender: (sessionId: string, grantId?: string | null) => void
 }> {
   const host = fakeHost()
   prepare(host)
@@ -72,9 +87,9 @@ async function open(
     }
   }
   const person = userEvent.setup()
-  const under = (id: string) => (
+  const under = (id: string, grantId: string | null = null) => (
     <AppProvider port={port}>
-      <OnSession sessionId={id} />
+      <OnSession sessionId={id} grantId={grantId} />
     </AppProvider>
   )
   const view = render(under(sessionId))
@@ -84,8 +99,8 @@ async function open(
     host,
     seen,
     person,
-    rerender: (next) => {
-      view.rerender(under(next))
+    rerender: (next, grantId = null) => {
+      view.rerender(under(next, grantId))
     }
   }
 }
@@ -384,6 +399,7 @@ describe("the phone's record of a press on Send or Stop", () => {
     const attached: string[] = []
     render(
       <AttachControl
+        session="main"
         disabled={false}
         target={44}
         leaveField={() => undefined}
@@ -769,6 +785,42 @@ describe("the phone's panels behind Send and Attach", () => {
     })
     fireEvent.change(input, { target: { files: [new File(['notes'], 'notes.txt', { type: 'text/plain' })] } })
     expect(document.activeElement).toBe(attach)
+  })
+
+  it('attaches a file that returns after another session is shown to no session', async () => {
+    const { person, rerender } = await open()
+    await person.click(screen.getByRole('button', { name: 'Attach a photo or file' }))
+    const input = filesInput()
+    rerender(SESSION_BUILD)
+    // The system's picker returns while the next session is shown; the file field is still in the page.
+    fireEvent.change(input, { target: { files: [new File(['notes'], 'notes.txt', { type: 'text/plain' })] } })
+    await waitFor(() => {
+      expect(shows(SESSION_BUILD)).toBe(true)
+    })
+    await act(async () => {
+      await new Promise<void>((done) => setTimeout(done, 20))
+    })
+    expect(screen.queryByText('notes.txt')).toBeNull()
+    expect(screen.queryByTestId('draft-attachments')).toBeNull()
+    rerender(SESSION_MAIN)
+    await waitFor(() => {
+      expect(shows(SESSION_MAIN)).toBe(true)
+    })
+    expect(screen.queryByText('notes.txt')).toBeNull()
+    expect(screen.queryByTestId('draft-attachments')).toBeNull()
+  })
+
+  it('takes a file that returns after the opening changed in the same session, though attaching is not offered yet', async () => {
+    const { person, rerender } = await open()
+    const attach = screen.getByRole('button', { name: 'Attach a photo or file' })
+    await person.click(attach)
+    const input = filesInput()
+    rerender(SESSION_MAIN, GRANT)
+    // The new opening has not been answered: nothing is offered, and the sheet stays open under it.
+    expect(attach).toBeDisabled()
+    expect(attach).toHaveAttribute('aria-expanded', 'true')
+    fireEvent.change(input, { target: { files: [new File(['notes'], 'notes.txt', { type: 'text/plain' })] } })
+    expect(await screen.findByText('notes.txt')).toBeInTheDocument()
   })
 })
 
