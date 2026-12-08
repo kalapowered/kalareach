@@ -2221,12 +2221,12 @@
       "oneOf": [
         {
           "const": "working",
-          "description": "The agent works and no wait of it stands. The change is journaled when the state begins and\nagain when the lease behind it is renewed, so the time of the journal row is the time of\nthe agent's last signal.",
+          "description": "The agent works and no wait of it stands. The change is journaled when the state begins and\nwhen the waits of the conversation end, and a renewal of the state writes no row: the worker\nholds the lease behind the state in its memory, on its own clock.",
           "type": "string"
         },
         {
           "const": "waiting",
-          "description": "At least one wait of the agent stands. Journaled when the first wait begins, and not for a\nfurther wait while one stands, so the time of the row is when the wait was set.",
+          "description": "At least one wait of the agent stands. Journaled when the first wait begins, and not for a\nfurther wait while one stands.",
           "type": "string"
         },
         {
@@ -2253,7 +2253,7 @@
     },
     "AgentSignalNotice": {
       "additionalProperties": false,
-      "description": "One change of an agent's record, as the attention store reads it from the session's host\nevents.\n\nIt names the agent process by its whole identity and the conversation by its digest, and says\nnothing of what the agent was doing: no tool, no key, no text. The store raises the urgent item\nof a waiting agent from a `Waiting` change and ends it from any later change of the same\nrecord, so a rebuild from the journal gives the inbox the live host had. The daemon reads the\nrow's time for the sleep lease.",
+      "description": "One change of an agent's record, as the attention store reads it from the session's host\nevents.\n\nIt names the agent process by its whole identity and the conversation by its digest, and says\nnothing of what the agent was doing: no tool, no key, no text. The store raises the urgent item\nof a waiting agent from a `Waiting` change and ends it from any later change of the same\nrecord, so a rebuild from the journal gives the inbox the live host had. The row's time is the\ntime the journal wrote it: no lease reads it, because the worker holds the leases on its own\nclock and reports their result as the session's state.",
       "properties": {
         "change": {
           "$ref": "#/$defs/AgentSignalChange",
@@ -2327,7 +2327,7 @@
               "type": "null"
             }
           ],
-          "description": "For `blocked` and `clear` and for no other state: a digest of the vendor's invocation\nidentity where the hook's input gives one, and otherwise of the tool's name and input. The\nhost keeps the digest and none of what it covers. The worker holds it in its memory only: it\nis not journaled and not sent to a client."
+          "description": "For `blocked` and `clear` and for no other state: a digest of the vendor's invocation\nidentity where the hook's input gives one, and otherwise of the tool's name and input. The\nhost keeps the digest and none of what it covers. The worker holds it in its memory only: it\nis not journaled and not sent to a client, and the call's stored intent holds it as null.\nWhat the worker's database keeps of an admitted call is the `source` digest, the state and\nthe agent's kind; a malformed call is refused before anything of it is kept."
         },
         "session_id": {
           "$ref": "#/$defs/SessionId",
@@ -2370,7 +2370,7 @@
       "oneOf": [
         {
           "const": "working",
-          "description": "A turn is running: a submitted prompt, or a tool call that ended.",
+          "description": "A turn is running: a submitted prompt. Clears every wait of its `source`, so a tool's end\nis never reported as `working`: it would end the wait of a parallel call.",
           "type": "string"
         },
         {
