@@ -201,25 +201,6 @@ function answer(name: string): HTMLElement {
   return place(inFoot().getByRole('button', { name }))
 }
 
-/**
- * A press inside the time answers nothing and one after it answers once: `name` is pressed 1 ms before
- * the time has passed, and again when it has.
- */
-async function insideThenAfter(name: string, sent: () => readonly string[], answered: readonly string[]): Promise<void> {
-  const before = [...sent()]
-  pass(ANSWERS_SETTLE_MS - 1)
-  tap(answer(name))
-  await flush()
-  expect(sent(), 'a press that began 1 ms short of the time sends nothing').toEqual(before)
-  pass(1)
-  tap(answer(name))
-  await flush()
-  expect(sent(), 'a press that began when the time had passed sends the pressed answer, once').toEqual([
-    ...before,
-    ...answered
-  ])
-}
-
 async function openApproval(port: HostPort): Promise<void> {
   start(port)
   await userEvent.click(await screen.findByRole('button', { name: APPROVAL_CARD }))
@@ -246,7 +227,17 @@ describe('the answers of the sheet after each cause that moves them', () => {
     })
     await until(() => screen.queryByRole('heading', { name: SECOND_WORDS }) !== null)
     await until(() => inFoot().queryByRole('button', { name: 'Decline' })?.hasAttribute('disabled') === false)
-    await insideThenAfter('Decline', () => world.sent, ['decline'])
+    pass(ANSWERS_SETTLE_MS - 1)
+    tap(answer('Decline'))
+    await flush()
+    expect(world.sent, 'a press that began 1 ms short of the time sends nothing').toEqual(['accept'])
+    pass(1)
+    tap(answer('Decline'))
+    await flush()
+    expect(world.sent, 'a press that began when the time had passed sends the pressed answer, once').toEqual([
+      'accept',
+      'decline'
+    ])
   })
 
   it('sends nothing for a press inside the time after the answers come back with Try again, and the pressed answer once after it', async () => {
@@ -266,7 +257,14 @@ describe('the answers of the sheet after each cause that moves them', () => {
       const buttons = Array.from(screen.getByTestId('needs-you-foot').querySelectorAll<HTMLButtonElement>('[data-option]'))
       return buttons.length > 0 && buttons.every((each) => !each.disabled)
     })
-    await insideThenAfter('Allow once', () => world.sent, ['accept'])
+    pass(ANSWERS_SETTLE_MS - 1)
+    tap(answer('Allow once'))
+    await flush()
+    expect(world.sent, 'a press that began 1 ms short of the time sends nothing').toEqual([])
+    pass(1)
+    tap(answer('Allow once'))
+    await flush()
+    expect(world.sent, 'a press that began when the time had passed sends the pressed answer, once').toEqual(['accept'])
   })
 
   it('sends nothing for a press inside the time after the same request takes a new shape, and the pressed answer once after it', async () => {
@@ -281,7 +279,14 @@ describe('the answers of the sheet after each cause that moves them', () => {
       await vi.advanceTimersByTimeAsync(0)
     })
     await until(() => screen.getByTestId('needs-you-foot').querySelector('.approval-pair') === null)
-    await insideThenAfter('Allow once', () => world.sent, ['accept'])
+    pass(ANSWERS_SETTLE_MS - 1)
+    tap(answer('Allow once'))
+    await flush()
+    expect(world.sent, 'a press that began 1 ms short of the time sends nothing').toEqual([])
+    pass(1)
+    tap(answer('Allow once'))
+    await flush()
+    expect(world.sent, 'a press that began when the time had passed sends the pressed answer, once').toEqual(['accept'])
   })
 
   it('sends nothing for a press inside the time after the sheet is opened again while it leaves, and the pressed answer once after it', async () => {
