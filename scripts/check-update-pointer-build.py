@@ -58,7 +58,7 @@ show it; each says below what it proves and what it does not:
     line has a value (the variable was not set for the crate that reads it), and the program holds no
     copy of the address itself. The text of the address's folder is not refused: other constants of
     the program may hold it.
-  * `check-workflow`: a guard against an accident, and no more. It reads the text of two steps of the
+  * `check-workflow`: a guard against an accident, and no more. It reads the text of three steps of the
     release workflow and nothing of the job around them. (1) Exactly one step runs the library case
     of `kr-cli`, `the_address_this_build_holds_makes_a_place_to_read_from`: for the Linux target alone,
     with the variable that the build reads and the variable that gives the address the case expects
@@ -66,8 +66,10 @@ show it; each says below what it proves and what it does not:
     listed before it is run (a filter that matches no case passes), run alone with `--exact`, and then
     held to its own line that it passed and to a count of exactly one case passed, so that a case that
     is ignored or filtered out cannot pass. (2) Exactly one step unpacks, verifies, installs and starts
-    the built tree, and sets `KR_HOST_START_EXPECTS_UPDATE_POINTER` for the host start check. In
-    each, a step that is gone or doubled, a line that is changed, missing or out of order, and a
+    the built tree, and sets `KR_HOST_START_EXPECTS_UPDATE_POINTER` for the host start check. (3)
+    Exactly one step runs that check's own self-test (`bash scripts/check-host-start.sh self-test`), so
+    that a later edit that breaks the check's gated block cannot leave the install step green on every
+    target with no success line. In each, a step that is gone or doubled, a line that is changed, missing or out of order, and a
     `continue-on-error` are refused. What it does not see: a line added to a step, a condition on the
     job, a matrix without the target, another default shell, lines inside another key's block. The
     list of such forms has no end, and a check of text is no reader of what a workflow means. The
@@ -152,10 +154,16 @@ INSTALL_STEP = (
     '"$unpacked/bin/kr" host install --store "$store"',
     INSTALL_MARKER,
 )
+# The step that puts each check of the run through what it must refuse, found by its call of the host
+# start check's own self-test: without that line, a later edit that breaks the gated block of the host
+# start check leaves the install step green on every target, with no success line.
+SELF_TEST_MARKER = "bash scripts/check-host-start.sh self-test"
+SELF_TEST_STEP = (SELF_TEST_MARKER,)
 # What each guarded step is, to name it in a refusal: (the step's words, its marker, its lines).
 GUARDED_STEPS = (
     ("runs the product's own case", CASE, CASE_STEP),
     ("unpacks, verifies, installs and starts the built tree", INSTALL_MARKER, INSTALL_STEP),
+    ("runs the host start check's own self-test", SELF_TEST_MARKER, SELF_TEST_STEP),
 )
 
 
@@ -762,11 +770,20 @@ def install_step_of(lines=INSTALL_STEP, more=""):
     return f"      - name: Unpack, verify, install and start it\n        env:\n          {lines[0]}\n        run: |\n{script}{more}"
 
 
-def workflow_text(*steps, install=None):
-    """A workflow of the steps, between a build step before them and a build step after them, and the
-    install step (the text of `install`, which is `""` for none) after the steps."""
+def self_test_step_of(lines=SELF_TEST_STEP, more=""):
+    """The step of the run's own self-tests, whose script is the `lines`; `more` ends it."""
+    script = "".join(f"          {line}\n" for line in lines)
+    return f"      - name: Test the checks this run makes\n        run: |\n{script}{more}"
+
+
+def workflow_text(*steps, install=None, tests=None):
+    """A workflow of the steps, between a build step before them and a build step after them, the
+    self-test step (the text of `tests`, which is `""` for none) before the steps, and the install
+    step (the text of `install`, which is `""` for none) after them."""
     return (
         "jobs:\n  tree:\n    steps:\n      - name: Build the host executables\n        run: cargo build --locked\n\n"
+        + (self_test_step_of() if tests is None else tests)
+        + "\n"
         + "\n".join(steps)
         + "\n"
         + (install_step_of() if install is None else install)
@@ -796,6 +813,21 @@ def case_a_workflow_that_does_not_ask_the_installed_programs_doctor_is_refused(s
         ("twice", workflow_text(case, install=install_step_of() + install_step_of()), "2 steps"),
     ):
         path = plant(os.path.join(scratch, "install-" + name.replace(" ", "-") + ".yml"), text.encode())
+        refuses(lambda path=path: check_workflow(path), says)
+
+
+def case_a_workflow_that_does_not_run_the_host_start_checks_own_self_test_is_refused(scratch):
+    # The line that calls the self-test, taken out of a step that has other self-tests, and the step
+    # taken out whole: the step that holds the marker is the one the check finds.
+    case = step_of("Make a place")
+    others = ("python3 scripts/check-update-pointer-build.py self-test",)
+    for name, text, says in (
+        ("the line taken out", workflow_text(case, tests=self_test_step_of(others)), "runs the host start check's own self-test"),
+        ("no step", workflow_text(case, tests=""), "runs the host start check's own self-test"),
+        ("twice", workflow_text(case, tests=self_test_step_of() + self_test_step_of()), "2 steps"),
+        ("goes on", workflow_text(case, tests=self_test_step_of(more="        continue-on-error: true\n")), "goes on after a failure"),
+    ):
+        path = plant(os.path.join(scratch, "tests-" + name.replace(" ", "-") + ".yml"), text.encode())
         refuses(lambda path=path: check_workflow(path), says)
 
 
