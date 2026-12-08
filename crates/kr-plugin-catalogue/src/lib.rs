@@ -69,6 +69,7 @@ pub mod repository;
 pub mod search;
 pub mod seed;
 pub mod store;
+pub mod tester;
 pub mod transport;
 pub mod trust;
 
@@ -435,6 +436,16 @@ impl Catalogue {
             #[cfg(any(test, feature = "testing"))]
             seed_stop: None,
         })
+    }
+
+    /// Whether the seed made the enrolment under the tester root: the mark, read in every build.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CatalogueError::StorageUnavailable`] when the records cannot be read.
+    pub fn is_tester_enrolment(&self, key: &EnrolmentKey) -> CatalogueResult<bool> {
+        self.db
+            .read(|records| Ok(tester::origin(records, key)? == tester::Origin::Tester))
     }
 
     /// Replaces the transport repositories are fetched through.

@@ -30,6 +30,7 @@ use crate::ceiling::InstallationGrant;
 use crate::error::{CatalogueError, CatalogueResult};
 use crate::install::Installation;
 use crate::repository::{CapabilityCeiling, Enrolment, EnrolmentKey, RepositoryId, RepositoryKind};
+use crate::tester::TesterSet;
 use crate::trust::Met;
 use crate::{Catalogue, Change, Transition, Via, committing, extract};
 
@@ -58,6 +59,9 @@ pub enum Permitted {
     Production,
     /// Every key is one of the development lineage's, and this build admits those.
     Development,
+    /// Every key is one of the tester set's, which only a build with the feature knows, and the
+    /// root meets the tester threshold.
+    Tester,
 }
 
 /// Why a build does not trust a root.
@@ -94,8 +98,9 @@ pub enum Refusal {
 /// Nothing a root says about itself is read: a marker in signed data would be a claim by whoever
 /// signed it. A root is trusted as a production root only when the production set is not empty,
 /// every key is in it and the root meets its threshold; and as a development root only where
-/// `development` is `Some` (a build with debug assertions) and every key is in it. A root with one
-/// key of each, with no key, or with a key of neither is refused.
+/// `development` is `Some` (a build with debug assertions) and every key is in it; and as a tester
+/// root only when `tester` is not empty, every key is in it and the root meets `tester_threshold`.
+/// A root with one key of each, with no key, or with a key of neither is refused.
 ///
 /// # Errors
 ///
@@ -106,6 +111,8 @@ pub fn permitted(
     production: &[&str],
     production_threshold: u64,
     development: Option<&[&str]>,
+    tester: &[&str],
+    tester_threshold: u64,
 ) -> Result<Permitted, Refusal> {
     if root_key_ids.is_empty() {
         return Err(Refusal::NoKeys);
@@ -120,16 +127,28 @@ pub fn permitted(
             })
         };
     }
+    if !tester.is_empty() && root_key_ids.iter().all(|key| tester.contains(key)) {
+        return if threshold >= tester_threshold {
+            Ok(Permitted::Tester)
+        } else {
+            Err(Refusal::BelowThreshold {
+                have: threshold,
+                need: tester_threshold,
+            })
+        };
+    }
     if let Some(development) = development
         && root_key_ids.iter().all(|key| development.contains(key))
     {
         return Ok(Permitted::Development);
     }
-    if production.is_empty() && development.is_none() {
+    if production.is_empty() && development.is_none() && tester.is_empty() {
         return Err(Refusal::NoProductionRoot);
     }
     match root_key_ids.iter().find(|key| {
-        !production.contains(key) && !development.is_some_and(|keys| keys.contains(key))
+        !production.contains(key)
+            && !tester.contains(key)
+            && !development.is_some_and(|keys| keys.contains(key))
     }) {
         Some(unknown) => Err(Refusal::UnknownKey((*unknown).to_owned())),
         None => Err(Refusal::Mixed),
@@ -142,14 +161,16 @@ pub struct SeedTrust {
     production: Vec<String>,
     production_threshold: u64,
     development: Option<Vec<String>>,
+    tester: Option<TesterSet>,
 }
 
 impl SeedTrust {
-    /// The trust this build commits: the production keys, and the development lineage's where
-    /// this build has debug assertions.
+    /// The trust this build commits: the production keys, the development lineage's where this
+    /// build has debug assertions, and the tester set where this build has the feature.
     #[must_use]
     pub fn compiled() -> Self {
         Self {
+            tester: crate::tester::compiled(),
             production: crate::seed_trust::PRODUCTION_ROOT_KEYS
                 .iter()
                 .map(|key| (*key).to_owned())
@@ -176,7 +197,22 @@ impl SeedTrust {
             production,
             production_threshold,
             development,
+            tester: None,
         }
+    }
+
+    /// This trust with the tester set a test names.
+    #[cfg(any(test, feature = "testing"))]
+    #[must_use]
+    pub fn with_tester(mut self, tester: TesterSet) -> Self {
+        self.tester = Some(tester);
+        self
+    }
+
+    /// The tester set this build knows, where it knows one.
+    #[must_use]
+    pub const fn tester(&self) -> Option<&TesterSet> {
+        self.tester.as_ref()
     }
 
     /// The trust of a test that admits the development set, naming the key identifiers of
@@ -202,7 +238,7 @@ impl SeedTrust {
 
     /// [`Self::permit`], for a root met where `met` says, which decides what a refusal tells a
     /// person to do.
-    fn permit_met(&self, root: &[u8], met: Met) -> CatalogueResult<Permitted> {
+    pub(crate) fn permit_met(&self, root: &[u8], met: Met) -> CatalogueResult<Permitted> {
         let (keys, threshold) = root_role(root, met)?;
         let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
         let production: Vec<&str> = self.production.iter().map(String::as_str).collect();
@@ -210,12 +246,19 @@ impl SeedTrust {
             .development
             .as_ref()
             .map(|keys| keys.iter().map(String::as_str).collect());
+        let tester: Vec<&str> = self
+            .tester
+            .iter()
+            .flat_map(|set| set.keys().iter().map(String::as_str))
+            .collect();
         permitted(
             &keys,
             threshold,
             &production,
             self.production_threshold,
             development.as_deref(),
+            &tester,
+            self.tester.as_ref().map_or(1, TesterSet::threshold),
         )
         .map_err(|refusal| CatalogueError::Untrusted {
             detail: refusal.to_string(),
@@ -1070,11 +1113,28 @@ impl Catalogue {
         };
         let mut budgets = budgets;
         budgets.full_offline_mirror = false;
+        // A tester root is enrolled at an address that nobody serves: the generation comes with
+        // the release that carries it, and nothing is ever asked of a server for it.
+        let tester = matches!(
+            bundle.trust.permit_met(&root, Met::Bundle),
+            Ok(Permitted::Tester)
+        );
+        let (metadata_url, targets_url) = if tester {
+            (
+                crate::tester::UNSERVED_METADATA_URL,
+                crate::tester::UNSERVED_TARGETS_URL,
+            )
+        } else {
+            (
+                crate::seed_trust::OFFICIAL_METADATA_URL,
+                crate::seed_trust::OFFICIAL_TARGETS_URL,
+            )
+        };
         let enrolment = Enrolment::new(
             id.clone(),
             RepositoryKind::Official,
-            parse(crate::seed_trust::OFFICIAL_METADATA_URL)?,
-            parse(crate::seed_trust::OFFICIAL_TARGETS_URL)?,
+            parse(metadata_url)?,
+            parse(targets_url)?,
             root,
             budgets,
             CapabilityCeiling::default_ceiling(),
@@ -1087,7 +1147,13 @@ impl Catalogue {
             &mut Change::new(&SeedAuthority),
             |changes| {
                 changes.enrol(&key, &enrolment)?;
-                changes.put_setting(&format!("{SEEDED}{key}"), "1")?;
+                if tester {
+                    // The first mark raises the catalogue's format in this same commit, so a
+                    // release from before the mark does not open the state it is written to.
+                    changes.put_tester_mark(&format!("{SEEDED}{key}"))?;
+                } else {
+                    changes.put_setting(&format!("{SEEDED}{key}"), "1")?;
+                }
                 let view = crate::RepositoryView {
                     enrolment: enrolment.clone(),
                     active: None,

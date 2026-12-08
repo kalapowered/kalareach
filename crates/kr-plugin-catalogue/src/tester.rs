@@ -1,0 +1,258 @@
+//! The tester catalogue: what a build knows of it, the mark an enrolment of it carries, and the
+//! rules every build applies to what the mark names.
+//!
+//! A tester build trusts one signing root beside the production and development sets, for two
+//! packages. What a build with the feature knows is a set of root key identifiers and a pin of the
+//! packages the root may sign; a build without the feature compiles no tester key at all. The
+//! reader of the mark below stands in every build: a store that a tester build marked is read by a
+//! release without the set, and that release has to know what it holds.
+//!
+//! The seed writes the mark: the record that names the enrolment it made takes the value
+//! [`MARK`] where the bundle's root was trusted as a tester root, and keeps today's value
+//! everywhere else. An enrolment that the owner made, one the development seed made and one the
+//! seed made under the production root carry no mark and are read exactly as before.
+
+use kr_plugin_sdk::catalogue::{IndexEntry, QualifiedBuild};
+use kr_plugin_sdk::digest::PayloadDigest;
+use kr_plugin_sdk::ids::PluginId;
+use kr_plugin_sdk::version::PackageVersion;
+
+use crate::db::Records;
+use crate::error::CatalogueResult;
+use crate::repository::EnrolmentKey;
+use crate::seed::SEEDED;
+
+/// The value of the seed's record for an enrolment whose root the build trusted as a tester root.
+pub const MARK: &str = "tester";
+
+/// What every refusal of the tester catalogue says it is for.
+pub const REFUSAL: &str = "the tester catalogue changes only with a new KalaReach release";
+
+/// What the doctor says of a tester package that a build leaves out.
+pub const NOT_TRUSTED: &str = "this build does not trust the tester catalogue";
+
+/// Where the enrolment of the tester catalogue says its metadata is. The name ends in `.invalid`,
+/// which RFC 6761 reserves so that it can never resolve: nothing is served there, so nothing is
+/// ever fetched from it, whatever else fails to hold.
+pub const UNSERVED_METADATA_URL: &str = "https://tester-catalogue.invalid/metadata/";
+
+/// Where the enrolment of the tester catalogue says its targets are, under the same reserved name.
+pub const UNSERVED_TARGETS_URL: &str = "https://tester-catalogue.invalid/targets/";
+
+/// The root key identifiers a build with the feature trusts as the tester root. Empty until the
+/// tester root exists; a build without the feature has no such list.
+#[cfg(feature = "tester-trust")]
+const TESTER_ROOT_KEYS: &[&str] = &[];
+
+/// The signatures of those keys a tester root has to carry.
+#[cfg(feature = "tester-trust")]
+const TESTER_ROOT_THRESHOLD: u64 = 1;
+
+/// What a build with the feature knows of the tester catalogue, or nothing.
+#[cfg(feature = "tester-trust")]
+pub(crate) fn compiled() -> Option<TesterSet> {
+    let keys: Vec<String> = TESTER_ROOT_KEYS
+        .iter()
+        .map(|key| (*key).to_owned())
+        .collect();
+    (!keys.is_empty())
+        .then(|| TesterSet::new(keys, TESTER_ROOT_THRESHOLD, TesterPin::new(Vec::new())))
+}
+
+/// What a build without the feature knows of the tester catalogue: nothing.
+#[cfg(not(feature = "tester-trust"))]
+pub(crate) const fn compiled() -> Option<TesterSet> {
+    None
+}
+
+/// The root keys a build trusts as the tester root, with the signatures they have to carry, and
+/// the packages that root may sign.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TesterSet {
+    keys: Vec<String>,
+    threshold: u64,
+    pin: TesterPin,
+}
+
+impl TesterSet {
+    /// A tester set: the root key identifiers, the signatures they need and the pin.
+    #[must_use]
+    pub const fn new(keys: Vec<String>, threshold: u64, pin: TesterPin) -> Self {
+        Self {
+            keys,
+            threshold,
+            pin,
+        }
+    }
+
+    /// The root key identifiers this set trusts.
+    #[must_use]
+    pub fn keys(&self) -> &[String] {
+        &self.keys
+    }
+
+    /// The signatures those keys have to carry.
+    #[must_use]
+    pub const fn threshold(&self) -> u64 {
+        self.threshold
+    }
+
+    /// The pin of the packages this set's root may sign.
+    #[must_use]
+    pub const fn pin(&self) -> &TesterPin {
+        &self.pin
+    }
+}
+
+/// One package the tester root may sign: its identifier, its version, the digest of its manifest
+/// and every build record the signed index names for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PinnedPackage {
+    /// The package.
+    pub plugin_id: PluginId,
+    /// Its version.
+    pub version: PackageVersion,
+    /// The digest of its manifest, which names the package.
+    pub manifest_digest: PayloadDigest,
+    /// Every build record of the package, as the signed index holds them.
+    pub builds: Vec<QualifiedBuild>,
+}
+
+/// Why an index entry is not the one the pin holds.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum PinRefusal {
+    /// The pin does not name this package.
+    #[error("{plugin_id} is not a package the tester catalogue may carry")]
+    NotPinned {
+        /// The package.
+        plugin_id: PluginId,
+    },
+    /// The package is another version than the pin names.
+    #[error("{plugin_id} {found} is not the version {pinned} the tester catalogue pins")]
+    Version {
+        /// The package.
+        plugin_id: PluginId,
+        /// The version the entry names.
+        found: PackageVersion,
+        /// The version the pin names.
+        pinned: PackageVersion,
+    },
+    /// The package's manifest is another one than the pin names.
+    #[error("{plugin_id} is at {found}, and the tester catalogue pins {pinned}")]
+    Digest {
+        /// The package.
+        plugin_id: PluginId,
+        /// The digest the entry names.
+        found: PayloadDigest,
+        /// The digest the pin names.
+        pinned: PayloadDigest,
+    },
+    /// A build record that the pin requires is not in the entry.
+    #[error("{plugin_id} lacks a build record that the tester catalogue requires")]
+    BuildAbsent {
+        /// The package.
+        plugin_id: PluginId,
+    },
+    /// The entry holds a build record that the pin does not hold.
+    #[error("{plugin_id} holds a build record that the tester catalogue does not pin")]
+    BuildUnpinned {
+        /// The package.
+        plugin_id: PluginId,
+    },
+}
+
+/// The packages a tester root may sign, with the complete build records of each.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TesterPin {
+    packages: Vec<PinnedPackage>,
+}
+
+impl TesterPin {
+    /// A pin of these packages.
+    #[must_use]
+    pub const fn new(packages: Vec<PinnedPackage>) -> Self {
+        Self { packages }
+    }
+
+    /// The packages the pin names.
+    #[must_use]
+    pub fn packages(&self) -> &[PinnedPackage] {
+        &self.packages
+    }
+
+    /// Checks one index entry against the pin: its identifier, its version, its manifest digest,
+    /// and then every build record it names, as an unordered set of typed values and before any
+    /// filter by platform. A required record that is absent refuses, and so does a record the pin
+    /// does not hold; the order of a list never decides.
+    ///
+    /// # Errors
+    ///
+    /// Returns what differs from the pin.
+    pub fn check(&self, entry: &IndexEntry) -> Result<(), PinRefusal> {
+        let plugin_id = entry.plugin_id.clone();
+        let Some(pinned) = self
+            .packages
+            .iter()
+            .find(|pinned| pinned.plugin_id == entry.plugin_id)
+        else {
+            return Err(PinRefusal::NotPinned { plugin_id });
+        };
+        if pinned.version != entry.version {
+            return Err(PinRefusal::Version {
+                plugin_id,
+                found: entry.version.clone(),
+                pinned: pinned.version.clone(),
+            });
+        }
+        if pinned.manifest_digest != entry.manifest_digest {
+            return Err(PinRefusal::Digest {
+                plugin_id,
+                found: entry.manifest_digest,
+                pinned: pinned.manifest_digest,
+            });
+        }
+        if pinned
+            .builds
+            .iter()
+            .any(|required| !entry.builds.contains(required))
+        {
+            return Err(PinRefusal::BuildAbsent { plugin_id });
+        }
+        if entry.builds.len() != pinned.builds.len()
+            || entry
+                .builds
+                .iter()
+                .any(|held| !pinned.builds.contains(held))
+        {
+            return Err(PinRefusal::BuildUnpinned { plugin_id });
+        }
+        Ok(())
+    }
+}
+
+/// How an enrolment came to be: the seed's record of it, where there is one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    /// The seed made no record of it: the owner's own enrolment, or one whose record is gone.
+    Owner,
+    /// The seed made it under a root of the production or development set.
+    Seeded,
+    /// The seed made it under the tester root, and the record says so.
+    Tester,
+}
+
+/// Reads how an enrolment came to be, from the seed's record that the host writes in the commit
+/// that enrols it. The record outlives a removal of its enrolment.
+///
+/// # Errors
+///
+/// Returns [`CatalogueError::StorageUnavailable`] when the records cannot be read.
+pub(crate) fn origin(records: &Records<'_>, key: &EnrolmentKey) -> CatalogueResult<Origin> {
+    Ok(
+        match records.setting(&format!("{SEEDED}{key}"))?.as_deref() {
+            None => Origin::Owner,
+            Some(MARK) => Origin::Tester,
+            Some(_) => Origin::Seeded,
+        },
+    )
+}

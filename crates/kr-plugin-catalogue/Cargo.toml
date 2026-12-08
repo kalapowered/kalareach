@@ -14,6 +14,11 @@ publish.workspace = true
 # Lets a test build the seed's bundle from files of its own and name what it trusts. A shipped
 # build has one bundle, the one compiled in.
 testing = []
+# Makes a build know a set of tester root key identifiers beside the production set and the
+# development set, and write the tester mark. Without it no tester key is compiled and no mark is
+# ever written; the reader of the mark, admission's rule and the refusals stand in every build.
+# Only a tester cut's build step sets it: no workspace member and no development dependency does.
+tester-trust = []
 
 [dependencies]
 # The byte buffers the update client's transport streams carry.
