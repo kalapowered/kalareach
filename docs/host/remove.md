@@ -6,26 +6,44 @@ its own, so you are the check between them. The page does not promise that nothi
 last section, "What stays", says what stays.
 
 **One rule:** stop at a step that fails or that names something it left. Keep the programs and
-their records until you have resolved it, because the later steps need them.
+their records until you have resolved it, because the later steps need them. A command that fails
+twice also stops you: report what it printed and go no further.
 
 Before you start:
 
 - Run every step in a terminal that is not a KalaReach session, as the user that set the host up,
   not as root. The entries are in that user's home folder and service manager.
-- The `sh -c` lines work typed into bash, zsh or fish, because `sh` runs them.
-- A removal of a link removes the link alone, never what it points to.
-- If you set `XDG_DATA_HOME`, `XDG_STATE_HOME` or a `KR_` folder variable, a folder is not at its
-  default place. The guarded lines in steps 11 and 12 then find nothing and remove nothing. Look into
-  each folder that `kr host paths` printed, and remove it by hand.
+- The page gives no command that removes a folder. Steps 11 and 12 name the two folders and say
+  how to know each one; you remove them with your own tools.
+- A variable can move a folder from its default place. The state folder follows `KR_STATE_DIR` and,
+  on Linux, `XDG_STATE_HOME`. The runtime folder follows `KR_RUNTIME_DIR` and, on Linux,
+  `XDG_RUNTIME_DIR` (on macOS it lies under `TMPDIR`). The store of programs follows
+  `XDG_DATA_HOME` on Linux, and no variable on macOS.
+- Where your computer has a second installation, or a folder that a variable moved, follow the
+  folders that step 1 gave you, in the environment that you are removing, and no other folder.
 
-## 1. Print where the data is
+## 1. Read and keep what the later steps need
 
 ```
+command -v kr
 kr host paths
 ```
 
-It prints the runtime folder and the state folder. Keep the answer: the later steps name those
-folders, and `kr` itself is gone at the end.
+These commands read and change nothing. Write down every answer below: `kr` itself is gone at the
+end, and later steps name these answers.
+
+- `command -v kr` prints the path of the `kr` that you run.
+- `kr host paths` prints the runtime folder (after "Runtime files:") and the state folder (after
+  "State:").
+- The store of programs: no command of `kr` prints it. Where the path from `command -v kr` ends in
+  `current/bin/kr`, the store is the folder above `current`. Otherwise it is at its default place:
+  `~/Library/Application Support/KalaReach/host` on macOS, and on Linux `kalareach/host` in your
+  data folder (`XDG_DATA_HOME`, else `~/.local/share`).
+- The identity of this host: open the file `environment-id` at the top of the state folder and
+  write down its text. This host's items in the key store begin with it (step 12).
+- The files that hold the search path lines: open `setup.json` in the state folder, where it
+  exists, and write down the files that it lists after `path_files`. Setup changed those files
+  (step 10).
 
 ## 2. Make sure the host runs
 
@@ -46,7 +64,8 @@ Where `kr host restart` says that no start is chosen, run `kr host startup --set
 
 `kr list` shows the open sessions. Close each one with `kr close` and its number from the list: type
 the number that `kr list` shows for it. A close can answer before the session has ended, so run
-`kr list` again and repeat until it lists none.
+`kr list` again. Do this up to three times; if a session is still listed after the third run, stop
+and report what `kr list` printed.
 
 ```
 kr list
@@ -65,9 +84,10 @@ kr skill remove --agent codex --scope user
 
 `kr skill remove` takes out the skill, the tool server entry and the hook elements that the
 installation recorded. It asks the running host to do it, which is why this step comes before the
-host stops. It names every element that it leaves, such as a hook element that you changed or wrote
-yourself. Open each agent's settings file and look for an entry that still runs `kr agent hook` or
-names the product's server. Take that entry out by hand and change nothing else there.
+host stops. It names the elements that it recorded and leaves, such as a hook element that you
+changed. It has no record of an entry that you wrote yourself. Open each agent's settings file and
+look for an entry that still runs `kr agent hook` or names the product's server. Take that entry
+out by hand and change nothing else there.
 
 You may have connected another agent (`opencode`, `gemini-cli`, `kimi-code-cli` or `qoder-cli`), or
 connected an agent for one project with `--scope project`. Use the same pair with that agent's name;
@@ -90,15 +110,14 @@ kr host stop
 
 It refuses inside a KalaReach session; this is why you run these steps outside one. It stops the
 host's control daemon. It does not end sessions, so step 3 comes first. A stop can report a
-successor daemon: run it again until it does not. Then run `kr list` once more: it must say that no
-host is running.
+successor daemon: run it again, up to three times; if the third run still reports one, stop and
+report what it printed. Then run `kr list` once more: it must say that no host is running.
 
 ## 7. Take the start at login or at boot out
 
 ```
 kr host startup --clear
 kr host login-item remove
-kr host linger --disable
 ```
 
 - `kr host startup --clear` removes the service definition that `kr` wrote and, on Linux, the link
@@ -106,10 +125,20 @@ kr host linger --disable
   says so.
 - `kr host login-item remove` removes the login item that `kr` wrote (a launch agent file on macOS,
   an autostart entry on Linux) and only that file. Run it where you installed a login item.
-- `kr host linger --disable` is for Linux, where setup turned lingering on. It turns lingering off
-  only where the host's own record says that it turned it on and nothing has changed it since.
-  Otherwise it changes nothing and says so. Where lingering is on and the record cannot say who
-  turned it on, `loginctl disable-linger` is your own decision, and it holds for the whole account.
+
+On Linux only, where setup turned lingering on, run these two commands. A Mac has no lingering, and
+`kr host linger` stops there with an error:
+
+```
+kr host linger --disable
+kr host linger
+```
+
+`kr host linger --disable` turns lingering off only where the host's own record says that it turned
+it on and nothing has changed it since. Otherwise it changes nothing and says so. Where lingering is
+on and the record cannot say who turned it on, `loginctl disable-linger` is your own decision, and
+it holds for the whole account. `kr host linger` then shows whether lingering is still on: keep that
+answer for step 9.
 
 Read the last lines of each command and resolve what they name before the next step.
 
@@ -128,114 +157,127 @@ and run it from another terminal program or an SSH login. Both take `--dry-run`,
 would change and writes nothing. Read the last lines of each and resolve what they name before the
 next step.
 
-## 9. Log out and in again
+## 9. Restart, then check that nothing runs
 
-The system's service manager keeps a job that it already loaded until the account's next logout.
-Log out and in again, or restart the computer, before the programs go. This page gives no command of
-the service manager.
+The system's service manager keeps a job that it already loaded until the manager itself ends, and
+a logout does not always end it. Restart the computer where lingering is still on (step 7 showed
+it): the user manager outlives a logout. Restart it on a Mac too: a host with headless sessions
+loads its entry into the background domain, which a logout does not end. On Linux where lingering
+is off, log out of every login of this user and in again; one login that stays open keeps the
+manager. A logout alone never clears the way to step 11. This page gives no command of the service
+manager.
+
+After the restart, or the logout, run this in a new terminal:
+
+```
+kr list
+```
+
+It must say that no host is running and list no session. Run it in each environment that you used
+with these programs: a login with its own `KR_STATE_DIR`, a container, and any other. If a host or a
+session shows, stop here, end it with steps 3 and 6, and run this check again; if it still shows
+after the second try, stop and report what it printed. Do not go on to step 11 until nothing runs
+anywhere.
 
 ## 10. Take the search path lines out
 
 `kr setup` added one block to the startup file of your shell, so that `kr` is on the search path.
-No command removes it. The start files that setup writes are `~/.zshrc` (inside `ZDOTDIR` where that
-is set) for zsh, `~/.bashrc` and the login file (the first of `~/.bash_profile`, `~/.bash_login` and
-`~/.profile` that exists) for bash on Linux, the login file alone for bash on macOS, and
-`~/.config/fish/config.fish` for fish. This search shows each block with the line after it:
+No command removes it. Setup recorded the files that hold it: they are the files that step 1 wrote
+down from `path_files`. The files that setup writes by default are `~/.zshrc` (inside `ZDOTDIR`
+where that is set) for zsh, `~/.bashrc` and the login file (the first of `~/.bash_profile`,
+`~/.bash_login` and `~/.profile` that exists) for bash on Linux, the login file alone for bash on
+macOS, and `~/.config/fish/config.fish` (inside `XDG_CONFIG_HOME` where that is set) for fish. Where
+`ZDOTDIR` or `XDG_CONFIG_HOME` is set in your terminal now, look in that folder too, and in the one
+that it named before. This search shows each block with the line after it; add every file from
+step 1 and from those folders to its list:
 
 ```
 grep -n -A2 -F '# >>> kalareach: kr on the search path >>>' ~/.zshrc ~/.bashrc ~/.bash_profile ~/.bash_login ~/.profile ~/.config/fish/config.fish
 ```
 
 "No such file" for a file that you do not have is expected. Any other error means that the file was
-not read. A start file under an earlier `ZDOTDIR` or an earlier `XDG_CONFIG_HOME` is not in the
-list: look there too.
+not read.
 
 The product's part of a block is three lines: the opening mark, one line that adds the folder of
 `kr` to the search path, and the closing mark. In bash and zsh the block reads as follows, where
-`/FOLDER` stands for the folder that holds `kr`:
+`/FOLDER` stands for the folder that holds `kr`. These are lines in a file, not commands:
 
-```
+```text
 # >>> kalareach: kr on the search path >>>
 case ":$PATH:" in *":/FOLDER:"*) ;; *) export PATH="/FOLDER:$PATH" ;; esac
 # <<< kalareach: kr on the search path <<<
 ```
 
-In fish the middle line is this one:
+In fish the middle line is this one. It is a line in a file, not a command:
 
-```
+```text
 contains -- "/FOLDER" $PATH; or set -gx PATH "/FOLDER" $PATH
 ```
 
-These are lines of a start file, not commands to run. Delete those three lines from each file that
-holds them, and nothing else. A line of your own between the marks stays.
+Delete those three lines from each file that holds them, and nothing else. A line of your own
+between the marks stays.
 
-## 11. Remove the programs
+## 11. The programs' folder
+
+Before this step, quit the KalaReach desktop application and stop every agent that still runs a
+KalaReach helper. Each makes the state folder again, with a new identity, if it runs after step 12.
 
 Where you installed `kr` with a package manager, remove the package first, with the manager's own
 command. A package manager's `kr` also made your own store at its first command, so the store goes
-too, after the package; a `kr` command that you run between the two makes the store again. No line
-on this page is ever pointed at a package manager's own folders.
+too, after the package; a `kr` command that you run between the two makes the store again. This page
+names no folder of a package manager.
 
-The store is the folder above `current` in the path that `command -v kr` printed before you removed
-anything, where that path ends in `current/bin/kr`. By default it is
-`~/Library/Application Support/KalaReach/host` on macOS and `~/.local/share/kalareach/host` on
-Linux. Every release folder in the store is sealed against writing, so `rm` alone stops half way.
-Each line below stops, and removes nothing, unless all of this holds: you are not root; `HOME` is an
-absolute path and not the root folder; the folder is not a link; and it holds `install.json`, which
-only `kr` writes there. The `find` gives you write access to the folders first.
+The store is the folder that step 1 kept. It holds `install.json` at its top, written by `kr`, and
+`current`, `versions` and `roots` below it. You know that a folder is the store when it holds
+`install.json`; where the folder that step 1 kept does not, it is not the store, and you remove
+nothing. Every release folder in the store is sealed against writing: give yourself write access
+to those folders first, with your own tools. Remove this folder with your own tools if you want it
+gone, and only if it is the folder that step 1 kept.
 
-On macOS:
+The store serves every installation of this user. A second installation, such as one with its own
+state folder, runs its programs from it, loses them with it, and then has start entries that call
+programs that are gone. Remove the store only where no installation of this user is to stay.
 
-```
-sh -c 'd="$HOME/Library/Application Support/KalaReach/host" && [ "$(id -u)" -ne 0 ] && [ "${HOME#/}" != "$HOME" ] && [ "$HOME" != / ] && [ ! -L "$d" ] && [ -f "$d/install.json" ] && find "$d" -type d -exec chmod u+w {} + && rm -rf -- "$d"'
-```
+## 12. The state folder and the keys
 
-On Linux:
+Do this only if you want the data gone. The state folder holds what the host kept, among it the
+host's identity and the records of your sessions, and its removal cannot be undone. It is the
+folder that step 1 printed after "State:". By default it is `~/Library/Application Support/KalaReach`
+on macOS, which also held the store, so step 11 comes first, and `~/.local/state/kalareach` on
+Linux. You know that a folder is the state folder when it holds `environment-id` at its top, the
+file that only `kr` writes there; where the folder that step 1 printed does not, it is not the
+state folder, and you remove nothing. Remove this folder with your own tools if you want it gone,
+and only if it is the folder that step 1 printed.
 
-```
-sh -c 'd="$HOME/.local/share/kalareach/host" && [ "$(id -u)" -ne 0 ] && [ "${HOME#/}" != "$HOME" ] && [ "$HOME" != / ] && [ ! -L "$d" ] && [ -f "$d/install.json" ] && find "$d" -type d -exec chmod u+w {} + && rm -rf -- "$d"'
-```
+A state folder that was moved into a folder that holds other things, your home folder for one, is
+never removed whole. This page cannot list the files and folders that the host writes in a state
+folder: several parts of it write there, and a later release can add more. Leave such a folder as
+it is.
 
-A store that is not at its default place gets no line: look into it, and remove it by hand.
+**The runtime folder** gets no removal here. It holds sockets and locks and no data of yours. On
+macOS it lies under the temporary folder, which the system empties over time. On Linux it lies
+under `XDG_RUNTIME_DIR`, which the system clears; where that variable is not set, and under WSL, it
+is `~/.cache/kalareach/run`, which nothing clears. `kr host paths` named it. Remove it with your
+own tools if you want it gone.
 
-## 12. Remove the data
-
-Do this only if you want the data gone. It removes what the host kept in its state folder, among
-it the host's identity and the records of your sessions, and it cannot be undone. Read the state
-folder that step 1 printed. On macOS the default is `~/Library/Application Support/KalaReach`, which
-held the store; step 11 comes first. On Linux it is `~/.local/state/kalareach`. Each line below stops
-and removes nothing unless the same four things hold as in step 11, with `environment-id` as the
-file that only `kr` writes there.
-
-On macOS:
-
-```
-sh -c 'd="$HOME/Library/Application Support/KalaReach" && [ "$(id -u)" -ne 0 ] && [ "${HOME#/}" != "$HOME" ] && [ "$HOME" != / ] && [ ! -L "$d" ] && [ -f "$d/environment-id" ] && rm -rf -- "$d"'
-```
-
-On Linux:
-
-```
-sh -c 'd="$HOME/.local/state/kalareach" && [ "$(id -u)" -ne 0 ] && [ "${HOME#/}" != "$HOME" ] && [ "$HOME" != / ] && [ ! -L "$d" ] && [ -f "$d/environment-id" ] && rm -rf -- "$d"'
-```
-
-A state folder that is not at its default place gets no line: look into it, and remove it by hand.
-
-**The runtime folder** gets no line. It holds sockets and locks, and the system clears it. On macOS
-it lies under the temporary folder, not under your home folder. `kr host paths` named it.
-
-**The configuration folder** gets no line. On Linux it is `~/.config/kalareach`, and its documents
-are in `environments` below it. Look into it and remove it by hand. On macOS the configuration
-document is in the state folder, and goes with it.
+**The configuration folder** gets no removal here. On Linux, for an installation at its default
+place, the configuration documents are in `environments` below `kalareach` in your configuration
+folder (`XDG_CONFIG_HOME`, else `~/.config`). Where `KR_STATE_DIR` is set, and on macOS, they are in
+the state folder and go with it. Look into the configuration folder and remove it with your own
+tools.
 
 **The keys.** On a Linux host without a system keyring, the keys are files in a `secrets` folder
-below the state folder, and go with it. Where the host kept its keys in the system's key store, they stand
-there as items under the service name `KalaReach`. The commands below remove the items of every
-KalaReach installation of this account, not only this host's. Run one of them only if this host is
-the only KalaReach installation that ever ran as this user, test copies included. The keys are of no
-use without the state, so where you are unsure, leave them.
+below the state folder, and go with it. Where the host kept its keys in the system's key store,
+they stand there as items under the service name `KalaReach`. This host's items begin with the
+identity that step 1 kept, the text of `environment-id`, so that you can choose them by name. The
+store can also hold a key that you gave the host for voice calls at a provider. Removing the state
+or an item does not take that key back at the provider: revoke it there too. The two commands below
+remove the items of every KalaReach installation of this account, not only this host's, test
+copies included. Run one of them only if this host is the only KalaReach installation that ever
+ran as this user. Where you are unsure, leave the items, or choose them by name as the last
+paragraph says.
 
-On macOS, run this until it says that it found none:
+On macOS, run this until it says that it found none, and no more than five times:
 
 ```
 security delete-generic-password -s KalaReach
@@ -247,20 +289,40 @@ On Linux, run this:
 secret-tool clear service KalaReach
 ```
 
-To remove one key and leave the others, open the system's key manager and search for `KalaReach`.
-On macOS the account of an item is the key's name; on Linux the `username` attribute is. `kr`
-prints no list of the names, and `secret-tool search` prints the secrets themselves, so this page
-gives no command for it.
+To remove one key and leave the others, open the system's key manager and search for `KalaReach`,
+or for the identity that step 1 kept. On macOS the account of an item is the key's name; on Linux
+the `username` attribute is. `kr` prints no list of the names, and `secret-tool search` prints the
+secrets themselves, so this page gives no command for it.
+
+## Where you stand after each group of steps
+
+- After steps 1 to 3 nothing is removed. A host runs, perhaps one that step 2 started, and the
+  sessions that you closed are closed. A host that runs puts nothing back to do.
+- After steps 4 to 6 the agents' entries are gone, this host is signed out and the daemon is
+  stopped. `kr setup` connects the agents again, and you sign in again. Where step 7 has not run,
+  the login item or the service starts the host at the next login.
+- After steps 7 to 10 nothing starts the host, the shell has no entries from `kr`, and `kr` is off
+  the search path, though its programs are still in the store. `kr setup` puts these back; call
+  `kr` by its full path to run it.
+- After step 11 the programs are gone and the state stays. A new install, before step 11, refuses
+  while the store has a current release; after it, it puts the programs back and finds the old state
+  and identity. It does not put back setup, sign-in or what you removed.
+- After step 12 the state is gone. A new install is a new host with a new identity, and `kr setup`
+  starts again.
 
 ## What stays
 
 - The phone keeps this computer in its "Computers" place until you forget it there.
 - The service keeps the account's record of this computer and its feed. No `kr` command removes them.
-- An agent that runs now keeps its helper process until the agent stops.
+- The desktop application and an agent's running helper each make the state folder again, with a
+  new identity, if either runs after step 12. Quit the application and stop the agent before
+  step 11.
+- A key that you gave the host for voice calls stays valid at the provider until you revoke it
+  there.
 - The runtime folder, as step 12 says.
 - On Linux, empty folders may stay: `~/.local/share/kalareach`, `~/.cache/kalareach` and
   `~/.config/kalareach`.
 - The folder of shell packages stays, with any package built there: `~/.cache/kalareach/shells` on
   Linux (under `XDG_CACHE_HOME` where that is set) and `~/Library/Caches/kalareach/shells` on macOS.
-  `kr` removes nothing from it. Look into it and remove it by hand.
+  `kr` removes nothing from it. Look into it and remove it with your own tools.
 - Anything that a step named as left.

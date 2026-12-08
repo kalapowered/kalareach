@@ -1,7 +1,7 @@
 //! What the program and its guides tell a person to type: each `kr host` command a text names is
 //! one the program has, each command that ends a process by force is the forced one, and each
 //! command line of the remove guide is one the command line's parser takes, in the order the guide
-//! needs, with every line that removes a folder guarded.
+//! needs, and the guide gives no line that removes a folder.
 //!
 //! The scan reads the product's own strings, the `///` lines that become a command's help, and the
 //! guides. It does not judge whether a remedy works; a remedy's accuracy is read in review.
@@ -218,23 +218,49 @@ fn remove_guide() -> String {
         .expect("the remove guide is there")
 }
 
-/// The lines of the guide's code blocks, without the fences.
-fn code_lines(guide: &str) -> Vec<&str> {
+/// Text with every run of white space made one space, so that a sentence that the page wraps over
+/// two lines is found whole.
+fn flowed(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The number of the step that line `at` of the guide stands in, from the heading above it, or
+/// none for a section that is not a numbered step.
+fn step_of(lines: &[&str], at: usize) -> Option<u32> {
+    let heading = lines[..=at]
+        .iter()
+        .rev()
+        .find(|line| line.starts_with("## "))?;
+    heading
+        .strip_prefix("## ")?
+        .split_once(". ")?
+        .0
+        .parse()
+        .ok()
+}
+
+/// The words of one section of the guide, from the heading that starts with `heading` to the next
+/// heading, with white space made one space.
+fn section(guide: &str, heading: &str) -> String {
     let mut inside = false;
     let mut found = Vec::new();
     for line in guide.lines() {
-        if line.starts_with("```") {
-            inside = !inside;
+        if line.starts_with("## ") {
+            inside = line.starts_with(heading);
         } else if inside {
             found.push(line);
         }
     }
-    found
+    assert!(!found.is_empty(), "the guide has no section {heading:?}");
+    flowed(&found.join("\n"))
 }
 
 /// The guide quotes the search path block as setup writes it: both marks and the one line between
-/// them, for bash and zsh and for fish, each as a whole line, so a change to what setup writes
-/// fails here and the guide is changed with it.
+/// them, for bash and zsh and for fish, each as a whole line in a block that the page marks as the
+/// lines of a file, so a change to what setup writes fails here and the guide is changed with it.
+/// The guide covers macOS and Linux, and a folder such as `/FOLDER` is not an absolute path on
+/// Windows, where the lines are not written: the case is compiled for the systems the guide covers.
+#[cfg(unix)]
 #[test]
 fn the_remove_guide_quotes_the_search_path_block_as_setup_writes_it() {
     use kr_cli::setup::path::{BEGIN, END, Syntax, line};
@@ -249,131 +275,325 @@ fn the_remove_guide_quotes_the_search_path_block_as_setup_writes_it() {
         line(Syntax::Fish, folder).expect("a line for fish"),
     ];
     for expected in &wanted {
-        assert!(
-            lines.contains(&expected.as_str()),
-            "the guide holds no whole line {expected:?}"
+        let at = lines
+            .iter()
+            .position(|stands| *stands == expected.as_str())
+            .unwrap_or_else(|| panic!("the guide holds no whole line {expected:?}"));
+        let fence = lines[..at]
+            .iter()
+            .rev()
+            .find(|above| above.starts_with("```"))
+            .copied();
+        assert_eq!(
+            fence,
+            Some("```text"),
+            "the line {expected:?} stands in a block that is not marked as lines of a file"
         );
+    }
+    let text = flowed(&guide);
+    for sentence in [
+        "These are lines in a file, not commands.",
+        "It is a line in a file, not a command.",
+    ] {
+        assert!(text.contains(sentence), "the guide lacks {sentence:?}");
     }
 }
 
-/// The required steps stand in the required order: the agents' entries and the sign-out before the
-/// stop, the start, login item, lingering, shell and profile steps before the store's line, and the
-/// store's line before the state's. A step that is taken out, or moved past the one that needs it,
+/// The steps stand numbered 1 to 12 in order, and each required command is on its own line in the
+/// step that needs it, in the order the guide needs: the agents' entries and the sign-out before
+/// the stop, the start, login item, lingering, shell and profile steps after it, and the check that
+/// nothing runs after the restart. A step that is taken out, or moved past the one that needs it,
 /// fails here.
 #[test]
 fn the_remove_guide_keeps_its_required_steps_in_order() {
     let guide = remove_guide();
     let lines: Vec<&str> = guide.lines().collect();
+    let numbers: Vec<u32> = lines
+        .iter()
+        .filter_map(|line| line.strip_prefix("## ")?.split_once(". ")?.0.parse().ok())
+        .collect();
+    assert_eq!(
+        numbers,
+        (1..=12).collect::<Vec<u32>>(),
+        "the guide's steps are numbered 1 to 12, in order"
+    );
     let required = [
-        "kr host paths",
-        "kr skill remove --agent claude-code --scope user",
-        "kr skill remove --agent codex --scope user",
-        "kr account sign-out",
-        "kr host stop",
-        "kr host startup --clear",
-        "kr host login-item remove",
-        "kr host linger --disable",
-        "kr shell remove",
-        "kr host terminal-profile remove",
+        ("kr host paths", 1),
+        ("kr skill remove --agent claude-code --scope user", 4),
+        ("kr skill remove --agent codex --scope user", 4),
+        ("kr account sign-out", 5),
+        ("kr host stop", 6),
+        ("kr host startup --clear", 7),
+        ("kr host login-item remove", 7),
+        ("kr host linger --disable", 7),
+        ("kr shell remove", 8),
+        ("kr host terminal-profile remove", 8),
     ];
-    let mut before = None;
-    for step in required {
-        let at = lines.iter().position(|line| *line == step);
-        assert!(at.is_some(), "the guide has no line {step:?}");
+    let mut before: Option<usize> = None;
+    for (step, number) in required {
+        let at = lines
+            .iter()
+            .position(|line| *line == step)
+            .unwrap_or_else(|| panic!("the guide has no line {step:?}"));
         assert!(
-            at > before,
+            before.is_none_or(|earlier| at > earlier),
             "the guide gives {step:?} before a step that it must follow"
         );
-        before = at;
+        assert_eq!(
+            step_of(&lines, at),
+            Some(number),
+            "{step:?} is not in step {number}"
+        );
+        before = Some(at);
     }
-    let store = format!("/{}\"", kr_ipc::install::STORE_RECORD);
-    let state = "/environment-id\"";
-    let first_store = lines.iter().position(|line| line.contains(&store));
-    let last_store = lines.iter().rposition(|line| line.contains(&store));
-    let first_state = lines.iter().position(|line| line.contains(state));
-    assert!(first_store.is_some(), "the guide has no line for the store");
-    assert!(first_state.is_some(), "the guide has no line for the state");
     assert!(
-        first_store > before,
-        "the store's line comes before a step that it must follow"
-    );
-    assert!(
-        first_state > last_store,
-        "the state's line comes before the store's"
+        lines
+            .iter()
+            .enumerate()
+            .any(|(at, line)| *line == "kr list" && step_of(&lines, at) == Some(9)),
+        "the check that nothing runs, `kr list`, is not a line of step 9"
     );
 }
 
-/// Every line of a code block that removes a folder has the one guarded form: `sh -c` with one chain
-/// of `&&` that tests that the user is not root, that `HOME` is an absolute path other than the
-/// root folder, that the folder is no link and that it holds the file only `kr` writes there, and
-/// that ends in the removal; the folder is written from `HOME` alone, and no variable but `HOME`
-/// and the folder's own appears. No code block holds a word in angle brackets, which a shell reads
-/// as a redirection.
-#[test]
-fn every_line_of_the_remove_guide_that_removes_a_folder_is_guarded() {
-    let guide = remove_guide();
-    let code = code_lines(&guide);
-    let mut guarded = 0;
-    for line in &code {
-        let brackets: Vec<&str> = line.split('<').skip(1).collect();
-        assert!(
-            brackets
-                .iter()
-                .all(|after| !after.starts_with(|first: char| first.is_ascii_alphabetic())),
-            "a code line holds a word in angle brackets: {line}"
-        );
-        let removes = line
-            .split(|character: char| !character.is_ascii_alphanumeric() && character != '-')
-            .any(|word| word == "rm");
-        if !removes {
-            continue;
+/// The words, flags and shell runners with which a line removes a file or a folder.
+const REMOVALS: [&str; 14] = [
+    "rm", "rmdir", "unlink", "shred", "srm", "find", "xargs", "-delete", "-exec", "-execdir",
+    "-ok", "-okdir", "-rf", "-fr",
+];
+
+/// The shells whose `-c` runs a line that is given as one word.
+const SHELLS: [&str; 6] = ["sh", "bash", "zsh", "fish", "dash", "ksh"];
+
+/// What in `line` removes something: a removal word or flag, or a shell run with `-c`, in any kind
+/// of code, in a fence of any kind, in inline code and in running prose.
+fn removal_in(line: &str) -> Option<String> {
+    let words: Vec<&str> = line
+        .split(|character: char| {
+            !(character.is_ascii_alphanumeric() || character == '-' || character == '_')
+        })
+        .filter(|word| !word.is_empty())
+        .collect();
+    for (at, word) in words.iter().enumerate() {
+        if REMOVALS.contains(word) {
+            return Some((*word).to_owned());
         }
-        guarded += 1;
-        let ending = "rm -rf -- \"$d\"'";
-        assert!(
-            line.starts_with("sh -c 'd=\"$HOME/") && line.ends_with(ending),
-            "a line that removes a folder is not the guarded form: {line}"
-        );
-        let before_removal = &line[..line.len() - ending.len()];
-        let marker = if before_removal.contains("/host\" &&") {
-            kr_ipc::install::STORE_RECORD
-        } else {
-            "environment-id"
-        };
-        for test in [
-            "[ \"$(id -u)\" -ne 0 ]".to_owned(),
-            "[ \"${HOME#/}\" != \"$HOME\" ]".to_owned(),
-            "[ \"$HOME\" != / ]".to_owned(),
-            "[ ! -L \"$d\" ]".to_owned(),
-            format!("[ -f \"$d/{marker}\" ]"),
-        ] {
-            assert!(
-                before_removal.contains(&test),
-                "a line that removes a folder lacks the test {test}: {line}"
-            );
-        }
-        assert!(
-            !before_removal.contains(';') && !before_removal.contains('|'),
-            "a line that removes a folder stands in a chain that is not `&&` alone: {line}"
-        );
-        let names = before_removal
-            .replace("$(id -u)", "")
-            .replace("${HOME#/}", "$HOME");
-        for after in names.split('$').skip(1) {
-            let name: String = after
-                .chars()
-                .take_while(|character| character.is_ascii_alphanumeric() || *character == '_')
-                .collect();
-            assert!(
-                name == "HOME" || name == "d",
-                "a line that removes a folder holds the variable ${name}: {line}"
-            );
+        if let Some(next) = words.get(at + 1)
+            && SHELLS.contains(word)
+            && next.starts_with('-')
+            && next.contains('c')
+        {
+            return Some(format!("{word} {next}"));
         }
     }
-    assert_eq!(
-        guarded, 4,
-        "the guide has a guarded line for the store and one for the state, on macOS and on Linux"
+    None
+}
+
+/// The guide removes no folder by a line that a person pastes: no line of it, in or out of a
+/// code block of any kind, in inline code or in prose, holds a removal word, a removal flag or a
+/// shell run with `-c`. The two folders are named, and the person removes them with their own
+/// tools.
+#[test]
+fn the_remove_guide_gives_no_line_that_removes_a_folder() {
+    let guide = remove_guide();
+    let lines: Vec<&str> = guide.lines().collect();
+    assert!(
+        lines.len() > 100 && lines.contains(&"kr host stop"),
+        "the guide is read whole: {} lines",
+        lines.len()
     );
+    let removals: Vec<String> = lines
+        .iter()
+        .enumerate()
+        .filter_map(|(at, line)| {
+            removal_in(line).map(|word| format!("line {}: `{word}`: {line}", at + 1))
+        })
+        .collect();
+    assert!(
+        removals.is_empty(),
+        "the guide holds a line that removes a folder:\n{}",
+        removals.join("\n")
+    );
+}
+
+/// The scan above reads each form of a removal that the guide must not give, and passes the
+/// commands and the sentences that it does give.
+#[test]
+fn the_removal_scan_reads_every_form_it_names() {
+    for line in [
+        "rm -rf -- \"$d\"",
+        "    rmdir \"$d\"",
+        "find \"$d\" -type f -delete",
+        "find \"$d\" -exec chmod u+w {} +",
+        "sh -c 'rm -rf -- \"$d\"'",
+        "bash -c 'echo'",
+        "Run `unlink \"$d\"` now.",
+        "echo \"$d\" | xargs echo",
+    ] {
+        assert!(removal_in(line).is_some(), "the scan passes {line:?}");
+    }
+    for line in [
+        "kr skill remove --agent codex --scope user",
+        "Remove this folder with your own tools if you want it gone.",
+        "grep -n -A2 -F '# >>> kalareach: kr on the search path >>>' ~/.zshrc",
+        "security delete-generic-password -s KalaReach",
+        "secret-tool clear service KalaReach",
+    ] {
+        assert!(removal_in(line).is_none(), "the scan stops {line:?}");
+    }
+}
+
+/// The two files by which the guide tells a person that a folder is the product's are the ones the
+/// code writes, taken from the code's own constant and path function and not typed again: the
+/// store's record, named in the programs' step, and the identity file, named in the state step.
+#[test]
+fn the_markers_the_remove_guide_names_are_the_names_the_code_writes() {
+    let store = kr_ipc::install::STORE_RECORD;
+    let paths =
+        kr_ipc::paths::HostPaths::new("runtime", "state").expect("paths are made from names alone");
+    let identity_file = paths.environment_id_file();
+    let identity = identity_file
+        .file_name()
+        .and_then(|name| name.to_str())
+        .expect("the identity file has a name");
+    let guide = remove_guide();
+    for (heading, name) in [("## 11. ", store), ("## 12. ", identity)] {
+        let quoted = format!("`{name}`");
+        assert!(
+            section(&guide, heading).contains(&quoted),
+            "the step that starts {heading:?} does not name {quoted}"
+        );
+    }
+}
+
+/// Each sentence that cures a fault of the page's earlier forms stands on the page, by the sentence:
+/// deleting any of them fails here. Step 9: the restart where a logout does not end what the
+/// service manager loaded, and the check that nothing runs, before the programs go. The keys: the
+/// warning before the two commands that remove every installation's items, and that the state's
+/// removal gives no promise about them. Step 10: a person's own lines in a start file stay. What
+/// stays: the desktop application and an agent's helper.
+#[test]
+fn the_sentences_that_cure_the_remove_guides_faults_stand_on_the_page() {
+    let guide = remove_guide();
+    let text = flowed(&guide);
+    let restart = section(&guide, "## 9. ");
+    let at = |part: &str, sentence: &str| {
+        part.find(sentence)
+            .unwrap_or_else(|| panic!("the page lacks {sentence:?}"))
+    };
+    let lingering = at(
+        &restart,
+        "Restart the computer where lingering is still on (step 7 showed it)",
+    );
+    let mac = at(&restart, "Restart it on a Mac too");
+    let alone = at(&restart, "A logout alone never clears the way to step 11.");
+    let check = at(
+        &restart,
+        "It must say that no host is running and list no session.",
+    );
+    let each = at(
+        &restart,
+        "Run it in each environment that you used with these programs",
+    );
+    let stop = at(
+        &restart,
+        "Do not go on to step 11 until nothing runs anywhere.",
+    );
+    assert!(
+        lingering < alone && mac < alone && alone < check && check < each && each < stop,
+        "step 9 gives the restart, then the check that nothing runs, then the stop"
+    );
+
+    let keys = section(&guide, "## 12. ");
+    let warning = at(
+        &keys,
+        "The two commands below remove the items of every KalaReach installation of this account, \
+         not only this host's, test copies included. Run one of them only if this host is the only \
+         KalaReach installation that ever ran as this user.",
+    );
+    let macos = at(&keys, "security delete-generic-password -s KalaReach");
+    let linux = at(&keys, "secret-tool clear service KalaReach");
+    assert!(
+        warning < macos && warning < linux,
+        "the warning comes before both commands that remove the keys"
+    );
+    for sentence in [
+        "This host's items begin with the identity that step 1 kept, the text of `environment-id`, so that you can choose them by name.",
+        "Removing the state or an item does not take that key back at the provider: revoke it there too.",
+    ] {
+        assert!(
+            keys.contains(sentence),
+            "the keys paragraph lacks {sentence:?}"
+        );
+    }
+    assert!(
+        !text.contains("of no use without the state"),
+        "the page promises that the keys are of no use without the state"
+    );
+
+    let own = "Delete those three lines from each file that holds them, and nothing else. A line of your own between the marks stays.";
+    assert!(
+        section(&guide, "## 10. ").contains(own),
+        "step 10 lacks the instruction to keep a person's own lines"
+    );
+
+    let stays = section(&guide, "## What stays");
+    for sentence in [
+        "The desktop application and an agent's running helper each make the state folder again, with a new identity, if either runs after step 12. Quit the application and stop the agent before step 11.",
+        "A key that you gave the host for voice calls stays valid at the provider until you revoke it there.",
+        "The phone keeps this computer in its \"Computers\" place until you forget it there.",
+    ] {
+        assert!(
+            stays.contains(sentence),
+            "\"What stays\" lacks {sentence:?}"
+        );
+    }
+}
+
+/// The page tells a person, by the sentence, where each folder is and how to know it, and that the
+/// folders are named and not removed by a pasted line: the folders that step 1 keeps, the variables
+/// that move them, the marker of each folder, the store that every installation of this user runs
+/// from, a state folder that holds other things, the runtime folder's fallback, what a person has
+/// after each group of steps, and the end of each repeat.
+#[test]
+fn the_remove_guide_names_the_folders_and_says_what_the_person_keeps_and_leaves() {
+    let guide = remove_guide();
+    let text = flowed(&guide);
+    for sentence in [
+        "The page gives no command that removes a folder.",
+        "The state folder follows `KR_STATE_DIR` and, on Linux, `XDG_STATE_HOME`.",
+        "The runtime folder follows `KR_RUNTIME_DIR` and, on Linux, `XDG_RUNTIME_DIR` (on macOS it lies under `TMPDIR`).",
+        "The store of programs follows `XDG_DATA_HOME` on Linux, and no variable on macOS.",
+        "follow the folders that step 1 gave you, in the environment that you are removing, and no other folder.",
+        "Write down every answer below",
+        "no command of `kr` prints it.",
+        "open the file `environment-id` at the top of the state folder and write down its text.",
+        "write down the files that it lists after `path_files`.",
+        "Remove this folder with your own tools if you want it gone, and only if it is the folder that step 1 kept.",
+        "Remove this folder with your own tools if you want it gone, and only if it is the folder that step 1 printed.",
+        "The store serves every installation of this user.",
+        "loses them with it, and then has start entries that call programs that are gone.",
+        "is never removed whole.",
+        "Leave such a folder as it is.",
+        "where that variable is not set, and under WSL, it is `~/.cache/kalareach/run`, which nothing clears.",
+        "It names the elements that it recorded and leaves",
+        "Before this step, quit the KalaReach desktop application and stop every agent that still runs a KalaReach helper.",
+        "A command that fails twice also stops you: report what it printed and go no further.",
+        "## Where you stand after each group of steps",
+        "After steps 1 to 3",
+        "After steps 4 to 6",
+        "After steps 7 to 10",
+        "After step 11",
+        "After step 12",
+    ] {
+        assert!(text.contains(sentence), "the guide lacks {sentence:?}");
+    }
+    for gone in [
+        "the guarded lines",
+        "names every element that it leaves",
+        "and the system clears it",
+    ] {
+        assert!(!text.contains(gone), "the guide still says {gone:?}");
+    }
 }
 
 /// A text that tells a person to end a process by force says `kill -KILL`, or `taskkill /F`: a
