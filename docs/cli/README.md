@@ -1494,6 +1494,11 @@ stops the change there, after whatever was written before it. After an interrupt
 `kr skill install` says so and lists under `unresolved` anything that neither it nor a removal can
 account for.
 
+The result of an installation also holds `next_steps`: what only the person can do next, such as
+trusting Codex's hooks. An installation that has only these is finished. The command prints them
+after the unresolved lines, under `One step is yours:` for one step and `<n> steps are yours:` for
+more, one line for each step.
+
 ## `kr agent-tools`
 
 `kr agent-tools --stdio` speaks the Model Context Protocol on standard input and output. It is what
