@@ -200,6 +200,46 @@ async function expectCommandsReachable(page: Page, phone: Phone, covered = 0): P
 /** What the scripted host's agent advertises for a draft that is only a slash. */
 const THREE_COMMANDS = 3
 
+/** The time after Stop or Send takes the place of the other during which a press that begins commits nothing (the session's settle time, with room for a slow machine). */
+const SLOT_SETTLE_MS = 650
+
+/** The text sizes of the round's cases: the ordinary one, 150 per cent and the largest. */
+const SIZES = [
+  ['the ordinary text size', '100%'],
+  ['150 per cent text', '150%'],
+  ['the largest text', '312%']
+] as const
+
+/** The names of the two sheets that the composer's openers open (each is the look's sheet, a dialog). */
+const ATTACH_SHEET = 'Attach a photo or file'
+const SEND_SHEET = 'More ways to send'
+
+/** The longest a sheet takes to come to rest or to leave, with room for a slow machine. */
+const SHEET_MS = 3_000
+
+/** Waits until the named sheet stands at its place: its spring has ended and nothing of its travel is left. */
+async function sheetAtRest(page: Page, name: string): Promise<void> {
+  const sheet = page.getByRole('dialog', { name })
+  await expect(sheet).toBeVisible()
+  await expect
+    .poll(
+      () =>
+        sheet.evaluate((node) => {
+          const transform = getComputedStyle(node).transform
+          return transform === 'none' ? 0 : new DOMMatrix(transform).m42
+        }),
+      { message: `the offset of the ${name} sheet from its place`, timeout: SHEET_MS }
+    )
+    .toBe(0)
+}
+
+/** Whether the stand-in keyboard is down: the visual viewport has the height of the window. */
+async function keyboardIsDown(page: Page): Promise<boolean> {
+  return page.evaluate(
+    () => window.visualViewport !== null && Math.abs(window.visualViewport.height - window.innerHeight) < 0.5
+  )
+}
+
 for (const phone of PHONES) {
   test.describe(`the phone's composer on ${phone.label}`, () => {
     test.beforeEach(async ({ page }) => {
@@ -328,6 +368,7 @@ for (const phone of PHONES) {
       // The three actions that are not Send stand behind the control, none of them on the line.
       await expect(page.getByTestId('composer-steer')).toHaveCount(0)
       await more.click()
+      await sheetAtRest(page, SEND_SHEET)
       const items = [
         page.getByTestId('composer-steer'),
         page.getByTestId('composer-queue'),
@@ -341,7 +382,7 @@ for (const phone of PHONES) {
         expect(box?.x ?? -1).toBeGreaterThanOrEqual(-0.5)
         expect((box?.x ?? 0) + (box?.width ?? 0)).toBeLessThanOrEqual(phone.width + 0.5)
       }
-      expect(await overrunning(page, '.m-composer'), 'what runs past the window or its box').toEqual([])
+      expect(await overrunning(page, '[data-testid="sheet"]'), 'what runs past the window or its box').toEqual([])
       await page.screenshot({ path: shot(`actions-${phone.surface}-${phone.width}`) })
     })
 
@@ -349,12 +390,13 @@ for (const phone of PHONES) {
       const attach = page.getByRole('button', { name: 'Attach a photo or file' })
       await expect(page.getByRole('button', { name: 'Photo library' })).toHaveCount(0)
       await attach.click()
+      await sheetAtRest(page, ATTACH_SHEET)
       for (const name of ['Photo library', 'Files']) {
         const choice = page.getByRole('button', { name })
         await expect(choice).toBeVisible()
         await expectTouchTarget(choice, phone.target)
       }
-      await expect(page.getByRole('group', { name: 'Add an attachment' })).toBeInViewport()
+      await expect(page.getByRole('dialog', { name: ATTACH_SHEET })).toBeInViewport()
       await page.keyboard.press('Escape')
       await expect(page.getByRole('button', { name: 'Photo library' })).toHaveCount(0)
     })
@@ -384,6 +426,10 @@ for (const phone of PHONES) {
         terminal?.height ?? 0,
         'the terminal takes the room the dock and the bars leave, less the statement'
       ).toBeGreaterThan(phone.height * 0.3 - thin)
+      // A keyboard stands only for a text field: the terminal has one once the person has taken control.
+      await control.click()
+      await expect(page.getByRole('switch', { name: 'Take control', checked: true })).toBeVisible()
+      await page.getByLabel('Type to the program').focus()
       await keyboard(page, phone.keyboard)
       await expectInView(page, [control, keys], phone.keyboard)
       await page.screenshot({ path: shot(`terminal-${phone.surface}-${phone.width}`) })
@@ -413,6 +459,7 @@ for (const phone of PHONES) {
       await page.getByTestId('composer-queue').click()
       await expect(field).toHaveValue('')
       await expect(page.locator('.m-composer').getByText('Applied')).toBeVisible()
+      await expect(page.getByRole('dialog', { name: SEND_SHEET }), 'the sheet after a choice that closes it').toHaveCount(0)
     })
 
     test('steers the running turn with what was written and leaves it in the field', async ({ page }) => {
@@ -422,11 +469,14 @@ for (const phone of PHONES) {
       await page.getByTestId('composer-steer').click()
       await expect(page.locator('.m-composer').getByText('Applied')).toBeVisible()
       await expect(field).toHaveValue('use the other file')
+      await expect(page.getByRole('dialog', { name: SEND_SHEET }), 'the sheet after a choice that closes it').toHaveCount(0)
     })
 
     test('stops the running turn with Send gone from the empty field, after which Send is back', async ({ page }) => {
       await expect(page.getByRole('button', { name: 'Send', exact: true })).toHaveCount(0)
       await expectTouchTarget(page.getByTestId('composer-interrupt'), phone.target)
+      // Stop took Send's place when the host said a turn runs: a tap begun inside the settle time commits nothing.
+      await page.waitForTimeout(SLOT_SETTLE_MS)
       await page.getByTestId('composer-interrupt').click()
       await expect(page.locator('.m-composer').getByText('Applied')).toBeVisible()
       await expect(page.getByTestId('composer-interrupt')).toBeHidden()
@@ -465,69 +515,77 @@ async function reachedAtCentre(item: Locator): Promise<boolean> {
   return item.evaluate((node, [x, y]) => document.elementFromPoint(x, y)?.closest('button') === node, at)
 }
 
-// KR-REQ-13.12: the attach panel and the panel of Send fit the screen at the largest text on the
-// narrowest phones: each is inside the left and right edges, scrolls inside where its items do not
-// fit the room above the line, and every item is reached by a hit test at its centre after a
-// scroll into view, on the phone's own height, on a short window and with the keyboard up.
-for (const [size, percent] of [
-  ['the ordinary text size', '100%'],
-  ['150 per cent text', '150%'],
-  ['the largest text', '312%']
-] as const) {
+// KR-REQ-13.12: the attach sheet and the sheet of Send fit the screen at the largest text on the
+// narrowest phones: with the keyboard up before the press, the keyboard is down once the sheet
+// stands, and the sheet stands whole between the window's top and its foot, inside the left and right
+// edges, scrolls inside where its items do not fit, and every item is reached by a hit test at its
+// centre after a scroll into view, on the phone's own height and on a short window. No panel is ever
+// drawn over or under a keyboard, because no keyboard stands while a sheet is open.
+for (const [size, percent] of SIZES) {
 for (const phone of [PHONES[1], PHONES[3]]) {
   for (const where of [
     { name: 'on the phone', height: phone.height, covered: 0 },
     { name: 'on a short window', height: SHORT.height, covered: 0 },
     { name: 'with the keyboard up', height: phone.height, covered: phone.keyboard }
   ]) {
-    test(`both panels fit ${where.name} at ${size}, ${phone.label}`, async ({ page }) => {
+    test(`both sheets fit ${where.name} at ${size}, ${phone.label}`, async ({ page }) => {
       await atTextSize(page, percent)
       await page.setViewportSize({ width: phone.width, height: where.height })
       await page.goto(`/harness.html?surface=${phone.surface}&session=${SESSION}`)
       const field = page.getByLabel('Message this session')
       await expect(field).toBeVisible()
       await field.fill('use the other file')
-      if (where.covered > 0) await keyboard(page, where.covered)
-      const panels = [
+      // The keyboard stands while the field has the focus, as it does on a phone.
+      if (where.covered > 0) {
+        await field.focus()
+        await keyboard(page, where.covered)
+        expect(await keyboardIsDown(page), 'the keyboard before the press').toBe(false)
+      }
+      const sheets = [
         {
           name: 'attach',
           opener: page.getByRole('button', { name: 'Attach a photo or file' }),
-          // The box that stands over the line: the group of choices is inside it.
-          panel: page.locator('.ms-attach-panel'),
+          title: ATTACH_SHEET,
           items: [page.getByRole('button', { name: 'Photo library' }), page.getByRole('button', { name: 'Files' })]
         },
         {
           name: 'send',
           opener: page.getByRole('button', { name: 'More ways to send' }),
-          panel: page.getByRole('group', { name: 'More ways to send' }),
+          title: SEND_SHEET,
           items: [page.getByTestId('composer-steer'), page.getByTestId('composer-queue'), page.getByTestId('composer-interrupt')]
         }
       ]
-      for (const each of panels) {
+      for (const each of sheets) {
         // A person scrolls the page to the opener where the keyboard and the bar leave it no room in view.
         await each.opener.evaluate((node) => {
           node.scrollIntoView({ block: 'center' })
         })
         await each.opener.click()
-        await expect(each.panel).toBeVisible()
-        const box = await each.panel.boundingBox()
-        expect(box?.x ?? -1, `the ${each.name} panel's left edge`).toBeGreaterThanOrEqual(-0.5)
-        expect((box?.x ?? 0) + (box?.width ?? 0), `the ${each.name} panel's right edge`).toBeLessThanOrEqual(
+        await sheetAtRest(page, each.title)
+        const sheet = page.getByRole('dialog', { name: each.title })
+        // No keyboard stands while a sheet is open: the press took the focus from the field.
+        await expect(field).not.toBeFocused()
+        expect(await keyboardIsDown(page), `the keyboard while the ${each.name} sheet stands`).toBe(true)
+        const box = await sheet.boundingBox()
+        expect(box?.x ?? -1, `the ${each.name} sheet's left edge`).toBeGreaterThanOrEqual(-0.5)
+        expect((box?.x ?? 0) + (box?.width ?? 0), `the ${each.name} sheet's right edge`).toBeLessThanOrEqual(
           phone.width + 0.5
         )
-        expect(box?.y ?? -1, `the ${each.name} panel's top edge`).toBeGreaterThanOrEqual(-0.5)
-        // The panel is the top layer inside what is seen: its foot is above a keyboard, where one is up.
+        expect(box?.y ?? -1, `the ${each.name} sheet's top edge`).toBeGreaterThanOrEqual(-0.5)
+        // The sheet stands whole between the window's top and its foot, with no keyboard over it.
         expect(
           (box?.y ?? 0) + (box?.height ?? 0),
-          `the ${each.name} panel's foot, from the top of the screen: ${JSON.stringify(box)}`
-        ).toBeLessThanOrEqual(where.height - where.covered + 0.5)
+          `the ${each.name} sheet's foot, from the top of the screen: ${JSON.stringify(box)}`
+        ).toBeLessThanOrEqual(where.height + 0.5)
         for (const item of each.items) {
-          expect(await reachedAtCentre(item), `a hit test at the centre of an item of the ${each.name} panel`).toBe(true)
+          expect(await reachedAtCentre(item), `a hit test at the centre of an item of the ${each.name} sheet`).toBe(true)
         }
-        if (each.name === 'attach') {
-          await page.keyboard.press('Escape')
-          await expect(each.panel).toBeHidden()
-        }
+        expect(
+          await reachedAtCentre(sheet.getByRole('button', { name: 'Close' })),
+          `a hit test at the centre of the ${each.name} sheet's close control`
+        ).toBe(true)
+        await page.keyboard.press('Escape')
+        await expect(sheet).toHaveCount(0, { timeout: SHEET_MS })
       }
     })
   }
@@ -553,20 +611,21 @@ async function expectFoundAbove(page: Page, control: Locator, covered: number, w
 
 // KR-REQ-13.12: the named limit of this screen. At 320 points wide with the largest text and a keyboard
 // up, 308 points (a screen of 568) or 460 (a screen of 720) are left to see, which hold neither the bar,
-// the line and a panel together nor more than the line. What holds there, with a field that has text and
-// with an empty one while the turn runs: the line of the field that holds the caret stands above the
-// keyboard, Send (with its control) or Stop stands in view above the keyboard and a hit test at each
-// centre finds it, and the openers of the attach choices and of the panel of Send are each brought whole
-// into view by a scroll of the page with the keyboard still up.
+// the line and a sheet together nor more than the line. What holds there and at the two smaller sizes,
+// with a field that has text and with an empty one while the turn runs: the line of the field that
+// holds the caret stands above the keyboard, Send (with its control) or Stop stands in view above the
+// keyboard and a hit test at each centre finds it, and the openers of the attach sheet and of the sheet
+// of Send are each brought whole into view by a scroll of the page with the keyboard still up.
+for (const [size, percent] of SIZES) {
 for (const screen of [
   { surface: 'ios', height: 568 },
   { surface: 'android', height: 720 }
 ] as const) {
   for (const typed of [true, false]) {
-    test(`at 320 wide, the largest text and a keyboard up, the caret's line and ${typed ? 'Send' : 'Stop'} stand in view and the openers are reached, ${screen.surface} ${String(screen.height)} high, ${typed ? 'with text' : 'with an empty field'}`, async ({
+    test(`at 320 wide, ${size} and a keyboard up, the caret's line and ${typed ? 'Send' : 'Stop'} stand in view and the openers are reached, ${screen.surface} ${String(screen.height)} high, ${typed ? 'with text' : 'with an empty field'}`, async ({
       page
     }) => {
-      await atTextSize(page, '312%')
+      await atTextSize(page, percent)
       await page.setViewportSize({ width: 320, height: screen.height })
       await page.goto(`/harness.html?surface=${screen.surface}&session=${SESSION}`)
       const field = page.getByLabel('Message this session')
@@ -591,7 +650,7 @@ for (const screen of [
       await expectCaretInView(field, NARROW_KEYBOARD)
       // Nothing is lost for good: each opener is brought whole into view by the page's scroll.
       const openers: Array<[string, Locator]> = [['the attach opener', attach]]
-      if (typed) openers.push(['the opener of the panel of Send', more])
+      if (typed) openers.push(['the opener of the sheet of Send', more])
       for (const [name, opener] of openers) {
         const seen = await bringAboveKeyboard(opener, NARROW_KEYBOARD)
         expect(seen.lacking, `what of ${name} a person does not see after the scroll`).toBeLessThanOrEqual(SHORT_OF_VIEW)
@@ -600,12 +659,14 @@ for (const screen of [
     })
   }
 }
+}
 
-// KR-REQ-13.12: with reduced motion each panel arrives with no travel, where it otherwise rises a
-// little: the animation it names has no `transform` in any of its frames (the control reads the
-// rising one with full motion).
+// KR-REQ-13.12: with reduced motion each sheet arrives and leaves with no travel, as the look's sheet
+// does: it cross-fades in place, so no frame of it lies off its place. Without the preference it
+// rises from the foot of the screen and sinks back to it, so some frame of each lies off its place.
+// The offset is sampled at every frame from before the press until the sheet has left.
 for (const motion of ['reduce', 'no-preference'] as const) {
-  test(`each panel arrives ${motion === 'reduce' ? 'without' : 'with'} travel when motion is ${motion === 'reduce' ? 'reduced' : 'not reduced'}`, async ({
+  test(`each sheet arrives and leaves ${motion === 'reduce' ? 'without' : 'with'} travel when motion is ${motion === 'reduce' ? 'reduced' : 'not reduced'}`, async ({
     page
   }) => {
     await page.emulateMedia({ reducedMotion: motion })
@@ -614,38 +675,40 @@ for (const motion of ['reduce', 'no-preference'] as const) {
     const field = page.getByLabel('Message this session')
     await expect(field).toBeVisible()
     await field.fill('use the other file')
-    const travelOf = (panel: Locator) =>
-      panel.evaluate((node) => {
-        const name = getComputedStyle(node).animationName
-        const find = (rules: CSSRuleList): CSSKeyframesRule | null => {
-          for (const rule of Array.from(rules)) {
-            if (rule instanceof CSSKeyframesRule && rule.name === name) return rule
-            const inner = (rule as CSSGroupingRule).cssRules
-            if (inner !== undefined) {
-              const found = find(inner)
-              if (found !== null) return found
-            }
-          }
-          return null
+    // The most that any sheet lay off its place, in pixels, over the frames from now on.
+    await page.evaluate(() => {
+      const held = window as typeof window & { sheetTravel?: { most: number; frames: number; on: boolean } }
+      const record = { most: 0, frames: 0, on: true }
+      held.sheetTravel = record
+      const frame = (): void => {
+        const node = document.querySelector('[data-testid="sheet"]')
+        if (node !== null) {
+          const transform = getComputedStyle(node).transform
+          record.most = Math.max(record.most, Math.abs(transform === 'none' ? 0 : new DOMMatrix(transform).m42))
+          record.frames += 1
         }
-        for (const sheet of Array.from(document.styleSheets)) {
-          const frames = find(sheet.cssRules)
-          if (frames !== null) {
-            return {
-              name,
-              moves: Array.from(frames.cssRules).some(
-                (frame) => (frame as CSSKeyframeRule).style.getPropertyValue('transform') !== ''
-              )
-            }
-          }
-        }
-        return { name, moves: null }
+        if (record.on) requestAnimationFrame(frame)
+      }
+      requestAnimationFrame(frame)
+    })
+    const travelled = () =>
+      page.evaluate(() => {
+        const held = window as typeof window & { sheetTravel?: { most: number; frames: number } }
+        return held.sheetTravel ?? { most: -1, frames: 0 }
       })
-    const expected = motion === 'reduce' ? { name: 'ms-fade', moves: false } : { name: 'ms-rise', moves: true }
-    await page.getByRole('button', { name: 'Attach a photo or file' }).click()
-    expect(await travelOf(page.locator('.ms-attach-panel'))).toEqual(expected)
-    await page.keyboard.press('Escape')
-    await page.getByRole('button', { name: 'More ways to send' }).click()
-    expect(await travelOf(page.getByRole('group', { name: 'More ways to send' }))).toEqual(expected)
+    for (const [opener, title] of [
+      ['Attach a photo or file', ATTACH_SHEET],
+      ['More ways to send', SEND_SHEET]
+    ] as const) {
+      const before = await travelled()
+      await page.getByRole('button', { name: opener }).click()
+      await sheetAtRest(page, title)
+      await page.keyboard.press('Escape')
+      await expect(page.getByRole('dialog', { name: title })).toHaveCount(0, { timeout: SHEET_MS })
+      const after = await travelled()
+      expect(after.frames, `frames in which the ${title} sheet was drawn`).toBeGreaterThan(before.frames)
+      if (motion === 'reduce') expect(after.most, `how far a sheet lay off its place with reduced motion`).toBe(0)
+      else expect(after.most, `how far a sheet lay off its place with full motion`).toBeGreaterThan(1)
+    }
   })
 }

@@ -49,6 +49,16 @@ async function chooseFiles(page: Page): Promise<void> {
   await page.getByRole('button', { name: 'Files', exact: true }).click()
 }
 
+/**
+ * Raises the stand-in keyboard as a phone does, for a text field with the focus: the session's own,
+ * once the sheet that the pick came from has left.
+ */
+async function raiseKeyboard(page: Page, covered: number): Promise<void> {
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await page.getByLabel('Message this session').focus()
+  await keyboard(page, covered)
+}
+
 /** The ratio the system gives the page, set before it loads, as a phone that already had it opens it. */
 async function withSystemTextScale(page: Page, ratio: number): Promise<void> {
   await page.addInitScript((value) => {
@@ -1368,7 +1378,7 @@ test.describe('a passing message on the phone, above the bar and the keyboard', 
 
           // A software keyboard over the page: the message goes up with it, and the bar is under it.
           const covered = 336
-          await keyboard(page, covered)
+          await raiseKeyboard(page, covered)
           await expect
             .poll(async () => {
               const now = await where()
@@ -1446,7 +1456,7 @@ test.describe('a passing message on a short phone with a keyboard up', () => {
       const toast = page.locator('.toast')
       await expect(toast).toContainText('notes.png')
       await toast.dispatchEvent('pointerover', { pointerType: 'mouse', pointerId: 1 })
-      await keyboard(page, 336)
+      await raiseKeyboard(page, 336)
       const read = () =>
         page.evaluate(() => {
           const message = document.querySelector('.toast')?.getBoundingClientRect()
