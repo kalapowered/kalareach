@@ -962,7 +962,11 @@ test.describe('a passing message', () => {
         onScreen: inside(screen, box),
         controls,
         scrolls: words !== null && words.scrollHeight > words.clientHeight + 1,
-        wordsHeight: words?.clientHeight ?? 0
+        wordsHeight: words?.clientHeight ?? 0,
+        wordsScroll: words?.scrollHeight ?? 0,
+        wordsLine: words === null ? 0 : Number.parseFloat(getComputedStyle(words).lineHeight),
+        wordsLimit: words === null ? '' : getComputedStyle(words).maxHeight,
+        wordsWidth: words?.clientWidth ?? 0
       }
     })
 
@@ -1096,7 +1100,8 @@ test.describe('a passing message', () => {
       await expect(toast).toContainText('notes.png')
       await toast.dispatchEvent('pointerover', { pointerType: 'mouse', pointerId: 1 })
       const layout = await settledToast(page)
-      expect(layout?.scrolls, 'the shortened notice needs no scrolling').toBe(false)
+      const reading = `words ${layout?.wordsWidth} wide, ${layout?.wordsHeight} high of ${layout?.wordsLimit}, text ${layout?.wordsScroll} high in lines of ${layout?.wordsLine}, toast ${layout?.height} high`
+      expect(layout?.scrolls, `the shortened notice needs no scrolling (${reading})`).toBe(false)
       await expect(toast.locator('.toast-text')).not.toHaveAttribute('tabindex')
       expect(layout?.height ?? 720, 'the notice takes under half of the screen').toBeLessThan(720 / 2)
       expect(await overrunning(page, '.toast')).toEqual([])
