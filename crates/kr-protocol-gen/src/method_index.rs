@@ -312,6 +312,7 @@ pub(crate) const fn described_in(method: Method) -> Section {
         Method::EventsSubscribe
         | Method::EventsSnapshot
         | Method::AgentInstances
+        | Method::AgentConversation
         | Method::HistoryPage => at(METHOD_REFERENCE, "Events, snapshots and history"),
         Method::HistoryTimes => at(HOST, "When output was produced"),
 

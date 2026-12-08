@@ -3400,6 +3400,8 @@ export interface KalaReachProtocol {
   agent_capabilities_result?: AgentCapabilitiesResult
   agent_commands_params?: AgentCommandsParams
   agent_commands_result?: AgentCommandsResult
+  agent_conversation_params?: AgentConversationParams
+  agent_conversation_result?: AgentConversationResult
   agent_draft_add_attachment_params?: AgentDraftAddAttachmentParams
   agent_draft_add_attachment_result?: AgentDraftAddAttachmentResult
   agent_instance_event?: AgentInstanceEvent
@@ -5292,6 +5294,27 @@ export interface AgentCommand {
    * What it does, for a person.
    */
   summary: string
+}
+/**
+ * Parameters of `agent.conversation`.
+ */
+export interface AgentConversationParams {
+  /**
+   * One KalaReach terminal session.
+   */
+  session_id: string
+}
+/**
+ * The result of `agent.conversation`.
+ *
+ * Read-only metadata: a member added later is explicitly optional, and a reader whose schema
+ * predates it ignores it rather than refusing the answer. The answer holds a state and no text.
+ */
+export interface AgentConversationResult {
+  /**
+   * Whether the host serves a conversation in this session.
+   */
+  state: 'absent' | 'served'
 }
 /**
  * Parameters of `agent.draft.add_attachment`.
@@ -21423,6 +21446,7 @@ export interface MethodEntry {
     | 'events.subscribe'
     | 'events.snapshot'
     | 'agent.instances'
+    | 'agent.conversation'
     | 'history.page'
     | 'history.times'
     | 'action.read'
@@ -30982,6 +31006,7 @@ export interface ServiceRequestPayload {
     | 'events.subscribe'
     | 'events.snapshot'
     | 'agent.instances'
+    | 'agent.conversation'
     | 'history.page'
     | 'history.times'
     | 'action.read'

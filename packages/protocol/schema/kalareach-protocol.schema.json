@@ -1642,6 +1642,34 @@
       ],
       "type": "object"
     },
+    "AgentConversationParams": {
+      "additionalProperties": false,
+      "description": "Parameters of `agent.conversation`.",
+      "properties": {
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "The session whose conversation service is read."
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "AgentConversationResult": {
+      "description": "The result of `agent.conversation`.\n\nRead-only metadata: a member added later is explicitly optional, and a reader whose schema\npredates it ignores it rather than refusing the answer. The answer holds a state and no text.",
+      "properties": {
+        "state": {
+          "$ref": "#/$defs/ConversationService",
+          "description": "Whether the host serves a conversation in this session."
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "type": "object",
+      "x-kalareach-read-only-metadata": true
+    },
     "AgentDraftAddAttachmentParams": {
       "additionalProperties": false,
       "description": "Parameters of `agent.draft.add_attachment`.\n\nThis binds a completed handle to a draft and records what the adapter reported. It never\nsubmits: `agent.prompt.submit` is a separate action, and a failed insertion keeps both the\ndraft and the upload.",
@@ -12013,6 +12041,21 @@
         {
           "const": "service",
           "description": "This user's own service manager: a per-user definition of the daemon, a launchd job on\nmacOS and a systemd user unit on Linux, which `kr host startup` wrote and recorded. A\ncommand that finds no daemon running asks the manager to start it, and the manager is\nthe daemon's parent. It starts one process for the job however many commands ask, and\nthe daemon takes the environment's singleton lock and advances its generation as every\ndaemon does.",
+          "type": "string"
+        }
+      ]
+    },
+    "ConversationService": {
+      "description": "Whether a session has a conversation that its host serves.",
+      "oneOf": [
+        {
+          "const": "absent",
+          "description": "No agent of this session has had its own words routed by a qualified connector: a shell,\nan agent that runs in a terminal alone, an agent whose package routes no words, and the\ntime before an agent's first instance.",
+          "type": "string"
+        },
+        {
+          "const": "served",
+          "description": "A qualified connector routes an agent's own words for an instance of this session now, or\ndid at a moment the caller's history reaches. It stays so after the instance ends.",
           "type": "string"
         }
       ]
@@ -24718,6 +24761,11 @@
         {
           "const": "agent.instances",
           "description": "Read a session's live agent instances and the requests of theirs that wait on a person, without the screen, the geometry, the input lease or the attachments.",
+          "type": "string"
+        },
+        {
+          "const": "agent.conversation",
+          "description": "Whether a session has a conversation that its host serves: a state, absent or served, and no text. It answers before any capability exists and stays served after the agent has ended.",
           "type": "string"
         },
         {
@@ -47686,6 +47734,12 @@
     },
     "agent_commands_result": {
       "$ref": "#/$defs/AgentCommandsResult"
+    },
+    "agent_conversation_params": {
+      "$ref": "#/$defs/AgentConversationParams"
+    },
+    "agent_conversation_result": {
+      "$ref": "#/$defs/AgentConversationResult"
     },
     "agent_draft_add_attachment_params": {
       "$ref": "#/$defs/AgentDraftAddAttachmentParams"

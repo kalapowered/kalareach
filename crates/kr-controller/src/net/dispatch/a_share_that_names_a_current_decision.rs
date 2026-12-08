@@ -2146,6 +2146,43 @@ async fn kr_req_19_08_an_agent_instances_read_reaches_the_worker_with_the_device
     world.serving.abort();
 }
 
+/// A device's read of whether a session has a conversation that its host serves reaches the
+/// session's worker with the device's scope, and the daemon answers no state of its own: what the
+/// worker refuses comes back to the device as a refusal, never as `absent`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_agent_conversation_read_reaches_the_worker_with_the_devices_scope_and_gets_its_refusal()
+{
+    let (world, holding) = world(Holding::default(), holds_question_reads()).await;
+    let device = scoped_device(&world.controller, 21, 5_000, &[]);
+    let connection = super::RemoteConnection::for_test(&world.controller, device.clone());
+    let answer = connection
+        .read(&device_read(
+            1,
+            Method::AgentConversation,
+            &kr_protocol::agent::AgentConversationParams {
+                session_id: world.session_id,
+            },
+        ))
+        .await;
+    let _refusal = refused(answer);
+    let reached: Vec<_> = holding
+        .lock()
+        .expect("held")
+        .forwarded
+        .iter()
+        .map(|forwarded| (forwarded.request.method.method(), forwarded.history.clone()))
+        .collect();
+    assert_eq!(
+        reached,
+        vec![(
+            Some(Method::AgentConversation),
+            Some(device.grant.history.clone())
+        )],
+        "the read reached the worker with the grant's scope"
+    );
+    world.serving.abort();
+}
+
 // ---------------------------------------------------------------------------------------------
 // KR-REQ-10.51: a real worker, and a device holding the issued grant
 // ---------------------------------------------------------------------------------------------

@@ -1115,6 +1115,11 @@ fn the_required_methods_of_the_specification_table_are_all_listed() {
             EffectClass::Read,
             MethodGroup::StateRecovery,
         ),
+        (
+            "agent.conversation",
+            EffectClass::Read,
+            MethodGroup::StateRecovery,
+        ),
     ];
     for (name, effect, group) in phone {
         let entry = lookup(name).unwrap_or_else(|| panic!("{name} is missing from the registry"));
@@ -1148,6 +1153,22 @@ fn the_required_methods_of_the_specification_table_are_all_listed() {
         instances.history_filter,
         HistoryFilter::GrantLowerBound,
         "what a view of the agents shows is narrowed to the grant's history"
+    );
+
+    // Whether a conversation is served is asked under the rights, the doors and the history bound
+    // of the read of the agents, and before any capability exists.
+    let conversation = lookup("agent.conversation").expect("listed");
+    assert_eq!(conversation.required_rights, instances.required_rights);
+    assert_eq!(conversation.ingress, instances.ingress);
+    assert_eq!(conversation.history_filter, instances.history_filter);
+    assert_eq!(
+        conversation.resource_selectors,
+        instances.resource_selectors
+    );
+    assert_eq!(conversation.effect, instances.effect);
+    assert_eq!(
+        conversation.capability, instances.capability,
+        "the answer needs no capability, since it is asked before one exists"
     );
 
     // The launch surface is a read under session.view, so a viewer who may not type reads the same

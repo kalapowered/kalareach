@@ -1757,6 +1757,15 @@ methods! {
     doc: "Read a session's live agent instances and the requests of theirs that wait on a \
           person, without the screen, the geometry, the input lease or the attachments.";
 
+    AgentConversation = "agent.conversation", StateRecovery,
+    effect: Read, ingress: [LocalIpc, PairedDevice], rights: [req(SessionView)],
+    selectors: [Session],
+    history: GrantLowerBound, capability: NO_CAPABILITY, freshness: CurrentAuthority,
+    confirmation: None, idempotency: READ,
+    doc: "Whether a session has a conversation that its host serves: a state, absent or \
+          served, and no text. It answers before any capability exists and stays served after \
+          the agent has ended.";
+
     HistoryPage = "history.page", StateRecovery,
     effect: Read, ingress: [LocalIpc, PairedDevice, Workflow], rights: [req(SessionView)],
     selectors: [Session, EventStream],
