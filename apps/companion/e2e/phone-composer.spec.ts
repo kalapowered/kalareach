@@ -489,6 +489,41 @@ for (const phone of PHONES) {
   })
 }
 
+/** What the line of the send's state says after a press on Send that the change of the slot dropped. */
+const NOT_SENT = 'Not sent: the button had just changed. Press Send again.'
+
+// A page cannot be built to show where a real click lands once the slot's control has been re-made under a
+// finger, so the engines show it: the press goes down on Send, the answer changes the slot, the finger lifts.
+test(`a press that goes down on Send and lifts on Stop stops nothing, and a press after the settle time stops once, on ${PHONES[0].label}`, async ({
+  page
+}) => {
+  await openSession(page, PHONES[0])
+  const field = page.getByLabel('Message this session')
+  await field.fill('then run the linter')
+  const send = page.getByRole('button', { name: 'Send', exact: true })
+  const box = await send.boundingBox()
+  expect(box, 'Send has a box').not.toBeNull()
+  if (box === null) return
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+  await page.mouse.down()
+  // The draft is taken from the field while the finger is down, as the host's answer to a send takes it:
+  // the field is empty and Stop takes Send's place under the finger.
+  await field.fill('')
+  const stop = page.getByTestId('composer-interrupt')
+  await expect(stop).toBeVisible()
+  await page.mouse.up()
+  await expect(page.getByTestId('press-dropped')).toHaveText(NOT_SENT)
+  await expect(stop, 'Stop after the finger lifted on it').toBeVisible()
+  await expect(page.locator('.m-composer').getByText('Applied')).toHaveCount(0)
+
+  // A press that begins after the settle time is a press on Stop, and stops the turn once.
+  await page.waitForTimeout(SLOT_SETTLE_MS)
+  await stop.click()
+  await expect(page.locator('.m-composer').getByText('Applied')).toBeVisible()
+  await expect(stop).toBeHidden()
+  await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeVisible()
+})
+
 /** Sets the root text to `size` (a percentage of the base) before the page loads, as a phone that has it opens the page. */
 async function atTextSize(page: Page, size: string): Promise<void> {
   await page.addInitScript((percent) => {
