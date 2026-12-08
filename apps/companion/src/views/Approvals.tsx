@@ -194,7 +194,7 @@ const MARK_TONE: Record<Mark, 'default' | 'primary' | 'quiet'> = {
  * zero-width characters and the rest of the class), which are not drawn or change the order of the
  * characters about them, and the C1 controls.
  */
-const NOT_SHOWN_AS_SENT = /[�\p{Cf}\u0080-\u009F]/u
+const NOT_SHOWN_AS_SENT = /[\u{FFFD}\p{Cf}\u{80}-\u{9F}]/u
 
 /**
  * The request the agent sent, as text a person can read, how much of it is not shown, and whether
@@ -621,18 +621,18 @@ export function ApprovalRequests({
         const headingId = `approval-title-${resource.resource_id}`
         // Which answer, if any, takes the strong look: only where the table names this package and
         // method, and the sheet shows all of what the agent sent, no lock holds the answers and the
-        // request can be answered here. The order and the rows of the answers never depend on the
-        // lock, so a press moves nothing: the shape is asked with no lock, the look with the lock as
-        // it is.
+        // request can be answered here. The order and the rows of the answers depend on neither the
+        // lock nor on whether the request can be answered here, which changes on a read: a press, or a
+        // read, moves nothing under a finger. So the shape is asked as if the request could be answered
+        // and no lock held, and the look with both as they are.
         const asked = {
           digest: decoding.package_digest,
           method: decoding.method,
           decisions: decoding.projection.decisions.map((decision) => decision.option_id),
-          sourceWhole: source.whole,
-          answerable: offer.offered
+          sourceWhole: source.whole
         }
-        const shape = pin?.emphasis?.({ ...asked, locked: false })
-        const look = pin?.emphasis?.({ ...asked, locked: busy })
+        const shape = pin?.emphasis?.({ ...asked, answerable: true, locked: false })
+        const look = pin?.emphasis?.({ ...asked, answerable: offer.offered, locked: busy })
         const drawn = drawnAnswers(decoding.projection.decisions, shape, look)
         const button = ({ decision, mark }: Drawn) => (
           <CommitButton
