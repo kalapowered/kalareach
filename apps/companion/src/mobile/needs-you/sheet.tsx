@@ -509,11 +509,13 @@ function Request({
     setAnswersAre((was) => (shape === null ? { present: false, shape: was.shape } : { present: true, shape }))
   }, [])
   // The answers of the foot take a press only after they have stood still, for `ANSWERS_SETTLE_MS`
-  // from the last of these. THE ONE LIST of what starts that time again, nine causes, each on a line
-  // of its own; a press that began before the last of them answers nothing.
+  // from the last of these. THE ONE LIST of what starts that time again, each cause on a line of its
+  // own; a press that began before the last of them answers nothing.
   const motionEnds = useMotionEnds(body)
   const roomChanges = useRoomChanges()
   const [refusals, setRefusals] = useState(0)
+  // Where the lock on the held request stands: no frame sees a lock begin or end, since it moves nothing.
+  const answerState = held === null ? null : book.stateOf(kind, computer, held)
   const { settled, takes } = useSettling([
     motionEnds, // (a) the sheet's opening motion has ended (with reduced motion: the first drawing)
     held, // (b) a new request is under the sheet
@@ -524,7 +526,8 @@ function Request({
     opens, // (g) the sheet has been opened again, also while it was leaving
     answersAre.shape, // (h) the same request's answers have a new shape
     textSize, // (i) the size of the text has changed
-    refusals // (j) a press was refused: the answers are brought into view and must stand still again
+    refusals, // (j) a press was refused: the answers are brought into view and must stand still again
+    answerState // (k) a lock on the request has begun, changed or ended, which no frame shows
   ])
   const refused = useCallback(() => {
     setRefusals((count) => count + 1)
@@ -678,7 +681,6 @@ function Request({
     emphasis: chooseEmphasis
   }
   // The line that says why the decisions stand still, true of the state the answer is in.
-  const answerState = held === null ? null : book.stateOf(kind, computer, held)
   const lockWords = answerState === null ? null : WORDS[answerState]
   const terminal =
     onOpenTerminal === undefined
