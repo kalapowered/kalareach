@@ -420,6 +420,7 @@ impl World {
                 remote: false,
                 uid: 1000,
             },
+            telling: None,
         }
     }
 
@@ -1878,14 +1879,11 @@ fn the_daemon_starts_before_the_questions_about_start_at_login() {
 fn the_daily_read_is_explained_before_any_step_runs() {
     let world = World::new();
     let all: Vec<&str> = Step::ALL.iter().map(|step| step.id()).collect();
+    let mut host = world.with_everything();
+    host.telling = Some(telling());
     for plan in [yes(), skipping(&all)] {
         let stand = Stand::new(Answers::Defaults);
-        execute(
-            &world.with_everything(),
-            &plan,
-            &stand,
-            &mut Record::default(),
-        );
+        execute(&host, &plan, &stand, &mut Record::default());
         let events = stand.events.borrow();
         let words = |needle: &str| {
             events
@@ -1893,7 +1891,7 @@ fn the_daily_read_is_explained_before_any_step_runs() {
                 .position(|event| matches!(event, Event::Said(line) if line.contains(needle)))
                 .unwrap_or_else(|| panic!("{needle} is never said"))
         };
-        let address = words("the address the read comes from, the time of the request");
+        let address = words("tells the site where the read comes from");
         let stop = words("updates.check");
         assert!(words("KR_NO_UPDATE_CHECK=1") == stop);
         let first_step = words("1. ");
@@ -1906,7 +1904,6 @@ fn the_daily_read_is_explained_before_any_step_runs() {
             "nothing runs or asks before the words"
         );
     }
-    let mut host = world.with_everything();
     host.root = true;
     let stand = Stand::new(Answers::Defaults);
     execute(&host, &yes(), &stand, &mut Record::default());
@@ -1916,6 +1913,62 @@ fn the_daily_read_is_explained_before_any_step_runs() {
             .iter()
             .all(|line| !line.contains("updates.check")),
         "a refused run says nothing of the read"
+    );
+}
+
+/// What the notice says of the daily read, as far as these cases need: setup says what the host
+/// holds, and the notice is the one source of it.
+fn telling() -> Vec<Shown> {
+    vec![
+        Shown::said(
+            "Once a day kr reads one small file, and tells the site where the read comes from.",
+        ),
+        Shown::said(
+            "To stop it, set updates.check to off, or set KR_NO_UPDATE_CHECK=1 in the environment.",
+        ),
+    ]
+}
+
+#[test]
+fn the_mark_of_the_daily_read_goes_down_only_where_the_words_were_said_and_a_step_ran() {
+    let all: Vec<&str> = Step::ALL.iter().map(|step| step.id()).collect();
+    let marked = |host: &Host| {
+        std::fs::read_dir(&host.state_root).is_ok_and(|mut entries| entries.next().is_some())
+    };
+    // Every step skipped: the words were said, nothing ran, and setup wrote nothing.
+    let world = World::new();
+    let mut host = world.with_everything();
+    host.telling = Some(telling());
+    execute(
+        &host,
+        &skipping(&all),
+        &Stand::new(Answers::Defaults),
+        &mut Record::default(),
+    );
+    assert!(!marked(&host), "nothing ran, so no mark");
+    // A step ran: the mark stands.
+    execute(
+        &host,
+        &yes(),
+        &Stand::new(Answers::Defaults),
+        &mut Record::default(),
+    );
+    assert!(
+        marked(&host),
+        "the person was told and a step ran, so the mark stands"
+    );
+    // A build that holds no address of the pointer says nothing and marks nothing.
+    let other = World::new();
+    let plain = other.with_everything();
+    let stand = Stand::new(Answers::Defaults);
+    execute(&plain, &yes(), &stand, &mut Record::default());
+    assert!(!marked(&plain), "no words, so no mark");
+    assert!(
+        stand
+            .said()
+            .iter()
+            .all(|line| !line.contains("updates.check")),
+        "a build without the address says nothing of the read"
     );
 }
 
