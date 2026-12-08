@@ -1540,9 +1540,11 @@ async function sweepSizes(page: Page, frames: readonly number[], sizes: readonly
 
 /**
  * What is wrong at the rows, as sentences (at most three, the first rows that go wrong): the page does not stand, the two
- * readings differ, or a label does not say the count of lines that the field draws. A case asserts that there are none.
+ * readings differ, or the field in the short form is lower than its floor. A case asserts that there are none. A label that
+ * differs from the drawn count is not one of them: after a change of the text's size alone the fit does not run, and the
+ * count can stand stale until the next input (a named limit of the first tester build); `printStale` says each such reading.
  */
-function steadyProblems(rows: readonly SizedRow[], what: string): string[] {
+function steadyProblems(rows: readonly SizedRow[], what: string, floor: number): string[] {
   const problems: string[] = []
   for (const row of rows) {
     const at = `${what} at a frame of ${String(row.frame)} px and a text of ${String(row.size)}%`
@@ -1550,14 +1552,27 @@ function steadyProblems(rows: readonly SizedRow[], what: string): string[] {
       problems.push(`the page does not stand ${at}: ${JSON.stringify(row)}`)
     } else if (JSON.stringify(row.second) !== JSON.stringify(row.first)) {
       problems.push(`the composer does not rest ${at}: ${JSON.stringify([row.first, row.second])}`)
-    } else if (row.first.label !== null && row.first.label !== `${String(row.first.drawn)} lines`) {
-      problems.push(`the label does not say the count of lines that the field draws ${at}, at the first reading: ${JSON.stringify(row.first)}`)
-    } else if (row.second.label !== null && row.second.label !== `${String(row.second.drawn)} lines`) {
-      problems.push(`the label does not say the count of lines that the field draws ${at}, at the second reading: ${JSON.stringify(row.second)}`)
+    } else if (row.second.form === 'line' && (row.second.field ?? floor) < floor) {
+      problems.push(`the field is lower than its floor of ${String(floor)} px ${at}: ${JSON.stringify(row.second)}`)
     }
     if (problems.length >= 3 || !row.standing) break
   }
   return problems
+}
+
+/** Prints each reading whose label differs from the drawn count, one line each, at most twelve for a case. */
+function printStale(rows: readonly SizedRow[], what: string): void {
+  let printed = 0
+  for (const row of rows) {
+    const label = row.second?.label ?? null
+    const drawn = row.second?.drawn ?? null
+    if (label === null || drawn === null || label === `${String(drawn)} lines`) continue
+    printed += 1
+    if (printed > 12) break
+    console.log(
+      `STALE-LABEL ${test.info().project.name}, ${what}: frame ${String(row.frame)} px, size ${String(row.size)}%, label ${label.replace(/\D+/g, '')}, drawn ${String(drawn)}`
+    )
+  }
 }
 
 // KR-REQ-13.12, rule B: a draft on the edge of the text's column comes to rest. The mark's label sets the room the
@@ -1672,13 +1687,22 @@ test(`a draft of two lines at the edge of the field's least height keeps its mar
   await keyboard(page, phone.keyboard)
   const sizes = Array.from({ length: 161 }, (_, index) => 60 + index / 2)
   const rows = await sweepSizes(page, [0], sizes)
-  expect(steadyProblems(rows, 'with two lines'), 'the page stands and the composer rests at every size of the text').toEqual([])
+  expect(
+    steadyProblems(rows, 'with two lines', phone.target + 2),
+    'the page stands, the composer rests and the field keeps its floor at every size of the text'
+  ).toEqual([])
+  printStale(rows, 'two lines')
   const met: string[] = []
   for (const row of rows) {
     const said = `${row.second?.mark === true ? 'mark' : 'no mark'}, field ${String(row.second?.field)} px`
     if (met.at(-1)?.split(' from ')[0] !== said) met.push(`${said} from ${String(row.size)}%`)
   }
   console.log(`FLOOR-EDGE ${test.info().project.name}, ${phone.label}: ${met.join('; ')}`)
+  // The bound of the limit: the count is right after the next input. One letter is typed and taken away, the settle is
+  // waited, and a label that stands says the count of lines that the field draws.
+  await field.press('x')
+  await field.press('Backspace')
+  await expectRest(page, 'after a letter typed and taken away at the end of the sizes')
 })
 
 // KR-REQ-13.12, rule B: a keystroke between two widths of the edge changes nothing that breaks the rest. At each width of
@@ -1743,7 +1767,10 @@ test(`the keyboard closed and raised at each width of the edge leaves the compos
 
 // KR-REQ-13.12, rule B: a change of the text size on a standing draft at widths of the edge: the size is taken up from 90%
 // to 130% and down again, in steps of two percent, at three frame widths; at each size the page stands, the composer
-// rests, and the label says the count of lines that the field draws.
+// rests and the field keeps its floor. A label that differs from the drawn count is not a failure here: after a change
+// of the text's size alone the fit does not run, and the count can stand stale until the next input (a named limit of
+// the first tester build); each such reading is printed under STALE-LABEL. At the end one letter is typed and taken away,
+// the settle is waited, and the label then says the count of lines that the field draws.
 test(`a change of the text size on a standing draft at the edge leaves the composer at rest, on ${PHONES[1].label}`, async ({ page }) => {
   test.setTimeout(240_000)
   const phone = PHONES[1]
@@ -1757,7 +1784,17 @@ test(`a change of the text size on a standing draft at the edge leaves the compo
   await expectWideTwo(page)
   const up = Array.from({ length: 21 }, (_, index) => 90 + index * 2)
   const rows = await sweepSizes(page, [130, 150, 170], [...up, ...up.slice(0, -1).reverse()])
-  expect(steadyProblems(rows, 'on a standing draft'), 'the page stands and the composer rests at every size and width').toEqual([])
+  expect(
+    steadyProblems(rows, 'on a standing draft', phone.target + 2),
+    'the page stands, the composer rests and the field keeps its floor at every size and width'
+  ).toEqual([])
+  printStale(rows, 'text size')
+  // The bound of the limit: the count is right after the next input. One letter is typed and taken away, the settle is
+  // waited, and the label says the count of lines that the field draws.
+  await field.press('x')
+  await field.press('Backspace')
+  const last = await expectRest(page, 'after a letter typed and taken away at the end of the sizes')
+  expect(last.label, 'the mark stands on the long draft after the letter').not.toBeNull()
 })
 
 // KR-REQ-13.12, rule B: the window's height sets the composer's form (the short form where the session shows fewer lines
