@@ -441,7 +441,7 @@ describe("the phone's session list shows each session's description", () => {
     await waitFor(() => {
       expect(
         [...document.querySelectorAll('.pl-meta')].map((row) => row.textContent)
-      ).toEqual(['Claude Code · 2 views attached', 'Codex · 1 view attached', '0 views attached'])
+      ).toEqual(['Claude Code · Open on 2 screens', 'Codex · Open on 1 screen', 'Open on 0 screens'])
     })
   })
 
