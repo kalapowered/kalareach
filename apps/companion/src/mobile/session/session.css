@@ -230,8 +230,12 @@
   padding-inline-end: var(--field-end, var(--gap-3));
 }
 
-/* The mark of more lines stands in the field's frame, so the field is as high as the mark and its frame. */
-.ms-composer-line .ms-field:has(> .ms-field-more) > textarea {
+/*
+ * In the short form the field has one least height, whether the mark of more lines stands or not: the mark's own height
+ * and its frame. A floor that came and went with the mark would make a draft that is not whole without it whole with
+ * it, and the mark would come and go by itself.
+ */
+.m-session[data-composer='line'] .ms-composer-line .ms-field > textarea {
   min-block-size: calc(var(--target) + 2px);
 }
 
@@ -289,6 +293,21 @@
 .ms-field-more:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
+}
+
+/*
+ * The label is one item of the mark's grid. Its count stands in a box as wide as the count's figures are many (the page
+ * sets the width in the figure's own unit): where the face has figures of equal width the box holds them exactly, and a
+ * figure that is wider goes past its box inside the mark, never over the text.
+ */
+.ms-field-more-label {
+  white-space: nowrap;
+}
+
+.ms-field-more-count {
+  display: inline-block;
+  font-variant-numeric: tabular-nums;
+  text-align: end;
 }
 
 /*
