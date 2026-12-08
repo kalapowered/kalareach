@@ -111,10 +111,10 @@ document, which fails closed, so the first tester cut is the first release that 
 
 ## Limits
 
-The two seconds of the daily read cover the machine's proxy settings, the client's set-up and the
-request. The write of the notice's record and the making of the client run outside them: on Windows
-the writer may retry a rename for several seconds, and on the other systems the write is one local
-file. The cases of the silence run `kr` with its output in pipes and as the agent's hook; none runs
+The two seconds of the daily read cover the machine's proxy settings and the request. The making of
+the client between them is a plain call, which the two seconds can cut only at the next wait, and
+the write of the notice's record is outside them: on Windows the writer may retry a rename for
+several seconds, and on the other systems the write is one local file. The cases of the silence run `kr` with its output in pipes and as the agent's hook; none runs
 it at a terminal, so the two terminal checks and the reads of the variable and of the hook's
 arguments on the real path are held by the rule's own case alone, because in a pipe the pipe
 silences the notice first.
