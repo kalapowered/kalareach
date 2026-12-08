@@ -4619,11 +4619,11 @@ pub fn host_event(session_id: SessionId, record: &AttentionHostRecord) -> Source
             // record ends it. A turn that ended is review work, once: the row's sequence is the
             // turn's identity, so a record rebuilt from the journal raises the same item. A turn
             // that was cut short (idle) and the end of a record raise nothing, and end the wait.
-            // A change that shows the agent went on (a turn begins, a wait begins, a person's input
-            // arrives, another turn ends) also ends the finished turn that an earlier change raised;
-            // the end of the record and a turn cut short do not. The product is the name the host's
-            // table gives the program, or empty: it is all of the program that reaches the item's
-            // words.
+            // A change that shows the agent went on (a turn begins or is cut short, a wait begins, a
+            // person's input arrives, another turn ends) also ends the finished turn that an
+            // earlier change raised; the end of the record does not. The product is the name the
+            // host's table gives the program, or empty: it is all of the program that reaches the
+            // item's words.
             kr_protocol::attention::SessionEventNotice::AgentSignal(signal) => {
                 use kr_protocol::signal::AgentSignalChange;
                 let pid = signal.process.pid.get();
@@ -4674,10 +4674,11 @@ pub fn host_event(session_id: SessionId, record: &AttentionHostRecord) -> Source
                         pid,
                         start_value,
                         source,
-                        // Only a turn that begins shows the agent went on. A turn cut short and
-                        // the record's end do not: an agent that exits at once after its turn
+                        // A turn that begins shows the agent went on, and so does a turn cut
+                        // short: the worker records it only after a turn it counted began. The
+                        // record's end does not: an agent that exits at once after its turn
                         // keeps the notice of that turn.
-                        went_on: signal.change == AgentSignalChange::Working,
+                        went_on: signal.change != AgentSignalChange::Ended,
                     },
                 }
             }
@@ -9257,10 +9258,10 @@ pub(crate) mod tests {
         );
     }
 
-    /// Of the three changes that settle an agent's record, only a turn that begins shows the agent
-    /// went on: a turn cut short and the end of the record do not, so a finished turn stands.
+    /// Of the three changes that settle an agent's record, a turn that begins and a turn that was
+    /// cut short show the agent went on; the end of the record does not, so a finished turn stands.
     #[test]
-    fn only_a_turn_that_begins_shows_the_agent_went_on() {
+    fn only_the_end_of_the_record_does_not_show_the_agent_went_on() {
         use kr_protocol::signal::AgentSignalChange;
         let session_id = SessionId::new(kr_ipc::new_uuid());
         let waiting = waiting_page(session_id, CLOCK_START, false)
@@ -9269,7 +9270,7 @@ pub(crate) mod tests {
             .remove(0);
         for (change, went_on) in [
             (AgentSignalChange::Working, true),
-            (AgentSignalChange::Idle, false),
+            (AgentSignalChange::Idle, true),
             (AgentSignalChange::Ended, false),
         ] {
             let mut record = waiting.clone();

@@ -341,7 +341,7 @@ pub enum EventKind {
     },
     /// An agent that waited no longer does: the wait ended, the turn ended, or the record did.
     /// It ends the wait's item in every case. It ends the finished turn that an earlier signal
-    /// raised only where the agent went on, and not where the record ended or a turn was cut short.
+    /// raised only where the agent went on, and not where the record ended.
     AgentSettled {
         /// The session the agent runs in.
         session_id: SessionId,
@@ -351,10 +351,10 @@ pub enum EventKind {
         start_value: u64,
         /// The conversation's digest, as hexadecimal text.
         source: String,
-        /// Whether the agent went on: a turn began. False where a turn was cut short with nothing
-        /// to review, or where the record ended (the program left the foreground or ended): an
-        /// agent that exits at once after its turn has told the person all it will tell, and its
-        /// finished turn stands.
+        /// Whether the agent went on after its last finished turn: a turn began, or a turn was
+        /// cut short, which the worker records only after a turn it counted began. False where the
+        /// record ended (the program left the foreground or ended): an agent that exits at once
+        /// after its turn has told the person all it will tell, and its finished turn stands.
         went_on: bool,
     },
     /// A person's local input reached a session while an agent in it waited. The wait stands and
