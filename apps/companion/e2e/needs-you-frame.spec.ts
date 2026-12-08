@@ -260,20 +260,54 @@ for (const where of [
     expect(before.length, 'the foot draws its answers').toBeGreaterThan(0)
 
     // The host's answers change: the agent that asked is named another, longer name, and a second
-    // request arrives. The sheet reads the session again.
-    await page.evaluate((session) => {
-      const records = window.krTestHost?.records
-      const agent = records?.agentOf(session) as unknown as
-        | { resources: PendingResource[]; instances?: { instances?: { plugin_id: string }[] } }
+    // request arrives. The sheet reads the session again. The asker comes from the host's list of the
+    // session's instances (`sessionAgents`), so that list is what changes, and the page counts the
+    // reads that gave the new name: a case that no read reached would hold nothing.
+    const asked = await page.evaluate((session) => {
+      const records = window.krTestHost?.records as unknown as
+        | {
+            agentOf: (session: string) => { resources: PendingResource[] }
+            sessionAgents: (session: string) => {
+              instances: { instances: { plugin_id: string }[] }
+            }
+          }
         | undefined
-      if (agent === undefined) throw new Error('the session is not held')
-      for (const each of agent.instances?.instances ?? []) each.plugin_id = `${each.plugin_id}-with-another-and-much-longer-name`
+      if (records === undefined) throw new Error('the host is not held')
+      const agent = records.agentOf(session)
       const first = agent.resources.find((each) => each.kind === 'approval' && each.state === 'pending')
       if (first === undefined) throw new Error('the session holds no approval')
+      const read = records.sessionAgents.bind(records)
+      const names = read(session).instances.instances.map((each) => each.plugin_id)
+      let renamed = 0
+      Object.assign(window, { renamedReads: () => renamed })
+      records.sessionAgents = (id) => {
+        const found = read(id)
+        renamed += 1
+        return {
+          ...found,
+          instances: {
+            ...found.instances,
+            instances: found.instances.instances.map((each) => ({
+              ...each,
+              plugin_id: `${each.plugin_id}-with-another-and-much-longer-name`
+            }))
+          }
+        }
+      }
       agent.resources.push({ ...first, resource_id: 'second-request', recorded_at: String(Number(first.recorded_at) + 1000) })
+      return names
     }, SESSION_MAIN)
+    expect(asked.length, 'the session holds an instance that asked').toBeGreaterThan(0)
+    expect(
+      asked.some((name) => head.includes(name)),
+      `the head names the asker at the open: ${head}`
+    ).toBe(true)
     await readNow(page)
     await expect(page.getByTestId('needs-you-step')).toHaveText('Request 1 of 2')
+    const renamedReads = await page.evaluate(
+      () => (window as unknown as { renamedReads?: () => number }).renamedReads?.() ?? 0
+    )
+    expect(renamedReads, 'the sheet read the session again and was given the new name').toBeGreaterThan(0)
 
     expect(await page.locator('.sheet .dialog-header').innerText(), "the head's words are the request's own, held").toBe(head)
     const after = await answerBoxes(page)

@@ -224,6 +224,7 @@ const questionLooks = (page: Page) =>
     const close = need('[data-sheet-close]')
     return {
       state: need('[data-testid="needs-you-sheet"]').getAttribute('data-keyboard'),
+      form: need('[data-testid="needs-you-sheet"]').getAttribute('data-form') ?? 'ordinary',
       sheet: box(sheet),
       header: box(need('.sheet > .dialog-header')),
       heading: {
@@ -250,8 +251,9 @@ const within = (box: { top: number; bottom: number }, frame: { top: number; bott
 
 // On a screen 320 by 568 a keyboard of 270 leaves 298 above it. The keyboard is one state of a
 // question's sheet: the foot's rows are at nothing, the head is one row (the close control whole and
-// the heading on one line, cut with an ellipsis, its whole text still the sheet's name), and the body
-// takes the rest. 'Send answer' stands in the foot's part that never scrolls, whole above the keyboard,
+// the heading on one line, cut with an ellipsis, its whole text still the sheet's name; where the room
+// alone makes the short form at rest, as at the largest text here, the head is that row already), and
+// the body takes the rest. 'Send answer' stands in the foot's part that never scrolls, whole above the keyboard,
 // and the line of the field that holds the caret lies whole inside the body's visible box, at every
 // text size. When the keyboard goes the head and the rows come back and 'Send answer' has not moved
 // from the sheet's lower edge.
@@ -302,6 +304,7 @@ for (const scale of [1, 1.5, LARGEST]) {
       path: screenshotPath(`needs-you-question-keyboard-${String(Math.round(scale * 100))}-light-${info.project.name}`)
     })
     const numbers = JSON.stringify({
+      form: [resting.form, up.form],
       sheet: [up.sheet.top, up.sheet.bottom],
       header: [up.header.top, up.header.height],
       close: [up.close.top, up.close.height],
@@ -319,7 +322,14 @@ for (const scale of [1, 1.5, LARGEST]) {
     expect(within(up.close, up.sheet), `the close control lies whole inside the sheet ${numbers}`).toBe(true)
     expect(up.close.hit, `at the centre of the close control lies the close control ${numbers}`).toBe(true)
     expect(up.rows.height, `the foot's rows are at nothing ${numbers}`).toBeLessThanOrEqual(0.5)
-    expect(up.header.height, `the head is one row, less than at rest ${numbers}`).toBeLessThan(resting.header.height)
+    expect(up.form, `the keyboard makes the sheet's short form ${numbers}`).toBe('short')
+    if (resting.form === 'ordinary') {
+      expect(up.header.height, `the head is one row, less than at rest ${numbers}`).toBeLessThan(resting.header.height)
+    } else {
+      // The room alone made the form short at rest (the largest text on this screen): the head was
+      // its one row already, and the keyboard leaves it as it was.
+      expect(up.header.height, `the head is one row, as at rest ${numbers}`).toBeCloseTo(resting.header.height, 0)
+    }
     expect(up.heading.height, `the heading is on one line ${numbers}`).toBeLessThanOrEqual(up.heading.font * 1.8)
     expect(up.heading.cut, 'the heading is cut with an ellipsis').toBe('ellipsis')
     expect(up.heading.wraps, 'the heading does not wrap').toBe('nowrap')
