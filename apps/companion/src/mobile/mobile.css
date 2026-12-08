@@ -274,9 +274,11 @@
 }
 
 /*
- * A label stays inside its own tab, which keeps a gap's room on each side of it. Where a face is so
- * wide that a label still does not fit at the cap, it ends in an ellipsis rather than run into the
- * next tab; its whole name stays for a screen reader.
+ * A label stays inside its own tab, which is a third of the bar and has no padding at its sides: the
+ * word may reach its tab's edges, and so the screen's at the outer tabs, with the room that the
+ * label's cap (`--tab-label-size`) leaves it. Where a face is so wide that a label still does not fit
+ * at the cap, it ends in an ellipsis rather than run into the next tab; its whole name stays for a
+ * screen reader.
  *
  * A label keeps the room of its bold form, which the tab the person is on is set in: the tabs keep
  * the same widths wherever the person is, since a face's bold is wider than its regular. Under its
