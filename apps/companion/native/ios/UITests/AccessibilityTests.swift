@@ -17,32 +17,40 @@ final class AccessibilityTests: HarnessTestCase {
 
     /// The screens a phone's person lands on, in the order they are reached from the first one.
     private enum Screen: String, CaseIterable {
-        case attention = "the attention inbox"
+        case needsYou = "the Needs you place"
         case sessions = "the session list"
         case conversation = "a session's conversation"
         case terminal = "a session's terminal"
-        case hosts = "the hosts"
-        case account = "the account"
+        case computers = "the computers"
+        case settings = "the settings"
+        case account = "the account page"
     }
 
+    /// Goes to a screen from wherever the last one left the phone. The settings are a sheet over a place,
+    /// so a screen other than the account page, which opens from them, closes the sheet first.
     private func go(to screen: Screen) {
+        let settingsOpen = app.buttons["Close settings"].firstMatch.exists
+        if settingsOpen && screen != .account { closeSettings() }
         switch screen {
-        case .attention:
-            app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Attention'")).firstMatch.tap()
+        case .needsYou:
+            openPlace(.needsYou)
         case .sessions:
-            app.buttons["Sessions"].tap()
+            openPlace(.sessions)
         case .conversation:
-            app.buttons["Sessions"].tap()
+            openPlace(.sessions)
             app.buttons.matching(NSPredicate(format: "label CONTAINS 'Session 1'")).firstMatch.tap()
             XCTAssertTrue(composer.waitForExistence(timeout: 20))
         case .terminal:
             if !app.buttons["Terminal"].exists { go(to: .conversation) }
             app.buttons["Terminal"].tap()
             XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'cargo'")).firstMatch.waitForExistence(timeout: 20), "the terminal did not show")
-        case .hosts:
-            app.buttons["Hosts"].tap()
+        case .computers:
+            openPlace(.computers)
+        case .settings:
+            openSettings()
         case .account:
-            app.buttons["Account"].tap()
+            if !settingsOpen { openSettings() }
+            openAccountPage()
         }
         Thread.sleep(forTimeInterval: 1.5)
     }
@@ -154,13 +162,16 @@ final class AccessibilityTests: HarnessTestCase {
     // MARK: What the audit cannot see
 
     /// The service's address is drawn as written and said as words. The audit passes as well when a
-    /// page says neither, so the words are looked for on the two screens that show the address.
+    /// page says neither, so the words are looked for on the two pages that show an address: the
+    /// sync service's and the pairing service's, under Advanced in the settings.
     func testTheServiceAddressIsSaidAsWords() {
         start(size: nil, colour: "light")
-        for screen in [Screen.hosts, .account] {
-            go(to: screen)
+        for page in ["Sync service", "Pairing service"] {
+            openSettings()
+            openAdvancedPage(page)
             let spoken = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'reach dot kala dot to'")).firstMatch
-            XCTAssertTrue(spoken.waitForExistence(timeout: 10), "\(screen.rawValue) does not say the service's address as words")
+            XCTAssertTrue(spoken.waitForExistence(timeout: 10), "the \(page) page does not say the service's address as words")
+            closeSettings()
         }
     }
 
