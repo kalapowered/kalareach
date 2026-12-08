@@ -22,6 +22,12 @@ import { press } from './tap'
 /** How long a press is left to stand still before it comes: the settle time, with room to spare. */
 const AFTER_THE_TIME = 700
 
+/** How long a scroll is given to end before the case says that the answer is still moving. */
+const SCROLL_BOUND = 6000
+
+/** The farthest an edge of a rectangle may differ between two frames for the answer to count as standing still. */
+const SAME_PLACE = 0.25
+
 /** The largest accessibility size's body text, 53 points, against 17 at the default setting. */
 const LARGEST = 53 / 17
 
@@ -48,6 +54,36 @@ async function withSystemTextScale(page: Page, ratio: number): Promise<void> {
       }).observe(document, { childList: true })
     }
   }, ratio)
+}
+
+/**
+ * Waits, frame by frame, until the answer's own rectangle has stood still for `AFTER_THE_TIME`, as a person
+ * waits for a scroll to end before a tap; gives up after `SCROLL_BOUND`. It returns whether the answer stood
+ * still, and where it was at each frame in which it moved (the first twelve), as time since the call and top.
+ */
+function waitForRest(answer: Locator): Promise<{ readonly still: boolean; readonly moves: string[] }> {
+  return answer.evaluate(
+    (element, { rest, bound, same }) =>
+      new Promise<{ still: boolean; moves: string[] }>((done) => {
+        const moves: string[] = []
+        const began = performance.now()
+        let at = element.getBoundingClientRect()
+        let movedAt = began
+        const look = (time: number): void => {
+          const now = element.getBoundingClientRect()
+          if (Math.abs(now.top - at.top) > same || Math.abs(now.bottom - at.bottom) > same) {
+            movedAt = time
+            at = now
+            if (moves.length < 12) moves.push(`${(time - began).toFixed(0)} ms: ${now.top.toFixed(2)}`)
+          }
+          if (time - movedAt >= rest) done({ still: true, moves })
+          else if (time - began >= bound) done({ still: false, moves })
+          else requestAnimationFrame(look)
+        }
+        requestAnimationFrame(look)
+      }),
+    { rest: AFTER_THE_TIME, bound: SCROLL_BOUND, same: SAME_PLACE }
+  )
 }
 
 /**
@@ -106,30 +142,47 @@ for (const surface of ['ios', 'android'] as const) {
       })
       // The answer is brought into view by the sheet's scroll, as a person does, and the answers of the foot
       // take a press only after they have stood still: the sheet's mark, and the settle time that the scroll
-      // starts again for this answer. The press is held for the length of a tap.
+      // starts again for this answer. An engine may spend some time moving it over a long scroll, so the case
+      // waits, as a person does, until the answer's own rectangle has stood still for that time. The press is
+      // held for the length of a tap.
       const send = page.getByTestId('needs-you-foot').getByRole('button', { name: 'Send answer' })
       await send.evaluate((element) => {
         element.scrollIntoView({ block: 'nearest', inline: 'nearest' })
       })
+      const rest = await waitForRest(send)
+      expect(rest.still, `Send answer stands still after the scroll; it moved at ${rest.moves.join(', ')}`).toBe(true)
       await expect(page.getByTestId('needs-you-sheet')).toHaveAttribute('data-settled', 'true')
-      await page.waitForTimeout(AFTER_THE_TIME)
+      // When the press began, on the page's own clock and by the event's own stamp, for the failure's message.
+      await page.evaluate(() => {
+        const downs: string[] = []
+        ;(window as unknown as { downs: string[] }).downs = downs
+        document.addEventListener(
+          'pointerdown',
+          (event) => {
+            downs.push(`stamp ${event.timeStamp.toFixed(0)}, now ${performance.now().toFixed(0)}`)
+          },
+          true
+        )
+      })
       await press(page, send)
       // What the sheet says of the press, so that a press that it refused shows in the failure's own words.
-      const facts = await page.evaluate(() => {
+      const onThePage = await page.evaluate(() => {
         const sheet = document.querySelector<HTMLElement>('.sheet')
         const answer = document.querySelector<HTMLElement>('[data-testid="question-send"]')
         const line = document.querySelector('[data-testid="needs-you-refused"]')
         const at = answer?.getBoundingClientRect()
         const clip = sheet?.getBoundingClientRect()
-        return JSON.stringify({
+        return {
           refused: line?.textContent?.trim() ?? null,
           settled: document.querySelector('[data-testid="needs-you-sheet"]')?.getAttribute('data-settled') ?? null,
           scrollTop: sheet?.scrollTop ?? null,
           send: at === undefined ? null : [at.top, at.bottom],
           sheet: clip === undefined ? null : [clip.top, clip.bottom],
-          screen: [window.innerHeight, window.visualViewport?.height ?? null]
-        })
+          screen: [window.innerHeight, window.visualViewport?.height ?? null],
+          downs: (window as unknown as { downs: string[] }).downs
+        }
       })
+      const facts = JSON.stringify({ ...onThePage, movedAt: rest.moves })
       const message = page.locator('.sheet .toast')
       await expect(message, `the message stands in the sheet ${facts}`).toContainText('The host did not confirm that')
       await expect(message.getByRole('button', { name: 'Dismiss' })).toBeVisible()
