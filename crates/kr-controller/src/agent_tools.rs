@@ -3357,6 +3357,13 @@ mod tests {
             .installer()
             .install(&claude_params())
             .expect("the rest installs");
+        assert_eq!(
+            result.unresolved.len(),
+            1,
+            "a link is refused, with one line: {:?}",
+            result.unresolved
+        );
+        assert_eq!(std::fs::read_to_string(&real).expect("reads"), HAND_WRITTEN);
         assert_hooks_stopped_alone(&tree, &result, "is a link");
         assert!(
             std::fs::symlink_metadata(settings(&tree))
@@ -3364,7 +3371,6 @@ mod tests {
                 .file_type()
                 .is_symlink()
         );
-        assert_eq!(std::fs::read_to_string(&real).expect("reads"), HAND_WRITTEN);
 
         // Invalid JSON, and JSON this host cannot edit exactly.
         for (text, why) in [
@@ -3379,11 +3385,18 @@ mod tests {
             let tree = Tree::create();
             put_settings(&tree, text);
             let result = tree.installer().install(&claude_params()).expect(text);
-            assert_hooks_stopped_alone(&tree, &result, why);
             assert_eq!(
                 std::fs::read_to_string(settings(&tree)).expect("reads"),
-                text
+                text,
+                "a document this host cannot edit exactly is left as it is"
             );
+            assert_eq!(
+                result.unresolved.len(),
+                1,
+                "{text}: one line: {:?}",
+                result.unresolved
+            );
+            assert_hooks_stopped_alone(&tree, &result, why);
         }
 
         // A file this process cannot read. A process that reads it anyway (the superuser) shows
@@ -3397,6 +3410,12 @@ mod tests {
                 .installer()
                 .install(&claude_params())
                 .expect("the rest installs");
+            assert_eq!(
+                result.unresolved.len(),
+                1,
+                "an unreadable file is refused, with one line: {:?}",
+                result.unresolved
+            );
             assert_hooks_stopped_alone(&tree, &result, "cannot be read");
         }
         std::fs::set_permissions(settings(&tree), std::fs::Permissions::from_mode(0o600))
@@ -3576,6 +3595,12 @@ mod tests {
         put_codex_hooks(&tree, HAND_WRITTEN);
         let installer = tree.installer();
         let result = installer.install(&codex_params()).expect("installs");
+        assert_eq!(
+            result.unresolved.len(),
+            1,
+            "the person is told one thing to do: {:?}",
+            result.unresolved
+        );
         assert_trust_line(&result.unresolved);
         let text = std::fs::read_to_string(codex_hooks(&tree)).expect("reads");
         assert!(text.contains(THEIR_STOP), "the person's own hook is kept");
@@ -3639,6 +3664,12 @@ mod tests {
         )
         .expect("writes");
         let repaired = installer.install(&codex_params()).expect("installs");
+        assert_eq!(
+            repaired.unresolved.len(),
+            1,
+            "the trust is asked for again, once: {:?}",
+            repaired.unresolved
+        );
         assert_trust_line(&repaired.unresolved);
         assert_eq!(
             owned(&std::fs::read_to_string(codex_hooks(&tree)).expect("reads")).len(),
@@ -3994,8 +4025,14 @@ mod tests {
             .installer()
             .install(&claude_params())
             .expect("the rest installs");
-        assert_hooks_stopped_alone(&tree, &result, "written by a group or by others");
         assert!(!settings(&tree).exists(), "no element was written");
+        assert_eq!(
+            result.unresolved.len(),
+            1,
+            "the hooks stop alone, with one line: {:?}",
+            result.unresolved
+        );
+        assert_hooks_stopped_alone(&tree, &result, "written by a group or by others");
         // Back to its owner alone, the next installation writes the elements.
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).expect("sets it");
         let result = tree
