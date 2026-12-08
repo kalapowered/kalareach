@@ -432,6 +432,30 @@ pub(crate) fn write_atomically_unless(
     default_mode: u32,
     superseded: &dyn Fn() -> Result<bool>,
 ) -> Result<bool> {
+    write_atomically_reporting(path, bytes, default_mode, superseded).map_err(|failure| {
+        match failure {
+            WriteFailure::System(error) => storage(error),
+            WriteFailure::Checked(error) => error,
+        }
+    })
+}
+
+/// Why a write did not replace the file.
+pub(crate) enum WriteFailure {
+    /// The file system refused or failed a step, and this is its own error.
+    System(std::io::Error),
+    /// A check around the replacement refused, or the directory could not be made durable.
+    Checked(ControllerError),
+}
+
+/// [`write_atomically_unless`], with the file system's own error where a step of the file system
+/// failed. A caller that reads the kind of that error as a refusal of access uses this one.
+pub(crate) fn write_atomically_reporting(
+    path: &Path,
+    bytes: &[u8],
+    default_mode: u32,
+    superseded: &dyn Fn() -> Result<bool>,
+) -> std::result::Result<bool, WriteFailure> {
     use std::io::Write as _;
 
     let parent = path.parent().unwrap_or(Path::new("."));
@@ -463,7 +487,7 @@ pub(crate) fn write_atomically_unless(
     // On Windows the copy's own handle reads its access back, which needs it to read as well.
     #[cfg(windows)]
     options.read(true);
-    let mut file = options.open(&temporary).map_err(storage)?;
+    let mut file = options.open(&temporary).map_err(WriteFailure::System)?;
     // Why the copy may not take the document's place, if it may not. A directory can give what is
     // created in it access, an owner or a group its own files do not have, and the rename below
     // would hand that to the document being replaced. A check that cannot be made refuses as one
@@ -477,14 +501,14 @@ pub(crate) fn write_atomically_unless(
     // Checked before anything is written into the copy, and again before every attempt at the
     // rename below. Neither refusal leaves the copy behind.
     let written = match refusal(&file) {
-        Some(refused) => Err(refused),
+        Some(refused) => Err(WriteFailure::Checked(refused)),
         // The bytes reach the disk before the rename that publishes them, and the directory entry
         // reaches it before this call returns, so a record written before an effect is on disk
         // before the effect begins.
         None => file
             .write_all(bytes)
             .and_then(|()| file.sync_all())
-            .map_err(storage)
+            .map_err(WriteFailure::System)
             .and_then(|()| {
                 // On Windows another program can hold the document or the copy for a moment, and
                 // the rename is tried again while it does. The document can be replaced, or given
@@ -512,8 +536,8 @@ pub(crate) fn write_atomically_unless(
                     }
                 });
                 match stopped {
-                    Some(error) => Err(error),
-                    None => renamed.map(|()| !vetoed).map_err(storage),
+                    Some(error) => Err(WriteFailure::Checked(error)),
+                    None => renamed.map(|()| !vetoed).map_err(WriteFailure::System),
                 }
             }),
     };
@@ -532,7 +556,9 @@ pub(crate) fn write_atomically_unless(
     // The rename is not on disk until the directory holding it is. A failure here is reported
     // rather than swallowed: a record that claims durability it does not have is worse than one
     // that says it could not be written.
-    sync_directory(parent, NameKind::File).map(|()| true)
+    sync_directory(parent, NameKind::File)
+        .map(|()| true)
+        .map_err(WriteFailure::Checked)
 }
 
 fn file_name(path: &Path) -> String {
