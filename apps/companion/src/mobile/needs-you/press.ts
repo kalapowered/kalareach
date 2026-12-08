@@ -51,14 +51,17 @@ function stuckSentence(control: HTMLElement): HTMLElement | null {
 }
 
 /**
- * The room less the part that the stuck sentence covers, for every part of the press but the sentence
- * itself: an answer under the sentence is out of the room, though the sheet's clip shows its place. A
- * finger on such an answer meets the sentence, so a pointer's press sends nothing; a press with no pointer
- * reaches the answer, and is judged in this room.
+ * The room less the part that the safety sentence covers, for every part of the press but the sentence
+ * itself: the sentence sticks at the room's top while its block is in view and covers what goes by under it,
+ * so an answer under it is out of the room, though the sheet's clip shows its place. A finger on such an
+ * answer meets the sentence, so a pointer's press sends nothing; a press with no pointer reaches the answer,
+ * and is judged in this room. The room's top moves down by the sentence's height, which no scroll changes:
+ * where the sentence is stuck that is its bottom, and where it stands in its place below the room it binds
+ * no answer, since every answer lies under the sentence.
  */
 function clearOfTheSentence(room: Frame, sentence: HTMLElement | null): Frame {
   if (sentence === null) return room
-  return { ...room, top: Math.max(room.top, frameOfElement(sentence).bottom) }
+  return { ...room, top: room.top + sentence.getBoundingClientRect().height }
 }
 
 /**
@@ -111,32 +114,28 @@ function shownWhole(control: HTMLElement): boolean {
 }
 
 /**
- * Scrolls the sheet by the least that brings what `control` needs whole into the room, where a scroll
- * can: a set that is taller than the room is aligned with the room's top, under the stuck sentence where
- * the sentence is stuck.
+ * Scrolls the sheet once, by the least that brings what `control` needs whole into the room, where a
+ * scroll can: a set that is taller than the room is aligned with the room's top below the sentence's
+ * height. The room is the one that `shownWhole` judges in, and its top does not depend on the scroll (the
+ * sentence sticks at the room's top whenever its block is in view), so one scroll is all there is to make.
  */
 function bringIntoView(control: HTMLElement): void {
   const sheet = control.closest<HTMLElement>('.sheet')
   if (sheet === null) return
   const sentence = stuckSentence(control)
-  // The room is the one that `shownWhole` judges in: a scroll moves what the sentence covers (it sticks
-  // once the block has gone up far enough), so the scroll is made again from where it ended, at most twice.
-  for (let pass = 0; pass < 3; pass += 1) {
-    const room = pressRoom(control)
-    const clear = clearOfTheSentence(room, sentence)
-    // The sentence itself sticks where the room has it, whenever any part of its block is in view.
-    const frames = neededBy(control)
-      .filter((each) => each !== sentence)
-      .map(frameOfElement)
-    const top = Math.min(...frames.map((each) => each.top))
-    const bottom = Math.max(...frames.map((each) => each.bottom))
-    let by = 0
-    if (bottom > room.bottom) by = bottom - room.bottom
-    if (top - by < clear.top) by = top - clear.top
-    // Under a pixel is what the tolerance allows, and a scroll in whole pixels would only step over it.
-    if (Math.abs(by) < 1) return
-    sheet.scrollTop += by > 0 ? Math.ceil(by) : Math.floor(by)
-  }
+  const room = pressRoom(control)
+  const clear = clearOfTheSentence(room, sentence)
+  const frames = neededBy(control)
+    .filter((each) => each !== sentence)
+    .map(frameOfElement)
+  const top = Math.min(...frames.map((each) => each.top))
+  const bottom = Math.max(...frames.map((each) => each.bottom))
+  let by = 0
+  if (bottom > room.bottom) by = bottom - room.bottom
+  if (top - by < clear.top) by = top - clear.top
+  // Under a pixel is what the tolerance allows, and a scroll in whole pixels would only step over it.
+  if (Math.abs(by) < 1) return
+  sheet.scrollTop += by > 0 ? Math.ceil(by) : Math.floor(by)
 }
 
 /**
