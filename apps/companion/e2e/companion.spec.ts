@@ -2292,8 +2292,10 @@ test.describe("the phone's tab bar", () => {
 
   /** What the bar holds and where, as it is laid out at the size the page is at now. */
   interface BarLayout {
-    /** The room a word keeps from the screen's edges and from the word beside it. */
+    /** The room a word keeps from the word beside it: the style's `--gap-2`. */
     readonly gap: number
+    /** The room a word keeps from the screen's edges: the style's `--tab-edge-room`, which is `--gap-2` but on the narrowest screens. */
+    readonly edge: number
     readonly bar: Rect
     /** Each tab's word, as typeset, and its glyph. */
     readonly tabs: readonly { readonly name: string; readonly word: Rect; readonly glyph: Rect | null }[]
@@ -2306,18 +2308,25 @@ test.describe("the phone's tab bar", () => {
   /** Reads where the bar's words, glyphs and count are. */
   const readBar = (page: Page): Promise<BarLayout> =>
     page.evaluate(() => {
-      // The room is the style's own, read where the page is: it grows with the text size.
-      const probe = document.createElement('div')
-      probe.style.paddingLeft = 'var(--gap-2)'
-      document.body.append(probe)
-      const gap = parseFloat(getComputedStyle(probe).paddingLeft)
-      probe.remove()
       const bar = document.querySelector('.m-tabbar') as HTMLElement
+      // The rooms are the style's own, read where the page is: they grow with the text size. The one at
+      // the screen's edge is declared on the bar, so it is read from a probe inside the bar.
+      const room = (property: string, holder: HTMLElement): number => {
+        const probe = document.createElement('div')
+        probe.style.paddingLeft = `var(${property})`
+        holder.append(probe)
+        const size = parseFloat(getComputedStyle(probe).paddingLeft)
+        probe.remove()
+        return size
+      }
+      const gap = room('--gap-2', document.body)
+      const edge = room('--tab-edge-room', bar)
       const edges = (box: DOMRect): Rect => ({ left: box.left, right: box.right, top: box.top, bottom: box.bottom })
       const tabs = Array.from(bar.querySelectorAll<HTMLElement>('.m-tab'))
       const badge = bar.querySelector<HTMLElement>('.m-tab-badge')
       return {
         gap,
+        edge,
         bar: edges(bar.getBoundingClientRect()),
         tabs: tabs.map((tab) => {
           const label = tab.querySelector('.m-tab-label') as HTMLElement
@@ -2347,8 +2356,8 @@ test.describe("the phone's tab bar", () => {
     a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5
 
   /**
-   * What is too close at `width`, in words. A word keeps a gap from the screen's edges and from the
-   * word beside it, and a glyph keeps clear of its own word. The count holds its digits, stays inside
+   * What is too close at `width`, in words. A word keeps the style's edge room from the screen's
+   * edges and a gap from the word beside it, and a glyph keeps clear of its own word. The count holds its digits, stays inside
    * the bar and the screen, and keeps clear of its own word; where `beside` says it has a place of
    * its own beside the glyph, it is also clear of the glyph and starts where the glyph ends.
    */
@@ -2359,8 +2368,8 @@ test.describe("the phone's tab bar", () => {
     if (seen.badge?.tab !== 0) problems.push(`${at}: the count is on tab ${(seen.badge?.tab ?? -1) + 1}, not the first`)
     for (const [index, tab] of seen.tabs.entries()) {
       const { word, name, glyph } = tab
-      if (word.left < seen.gap - 0.5) problems.push(`${at}: ${name} is ${word.left.toFixed(1)} px from the left edge`)
-      if (width - word.right < seen.gap - 0.5) problems.push(`${at}: ${name} is ${(width - word.right).toFixed(1)} px from the right edge`)
+      if (word.left < seen.edge - 0.5) problems.push(`${at}: ${name} is ${word.left.toFixed(1)} px from the left edge`)
+      if (width - word.right < seen.edge - 0.5) problems.push(`${at}: ${name} is ${(width - word.right).toFixed(1)} px from the right edge`)
       for (const other of seen.tabs.slice(index + 1)) {
         const sameRow = word.top < other.word.bottom - 0.5 && other.word.top < word.bottom - 0.5
         if (!sameRow) continue
@@ -2648,6 +2657,28 @@ test.describe("the phone's tab bar", () => {
           expect
             .soft(crowding(await readBar(page), seen.width, `tab ${at + 1} chosen, in the wide bold`, false), 'where a label or the count is too close')
             .toEqual([])
+          // The smaller room at the edge of the narrowest screen never hides a cut word: each word's box
+          // lies whole inside the screen and inside its own tab, and no word runs into the next.
+          const boxes = await page.evaluate(() =>
+            Array.from(document.querySelectorAll<HTMLElement>('.m-tab')).map((tab) => {
+              const label = tab.querySelector('.m-tab-label') as HTMLElement
+              const word = document.createRange()
+              word.selectNodeContents(label)
+              const own = tab.getBoundingClientRect()
+              const typeset = word.getBoundingClientRect()
+              return { name: label.textContent ?? '', tab: { left: own.left, right: own.right }, word: { left: typeset.left, right: typeset.right } }
+            })
+          )
+          for (const [place, each] of boxes.entries()) {
+            expect.soft(each.word.left, `${each.name} starts inside the screen, with tab ${at + 1} current`).toBeGreaterThanOrEqual(-0.5)
+            expect.soft(each.word.right, `${each.name} ends inside the screen, with tab ${at + 1} current`).toBeLessThanOrEqual(seen.width + 0.5)
+            expect.soft(each.word.left, `${each.name} starts inside its tab, with tab ${at + 1} current`).toBeGreaterThanOrEqual(each.tab.left - 0.5)
+            expect.soft(each.word.right, `${each.name} ends inside its tab, with tab ${at + 1} current`).toBeLessThanOrEqual(each.tab.right + 0.5)
+            const next = boxes[place + 1]
+            if (next !== undefined) {
+              expect.soft(next.word.left, `${each.name} does not run into ${next.name}, with tab ${at + 1} current`).toBeGreaterThanOrEqual(each.word.right - 0.5)
+            }
+          }
           for (const [place, each] of (await shape()).entries()) {
             expect.soft(each.cut, `tab ${place + 1} is whole when tab ${at + 1} is current`).toBeLessThanOrEqual(1)
             expect.soft(each.short, `tab ${place + 1} shows its whole word when tab ${at + 1} is current`).toBeLessThanOrEqual(0.05)
