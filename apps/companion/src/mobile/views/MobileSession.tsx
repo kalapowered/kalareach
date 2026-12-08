@@ -146,6 +146,7 @@ import { SessionImagesPanel } from '../components/session-images'
 import { AttachmentPicker } from '../components/picker'
 import { AttachControl } from '../session/AttachControl'
 import { BannerStack } from '../session/BannerStack'
+import { useCompositionGuard } from '../session/composition-guard'
 import { fitField } from '../session/field-fit'
 import { SendControl, type SendAction } from '../session/SendControl'
 import { tapKey } from '../session/key-send'
@@ -1457,6 +1458,9 @@ export function MobileSession({
     </>
   )
 
+  // A press on a control that takes the focus from the field keeps what the field showed in the draft.
+  const guard = useCompositionGuard(fieldRef, typeInto, draftsStatus !== 'opening')
+
   // The field grows with its text, to the style file's most lines while a keyboard is up (one line
   // where the room is low) and as far as its style allows otherwise; it scrolls to the line of its
   // caret after each change of its form or its height. While it shows fewer lines than the draft
@@ -1965,6 +1969,7 @@ export function MobileSession({
                   disabled={!fileOffer.offered}
                   target={target}
                   leaveField={leaveField}
+                  onPress={guard.pressed}
                   focusWhenGone={focusAfterSheet}
                 >
                   {(close) => (
@@ -2006,6 +2011,7 @@ export function MobileSession({
                   stop={stopAction}
                   target={target}
                   leaveField={leaveField}
+                  onPress={guard.pressed}
                   focusWhenGone={focusAfterSheet}
                 />
                 </div>

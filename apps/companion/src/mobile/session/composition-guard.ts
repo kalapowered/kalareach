@@ -1,0 +1,97 @@
+/**
+ * What the field showed at a press that takes the focus from it stays in the draft.
+ *
+ * The openers of the composer's sheets take the focus from the field, and a focus that leaves ends the
+ * composition of an input method. The engines commit the marked text, and the field's change handler
+ * writes it to the draft; one that drops it instead would take from the draft what the field showed. At
+ * the press this records what the field showed; once the composition has ended (or a moment has
+ * passed, where an engine says nothing), a field that holds what it held less the marked text is given
+ * back the value it showed. A candidate that was not chosen yet is lost in either case: that is the
+ * named limit of the rule. Nothing is sent, and a field that holds the marked text, or the text the
+ * engine made of it, is left as it is.
+ */
+
+import { useEffect, useRef, type RefObject } from 'react'
+
+/** How long an engine that says nothing of the end of a composition is waited for, in milliseconds. */
+export const GUARD_WAIT_MS = 300
+
+interface Shown {
+  /** What the field showed at the press, the marked text in it. */
+  readonly value: string
+  /** What the field holds once the engine has dropped the marked text and changed nothing else. */
+  readonly without: string
+}
+
+/** Records the field's value at a press, and puts it back if the focus leaving dropped the marked text. */
+export function useCompositionGuard(
+  field: RefObject<HTMLTextAreaElement | null>,
+  restore: (text: string) => void,
+  present: boolean
+): { readonly pressed: () => void } {
+  const marked = useRef<string | null>(null)
+  const shown = useRef<Shown | null>(null)
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  // What the end of a composition, or the wait for one, does: kept in a ref so that the listeners and
+  // the timer always run the latest.
+  const check = useRef<() => void>(() => undefined)
+  useEffect(() => {
+    check.current = () => {
+      if (timer.current !== null) clearTimeout(timer.current)
+      timer.current = null
+      const was = shown.current
+      shown.current = null
+      const area = field.current
+      if (was === null || area === null) return
+      // Dropped means just that: the field holds what it held, less the marked text. Text that the engine
+      // committed, as it was marked or changed (a converted word, a correction), is the field's own.
+      if (area.value === was.without) restore(was.value)
+    }
+  })
+
+  useEffect(() => {
+    const area = field.current
+    if (area === null) return undefined
+    const start = () => {
+      marked.current = ''
+    }
+    const update = (event: CompositionEvent) => {
+      marked.current = event.data
+    }
+    const end = () => {
+      marked.current = null
+      // The field's value is final once the engine has finished with the event.
+      if (shown.current !== null) setTimeout(() => {
+        check.current()
+      }, 0)
+    }
+    area.addEventListener('compositionstart', start)
+    area.addEventListener('compositionupdate', update)
+    area.addEventListener('compositionend', end)
+    return () => {
+      area.removeEventListener('compositionstart', start)
+      area.removeEventListener('compositionupdate', update)
+      area.removeEventListener('compositionend', end)
+      if (timer.current !== null) clearTimeout(timer.current)
+      timer.current = null
+    }
+  }, [field, present])
+
+  const pressed = () => {
+    const area = field.current
+    const text = marked.current
+    if (area === null || text === null || text === '') return
+    // The marked text ends at the caret; where it does not, its first place in the value is taken.
+    const end = area.selectionStart
+    const start = end - text.length
+    const at = area.value.slice(start, end) === text ? start : area.value.indexOf(text)
+    if (at < 0) return
+    shown.current = { value: area.value, without: area.value.slice(0, at) + area.value.slice(at + text.length) }
+    if (timer.current !== null) clearTimeout(timer.current)
+    timer.current = setTimeout(() => {
+      check.current()
+    }, GUARD_WAIT_MS)
+  }
+
+  return { pressed }
+}
