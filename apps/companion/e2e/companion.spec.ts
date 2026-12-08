@@ -1879,6 +1879,11 @@ test.describe('how the host presents a raw view', () => {
       await page.getByLabel('Type to the program').focus()
       await keyboard(page, 260)
       const statement = page.getByTestId('terminal-presentation')
+      // At this size the page holds more than the visible room: the statement is brought whole into view
+      // by a scroll of the page, with the keyboard still up.
+      await statement.evaluate((node) => {
+        node.scrollIntoView({ block: 'center' })
+      })
       const box = await statement.boundingBox()
       expect(box, 'the statement is drawn').not.toBeNull()
       const x = (box?.x ?? 0) + (box?.width ?? 0) / 2
