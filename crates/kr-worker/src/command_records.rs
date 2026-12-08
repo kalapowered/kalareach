@@ -106,8 +106,8 @@ impl CommandRecords {
         self.blocks.len() as u64
     }
 
-    /// Removes every record, and what the newest of them says of its command's ending is kept so
-    /// that the command is left out.
+    /// Removes every record, and remembers the newest one's command so that its ending is left
+    /// out when it arrives.
     fn remove(&mut self) -> Removed {
         let mut removed = Removed::default();
         for block in &self.blocks {
