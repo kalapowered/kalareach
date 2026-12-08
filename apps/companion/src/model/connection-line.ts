@@ -10,15 +10,15 @@
 import type { StillReaching } from '../host/port'
 
 /** What the line says when nothing says why there is no connection. */
-const NO_REASON = 'Not in contact'
+const NO_REASON = 'Offline'
 
 /** The sentence for a slow try, by the host it is for. */
 export function stillReachingWords(host: StillReaching): string {
   switch (host) {
     case 'paired':
-      return 'this application is still trying to reach the host you chose'
+      return 'Still trying to reach your computer'
     case 'local':
-      return 'this application is still trying to reach the host on this machine'
+      return 'Still trying to reach this computer'
     default: {
       // A third kind of host is a compile error here, not a line that says nothing.
       const unknown: never = host

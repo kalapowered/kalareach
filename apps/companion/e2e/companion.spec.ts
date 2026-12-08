@@ -901,7 +901,7 @@ test.describe('reading once it is listening', () => {
     await page.evaluate(() => {
       ;(window as unknown as { krRegistered: () => void }).krRegistered()
     })
-    await expect(connection).toHaveText('In contact with this host')
+    await expect(connection).toHaveText('')
     await expect(page.getByRole('button', { name: 'Sign in' })).toBeVisible()
     await page.getByRole('button', { name: /^Needs you/ }).click()
     // A failed action is a note of the place, drawn under its All filter beside the decisions.
@@ -980,7 +980,7 @@ test.describe('nothing claimed before the first answer', () => {
     await page.screenshot({ path: shotFor('phone-session-13.02-before-answer'), fullPage: true })
 
     await answerConnection(page)
-    await expect(connection).toHaveText('In contact with this host')
+    await expect(connection).toHaveText('')
     await expect(page.getByText('Not in contact with this host')).toHaveCount(0)
   })
 })

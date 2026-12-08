@@ -254,16 +254,17 @@ export function TopBar({
       </span>
       <h1>{title}</h1>
       <span className="m-topbar-side">{action}</span>
-      <p className="m-connection" title={lost?.marked === true ? undefined : (connection?.reason ?? undefined)}>
+      {/* The one place a reader is told that contact is lost. It is always in the page, so its change is spoken once; the line below is met by navigation. */}
+      <p className="visually-hidden" aria-live="polite">
+        {connection !== null && !connection.connected ? 'Offline' : ''}
+      </p>
+      <p className="m-connection" title={lost === null || lost.marked ? undefined : (connection?.reason ?? undefined)}>
         {connection === null ? (
           // Before the first answer there is no state to show, so there is no dot to colour.
           <span>Checking the connection…</span>
-        ) : (
-          <StatusLine
-            connected={connection.connected}
-            wordsClass={lost?.marked === true ? 'm-connection-whole' : undefined}
-          >
-            {lost === null ? 'In contact with this host' : lost.words}
+        ) : lost === null ? null : (
+          <StatusLine connected={connection.connected} wordsClass={lost.marked ? 'm-connection-whole' : undefined}>
+            {lost.words}
           </StatusLine>
         )}
       </p>

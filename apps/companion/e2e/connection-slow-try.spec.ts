@@ -27,8 +27,8 @@ import { screenshotPath } from './evidence'
 import { overrunning } from './layout'
 
 const SAID = 'the relay closed this connection'
-const PAIRED = 'this application is still trying to reach the host you chose'
-const LOCAL = 'this application is still trying to reach the host on this machine'
+const PAIRED = 'Still trying to reach your computer'
+const LOCAL = 'Still trying to reach this computer'
 
 /** A host's own words for a refusal, as long as the longest the line has shown. */
 const RUNS_ON =
@@ -154,7 +154,7 @@ test.describe("the phone's line, while a slow try is still running", () => {
       await page.setViewportSize({ width, height: 844 })
       await page.goto(`/harness.html?surface=${size.surface}`)
       const line = page.locator('.m-connection')
-      await expect(line).toHaveText('In contact with this host')
+      await expect(line).toHaveText('')
 
       await slowTry(page, 'paired')
       const words = line.locator('span').last()
@@ -202,7 +202,7 @@ test.describe("the phone's line, while a slow try is still running", () => {
     await page.goto('/harness.html?surface=ios')
     await page.addStyleTag({ content: `.m-connection .status-words { letter-spacing: ${WIDE_FACE}em; }` })
     const line = page.locator('.m-connection')
-    await expect(line).toHaveText('In contact with this host')
+    await expect(line).toHaveText('')
 
     await slowTry(page, 'paired')
     const words = line.locator('span').last()
@@ -235,7 +235,7 @@ test.describe("the phone's line, while a slow try is still running", () => {
     await page.setViewportSize({ width: 390, height: 844 })
     await page.goto('/harness.html?surface=ios')
     const line = page.locator('.m-connection')
-    await expect(line).toHaveText('In contact with this host')
+    await expect(line).toHaveText('')
     await slowTry(page, 'paired')
     await expect(line).toHaveText(PAIRED)
     await page.evaluate(() => {
@@ -291,7 +291,7 @@ test.describe('the connection line, when the sentence appears', () => {
       await page.emulateMedia({ reducedMotion: reduced })
       await page.setViewportSize({ width: 390, height: 844 })
       await page.goto('/harness.html?surface=ios')
-      await expect(page.locator('.m-connection')).toHaveText('In contact with this host')
+      await expect(page.locator('.m-connection')).toHaveText('')
       await slowTry(page, 'paired')
       await expect(page.locator('.m-connection')).toHaveText(PAIRED)
       const phone = await movement(page.locator('.m-connection'))
