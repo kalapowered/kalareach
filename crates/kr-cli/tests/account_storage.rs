@@ -259,12 +259,20 @@ async fn the_storage_sign_in_names_its_service_before_the_browser_opens_and_sign
             .any(|line| line.contains("Open this address") && line.contains(opened)),
         "the address opened is the address printed: {printed}"
     );
-    // The whole line, with the address that the browser was told to come back to.
-    let comes_back = url
-        .query_pairs()
-        .find(|(name, _)| name == "redirect_uri")
-        .map(|(_, value)| value.into_owned())
-        .expect("the address names where the browser comes back to");
+    // The whole line. The address in it is the loopback port that the system gave this sign-in, so
+    // the case reads the address from the line, checks that it is a loopback socket address, and
+    // compares the line as a whole around it.
+    let comes_back: std::net::SocketAddr = lines
+        .iter()
+        .find_map(|line| {
+            line.strip_prefix("The browser comes back to ")?
+                .split_once(" on this host. ")
+                .map(|(address, _)| address)
+        })
+        .unwrap_or_else(|| panic!("a line says where the browser comes back to: {printed}"))
+        .parse()
+        .expect("the address is a socket address");
+    assert!(comes_back.ip().is_loopback(), "{comes_back}");
     let expected = format!(
         "The browser comes back to {comes_back} on this host. On a host with no display, forward \
          the port from the machine that has the browser (ssh -L 8765:127.0.0.1:8765 <host>) and \
