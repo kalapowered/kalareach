@@ -1800,18 +1800,17 @@ fn rows_naming_the_new_code(connection: &rusqlite::Connection, table: &str, colu
 }
 
 /// Writes `listed` as the version of the plugin catalogue at `path`, over a catalogue that this
-/// build wrote at its own version, which the release before lists at an earlier one. At this build
-/// the two versions differ in their number alone, and the cases that use this are about the
-/// rollback and not about the catalogue, so the version is written back first. The refusal itself
-/// is the subject of
+/// build wrote with no tester mark, at the version it gives such a catalogue, which the release
+/// before lists at an earlier one. At this build the two versions differ in their number alone, and
+/// the cases that use this are about the rollback and not about the catalogue, so the version is
+/// written back first. The refusal itself is the subject of
 /// `a_rollback_to_the_release_before_is_refused_for_the_catalogue_the_change_sets_and_the_workflows`.
-/// A catalogue that is not at this build's version, or that keeps a receipt whose error names the
-/// code this release added, which the release before cannot read, fails here and is not written
-/// back.
+/// A catalogue that is not at that version, or that keeps a receipt whose error names the code
+/// this release added, which the release before cannot read, fails here and is not written back.
 ///
 /// Remove it when the release before lists the store at the version this release writes.
 fn put_the_catalogue_back(path: &Path, listed: i64) {
-    use kr_plugin_catalogue::db::SCHEMA_VERSION;
+    use kr_plugin_catalogue::db::UNMARKED_SCHEMA_VERSION as SCHEMA_VERSION;
     let mut connection = rusqlite::Connection::open(path).expect("the catalogue opens");
     connection
         .busy_timeout(Duration::from_secs(30))
@@ -2502,7 +2501,7 @@ async fn a_rollback_to_the_release_before_is_refused_for_the_catalogue_the_chang
     assert_eq!(
         before,
         (
-            kr_plugin_catalogue::db::SCHEMA_VERSION,
+            kr_plugin_catalogue::db::UNMARKED_SCHEMA_VERSION,
             kr_changeset::store::SCHEMA_VERSION,
             i64::from(kr_automation::store::WORKFLOW_BASE_SCHEMA_VERSION)
         ),
