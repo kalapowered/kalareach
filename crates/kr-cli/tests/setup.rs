@@ -276,6 +276,7 @@ impl Stand {
                         | Call::LoginItemStatus
                         | Call::LingerStatus
                         | Call::AccountShow
+                        | Call::NetworkShow
                 )
             })
             .collect()
@@ -341,6 +342,7 @@ impl Surface for Stand {
                 | Call::SkillStatus(_)
                 | Call::ProfileStatus
                 | Call::AccountShow
+                | Call::NetworkShow
         );
         if status && self.unreadable.contains(call.retry()) {
             return Ran::default();
@@ -402,6 +404,10 @@ impl Surface for Stand {
             }
             Call::StartupStandalone => make("startup".to_owned()),
             Call::NetworkJoin => make("network".to_owned()),
+            // The configuration that a joined host holds: the account service is its relay.
+            Call::NetworkShow => self.answer(
+                include_str!("fixtures/network_show/account_relay.json").to_owned(),
+            ),
             // The shape of `kr skill status --json`: `drift` lists what no longer matches the
             // record, and a fact `drift-<agent>` gives an agent one gap. `ok` is what the command
             // says: the installation is whole (installed, nothing drifted, every file as it was
@@ -1054,6 +1060,7 @@ fn call_argument_lists_are_fixed() {
         (Call::StartupShow, "host startup --json"),
         (Call::StartupStandalone, "host startup --set standalone"),
         (Call::NetworkJoin, "host network --join"),
+        (Call::NetworkShow, "host network --json"),
         (
             Call::SkillStatus(Agent::ClaudeCode),
             "skill status --agent claude-code --scope user --json",
@@ -1216,7 +1223,7 @@ fn a_skipped_step_changes_nothing() {
             Call::SkillStatus(_) | Call::SkillInstall(_) => step == Step::Agents,
             Call::ProfileStatus | Call::ProfileInstall(_) => step == Step::Terminal,
             Call::Pair => step == Step::Pair,
-            Call::AccountShow | Call::AccountSignIn => step == Step::Account,
+            Call::AccountShow | Call::AccountSignIn | Call::NetworkShow => step == Step::Account,
             Call::Restart => step == Step::Start,
             Call::PowerMains | Call::PowerBattery => step == Step::Power,
             Call::LoginItemStatus | Call::LoginItemInstall => step == Step::Login,
@@ -1332,7 +1339,9 @@ fn each_step_says_what_it_does_before_it_acts() {
                 Call::SkillStatus(_) | Call::SkillInstall(_) => step == Step::Agents,
                 Call::ProfileStatus | Call::ProfileInstall(_) => step == Step::Terminal,
                 Call::Pair => step == Step::Pair,
-                Call::AccountShow | Call::AccountSignIn => step == Step::Account,
+                Call::AccountShow | Call::AccountSignIn | Call::NetworkShow => {
+                    step == Step::Account
+                }
                 Call::Restart => step == Step::Start,
                 Call::PowerMains | Call::PowerBattery => step == Step::Power,
                 Call::LoginItemStatus | Call::LoginItemInstall => step == Step::Login,
@@ -2565,8 +2574,8 @@ fn account_questions(stand: &Stand) -> usize {
 }
 
 /// The sentence that closes a run where the account step did not sign this computer in.
-const AWAY_FROM_HOME: &str =
-    "To use your phone away from your home network, run `kr account sign-in`.";
+const FROM_ANOTHER_NETWORK: &str =
+    "To use your phone from another network, run `kr account sign-in`.";
 
 #[test]
 fn the_account_step_comes_after_the_start_and_right_before_the_pairing() {
@@ -2713,7 +2722,7 @@ fn a_signed_in_computer_without_the_relays_right_is_not_done_and_the_words_say_w
     assert!(restart < sign_in, "{words}");
     assert!(!stand.sign_in_started());
     assert_eq!(account_questions(&stand), 0);
-    // In the wait: a sign-in that ends with the account and without the right is no 'done'.
+    // After the sign-in: a read that finds the account and not the right is no 'done'.
     let stand = Stand::new(Answers::Always(true)).account_says(vec![
         account_document("signed_out"),
         account_document("signed_in_without_the_right"),
@@ -2739,6 +2748,244 @@ fn a_signed_in_computer_without_the_relays_right_is_not_done_and_the_words_say_w
     );
     let words = words_of(&results);
     assert!(words.contains("kr host restart"), "{words}");
+}
+
+/// What `kr host network --json` says of a host whose configuration names no relay, and of one
+/// whose relay is another service.
+const NO_RELAY: &str = include_str!("fixtures/network_show/no_relay.json");
+const ANOTHER_RELAY: &str = include_str!("fixtures/network_show/another_relay.json");
+
+/// The words of an account step that is not done yet and is no failure.
+fn blocked_words(results: &[(Step, Outcome)]) -> String {
+    let account = outcome(results, Step::Account);
+    assert!(
+        matches!(account, Outcome::Blocked(_)) && !account.fails(),
+        "{account:?}"
+    );
+    account.detail().expect("words").to_string()
+}
+
+/// Where each word stands in `words`, in the order asked for: every word is there, and each stands
+/// before the next.
+fn stands_in_order(words: &str, order: &[&str]) -> bool {
+    let places: Vec<Option<usize>> = order.iter().map(|word| words.find(word)).collect();
+    places.iter().all(Option::is_some) && places.windows(2).all(|pair| pair[0] < pair[1])
+}
+
+/// The two reads that can find a computer signed in without the relay's right, each as the
+/// answers the stand-in gives: the first read finds it (a sign-in of an earlier run), and the one
+/// read after the pairing finds it (the sign-in of this run).
+fn without_the_right_at(first: bool) -> Vec<Ran> {
+    if first {
+        vec![account_document("signed_in_without_the_right")]
+    } else {
+        vec![
+            account_document("signed_out"),
+            account_document("signed_in_without_the_right"),
+        ]
+    }
+}
+
+#[test]
+fn the_service_granting_fewer_rights_is_said_only_after_this_runs_sign_in_on_a_host_this_run_started()
+ {
+    let world = World::new();
+    // The sign-in is of an earlier run: the host may have asked before its configuration named the
+    // account service, so it restarts and signs in again, and the words say what follows if that
+    // was done already. The start of this run changes nothing of that.
+    let stand = Stand::new(Answers::Always(true)).account_says(without_the_right_at(true));
+    let results = execute(
+        &world.with_everything(),
+        &asking(),
+        &stand,
+        &mut Record::default(),
+    );
+    assert!(matches!(outcome(&results, Step::Start), Outcome::Done));
+    assert!(!stand.sign_in_started());
+    let words = blocked_words(&results);
+    assert!(
+        stands_in_order(
+            &words,
+            &[
+                "kr host restart",
+                "kr account sign-in",
+                "If you did both since this host's network settings last changed",
+                "the service did not grant this account a relay",
+                "`kr account show` says what it granted",
+            ]
+        ),
+        "{words}"
+    );
+    assert!(!words.contains("granted fewer rights"), "{words}");
+    // This run's sign-in, and a host that was running before this run: it asked with the
+    // configuration of its own start, so the same words stand.
+    let stand = Stand::new(Answers::Always(true))
+        .holding("daemon")
+        .account_says(without_the_right_at(false));
+    let results = execute(
+        &world.with_everything(),
+        &asking(),
+        &stand,
+        &mut Record::default(),
+    );
+    assert!(matches!(
+        outcome(&results, Step::Start),
+        Outcome::AlreadyDone
+    ));
+    assert!(stand.sign_in_started());
+    let words = blocked_words(&results);
+    assert!(
+        stands_in_order(
+            &words,
+            &[
+                "kr host restart",
+                "kr account sign-in",
+                "the service did not grant this account a relay",
+            ]
+        ),
+        "{words}"
+    );
+    assert!(!words.contains("granted fewer rights"), "{words}");
+    // This run's sign-in on a host that this run started: the host asked with the configuration as
+    // it stands, the right is the service's to give, and a restart would change nothing.
+    let stand = Stand::new(Answers::Always(true)).account_says(without_the_right_at(false));
+    let results = execute(
+        &world.with_everything(),
+        &asking(),
+        &stand,
+        &mut Record::default(),
+    );
+    assert!(matches!(outcome(&results, Step::Start), Outcome::Done));
+    assert!(stand.sign_in_started());
+    let words = blocked_words(&results);
+    assert!(
+        stands_in_order(
+            &words,
+            &[
+                "this computer is signed in",
+                "the service granted fewer rights than this host asked for",
+                "`kr account show` says which it granted",
+            ]
+        ),
+        "{words}"
+    );
+    assert!(!words.contains("kr host restart"), "{words}");
+}
+
+#[test]
+fn a_host_whose_configuration_names_no_relay_is_sent_to_join_the_network_first() {
+    let world = World::new();
+    for first in [true, false] {
+        let stand = Stand::new(Answers::Always(true))
+            .replying("kr host network", NO_RELAY)
+            .account_says(without_the_right_at(first));
+        let results = execute(
+            &world.with_everything(),
+            &asking(),
+            &stand,
+            &mut Record::default(),
+        );
+        assert_eq!(stand.sign_in_started(), !first, "first read: {first}");
+        let words = blocked_words(&results);
+        assert!(
+            stands_in_order(
+                &words,
+                &[
+                    "this computer is signed in",
+                    "names no relay",
+                    "kr host network --join",
+                    "kr host restart",
+                    "kr account sign-in",
+                ]
+            ),
+            "first read: {first}: {words}"
+        );
+    }
+}
+
+#[test]
+fn a_host_whose_relay_is_another_service_needs_no_account_and_its_step_is_already_done() {
+    let world = World::new();
+    for first in [true, false] {
+        let stand = Stand::new(Answers::Always(true))
+            .replying("kr host network", ANOTHER_RELAY)
+            .account_says(without_the_right_at(first));
+        let results = execute(
+            &world.with_everything(),
+            &asking(),
+            &stand,
+            &mut Record::default(),
+        );
+        assert_eq!(stand.sign_in_started(), !first, "first read: {first}");
+        assert!(
+            stand
+                .said()
+                .iter()
+                .any(|line| line.contains("this host's relay is another service")),
+            "first read: {first}: {:?}",
+            stand.said()
+        );
+        assert!(account_later(&results).is_none(), "first read: {first}");
+        assert!(
+            matches!(outcome(&results, Step::Account), Outcome::AlreadyDone),
+            "first read: {first}: {:?}",
+            outcome(&results, Step::Account)
+        );
+    }
+}
+
+#[test]
+fn a_network_configuration_that_cannot_be_read_still_says_that_the_computer_is_signed_in() {
+    let world = World::new();
+    for first in [true, false] {
+        let stand = Stand::new(Answers::Always(true))
+            .unreadable("kr host network")
+            .account_says(without_the_right_at(first));
+        let results = execute(
+            &world.with_everything(),
+            &asking(),
+            &stand,
+            &mut Record::default(),
+        );
+        assert_eq!(stand.sign_in_started(), !first, "first read: {first}");
+        let words = blocked_words(&results);
+        assert!(
+            stands_in_order(
+                &words,
+                &[
+                    "this computer is signed in",
+                    "could not read this host's network configuration",
+                    "kr host network",
+                    "kr account show",
+                ]
+            ),
+            "first read: {first}: {words}"
+        );
+        assert!(
+            !words.contains("kr host restart"),
+            "first read: {first}: {words}"
+        );
+    }
+}
+
+#[test]
+fn an_unreadable_network_answer_is_no_relay_that_the_configuration_names() {
+    let world = World::new();
+    let stand = Stand::new(Answers::Always(true))
+        .replying("kr host network", r#"{"ok":true,"network":{}}"#)
+        .account_says(without_the_right_at(true));
+    let results = execute(
+        &world.with_everything(),
+        &asking(),
+        &stand,
+        &mut Record::default(),
+    );
+    let words = blocked_words(&results);
+    assert!(!words.contains("names no relay"), "{words}");
+    assert!(
+        words.contains("could not read this host's network configuration"),
+        "{words}"
+    );
 }
 
 #[test]
@@ -3471,7 +3718,7 @@ fn a_skipped_declined_or_pending_account_step_adds_the_sentence_to_the_closing_w
         let sentence = account_later(&results).map(|line| line.to_string());
         match closes {
             Closes::SignInSentence => {
-                assert_eq!(sentence.as_deref(), Some(AWAY_FROM_HOME), "{name}")
+                assert_eq!(sentence.as_deref(), Some(FROM_ANOTHER_NETWORK), "{name}")
             }
             Closes::Nothing => assert_eq!(sentence, None, "{name}"),
             Closes::FirstFix => {
@@ -3482,7 +3729,7 @@ fn a_skipped_declined_or_pending_account_step_adds_the_sentence_to_the_closing_w
                 );
                 let words = blocked.detail().expect("words").to_string();
                 assert_eq!(sentence.as_deref(), Some(words.as_str()), "{name}");
-                assert_ne!(sentence.as_deref(), Some(AWAY_FROM_HOME), "{name}");
+                assert_ne!(sentence.as_deref(), Some(FROM_ANOTHER_NETWORK), "{name}");
                 own_words.insert(name, words);
             }
         }
@@ -3503,14 +3750,14 @@ fn a_skipped_declined_or_pending_account_step_adds_the_sentence_to_the_closing_w
         match closes {
             Closes::SignInSentence => {
                 assert_eq!(
-                    said_after(AWAY_FROM_HOME),
+                    said_after(FROM_ANOTHER_NETWORK),
                     1,
                     "{name} says it once: {words:?}"
                 );
             }
             Closes::Nothing => {
                 assert!(
-                    !words.iter().any(|line| line == AWAY_FROM_HOME),
+                    !words.iter().any(|line| line == FROM_ANOTHER_NETWORK),
                     "the run {name} says it not: {words:?}"
                 );
             }
@@ -3518,11 +3765,40 @@ fn a_skipped_declined_or_pending_account_step_adds_the_sentence_to_the_closing_w
                 let own = &own_words[name];
                 assert_eq!(said_after(own), 1, "{name} says its own words: {words:?}");
                 assert!(
-                    !words.iter().any(|line| line == AWAY_FROM_HOME),
+                    !words.iter().any(|line| line == FROM_ANOTHER_NETWORK),
                     "the run {name} sends to the sign-in first: {words:?}"
                 );
             }
         }
+    }
+}
+
+/// What a person is told of the phone where no account stands after the read: the sentence is true
+/// for every configuration of the host.
+const WITHOUT_AN_ACCOUNT: &str = "Without an account your phone reaches this computer only over a direct connection, when both are on the same network";
+
+#[test]
+fn the_sentence_on_the_phone_without_an_account_stands_only_where_the_sign_in_ended_with_no_account()
+ {
+    let world = World::new();
+    let ended = ["last-ended", "last-signed-out", "failed-command-then-ended"];
+    for (name, _, plan, stand, edit) in account_runs() {
+        let mut host = world.with_everything();
+        edit(&mut host);
+        let results = execute(&host, &plan, &stand, &mut Record::default());
+        let words = outcome(&results, Step::Account)
+            .detail()
+            .map(ToString::to_string)
+            .unwrap_or_default();
+        assert!(
+            !words.contains("home network") && !words.contains("relay_only"),
+            "{name}: {words}"
+        );
+        assert_eq!(
+            words.contains(WITHOUT_AN_ACCOUNT),
+            ended.contains(&name),
+            "{name}: {words}"
+        );
     }
 }
 
