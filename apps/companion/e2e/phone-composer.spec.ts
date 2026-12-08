@@ -1493,18 +1493,28 @@ interface SizedRow {
   readonly frame: number
   readonly size: number
   readonly standing: boolean
+  /** The reading at 320 ms after the change, before any second try. */
+  readonly early: Omit<Rest, 'standing'> | null
+  /** The last two readings, a moment apart: equal where the composer came to rest. */
   readonly first: Omit<Rest, 'standing'> | null
   readonly second: Omit<Rest, 'standing'> | null
+  /** How many times the second reading was taken: one where the first two readings were equal. */
+  readonly tries: number
 }
+
+/** How long a reading waits for the composer to come to rest after a change: a try every 100 ms, twenty tries in all. */
+const REST_TRIES = 20
 
 /**
  * Takes the text size (the document's font size, in percent) through `sizes` for each frame width in `frames` (0 leaves
- * the width as it is), in the page, and reads the composer twice at each: at 320 ms after the change, twice the time the
- * session takes to settle, and again 100 ms later.
+ * the width as it is), in the page, and reads the composer at each: at 320 ms after the change, twice the time the
+ * session takes to settle, and again 100 ms later. Where the two readings differ the second is taken again every 100 ms
+ * until two in a row are equal, for at most two seconds: the composer comes to rest, and a composer that loops never
+ * does. An engine can follow a change of the text's size some tenths of a second late by itself.
  */
 async function sweepSizes(page: Page, frames: readonly number[], sizes: readonly number[]): Promise<SizedRow[]> {
   return page.evaluate(
-    async ({ frames: widths, sizes: percents }) => {
+    async ({ frames: widths, sizes: percents, tries: most }) => {
       const rest = (ms: number): Promise<void> =>
         new Promise<void>((resolve) => {
           setTimeout(resolve, ms)
@@ -1537,23 +1547,34 @@ async function sweepSizes(page: Page, frames: readonly number[], sizes: readonly
           // Twice the time the session takes to settle after a change (150 ms): the composer fits again once the
           // observers have run and the settle has passed, and a reading before that holds the size before.
           await rest(320)
-          const first = read()
+          const early = read()
+          let first = early
           await rest(100)
-          const second = read()
-          taken.push({ frame, size, standing: document.querySelector('.m-session') !== null, first, second })
-          if (first === null || second === null) return taken
+          let second = read()
+          let tries = 1
+          // The fit can come late (WebKit, at the narrowest frames): the second reading is taken again until it
+          // equals the one before it, at most `most` times; a composer that never rests is read as it stands then.
+          while (first !== null && second !== null && tries < most && JSON.stringify(first) !== JSON.stringify(second)) {
+            first = second
+            await rest(100)
+            second = read()
+            tries += 1
+          }
+          taken.push({ frame, size, standing: document.querySelector('.m-session') !== null, early, first, second, tries })
+          if (first === null || second === null || JSON.stringify(first) !== JSON.stringify(second)) return taken
         }
       }
       document.documentElement.style.fontSize = ''
       return taken
     },
-    { frames, sizes }
+    { frames, sizes, tries: REST_TRIES }
   )
 }
 
 /**
- * What is wrong at the rows, as sentences (at most three, the first rows that go wrong): the page does not stand, the two
- * readings differ, or the field in the short form is lower than its floor. A case asserts that there are none. A label that
+ * What is wrong at the rows, as sentences (at most three, the first rows that go wrong): the page does not stand, the
+ * last two readings differ after the tries (the composer does not come to rest within two seconds), or the field in the
+ * short form is lower than its floor. A case asserts that there are none. A label that
  * differs from the drawn count is not one of them: after a change of the text's size ALONE the fit does not run, and the
  * field's height, the mark's presence and its count can stand as they were until the next input (a named limit of the
  * first tester build: a draft that no longer fits can then be scrolled inside the field with no mark; no loop, no page
@@ -1566,13 +1587,29 @@ function steadyProblems(rows: readonly SizedRow[], what: string, floor: number):
     if (!row.standing || row.first === null || row.second === null) {
       problems.push(`the page does not stand ${at}: ${JSON.stringify(row)}`)
     } else if (JSON.stringify(row.second) !== JSON.stringify(row.first)) {
-      problems.push(`the composer does not rest ${at}: ${JSON.stringify([row.first, row.second])}`)
+      problems.push(`the composer does not rest ${at} after ${String(row.tries)} tries: ${JSON.stringify([row.first, row.second])}`)
     } else if (row.second.form === 'line' && (row.second.field ?? floor) < floor) {
       problems.push(`the field is lower than its floor of ${String(floor)} px ${at}: ${JSON.stringify(row.second)}`)
     }
     if (problems.length >= 3 || !row.standing) break
   }
   return problems
+}
+
+/**
+ * Prints each size at which the composer needed more than one try to come to rest, one line each, at most forty for a
+ * case: the label and the drawn count are those of the reading at 320 ms, so a run shows how late the fit came.
+ */
+function printLate(rows: readonly SizedRow[], what: string): void {
+  let printed = 0
+  for (const row of rows) {
+    if (row.tries <= 1) continue
+    printed += 1
+    if (printed > 40) break
+    console.log(
+      `LATE-FIT ${test.info().project.name}, ${what}: frame ${String(row.frame)} px, size ${String(row.size)}%, tries ${String(row.tries)}, label ${(row.early?.label ?? '').replace(/\D+/g, '')}, drawn ${String(row.early?.drawn ?? '')}`
+    )
+  }
 }
 
 /** Prints each reading whose label differs from the drawn count, one line each, at most twelve for a case. */
@@ -1702,6 +1739,7 @@ test(`a draft of two lines at the edge of the field's least height keeps its mar
   await keyboard(page, phone.keyboard)
   const sizes = Array.from({ length: 161 }, (_, index) => 60 + index / 2)
   const rows = await sweepSizes(page, [0], sizes)
+  printLate(rows, 'two lines')
   expect(
     steadyProblems(rows, 'with two lines', phone.target + 2),
     'the page stands, the composer rests and the field keeps its floor at every size of the text'
@@ -1787,7 +1825,9 @@ test(`the keyboard closed and raised at each width of the edge leaves the compos
 // of the text's size ALONE the fit does not run, and the field's height, the mark's presence and its count can stand as
 // they were until the next input (a named limit of the first tester build: a draft that no longer fits can then be
 // scrolled inside the field with no mark; no loop, no page error, no control out of reach); each stale count is printed
-// under STALE-LABEL. At the end one letter is typed and taken away, the settle is waited, and the mark then stands with
+// under STALE-LABEL. In WebKit the count can follow a change of the text's size some tenths of a second late by itself:
+// the composer is read again every 100 ms until two readings in a row are equal, for at most two seconds, and a composer
+// that never rests fails; each size that needed more tries is printed under LATE-FIT. At the end one letter is typed and taken away, the settle is waited, and the mark then stands with
 // the count of lines that the field draws.
 test(`a change of the text size on a standing draft at the edge leaves the composer at rest, on ${PHONES[1].label}`, async ({ page }) => {
   test.setTimeout(240_000)
@@ -1802,6 +1842,7 @@ test(`a change of the text size on a standing draft at the edge leaves the compo
   await expectWideTwo(page)
   const up = Array.from({ length: 21 }, (_, index) => 90 + index * 2)
   const rows = await sweepSizes(page, [130, 150, 170], [...up, ...up.slice(0, -1).reverse()])
+  printLate(rows, 'text size')
   expect(
     steadyProblems(rows, 'on a standing draft', phone.target + 2),
     'the page stands, the composer rests and the field keeps its floor at every size and width'
