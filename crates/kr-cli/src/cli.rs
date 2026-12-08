@@ -18,8 +18,8 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
     bin_name = "kr",
     version,
     about = "KalaReach: persistent terminal sessions",
-    after_help = "`kr` alone, with standard input, output and error at a terminal, starts a session \
-                  without options.\n`kr new` starts one and takes the options.",
+    after_help = "`kr` alone starts a session without options, at a terminal and outside a \
+                  session.\n`kr new` starts one and takes the options.",
     disable_help_subcommand = true
 )]
 pub struct Cli {
