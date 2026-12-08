@@ -7,15 +7,25 @@
 /* ---- The notices ----------------------------------------------------------------------------- */
 
 /*
- * At most one notice shows, in one line; the control beside it shows the rest, each in full. A notice
- * that is not shown is only out of sight: it is still in the page and its words were announced. The
- * stack marks each notice after the first that has something to show.
+ * The notice of lost contact stands first, across the whole stack and in full, outside the fold.
+ * Under it at most one notice shows, in one line; the control beside it shows the rest, each in
+ * full. A notice that is not shown is only out of sight: it is still in the page and its words were
+ * announced. The stack marks each notice after the first that has something to show.
  */
 .ms-banners {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: start;
   column-gap: var(--gap-2);
+}
+
+.ms-banners-lead {
+  grid-column: 1 / -1;
+  min-inline-size: 0;
+}
+
+.ms-banners[data-listed] .ms-banners-lead {
+  margin-block-end: var(--gap-1);
 }
 
 .ms-banners-list {
@@ -359,6 +369,24 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.ms-thin-link {
+  inline-size: 100%;
+  min-block-size: var(--target);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  line-height: var(--target);
+  text-align: start;
+}
+
+.ms-thin-link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  border-radius: var(--radius-control, 12px);
 }
 
 /* Empty, the line takes no room and stays in the accessibility tree, so its words are announced when they come. */

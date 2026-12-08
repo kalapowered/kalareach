@@ -1,13 +1,19 @@
 /**
- * The notices above a session, at most one at a time and one line each.
+ * The notices above a session.
  *
- * Each child is a notice of its own, or a region that is empty until it has something to say. The
- * first notice that has something to say shows, in one line; a tap on the control beside it shows
- * the rest, each in full. A notice that is not shown is out of sight and not removed: its words
- * were announced as they arrived, and its actions are there as soon as the stack is opened.
+ * The notice that the phone is out of contact stands first and whole, outside the fold: it is never
+ * behind the control that shows the rest. Under it, at most one notice shows at a time and in one
+ * line; a tap on the control beside it shows the rest, each in full.
+ *
+ * Each child is a notice of its own, or a region that is empty until it has something to say. A
+ * notice that is not shown is out of sight and not removed. The stack keeps one live region, in the
+ * page whatever it shows, that says each notice once as it arrives, the ones the fold hides too, and
+ * its actions are there as soon as the stack is opened.
  */
 
 import { useEffect, useRef, useState, type ReactNode } from 'react'
+
+import { AnnouncementScope } from '../../components/announcements'
 
 /** Whether a notice has anything to show: words, or a control. A region that is only read out shows nothing. */
 function hasSomething(element: Element): boolean {
@@ -15,10 +21,18 @@ function hasSomething(element: Element): boolean {
   return (element.textContent ?? '').trim().length > 0 || element.querySelector('button') !== null
 }
 
-export function BannerStack({ children }: { readonly children: ReactNode }): ReactNode {
+export function BannerStack({
+  lead,
+  children
+}: {
+  /** The notice of lost contact, when there is one: it stands first, whole. */
+  readonly lead?: ReactNode
+  readonly children: ReactNode
+}): ReactNode {
   const list = useRef<HTMLDivElement | null>(null)
   const [count, setCount] = useState(0)
   const [open, setOpen] = useState(false)
+  const standing = lead !== undefined && lead !== null && lead !== false
 
   // The children read their own state and may draw nothing or something at any commit, so the stack
   // marks what is in the page after each commit and as the page changes under it.
@@ -44,10 +58,18 @@ export function BannerStack({ children }: { readonly children: ReactNode }): Rea
 
   const words = open ? 'Less' : count > 1 ? `${count - 1} more` : 'Details'
   return (
-    <div className="ms-banners" data-open={open ? '' : undefined} data-count={count}>
-      <div className="ms-banners-list" ref={list}>
-        {children}
-      </div>
+    <div
+      className="ms-banners"
+      data-open={open ? '' : undefined}
+      data-count={count + (standing ? 1 : 0)}
+      data-listed={count > 0 ? '' : undefined}
+    >
+      <AnnouncementScope>
+        {standing ? <div className="ms-banners-lead">{lead}</div> : null}
+        <div className="ms-banners-list" ref={list}>
+          {children}
+        </div>
+      </AnnouncementScope>
       {count > 0 ? (
         <button
           type="button"
