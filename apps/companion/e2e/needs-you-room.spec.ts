@@ -142,15 +142,10 @@ const theSetOf = (page: Page) => ({
   'the sentence': page.getByTestId('approval-authority')
 })
 
-/** Whether a finger at the centre of the element finds it, by the page's own reading of the room (not the press's). */
-async function fingerFinds(page: Page, element: Locator): Promise<boolean> {
-  await defineSeenRoom(page)
-  return element.evaluate((node) => (window as unknown as { seen: SeenRoom }).seen.found(node))
-}
-
 /**
  * Presses the allowing answer of the pair, in the form that the sheet has at the size of the case, and asserts what
- * made the press: a pointer, unless the case says that the answer lies where no finger finds it (see `fingerFinds`).
+ * made the press: a pointer, unless the case names that the answer lies out of view, where the press is an
+ * activation with no pointer, as an assistive technology makes it.
  */
 const pressAllow = (page: Page, form: Form, by: 'a pointer' | 'no pointer' = 'a pointer') =>
   pressIn(page, allowingAnswer(page), form, by)
@@ -185,7 +180,16 @@ for (const size of [
   { width: 320, height: 568 },
   { width: 844, height: 390 }
 ]) {
-  for (const where of ['start', 'middle', 'end'] as const) {
+  // At these sizes and this text the block is the last part of the scroll ('scrolls'), and it is taller than the room
+  // (the first line lies hundreds of pixels beyond it): at the sheet's start the allowing answer lies out of view, so
+  // no finger finds it and the press is an activation with no pointer; at its end it lies in view and a pointer
+  // presses it. At the middle the way is the case's own reading of the room (`whole`, not the press's): a whole
+  // answer is found by a finger, and an answer that the scroll cuts has its centre out of view.
+  for (const { where, by } of [
+    { where: 'start', by: 'no pointer' },
+    { where: 'middle', by: null },
+    { where: 'end', by: 'a pointer' }
+  ] as const) {
     test(`a paired approval at ${String(size.width)} by ${String(size.height)} at the largest text, the sheet scrolled to its ${where}: nothing is sent while the set is cut, and a press after it is brought into view sends one`, async ({
       page
     }) => {
@@ -196,10 +200,7 @@ for (const size of [
       await page.waitForTimeout(AFTER_THE_TIME)
       const before = await whole(page)
       const complete = before.allow && before.refuse && before.sentence
-      // At these sizes and this text the block is the last part of the scroll ('scrolls'); a finger finds the
-      // allowing answer where the scroll leaves it in view, and where it lies out of view the press is an
-      // activation with no pointer, as an assistive technology makes it.
-      await pressAllow(page, 'scrolls', (await fingerFinds(page, allowingAnswer(page))) ? 'a pointer' : 'no pointer')
+      await pressAllow(page, 'scrolls', by ?? (before.allow ? 'a pointer' : 'no pointer'))
       if (complete) {
         await expect.poll(() => sent(page), { message: 'a press with the whole set in view sends one' }).toBe(1)
         return
@@ -309,9 +310,9 @@ for (const size of [
       await page.waitForTimeout(AFTER_THE_TIME)
       const before = await whole(page)
       // The keyboard leaves a room of 175 or 190 px at these sizes: the block is the last part of the scroll
-      // ('scrolls'). A pointer presses Send answer where a finger finds it; else the press is an activation.
-      const send = page.getByTestId('question-send')
-      await pressIn(page, send, 'scrolls', (await fingerFinds(page, send)) ? 'a pointer' : 'no pointer')
+      // ('scrolls'). The way of the press is the case's own reading of the room (`whole`, not the press's): a
+      // pointer presses Send answer where it lies whole in the room, else the press is an activation with no pointer.
+      await pressIn(page, page.getByTestId('question-send'), 'scrolls', before.send ? 'a pointer' : 'no pointer')
       if (before.send) {
         await expect(refusedLine(page), 'a press with the answer whole is not refused').toHaveCount(0)
         return
