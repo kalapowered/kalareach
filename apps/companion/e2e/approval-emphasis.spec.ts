@@ -236,7 +236,14 @@ function expectThePair(shown: Measured, when: string): void {
   expect(strong.size, say('the two labels of the pair have one size')).toBe(refuse.size)
   for (const each of shown.answers) {
     expect(each.size, say(`${each.id} is no larger than the pair`)).toBeLessThanOrEqual(strong.size + 0.01)
-    expect(strong.bottom, say('the allowing answer is the last of the answers')).toBeGreaterThanOrEqual(each.bottom - 0.5)
+  }
+  // The allowing answer is the last of the answers as they stand in the document (the id check above)
+  // and the lowest of those in view: an answer of the rows that has scrolled out of view lies, as
+  // boxes go, below the pair, behind the rows' edge, where nothing shows it.
+  for (const each of shown.answers.filter((one) => one.stands === 'pair' || one.inRows)) {
+    expect(strong.bottom, say('the allowing answer is the last of the answers in view')).toBeGreaterThanOrEqual(
+      each.bottom - 0.5
+    )
   }
 
   // The answers of the rows that are in view are found by a finger as well.
