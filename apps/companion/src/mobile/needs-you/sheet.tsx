@@ -28,6 +28,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 
 import { Button, Sheet } from '../../components/ui'
+import { prefersReducedMotion } from '../../motion'
 import { ApprovalRequests } from '../../views/Approvals'
 import { QuestionRequests } from '../../views/Questions'
 import { chooseEmphasis } from '../approval-emphasis/choose'
@@ -218,6 +219,77 @@ function useDeclaredRoom(host: RefObject<HTMLElement | null>, decide: (style: CS
   return decided
 }
 
+/**
+ * How many times the sheet's own motion has ended with the sheet at rest over the screen: its arrival,
+ * and again each arrival after a reopen, and each return to rest after a drag. The motion is the
+ * sheet's (`data-presentation` on its element reads `here` once it has come to rest). With reduced
+ * motion nothing moves by itself, and the first drawing is the arrival: no end is counted.
+ */
+function useMotionEnds(host: RefObject<HTMLElement | null>): number {
+  const [ends, setEnds] = useState(0)
+  useEffect(() => {
+    const sheet = host.current?.closest<HTMLElement>('.sheet') ?? null
+    if (sheet === null || prefersReducedMotion()) return
+    const watch = new MutationObserver(() => {
+      if (sheet.getAttribute('data-presentation') === 'here') setEnds((count) => count + 1)
+    })
+    watch.observe(sheet, { attributes: true, attributeFilter: ['data-presentation'] })
+    return () => {
+      watch.disconnect()
+    }
+  }, [host])
+  return ends
+}
+
+/**
+ * How many times the room that a person sees has changed: a turn of the phone and a change of the
+ * window's or the visual viewport's size, which the keyboard's coming and going also makes.
+ */
+function useRoomChanges(): number {
+  const [changes, setChanges] = useState(0)
+  useEffect(() => {
+    const changed = () => {
+      setChanges((count) => count + 1)
+    }
+    window.addEventListener('resize', changed)
+    window.addEventListener('orientationchange', changed)
+    window.visualViewport?.addEventListener('resize', changed)
+    return () => {
+      window.removeEventListener('resize', changed)
+      window.removeEventListener('orientationchange', changed)
+      window.visualViewport?.removeEventListener('resize', changed)
+    }
+  }, [])
+  return changes
+}
+
+/** The document's font size as it resolves now. */
+function documentTextSize(): string {
+  return getComputedStyle(document.documentElement).fontSize
+}
+
+/**
+ * The size of the page's text, as the document's own font size says it: the system's scale is written
+ * to the document's style and the browser's own setting moves the size it resolves to, and the window
+ * is resized by a browser zoom.
+ */
+function useTextSize(): string {
+  const [size, setSize] = useState(documentTextSize)
+  useEffect(() => {
+    const changed = () => {
+      setSize(documentTextSize())
+    }
+    const watch = new MutationObserver(changed)
+    watch.observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'class'] })
+    window.addEventListener('resize', changed)
+    return () => {
+      watch.disconnect()
+      window.removeEventListener('resize', changed)
+    }
+  }, [])
+  return size
+}
+
 /** The sheet for one waiting item, shut while there is none. */
 export function AnswerSheet({
   facts,
@@ -247,6 +319,16 @@ export function AnswerSheet({
   const shown = facts ?? last
   const sessionId = shown?.entry.row.item.session_id ?? null
   const key = shown === null ? null : keyOf(shown)
+
+  // How many times the sheet has been opened. A reopen while the sheet is still leaving keeps the same
+  // request and the same answers, so it has to be counted here: the clock of the answers never carries
+  // over from the opening before.
+  const [opens, setOpens] = useState(facts === null ? 0 : 1)
+  const [wasOpen, setWasOpen] = useState(facts !== null)
+  if ((facts !== null) !== wasOpen) {
+    setWasOpen(facts !== null)
+    if (facts !== null) setOpens(opens + 1)
+  }
 
   // An answer kept on this device holds its question's lock only while the copy is kept.
   useKeptAnswerLocks(book)
@@ -344,6 +426,7 @@ export function AnswerSheet({
             // One request at a time, and none carried over from the item before it.
             key={key}
             facts={shown}
+            opens={opens}
             sessionId={sessionId}
             itemKey={key}
             computer={shown.computerKey}
@@ -365,6 +448,7 @@ export function AnswerSheet({
 /** The body of the sheet: the request it holds, and what stands in for it when it has ended. */
 function Request({
   facts,
+  opens,
   sessionId,
   itemKey,
   computer,
@@ -378,6 +462,8 @@ function Request({
   onOpenTerminal
 }: {
   readonly facts: CardFacts
+  /** How many times the sheet has been opened. */
+  readonly opens: number
   readonly sessionId: string
   readonly itemKey: string
   /** The computer the request is from, as its locks name it. */
@@ -406,7 +492,8 @@ function Request({
   const headingNext = useRef(false)
   // The sheet has two forms. The short one has two causes: the keyboard, which is an explicit state of
   // a question's sheet and never of an approval's, and a room too low for the ordinary form.
-  const keyboardUp = useKeyboardUp() && !asksApproval
+  const keyboard = useKeyboardUp()
+  const keyboardUp = keyboard && !asksApproval
   const roomShort = useDeclaredRoom(body, roomIsShort)
   const short = keyboardUp || roomShort
   // Above a keyboard the foot gives up part of its lower padding where the room is too low for the
@@ -414,12 +501,31 @@ function Request({
   // paddings and the room's measure.
   const roomTight = useDeclaredRoom(body, roomIsTight)
   const tight = keyboardUp && roomTight
-  // The answers of the foot take a press only after they have stood still: from the open, from each
-  // request that is drawn (see `stood`), and from each change of the sheet's form.
-  const { settled, takes, restart } = useSettling()
-  useLayoutEffect(() => {
-    restart()
-  }, [held, short, tight, restart])
+  // What the answers say of themselves (see `AnswersStood`): whether any are drawn, and their shape.
+  const [answersAre, setAnswersAre] = useState<{ readonly present: boolean; readonly shape: string }>({
+    present: false,
+    shape: ''
+  })
+  const shown = useCallback((shape: string | null) => {
+    setAnswersAre((was) => (shape === null ? { present: false, shape: was.shape } : { present: true, shape }))
+  }, [])
+  // The answers of the foot take a press only after they have stood still, for `ANSWERS_SETTLE_MS`
+  // from the last of these. THE ONE LIST of what starts that time again, nine causes, each on a line
+  // of its own; a press that began before the last of them answers nothing.
+  const motionEnds = useMotionEnds(body)
+  const roomChanges = useRoomChanges()
+  const textSize = useTextSize()
+  const { settled, takes } = useSettling([
+    motionEnds, // (a) the sheet's opening motion has ended (with reduced motion: the first drawing)
+    held, // (b) a new request is under the sheet
+    answersAre.present, // (c) answers are back after they were away (a failed read, "Try again")
+    tight ? 'tight' : short ? 'short' : 'ordinary', // (d) the sheet's form has changed
+    keyboard, // (e) a keyboard has come or gone, whatever the form
+    roomChanges, // (f) the room that a person sees has changed (a turn, the visual viewport's size)
+    opens, // (g) the sheet has been opened again, also while it was leaving
+    answersAre.shape, // (h) the same request's answers have a new shape
+    textSize // (i) the size of the text has changed
+  ])
   // In the short form the foot is the one scroller and the answer that commits stands last in it: where
   // such an answer stands, the foot is at its end when the answers are drawn or the form changes, so the
   // sentence and the answer are in view together and the other answers are reached by scrolling up.
@@ -432,11 +538,9 @@ function Request({
     }
     foot.scrollTop = foot.scrollHeight
   }, [short])
-  // Said by the answers each time they are drawn (and again when this changes with the form).
-  const stood = useCallback(() => {
-    restart()
+  useLayoutEffect(() => {
     reachCommit()
-  }, [restart, reachCommit])
+  }, [answersAre, reachCommit])
 
   // While a field of the request has the focus, the line that holds the caret is kept inside the
   // body's visible box: at the focus, at each change of the field, and whenever the body's size
@@ -559,7 +663,7 @@ function Request({
     lead,
     pair,
     takes,
-    stood,
+    shown,
     // The approval draws the answers as this says: one strong answer where the reviewed table names
     // it, every other answer quiet, and every answer alike where it does not.
     emphasis: chooseEmphasis

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 
 /**
  * How long the answers of the sheet's foot stand still before they take a press, in milliseconds.
@@ -10,39 +10,44 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 export const ANSWERS_SETTLE_MS = 500
 
 /**
- * The clock of the answers of one sheet. They settle `ANSWERS_SETTLE_MS` after the clock is started
- * or restarted, and a press counts only if it began after that moment (`began`, on the clock that
- * `CommitButton` reads: the time of the pointer's press, of the key's going down, or of a click that
- * no press led to), so a press that began before it answers nothing, whatever the pointer then does.
- * `settled` says where the clock stands, for what is drawn and for what waits on it.
+ * The clock of the answers of one sheet. They settle `ANSWERS_SETTLE_MS` after the clock is started,
+ * and a press counts only if it began after that moment (`began`, on the clock that `CommitButton`
+ * reads: the browser's own stamp of the pointer's press, of the key's going down, or of a click that
+ * no press led to), so a press that began before it answers nothing, whatever the pointer then does
+ * and however late the page got to the press. `settled` says where the clock stands, for what is
+ * drawn and for what waits on it.
+ *
+ * The clock starts at the first drawing and again at each change of `causes`: the one list, kept by
+ * the caller, of everything that moves an answer under a finger or gives the person a new thing to
+ * read. Its entries are compared as the text they make, so each is a boolean, a number or a string.
  */
-export function useSettling(): {
+export function useSettling(causes: readonly (boolean | number | string | null)[]): {
   readonly settled: boolean
   readonly takes: (began: number) => boolean
-  readonly restart: () => void
 } {
+  const key = JSON.stringify(causes)
   const [settled, setSettled] = useState(false)
+  // A change of the list takes the answers off 'settled' in the render that sees it, so nothing is
+  // drawn as standing still for a moment under a new cause.
+  const [seen, setSeen] = useState(key)
+  if (seen !== key) {
+    setSeen(key)
+    setSettled(false)
+  }
   // The moment from which a press counts; null while the answers have not stood still.
   const from = useRef<number | null>(null)
-  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
 
-  const restart = useCallback(() => {
+  useLayoutEffect(() => {
     from.current = null
-    setSettled(false)
-    clearTimeout(timer.current)
-    timer.current = setTimeout(() => {
+    const timer = setTimeout(() => {
       from.current = performance.now()
       setSettled(true)
     }, ANSWERS_SETTLE_MS)
-  }, [])
-
-  useEffect(
-    () => () => {
-      clearTimeout(timer.current)
-    },
-    []
-  )
+    return () => {
+      clearTimeout(timer)
+    }
+  }, [key])
 
   const takes = useCallback((began: number) => from.current !== null && began >= from.current, [])
-  return { settled, takes, restart }
+  return { settled, takes }
 }

@@ -467,7 +467,7 @@ export function QuestionRequests({
             role={pin === undefined ? undefined : 'group'}
             aria-labelledby={headingId}
           >
-            {pin === undefined ? null : <AnswersStood onStood={pin.stood} />}
+            {pin === undefined ? null : <AnswersStood shape="send" onShown={pin.shown} />}
             <CommitButton
               data-testid="question-send"
               tone={pin === undefined ? 'default' : 'primary'}

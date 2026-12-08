@@ -39,7 +39,7 @@ function WithoutFoot({ children }: { readonly children: (pin: PinnedRequest) => 
     foot: null,
     // A parent that makes no foot keeps no clock: every press counts.
     takes: () => true,
-    stood: () => undefined
+    shown: () => undefined
   }
   return <>{children(pin)}</>
 }

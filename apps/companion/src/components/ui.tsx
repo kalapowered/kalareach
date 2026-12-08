@@ -116,6 +116,17 @@ export function CloseGlyph(): ReactNode {
 }
 
 /**
+ * When an event began, on the clock that `performance.now()` reads. An event's stamp is a time on that
+ * clock, from the page's time origin, and is earlier than the moment a handler runs by the time the
+ * event waited. A stamp that is not on it (none, zero, or later than now, as a page's own synthetic
+ * events and some test pages give) is not used: the event began now.
+ */
+function beganAt(stamp: number): number {
+  const now = performance.now()
+  return Number.isFinite(stamp) && stamp > 0 && stamp <= now ? stamp : now
+}
+
+/**
  * A control that commits only on a deliberate, completed action.
  *
  * Approving a command is the one place in this product where a mistaken press has a consequence
@@ -138,8 +149,10 @@ export function CloseGlyph(): ReactNode {
  * do: a deliberate action, so it commits, once. Nothing is remembered from one event for another,
  * so no decision waits on a click that never comes, as after a key or a touch that slid away.
  *
- * The commit is given the time its press began, on a clock that never steps back; a click that counts no
- * press begins when it comes.
+ * The commit is given the time its press began, on the clock that `performance.now()` reads and that
+ * never steps back: the event's own stamp, which the browser takes where the event arrives, so a page
+ * whose main thread was busy and ran the handler late still dates the press where it began. A click
+ * that counts no press begins at its own stamp.
  */
 export function CommitButton({
   onCommit,
@@ -185,7 +198,7 @@ export function CommitButton({
         if (disabled || event.button !== 0 || pointer.current !== null) return
         event.currentTarget.setPointerCapture(event.pointerId)
         pointer.current = event.pointerId
-        pointerBegan.current = performance.now()
+        pointerBegan.current = beganAt(event.timeStamp)
         setPressed(true)
       }}
       onPointerMove={(event) => {
@@ -211,7 +224,7 @@ export function CommitButton({
           event.preventDefault()
           if (event.repeat) return
           key.current = event.key
-          keyBegan.current = performance.now()
+          keyBegan.current = beganAt(event.timeStamp)
           setPressed(true)
         }
       }}
@@ -226,7 +239,7 @@ export function CommitButton({
         // This control holds a pointer's capture, so the browser sends it the click after the
         // release wherever the release happened. That click counts the press, which has decided.
         if (event.detail > 0 || disabled) return
-        onCommit(performance.now())
+        onCommit(beganAt(event.timeStamp))
       }}
       {...rest}
     >
