@@ -19,6 +19,7 @@ import type { Question } from '@kalareach/protocol'
 
 import { TechnicalWord } from '../components/TechnicalWord'
 import { Banner, Button, CommitButton } from '../components/ui'
+import { AnswersStood } from './AnswersStood'
 import { AGENT_READ_CADENCE_MS } from '../app/agent'
 import { readOnCadence } from '../app/cadence'
 import { useLastKnownRights } from '../app/rights'
@@ -466,11 +467,14 @@ export function QuestionRequests({
             role={pin === undefined ? undefined : 'group'}
             aria-labelledby={headingId}
           >
+            {pin === undefined ? null : <AnswersStood onStood={pin.stood} />}
             <CommitButton
               data-testid="question-send"
               tone={pin === undefined ? 'default' : 'primary'}
               disabled={!('answer' in made) || busy || blocked !== null}
-              onCommit={() => {
+              onCommit={(began) => {
+                // On the phone a press counts only if the answer had stood still when it began.
+                if (pin?.takes(began) === false) return
                 send(question)
               }}
             >
