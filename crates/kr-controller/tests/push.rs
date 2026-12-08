@@ -1210,10 +1210,15 @@ fn each_of_an_owners_phones_has_the_limits_of_its_own_at_the_dispatch() {
     let waits = u64::try_from(limit).expect("a small limit") + 1;
     let environment = environment();
     let first = push_destination(&environment, true);
-    let second = DestinationRecord {
+    // An installation belongs to one destination, so the second phone has its own.
+    let mut second = DestinationRecord {
         id: DestinationId::new("tablet").expect("an identifier"),
         ..push_destination(&environment, true)
     };
+    if let Destination::Push(push) = &mut second.destination {
+        push.installation_id = InstallationId::new(uuid(20));
+        push.sender_record_id = PushSenderRecordId::new(uuid(30));
+    }
     for phone in [&first, &second] {
         environment.module.configure(phone).expect("a destination");
     }
