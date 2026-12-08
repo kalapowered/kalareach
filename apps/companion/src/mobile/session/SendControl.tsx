@@ -6,11 +6,19 @@
  * waiting to be sent. Stop takes Send's place while the field is empty, and is drawn only while the
  * host says the agent works: the caller passes it as `null` otherwise, and nothing here draws a
  * control for an action it was not given.
+ *
+ * A press meant for Send must never reach Stop. Stop is a new control when it takes the slot, it
+ * does nothing for a quiet time, and it ignores the click of a press that was already down when it
+ * arrived. Send needs no such guard in the other direction: Stop stands in the slot only while the
+ * field is empty, and Send with an empty field is off.
  */
 
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 
 import { useLongPress } from './long-press'
+
+/** How long Stop is drawn but takes no press after it takes Send's place, in milliseconds. */
+export const STOP_QUIET_MS = 600
 
 /** One action of the composer, as the caller decides it. */
 export interface SendAction {
@@ -28,6 +36,94 @@ const WHAT: Readonly<Record<'steer' | 'queue' | 'stop', string>> = {
   stop: 'End the running turn now'
 }
 
+/** The pointers that are down on the page now, kept from the document's own events. */
+function usePointersDown(): { readonly current: ReadonlySet<number> } {
+  const down = useRef(new Set<number>())
+  useEffect(() => {
+    const set = down.current
+    const press = (event: PointerEvent) => {
+      set.add(event.pointerId)
+    }
+    const end = (event: PointerEvent) => {
+      set.delete(event.pointerId)
+    }
+    document.addEventListener('pointerdown', press, true)
+    document.addEventListener('pointerup', end, true)
+    document.addEventListener('pointercancel', end, true)
+    return () => {
+      document.removeEventListener('pointerdown', press, true)
+      document.removeEventListener('pointerup', end, true)
+      document.removeEventListener('pointercancel', end, true)
+      set.clear()
+    }
+  }, [])
+  return down
+}
+
+/**
+ * Stop in the slot. It is drawn at once and says that it is off for `STOP_QUIET_MS`, so a second tap
+ * of a double tap, or a second key press, meant for Send does nothing. A press that was already
+ * down when Stop arrived is not a press on Stop: the click that it makes is ignored.
+ */
+function StopButton({
+  stop,
+  target,
+  pointers
+}: {
+  readonly stop: SendAction
+  readonly target: number
+  readonly pointers: { readonly current: ReadonlySet<number> }
+}): ReactNode {
+  const [armed, setArmed] = useState(false)
+  const carried = useRef(false)
+  useLayoutEffect(() => {
+    carried.current = pointers.current.size > 0
+  }, [pointers])
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setArmed(true)
+    }, STOP_QUIET_MS)
+    // The mark ends with the press that it belongs to: its cancel and the click after its release,
+    // or the next press or key.
+    const end = () => {
+      carried.current = false
+    }
+    document.addEventListener('pointerdown', end, true)
+    document.addEventListener('pointercancel', end, true)
+    document.addEventListener('keydown', end, true)
+    document.addEventListener('click', end)
+    return () => {
+      clearTimeout(timer)
+      document.removeEventListener('pointerdown', end, true)
+      document.removeEventListener('pointercancel', end, true)
+      document.removeEventListener('keydown', end, true)
+      document.removeEventListener('click', end)
+    }
+  }, [])
+  return (
+    <button
+      type="button"
+      id={stop.id}
+      className="btn ms-stop"
+      title="Interrupt the current turn"
+      data-testid={stop.testId}
+      disabled={stop.disabled}
+      aria-disabled={armed ? undefined : true}
+      style={{ minBlockSize: target, minInlineSize: target }}
+      onClick={() => {
+        if (carried.current) {
+          carried.current = false
+          return
+        }
+        if (!armed) return
+        stop.run()
+      }}
+    >
+      Stop
+    </button>
+  )
+}
+
 export function SendControl({
   sendId,
   describedBy,
@@ -37,7 +133,8 @@ export function SendControl({
   steer,
   queue,
   stop,
-  target
+  target,
+  focusField
 }: {
   readonly sendId: string
   readonly describedBy: string | undefined
@@ -50,15 +147,31 @@ export function SendControl({
   /** Present only while the host says that the agent works. */
   readonly stop: SendAction | null
   readonly target: number
+  /** Puts the focus on the draft field. */
+  readonly focusField: () => void
 }): ReactNode {
   const [open, setOpen] = useState(false)
   const panelId = useId()
   const root = useRef<HTMLDivElement | null>(null)
   const toggle = useRef<HTMLButtonElement | null>(null)
+  const pointers = usePointersDown()
 
   // While the field is empty, Stop is the one control of the slot. Otherwise Stop is one more item
   // of the panel, so every action stays reachable whatever the field holds.
   const stopInSlot = stop !== null && fieldEmpty
+
+  // When Stop takes the slot from under the focus, the focus goes to the field: the next key press
+  // types, and does not land on Stop.
+  const held = useRef(false)
+  const toField = useRef(focusField)
+  useEffect(() => {
+    toField.current = focusField
+  })
+  useLayoutEffect(() => {
+    const at = document.activeElement
+    if (stopInSlot && held.current && (at === null || at === document.body)) toField.current()
+    held.current = false
+  }, [stopInSlot])
   const items: readonly (readonly [keyof typeof WHAT, string, SendAction])[] = [
     ...(steer === null ? [] : [['steer', 'Steer', steer] as const]),
     ...(queue === null ? [] : [['queue', 'Queue', queue] as const]),
@@ -86,6 +199,14 @@ export function SendControl({
     <div
       className="ms-send"
       ref={root}
+      onFocus={() => {
+        held.current = true
+      }}
+      onBlur={(event) => {
+        // A focus that leaves for nowhere (a control that went) keeps the mark; one that moves to
+        // another control ends it.
+        if (event.relatedTarget !== null) held.current = false
+      }}
       onKeyDown={(event) => {
         if (event.key === 'Escape' && panelShown) {
           event.stopPropagation()
@@ -95,20 +216,10 @@ export function SendControl({
       }}
     >
       {stopInSlot ? (
-        <button
-          type="button"
-          id={stop.id}
-          className="btn ms-stop"
-          title="Interrupt the current turn"
-          data-testid={stop.testId}
-          disabled={stop.disabled}
-          style={{ minBlockSize: target, minInlineSize: target }}
-          onClick={stop.run}
-        >
-          Stop
-        </button>
+        <StopButton key="stop" stop={stop} target={target} pointers={pointers} />
       ) : (
         <button
+          key="send"
           type="button"
           id={sendId}
           className="btn btn-primary ms-send-button"

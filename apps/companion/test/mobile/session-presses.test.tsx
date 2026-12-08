@@ -1,0 +1,224 @@
+/**
+ * The phone's composer presses: Stop never takes a press that was meant for Send, a long press
+ * owns its whole press, and a panel never comes back by itself or crosses a session (KR-REQ-13.12).
+ *
+ * The cases that need a moment to pass fake `setTimeout` and `clearTimeout` only, and move them by
+ * hand: nothing here waits on the clock. A case under fake timers uses `fireEvent` and these
+ * helpers, never `waitFor` or the user-event library, which wait on a timer of their own.
+ */
+
+import { type ReactNode } from 'react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+
+import { AppProvider } from '../../src/app/state'
+import { fakeHost } from '../../src/host/fake'
+import { STOP_QUIET_MS } from '../../src/mobile/session/SendControl'
+import { MobileSession } from '../../src/mobile/views/MobileSession'
+import { useLifecycle } from '../../src/mobile/useLifecycle'
+
+const SESSION_MAIN = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
+
+type Host = ReturnType<typeof fakeHost>
+
+function OnSession({ sessionId }: { readonly sessionId: string }): ReactNode {
+  const lifecycle = useLifecycle(null)
+  return (
+    <MobileSession sessionId={sessionId} surface="ios" lifecycle={lifecycle} connected={true} onBack={() => undefined} />
+  )
+}
+
+afterEach(() => {
+  vi.useRealTimers()
+  cleanup()
+})
+
+/** What reached the host's port from the composer, in order. */
+interface Seen {
+  readonly submitted: string[]
+  readonly interrupted: string[]
+}
+
+/** Opens the main session once its conversation has been read. */
+async function open(
+  prepare: (host: Host) => void = () => undefined
+): Promise<{ host: Host; seen: Seen; person: ReturnType<typeof userEvent.setup> }> {
+  const host = fakeHost()
+  prepare(host)
+  const seen: Seen = { submitted: [], interrupted: [] }
+  const port: Host['port'] = {
+    ...host.port,
+    composerSubmit: (params, opening, supersedes, mark) => {
+      seen.submitted.push(params.text ?? '')
+      return host.port.composerSubmit(params, opening, supersedes, mark)
+    },
+    composerInterrupt: (params, opening) => {
+      seen.interrupted.push(params.turn_id)
+      return host.port.composerInterrupt(params, opening)
+    }
+  }
+  const person = userEvent.setup()
+  render(
+    <AppProvider port={port}>
+      <OnSession sessionId={SESSION_MAIN} />
+    </AppProvider>
+  )
+  await screen.findByText('Find why the reconnect test is flaky.')
+  return { host, seen, person }
+}
+
+const FINGER = { pointerId: 1, isPrimary: true, pointerType: 'touch', clientX: 10, clientY: 10 } as const
+
+/** A finger that rests on `target` and lifts again, and the click that the browser makes of it. */
+function tap(target: Element): void {
+  fireEvent.pointerDown(target, FINGER)
+  fireEvent.pointerUp(target, FINGER)
+  fireEvent.click(target, { detail: 1 })
+}
+
+/** Moves fake time on, a millisecond at a time, until `done` holds or `limit` milliseconds have passed. */
+async function until(done: () => boolean, limit = 100): Promise<void> {
+  for (let turn = 0; turn < limit && !done(); turn += 1) {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1)
+    })
+  }
+}
+
+/** Lets what a press started run to its end, in at most `limit` milliseconds of fake time. */
+async function turns(limit: number): Promise<void> {
+  for (let turn = 0; turn < limit; turn += 1) {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1)
+    })
+  }
+}
+
+const stopShown = () => screen.queryByTestId('composer-interrupt') !== null
+
+describe("the phone's Stop beside Send", () => {
+  it('ignores the second tap of a double tap, and interrupts once after the quiet time', async () => {
+    const { seen, person } = await open()
+    await person.type(screen.getByLabelText('Message this session'), 'ls')
+    const send = screen.getByRole('button', { name: 'Send' })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    // The host takes the text while the turn runs, the field empties, and Stop stands in Send's place.
+    tap(send)
+    await until(stopShown)
+    const stop = screen.getByTestId('composer-interrupt')
+    tap(stop)
+    await turns(50)
+    expect(seen.interrupted).toEqual([])
+    expect(stop).toHaveAttribute('aria-disabled', 'true')
+
+    act(() => {
+      vi.advanceTimersByTime(STOP_QUIET_MS)
+    })
+    expect(stop).not.toHaveAttribute('aria-disabled')
+    tap(stop)
+    await until(() => seen.interrupted.length > 0)
+    expect(seen.interrupted).toHaveLength(1)
+  })
+
+  it('ignores the click of a press that was already down when Stop took the slot', async () => {
+    const { seen, person } = await open()
+    const field = screen.getByLabelText('Message this session')
+    await person.type(field, 'ls')
+    const send = screen.getByRole('button', { name: 'Send' })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    // The finger goes down on Send, the field empties under it, and Stop takes the slot.
+    fireEvent.pointerDown(send, FINGER)
+    fireEvent.change(field, { target: { value: '' } })
+    await until(stopShown)
+    const stop = screen.getByTestId('composer-interrupt')
+    act(() => {
+      vi.advanceTimersByTime(STOP_QUIET_MS)
+    })
+    fireEvent.pointerUp(stop, FINGER)
+    fireEvent.click(stop, { detail: 1 })
+    await turns(50)
+    expect(seen.interrupted).toEqual([])
+
+    // The next press begins on Stop and is a press on Stop.
+    tap(stop)
+    await until(() => seen.interrupted.length > 0)
+    expect(seen.interrupted).toHaveLength(1)
+  })
+
+  it('acts on a click that has no pointer press before it, on Send and on an armed Stop', async () => {
+    const { seen, person } = await open()
+    await person.type(screen.getByLabelText('Message this session'), 'ls')
+    act(() => {
+      screen.getByRole('button', { name: 'Send' }).click()
+    })
+    await waitFor(() => {
+      expect(seen.submitted).toEqual(['ls'])
+    })
+
+    const stop = await screen.findByTestId('composer-interrupt')
+    await waitFor(
+      () => {
+        expect(stop).not.toHaveAttribute('aria-disabled')
+      },
+      { timeout: 3000 }
+    )
+    act(() => {
+      stop.click()
+    })
+    await waitFor(() => {
+      expect(seen.interrupted).toHaveLength(1)
+    })
+  })
+
+  it('puts the focus on the field when Stop takes the slot from under Send, so a second Enter interrupts nothing', async () => {
+    const { seen, person } = await open()
+    const field = screen.getByLabelText('Message this session')
+    await person.type(field, 'ls')
+    const send = screen.getByRole('button', { name: 'Send' })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    // Enter on a focused button is a click with no pointer press.
+    act(() => {
+      send.focus()
+    })
+    fireEvent.click(send)
+    await until(stopShown)
+    expect(document.activeElement).toBe(field)
+
+    // The second Enter goes where the focus is: a button would take it as a click.
+    const second = document.activeElement
+    fireEvent.keyDown(second ?? document.body, { key: 'Enter' })
+    if (second instanceof HTMLButtonElement) fireEvent.click(second)
+    await turns(50)
+    expect(seen.interrupted).toEqual([])
+  })
+
+  it('sends nothing for a press that began on Stop as the turn ends', async () => {
+    const { host, seen } = await open()
+    const stop = await screen.findByTestId('composer-interrupt')
+    fireEvent.pointerDown(stop, FINGER)
+    act(() => {
+      host.controls.records.endTurn(SESSION_MAIN)
+    })
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'))
+      await Promise.resolve()
+    })
+    await waitFor(() => {
+      expect(screen.queryByTestId('composer-interrupt')).toBeNull()
+    })
+
+    // Send is in the slot now, off because the field is empty, and the release does nothing.
+    const send = screen.getByRole('button', { name: 'Send' })
+    fireEvent.pointerUp(send, FINGER)
+    fireEvent.click(send, { detail: 1 })
+    await act(async () => {
+      await new Promise<void>((done) => setTimeout(done, 0))
+    })
+    expect(seen.submitted).toEqual([])
+    expect(seen.interrupted).toEqual([])
+  })
+})
