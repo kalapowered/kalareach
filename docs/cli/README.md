@@ -7,6 +7,7 @@ worker directly for what a session owns.
 
 | Command | Short | What it does |
 | --- | --- | --- |
+| `kr` | — | Typed alone at a terminal, start a session: the same as `kr new` with no option |
 | `kr new` | `kr n` | Create one worker, pseudo-terminal and root shell under an idempotent create token |
 | `kr attach <id>` | `kr a` | Attach to an existing session. It never resumes or creates a replacement |
 | `kr detach [--attachment <id>]` | `kr d` | Remove an attachment |
@@ -80,6 +81,10 @@ environment and are never reused. A number that names sessions in more than one 
 `AMBIGUOUS_SESSION`: the command says so and stops, and never picks the first match.
 
 ## `kr new`
+
+`kr` typed alone, with no word after it, is `kr new` with no option when standard input and standard
+output are both terminals. Where either is not, it starts nothing and exits 2 with the usage, as any
+line that lacks a command does; `kr --json` alone is such a line.
 
 The presentation flags are mutually exclusive:
 

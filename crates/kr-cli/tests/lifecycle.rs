@@ -4962,6 +4962,150 @@ fn a_new_window_through_the_konsole_profile_creates_a_session_each_time() {
     drop((first, second));
 }
 
+/// `kr` typed alone at a terminal creates a session as `kr new` does, and attaches that terminal to
+/// it: one live session with one attachment, which closes with its worker's own status.
+///
+/// The host is set up as a person sets it up: the shell mode through `kr host shell-mode`, the
+/// execution context through the configuration document, and the shell through the window's
+/// `SHELL`.
+#[test]
+fn a_bare_kr_at_a_terminal_creates_a_session_and_attaches_it() {
+    let host = Host::start();
+    host.kr_json(&["host", "shell-mode", "--set", "native_compat"]);
+    {
+        let environment = host.environment();
+        let writers =
+            kr_cli::barrier::hold_for_configuration(&environment).expect("the writers' lock");
+        let permit = kr_cli::barrier::permit(&writers, &kr_cli::doctor::configuration::WRITTEN)
+            .expect("a permit");
+        kr_cli::doctor::configuration::apply(
+            &environment,
+            &kr_protocol::hostinfo::configuration::Change::WorkerProfile(
+                kr_protocol::identity::WorkerProfile::HeadlessUser,
+            ),
+            &permit,
+        )
+        .expect("this host creates headless sessions");
+    }
+
+    let (window, queries) = Window::open_answering(
+        &host,
+        &format!(
+            "{}; printf '\\nbare-%s-%s\\n' finished \"$?\"; IFS= read -r _",
+            quoted(&kr())
+        ),
+    );
+    window.answered(0, queries);
+    let sessions = until("the session that a bare kr created", || {
+        let listed = host.kr_json(&["list"]);
+        let sessions = listed["sessions"]
+            .as_array()
+            .expect("a list of sessions")
+            .clone();
+        (sessions.len() == 1 && sessions[0]["state"] == "live" && sessions[0]["attachments"] == 1)
+            .then_some(sessions)
+    });
+    assert_eq!(sessions.len(), 1, "one session is made");
+    assert_eq!(
+        sessions[0]["attachments"], 1,
+        "this terminal is attached to it"
+    );
+
+    let id: SessionId = sessions[0]["session_id"]
+        .as_str()
+        .expect("an identifier")
+        .parse()
+        .expect("a session identifier");
+    let worker = host.worker_of(id);
+    let closed = host.kr(&["close", &id.to_string()]);
+    assert!(
+        closed.status.success(),
+        "kr close: {}",
+        String::from_utf8_lossy(&closed.stderr)
+    );
+    host.wait_until_closed(&id.to_string());
+    assert_eq!(worker_exit_status(&worker), 0);
+    drop(window);
+}
+
+/// `kr` typed alone where standard input and standard output are not both terminals starts nothing
+/// and makes nothing: it is a line that lacks a command, so it prints the usage and exits with the
+/// parser's status. `kr --json` alone, at a terminal, is refused the same way.
+///
+/// The `kr` of this case has no host at all: its runtime and state folders are empty, nothing
+/// listens there and no start is chosen, so a line that reached the path of `kr new` would be
+/// refused before it started or reached anything. A line that did reach it would say so: `kr new`
+/// refuses a line without two terminals by its own words.
+#[test]
+fn a_bare_kr_without_two_terminals_is_refused_and_makes_nothing() {
+    fn everything_in(directory: &Path, found: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(directory).expect("a directory") {
+            let path = entry.expect("an entry").path();
+            found.push(path.clone());
+            if path.is_dir() {
+                everything_in(&path, found);
+            }
+        }
+    }
+
+    let host = Host::start();
+    let (runtime, state) = (
+        host.root().join("no-host-run"),
+        host.root().join("no-host-state"),
+    );
+    for directory in [&runtime, &state] {
+        std::fs::create_dir_all(directory).expect("a directory");
+        std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o700))
+            .expect("makes it the owner's alone");
+    }
+    let held = || {
+        let mut found = Vec::new();
+        for directory in [&runtime, &state] {
+            everything_in(directory, &mut found);
+        }
+        found.sort();
+        found
+    };
+    let before = held();
+
+    let bare = format!(
+        "env KR_RUNTIME_DIR={} KR_STATE_DIR={} {}",
+        quoted(&runtime),
+        quoted(&state),
+        quoted(&kr())
+    );
+    let window = Window::open(
+        &host,
+        &format!(
+            "{bare} </dev/null; printf '\\nonly-output-%s\\n' \"$?\"; \
+             {{ {bare}; printf '\\nonly-input-%s\\n' \"$?\"; }} | cat; \
+             {{ {bare} </dev/null; printf '\\nneither-%s\\n' \"$?\"; }} | cat; \
+             {bare} --json; printf '\\njson-%s\\n' \"$?\""
+        ),
+    );
+    for (marker, what) in [
+        ("only-output-", "kr with only its output at a terminal"),
+        ("only-input-", "kr with only its input at a terminal"),
+        ("neither-", "kr with neither at a terminal"),
+        ("json-", "kr --json alone at a terminal"),
+    ] {
+        let status = window.exit_status_after(0, marker, what);
+        assert_eq!(status, 2, "{what} is a usage mistake");
+    }
+    let shown = window.screen.since(0);
+    assert!(
+        contains(&shown, b"try '--help'"),
+        "the usage is said: {}",
+        String::from_utf8_lossy(&shown).escape_debug()
+    );
+    assert!(
+        !contains(&shown, b"are not terminals"),
+        "no line reached the path of kr new: {}",
+        String::from_utf8_lossy(&shown).escape_debug()
+    );
+    assert_eq!(held(), before, "nothing was made in the host's folders");
+}
+
 /// A program on this machine's search path.
 fn on_the_path(program: &str) -> Option<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH")?)
