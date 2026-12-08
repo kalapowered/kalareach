@@ -1648,9 +1648,9 @@ test.describe("the program's keyboard", () => {
     await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
     await takeControl(page)
     await page.getByLabel('Type to the program').focus()
-    // A software keyboard over the page hides the thin line; the switch keeps its place above it.
+    // A software keyboard over the page leaves the thin line only the host's statement; the switch keeps its place above it.
     await keyboard(page, 336)
-    await expect(page.locator('.ms-thin')).toBeHidden()
+    await expect(page.locator('.ms-thin-line:visible')).toHaveCount(1)
     await page.evaluate(() => {
       window.krTestHost?.terminalViews.at(-1)?.loseControl()
     })
@@ -1671,7 +1671,7 @@ test.describe("the program's keyboard", () => {
     await takeControl(page)
     await page.getByLabel('Type to the program').focus()
     await keyboard(page, 336)
-    await expect(page.locator('.ms-thin')).toBeHidden()
+    await expect(page.locator('.ms-thin-line:visible')).toHaveCount(1)
     // The person puts the focus on another control of the screen before control ends, and the field
     // goes; what they chose is not taken from them.
     await page.getByRole('tab', { name: 'Conversation' }).focus()
@@ -1807,8 +1807,8 @@ test.describe('how the host presents a raw view', () => {
       })
     })
 
-    // KR-REQ-08.02: the phone's raw view says the same, in the same words, in the tray under the
-    // terminal, which the person opens to read all of it.
+    // KR-REQ-08.02: the phone's raw view says the same, in the same words, on the thin line under
+    // the terminal, which stands in the page with the tray shut.
     test(`the phone's raw view says how it is presented and why, ${theme}, at 320 px`, async ({
       page
     }) => {
@@ -1821,8 +1821,7 @@ test.describe('how the host presents a raw view', () => {
       await page.getByRole('tab', { name: 'Terminal' }).click()
 
       const more = page.getByRole('button', { name: 'More keys and options' })
-      await more.click()
-      await expect(more).toHaveAttribute('aria-expanded', 'true')
+      await expect(more).toHaveAttribute('aria-expanded', 'false')
       await expect(page.getByTestId('terminal-presentation')).toHaveText(
         "This view is shown a viewport because its client declared no terminal profile, so what the session's output would do on its terminal is not known."
       )
@@ -1851,16 +1850,48 @@ test.describe('how the host presents a raw view', () => {
       expect(line.height).toBeGreaterThan(0)
       expect(line.y).toBeGreaterThanOrEqual(pane.y)
       expect(line.y + line.height).toBeLessThanOrEqual(pane.y + pane.height)
-      await page.getByRole('button', { name: 'More keys and options' }).click()
       await expect(page.getByTestId('terminal-presentation')).toContainText(
         'the terminal profile its client declared is not one this build has qualified'
       )
+      await page.getByRole('button', { name: 'More keys and options' }).click()
       await expect(page.getByTestId('substituted-count')).toHaveText('1 left blank')
       await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
       await page.screenshot({
         path: shotFor(`terminal-08.02-phone-390-${theme}`),
         fullPage: true
       })
+    })
+  }
+
+  // KR-REQ-08.02: a screen can open with control taken and the keyboard up, and the person then
+  // types into a viewport. The host's statement of what the view is stays in view on its one line,
+  // on the narrowest phone at the largest text, and a hit test at its place finds its own element.
+  for (const surface of ['ios', 'android'] as const) {
+    test(`the host's statement stays in view with the keyboard up on ${surface} at 320 px at the largest text`, async ({
+      page
+    }) => {
+      await withTextSize(page, '312%')
+      await page.setViewportSize({ width: 320, height: 720 })
+      await page.goto(`/harness.html?surface=${surface}&session=${SESSION_MAIN}`)
+      await page.getByRole('tab', { name: 'Terminal' }).click()
+      await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
+      await takeControl(page)
+      await page.getByLabel('Type to the program').focus()
+      await keyboard(page, 260)
+      const statement = page.getByTestId('terminal-presentation')
+      const box = await statement.boundingBox()
+      expect(box, 'the statement is drawn').not.toBeNull()
+      const x = (box?.x ?? 0) + (box?.width ?? 0) / 2
+      const y = (box?.y ?? 0) + (box?.height ?? 0) / 2
+      expect(y, 'the statement lies above the keyboard').toBeLessThan(720 - 260)
+      const found = await page.evaluate(
+        ([px, py]) => document.elementFromPoint(px, py)?.getAttribute('data-testid') ?? null,
+        [x, y] as const
+      )
+      expect(found, 'what a hit test at the statement finds').toBe('terminal-presentation')
+      // Its words are whole to a screen reader, though the line may cut them with an ellipsis.
+      await expect(statement).toContainText('This view is shown a viewport because')
+      await expect(page.locator('.ms-thin-line:visible')).toHaveCount(1)
     })
   }
 
@@ -2066,11 +2097,11 @@ test.describe("the phone's room for its terminal", () => {
               .map((element) => element.textContent || element.tagName)
           )
           expect(past).toEqual([])
-          // A keyboard over the page, as a phone's browser measures it: the thin line yields, and the
-          // switch and the keys keep their place above the keyboard. In control mode the program's
+          // A keyboard over the page, as a phone's browser measures it: the thin line yields all but the
+          // host's statement, and the switch and the keys keep their place above the keyboard. In control mode the program's
           // keyboard is a field that sits on the keyboard's top edge.
           await keyboard(page, phone.keyboard)
-          await expect(page.locator('.ms-thin')).toBeHidden()
+          await expect(page.locator('.ms-thin-line:visible')).toHaveCount(1)
           await expectRoom(page, phone.typing, 'with the keyboard up')
           const edge = phone.height - phone.keyboard
           if (mode === 'control') {
@@ -2126,7 +2157,7 @@ test.describe("the phone's room for its terminal", () => {
       const field = page.getByLabel('Type to the program')
       await field.focus()
       await keyboard(page, phone.keyboard)
-      await expect(page.locator('.ms-thin')).toBeHidden()
+      await expect(page.locator('.ms-thin-line:visible')).toHaveCount(1)
       await page.evaluate((text) => {
         const data = new DataTransfer()
         data.setData('text/plain', text)
