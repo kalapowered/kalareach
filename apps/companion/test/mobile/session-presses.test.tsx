@@ -14,11 +14,14 @@ import userEvent from '@testing-library/user-event'
 
 import { AppProvider } from '../../src/app/state'
 import { fakeHost } from '../../src/host/fake'
+import { LONG_PRESS_MS } from '../../src/mobile/session/long-press'
 import { STOP_QUIET_MS } from '../../src/mobile/session/SendControl'
 import { MobileSession } from '../../src/mobile/views/MobileSession'
 import { useLifecycle } from '../../src/mobile/useLifecycle'
 
 const SESSION_MAIN = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
+// The build session's agent offers neither Steer nor Queue, and runs no turn: nothing stands behind Send.
+const SESSION_BUILD = '8a7b6c50-22bb-4c3d-8e4f-000000000102'
 
 type Host = ReturnType<typeof fakeHost>
 
@@ -40,9 +43,10 @@ interface Seen {
   readonly interrupted: string[]
 }
 
-/** Opens the main session once its conversation has been read. */
+/** Opens a session once its composer is there; the main session once its conversation has been read. */
 async function open(
-  prepare: (host: Host) => void = () => undefined
+  prepare: (host: Host) => void = () => undefined,
+  sessionId: string = SESSION_MAIN
 ): Promise<{ host: Host; seen: Seen; person: ReturnType<typeof userEvent.setup> }> {
   const host = fakeHost()
   prepare(host)
@@ -61,10 +65,11 @@ async function open(
   const person = userEvent.setup()
   render(
     <AppProvider port={port}>
-      <OnSession sessionId={SESSION_MAIN} />
+      <OnSession sessionId={sessionId} />
     </AppProvider>
   )
-  await screen.findByText('Find why the reconnect test is flaky.')
+  if (sessionId === SESSION_MAIN) await screen.findByText('Find why the reconnect test is flaky.')
+  else await screen.findByLabelText('Message this session')
   return { host, seen, person }
 }
 
@@ -220,5 +225,69 @@ describe("the phone's Stop beside Send", () => {
     })
     expect(seen.submitted).toEqual([])
     expect(seen.interrupted).toEqual([])
+  })
+})
+
+describe("the phone's long press on Send", () => {
+  it('owns its whole press: a pointer that left and came back sends nothing at its release', async () => {
+    const { seen, person } = await open()
+    await person.type(screen.getByLabelText('Message this session'), 'ls')
+    const send = screen.getByRole('button', { name: 'Send' })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    fireEvent.pointerDown(send, FINGER)
+    act(() => {
+      vi.advanceTimersByTime(LONG_PRESS_MS + 1)
+    })
+    fireEvent.pointerLeave(send, FINGER)
+    act(() => {
+      vi.advanceTimersByTime(5000)
+    })
+    fireEvent.pointerUp(send, FINGER)
+    fireEvent.click(send, { detail: 1 })
+    await turns(50)
+    expect(seen.submitted).toEqual([])
+    expect(screen.getByRole('button', { name: 'Steer' })).toBeInTheDocument()
+  })
+
+  it('ends with a release outside the control, and the next tap sends once', async () => {
+    const { seen, person } = await open()
+    await person.type(screen.getByLabelText('Message this session'), 'ls')
+    const send = screen.getByRole('button', { name: 'Send' })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    fireEvent.pointerDown(send, FINGER)
+    act(() => {
+      vi.advanceTimersByTime(LONG_PRESS_MS + 1)
+    })
+    // The pointer is released over the page, and the click goes to what holds both ends of the press.
+    fireEvent.pointerUp(document.body, FINGER)
+    fireEvent.click(document.body, { detail: 1 })
+    await turns(50)
+    expect(seen.submitted).toEqual([])
+
+    tap(send)
+    await until(() => seen.submitted.length > 0)
+    expect(seen.submitted).toEqual(['ls'])
+  })
+
+  it('is a tap when nothing stands behind Send: a slow tap sends once', async () => {
+    const { seen, person } = await open(undefined, SESSION_BUILD)
+    await person.type(screen.getByLabelText('Message this session'), 'ls')
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()
+    })
+    const send = screen.getByRole('button', { name: 'Send' })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    fireEvent.pointerDown(send, FINGER)
+    act(() => {
+      vi.advanceTimersByTime(LONG_PRESS_MS + 1)
+    })
+    fireEvent.pointerUp(send, FINGER)
+    fireEvent.click(send, { detail: 1 })
+    await until(() => seen.submitted.length > 0)
+    expect(seen.submitted).toEqual(['ls'])
+    expect(screen.queryByRole('button', { name: 'Steer' })).toBeNull()
   })
 })
