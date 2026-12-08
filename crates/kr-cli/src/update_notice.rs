@@ -152,31 +152,38 @@ fn is_due(kept: Option<&Last>, now: u64) -> bool {
 }
 
 /// Takes the day's read, when one is due, before any request is made. Returns the record as it
-/// stood, and whether this command may read.
+/// stood, and the reservation when this command may read.
 ///
-/// The record that says `now` is written first, in one step, and under a lock that is taken
+/// The record that says the time is written first, in one step, and under a lock that is taken
 /// without waiting and held only while the record is read again and written: of two commands at
 /// once one reserves and reads, and the other finds the lock held or the record fresh and makes no
-/// request. A record that cannot be written, or a lock that cannot be taken, means no request.
-fn reserve(paths: &HostPaths, now: u64) -> (Last, bool) {
+/// request. The time that is compared and written is asked of the clock under the lock, so that a
+/// command that began before another one reserved does not carry an earlier time than the record
+/// it finds. A record that cannot be written, or a lock that cannot be taken, means no request.
+fn reserve(paths: &HostPaths, clock: &dyn Fn() -> u64) -> (Last, Option<Last>) {
     let kept = last_read(paths);
-    if !is_due(kept.as_ref(), now) {
-        return (kept.unwrap_or_default(), false);
+    // Only to spare the files and the lock when the record is plainly fresh: nothing is written or
+    // decided by this time.
+    let early = clock();
+    if !is_due(kept.as_ref(), early) {
+        return (kept.unwrap_or_default(), None);
     }
     let stood = kept.unwrap_or_default();
     let Some(folder) = folder_of(paths) else {
-        return (stood, false);
+        return (stood, None);
     };
     let Ok(lock) = kr_ipc::paths::open_lock_file(&folder.join(LOCK_FILE)) else {
-        return (stood, false);
+        return (stood, None);
     };
     if lock.try_lock().is_err() {
-        return (stood, false);
+        return (stood, None);
     }
-    // Under the lock: a command that held it before may have reserved the day already.
+    // Under the lock: the time is taken now, and a command that held the lock before may have
+    // reserved the day already.
+    let now = clock();
     let kept = last_read(paths);
     if !is_due(kept.as_ref(), now) {
-        return (kept.unwrap_or_default(), false);
+        return (kept.unwrap_or_default(), None);
     }
     let stood = kept.unwrap_or_default();
     let reserved = Last {
@@ -184,7 +191,24 @@ fn reserve(paths: &HostPaths, now: u64) -> (Last, bool) {
         ..stood.clone()
     };
     let written = write_record(&folder, &reserved);
-    (stood, written)
+    (stood, written.then_some(reserved))
+}
+
+/// Keeps the answer of the read in the record, and says whether it did. The record is written only
+/// where it still holds the reservation that this command made: under the lock, taken without
+/// waiting, so that a newer reservation, which this command's answer would replace with an older
+/// one, is left as it is.
+fn answer(paths: &HostPaths, reserved: &Last, answered: &Last) -> bool {
+    let Some(folder) = folder_of(paths) else {
+        return false;
+    };
+    let Ok(lock) = kr_ipc::paths::open_lock_file(&folder.join(LOCK_FILE)) else {
+        return false;
+    };
+    if lock.try_lock().is_err() || last_read(paths).as_ref() != Some(reserved) {
+        return false;
+    }
+    write_record(&folder, answered)
 }
 
 /// Whether the variable asks for no read: it is set to something, and the something is not `0`.
@@ -203,10 +227,21 @@ struct Facts {
     own_words: bool,
     /// What the variable that stops the daily read holds.
     variable: Option<OsString>,
-    /// The seconds since 1970 at this moment.
-    now: u64,
+    /// The clock: the seconds since 1970 at the moment it is asked. The time that a reservation
+    /// compares and writes is asked of it under the record's lock, and never before.
+    clock: Clock,
     /// Where the machine's proxy settings are read from, when the document asks for them.
     settings: Arc<dyn PlatformSettings>,
+}
+
+/// A source of the seconds since 1970.
+type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
+
+/// The seconds since 1970 at this moment, by the machine's clock.
+fn wall_clock() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
 }
 
 impl Facts {
@@ -218,21 +253,19 @@ impl Facts {
             std::env::var_os(CHECK_VARIABLE),
             (crate::output::is_terminal(), crate::report::is_terminal()),
             crate::output::is_claimed(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |elapsed| elapsed.as_secs()),
+            Arc::new(wall_clock),
         )
     }
 
     /// What a run is, from what a process says of itself: its first two arguments, the variable,
     /// whether standard output and standard error are terminals, whether a document or a protocol
-    /// claims the output, and the time.
+    /// claims the output, and the clock.
     fn from_parts(
         arguments: &[OsString],
         variable: Option<OsString>,
         (output_is_terminal, report_is_terminal): (bool, bool),
         claimed: bool,
-        now: u64,
+        clock: Clock,
     ) -> Self {
         let command = |first: &str, second: &str| {
             arguments.first().is_some_and(|word| word == first)
@@ -243,7 +276,7 @@ impl Facts {
             claimed,
             own_words: command("host", "update") || command("agent", "hook"),
             variable,
-            now,
+            clock,
             settings: Arc::new(System),
         }
     }
@@ -315,8 +348,8 @@ fn after(
         return Vec::new();
     }
     // The day's read is reserved before the request: the record says `now` first.
-    let (mut last, reads) = reserve(paths, facts.now);
-    if reads {
+    let (mut last, reservation) = reserve(paths, facts.clock.as_ref());
+    if let Some(reserved) = reservation {
         let named = read(
             locations,
             loaded,
@@ -324,17 +357,16 @@ fn after(
             started + LIMIT,
         );
         last = Last {
-            asked: facts.now,
+            asked: reserved.asked,
             release: named
                 .as_ref()
                 .map(|(release, _)| release.as_str().to_owned())
                 .or(last.release),
             sequence: named.map(|(_, sequence)| sequence).or(last.sequence),
         };
-        // The answer is kept when it can be: the reservation already holds the day.
-        if let Some(folder) = folder_of(paths) {
-            write_record(&folder, &last);
-        }
+        // The answer is kept when it can be, and only over this command's own reservation: the
+        // reservation already holds the day.
+        answer(paths, &reserved, &last);
     }
     let named = last
         .release
@@ -500,7 +532,7 @@ mod tests {
             claimed: false,
             own_words: false,
             variable: None,
-            now,
+            clock: Arc::new(move || now),
             settings: Arc::new(Direct),
         }
     }
@@ -828,6 +860,93 @@ mod tests {
         assert_eq!(last.sequence, Some(5));
     }
 
+    /// KR-REQ-26.09: the time that a reservation compares and writes is taken under the lock. A
+    /// command that looked at the clock before another one reserved, and reserves after it, finds
+    /// the record dated no later than its own time, and makes no request.
+    #[test]
+    fn a_command_that_began_earlier_and_reserves_later_makes_no_request() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let standin = Standin::start();
+        let places = served(&standin, 5);
+        let (_temp, paths) = host(|_| {});
+        told(&paths);
+
+        // The first command's first look at the clock, before it holds the lock, is when another
+        // command runs through at the second after: that one reserves and reads. The first
+        // command's own time under the lock is that second too.
+        let calls = Arc::new(AtomicUsize::new(0));
+        let clock = {
+            let (paths, places, calls) = (paths.clone(), places.clone(), Arc::clone(&calls));
+            move || {
+                if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                    after(
+                        &paths,
+                        &places,
+                        &at_a_terminal(1_001),
+                        Instant::now(),
+                        &|| standing(1),
+                    );
+                    1_000
+                } else {
+                    1_001
+                }
+            }
+        };
+        let mut first = at_a_terminal(1_000);
+        first.clock = Arc::new(clock);
+        let lines = after(&paths, &places, &first, Instant::now(), &|| standing(1));
+
+        assert_eq!(
+            standin.requests().len(),
+            1,
+            "two commands, the later one began first: {:?}",
+            standin.requests()
+        );
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            2,
+            "the time was looked at before the lock and again under it"
+        );
+        assert_eq!(last_read(&paths).expect("the record").asked, 1_001);
+        assert_eq!(
+            lines.len(),
+            1,
+            "the line comes from the other command's record"
+        );
+    }
+
+    /// KR-REQ-26.09: an answer is kept only over the reservation of the command that made the read:
+    /// one that comes after a newer reservation changes nothing.
+    #[test]
+    fn an_answer_that_comes_after_a_newer_reservation_changes_nothing() {
+        let (_temp, paths) = host(|_| {});
+        told(&paths);
+        let (_, first) = reserve(&paths, &|| 1_000);
+        let first = first.expect("the first command reserves the day");
+        // A day later another command reserves, while the first one's answer is not in yet.
+        let (_, newer) = reserve(&paths, &|| 1_000 + DAY);
+        let newer = newer.expect("a day later a command reserves");
+        let named = |asked| Last {
+            asked,
+            release: Some(RELEASE.to_owned()),
+            sequence: Some(5),
+        };
+
+        assert!(
+            !answer(&paths, &first, &named(1_000)),
+            "an answer over a newer reservation is not kept"
+        );
+        assert_eq!(
+            last_read(&paths),
+            Some(newer.clone()),
+            "the newer reservation stands"
+        );
+        // The control: an answer over its own reservation is kept.
+        assert!(answer(&paths, &newer, &named(newer.asked)));
+        assert_eq!(last_read(&paths), Some(named(newer.asked)));
+    }
+
     /// KR-REQ-26.09: a clock that went back, so that the record is dated after the present, makes
     /// one read, and the record then says the present time: the next command makes none.
     #[test]
@@ -876,7 +995,7 @@ mod tests {
                     variable.map(OsString::from),
                     terminals,
                     claimed,
-                    1_000,
+                    Arc::new(|| 1_000),
                 )
             };
         let status = ["host", "status"];
