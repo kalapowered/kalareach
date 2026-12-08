@@ -608,7 +608,7 @@ pub const NARROWER: &[Narrower] = &[
                         Item {
                             krate: "kr_ipc",
                             name: "Client::forward_for",
-                            now: "8a2f9c6b03a6ba6537c3e3b7b9f82ecce3ac888c9e3dd3bd88c03b446c1406f3",
+                            now: "00f66f4f8a6192a6ca97d8a7dbe3d8ff717101fdc419336e748368fd567f1545",
                             across: &[
                                 (
                                     "absent",
@@ -627,7 +627,7 @@ pub const NARROWER: &[Narrower] = &[
                         Item {
                             krate: "kr_controller",
                             name: "WorkerProxy::forward_mutation",
-                            now: "fe8973577dc71e9496fba7c7c5cd104b1f420511e203c26d8c0576e6f02ebf9f",
+                            now: "a12c936b93668ad693130cdbd06ace8611be4c168d0641e3c3251f6b4f13459e",
                             across: &[],
                         },
                         Item {
@@ -722,7 +722,7 @@ pub const NARROWER: &[Narrower] = &[
                         Item {
                             krate: "kr_controller",
                             name: "Controller::voice_prompt",
-                            now: "189f8a790cdc5bf7974140d5eb4a5d2bda4419632ff85369208ba8b978dbb16c",
+                            now: "1f55116861d79940df3fd4254a9b0582d215e3e30b93ed705eb638c6a6927fb3",
                             across: &[],
                         },
                         Item {
