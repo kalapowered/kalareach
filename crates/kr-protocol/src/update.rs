@@ -1758,11 +1758,20 @@ mod tests {
                 "{target}"
             );
         }
+        let mut missing = listed("x86_64-pc-windows-msvc", "").missing_programs();
+        missing.sort_unstable();
         assert_eq!(
-            listed("x86_64-pc-windows-msvc", "")
-                .missing_programs()
-                .len(),
-            7
+            missing,
+            [
+                "kr",
+                "kr-attach-guard",
+                "kr-controller",
+                "kr-describe-inference",
+                "kr-hook",
+                "kr-open-link",
+                "kr-plugin-host",
+                "kr-worker",
+            ]
         );
     }
 
