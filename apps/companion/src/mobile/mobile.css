@@ -934,18 +934,15 @@
  * While a keyboard is up, or on a window too low for the whole composer under the conversation's
  * three lines, the composer has its short form (`data-composer='line'`): the line of the field with
  * its controls, and above it the first reason sending is held back and the state of the newest
- * send. Its room is what it holds, whole (the list of commands is bounded by its own most, and the
- * field by the style file's most lines, see session.css), with the lift over a keyboard added: a
- * grid row that took less would cut the foot of the line, or push the reason out of view. Where the
- * screen cannot hold the composer and the conversation's three lines, the page scrolls, as it does
- * for the whole form.
+ * send. It has no sizing rule of its own: its grid row is what it holds, whole, as in the whole
+ * form (the list of commands is bounded by its own most, and the field by the style file's most
+ * lines, see session.css), with the lift over a keyboard added. It is not a scroll box: a grid row
+ * gives a scroll box less than it holds (its automatic minimum is nothing), which cuts the foot of
+ * the line or pushes the reason out of view, and no intrinsic keyword can stand for the content's
+ * height on every engine (WebKit takes a block-size `min-content` for `auto`). Where the screen
+ * cannot hold the composer and the conversation's three lines, the page scrolls, as it does for the
+ * whole form.
  */
-.m-session[data-pane='semantic'][data-composer='line'] > .m-composer {
-  overflow-y: auto;
-  overscroll-behavior-y: contain;
-  box-sizing: content-box;
-  min-block-size: min-content;
-}
 
 /* The field in the whole composer: laid out as the composer's other rows are. */
 .m-composer-field {
