@@ -1018,9 +1018,21 @@ async fn the_conversation_service_is_absent_and_refuses_as_the_agents_read_does(
         forwarded(&mut daemon, None, Method::AgentInstances, &instances_params)
             .await
             .expect_err("a reader with no scope is refused");
+    // Each refusal names its own read at the start of the sentence; the code and the rest of the
+    // sentence are the same.
     assert_eq!(
-        (no_scope.code, no_scope.message.as_str()),
-        (no_scope_instances.code, no_scope_instances.message.as_str()),
+        (
+            no_scope.code,
+            no_scope
+                .message
+                .replacen("the conversation service", "the read", 1)
+        ),
+        (
+            no_scope_instances.code,
+            no_scope_instances
+                .message
+                .replacen("the agent instances", "the read", 1)
+        ),
         "the same refusal as the agents' read"
     );
 

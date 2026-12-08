@@ -487,7 +487,9 @@ async fn the_default_context_carries_both_halves_of_a_session_under_the_devices_
 
     // The worker's half: the last twenty of the twenty-four the bound admits, oldest first, and
     // the decisions waiting.
-    let expected: Vec<String> = (10..30).map(|i| format!("message: note {i:02}")).collect();
+    let expected: Vec<String> = (10..30)
+        .map(|i| format!("notification: note {i:02}"))
+        .collect();
     assert_eq!(selection.recent_messages, expected);
     assert_eq!(selection.pending_decisions.len(), 2, "{selection:?}");
     assert!(
@@ -556,7 +558,7 @@ async fn a_pending_decision_older_than_the_grants_bound_is_in_the_context() {
     // The message from before the bound is history, and the bound keeps it back.
     assert_eq!(
         selection.recent_messages,
-        vec!["message: new note".to_owned()],
+        vec!["notification: new note".to_owned()],
         "{result:?}"
     );
     // The shared filter kept it out and does not say how many: that number would say how much
@@ -760,7 +762,7 @@ async fn the_cap_covers_both_halves_together() {
             .recent_messages
             .iter()
             .enumerate()
-            .all(|(i, text)| text.starts_with(&format!("message: {i:02}-"))),
+            .all(|(i, text)| text.starts_with(&format!("notification: {i:02}-"))),
         "the oldest are kept, whole: the next did not fit"
     );
     assert_eq!(
@@ -1029,7 +1031,7 @@ async fn the_workers_half_follows_privacy_mode() {
     let control = world.context().await;
     assert_eq!(
         control.selection.recent_messages,
-        vec!["message: before the change".to_owned()]
+        vec!["notification: before the change".to_owned()]
     );
 
     world.adopted.set_privacy(true).await;
@@ -1053,7 +1055,7 @@ async fn the_workers_half_follows_privacy_mode() {
     let after = world.context().await;
     assert_eq!(
         after.selection.recent_messages,
-        vec!["message: after the change".to_owned()],
+        vec!["notification: after the change".to_owned()],
         "{after:?}"
     );
     world.stop().await;
@@ -1084,7 +1086,7 @@ async fn nothing_produced_before_privacy_mode_last_changed_is_carried_after_it()
     let result = world.context().await;
     assert_eq!(
         result.selection.recent_messages,
-        vec!["message: after the change".to_owned()],
+        vec!["notification: after the change".to_owned()],
         "{result:?}"
     );
     assert_eq!(result.selection.pending_decisions.len(), 1, "{result:?}");
@@ -1133,7 +1135,7 @@ async fn a_restart_carries_what_came_after_the_change_and_keeps_out_what_came_at
     let after_the_restart = world.context().await;
     assert_eq!(
         after_the_restart.selection.recent_messages,
-        vec!["message: after the change".to_owned()],
+        vec!["notification: after the change".to_owned()],
         "{after_the_restart:?}"
     );
     assert_eq!(
@@ -1224,7 +1226,7 @@ async fn a_restart_over_a_record_with_no_evidence_keeps_out_what_came_before_the
     let after_the_start = world.context().await;
     assert_eq!(
         after_the_start.selection.recent_messages,
-        vec!["message: after the start".to_owned()],
+        vec!["notification: after the start".to_owned()],
         "{after_the_start:?}"
     );
     assert_eq!(
