@@ -271,6 +271,8 @@ for (const where of [
   }) => {
     await withSystemTextScale(page, where.scale)
     await openSheet(page, { width: where.width, height: where.height }, 'attention.pending_approval')
+    await recordAnswers(page)
+    const fit = await page.getByTestId('needs-you-sheet').getAttribute('data-fit')
     const before = await answerBoxes(page)
     const head = await page.locator('.sheet .dialog-header').innerText()
     expect(before.length, 'the foot draws its answers').toBeGreaterThan(0)
@@ -328,13 +330,28 @@ for (const where of [
     expect(await page.locator('.sheet .dialog-header').innerText(), "the head's words are the request's own, held").toBe(head)
     const after = await answerBoxes(page)
     expect(after.map((each) => each.name)).toEqual(before.map((each) => each.name))
+    if (fit === 'fits') {
+      // Where the block is fixed at the sheet's lower edge, nothing that arrives in the body moves an answer.
+      for (const [index, each] of after.entries()) {
+        const was = before[index]
+        if (was === undefined) throw new Error('an answer came')
+        for (const side of ['left', 'top', 'width', 'height'] as const) {
+          expect(Math.abs(each[side] - was[side]), `${each.name}: ${side}, before ${String(was[side])}, after ${String(each[side])}`).toBeLessThan(0.5)
+        }
+      }
+      return
+    }
+    // Where the block goes by with the request, a line that arrives above it moves it: the answers keep their
+    // shape, and a press that comes while they have just moved sends nothing.
+    expect(fit, 'the block scrolls at this size').toBe('scrolls')
     for (const [index, each] of after.entries()) {
       const was = before[index]
       if (was === undefined) throw new Error('an answer came')
-      for (const side of ['left', 'top', 'width', 'height'] as const) {
-        expect(Math.abs(each[side] - was[side]), `${each.name}: ${side}, before ${String(was[side])}, after ${String(each[side])}`).toBeLessThan(0.5)
-      }
+      expect(Math.abs(each.width - was.width), `${each.name}: its width stays`).toBeLessThan(0.5)
+      expect(Math.abs(each.height - was.height), `${each.name}: its height stays`).toBeLessThan(0.5)
     }
+    await page.locator('[data-testid="needs-you-foot"] [data-option]').last().evaluate((element) => (element as HTMLElement).click())
+    expect(await answersGiven(page), 'a press soon after the answers moved sent nothing').toHaveLength(0)
   })
 }
 
