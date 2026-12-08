@@ -86,7 +86,7 @@ describe('the first waiting item is the next thing to do', () => {
 
   it('moves_the_filled_look_to_a_new_first_item_that_a_re_read_brings', async () => {
     const { port } = fakeHost()
-    let keys = [key('older'), key('oldest')]
+    let keys = [key('older')]
     renderPlace(approvals(port, () => keys))
     const list = await screen.findByTestId('needs-you-list')
     await waitFor(() => {
