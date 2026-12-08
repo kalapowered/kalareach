@@ -8,13 +8,13 @@
  * draws a control for an action it was not given.
  *
  * Send and Stop stand in one place, and the host's answer to a send changes which of them is there.
- * A press is the control's own only if it began on the control that stands there at the release, and
- * only if it began after the control took the place and a moment had passed: a second tap that was
- * meant for the one that stood there before can land on the other, and ends the turn or sends a draft
- * that nobody meant to send. Such a press commits nothing.
+ * A press is the control's own only if it began on the control that stands there at the release, and,
+ * for Stop, only if it began a moment after Stop took the place: a second tap that was meant for Send
+ * can land on Stop and end the turn, and one meant for Stop can land on Send and send a draft that
+ * nobody meant to send. Such a press commits nothing.
  */
 
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 
 import { CommitButton, Sheet } from '../../components/ui'
 import { useLongPress } from './long-press'
@@ -61,6 +61,7 @@ export function SendControl({
   target,
   leaveField,
   onPress,
+  typedHere,
   focusWhenGone
 }: {
   readonly sendId: string
@@ -78,6 +79,8 @@ export function SendControl({
   readonly leaveField: () => void
   /** Called at the start of every press on Send, Stop and the small control, before the focus leaves the field. */
   readonly onPress: () => void
+  /** True while the change being drawn was made by a letter that the person typed in the field. */
+  readonly typedHere: RefObject<boolean>
   /** Where the focus goes at the close when the small control has gone or cannot hold it. */
   readonly focusWhenGone: () => HTMLElement | null
 }): ReactNode {
@@ -104,12 +107,18 @@ export function SendControl({
     setOpen(true)
   }
 
-  // When the control that stands in the place took it. A press that began less than the settle time
-  // after it commits nothing; the control is drawn ready all the same.
+  // When the control in the place took it. A press that began less than the settle time after it
+  // commits nothing; the control is drawn ready all the same. One change has no settle: Send taking
+  // the place back because the person wrote a letter in the field, which is their own act (a 'y' and a
+  // tap on Send send). Send appearing because a draft or a file arrived from elsewhere settles as any
+  // other change does, so a press meant for Stop sends no text that the person did not write here.
   const took = useRef<{ readonly role: Role; readonly at: number }>({ role, at: Number.NEGATIVE_INFINITY })
   useLayoutEffect(() => {
-    if (took.current.role !== role) took.current = { role, at: performance.now() }
-  }, [role])
+    if (took.current.role !== role) {
+      const own = role === 'send' && typedHere.current
+      took.current = { role, at: own ? Number.NEGATIVE_INFINITY : performance.now() }
+    }
+  }, [role, typedHere])
   const pressed = useRef<Press | null>(null)
 
   const press = useLongPress(() => {

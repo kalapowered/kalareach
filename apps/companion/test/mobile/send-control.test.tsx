@@ -31,7 +31,16 @@ interface Calls {
   readonly left: string[]
 }
 
-function Harness({ empty, calls }: { readonly empty: boolean; readonly calls: Calls }): ReactNode {
+function Harness({
+  empty,
+  calls,
+  typing = false
+}: {
+  readonly empty: boolean
+  readonly calls: Calls
+  /** Whether the change being drawn was made by a letter that the person typed in the field. */
+  readonly typing?: boolean
+}): ReactNode {
   return (
     <SendControl
       sendId="send"
@@ -47,6 +56,7 @@ function Harness({ empty, calls }: { readonly empty: boolean; readonly calls: Ca
       target={44}
       leaveField={() => calls.left.push('left')}
       onPress={() => undefined}
+      typedHere={{ current: typing }}
       focusWhenGone={() => null}
     />
   )
@@ -86,6 +96,44 @@ describe('Send and Stop, which stand in one place', () => {
     })
     tap(stop)
     expect(seen.stopped).toEqual(['stop'])
+  })
+
+  it('takes a press at once when Send has taken the place for a letter that the person typed', () => {
+    vi.useFakeTimers({ toFake: ['performance'] })
+    const seen = calls()
+    const view = render(<Harness empty calls={seen} />)
+    act(() => {
+      vi.advanceTimersByTime(2000)
+    })
+    view.rerender(<Harness empty={false} typing calls={seen} />)
+    act(() => {
+      vi.advanceTimersByTime(100)
+    })
+    tap(screen.getByRole('button', { name: 'Send' }))
+    expect(seen.sent).toEqual(['send'])
+    expect(seen.stopped).toEqual([])
+  })
+
+  it('takes no press for the settle time when Send has taken the place because a draft arrived from elsewhere', () => {
+    vi.useFakeTimers({ toFake: ['performance'] })
+    const seen = calls()
+    const view = render(<Harness empty calls={seen} />)
+    act(() => {
+      vi.advanceTimersByTime(2000)
+    })
+    view.rerender(<Harness empty={false} calls={seen} />)
+    act(() => {
+      vi.advanceTimersByTime(100)
+    })
+    // A press meant for Stop must not send a text that the person did not write here, nor stop anything.
+    tap(screen.getByRole('button', { name: 'Send' }))
+    expect(seen.sent).toEqual([])
+    expect(seen.stopped).toEqual([])
+    act(() => {
+      vi.advanceTimersByTime(SETTLE_MS)
+    })
+    tap(screen.getByRole('button', { name: 'Send' }))
+    expect(seen.sent).toEqual(['send'])
   })
 
   it('commits nothing for a press that began on Send and ends on Stop', () => {

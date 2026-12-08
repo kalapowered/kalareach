@@ -16,6 +16,7 @@ import type { HostPort } from '../../src/host/port'
 import { receivedFailure } from '../../src/host/tauri'
 import { MobileSession } from '../../src/mobile/views/MobileSession'
 import { useLifecycle } from '../../src/mobile/useLifecycle'
+import { SETTLE_MS } from '../../src/mobile/session/settle'
 import { anyFileInput } from './attach'
 
 const SESSION_MAIN = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
@@ -447,13 +448,8 @@ describe("the phone's Interrupt (KR-REQ-13.12)", () => {
       }
     }))
     const button = await reach(INTERRUPT)
-    // Stop takes no press for a quiet time after it takes Send's place: the presses come after it.
-    await waitFor(
-      () => {
-        expect(button).not.toHaveAttribute('aria-disabled')
-      },
-      { timeout: 3000 }
-    )
+    // Stop has just taken Send's place: a press waits out the settle time, so none lands on it by mistake.
+    await new Promise<void>((done) => setTimeout(done, SETTLE_MS + 50))
 
     await person.click(button)
     await person.click(button)

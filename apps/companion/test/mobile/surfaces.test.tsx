@@ -430,12 +430,13 @@ describe('the camera of the attachment picker, when the system refuses it (KR-RE
     controls.reachAsPhone({ rights: ['session.view'] })
     await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
     await person.click(await screen.findByRole('button', { name: /Session 1/ }))
-    const group = await openAttach()
+    // The control that opens the choices is off, so no choice and no word about the camera is drawn.
+    expect(await screen.findByRole('button', { name: 'Attach a photo or file' })).toBeDisabled()
     await waitFor(() => {
       expect(controls.cameraAsked.count).toBeGreaterThan(0)
     })
-    for (const button of within(group).getAllByRole('button', { hidden: true })) expect(button).toBeDisabled()
-    expect(screen.getByTestId('camera-notice')).toBeEmptyDOMElement()
+    expect(screen.queryByRole('group', { name: 'Add an attachment', hidden: true })).toBeNull()
+    expect(screen.queryByTestId('camera-notice')).toBeNull()
   })
 
   it('says nothing when the person closes an allowed camera', async () => {
