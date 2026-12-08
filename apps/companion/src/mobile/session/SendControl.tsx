@@ -14,7 +14,7 @@
  * nobody meant to send. Such a press commits nothing.
  */
 
-import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 
 import { CommitButton, Sheet } from '../../components/ui'
 import { useLongPress } from './long-press'
@@ -42,11 +42,33 @@ const TITLE = 'More ways to send'
 /** The two controls that stand in the one place. */
 type Role = 'send' | 'stop'
 
-/** A press that has begun on the control in the place: what it was, when it began, and by what. */
-interface Press {
+/**
+ * A press that has begun on the control in the place: in which mount of the control, what it was, when it
+ * began, and by what. The screen holds ONE record and hands it down, so a press that began in an earlier
+ * mount (another session was shown under the finger) is found by the present one, and commits nothing.
+ */
+export interface Press {
+  readonly mount: string
   readonly role: Role
   readonly began: number
   readonly by: 'pointer' | 'key'
+}
+
+/** The screen's one holder of the press under way: a control reads and writes it by these two calls. */
+export interface PressRecord {
+  readonly read: () => Press | null
+  readonly write: (press: Press | null) => void
+}
+
+/** Makes an empty record. */
+export function createPressRecord(): PressRecord {
+  let held: Press | null = null
+  return {
+    read: () => held,
+    write: (press) => {
+      held = press
+    }
+  }
 }
 
 export function SendControl({
@@ -62,6 +84,7 @@ export function SendControl({
   leaveField,
   onPress,
   typedRef,
+  pressed,
   focusWhenGone
 }: {
   readonly sendId: string
@@ -81,6 +104,8 @@ export function SendControl({
   readonly onPress: () => void
   /** True while the change being drawn was made by a letter that the person typed in the field. */
   readonly typedRef: RefObject<boolean>
+  /** The screen's one record of the press that is under way on Send or Stop, whichever mount it began in. */
+  readonly pressed: PressRecord
   /** Where the focus goes at the close when the small control has gone or cannot hold it. */
   readonly focusWhenGone: () => HTMLElement | null
 }): ReactNode {
@@ -122,17 +147,19 @@ export function SendControl({
       took.current = { role, at: role === 'send' && typed ? Number.NEGATIVE_INFINITY : performance.now() }
     }
   })
-  const pressed = useRef<Press | null>(null)
+  const mount = useId()
 
   const press = useLongPress(() => {
     if (canOpen) show()
   })
 
   const commit = (event: { readonly detail: number }) => {
-    const mine = pressed.current
-    pressed.current = null
+    const mine = pressed.read()
+    pressed.write(null)
     // The click that ends a long press belongs to the press, which opened the sheet.
     if (press.swallowClick()) return
+    // A press that began in an earlier mount (a session shown under the finger) is no press of this one.
+    if (mine !== null && mine.mount !== mount) return
     // A click that no press of this control came before (a script's, or a reader's activation) begins
     // when it comes. One that does is the end of that press.
     const counted = mine !== null && mine.by === (event.detail > 0 ? 'pointer' : 'key') ? mine : null
@@ -166,20 +193,20 @@ export function SendControl({
         style={{ minBlockSize: target, minInlineSize: target }}
         onPointerDown={(event) => {
           onPress()
-          if (event.isPrimary) pressed.current = { role, began: performance.now(), by: 'pointer' }
+          if (event.isPrimary) pressed.write({ mount, role, began: performance.now(), by: 'pointer' })
           if (!stopInSlot) press.handlers.onPointerDown(event)
         }}
         onPointerMove={stopInSlot ? undefined : press.handlers.onPointerMove}
         onPointerUp={stopInSlot ? undefined : press.handlers.onPointerUp}
         onPointerCancel={() => {
-          pressed.current = null
+          pressed.write(null)
           if (!stopInSlot) press.handlers.onPointerCancel()
         }}
         onPointerLeave={stopInSlot ? undefined : press.handlers.onPointerLeave}
         onContextMenu={stopInSlot ? undefined : press.handlers.onContextMenu}
         onKeyDown={(event) => {
           if ((event.key === 'Enter' || event.key === ' ') && !event.repeat) {
-            pressed.current = { role, began: performance.now(), by: 'key' }
+            pressed.write({ mount, role, began: performance.now(), by: 'key' })
           }
         }}
         onClick={commit}

@@ -7,13 +7,14 @@
  * helpers, never `waitFor` or the user-event library, which wait on a timer of their own.
  */
 
-import { type ReactNode } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 import { AppProvider } from '../../src/app/state'
 import { fakeHost } from '../../src/host/fake'
+import { useCompositionGuard } from '../../src/mobile/session/composition-guard'
 import { LONG_PRESS_MS } from '../../src/mobile/session/long-press'
 import { STOP_QUIET_MS } from '../../src/mobile/session/SendControl'
 import { MobileSession } from '../../src/mobile/views/MobileSession'
@@ -369,7 +370,7 @@ describe("the phone's panels behind Send and Attach", () => {
 
   it('does not carry a press in flight into the next session', async () => {
     // The next session offers Queue behind Send, so a panel could show there once the press is long.
-    const { person, rerender } = await open((host) => {
+    const { person, rerender, seen } = await open((host) => {
       host.controls.records.endTurn(SESSION_MAIN)
       host.controls.records.setCapability(SESSION_BUILD, 'agent.prompt.queue', 'qualified_available')
     }, SESSION_BUILD)
@@ -398,6 +399,36 @@ describe("the phone's panels behind Send and Attach", () => {
     fireEvent.click(next, { detail: 1 })
     await turns(5)
     expect(screen.queryAllByRole('dialog', MORE)).toHaveLength(0)
+    expect(seen.submitted).toEqual([])
+    expect(seen.interrupted).toEqual([])
+  })
+
+  it('commits no press that began in the previous session', async () => {
+    // The main session holds a draft, so Send stands there too. The finger goes down on the build
+    // session's Send, the main session is shown under it, and the finger lifts on that session's Send.
+    const { person, rerender, seen } = await open((host) => {
+      host.controls.records.endTurn(SESSION_MAIN)
+    })
+    await person.type(screen.getByLabelText('Message this session'), 'x')
+    rerender(SESSION_BUILD)
+    await waitFor(() => {
+      expect(shows(SESSION_BUILD)).toBe(true)
+    })
+    await person.type(screen.getByLabelText('Message this session'), 'ls')
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Send' }), FINGER)
+    rerender(SESSION_MAIN)
+    await waitFor(() => {
+      expect(shows(SESSION_MAIN)).toBe(true)
+    })
+    const next = await screen.findByRole('button', { name: 'Send' })
+    expect(screen.getByLabelText('Message this session')).toHaveValue('x')
+    fireEvent.pointerUp(next, FINGER)
+    fireEvent.click(next, { detail: 1 })
+    await act(async () => {
+      await new Promise<void>((done) => setTimeout(done, 20))
+    })
+    expect(seen.submitted).toEqual([])
+    expect(seen.interrupted).toEqual([])
   })
 
   it('puts the focus back on the control that opened the Send panel after a choice', async () => {
@@ -435,5 +466,56 @@ describe("the phone's panels behind Send and Attach", () => {
     })
     fireEvent.change(input, { target: { files: [new File(['notes'], 'notes.txt', { type: 'text/plain' })] } })
     expect(document.activeElement).toBe(attach)
+  })
+})
+
+/** A field and the opener that takes the focus from it, under the guard of `scope`. */
+function GuardedField({ scope, restored }: { readonly scope: string; readonly restored: string[] }): ReactNode {
+  const area = useRef<HTMLTextAreaElement | null>(null)
+  const [text, setText] = useState('')
+  const guard = useCompositionGuard(
+    area,
+    (value) => {
+      restored.push(value)
+      setText(value)
+    },
+    true,
+    scope
+  )
+  return (
+    <>
+      <textarea
+        ref={area}
+        aria-label="guarded"
+        value={text}
+        onChange={(event) => {
+          setText(event.target.value)
+        }}
+      />
+      <button type="button" onPointerDown={guard.pressed}>
+        opener
+      </button>
+    </>
+  )
+}
+
+describe("the phone's composition guard across a change of session", () => {
+  it('drops what it recorded at the change, so a late check writes nothing into the next session', async () => {
+    const restored: string[] = []
+    const view = render(<GuardedField scope="main" restored={restored} />)
+    const field = screen.getByLabelText<HTMLTextAreaElement>('guarded')
+    field.focus()
+    fireEvent.compositionStart(field, { data: '' })
+    fireEvent.change(field, { target: { value: 'good mornin' } })
+    field.setSelectionRange(11, 11)
+    fireEvent.compositionUpdate(field, { data: 'mornin' })
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'opener' }))
+
+    // The next session is shown before the engine has ended the composition.
+    view.rerender(<GuardedField scope="build" restored={restored} />)
+    fireEvent.change(field, { target: { value: 'good ' } })
+    fireEvent.compositionEnd(field, { data: '' })
+    await new Promise<void>((done) => setTimeout(done, 20))
+    expect(restored).toEqual([])
   })
 })
