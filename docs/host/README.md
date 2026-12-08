@@ -712,7 +712,8 @@ daemon exchanges the answer with the service and keeps the grant in the host's s
 account show` says whether the host is signed out, waiting for the browser, signed in, or ended, and
 how the last attempt that ended ended. Nothing it prints or answers is a token. `kr setup` offers
 the sign-in as its `account` step, after the host starts and before the pairing; a person can skip
-it, and a phone on the home network works without it.
+it. Without an account your phone reaches this computer only over a direct connection, when both
+are on the same network.
 
 A host whose `storage.origin` names a service its owner runs holds a second account, at that
 service, for backup storage and nothing else. `kr account sign-in --storage` starts its sign-in
