@@ -5,9 +5,19 @@
 //! that ends and begins again is the same session using the same allowance, so a cycle of clears
 //! and sets never starts a count over. Repeats of an item count like any other push.
 //!
-//! A push is counted where it leaves the host, at the dispatch of the delivery pass, and not where
-//! it is decided: pushes that waited in the outbox for a transport go out together, and counting
-//! them when they were decided would let them past the limits.
+//! A push is counted where it leaves the host, at the dispatch of the delivery pass, at every
+//! attempt of a push that has not left yet, and not where it is decided: pushes that waited in the
+//! outbox for a transport go out together, and counting them when they were decided would let them
+//! past the limits. Where a push is decided the limit is only tested ([`SignalLimits::allows`]),
+//! with the pushes that the pass has made and that have not left yet counted beside those that
+//! have, so a session that raises more waits than its limit allows spends none of the phone's
+//! allowance on the extra ones.
+//!
+//! What a signal caused a delivery to be about is recorded on the delivery's own row when the
+//! delivery is made, in privacy mode too, and holds nothing of any content ([`SignalPush`]). The
+//! dispatch reads that record and not the notice: a delivery that a signal caused meets both tests,
+//! an ordinary delivery meets neither, and a record that cannot be read is a push that does not
+//! leave ([`SignalCause`]).
 //!
 //! * at most [`SHORT_LIMIT`] pushes in any [`SHORT_WINDOW_MS`] and [`HOUR_LIMIT`] in an hour, for
 //!   every push a signal causes;
@@ -48,7 +58,7 @@ pub const DONE_HOUR_LIMIT: usize = 6;
 pub const MAX_SESSIONS: usize = 256;
 
 /// What a signal's push is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Class {
     /// A waiting agent, its first push or a repeat.
     Waiting,
@@ -82,7 +92,51 @@ pub struct SignalLimits {
     sessions: BTreeMap<SessionId, Counted>,
 }
 
+/// Pushes that a pass has produced for one session and that have not left, which the pass counts
+/// beside the pushes that have.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Waiting {
+    /// All of them.
+    pub pushes: usize,
+    /// Those that tell of a finished turn.
+    pub done: usize,
+}
+
 impl SignalLimits {
+    /// Whether one more push for `session` at `steady_ms` would be allowed, with `waiting` pushes
+    /// produced and not yet left counted beside those that have left. Counts nothing.
+    #[must_use]
+    pub fn allows(
+        &self,
+        session: SessionId,
+        class: Class,
+        steady_ms: u64,
+        waiting: Waiting,
+    ) -> bool {
+        let Some(counted) = self.sessions.get(&session) else {
+            let room = self.sessions.len() < MAX_SESSIONS
+                || self.sessions.values().any(|counted| {
+                    counted
+                        .pushes
+                        .back()
+                        .is_none_or(|at| steady_ms.saturating_sub(*at) > HOUR_MS)
+                });
+            return room
+                && waiting.pushes < SHORT_LIMIT
+                && waiting.pushes < HOUR_LIMIT
+                && (class != Class::Done || waiting.done < DONE_HOUR_LIMIT);
+        };
+        let within = |list: &VecDeque<u64>, window: u64| {
+            list.iter()
+                .filter(|at| steady_ms.saturating_sub(**at) <= window)
+                .count()
+        };
+        within(&counted.pushes, SHORT_WINDOW_MS).saturating_add(waiting.pushes) < SHORT_LIMIT
+            && within(&counted.pushes, HOUR_MS).saturating_add(waiting.pushes) < HOUR_LIMIT
+            && (class != Class::Done
+                || within(&counted.done, HOUR_MS).saturating_add(waiting.done) < DONE_HOUR_LIMIT)
+    }
+
     /// Decides one push for `session` at `steady_ms`, a reading of the process's steady clock, and
     /// counts it when it is allowed.
     pub fn admit(&mut self, session: SessionId, class: Class, steady_ms: u64) -> bool {
@@ -116,9 +170,10 @@ impl SignalLimits {
     }
 }
 
-/// One delivery that an agent's signal caused, as the dispatch asks about it where the push is to
-/// leave.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// What an agent's signal caused a delivery to be about. The delivery's row keeps it from the
+/// moment the delivery is made, in privacy mode as well, and holds nothing of any content: an item's
+/// key, a session, a time and a class. The dispatch reads it where the push is to leave.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SignalPush {
     /// The attention item the push is about.
     pub item: String,
@@ -129,6 +184,18 @@ pub struct SignalPush {
     pub first_seen_ms: u64,
     /// Which cap of the session it counts against besides the common ones.
     pub class: Class,
+}
+
+/// What the record of one delivery says caused it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SignalCause {
+    /// No signal caused it: it is an ordinary delivery.
+    None,
+    /// A signal caused it, and the record says which.
+    Signal(SignalPush),
+    /// The record is there and cannot be read, or is of a form this build does not know: the push
+    /// must not leave.
+    Unreadable,
 }
 
 /// What the attention store says about the item of a signal's push at the moment the push is to

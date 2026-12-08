@@ -582,6 +582,7 @@ fn notice(number: u64, summary: &str) -> Notice {
             sessions: vec![session()],
             at_ms: NOW,
         },
+        signal: None,
     }
 }
 
@@ -705,8 +706,14 @@ impl kr_delivery::signal_limits::SignalStanding for StillWaiting {
     }
 }
 
-/// The notice of a waiting agent of one session, as the attention store announces it.
+/// The notice of a waiting agent of one session, as the attention store announces it, first seen at
+/// `NOW`.
 fn waiting_notice(number: u64, item: &str, of: SessionId) -> Notice {
+    waiting_notice_seen_at(number, item, of, NOW)
+}
+
+/// The notice of a waiting agent of one session whose item was first seen at `first_seen_ms`.
+fn waiting_notice_seen_at(number: u64, item: &str, of: SessionId, first_seen_ms: u64) -> Notice {
     Notice {
         event: kr_delivery::journal::EventKey::announcement(Some(of), item, number),
         alert: PushAlert::SessionNeedsAttention,
@@ -715,8 +722,14 @@ fn waiting_notice(number: u64, item: &str, of: SessionId) -> Notice {
         collapse_group: "a-session/attention.agent_waiting/signal".to_owned(),
         audience: Audience::Sessions {
             sessions: vec![of],
-            at_ms: NOW,
+            at_ms: first_seen_ms,
         },
+        signal: Some(kr_delivery::signal_limits::SignalPush {
+            item: item.to_owned(),
+            session: of,
+            first_seen_ms,
+            class: kr_delivery::signal_limits::Class::Waiting,
+        }),
         ..notice(number, "Claude Code")
     }
 }
@@ -783,6 +796,12 @@ fn six_queued_waits_of_one_session_leave_as_three_pushes() {
         .collect();
     for (index, wait) in waits.iter().enumerate() {
         let number = u64::try_from(index).expect("a small index") + 1;
+        // Each wait is decided in a pass of its own, so that the session's cap is met where the
+        // pushes leave and not where they are produced.
+        environment
+            .module
+            .observe_steady(NOW)
+            .expect("a pass begins");
         take_and_produce(
             &environment,
             wait,
@@ -881,6 +900,350 @@ fn a_push_for_a_wait_leaves_only_where_something_says_the_wait_stands() {
     assert_eq!(
         standing_of(&environment, &wait.event).0,
         DeliveryState::Cancelled
+    );
+}
+
+/// One pass of the outbox at `now_ms` against a gateway double, every send answered as the double
+/// is scripted to. Returns how many deliveries it attempted.
+fn pass_of(environment: &Environment, gateway: &GatewayDouble, now_ms: u64) -> usize {
+    environment
+        .module
+        .run_due(
+            gateway,
+            gateway,
+            &held(now_ms + 30 * 24 * 60 * 60 * 1000),
+            &ExternalDouble::answering(Vec::new()),
+            &Granted(BTreeSet::new()),
+            &at(now_ms),
+        )
+        .expect("a pass")
+}
+
+/// The state and the reason of every delivery in the journal.
+fn every_delivery(environment: &Environment) -> Vec<(DeliveryState, String)> {
+    environment
+        .module
+        .with(|producer| {
+            Ok(producer
+                .journal()
+                .deliveries()
+                .expect("a read")
+                .into_iter()
+                .map(|record| (record.state, record.detail.unwrap_or_default()))
+                .collect())
+        })
+        .expect("the producer")
+}
+
+/// A delivery module with one phone and the store `standing` attached to it.
+fn environment_with_a_phone_and(
+    standing: Arc<dyn kr_delivery::signal_limits::SignalStanding>,
+) -> (Environment, DestinationRecord) {
+    let environment = environment();
+    let destination = push_destination(&environment, true);
+    environment
+        .module
+        .configure(&destination)
+        .expect("a destination");
+    assert!(environment.module.attach_standing(standing));
+    (environment, destination)
+}
+
+/// Three waits of one session, each decided in a pass of its own at `NOW`.
+fn three_waits_of_one_session(
+    environment: &Environment,
+    destination: &DestinationRecord,
+) -> Vec<Notice> {
+    (1..=3)
+        .map(|number| {
+            environment
+                .module
+                .observe_steady(NOW)
+                .expect("a pass begins");
+            let wait = waiting_notice(number, &format!("wait-{number}"), session());
+            take_and_produce(
+                environment,
+                &wait,
+                std::slice::from_ref(destination),
+                number,
+            );
+            wait
+        })
+        .collect()
+}
+
+/// The names of the three waits that [`three_waits_of_one_session`] makes.
+fn the_three_waits_stand() -> Arc<StillWaiting> {
+    Arc::new(StillWaiting(
+        (1..=3).map(|number| format!("wait-{number}")).collect(),
+    ))
+}
+
+/// The count of a session's pushes is taken at every attempt of a push that has not left: three
+/// pushes whose first attempts fail come back in the same window, and the limit holds for them too,
+/// so none of them leaves and each is settled with the reason.
+#[test]
+fn a_push_that_comes_back_after_a_failed_attempt_meets_the_sessions_limit_again() {
+    let (environment, destination) = environment_with_a_phone_and(the_three_waits_stand());
+    let waits = three_waits_of_one_session(&environment, &destination);
+    assert_eq!(waits.len(), kr_delivery::signal_limits::SHORT_LIMIT);
+    let failed = |_: usize| SendOutcome::NotDispatched {
+        detail: "the gateway could not be reached".to_owned(),
+    };
+    let gateway = GatewayDouble::answering((0..waits.len()).map(failed).collect());
+    assert_eq!(pass_of(&environment, &gateway, NOW), waits.len());
+    assert_eq!(
+        gateway.sent().len(),
+        waits.len(),
+        "three attempts, all failed"
+    );
+    for (state, _) in every_delivery(&environment) {
+        assert_eq!(state, DeliveryState::Retrying);
+    }
+
+    // They come back a few seconds later, in the same window of the session's pushes.
+    pass_of(&environment, &gateway, NOW + 10_000);
+    assert_eq!(
+        gateway.sent().len(),
+        waits.len(),
+        "no push leaves for a session that has pushed as often as the limit allows"
+    );
+    for (state, detail) in every_delivery(&environment) {
+        assert_eq!(state, DeliveryState::Cancelled);
+        assert!(
+            detail.contains("pushed as often as the limits"),
+            "the record says why: {detail}"
+        );
+    }
+}
+
+/// What the attention store says where a push is to leave: the wait stands for the first
+/// `answers` questions and does not stand for any after, and every question is counted.
+#[derive(Debug)]
+struct StandsFor {
+    answers: usize,
+    asked: std::sync::atomic::AtomicUsize,
+}
+
+impl kr_delivery::signal_limits::SignalStanding for StandsFor {
+    fn still_waits(&self, _item: &str, _first_seen_ms: u64) -> bool {
+        self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < self.answers
+    }
+}
+
+/// A wait that ends between the first test where the push is to leave and the send is found by the
+/// test directly before the send: nothing is sent, and the record says why. The first question is
+/// answered yes and the next no, so the case has no sleep and no race.
+#[test]
+fn a_wait_that_ends_between_the_first_test_and_the_send_leaves_no_push() {
+    let standing = Arc::new(StandsFor {
+        answers: 1,
+        asked: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let (environment, destination) = environment_with_a_phone_and(Arc::clone(&standing) as Arc<_>);
+    let wait = waiting_notice(1, "wait-1", session());
+    take_and_produce(&environment, &wait, std::slice::from_ref(&destination), 1);
+    let gateway = one_pass(&environment);
+    assert!(gateway.sent().is_empty(), "nothing was sent");
+    assert_eq!(
+        standing.asked.load(std::sync::atomic::Ordering::SeqCst),
+        2,
+        "the wait was asked about where the push was to leave, and again directly before the send"
+    );
+    let (state, detail) = standing_of(&environment, &wait.event);
+    assert_eq!(state, DeliveryState::Cancelled);
+    assert!(
+        detail.contains("no longer stands"),
+        "the record says why: {detail}"
+    );
+}
+
+/// A row that says a signal caused it and cannot be read is a push that does not leave: it is
+/// settled cancelled with its reason, and nothing is sent. A row whose record is of a form that this
+/// build does not know is the same.
+#[test]
+fn a_row_whose_record_of_the_signal_cannot_be_read_is_settled_cancelled_and_sends_nothing() {
+    let (environment, destination) = environment_with_a_phone_and(Arc::new(StillWaiting(
+        BTreeSet::from(["wait-1".to_owned()]),
+    )));
+    let wait = waiting_notice(1, "wait-1", session());
+    take_and_produce(&environment, &wait, std::slice::from_ref(&destination), 1);
+    // The record is overwritten with bytes that are not a record of any form.
+    let connection = rusqlite::Connection::open(&environment.path).expect("another writer");
+    let changed = connection
+        .execute(
+            "UPDATE delivery_notifications SET signal = ?1 WHERE signal IS NOT NULL",
+            rusqlite::params![vec![0xff_u8, 0x00, 0x13]],
+        )
+        .expect("the record is overwritten");
+    assert_eq!(changed, 1, "the one row that a signal caused");
+    drop(connection);
+
+    let gateway = one_pass(&environment);
+    assert!(gateway.sent().is_empty(), "nothing leaves");
+    let (state, detail) = standing_of(&environment, &wait.event);
+    assert_eq!(state, DeliveryState::Cancelled);
+    assert!(
+        detail.contains("cannot be read"),
+        "the record says why: {detail}"
+    );
+}
+
+/// A store of the host's attention over memory with one wait of an agent in it for each source
+/// named, all of one session and first seen at `NOW`.
+fn store_with_waits(of: SessionId, sources: &[&str]) -> kr_attention::Attention {
+    let reading = || {
+        kr_attention::HostReading::new(
+            kr_attention::time::BootMark::from_bytes([7; 16]),
+            0,
+            NOW,
+            true,
+        )
+    };
+    let unknown = |_: &kr_protocol::identity::ProcessStartIdentity| kr_attention::Liveness::Unknown;
+    let mut store = kr_attention::Attention::in_memory(
+        reading(),
+        &kr_attention::Claimant::new(
+            kr_protocol::identity::ProcessStartIdentity::new(
+                1,
+                kr_protocol::identity::ProcessStartSource::LinuxProcStat,
+                1_001,
+            ),
+            &unknown,
+        ),
+    )
+    .expect("an in-memory store");
+    for (sequence, source) in (1_u64..).zip(sources) {
+        store
+            .apply(
+                &kr_attention::event::SourceEvent::new(
+                    kr_attention::event::EventCursor::in_session(
+                        of,
+                        kr_protocol::attention::AttentionSource::HostEvents,
+                        sequence,
+                    ),
+                    TimestampMs::new(NOW),
+                    kr_attention::event::EventKind::AgentWaiting {
+                        session_id: of,
+                        pid: 41,
+                        start_value: 9,
+                        source: (*source).to_owned(),
+                        product: "Claude Code".to_owned(),
+                    },
+                ),
+                reading(),
+            )
+            .expect("the store records the wait");
+    }
+    store
+}
+
+/// The keys of the items a store holds, in the store's own order.
+fn keys_of(store: &kr_attention::Attention) -> Vec<String> {
+    store
+        .engine()
+        .expect("the store is this owner's")
+        .items()
+        .map(|item| item.key.as_str().to_owned())
+        .collect()
+}
+
+/// Takes what the store holds, only the items whose keys `offered` names, as a pass under privacy
+/// mode does: the journal is fenced at generation one, and the host's alerts are the result.
+fn take_under_privacy(
+    environment: &Environment,
+    store: &mut kr_attention::Attention,
+    offered: &[String],
+) -> kr_delivery::producer::Taken {
+    environment
+        .module
+        .observe_steady(NOW)
+        .expect("a pass begins");
+    environment
+        .module
+        .with(|producer| {
+            if !producer.journal().is_fenced().expect("a read") {
+                producer.journal_mut().fence(1).expect("a fence");
+            }
+            Ok(producer
+                .take_from_attention(
+                    store,
+                    &|item| offered.iter().any(|key| key == item.key.as_str()),
+                    &Granted(BTreeSet::new()),
+                    "session-1",
+                    kr_delivery::producer::PrivacyView {
+                        generation: 1,
+                        private: true,
+                    },
+                    NOW,
+                )
+                .expect("a take"))
+        })
+        .expect("the producer")
+}
+
+/// In privacy mode an alert for a wait that was cleared since it was decided is asked about where it
+/// is to leave like any other push of a signal, and none leaves for it: the row says that a signal
+/// caused it, and nothing of the notice is read. The alert for a wait that still stands leaves.
+#[test]
+fn in_privacy_mode_the_alert_for_a_wait_that_was_cleared_leaves_none() {
+    let mut store = store_with_waits(session(), &["01", "02"]);
+    let keys = keys_of(&store);
+    assert_eq!(keys.len(), 2, "two waits");
+    let (environment, _) =
+        environment_with_a_phone_and(Arc::new(StillWaiting(BTreeSet::from([keys[0].clone()]))));
+    let taken = take_under_privacy(&environment, &mut store, &keys);
+    assert_eq!(taken.alerts, 2, "an alert for each wait");
+
+    let gateway = one_pass(&environment);
+    assert_eq!(gateway.sent().len(), 1, "the wait that stands is told");
+    let states = every_delivery(&environment);
+    assert_eq!(
+        states
+            .iter()
+            .filter(|(state, detail)| {
+                *state == DeliveryState::Cancelled && detail.contains("no longer stands")
+            })
+            .count(),
+        1,
+        "the wait that was cleared is dropped unsent and says so: {states:?}"
+    );
+}
+
+/// In privacy mode a session's alerts for waits are held to its limit where they leave, as its
+/// pushes are: two passes decide three alerts each, and the session's limit lets the first three
+/// leave and cancels the others with the reason.
+#[test]
+fn in_privacy_mode_a_session_over_its_limit_leaves_no_further_push() {
+    let limit = kr_delivery::signal_limits::SHORT_LIMIT;
+    let sources: Vec<String> = (1..=2 * limit)
+        .map(|number| format!("{number:02x}"))
+        .collect();
+    let mut store = store_with_waits(
+        session(),
+        &sources.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    let keys = keys_of(&store);
+    assert_eq!(keys.len(), 2 * limit);
+    let (environment, _) =
+        environment_with_a_phone_and(Arc::new(StillWaiting(keys.iter().cloned().collect())));
+    take_under_privacy(&environment, &mut store, &keys[..limit]);
+    take_under_privacy(&environment, &mut store, &keys[limit..]);
+
+    let gateway = one_pass(&environment);
+    assert_eq!(gateway.sent().len(), limit, "the limit and no more leave");
+    let states = every_delivery(&environment);
+    assert_eq!(states.len(), 2 * limit);
+    assert_eq!(
+        states
+            .iter()
+            .filter(|(state, detail)| {
+                *state == DeliveryState::Cancelled
+                    && detail.contains("pushed as often as the limits")
+            })
+            .count(),
+        limit,
+        "the others are cancelled with the reason: {states:?}"
     );
 }
 
@@ -1038,12 +1401,8 @@ fn an_idle_signal_drops_the_push_of_its_wait_and_another_conversations_push_leav
     let pushes: Vec<Notice> = waits
         .iter()
         .zip(1_u64..)
-        .map(|((first_seen, item), number)| Notice {
-            audience: Audience::Sessions {
-                sessions: vec![session()],
-                at_ms: *first_seen,
-            },
-            ..waiting_notice(number, item, session())
+        .map(|((first_seen, item), number)| {
+            waiting_notice_seen_at(number, item, session(), *first_seen)
         })
         .collect();
     for (push, number) in pushes.iter().zip(1_u64..) {

@@ -132,6 +132,7 @@ fn produce_now(
             sessions: vec![session],
             at_ms: now_ms,
         },
+        signal: None,
     };
     module
         .with(|producer| {
