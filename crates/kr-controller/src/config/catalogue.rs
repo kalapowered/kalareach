@@ -47,6 +47,9 @@ pub struct RepositoryEvidence {
     pub detail: String,
     /// True when something about this repository needs attention.
     pub degraded: bool,
+    /// True when this repository is one the seed made that this build does not honour, so that
+    /// its detail says so once and its packages' own lines do not say it again.
+    pub tester_not_trusted: bool,
 }
 
 /// What a synchronised catalogue tells this host about itself.

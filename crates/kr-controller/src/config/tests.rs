@@ -984,6 +984,7 @@ fn the_catalogue_check_is_not_applicable_until_a_catalogue_registers_evidence() 
                 capabilities: Vec::new(),
                 detail: "activated".to_owned(),
                 degraded: false,
+                tester_not_trusted: false,
             }]
         }
     }
@@ -1020,6 +1021,7 @@ fn the_catalogue_check_names_what_the_workers_refused_as_a_warning() {
                 capabilities: Vec::new(),
                 detail: "activated".to_owned(),
                 degraded: false,
+                tester_not_trusted: false,
             }]
         }
 

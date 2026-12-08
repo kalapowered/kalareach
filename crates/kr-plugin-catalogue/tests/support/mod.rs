@@ -1345,7 +1345,38 @@ pub fn tester_trust_of(generation: &Generation) -> kr_plugin_catalogue::SeedTrus
     )
 }
 
+/// What a test trusts for a generation's root as the tester root, with a pin that names every
+/// package the generation's index publishes exactly as the index does, and no development set.
+pub fn tester_trust_pinning_the_published(
+    generation: &Generation,
+) -> kr_plugin_catalogue::SeedTrust {
+    let keys = root_keys(&generation.root_bytes_highest());
+    kr_plugin_catalogue::SeedTrust::named(Vec::new(), 1, None).with_tester(
+        kr_plugin_catalogue::tester::TesterSet::new(keys, 1, generation.published_pin()),
+    )
+}
+
 impl Generation {
+    /// The pin that names each package of this generation's index, with the version, the manifest
+    /// digest and the build records of its entry as the index holds them.
+    pub fn published_pin(&self) -> kr_plugin_catalogue::tester::TesterPin {
+        let bytes = std::fs::read(self.directory().join("targets").join("index.json"))
+            .expect("a written index");
+        let index: CatalogueIndex = serde_json::from_slice(&bytes).expect("a readable index");
+        kr_plugin_catalogue::tester::TesterPin::new(
+            index
+                .entries
+                .iter()
+                .map(|entry| kr_plugin_catalogue::tester::PinnedPackage {
+                    plugin_id: entry.plugin_id.clone(),
+                    version: entry.version.clone(),
+                    manifest_digest: entry.manifest_digest,
+                    builds: entry.builds.clone(),
+                })
+                .collect(),
+        )
+    }
+
     /// The pin that names the package this generation publishes, with the version, the manifest
     /// digest and the build records of its index entry.
     pub fn pin(&self) -> kr_plugin_catalogue::tester::TesterPin {

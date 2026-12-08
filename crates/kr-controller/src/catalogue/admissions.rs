@@ -72,6 +72,9 @@ pub struct LeftOut {
     pub reason: PluginLeftOutReason,
     /// Why, for a person, naming the package and its hash.
     pub detail: String,
+    /// True when it is left out because this build does not honour the tester catalogue it came
+    /// through: the doctor says that once for the repository and not again for each package.
+    pub tester_not_trusted: bool,
 }
 
 impl Snapshot {
@@ -332,6 +335,10 @@ pub fn wire(
                 NotAdmittedReason::PastALimit(_) => PluginLeftOutReason::PastALimit,
             },
             detail: refused.detail(),
+            tester_not_trusted: matches!(
+                refused.reason,
+                NotAdmittedReason::TesterCatalogueNotTrusted
+            ),
         })
         .collect();
     let mut packages = Vec::new();
@@ -342,6 +349,7 @@ pub fn wire(
                 plugin_id: package.plugin_id.clone(),
                 reason: PluginLeftOutReason::Unrecordable,
                 detail: unrecordable_detail(&package.plugin_id, package.package_digest, why),
+                tester_not_trusted: false,
             }),
         }
     }

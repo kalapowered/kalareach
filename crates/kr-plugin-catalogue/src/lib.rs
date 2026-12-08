@@ -507,6 +507,22 @@ impl Catalogue {
             .read(|records| Ok(tester::origin(records, key)? == tester::Origin::Tester))
     }
 
+    /// Whether this build honours the enrolment named `id`: false where admission leaves out every
+    /// release that came through it (the tester catalogue read by a build that does not trust it).
+    /// True for an enrolment the owner made and for one that is not enrolled.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CatalogueError::StorageUnavailable`] when the records cannot be read.
+    pub fn honours_enrolment(&self, id: &RepositoryId) -> CatalogueResult<bool> {
+        self.db.read(|records| {
+            let Some(enrolled) = records.enrolment(id)? else {
+                return Ok(true);
+            };
+            tester::honours(&self.trust, records, &enrolled.key)
+        })
+    }
+
     /// Replaces the transport repositories are fetched through.
     pub fn set_transport(&mut self, transport: Arc<dyn tough::Transport + Send + Sync>) {
         self.transport = transport;

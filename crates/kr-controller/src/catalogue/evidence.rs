@@ -76,10 +76,18 @@ pub fn repositories(catalogue: &Catalogue) -> CatalogueResult<Vec<RepositoryEvid
             ),
             None => detail,
         };
+        // A repository that the seed made under the tester root, read by a build that does not
+        // trust it: admission leaves out every package of it, and the doctor says why here, once.
+        let tester_not_trusted = !catalogue.honours_enrolment(&view.enrolment.id)?;
         // The seed moves a repository it made only under a root this build trusts. One that was
         // seeded by another kind of build (a development build's, read by a release) is left as it
         // is, from the enrolment on, and the doctor says so.
-        let detail = if catalogue.was_seeded(&view.enrolment.id)?
+        let detail = if tester_not_trusted {
+            format!(
+                "{detail}; {}, so no new binding uses a package of it",
+                kr_plugin_catalogue::tester::NOT_TRUSTED
+            )
+        } else if catalogue.was_seeded(&view.enrolment.id)?
             && kr_plugin_catalogue::SeedTrust::compiled()
                 .permit(&view.enrolment.root)
                 .is_err()
@@ -98,7 +106,8 @@ pub fn repositories(catalogue: &Catalogue) -> CatalogueResult<Vec<RepositoryEvid
             cached_payload_bytes: cached.unwrap_or(0),
             capabilities: Vec::new(),
             detail,
-            degraded,
+            degraded: degraded || tester_not_trusted,
+            tester_not_trusted,
         });
     }
     Ok(records)

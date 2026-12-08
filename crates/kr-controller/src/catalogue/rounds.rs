@@ -79,6 +79,11 @@ impl Controller {
                 Vec::new()
             }
         };
+        // A repository that says it once leaves its packages' lines unsaid: a tester catalogue that
+        // this build does not trust is one sentence, not one for each agent it carries.
+        let said_once = repositories
+            .iter()
+            .any(|repository| repository.tester_not_trusted);
         if let Some(snapshot) = self.current_snapshot(start).await {
             warnings.extend(
                 snapshot
@@ -87,6 +92,7 @@ impl Controller {
                     // A disabled installation is its owner's decision, and nothing anybody needs
                     // telling.
                     .filter(|left| left.reason != PluginLeftOutReason::Disabled)
+                    .filter(|left| !(said_once && left.tester_not_trusted))
                     .map(|left| format!("{}, so no new binding uses it", left.detail)),
             );
         }
