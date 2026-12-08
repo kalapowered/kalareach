@@ -586,7 +586,7 @@ fn run_step(
         Step::Network => join_network(plan, surface, record),
         Step::Agents => connect_agents(host, plan, surface),
         Step::Terminal => add_profile(host, plan, surface),
-        Step::Account => account(host, plan, surface),
+        Step::Account => account(host, plan, surface, record),
         Step::Pair => pair(host, plan, surface),
         Step::Start => start::start_daemon(host, plan, surface),
         Step::Login => login::login_item(host, plan, surface),
@@ -610,10 +610,16 @@ fn run_step(
     }
 }
 
+/// Whether no identity is recorded and the start step has not made one in this run. The commands
+/// that read the host's state make the identity where there is none.
+fn no_identity(host: &Host, record: &Record) -> bool {
+    matches!(host.environment, Environment::Absent) && !record.holds(Step::Start)
+}
+
 /// Whether no identity is recorded and the start step has not made one in this run: on Linux, where
 /// the boot start is offered. The commands that read the boot start would make the identity.
 fn nothing_started(host: &Host, record: &Record) -> bool {
-    !host.macos && matches!(host.environment, Environment::Absent) && !record.holds(Step::Start)
+    !host.macos && no_identity(host, record)
 }
 
 fn check(host: &Host, surface: &dyn Surface) -> Outcome {
@@ -1133,13 +1139,23 @@ fn not_finished() -> Outcome {
 
 /// Signs this computer in to a KalaReach account, so that the relay serves it. It starts a sign-in
 /// only after a yes from a person who can answer, and never for a computer that is signed in.
-fn account(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
+fn account(host: &Host, plan: &Plan, surface: &dyn Surface, record: &Record) -> Outcome {
     let later = || {
         Outcome::Pending(shown!(
             "run `{}` when you want your phone to reach this computer away from your home network",
             Call::AccountSignIn.retry()
         ))
     };
+    // The command that shows the account finds this installation's environment, and makes it
+    // where it is not there: with no identity recorded it is not run, and nothing is written.
+    if no_identity(host, record) {
+        return Outcome::Pending(shown!(
+            "the host has not started on this computer yet, and a sign-in needs a running host. Run \
+             `{}` to start it, then `{}`",
+            Call::Restart.retry(),
+            Call::AccountSignIn.retry()
+        ));
+    }
     match standing(&surface.invoke(&Call::AccountShow)) {
         Standing::SignedIn => {
             surface.say(&Shown::said(
