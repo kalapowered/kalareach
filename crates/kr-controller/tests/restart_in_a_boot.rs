@@ -512,14 +512,13 @@ enum BootRecord {
 }
 
 /// A start in a new boot, where the host's record of the last boot is missing or damaged, so that
-/// it closes nothing of the earlier boot, offers the session whose worker has gone, and leaves the
-/// session whose worker the kernel says runs.
-async fn a_start_with_no_usable_boot_record_offers_what_has_ended(
+/// it closes nothing of the earlier boot. The list's session whose worker has gone, and the one
+/// whose worker runs, were both on it. Returns the list as the start left it, the session whose
+/// worker has gone and the session whose worker runs, for the case to assert on.
+async fn start_with_no_usable_boot_record(
     boot_record: BootRecord,
     pid: u32,
-) {
-    use kr_controller::restore::State;
-
+) -> (kr_controller::restore::List, SessionId, SessionId) {
     let owner = DeviceKeys::generate().expect("owner keys");
     let stopped = Host::start(&owner).await.shut_down().await;
     let environment = stopped.tree().environment();
@@ -557,30 +556,48 @@ async fn a_start_with_no_usable_boot_record_offers_what_has_ended(
     let host = stopped.start(settings).await;
     host.controller().restore_settled().await;
     let after = restore_list(&environment);
-    assert_eq!(
-        after.boot,
-        Some(here),
-        "the list's own stamp told a new boot, whatever the boot file said"
-    );
-    assert_eq!(
-        states_of(&after),
-        vec![(gone, State::Offered), (worker.session_id, State::Listed)],
-        "a worker's row is no evidence that the worker lives: the session whose worker has ended \
-         is offered, and the one whose worker the kernel says runs is not"
-    );
     host.stop().await;
+    (after, gone, worker.session_id)
 }
 
 /// A start whose boot file is missing still offers the sessions of the earlier boot.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_start_with_no_boot_file_offers_a_session_whose_worker_has_ended() {
-    a_start_with_no_usable_boot_record_offers_what_has_ended(BootRecord::Missing, 4_000_021).await;
+    use kr_controller::restore::State;
+
+    let (after, gone, running) =
+        start_with_no_usable_boot_record(BootRecord::Missing, 4_000_021).await;
+    assert_eq!(
+        after.boot,
+        Some(kr_ipc::identity::boot_identity().expect("this boot")),
+        "the list's own stamp told a new boot, whatever the boot file said"
+    );
+    assert_eq!(
+        states_of(&after),
+        vec![(gone, State::Offered), (running, State::Listed)],
+        "a worker's row is no evidence that the worker lives: the session whose worker has ended \
+         is offered, and the one whose worker the kernel says runs is not"
+    );
 }
 
 /// A start whose boot file is damaged still offers the sessions of the earlier boot.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_start_with_a_damaged_boot_file_offers_a_session_whose_worker_has_ended() {
-    a_start_with_no_usable_boot_record_offers_what_has_ended(BootRecord::Damaged, 4_000_022).await;
+    use kr_controller::restore::State;
+
+    let (after, gone, running) =
+        start_with_no_usable_boot_record(BootRecord::Damaged, 4_000_022).await;
+    assert_eq!(
+        after.boot,
+        Some(kr_ipc::identity::boot_identity().expect("this boot")),
+        "the list's own stamp told a new boot, whatever the boot file said"
+    );
+    assert_eq!(
+        states_of(&after),
+        vec![(gone, State::Offered), (running, State::Listed)],
+        "a worker's row is no evidence that the worker lives: the session whose worker has ended \
+         is offered, and the one whose worker the kernel says runs is not"
+    );
 }
 
 /// A closure with the given reason and time.
