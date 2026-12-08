@@ -131,6 +131,21 @@ async function withTextSize(page: Page, size: string): Promise<void> {
 }
 
 /**
+ * The text sizes at which a claim about room is held: the ordinary size and 150 per cent, where the room
+ * exists, and the largest, where it is cut down and the claim is the one the screen can keep.
+ */
+const ROOM_SIZES = [
+  { label: 'the ordinary text size', percent: '100%' },
+  { label: '150 per cent text', percent: '150%' },
+  { label: 'the largest text', percent: '312%' }
+] as const
+
+/** Each of `items` with each of the text sizes, in order. */
+function acrossSizes<T>(items: readonly T[]): Array<{ item: T; size: (typeof ROOM_SIZES)[number] }> {
+  return items.flatMap((item) => ROOM_SIZES.map((size) => ({ item, size })))
+}
+
+/**
  * Sets the ratio the system gives the page, on the root before the page loads, as a phone that
  * already had the setting opens it: the root's text is the platform's, multiplied by it.
  */
@@ -1865,12 +1880,13 @@ test.describe('how the host presents a raw view', () => {
 
   // KR-REQ-08.02: a screen can open with control taken and the keyboard up, and the person then
   // types into a viewport. The host's statement of what the view is stays in view on its one line,
-  // on the narrowest phone at the largest text, and a hit test at its place finds its own element.
-  for (const surface of ['ios', 'android'] as const) {
-    test(`the host's statement stays in view with the keyboard up on ${surface} at 320 px at the largest text`, async ({
+  // on the narrowest phone at the ordinary size, at 150 per cent and at the largest text, and a hit test
+  // at its place finds its own element.
+  for (const { item: surface, size } of acrossSizes(['ios', 'android'] as const)) {
+    test(`the host's statement stays in view with the keyboard up on ${surface} at 320 px at ${size.label}`, async ({
       page
     }) => {
-      await withTextSize(page, '312%')
+      await withTextSize(page, size.percent)
       await page.setViewportSize({ width: 320, height: 720 })
       await page.goto(`/harness.html?surface=${surface}&session=${SESSION_MAIN}`)
       await page.getByRole('tab', { name: 'Terminal' }).click()
@@ -1879,8 +1895,8 @@ test.describe('how the host presents a raw view', () => {
       await page.getByLabel('Type to the program').focus()
       await keyboard(page, 260)
       const statement = page.getByTestId('terminal-presentation')
-      // At this size the page holds more than the visible room: the statement is brought whole into view
-      // by a scroll of the page, with the keyboard still up.
+      // Where the page holds more than the visible room, the statement is brought whole into view by a
+      // scroll of the page, with the keyboard still up.
       await statement.evaluate((node) => {
         node.scrollIntoView({ block: 'center' })
       })
@@ -1958,13 +1974,14 @@ test.describe('how the host presents a raw view', () => {
   }
 
   // KR-REQ-13.02: the notice that the phone is out of contact stands first and whole in the
-  // conversation and in the terminal, at the narrowest phone at the largest text: its words are not
-  // cut at the end of a line, it lies inside the window, and a hit test at its title finds it.
-  for (const view of ['Conversation', 'Terminal'] as const) {
-    test(`the notice of lost contact stands first and whole in the ${view} view at 320 px at the largest text`, async ({
+  // conversation and in the terminal, at the narrowest phone at the ordinary size, at 150 per cent and
+  // at the largest text: its words are not cut at the end of a line, it lies inside the window, and a
+  // hit test at its title finds it.
+  for (const { item: view, size } of acrossSizes(['Conversation', 'Terminal'] as const)) {
+    test(`the notice of lost contact stands first and whole in the ${view} view at 320 px at ${size.label}`, async ({
       page
     }) => {
-      await withTextSize(page, '312%')
+      await withTextSize(page, size.percent)
       await page.setViewportSize({ width: 320, height: 720 })
       await page.goto(`/harness.html?surface=ios&session=${SESSION_MAIN}`)
       await page.getByRole('tab', { name: view }).click()
@@ -2008,16 +2025,17 @@ test.describe('how the host presents a raw view', () => {
   }
 
   // KR-REQ-13.12: in every state of the terminal view one control that changes the view is in view and
-  // takes a finger: with the keyboard up, and on a window 320 by 480 with no keyboard, at the largest
-  // text, a hit test at the control's centre finds it, and a tap changes the view.
-  for (const surface of ['ios', 'android'] as const) {
+  // takes a finger: with the keyboard up, and on a window 320 by 480 with no keyboard, at the ordinary
+  // size, at 150 per cent and at the largest text, a hit test at the control's centre finds it, and a
+  // tap changes the view.
+  for (const { item: surface, size } of acrossSizes(['ios', 'android'] as const)) {
     for (const where of [
       { name: 'with the keyboard up', width: 320, height: 720, covered: 260 },
       { name: 'on 320 by 480 with no keyboard', width: 320, height: 480, covered: 0 }
     ]) {
-      test(`a finger can change the view ${where.name} on ${surface} at the largest text`, async ({ page }) => {
+      test(`a finger can change the view ${where.name} on ${surface} at ${size.label}`, async ({ page }) => {
         const target = surface === 'ios' ? 44 : 48
-        await withTextSize(page, '312%')
+        await withTextSize(page, size.percent)
         await page.setViewportSize({ width: where.width, height: where.height })
         await page.goto(`/harness.html?surface=${surface}&session=${SESSION_MAIN}`)
         await page.getByRole('tab', { name: 'Terminal' }).click()
@@ -2048,15 +2066,16 @@ test.describe('how the host presents a raw view', () => {
   }
 
   // KR-REQ-13.12: the control that opens the tray stands outside the keys that scroll, so it is whole
-  // in view at the narrowest phone at the largest text; the first and the last key are reached by
-  // scrolling the row, and a hit test at each one's centre finds that key (a control that is scrolled
-  // out of its row still passes `toBeVisible`, so the test is the hit).
-  for (const surface of ['ios', 'android'] as const) {
+  // in view at the narrowest phone at the ordinary size, at 150 per cent and at the largest text; the
+  // first and the last key are reached by scrolling the row, and a hit test at each one's centre finds
+  // that key (a control that is scrolled out of its row still passes `toBeVisible`, so the test is the
+  // hit).
+  for (const { item: surface, size } of acrossSizes(['ios', 'android'] as const)) {
     for (const width of [320, 360, 390]) {
-      test(`the opener and the first and last key are reached at ${String(width)} px on ${surface} at the largest text`, async ({
+      test(`the opener and the first and last key are reached at ${String(width)} px on ${surface} at ${size.label}`, async ({
         page
       }) => {
-        await withTextSize(page, '312%')
+        await withTextSize(page, size.percent)
         await page.setViewportSize({ width, height: 720 })
         await page.goto(`/harness.html?surface=${surface}&session=${SESSION_MAIN}`)
         await page.getByRole('tab', { name: 'Terminal' }).click()
