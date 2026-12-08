@@ -1997,6 +1997,81 @@ test.describe('how the host presents a raw view', () => {
     })
   }
 
+  // KR-REQ-13.12: at 320 points wide with the largest text the switch, its words and Stop do not fit side by
+  // side. Where the label's longest word does not fit beside the controls, the words take the row's width and
+  // Stop and the switch stand under them at the row's end: no part of the row lies over another and each
+  // control is whole inside the row, with the keyboard down (the reason under the label) and up (the way back
+  // to the conversation beside it), with Stop and without it.
+  test('at 320 wide with the largest text no part of the control row lies over another, with the keyboard down and up, with Stop and without it', async ({
+    page
+  }) => {
+    const covered = 260
+    await withTextSize(page, '312%')
+    await page.setViewportSize({ width: 320, height: 568 })
+    await page.goto(`/harness.html?surface=ios&session=${SESSION_MAIN}`)
+    await page.getByRole('tab', { name: 'Terminal' }).click()
+    await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
+    await takeControl(page)
+    const field = page.getByLabel('Type to the program')
+    const stop = page.locator('.ms-control .ms-stop')
+    await expect(stop).toBeVisible()
+    /** The parts of the row that are drawn, and where a part is out of the row or the screen or over another. */
+    const look = (): Promise<{ seen: string[]; problems: string[] }> =>
+      page.evaluate(() => {
+        const row = document.querySelector('.ms-control')
+        if (row === null) return { seen: [], problems: ['there is no control row'] }
+        const parts = [
+          ['the way back', '.ms-view-back'],
+          ['the label', '.ms-control-label'],
+          ['the reason', '.ms-control-reason'],
+          ['Stop', '.ms-stop'],
+          ['the switch', '.ms-switch']
+        ] as const
+        const drawn = parts.flatMap(([name, selector]) => {
+          const node = row.querySelector(selector)
+          if (node === null || getComputedStyle(node).display === 'none') return []
+          return [{ name, box: node.getBoundingClientRect() }]
+        })
+        const frame = row.getBoundingClientRect()
+        const problems: string[] = []
+        if (frame.left < -1 || frame.right > window.innerWidth + 1) problems.push('the row runs out of the screen')
+        for (const [at, one] of drawn.entries()) {
+          const { box } = one
+          if (box.left < frame.left - 1 || box.right > frame.right + 1 || box.top < frame.top - 1 || box.bottom > frame.bottom + 1) {
+            problems.push(`${one.name} runs out of the row`)
+          }
+          for (const other of drawn.slice(at + 1)) {
+            const across = Math.min(box.right, other.box.right) - Math.max(box.left, other.box.left)
+            const down = Math.min(box.bottom, other.box.bottom) - Math.max(box.top, other.box.top)
+            if (across > 1 && down > 1) problems.push(`${one.name} lies over ${other.name}`)
+          }
+        }
+        return { seen: drawn.map((each) => each.name), problems }
+      })
+    for (const keyboardUp of [false, true]) {
+      if (keyboardUp) {
+        await field.focus()
+        await keyboard(page, covered)
+        await expectCaretInView(field, covered)
+      }
+      for (const withStop of [true, false]) {
+        await stop.evaluate((node, shown) => {
+          ;(node as HTMLElement).style.display = shown ? '' : 'none'
+        }, withStop)
+        const form = `with the keyboard ${keyboardUp ? 'up' : 'down'}, ${withStop ? 'with' : 'without'} Stop`
+        const read = await look()
+        expect(read.seen, `the parts of the row that are drawn ${form}`).toEqual(
+          expect.arrayContaining([...(keyboardUp ? ['the way back'] : []), 'the label', ...(withStop ? ['Stop'] : []), 'the switch'])
+        )
+        expect(read.problems, `where a part of the row lies over another or out of the row ${form}`).toEqual([])
+        if (keyboardUp && withStop) {
+          await bringAboveKeyboard(page.locator('.ms-control'), covered)
+          await still(page, 'control-row-13.12-ios-568-312')
+        }
+      }
+    }
+  })
+
   // KR-REQ-13.02: the notice that the phone is out of contact stands first and whole in the
   // conversation and in the terminal, at the narrowest phone at the ordinary size, at 150 per cent and
   // at the largest text: its words are not cut at the end of a line, it lies inside the window, and a
