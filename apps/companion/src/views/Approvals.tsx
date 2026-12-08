@@ -22,7 +22,7 @@ import type {
 import { base64UrlToBytes } from '@kalareach/protocol'
 
 import { TechnicalWord } from '../components/TechnicalWord'
-import { Banner, Button, CommitButton } from '../components/ui'
+import { Banner, Button, CommitButton, type PressGuard } from '../components/ui'
 import { AnswersStood } from './AnswersStood'
 import { AGENT_READ_CADENCE_MS } from '../app/agent'
 import { readOnCadence } from '../app/cadence'
@@ -136,11 +136,11 @@ export interface PinnedRequest {
    */
   readonly lead?: HTMLElement | null
   /**
-   * Whether a press that began at this time (on the clock that `CommitButton` hands its commit) takes
-   * an answer: the answers have stood still since before it began. A press that began earlier sends
-   * nothing and changes nothing.
+   * The test that every answer's press passes at its start and at its release: the answers have stood
+   * still since before it began, and what the answer needs is whole in the room that a person sees. A
+   * press that fails sends nothing and changes nothing.
    */
-  readonly takes: (began: number) => boolean
+  readonly guard: PressGuard
   /**
    * What the answers say of themselves as they are drawn: their shape, or `null` as they go. The sheet
    * starts the clock that `takes` reads again when answers come back after they were away and when
@@ -707,9 +707,8 @@ export function ApprovalRequests({
             tone={mark === null ? 'default' : MARK_TONE[mark]}
             disabled={!offer.offered || busy}
             title={notice?.sentence ?? offer.reason ?? undefined}
-            onCommit={(began) => {
-              // On the phone a press counts only if the answers had stood still when it began.
-              if (pin?.takes(began) === false) return
+            guard={pin?.guard}
+            onCommit={() => {
               answer(request, decision)
             }}
           >

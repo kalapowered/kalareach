@@ -127,6 +127,18 @@ function beganAt(stamp: number): number {
 }
 
 /**
+ * The test that a press on a commit control passes twice: `begin` at the start of the press (the pointer
+ * going down, the key going down, or the click that no press led to) and `end` at its release. Whatever
+ * `begin` returns is handed to `end` for the same press.
+ */
+export interface PressGuard {
+  /** What is kept for the press that begins now, or null where it must send nothing. */
+  begin(control: HTMLElement, began: number): object | null
+  /** Whether the press that kept this is still the press that began, at its release. */
+  end(control: HTMLElement, kept: object): boolean
+}
+
+/**
  * A control that commits only on a deliberate, completed action.
  *
  * Approving a command is the one place in this product where a mistaken press has a consequence
@@ -153,15 +165,20 @@ function beganAt(stamp: number): number {
  * never steps back: the event's own stamp, which the browser takes where the event arrives, so a page
  * whose main thread was busy and ran the handler late still dates the press where it began. A click
  * that counts no press begins at its own stamp.
+ *
+ * A control may be given a `guard` (`PressGuard`): a press that its `begin` refuses arms nothing, and
+ * one that its `end` refuses is not committed.
  */
 export function CommitButton({
   onCommit,
+  guard,
   tone = 'default',
   children,
   disabled,
   ...rest
 }: Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'className' | 'onClick'> & {
   readonly onCommit: (began: number) => void
+  readonly guard?: PressGuard
   readonly tone?: ButtonTone
   readonly children: ReactNode
 }): ReactNode {
@@ -170,6 +187,12 @@ export function CommitButton({
   const key = useRef<string | null>(null)
   const pointerBegan = useRef(0)
   const keyBegan = useRef(0)
+  const pointerKept = useRef<object | null>(null)
+  const keyKept = useRef<object | null>(null)
+
+  // Whether a press that kept `kept` at its start is still the press at its release: with no guard, always.
+  const released = (control: HTMLElement, kept: object | null): boolean =>
+    guard === undefined || (kept !== null && guard.end(control, kept))
 
   const cancel = useCallback(() => {
     pointer.current = null
@@ -196,9 +219,14 @@ export function CommitButton({
       onPointerDown={(event) => {
         // The primary button only. `button` is 0 for the primary one on every pointer type.
         if (disabled || event.button !== 0 || pointer.current !== null) return
+        const began = beganAt(event.timeStamp)
+        // A press that the guard refuses arms nothing: its release sends nothing.
+        const kept = guard === undefined ? {} : guard.begin(event.currentTarget, began)
+        if (kept === null) return
         event.currentTarget.setPointerCapture(event.pointerId)
         pointer.current = event.pointerId
-        pointerBegan.current = beganAt(event.timeStamp)
+        pointerBegan.current = began
+        pointerKept.current = kept
         setPressed(true)
       }}
       onPointerMove={(event) => {
@@ -208,8 +236,9 @@ export function CommitButton({
       onPointerUp={(event) => {
         if (pointer.current !== event.pointerId) return
         const within = inside(event, event.currentTarget)
+        const kept = pointerKept.current
         cancel()
-        if (within && !disabled) onCommit(pointerBegan.current)
+        if (within && !disabled && released(event.currentTarget, kept)) onCommit(pointerBegan.current)
       }}
       onPointerCancel={cancel}
       onLostPointerCapture={cancel}
@@ -223,8 +252,12 @@ export function CommitButton({
         if (event.key === ' ' || event.key === 'Enter') {
           event.preventDefault()
           if (event.repeat) return
+          const began = beganAt(event.timeStamp)
+          const kept = guard === undefined ? {} : guard.begin(event.currentTarget, began)
+          if (kept === null) return
           key.current = event.key
-          keyBegan.current = beganAt(event.timeStamp)
+          keyBegan.current = began
+          keyKept.current = kept
           setPressed(true)
         }
       }}
@@ -232,14 +265,21 @@ export function CommitButton({
         if (event.key !== ' ' && event.key !== 'Enter') return
         event.preventDefault()
         const armed = key.current === event.key
+        const kept = keyKept.current
         cancel()
-        if (armed && !disabled) onCommit(keyBegan.current)
+        if (armed && !disabled && released(event.currentTarget, kept)) onCommit(keyBegan.current)
       }}
       onClick={(event) => {
         // This control holds a pointer's capture, so the browser sends it the click after the
         // release wherever the release happened. That click counts the press, which has decided.
         if (event.detail > 0 || disabled) return
-        onCommit(beganAt(event.timeStamp))
+        const began = beganAt(event.timeStamp)
+        // The click is the press's start and its release at once.
+        if (guard !== undefined) {
+          const kept = guard.begin(event.currentTarget, began)
+          if (kept === null || !guard.end(event.currentTarget, kept)) return
+        }
+        onCommit(began)
       }}
       {...rest}
     >
