@@ -601,6 +601,17 @@ mod tests {
         assert!(variable_stops(Some(&OsString::from("1"))));
     }
 
+    /// KR-REQ-26.14: the variable that stops the daily read is among those this build reads
+    /// outside the precedence, under the name the notice reads, so `kr doctor` says so.
+    #[test]
+    fn the_variable_that_stops_the_daily_read_is_named_among_those_read_outside_the_precedence() {
+        let entry = kr_protocol::hostinfo::configuration::UNGOVERNED
+            .iter()
+            .find(|entry| entry.variable == CHECK_VARIABLE)
+            .expect("the variable is named in the table");
+        assert!(!entry.locates, "it decides no location");
+    }
+
     /// KR-REQ-26.09: a kept configuration document of version 6 whose `updates` section has no
     /// `check` member, as every document written before the member existed, reads, and the read of
     /// the pointer follows the default: it is made once the person was told.

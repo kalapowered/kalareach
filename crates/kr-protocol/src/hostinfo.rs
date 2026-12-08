@@ -6958,7 +6958,7 @@ pub mod configuration {
     /// exceptions to it are written down: `kr doctor` prints this list, so what a person is told
     /// about this host matches what this host actually does.
     ///
-    /// Three kinds are here, and none reaches authority, a provider origin or whom this host
+    /// Four kinds are here, and none reaches authority, a provider origin or whom this host
     /// trusts to answer for one. The platform directory variables are how the operating system
     /// itself names its conventional locations, and reading them is what "native OS-appropriate
     /// locations" means rather than an exception to it. The session variables are how the platform
@@ -6968,7 +6968,9 @@ pub mod configuration {
     /// `SystemRoot`. It moves where a lookup goes; it chooses no relay, no service and no trust.
     /// No proxy variable is read: with no proxy selected or followed, iroh's relay latency probe
     /// and captive-portal check are built with no proxy, and the Pkarr clients and the resolver are
-    /// this build's own and take none.
+    /// this build's own and take none. The update variable is the one of this product's own that
+    /// is read outside the precedence: only the command line reads it, it can only stop that
+    /// line's daily read of the update pointer, and the daemon never reads it.
     ///
     /// Every network selection, the proxy and the switch that follows this machine's own proxy
     /// setting included, the voice broker's origin, the managed
@@ -6985,7 +6987,8 @@ pub mod configuration {
     /// that establishes it.
     ///
     /// The list names what this build reads that decides something: a location, the login this
-    /// host describes, or where the endpoint's lookups go. It is not an inventory
+    /// host describes, where the endpoint's lookups go, or whether the command line makes its
+    /// daily read. It is not an inventory
     /// of every variable a process in this tree ever looks at, and it does not claim to be one. A
     /// name that is in neither this table nor [`ALLOWLIST`] takes no part in the precedence.
     pub const UNGOVERNED: [UngovernedVariable; 17] = [
@@ -10444,10 +10447,31 @@ mod tests {
         assert!(configuration::still_current(&prepared, &absent).is_ok());
     }
 
+    /// The one switch of this product's own that a program reads outside the precedence, and why
+    /// it is no setting of the precedence: `KR_NO_UPDATE_CHECK` only stops the command line's
+    /// daily read of the update pointer, it locates nothing (no root, no endpoint, no file), and
+    /// only the command line reads it, so no two programs can resolve it differently.
+    const SWITCH_READ_OUTSIDE_THE_PRECEDENCE: &str = "KR_NO_UPDATE_CHECK";
+
+    /// The names of this product's own that `table` lists besides the one switch above. Each of
+    /// them ought to take part in the precedence or not be read at all.
+    fn own_variables_read_outside_the_precedence(
+        table: &[configuration::UngovernedVariable],
+    ) -> Vec<&'static str> {
+        table
+            .iter()
+            .map(|entry| entry.variable)
+            .filter(|variable| {
+                variable.starts_with("KR_") && *variable != SWITCH_READ_OUTSIDE_THE_PRECEDENCE
+            })
+            .collect()
+    }
+
     /// KR-REQ-26.14: what this build reads outside the precedence is written down, not implied:
-    /// the platform's own naming of its locations and its login, and what the endpoint's library
-    /// reads for its lookups. A variable of this product's own either takes part in the precedence
-    /// or is not read at all, and so is a certificate store's.
+    /// the platform's own naming of its locations and its login, what the endpoint's library
+    /// reads for its lookups, and the one switch of this product's own that stops the command
+    /// line's daily read. Any other variable of this product's own either takes part in the
+    /// precedence or is not read at all, and so is a certificate store's.
     #[test]
     fn every_variable_this_build_reads_outside_the_precedence_is_named() {
         for entry in &configuration::UNGOVERNED {
@@ -10461,12 +10485,38 @@ mod tests {
                 "{} cannot be both governed and ungoverned",
                 entry.variable
             );
-            assert!(
-                !entry.variable.starts_with("KR_"),
-                "{} is this product's own variable, read outside the precedence",
-                entry.variable
-            );
         }
+        let refused = own_variables_read_outside_the_precedence(&configuration::UNGOVERNED);
+        assert!(
+            refused.is_empty(),
+            "{refused:?} is this product's own variable, read outside the precedence"
+        );
+        let switch = configuration::UNGOVERNED
+            .iter()
+            .find(|entry| entry.variable == SWITCH_READ_OUTSIDE_THE_PRECEDENCE)
+            .expect("the switch is named in the table");
+        assert!(
+            !switch.locates,
+            "the switch only stops a read and decides no location"
+        );
+        // A second name of this product's own in a table is refused, and the switch is not.
+        let made_up = [
+            configuration::UngovernedVariable {
+                variable: SWITCH_READ_OUTSIDE_THE_PRECEDENCE,
+                selects: "the one switch",
+                locates: false,
+            },
+            configuration::UngovernedVariable {
+                variable: "KR_MADE_UP_SWITCH",
+                selects: "a name that no build reads",
+                locates: false,
+            },
+        ];
+        assert_eq!(
+            own_variables_read_outside_the_precedence(&made_up),
+            ["KR_MADE_UP_SWITCH"],
+            "a second name of this product's own is refused"
+        );
         // KR-REQ-10.04: a host's owner is recorded through local IPC and nothing names it from
         // the environment, so no variable that could select one is read or listed.
         assert!(
