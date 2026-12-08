@@ -111,14 +111,26 @@ struct Stand {
     waits: Cell<usize>,
 }
 
-/// What `kr account show --json` writes where the sign-in stands in `state`.
-fn account_document(state: &str) -> Ran {
+/// What `kr account show --json` writes where the sign-in stands as `name` says. Each document is a
+/// fixture text, and a case inside the crate holds that the command's own function writes exactly
+/// that text for the state.
+fn account_document(name: &str) -> Ran {
+    let text = match name {
+        "signed_out" => include_str!("fixtures/account_show/signed_out.json"),
+        "waiting_for_browser" => include_str!("fixtures/account_show/waiting_for_browser.json"),
+        "finishing" => include_str!("fixtures/account_show/finishing.json"),
+        "ended" => include_str!("fixtures/account_show/ended.json"),
+        "signed_in" => include_str!("fixtures/account_show/signed_in.json"),
+        "signed_in_without_the_right" => {
+            include_str!("fixtures/account_show/signed_in_without_the_right.json")
+        }
+        "signed_in_withheld" => include_str!("fixtures/account_show/signed_in_withheld.json"),
+        "unavailable" => include_str!("fixtures/account_show/unavailable.json"),
+        other => panic!("no fixture document for {other}"),
+    };
     Ran {
         ok: true,
-        output: format!(
-            r#"{{"ok":true,"state":"{state}","service":"https://account.example","scopes":[]}}"#
-        )
-        .into_bytes(),
+        output: text.as_bytes().to_vec(),
     }
 }
 
@@ -2778,6 +2790,61 @@ fn a_computer_that_is_signed_in_is_not_asked_and_starts_no_sign_in() {
                 .any(|line| line.contains("signed in already"))
         );
     }
+}
+
+#[test]
+fn a_signed_in_computer_without_the_relays_right_is_not_done_and_the_words_say_what_to_run() {
+    let world = World::new();
+    let words_of = |results: &[(Step, Outcome)]| {
+        let account = outcome(results, Step::Account);
+        assert!(
+            matches!(account, Outcome::Pending(_)) && !account.fails(),
+            "{account:?}"
+        );
+        account.detail().expect("words").to_string()
+    };
+    // Before the question: signed in without the right is no 'already done', and nothing starts.
+    let stand = Stand::new(Answers::Always(true))
+        .account_says(vec![account_document("signed_in_without_the_right")]);
+    let results = execute(
+        &world.with_everything(),
+        &asking(),
+        &stand,
+        &mut Record::default(),
+    );
+    let words = words_of(&results);
+    // The restart comes first, and the sign-in after it.
+    let restart = words.find("kr host restart").expect("the restart");
+    let sign_in = words.find("kr account sign-in").expect("the sign-in");
+    assert!(restart < sign_in, "{words}");
+    assert!(!stand.sign_in_started());
+    assert_eq!(account_questions(&stand), 0);
+    // In the wait: a sign-in that ends with the account and without the right is no 'done'.
+    let stand = Stand::new(Answers::Always(true)).account_says(vec![
+        account_document("signed_out"),
+        account_document("signed_in_without_the_right"),
+    ]);
+    let results = execute(
+        &world.with_everything(),
+        &asking(),
+        &stand,
+        &mut Record::default(),
+    );
+    let words = words_of(&results);
+    assert!(words.contains("kr host restart"), "{words}");
+    assert!(stand.sign_in_started());
+    // The words of a host that signs in nowhere name the restart too: its configuration may have
+    // changed after it started.
+    let stand =
+        Stand::new(Answers::Always(true)).account_says(vec![account_document("unavailable")]);
+    let results = execute(
+        &world.with_everything(),
+        &asking(),
+        &stand,
+        &mut Record::default(),
+    );
+    let words = words_of(&results);
+    assert!(words.contains("kr host restart"), "{words}");
 }
 
 #[test]
