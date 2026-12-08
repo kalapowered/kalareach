@@ -1,0 +1,15 @@
+{
+  "changed": false,
+  "network": {
+    "authority.origin": null,
+    "mailbox.origin": null,
+    "network.dns_origin": null,
+    "network.enabled": true,
+    "network.pkarr_publisher_url": null,
+    "network.pkarr_resolver_url": null,
+    "network.relay_urls": [],
+    "relay.origin": "https://relay.example"
+  },
+  "ok": true,
+  "revision": 1
+}

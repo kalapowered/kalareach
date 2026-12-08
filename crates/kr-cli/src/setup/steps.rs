@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-use kr_client::services::account::RELAY_LEASE_SCOPE;
+use kr_client::services::account::{ACCOUNT_ORIGIN, RELAY_LEASE_SCOPE};
 use kr_client::shown;
 use kr_client::shown::Shown;
 use kr_protocol::hostinfo::configuration::{ControllerStartup, DocumentState};
@@ -108,6 +108,8 @@ pub enum Call {
     StartupStandalone,
     /// `kr host network --join`.
     NetworkJoin,
+    /// `kr host network --json`.
+    NetworkShow,
     /// `kr skill status` for an agent, at user scope.
     SkillStatus(Agent),
     /// `kr skill install` for an agent, at user scope.
@@ -154,6 +156,7 @@ impl Call {
             Self::StartupShow => vec!["host", "startup", "--json"],
             Self::StartupStandalone => vec!["host", "startup", "--set", "standalone"],
             Self::NetworkJoin => vec!["host", "network", "--join"],
+            Self::NetworkShow => vec!["host", "network", "--json"],
             Self::SkillStatus(agent) => {
                 vec![
                     "skill",
@@ -194,6 +197,7 @@ impl Call {
             Self::ShellStatus | Self::ShellInstall => "kr shell install",
             Self::StartupShow | Self::StartupStandalone => "kr host startup --set standalone",
             Self::NetworkJoin => "kr host network --join",
+            Self::NetworkShow => "kr host network",
             Self::SkillStatus(Agent::ClaudeCode) | Self::SkillInstall(Agent::ClaudeCode) => {
                 "kr skill install --agent claude-code --scope user"
             }
@@ -1150,6 +1154,81 @@ fn standing(ran: &Ran) -> Standing {
     }
 }
 
+/// What setup reads of the `host network --json` answer: the one setting that says which service
+/// is the host's relay. The key has to be there, and says nothing where the configuration selects
+/// no relay.
+#[derive(Deserialize)]
+struct NetworkDocument {
+    ok: bool,
+    network: NetworkOne,
+}
+
+#[derive(Deserialize)]
+struct NetworkOne {
+    #[serde(rename = "relay.origin", deserialize_with = "nullable")]
+    relay_origin: Option<String>,
+}
+
+/// Which service the host's configuration names as its relay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Relay {
+    /// The account service: the daemon asks for the relay's right when it signs in.
+    Account,
+    /// Another service, which asks nothing of this account.
+    Another,
+    /// None.
+    Nothing,
+    /// The command failed or said something that is not its document.
+    Unread,
+}
+
+/// Which service the host's configuration names as its relay, from one run of
+/// `kr host network --json`.
+fn relay_of(ran: &Ran) -> Relay {
+    let Some(document) = read::<NetworkDocument>(ran).filter(|document| document.ok) else {
+        return Relay::Unread;
+    };
+    match document.network.relay_origin.as_deref() {
+        Some(origin) if origin == ACCOUNT_ORIGIN => Relay::Account,
+        Some(_) => Relay::Another,
+        None => Relay::Nothing,
+    }
+}
+
+/// Whether the start step of THIS run started the host: the host then read the configuration as it
+/// stands now.
+fn started_here(results: &[(Step, Outcome)]) -> bool {
+    results.iter().any(|(step, outcome)| {
+        *step == Step::Start && matches!(outcome, Outcome::Done | Outcome::DoneThen(_))
+    })
+}
+
+/// What to say of a computer that is signed in and holds no right to the relay. The daemon asks for
+/// that right only where the host's configuration names the account service as its relay, so what
+/// the person does depends on what the configuration names. `after_this_sign_in` is whether the
+/// read follows a sign-in that this run started.
+fn without_the_relay_right(
+    surface: &dyn Surface,
+    results: &[(Step, Outcome)],
+    after_this_sign_in: bool,
+) -> Outcome {
+    match relay_of(&surface.invoke(&Call::NetworkShow)) {
+        // The host asked with the configuration as it stands, so the right is the service's to
+        // give, and a restart would change nothing.
+        Relay::Account if after_this_sign_in && started_here(results) => fewer_rights(),
+        Relay::Account => no_relay_right(),
+        Relay::Nothing => names_no_relay(),
+        Relay::Another => {
+            surface.say(&Shown::said(
+                "   this computer is signed in, and this host's relay is another service, which \
+                 does not need the account",
+            ));
+            Outcome::AlreadyDone
+        }
+        Relay::Unread => network_unread(),
+    }
+}
+
 /// The words of a step that found the account signed in and presented nowhere. The sign-in is no
 /// next act: the configuration comes first.
 fn withheld() -> Outcome {
@@ -1160,15 +1239,54 @@ fn withheld() -> Outcome {
 }
 
 /// The words of a step that found the account signed in, without the right to ask the relay for a
-/// lease: the host reads its configuration when it starts, so it restarts first, and then signs in
-/// again.
+/// lease, where the host may have asked before its configuration named the account service: the
+/// host reads its configuration when it starts, so it restarts first, and then signs in again. The
+/// last sentence is for a person who did both already, so that the remedy does not go round.
 fn no_relay_right() -> Outcome {
     Outcome::Blocked(shown!(
         "this computer is signed in, but the relay will not serve it: the account does not hold the \
          relay's right. Run `{}` so that the host reads its configuration again, then `{}` to sign \
-         in again; `kr account show` says more",
+         in again; `kr account show` says more. If you did both since this host's network \
+         settings last changed, the service did not grant this account a relay: `kr account show` \
+         says what it granted",
         Call::Restart.retry(),
         Call::AccountSignIn.retry()
+    ))
+}
+
+/// The words of a step that found the account signed in without the relay's right, after a host
+/// that this run started asked for it with the configuration as it stands: the service gave
+/// fewer rights than the host asked for.
+fn fewer_rights() -> Outcome {
+    Outcome::Blocked(Shown::said(
+        "this computer is signed in, but the service granted fewer rights than this host asked \
+         for; `kr account show` says which it granted",
+    ))
+}
+
+/// The words of a step that found the account signed in, on a host whose configuration names no
+/// relay: the daemon asks for the relay's right only for the account service, so the join comes
+/// first, and a join never replaces a setting that the configuration holds.
+fn names_no_relay() -> Outcome {
+    Outcome::Blocked(shown!(
+        "this computer is signed in, but this host's configuration names no relay, so the account \
+         holds no right to one. `{}` reads the KalaReach service's description and writes its \
+         network settings into the configuration, and replaces none that the configuration \
+         already holds; then run `{}` so that the host reads it, and `{}` to sign in again",
+        Call::NetworkJoin.retry(),
+        Call::Restart.retry(),
+        Call::AccountSignIn.retry()
+    ))
+}
+
+/// The words of a step that found the account signed in without the relay's right, and could not
+/// read the host's network configuration to say why. The computer is signed in first.
+fn network_unread() -> Outcome {
+    Outcome::Blocked(shown!(
+        "this computer is signed in; setup could not read this host's network configuration, so \
+         it cannot say why the relay will not serve it. `{}` shows the configuration, and `kr \
+         account show` says which rights the account holds",
+        Call::NetworkShow.retry()
     ))
 }
 
@@ -1185,12 +1303,13 @@ fn unavailable() -> Outcome {
 }
 
 /// The words of a sign-in that ended without an account. The sign-in is the next act, and the
-/// closing sentence of the run names it. The phone's way over a home network is named with the
-/// setting that removes it.
+/// closing sentence of the run names it. What the phone can still do without an account is said in
+/// words that hold for every configuration of the host.
 fn not_finished() -> Outcome {
     Outcome::Pending(Shown::said(
-        "the sign-in ended with no account; `kr account show` says how it ended. Unless \
-         `network.relay_only` is set, your phone works on your home network without it",
+        "the sign-in ended with no account; `kr account show` says how it ended. Without an \
+         account your phone reaches this computer only over a direct connection, when both are on \
+         the same network",
     ))
 }
 
@@ -1250,7 +1369,7 @@ fn account(
 ) -> Outcome {
     let later = || {
         Outcome::Pending(shown!(
-            "run `{}` when you want your phone to reach this computer away from your home network",
+            "run `{}` when you want your phone to reach this computer from another network",
             Call::AccountSignIn.retry()
         ))
     };
@@ -1266,7 +1385,7 @@ fn account(
             ));
             return Outcome::AlreadyDone;
         }
-        Standing::NoRelayRight => return no_relay_right(),
+        Standing::NoRelayRight => return without_the_relay_right(surface, results, false),
         Standing::Withheld => return withheld(),
         Standing::Unavailable => return unavailable(),
         Standing::Silent => {
@@ -1294,7 +1413,7 @@ fn account(
         return later();
     }
     for line in [
-        "   Away from your home network the phone reaches this computer through the KalaReach relay.",
+        "   From another network the phone reaches this computer through the KalaReach relay.",
         "   The relay serves a computer that is signed in.",
         "   The sign-in opens a browser, or prints the address to open, and there you type an email address and the code that the mail brings.",
     ] {
@@ -1348,7 +1467,7 @@ fn read_the_sign_in(host: &Host, surface: &dyn Surface, results: &[(Step, Outcom
             ));
             Outcome::Done
         }
-        Standing::NoRelayRight => no_relay_right(),
+        Standing::NoRelayRight => without_the_relay_right(surface, results, true),
         Standing::Withheld => withheld(),
         Standing::Unavailable => unavailable(),
         Standing::Waiting => waiting_for_the_browser(),
@@ -1370,8 +1489,9 @@ mod tests {
     use kr_shell_integration::contract::qualification::ShellKind;
 
     use super::{
-        PathBuf, ProfileDocument, Ran, ShellDocument, SkillDocument, Standing, StartupDocument,
-        entries_in_place, read, standing, terminals_without_profile,
+        ACCOUNT_ORIGIN, PathBuf, ProfileDocument, Ran, Relay, ShellDocument, SkillDocument,
+        Standing, StartupDocument, entries_in_place, read, relay_of, standing,
+        terminals_without_profile,
     };
     use crate::output::Document;
     use crate::shell::{EntryReport, ShellReport, document};
@@ -1778,6 +1898,94 @@ mod tests {
                 output: text.as_bytes().to_vec(),
             };
             assert_eq!(standing(&ran), Standing::Unread, "{text}");
+        }
+    }
+
+    /// What `kr host network --json` writes for a relay setting, as the reader gets it: the
+    /// command's `network` document names each of its eight settings, and the relay's is null
+    /// where the configuration selects none.
+    fn network_says(relay: Option<&str>) -> Ran {
+        let network = serde_json::json!({
+            "network.enabled": true,
+            "network.relay_urls": [],
+            "network.pkarr_publisher_url": null,
+            "network.pkarr_resolver_url": null,
+            "network.dns_origin": null,
+            "authority.origin": null,
+            "mailbox.origin": null,
+            "relay.origin": relay,
+        });
+        Ran {
+            ok: true,
+            output: serde_json::to_vec(&serde_json::json!({ "ok": true, "network": network }))
+                .expect("a document"),
+        }
+    }
+
+    #[test]
+    fn the_reader_names_the_service_that_the_configuration_selects_as_the_relay() {
+        assert_eq!(
+            relay_of(&network_says(Some(ACCOUNT_ORIGIN))),
+            Relay::Account
+        );
+        assert_eq!(
+            relay_of(&network_says(Some("https://relay.example"))),
+            Relay::Another
+        );
+        // The account's own address with one more character is another service.
+        let longer = format!("{ACCOUNT_ORIGIN}/");
+        assert_eq!(relay_of(&network_says(Some(&longer))), Relay::Another);
+        assert_eq!(relay_of(&network_says(None)), Relay::Nothing);
+    }
+
+    /// The documents that the integration cases give to the stand-in read as the relay that each
+    /// is named for: the one that names the account service holds this build's own address.
+    #[test]
+    fn the_fixture_documents_of_the_network_read_as_the_relay_they_are_named_for() {
+        let fixtures = [
+            (
+                include_str!("../../tests/fixtures/network_show/account_relay.json"),
+                Relay::Account,
+            ),
+            (
+                include_str!("../../tests/fixtures/network_show/no_relay.json"),
+                Relay::Nothing,
+            ),
+            (
+                include_str!("../../tests/fixtures/network_show/another_relay.json"),
+                Relay::Another,
+            ),
+        ];
+        for (text, relay) in fixtures {
+            let ran = Ran {
+                ok: true,
+                output: text.as_bytes().to_vec(),
+            };
+            assert_eq!(relay_of(&ran), relay, "{text}");
+        }
+    }
+
+    #[test]
+    fn an_answer_that_is_not_the_network_document_names_no_relay() {
+        let mut failed = network_says(Some(ACCOUNT_ORIGIN));
+        failed.ok = false;
+        assert_eq!(relay_of(&failed), Relay::Unread);
+        assert_eq!(relay_of(&Ran::default()), Relay::Unread);
+        for text in [
+            "",
+            "not a document",
+            "{}",
+            r#"{"ok":true}"#,
+            r#"{"ok":true,"network":{}}"#,
+            r#"{"ok":false,"network":{"relay.origin":null}}"#,
+            r#"{"ok":true,"network":{"relay.origin":7}}"#,
+            r#"{"ok":true,"network":{"relay.origin":["https://reach.kala.to"]}}"#,
+        ] {
+            let ran = Ran {
+                ok: true,
+                output: text.as_bytes().to_vec(),
+            };
+            assert_eq!(relay_of(&ran), Relay::Unread, "{text}");
         }
     }
 }
