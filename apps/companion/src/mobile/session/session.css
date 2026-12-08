@@ -790,7 +790,8 @@
   inset-block-end: 100%;
   display: grid;
   gap: var(--gap-2);
-  max-block-size: 60dvh;
+  /* The smaller of its own limit and the room above the dock (written by the dock), so that it lies whole in the window. */
+  max-block-size: min(60dvh, calc(var(--tray-room, 100dvh) - var(--gap-1)));
   margin-block-end: var(--gap-1);
   overflow-y: auto;
 }
