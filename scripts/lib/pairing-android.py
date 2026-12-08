@@ -1391,7 +1391,7 @@ def keep(directory: Path, name: str, as_name: str) -> str:
 
 def session_row(number: int):
     """Whether a label is the row of session `number` in the list, and not a tab's name."""
-    return lambda each: f"Session {number}" in each and not each.startswith(("Sessions", "Attention"))
+    return lambda each: f"Session {number}" in each and not each.startswith((SESSIONS, NEEDS_YOU))
 
 
 def cards_listed(nodes: list[dict]) -> list[int]:
@@ -1402,7 +1402,7 @@ def cards_listed(nodes: list[dict]) -> list[int]:
     named = []
     for node in nodes:
         found = re.search(r"\bSession (\d+)\b", node["label"])
-        if found is not None and not node["label"].startswith(("Sessions", "Attention")):
+        if found is not None and not node["label"].startswith((SESSIONS, NEEDS_YOU)):
             named.append((int(found.group(1)), node["box"]))
     named.sort(key=lambda each: -(each[1][2] - each[1][0]) * (each[1][3] - each[1][1]))
     cards: list[tuple[int, list[int]]] = []
@@ -1443,7 +1443,7 @@ def press_clear_of_the_bar(phone: Phone, label: str, timeout: float = 60) -> Non
     while time.monotonic() < end:
         nodes = phone.screen()
         bar = next((each for each in nodes if each["class"].endswith("NavigationView")), None)
-        button = next((each for each in nodes if each["label"].lower() == label.lower()), None)
+        button = next((each for each in nodes if label.lower() in each["label"].lower()), None)
         if button is not None and (bar is None or button["box"][3] <= bar["box"][1]):
             phone.tap(button)
             return
@@ -1627,20 +1627,19 @@ def sessions(adb: str, serial: str, directory: Path, shots: Path, port: str) -> 
     phone = Phone(adb, serial, shots)
     shots.mkdir(parents=True, exist_ok=True)
     phone.run("shell", "am", "start", "-n", f"{APP}/.MainActivity")
-    phone.wait(lambda each: each == "Hosts", "the shell's Hosts tab", 90)
-    phone.press("Hosts")
-    phone.wait(lambda each: each == "Pair another computer", "the pairing screen")
+    wait_for_first_launch(phone)
 
-    # The phone is paired with the first host, and then with the second, as an owner device of each.
+    # The phone is paired with the first host at the first launch, and then with the second through the
+    # Computers place, as an owner device of each.
     touch(directory, "go-direct")
-    pair_by_scan(phone, directory, "direct", port, "first", ("host-value.txt", "approve"), "Scan code")
+    pair_by_scan(phone, directory, "direct", port, "first", ("host-value.txt", "approve"), "Scan code", entry=FIRST_LAUNCH_TITLE)
     wait_for_file(directory, "done-direct")
-    phone.press("Done")
-    phone.wait(lambda each: each == "Pair another computer", "the pairing screen after the first host")
+    finish_first_launch(phone)
+    open_pairing_flow(phone)
     touch(directory, "go-second")
     pair_by_scan(phone, directory, "second", port, "second", ("second-value.txt", "second-approve"), "Scan code")
     wait_for_file(directory, "done-second")
-    phone.press("Done")
+    phone.press("Close")
     phone.wait(lambda each: each == "Pair another computer", "the pairing screen after the second host")
     first = read(directory, "first-environment.txt")[:8]
     second = read(directory, "second-environment.txt")[:8]
@@ -1706,8 +1705,9 @@ def sessions(adb: str, serial: str, directory: Path, shots: Path, port: str) -> 
     leave_session(phone)
 
     # The second host is chosen, and its session is listed in place of the first host's.
-    open_tab(phone, "Hosts")
-    phone.wait(lambda each: each == "Use this computer", "the second host listed to be used", 60)
+    open_tab(phone, COMPUTERS)
+    # A computer's card is one button whose name holds its facts and, last, `Use this computer`.
+    phone.wait(lambda each: "Use this computer" in each, "the second host listed to be used", 60)
     press_clear_of_the_bar(phone, "Use this computer")
     phone.wait_screen(lambda nodes: host_in_use(phone) == second, "the second host to be in use", 60)
     phone.shot("hosts-second-in-use")
@@ -1735,8 +1735,8 @@ def sessions(adb: str, serial: str, directory: Path, shots: Path, port: str) -> 
     leave_session(phone)
 
     # The first host is chosen again: its two sessions return, and choosing sent nothing.
-    open_tab(phone, "Hosts")
-    phone.wait(lambda each: each == "Use this computer", "the first host listed to be used", 60)
+    open_tab(phone, COMPUTERS)
+    phone.wait(lambda each: "Use this computer" in each, "the first host listed to be used", 60)
     press_clear_of_the_bar(phone, "Use this computer")
     phone.wait_screen(lambda nodes: host_in_use(phone) == first, "the first host to be in use", 60)
     phone.shot("hosts-first-in-use-again")
@@ -2055,14 +2055,11 @@ def files(adb: str, serial: str, directory: Path, shots: Path, port: str) -> Non
     put_the_legs_files_on(phone, pick, shots, directory)
 
     phone.run("shell", "am", "start", "-n", f"{APP}/.MainActivity")
-    phone.wait(lambda each: each == "Hosts", "the shell's Hosts tab", 90)
-    phone.press("Hosts")
-    phone.wait(lambda each: each == "Pair another computer", "the pairing screen")
+    wait_for_first_launch(phone)
     touch(directory, "go-direct")
-    pair_by_scan(phone, directory, "direct", port, "first", ("host-value.txt", "approve"), "Scan code")
+    pair_by_scan(phone, directory, "direct", port, "first", ("host-value.txt", "approve"), "Scan code", entry=FIRST_LAUNCH_TITLE)
     wait_for_file(directory, "done-direct")
-    phone.press("Done")
-    phone.wait(lambda each: each == "Pair another computer", "the pairing screen after the host")
+    finish_first_launch(phone)
     say("the phone is paired with the first host as an owner device")
 
     start_on(phone, "Sessions")
@@ -2306,14 +2303,11 @@ def reconnect(adb: str, serial: str, directory: Path, shots: Path, port: str) ->
 def reconnect_steps(phone: Phone, directory: Path, port: str) -> None:
     start_from_known_networks(phone)
     phone.run("shell", "am", "start", "-n", f"{APP}/.MainActivity")
-    phone.wait(lambda each: each == "Hosts", "the shell's Hosts tab", 90)
-    phone.press("Hosts")
-    phone.wait(lambda each: each == "Pair another computer", "the pairing screen")
+    wait_for_first_launch(phone)
     touch(directory, "go-direct")
-    pair_by_scan(phone, directory, "direct", port, "first", ("host-value.txt", "approve"), "Scan code")
+    pair_by_scan(phone, directory, "direct", port, "first", ("host-value.txt", "approve"), "Scan code", entry=FIRST_LAUNCH_TITLE)
     wait_for_file(directory, "done-direct")
-    phone.press("Done")
-    phone.wait(lambda each: each == "Pair another computer", "the pairing screen after the host")
+    finish_first_launch(phone)
 
     # The host's second session is sent a message, so that its agent's record shows what the first session's
     # agent was sent: nothing, until the draft is sent.
