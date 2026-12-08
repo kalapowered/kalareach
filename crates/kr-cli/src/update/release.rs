@@ -567,7 +567,7 @@ pub fn unpack(archive: &Path, staging: &Path) -> Result<(PathBuf, Written)> {
             Shown::io(&error)
         ))
     })?;
-    super::archive::unpack(file, archive, staging, &super::archive::Limits::DEFAULT)
+    super::archive::unpack(file, archive, staging, &Limits::DEFAULT)
 }
 
 /// Unpacks a release archive, `.tar.gz`, into `staging`, an owner-only directory, and returns the
