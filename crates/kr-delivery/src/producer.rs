@@ -4393,10 +4393,10 @@ mod tests {
     /// stored record of what the signal caused it. They are planted as the words of the item, where
     /// the table of products would otherwise stand between a program's name and the host, so that
     /// the case holds whatever the words are; the known product's name is the control. This crate
-    /// writes no log line at all (a search of its sources and its manifest for `tracing`, `log::`,
-    /// `println!` and `eprintln` finds none), so there is none to capture and this case reads
-    /// what the crate stores and builds. A sealed body in the alert never reaches a reader: the
-    /// journal refuses such an alert whole, so the case first states that the take is admitted.
+    /// writes no log line at all: it depends on no logging library and prints nothing, so there
+    /// is none to capture and this case reads what the crate stores and builds. A sealed body in
+    /// the alert never reaches a reader: the journal refuses such an alert whole, so the case
+    /// first states that the take is admitted.
     #[test]
     fn the_planted_names_of_a_wait_reach_nothing_of_the_alert_in_privacy_mode() {
         let planted = [
