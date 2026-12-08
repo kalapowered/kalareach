@@ -511,6 +511,13 @@ li:has(> .nu-line) {
   min-block-size: calc(var(--nu-line) + 24px);
 }
 
+/* In the keyboard's tight form the head and the foot (with its second padding) take what they need and
+   the body takes what is left of the room: its floor is the text's one line, under its ordinary floor
+   by the padding that it gives up, never a number that the sum can exceed. */
+.sheet:has(.nu-sheet[data-keyboard='up'][data-room='tight']) > .dialog-body {
+  min-block-size: var(--nu-line);
+}
+
 /*
  * The foot: always in view at the sheet's bottom, above the safe area that the sheet keeps. The
  * answers stand first and the way to the session last. The foot takes up to half of the sheet; where
@@ -628,10 +635,16 @@ li:has(> .nu-line) {
 }
 
 /* With the keyboard up over a question the rows (the way to the session) are nothing, and the foot
-   holds "Send answer" alone, whole above the keyboard. */
+   holds "Send answer" alone, whole above the keyboard. It never shrinks there, so that no padding of
+   it can be squeezed: the body gives what the sum needs (its floor, below). */
 .sheet:has(.nu-sheet[data-keyboard='up']) .nu-foot-rows {
   max-block-size: 0;
   overflow: hidden;
+}
+
+.sheet:has(.nu-sheet[data-keyboard='up']) .dialog-footer:has(> .nu-foot),
+.sheet:has(.nu-sheet[data-keyboard='up']) .nu-foot {
+  flex: none;
 }
 
 /* The safety sentence grows with the text up to one and a half times the base size and holds there,
