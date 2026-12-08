@@ -529,7 +529,9 @@
   white-space: nowrap;
 }
 
+/* Painted above the opener's touch area, where that reaches it: a control takes its own tap. */
 .ms-thin-link {
+  position: relative;
   inline-size: 100%;
   min-block-size: var(--target);
   padding: 0;
@@ -541,20 +543,45 @@
   text-align: start;
 }
 
-/* The host's statement is the control that opens the tray: the line cuts a long sentence, and the tray holds all of it. */
+/*
+ * The host's statement is the control that opens the tray: the line cuts a long sentence, and the tray holds all of it.
+ * The line takes the room of one caption line, as the statement did before it was a control, so that the terminal above
+ * keeps its rows. Its touch area is the platform's target and takes no room: it reaches past the line by what the target
+ * needs, and the controls of the rows under it are painted above it, so each of them takes its own tap.
+ */
 .ms-thin-opener {
+  position: relative;
   inline-size: 100%;
-  min-block-size: var(--target);
   padding: 0;
   border: 0;
   background: transparent;
   color: inherit;
   font: inherit;
-  line-height: var(--target);
   text-align: start;
+  overflow: visible;
 }
 
-.ms-thin-opener:focus-visible,
+.ms-thin-opener::after {
+  content: '';
+  position: absolute;
+  inset-inline: 0;
+  inset-block: min(0px, calc((100% - var(--target)) / 2));
+}
+
+/* The words are the line a person sees: they cut a long sentence, and the focus ring follows them, not the touch area. */
+.ms-thin-opener-words {
+  display: block;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ms-thin-opener:focus-visible {
+  outline: none;
+}
+
+.ms-thin-opener:focus-visible .ms-thin-opener-words,
 .ms-thin-link:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
@@ -575,6 +602,7 @@
  * of the row lies over another.
  */
 .ms-control {
+  position: relative;
   display: flex;
   flex-wrap: wrap;
   justify-content: flex-end;
@@ -639,6 +667,7 @@
  * scrolling part, a fade at that edge says so.
  */
 .ms-keys-row {
+  position: relative;
   display: flex;
   align-items: stretch;
   gap: 2px;
