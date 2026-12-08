@@ -16,6 +16,10 @@ path = "src/bin/kr.rs"
 name = "kr-attach-guard"
 path = "src/bin/kr-attach-guard.rs"
 
+[[bin]]
+name = "kr-open-link"
+path = "src/bin/kr-open-link.rs"
+
 [features]
 # The upgrade suite builds the release before this one from its commit, which takes minutes and a
 # network, so it runs only where asked: `cargo test -p kr-cli --features upgrade-suite --test upgrade -- --nocapture`,

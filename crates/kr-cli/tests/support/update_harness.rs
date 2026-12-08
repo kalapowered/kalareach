@@ -146,12 +146,7 @@ fn channel_root_naming(
 ) -> String {
     channel_root_over(
         version,
-        [
-            root_key,
-            targets_key,
-            &keys().snapshot,
-            &keys().timestamp,
-        ],
+        [root_key, targets_key, &keys().snapshot, &keys().timestamp],
         signers,
     )
 }
@@ -235,9 +230,10 @@ fn signed_members(members: &SignedMembers, signer: &Ed25519KeyPair) -> String {
 /// The programs of a release, by name: every executable a host runs, which a release carries in
 /// `bin/`. Written out here, not read from the list a release is checked against, so that a name
 /// dropped from that list is a release these tests still assemble whole.
-const PROGRAM_NAMES: [&str; 7] = [
+const PROGRAM_NAMES: [&str; 8] = [
     "kr",
     "kr-attach-guard",
+    "kr-open-link",
     "kr-worker",
     "kr-controller",
     "kr-describe-inference",
@@ -254,10 +250,7 @@ fn exe(name: &str) -> String {
 fn default_shell() -> String {
     if cfg!(windows) {
         std::env::var_os("ProgramFiles")
-            .map_or_else(
-                || PathBuf::from(r"C:\Program Files"),
-                PathBuf::from,
-            )
+            .map_or_else(|| PathBuf::from(r"C:\Program Files"), PathBuf::from)
             .join("PowerShell")
             .join("7")
             .join("pwsh.exe")
@@ -444,6 +437,7 @@ fn programs() -> &'static [(&'static str, PathBuf, Digest256, u64)] {
             let source = match name {
                 "kr" => PathBuf::from(env!("CARGO_BIN_EXE_kr")),
                 "kr-attach-guard" => PathBuf::from(env!("CARGO_BIN_EXE_kr-attach-guard")),
+                "kr-open-link" => PathBuf::from(env!("CARGO_BIN_EXE_kr-open-link")),
                 other => beside(other),
             };
             (name, source)
@@ -583,7 +577,10 @@ fn shells_a_release_lists() -> Vec<ReleaseShell> {
                 .collect(),
             profile_order: vec![ProfileLaunch {
                 mode: LaunchMode::Login,
-                arguments: arguments.iter().map(|argument| (*argument).to_owned()).collect(),
+                arguments: arguments
+                    .iter()
+                    .map(|argument| (*argument).to_owned())
+                    .collect(),
                 entries: vec![ProfileEntry {
                     location: location.to_owned(),
                     placement: EntryPlacement::End,
@@ -1634,10 +1631,8 @@ impl Drop for Host {
 /// test that makes an environment of its own would fill it.
 #[cfg(windows)]
 fn forget_the_keys(environment: kr_protocol::ids::EnvironmentId) {
-    let system = std::env::var_os("SystemRoot").map_or_else(
-        || PathBuf::from(r"C:\Windows"),
-        PathBuf::from,
-    );
+    let system =
+        std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
     for place in ["", "network-device/"] {
         for key in [
             "authorisation",
@@ -1646,7 +1641,9 @@ fn forget_the_keys(environment: kr_protocol::ids::EnvironmentId) {
             "transport",
         ] {
             let _ = Command::new(system.join("System32").join("cmdkey.exe"))
-                .arg(format!("/delete:{environment}/{place}device-key/{key}.KalaReach"))
+                .arg(format!(
+                    "/delete:{environment}/{place}device-key/{key}.KalaReach"
+                ))
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .status();
@@ -2014,7 +2011,9 @@ impl Second {
             .environment()
             .controller_endpoint()
             .expect("an endpoint");
-        let client = connect_to_daemon(&endpoint).await.expect("reaches the daemon");
+        let client = connect_to_daemon(&endpoint)
+            .await
+            .expect("reaches the daemon");
         client
             .acknowledgement()
             .build
@@ -2178,7 +2177,11 @@ impl Host {
         StartedEnvironment::within(self.tree.root()).apply(&mut command);
         #[cfg(windows)]
         for (name, _) in std::env::vars_os() {
-            if name.to_string_lossy().to_ascii_uppercase().starts_with("KR_") {
+            if name
+                .to_string_lossy()
+                .to_ascii_uppercase()
+                .starts_with("KR_")
+            {
                 command.env_remove(name);
             }
         }
@@ -2428,10 +2431,8 @@ impl Host {
     /// Takes this host's task away, as a test that registered one must before it ends.
     #[cfg(windows)]
     fn remove_the_standalone_start(&self) {
-        let system = std::env::var_os("SystemRoot").map_or_else(
-            || PathBuf::from(r"C:\Windows"),
-            PathBuf::from,
-        );
+        let system = std::env::var_os("SystemRoot")
+            .map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
         let _ = Command::new(system.join("System32").join("schtasks.exe"))
             .args(["/Delete", "/F", "/TN"])
             .arg(kr_controller::supervision::windows::task_name(
@@ -2777,7 +2778,9 @@ impl Host {
             .environment()
             .controller_endpoint()
             .expect("an endpoint");
-        let client = connect_to_daemon(&endpoint).await.expect("reaches the daemon");
+        let client = connect_to_daemon(&endpoint)
+            .await
+            .expect("reaches the daemon");
         client
             .acknowledgement()
             .build
@@ -2856,9 +2859,15 @@ impl Host {
             daemon.wait().expect("ends");
         }
         #[cfg(windows)]
-        if connect_to_daemon(&self.tree.environment().controller_endpoint().expect("an endpoint"))
-            .await
-            .is_ok()
+        if connect_to_daemon(
+            &self
+                .tree
+                .environment()
+                .controller_endpoint()
+                .expect("an endpoint"),
+        )
+        .await
+        .is_ok()
         {
             let pid = self.daemon_started_like().await.pid.get();
             let system = std::env::var_os("SystemRoot")
@@ -2872,7 +2881,11 @@ impl Host {
             assert!(ended.success(), "the daemon, process {pid}, is ended");
             let started = Instant::now();
             while connect_to_daemon(
-                &self.tree.environment().controller_endpoint().expect("an endpoint"),
+                &self
+                    .tree
+                    .environment()
+                    .controller_endpoint()
+                    .expect("an endpoint"),
             )
             .await
             .is_ok()
