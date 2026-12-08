@@ -521,9 +521,11 @@ const SESSION_SCREENS = [
 ] as const
 
 /**
- * Opens the session on the phone with its conversation showing, the field and Send under it, and waits
- * until the page holds still. The terminal view draws its dock in the composer's place: it has no field
- * and no Send, so a prompt too long to send cannot be written there.
+ * Opens the session on the phone with its conversation showing and the field under it, and waits until
+ * the page holds still. While the field is empty and the host says that a turn runs, Stop stands in
+ * Send's place, so Send is named for the reading only once the field holds a prompt. The terminal view
+ * draws its dock in the composer's place: it has no field and no Send, so a prompt too long to send
+ * cannot be written there.
  */
 async function openSessionConversation(
   page: Page,
@@ -535,16 +537,18 @@ async function openSessionConversation(
   await page.setViewportSize(screen)
   await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
   await expect(page.getByLabel('Message this session')).toBeVisible()
-  // The elements whose rectangles are read are named for the reading.
-  await page.getByRole('button', { name: 'Send', exact: true }).evaluate((send) => {
-    send.setAttribute('data-watch', 'send')
-  })
   await settle(page)
 }
 
-/** Puts a prompt too long to send into the field, which changes the composer by nothing the message does. */
+/**
+ * Puts a prompt too long to send into the field, which changes the composer by nothing the message does,
+ * and names Send, which takes Stop's place with the prompt, for the reading of its rectangle.
+ */
 async function fillTooLong(page: Page): Promise<void> {
   await page.getByLabel('Message this session').fill(TOO_LONG_PROMPT)
+  await page.getByRole('button', { name: 'Send', exact: true }).evaluate((send) => {
+    send.setAttribute('data-watch', 'send')
+  })
   await settle(page)
 }
 
