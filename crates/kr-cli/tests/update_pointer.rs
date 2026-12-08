@@ -42,7 +42,14 @@ enum Route {
     /// Sends this body whole, after noting whether this path still exists: a folder that an
     /// earlier run left, which the run is to have removed before it asks for the archive.
     BodyChecking(Vec<u8>, std::path::PathBuf),
+    /// Sends the first half of this body under a length that declares all of it, and then says
+    /// nothing until the program closes the connection, or for `STALL` at most.
+    Stalled(Vec<u8>),
 }
+
+/// The most that a `Stalled` route holds a connection open with nothing to say. When it lets go
+/// the program sees a body that is too short, which is another refusal than the silence's.
+const STALL: Duration = Duration::from_secs(20);
 
 /// A server on loopback for the pointer and the archives, that records what it was asked for.
 struct PointerServer {
@@ -256,6 +263,29 @@ fn serve(
                 connection,
                 "HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
             );
+        }
+        Some(Route::Stalled(body)) => {
+            let _ = write!(
+                connection,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = connection.write_all(&body[..body.len() / 2]);
+            let _ = connection.set_read_timeout(Some(Duration::from_millis(100)));
+            let started = Instant::now();
+            let mut byte = [0u8; 1];
+            while started.elapsed() < STALL {
+                match connection.read(&mut byte) {
+                    Ok(0) => break,
+                    Ok(_) => {}
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                        ) => {}
+                    Err(_) => break,
+                }
+            }
         }
         None => {
             let _ = connection.write_all(
@@ -675,6 +705,60 @@ fn a_longer_archive_than_the_pointer_says_is_cut_and_refused() {
         server.sent_beyond_the_body() < more / 2,
         "the server was left behind after {} of {more} bytes",
         server.sent_beyond_the_body()
+    );
+    assert_not_admitted(&host, &first(), &second());
+}
+
+/// KR-REQ-26.09: a pointer that is longer than the host reads, from a server that declares no
+/// length and keeps sending, is cut where it passes the bound and refused: the server that keeps
+/// sending is left behind, and no archive is asked for.
+#[test]
+fn a_pointer_longer_than_the_bound_with_no_length_is_cut_and_refused() {
+    let host = installed();
+    let server = PointerServer::start();
+    let more = 64 * 1024 * 1024;
+    server.route(
+        "/tester/latest.json",
+        Route::BodyAndMore(b"{\"schema\": 1, ".to_vec(), more),
+    );
+    let (output, said) = update(&host, &server.variables());
+    assert!(!output.status.success(), "{said} {}", words(&output));
+    assert!(
+        words(&output).contains("longer than this host reads"),
+        "{}",
+        words(&output)
+    );
+    assert!(
+        server.sent_beyond_the_body() < more / 2,
+        "the server was left behind after {} of {more} bytes",
+        server.sent_beyond_the_body()
+    );
+    assert_eq!(
+        server.requests(),
+        vec!["/tester/latest.json".to_owned()],
+        "no archive was asked for"
+    );
+    assert_not_admitted(&host, &first(), &second());
+}
+
+/// KR-REQ-26.09: an archive that stops arriving is given up at the silence limit and refused. The
+/// debug variable of the update channel's reads shortens the limit, and the server holds the
+/// connection for far longer, so that only the limit can end the wait with these words.
+#[test]
+fn an_archive_that_goes_silent_is_given_up_at_the_silence_limit() {
+    let (host, server, archive) = offered(2, second().name().as_str());
+    server.route(
+        &archive_path(second().name().as_str()),
+        Route::Stalled(archive.bytes),
+    );
+    let mut variables = server.variables().to_vec();
+    variables.push(("KR_UPDATE_CHANNEL_IDLE_MS", "500".into()));
+    let (output, said) = update(&host, &variables);
+    assert!(!output.status.success(), "{said} {}", words(&output));
+    assert!(
+        words(&output).contains("stopped arriving"),
+        "{}",
+        words(&output)
     );
     assert_not_admitted(&host, &first(), &second());
 }
