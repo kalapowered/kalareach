@@ -9,7 +9,7 @@
  * there. A viewport that holds the keyboard is measured as holding it by every event after.
  */
 
-import type { Page } from '@playwright/test'
+import { expect, type Locator, type Page } from '@playwright/test'
 
 /** Covers the bottom `inset` pixels of the screen, as a software keyboard does. */
 export async function keyboard(page: Page, inset: number): Promise<void> {
@@ -19,4 +19,151 @@ export async function keyboard(page: Page, inset: number): Promise<void> {
     Object.defineProperty(viewport, 'height', { configurable: true, get: () => window.innerHeight - covered })
     viewport.dispatchEvent(new Event('resize'))
   }, inset)
+}
+
+/** What a person sees of one control once the page is scrolled to it above a keyboard. */
+export interface Sighting {
+  /** Pixels of the control that lie outside the screen above the keyboard, or outside a box that clips it. */
+  readonly lacking: number
+  /** Whether a hit test at the control's centre finds the control or something inside it. */
+  readonly found: boolean
+  /** Where the control's centre lies, from the top of the screen. */
+  readonly centre: number
+}
+
+/**
+ * Scrolls the page as a finger does, until `control` lies in the middle of what a keyboard that covers
+ * `inset` pixels leaves of the screen, and reports what is then seen of it. The page's own scroll to a
+ * control centres it in the whole window, which a keyboard covers the foot of.
+ */
+export async function bringAboveKeyboard(control: Locator, inset: number): Promise<Sighting> {
+  return control.evaluate((node, covered) => {
+    const room = window.innerHeight - covered
+    node.scrollIntoView({ block: 'center' })
+    let scroller: Element | null = node.parentElement
+    while (scroller !== null) {
+      const style = getComputedStyle(scroller)
+      if (/^(auto|scroll)$/.test(style.overflowY) && scroller.scrollHeight > scroller.clientHeight) break
+      scroller = scroller.parentElement
+    }
+    const first = node.getBoundingClientRect()
+    ;(scroller ?? document.scrollingElement)?.scrollBy(0, first.top + first.height / 2 - room / 2)
+    const box = node.getBoundingClientRect()
+    let top = 0
+    let bottom = room
+    let left = 0
+    let right = window.innerWidth
+    for (let around = node.parentElement; around !== null; around = around.parentElement) {
+      const style = getComputedStyle(around)
+      if (style.overflowY === 'visible' && style.overflowX === 'visible') continue
+      const clip = around.getBoundingClientRect()
+      top = Math.max(top, clip.top)
+      bottom = Math.min(bottom, clip.bottom)
+      left = Math.max(left, clip.left)
+      right = Math.min(right, clip.right)
+    }
+    const lacking =
+      Math.max(0, top - box.top) +
+      Math.max(0, box.bottom - bottom) +
+      Math.max(0, left - box.left) +
+      Math.max(0, box.right - right)
+    const centre = box.top + box.height / 2
+    const hit = document.elementFromPoint(box.left + box.width / 2, centre)
+    return {
+      lacking: Math.round(lacking * 10) / 10,
+      found: hit !== null && (hit === node || node.contains(hit)),
+      centre
+    }
+  }, inset)
+}
+
+/** Where the line of a text field that holds the caret lies, and the part of the field that shows. */
+export interface CaretLine {
+  readonly top: number
+  readonly bottom: number
+  readonly fieldTop: number
+  readonly fieldBottom: number
+}
+
+/**
+ * Measures the line of `field` that holds its caret, from the screen's top edge: the text before the
+ * caret is laid out again in a copy of the field's width and type, and the copy's last line is the
+ * caret's. The field's own scroll is taken off, so a line the field has scrolled away reads outside it.
+ */
+export async function caretLine(field: Locator): Promise<CaretLine> {
+  return field.evaluate((node) => {
+    const area = node as HTMLTextAreaElement
+    const style = getComputedStyle(area)
+    const pad = (name: string): number => parseFloat(style.getPropertyValue(name)) || 0
+    const copy = document.createElement('div')
+    for (const name of [
+      'font-family',
+      'font-size',
+      'font-weight',
+      'font-style',
+      'letter-spacing',
+      'line-height',
+      'text-transform',
+      'text-indent',
+      'word-spacing',
+      'tab-size',
+      'white-space',
+      'overflow-wrap',
+      'word-break'
+    ]) {
+      copy.style.setProperty(name, style.getPropertyValue(name))
+    }
+    copy.style.position = 'absolute'
+    copy.style.visibility = 'hidden'
+    copy.style.left = '-9999px'
+    copy.style.top = '0'
+    copy.style.boxSizing = 'content-box'
+    copy.style.width = `${String(area.clientWidth - pad('padding-left') - pad('padding-right'))}px`
+    copy.appendChild(document.createTextNode(area.value.slice(0, area.selectionStart)))
+    const mark = document.createElement('span')
+    mark.textContent = '​'
+    copy.appendChild(mark)
+    document.body.appendChild(copy)
+    const lineTop = mark.offsetTop
+    const lineHeight = mark.getBoundingClientRect().height
+    copy.remove()
+    const box = area.getBoundingClientRect()
+    const inner = box.top + area.clientTop
+    const top = inner + pad('padding-top') + lineTop - area.scrollTop
+    return {
+      top,
+      bottom: top + lineHeight,
+      fieldTop: inner,
+      fieldBottom: inner + area.clientHeight
+    }
+  })
+}
+
+/**
+ * Waits until the line of `field` that holds the caret stands inside the field and above a keyboard that
+ * covers `covered` pixels (the layout may take a moment to settle after the keyboard comes up), and
+ * where it never does, fails with the line's place and the field's.
+ */
+export async function expectCaretInView(field: Locator, covered: number): Promise<void> {
+  let last = 'no reading'
+  try {
+    await expect
+      .poll(
+        async () => {
+          const line = await caretLine(field)
+          const screen = await field.page().evaluate(() => window.innerHeight)
+          last = `line ${String(Math.round(line.top))} to ${String(Math.round(line.bottom))}, field ${String(Math.round(line.fieldTop))} to ${String(Math.round(line.fieldBottom))}, keyboard from ${String(screen - covered)}`
+          return (
+            Math.max(0, line.fieldTop - line.top) +
+            Math.max(0, line.bottom - line.fieldBottom) +
+            Math.max(0, -line.top) +
+            Math.max(0, line.bottom - (screen - covered))
+          )
+        },
+        { timeout: 4_000 }
+      )
+      .toBeLessThanOrEqual(0.5)
+  } catch (error) {
+    throw new Error(`the line that holds the caret is not in view above the keyboard: ${last}`, { cause: error })
+  }
 }

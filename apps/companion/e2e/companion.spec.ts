@@ -16,7 +16,7 @@ import type { Submission } from '../src/model/receipts'
 
 import { PRESENTATION_DEADLINE } from './bounds'
 import { screenshotPath } from './evidence'
-import { keyboard } from './keyboard'
+import { bringAboveKeyboard, expectCaretInView, keyboard } from './keyboard'
 import { overrunning, stopWrapping } from './layout'
 
 /** Where a screenshot for the evidence goes. */
@@ -1897,6 +1897,63 @@ test.describe('how the host presents a raw view', () => {
       // Its words are whole to a screen reader, though the line may cut them with an ellipsis.
       await expect(statement).toContainText('This view is shown a viewport because')
       await expect(page.locator('.ms-thin-line:visible')).toHaveCount(1)
+    })
+  }
+
+  // KR-REQ-08.02, KR-REQ-13.12: the named limit of this screen with control taken. At 320 points wide
+  // with the largest text and a keyboard up, 308 points (a screen of 568) or 460 (a screen of 720) are
+  // left to see, which hold neither the statement, the control row, the keys and the field together nor
+  // more than part of them. What holds there: the line of the field that holds the caret stands above
+  // the keyboard, the statement is said to a screen reader as before and its row drops no words but the
+  // reason beside the switch, and nothing is lost for good: the statement, the control that shows the
+  // conversation, the control row, the switch, the keys and the opener of the tray are each brought
+  // whole into view by a scroll of the page with the keyboard still up, and a hit test at each centre
+  // finds it.
+  for (const screen of [
+    { surface: 'ios', height: 568 },
+    { surface: 'android', height: 720 }
+  ] as const) {
+    test(`at 320 wide, the largest text and a keyboard up with control taken, the field's line stands in view and each part is reached by a scroll, ${screen.surface} ${String(screen.height)} high`, async ({
+      page
+    }) => {
+      const covered = 260
+      await withTextSize(page, '312%')
+      await page.setViewportSize({ width: 320, height: screen.height })
+      await page.goto(`/harness.html?surface=${screen.surface}&session=${SESSION_MAIN}`)
+      await page.getByRole('tab', { name: 'Terminal' }).click()
+      await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
+      await takeControl(page)
+      const field = page.getByLabel('Type to the program')
+      await field.focus()
+      await keyboard(page, covered)
+      await expectCaretInView(field, covered)
+
+      // The statement is said to a screen reader whole, in the line that was mounted before it had words.
+      const statement = page.getByTestId('terminal-presentation')
+      await expect(page.getByRole('status').filter({ has: statement })).toHaveCount(1)
+      await expect(statement).toContainText('This view is shown a viewport because')
+      // The reason beside the switch gives its line up and stays in the switch's description.
+      const control = page.getByRole('switch', { name: 'Take control' })
+      await expect(page.locator('.ms-control-reason')).toBeHidden()
+      const described = await control.evaluate((node) => {
+        const id = node.getAttribute('aria-describedby')
+        return id === null ? '' : (document.getElementById(id)?.textContent ?? '')
+      })
+      expect(described, "the words that the switch's description holds").not.toBe('')
+
+      const parts: Array<[string, Locator]> = [
+        ['the statement', statement],
+        ['the control that shows the conversation', page.getByRole('button', { name: 'Show the conversation' })],
+        ['the control row', page.locator('.ms-control')],
+        ['the switch', control],
+        ['the keys', page.getByRole('group', { name: 'Terminal keys' })],
+        ['the opener of the tray', page.getByRole('button', { name: 'More keys and options' })]
+      ]
+      for (const [name, part] of parts) {
+        const seen = await bringAboveKeyboard(part, covered)
+        expect(seen.lacking, `what of ${name} a person does not see after the scroll: ${JSON.stringify(seen)}`).toBeLessThanOrEqual(1)
+        expect(seen.found, `a hit test at the centre of ${name} finds it: ${JSON.stringify(seen)}`).toBe(true)
+      }
     })
   }
 

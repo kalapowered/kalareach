@@ -11,7 +11,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
 
 import { screenshotPath } from './evidence'
-import { keyboard } from './keyboard'
+import { bringAboveKeyboard, expectCaretInView, keyboard } from './keyboard'
 import { overrunning } from './layout'
 
 // A control that is not there fails its case at once, at the line that asks for it.
@@ -526,6 +526,73 @@ for (const phone of [PHONES[1], PHONES[3]]) {
     })
   }
 }
+}
+
+/** What a keyboard covers on the narrowest phones in the cases that follow. */
+const NARROW_KEYBOARD = 260
+
+/** Whether the centre of `control`, as it stands, lies above a keyboard that covers `covered` pixels and a hit test there finds it. */
+async function expectFoundAbove(page: Page, control: Locator, covered: number, what: string): Promise<void> {
+  const box = await control.boundingBox()
+  expect(box, `${what} is drawn`).not.toBeNull()
+  const at = [(box?.x ?? 0) + (box?.width ?? 0) / 2, (box?.y ?? 0) + (box?.height ?? 0) / 2] as const
+  const screen = await page.evaluate(() => window.innerHeight)
+  expect(at[1], `${what} has its centre above the keyboard`).toBeLessThan(screen - covered)
+  const found = await control.evaluate((node, [x, y]) => {
+    const hit = document.elementFromPoint(x, y)
+    return hit !== null && (hit === node || node.contains(hit))
+  }, at)
+  expect(found, `a hit test at the centre of ${what} finds it`).toBe(true)
+}
+
+// KR-REQ-13.12: the named limit of this screen. At 320 points wide with the largest text and a keyboard
+// up, 308 points (a screen of 568) or 460 (a screen of 720) are left to see, which hold neither the bar,
+// the line and a panel together nor more than the line. What holds there, with a field that has text and
+// with an empty one while the turn runs: the line of the field that holds the caret stands above the
+// keyboard, Send (with its control) or Stop stands in view above the keyboard and a hit test at each
+// centre finds it, and the openers of the attach choices and of the panel of Send are each brought whole
+// into view by a scroll of the page with the keyboard still up.
+for (const screen of [
+  { surface: 'ios', height: 568 },
+  { surface: 'android', height: 720 }
+] as const) {
+  for (const typed of [true, false]) {
+    test(`at 320 wide, the largest text and a keyboard up, the caret's line and ${typed ? 'Send' : 'Stop'} stand in view and the openers are reached, ${screen.surface} ${String(screen.height)} high, ${typed ? 'with text' : 'with an empty field'}`, async ({
+      page
+    }) => {
+      await atTextSize(page, '312%')
+      await page.setViewportSize({ width: 320, height: screen.height })
+      await page.goto(`/harness.html?surface=${screen.surface}&session=${SESSION}`)
+      const field = page.getByLabel('Message this session')
+      await expect(field).toBeVisible()
+      if (typed) {
+        await field.fill(
+          'use the other file, then run the whole suite again with the log on and tell me which test fails first'
+        )
+      }
+      await field.focus()
+      await keyboard(page, NARROW_KEYBOARD)
+      const send = page.getByRole('button', { name: 'Send', exact: true })
+      const more = page.getByRole('button', { name: 'More ways to send' })
+      const stop = page.getByTestId('composer-interrupt')
+      const attach = page.getByRole('button', { name: 'Attach a photo or file' })
+      // The row with Send or Stop is what the layout puts nearest the keyboard.
+      const row = typed ? [send, more] : [stop]
+      await expect(typed ? send : stop).toBeVisible()
+      await expectInView(page, row, NARROW_KEYBOARD)
+      await expectFoundAbove(page, typed ? send : stop, NARROW_KEYBOARD, typed ? 'Send' : 'Stop')
+      if (typed) await expectFoundAbove(page, more, NARROW_KEYBOARD, 'the control beside Send')
+      await expectCaretInView(field, NARROW_KEYBOARD)
+      // Nothing is lost for good: each opener is brought whole into view by the page's scroll.
+      const openers: Array<[string, Locator]> = [['the attach opener', attach]]
+      if (typed) openers.push(['the opener of the panel of Send', more])
+      for (const [name, opener] of openers) {
+        const seen = await bringAboveKeyboard(opener, NARROW_KEYBOARD)
+        expect(seen.lacking, `what of ${name} a person does not see after the scroll`).toBeLessThanOrEqual(SHORT_OF_VIEW)
+        expect(seen.found, `a hit test at the centre of ${name} finds it`).toBe(true)
+      }
+    })
+  }
 }
 
 // KR-REQ-13.12: with reduced motion each panel arrives with no travel, where it otherwise rises a
