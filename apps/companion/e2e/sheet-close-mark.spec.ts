@@ -13,6 +13,7 @@
 
 import { expect, test, type Locator, type Page } from '@playwright/test'
 
+import { pressAnswer } from './answer-press'
 import { PRESENTATION_DEADLINE } from './bounds'
 import { screenshotPath } from './evidence'
 import { LARGEST, TARGET, withSystemTextScale } from './phone-sizes'
@@ -132,7 +133,8 @@ async function openMessageOverQuestion(page: Page): Promise<Locator> {
   await page.evaluate(() => {
     window.krTestHost?.questions.setReachable(false)
   })
-  await page.getByTestId('needs-you-foot').getByRole('button', { name: 'Send answer' }).click()
+  // The answer takes a press only after it has stood still, and the press is held for the length of a tap.
+  await pressAnswer(page, page.getByTestId('needs-you-foot').getByRole('button', { name: 'Send answer' }))
   const message = page.locator('.sheet .toast')
   await expect(message).toContainText('The host did not confirm that')
   return message
