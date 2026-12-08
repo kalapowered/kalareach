@@ -1083,7 +1083,7 @@ No other inherited variable takes part in the precedence. No entry in that table
 organisation restriction, a grant ceiling, a hard resource limit or a provider origin, and none can:
 each entry has to name an ordinary preference, and those are not.
 
-Three other groups of variables this build reads are outside the precedence, and `kr doctor` lists
+Four other groups of variables this build reads are outside the precedence, and `kr doctor` lists
 those set here rather than leaving the sentence above to be read as more than it says.
 
 | Group | Variables | What they select |
@@ -1091,6 +1091,7 @@ those set here rather than leaving the sentence above to be read as more than it
 | platform locations | `TMPDIR`, `XDG_RUNTIME_DIR`, `XDG_STATE_HOME`, `XDG_CONFIG_HOME`, `HOME`, `LOCALAPPDATA`, `USERPROFILE` | the operating system's own conventional directories, which is what the native locations above are derived from, and on Windows the home an agent's tool configuration is written under |
 | session readings | `PATH`, `DISPLAY`, `XAUTHORITY`, `XDG_SESSION_ID`, `SESSIONNAME`, `USER`, `LOGNAME`, `USERNAME` | what the platform says about the login this host is running in, its account name included, and where a capability probe looks for the tools it reports on |
 | network library | `SystemRoot` | on Windows, where the endpoint reads the hosts file. iroh reads it itself and offers no way not to |
+| update read | `KR_NO_UPDATE_CHECK` | whether `kr` makes its daily read of the update pointer: set to anything but nothing or `0`, it stops that read and nothing else. Only the command line reads it; the daemon never does |
 
 No group reaches authority, a provider origin or whom this host trusts. The network library's
 variable moves where a lookup goes; it chooses no relay, no service and no trust. No proxy
