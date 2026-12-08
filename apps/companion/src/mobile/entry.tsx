@@ -10,6 +10,7 @@ import type { ReactNode } from 'react'
 
 import { App } from '../App'
 import { FirstRun } from './first-run/FirstRun'
+import { PHONE_SHOWS } from './hidden-features'
 import { MobileApp, type MobileBuild } from './MobileApp'
 import { detectSurface, isMobileSurface, type Surface } from './platform'
 import { VoiceRoute } from '../voice/VoiceRoute'
@@ -44,8 +45,9 @@ export function Shell({
     (new URLSearchParams(window.location.search).get('tab') === 'voice' ||
       new URLSearchParams(window.location.search).get('view') === 'voice')
   if (!isMobileSurface(surface)) return isVoice ? <VoiceRoute surface={surface} /> : <App />
-  // The phone's voice routes stand behind the first launch like the application: with no host paired
-  // there is nothing to talk to.
-  const app = isVoice ? <VoiceRoute surface={surface} /> : <MobileApp surface={surface} build={build} />
+  // The phone's voice routes stand behind the constant that leaves the feature out of this build:
+  // with it false both addresses open what the entry opens with no such word. They also stand behind
+  // the first launch like the application: with no host paired there is nothing to talk to.
+  const app = PHONE_SHOWS.voice && isVoice ? <VoiceRoute surface={surface} /> : <MobileApp surface={surface} build={build} />
   return firstRun ? <FirstRun surface={surface}>{app}</FirstRun> : app
 }
