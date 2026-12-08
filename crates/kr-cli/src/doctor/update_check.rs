@@ -17,8 +17,8 @@ pub const UPDATE_CHECK: &str = "update-check";
 const TITLE: &str =
     "The daily read of the update pointer that says when a newer host release is out";
 
-/// What the check says of the daily read: that this build makes none, that something turned it
-/// off, that the person was not told yet, or when it last ran and what it found.
+/// What the check says of the daily read: that this build makes none, that something stops or
+/// turned it off, that the person was not told yet, or when it last ran and what it found.
 #[must_use]
 pub fn check() -> DoctorCheck {
     if pointer::locations().is_none() {
@@ -26,41 +26,66 @@ pub fn check() -> DoctorCheck {
             UPDATE_CHECK,
             TITLE,
             DoctorStatus::NotApplicable,
-            Sentence::new().stated("this build holds no update pointer, so kr reads none"),
+            Sentence::new()
+                .stated("this build holds no update pointer, so the daily read does not run"),
             None,
         );
     }
-    if std::env::var_os(CHECK_VARIABLE).is_some_and(|value| !value.is_empty() && value != "0") {
-        return off(CHECK_VARIABLE, " is set, so kr reads no update pointer");
+    if update_notice::variable_stops(std::env::var_os(CHECK_VARIABLE).as_ref()) {
+        return off(CHECK_VARIABLE, " is set, so the daily read does not run");
     }
     let Ok(paths) = HostPaths::discover() else {
         return unread();
     };
-    let turned_off = crate::resolve::select(&paths, None)
+    of_this_host(&paths)
+}
+
+/// The check for a host that this build and the variable leave a daily read: the document is
+/// asked first, as the notice asks it, then the mark of the telling and the record of the last
+/// ask.
+fn of_this_host(paths: &HostPaths) -> DoctorCheck {
+    if let Some(loaded) = crate::resolve::select(paths, None)
         .ok()
         .map(|environment| crate::doctor::configuration::load(&environment.paths))
-        .and_then(|loaded| loaded.document)
-        .is_some_and(|document| !document.updates.check_is_on());
-    if turned_off {
-        return off(CHECK_KEY, " is off, so kr reads no update pointer");
+    {
+        // The notice's own gate: with an update channel named, or a document that cannot be used,
+        // `kr host update` does not take its release from the pointer and the daily read does not
+        // run.
+        if !pointer::takes_the_pointer(&loaded) {
+            return DoctorCheck::new(
+                UPDATE_CHECK,
+                TITLE,
+                DoctorStatus::Ok,
+                Sentence::new().stated(
+                    "the configuration names an update channel or cannot be used, so the daily read does not run",
+                ),
+                None,
+            );
+        }
+        if loaded
+            .document
+            .as_ref()
+            .is_some_and(|document| !document.updates.check_is_on())
+        {
+            return off(CHECK_KEY, " is off, so the daily read does not run");
+        }
     }
-    if !update_notice::was_told(&paths) {
+    if !update_notice::was_told(paths) {
         return DoctorCheck::new(
             UPDATE_CHECK,
             TITLE,
             DoctorStatus::Ok,
-            Sentence::new().stated(
-                "setup has not yet told what the daily read does, so kr reads no update pointer",
-            ),
+            Sentence::new()
+                .stated("setup has not yet told what the daily read does, so it does not run"),
             None,
         );
     }
-    let Some(last) = update_notice::last_read(&paths) else {
+    let Some(last) = update_notice::last_read(paths) else {
         return DoctorCheck::new(
             UPDATE_CHECK,
             TITLE,
             DoctorStatus::Ok,
-            Sentence::new().stated("kr has not read the update pointer yet"),
+            Sentence::new().stated("the daily read has not run yet"),
             None,
         );
     };
@@ -108,15 +133,15 @@ enum Found {
 fn asked(second: u64, found: Found) -> Sentence {
     match found {
         Found::Newer => Sentence::new()
-            .stated("the update pointer, last asked for at second ")
+            .stated("the daily read last asked for the update pointer at second ")
             .number(second)
-            .stated(" since 1970, names a release above the one that runs"),
+            .stated(" since 1970, and it names a release above the one that runs"),
         Found::NothingNewer => Sentence::new()
-            .stated("kr reads the update pointer once a day; it was last asked for at second ")
+            .stated("the daily read last asked for the update pointer at second ")
             .number(second)
             .stated(" since 1970, and none is newer"),
         Found::NoAnswer => Sentence::new()
-            .stated("kr reads the update pointer once a day; it was last asked for at second ")
+            .stated("the daily read last asked for the update pointer at second ")
             .number(second)
             .stated(" since 1970, and has given no answer yet"),
     }
@@ -147,7 +172,12 @@ fn unread() -> DoctorCheck {
 
 #[cfg(test)]
 mod tests {
-    use super::{Found, asked};
+    use kr_ipc::paths::{HostPaths, write_owner_only_file};
+    use kr_protocol::hostinfo::DoctorStatus;
+    use kr_protocol::hostinfo::configuration::{ConfigurationDocument, contents};
+    use kr_protocol::scalars::Nullable;
+
+    use super::{Found, asked, of_this_host};
 
     /// KR-REQ-26.09: the line about the last ask gives the second of the ask as a plain number
     /// and says what the ask found.
@@ -155,15 +185,67 @@ mod tests {
     fn the_line_about_the_last_ask_names_the_second_and_what_it_found() {
         assert_eq!(
             asked(86_400, Found::Newer).render(),
-            "the update pointer, last asked for at second 86400 since 1970, names a release above the one that runs"
+            "the daily read last asked for the update pointer at second 86400 since 1970, and it names a release above the one that runs"
         );
         assert_eq!(
             asked(86_400, Found::NothingNewer).render(),
-            "kr reads the update pointer once a day; it was last asked for at second 86400 since 1970, and none is newer"
+            "the daily read last asked for the update pointer at second 86400 since 1970, and none is newer"
         );
         assert_eq!(
             asked(86_400, Found::NoAnswer).render(),
-            "kr reads the update pointer once a day; it was last asked for at second 86400 since 1970, and has given no answer yet"
+            "the daily read last asked for the update pointer at second 86400 since 1970, and has given no answer yet"
+        );
+    }
+
+    /// A host in a folder of the case's own whose configuration document holds `text`.
+    fn host_holding(text: &str) -> (kr_ipc::testing::TempHost, HostPaths) {
+        let temp = kr_ipc::testing::TempHost::create();
+        let paths = HostPaths::new(temp.root().join("r"), temp.root().join("s")).expect("roots");
+        let environment = paths.environment(paths.open_environment_id().expect("an environment"));
+        let path = crate::doctor::configuration::document_path(&environment);
+        std::fs::create_dir_all(path.parent().expect("a directory")).expect("the state directory");
+        write_owner_only_file(&path, text.as_bytes()).expect("the document");
+        (temp, paths)
+    }
+
+    /// The text of a usable document that `edit` shapes.
+    fn document(edit: impl FnOnce(&mut ConfigurationDocument)) -> String {
+        let mut document = ConfigurationDocument::empty();
+        document.revision = 1;
+        edit(&mut document);
+        contents(&document)
+    }
+
+    /// KR-REQ-26.09: where the notice's own gate stops the daily read, because an update channel is
+    /// named or the document cannot be used, the doctor says in a sentence of its own that the
+    /// daily read does not run; a plain host gets another line.
+    #[test]
+    fn the_doctor_says_that_the_daily_read_does_not_run_where_the_gate_stops_it() {
+        let named = document(|document| {
+            document.updates.source = Nullable::some("https://channel.example/".to_owned());
+        });
+        let unusable = "this is not a configuration document".to_owned();
+        for (what, text) in [
+            ("an update channel is named", named),
+            ("the document cannot be used", unusable),
+        ] {
+            let (_temp, paths) = host_holding(&text);
+            let found = of_this_host(&paths);
+            assert_eq!(found.status, DoctorStatus::Ok, "{what}");
+            assert!(
+                found
+                    .detail()
+                    .contains("names an update channel or cannot be used"),
+                "{what}: {}",
+                found.detail()
+            );
+        }
+        let (_temp, paths) = host_holding(&document(|_| {}));
+        let plain = of_this_host(&paths);
+        assert!(
+            !plain.detail().contains("names an update channel"),
+            "a plain host: {}",
+            plain.detail()
         );
     }
 }
