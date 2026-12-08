@@ -12,6 +12,8 @@
 //! everywhere else. An enrolment that the owner made, one the development seed made and one the
 //! seed made under the production root carry no mark and are read exactly as before.
 
+use std::collections::BTreeSet;
+
 use kr_plugin_sdk::catalogue::{IndexEntry, QualifiedBuild};
 use kr_plugin_sdk::digest::PayloadDigest;
 use kr_plugin_sdk::ids::PluginId;
@@ -21,7 +23,7 @@ use crate::db::Records;
 use crate::error::{CatalogueError, CatalogueResult};
 use crate::install::Installation;
 use crate::repository::EnrolmentKey;
-use crate::seed::{Permitted, SEEDED, SeedTrust, root_role};
+use crate::seed::{LEFT_TESTER, Permitted, SEEDED, SeedTrust, root_role};
 use crate::trust::Met;
 
 /// The value of the seed's record for an enrolment whose root the build trusted as a tester root.
@@ -277,7 +279,9 @@ pub enum Origin {
 }
 
 /// Reads how an enrolment came to be, from the seed's record that the host writes in the commit
-/// that enrols it. The record outlives a removal of its enrolment.
+/// that enrols it. The record outlives a removal of its enrolment. A key whose enrolment the seed
+/// took off a root this build does not trust has no such record, and keeps the tester origin in a
+/// record of its own while an installation or a retired release of the key exists.
 ///
 /// # Errors
 ///
@@ -285,6 +289,7 @@ pub enum Origin {
 pub(crate) fn origin(records: &Records<'_>, key: &EnrolmentKey) -> CatalogueResult<Origin> {
     Ok(
         match records.setting(&format!("{SEEDED}{key}"))?.as_deref() {
+            None if records.setting(&format!("{LEFT_TESTER}{key}"))?.is_some() => Origin::Tester,
             None => Origin::Owner,
             Some(MARK) => Origin::Tester,
             Some(_) => Origin::Seeded,
@@ -313,7 +318,8 @@ impl SeedTrust {
 /// with an empty cap.
 ///
 /// A marked enrolment stands only where this build trusts its present root as the tester root; a
-/// marked enrolment that has been removed has no root to test and does not stand. In a build WITH
+/// marked enrolment that has been removed, and one whose old root the seed left, has no root to
+/// test and does not stand. In a build WITH
 /// the tester set, an enrolment the seed made under another set stands only where this build
 /// trusts its root: a kept development store gives no tester Allow and Deny. Everything else
 /// stands, as it did before the mark: the owner's enrolments and, in a build without the set,
@@ -342,8 +348,9 @@ pub(crate) fn honours(
     })
 }
 
-/// The keys of every enrolment the seed made that this build does not honour, in order: what the
-/// admission revision has to follow.
+/// The keys of every enrolment the seed made, and of every one it took off a root this build does
+/// not trust, that this build does not honour, in order: what the admission revision has to
+/// follow.
 ///
 /// # Errors
 ///
@@ -352,9 +359,14 @@ pub(crate) fn dishonoured(
     trust: &SeedTrust,
     records: &Records<'_>,
 ) -> CatalogueResult<Vec<String>> {
+    let mut keys = BTreeSet::new();
+    for prefix in [SEEDED, LEFT_TESTER] {
+        for (name, _) in records.settings_with_prefix(prefix)? {
+            keys.insert(EnrolmentKey::parse(&name[prefix.len()..])?);
+        }
+    }
     let mut found = Vec::new();
-    for (name, _) in records.settings_with_prefix(SEEDED)? {
-        let key = EnrolmentKey::parse(&name[SEEDED.len()..])?;
+    for key in keys {
         if !honours(trust, records, &key)? {
             found.push(key.to_string());
         }

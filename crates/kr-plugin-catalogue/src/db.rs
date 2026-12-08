@@ -1432,6 +1432,32 @@ impl Changes<'_> {
         Ok(())
     }
 
+    /// Forgets the record of a tester origin that the seed kept for an enrolment it took off an old
+    /// root, once no installation and no retired release of that enrolment's key remains.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CatalogueError::StorageUnavailable`] when it cannot be read or written.
+    pub fn forget_unused_tester_origins(&self) -> CatalogueResult<()> {
+        let kept = self.settings_with_prefix(crate::seed::LEFT_TESTER)?;
+        if kept.is_empty() {
+            return Ok(());
+        }
+        let installations = self.installations()?;
+        let retired = self.retired_where(None)?;
+        for (name, _) in kept {
+            let key = EnrolmentKey::parse(&name[crate::seed::LEFT_TESTER.len()..])?;
+            let held = installations
+                .iter()
+                .any(|installation| installation.enrolment == key)
+                || retired.iter().any(|row| row.origin.enrolment_key == key);
+            if !held {
+                self.delete_setting(&name)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Sets one named setting, replacing what it held.
     ///
     /// # Errors

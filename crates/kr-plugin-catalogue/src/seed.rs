@@ -40,6 +40,12 @@ pub const OFFICIAL: &str = "official";
 /// The prefix of the record that names the enrolment the seed made.
 pub const SEEDED: &str = "seeded:";
 
+/// The prefix of the record that keeps the tester origin of an enrolment the seed took off a root
+/// this build does not trust. The enrolment and the record that the seed made it are gone; this one
+/// stays for as long as an installation or a retired release of that key exists, so that none of
+/// them reads as the owner's.
+pub const LEFT_TESTER: &str = "tester_left:";
+
 /// The prefix of the record that says the owner removed the enrolment the seed made.
 pub const REMOVED: &str = "removed:";
 
@@ -1134,6 +1140,7 @@ impl Catalogue {
                         changes.delete_setting(&format!("{SEED_INSTALLED}{plugin_id}"))?;
                     }
                     Ok((
+                    changes.put_setting(&format!("{LEFT_TESTER}{key}"), "1")?;
                         installed.clone(),
                         Transition::Removed {
                             enrolment: current.enrolment,
@@ -1461,7 +1468,14 @@ impl Catalogue {
     pub fn seed_records(&self) -> CatalogueResult<Vec<(String, String)>> {
         self.db.read(|records| {
             let mut found = Vec::new();
-            for prefix in [SEEDED, REMOVED, DECLINED, SEED_INSTALLED, PROVENANCE] {
+            for prefix in [
+                SEEDED,
+                LEFT_TESTER,
+                REMOVED,
+                DECLINED,
+                SEED_INSTALLED,
+                PROVENANCE,
+            ] {
                 found.extend(records.settings_with_prefix(prefix)?);
             }
             Ok(found)
