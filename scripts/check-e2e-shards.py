@@ -12,9 +12,11 @@ fails when
   * a case is in two records, or twice in one,
   * a record is absent or cannot be read as Playwright's JSON report,
   * a shard ran no case,
-  * a record holds a case that the whole list does not.
+  * a record holds a case that the whole list does not,
+  * the whole list holds one case twice.
 
-A case is its project, its file and its titles. A shard that was run again has an artifact for
+A case is its project, its file and the sequence of its titles (the describe blocks and the test),
+kept as a sequence, so that a title that holds any separator cannot make two cases one. A shard that was run again has an artifact for
 each attempt; the record of the highest attempt is the one read, and one that cannot be read is not
 replaced by an older one. For each shard and in sum it prints the counts of passed, failed,
 skipped and flaky cases; a skipped case is one that the tests skip themselves, and counts for the
@@ -63,7 +65,7 @@ def walk(suite, titles, found, top):
             status = test["status"]
             if status not in STATUS:
                 raise Unreadable(f"holds the outcome {status!r}, which Playwright does not report")
-            key = (test["projectName"], spec["file"], " > ".join(here + [spec["title"]]))
+            key = (test["projectName"], spec["file"], tuple(here + [spec["title"]]))
             found.append((key, status))
     for child in suite.get("suites") or []:
         walk(child, here, found, False)
@@ -102,8 +104,8 @@ def newest(directory, prefix, shard):
 
 
 def named(keys):
-    """The first of some cases, one to a line."""
-    lines = ["  " + " | ".join(key) for key in keys[:SHOWN]]
+    """The first of some cases, one to a line: the project, the file and the titles."""
+    lines = [f"  {project} | {file} | {' > '.join(titles)}" for project, file, titles in keys[:SHOWN]]
     if len(keys) > SHOWN:
         lines.append(f"  and {len(keys) - SHOWN} more")
     return lines
@@ -120,6 +122,12 @@ def check(whole, directory, prefix, shards, say):
     else:
         if not listed:
             faults.append("the whole list holds no case")
+        doubled = sorted(key for key, times in listed.items() if times > 1)
+        if doubled:
+            faults.append(
+                f"{len(doubled)} case(s) stand more than once in the whole list, which then cannot tell their runs apart:\n"
+                + "\n".join(named(doubled))
+            )
     seen = Counter()
     total = Counter()
     for shard in range(1, shards + 1):
@@ -238,17 +246,22 @@ def divide(rows, shards):
     return {shard: rows[shard - 1 :: shards] for shard in range(1, shards + 1)}
 
 
-def run(directory, shards=4):
-    """Makes the whole list, runs the check over `directory`, and returns its exit status and output."""
-    whole = os.path.join(directory, "whole.json")
-    with open(whole, "w", encoding="utf-8") as handle:
-        json.dump(report([(*case, "skipped") for case in UNIVERSE]), handle)
+def run_over(directory, whole, shards=4):
+    """Runs the check over `directory` against the whole list in the file `whole`; returns its exit status and output."""
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
         status = main(
             ["check", "--whole", whole, "--directory", directory, "--prefix", PREFIX, "--shards", str(shards)]
         )
     return status, out.getvalue()
+
+
+def run(directory, shards=4, listed=UNIVERSE):
+    """Makes the whole list of `listed`, runs the check over `directory`, and returns its exit status and output."""
+    whole = os.path.join(directory, "whole.json")
+    with open(whole, "w", encoding="utf-8") as handle:
+        json.dump(report([(*case, "skipped") for case in listed]), handle)
+    return run_over(directory, whole, shards)
 
 
 def lay_division(directory, rows, shards=4, skip=()):
@@ -372,6 +385,41 @@ def a_shard_run_again_is_read_from_its_newest_attempt():
         expect(case, status == 1, f"a newest record that cannot be read was replaced by an older one: {status}: {out}")
 
 
+# Two cases whose titles read alike once they are joined with " > ": the group `a > b` with the test
+# `c`, and the group `a` with the test `b > c`.
+ALIKE = [
+    ("chromium", "alike.spec.ts", ("a > b",), "c"),
+    ("chromium", "alike.spec.ts", ("a",), "b > c"),
+]
+
+
+def two_cases_whose_titles_join_alike_stay_two():
+    case = "two_cases_whose_titles_join_alike_stay_two"
+    first, second = (*ALIKE[0], "expected"), (*ALIKE[1], "expected")
+    with tempfile.TemporaryDirectory() as directory:
+        lay(directory, 1, 1, [first])
+        lay(directory, 2, 1, [second])
+        status, out = run(directory, shards=2, listed=ALIKE)
+        expect(case, status == 0, f"two cases that each ran once failed with {status}: {out}")
+    with tempfile.TemporaryDirectory() as directory:
+        lay(directory, 1, 1, [first])
+        lay(directory, 2, 1, [first])
+        status, out = run(directory, shards=2, listed=ALIKE)
+        expect(case, status == 1, f"one of two cases twice and the other lost passed with {status}: {out}")
+        expect(case, "ran in no shard" in out, f"the case that no shard ran is not named as lost: {out}")
+        expect(case, "ran in more than one shard" in out, f"the case that two shards ran is not named as doubled: {out}")
+
+
+def a_case_twice_in_the_whole_list_is_a_fault():
+    case = "a_case_twice_in_the_whole_list_is_a_fault"
+    with tempfile.TemporaryDirectory() as directory:
+        lay_division(directory, rows_of() + [(*UNIVERSE[0], "expected")])
+        status, out = run(directory, listed=UNIVERSE + [UNIVERSE[0]])
+        expect(case, status == 1, f"a whole list that holds a case twice passed with {status}: {out}")
+        expect(case, "more than once in the whole list" in out, f"the doubled case of the list is not named: {out}")
+        expect(case, "chromium | first.spec.ts | a group > one" in out, f"the doubled case is not shown: {out}")
+
+
 CASES = {
     function.__name__: function
     for function in (
@@ -382,6 +430,8 @@ CASES = {
         a_shard_that_ran_no_case_fails,
         a_case_the_whole_list_lacks_fails,
         a_shard_run_again_is_read_from_its_newest_attempt,
+        two_cases_whose_titles_join_alike_stay_two,
+        a_case_twice_in_the_whole_list_is_a_fault,
     )
 }
 
