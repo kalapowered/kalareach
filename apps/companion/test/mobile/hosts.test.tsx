@@ -288,7 +288,7 @@ describe('forgetting a host on a phone', () => {
     await openDetails()
     await userEvent.click(await screen.findByTestId('forget-host'))
     expect(await screen.findByTestId('forget-host-ask')).toHaveTextContent(
-      'This phone also stops confirming requests from it.'
+      'This phone also stops confirming its requests.'
     )
   })
 })

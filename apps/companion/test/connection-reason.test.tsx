@@ -300,7 +300,9 @@ describe("the phone's bar, while a slow try to reach the host is still running",
     })
     expect(bar()?.textContent).toBe('')
     expect(bar()?.hasAttribute('title')).toBe(false)
-    expect(words()?.classList.contains('m-connection-whole')).toBe(false)
+    // No words are drawn while the phone is in contact, so none carries the whole-sentence class.
+    expect(words()).toBeNull()
+    expect(bar()?.querySelectorAll('.m-connection-whole')).toHaveLength(0)
   })
 
   it("shows a refusal's words with the whole of them in the title while no mark is set", async () => {
