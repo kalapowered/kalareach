@@ -24,6 +24,7 @@ use kr_protocol::ids::{AgentBindingRevision, AgentThreadId, ApplicationInstanceI
 use kr_protocol::scalars::TimestampMs;
 
 use super::{Exhausted, ObservedUnder, SemanticLog};
+use crate::broker::PackageIdentity;
 use crate::broker::gateway::member_at;
 
 /// The kind an agent's own words are recorded under.
@@ -32,13 +33,22 @@ const MESSAGE_KIND: &str = "message";
 /// The most bytes of a connector's own identity for a message that a value keeps.
 pub const MAX_UPSTREAM_MESSAGE_BYTES: usize = 256;
 
+/// The most entries of the kind `message` that one instance's log keeps.
+///
+/// Past this, or past [`MAX_MESSAGE_BYTES`], the oldest entries of the log go, whatever their
+/// kind, and a reader that asked for one of them is told there is a gap.
+pub const MAX_MESSAGE_ENTRIES: usize = 1_024;
+
+/// The most bytes of text, over every entry of the kind `message`, that one instance's log keeps.
+pub const MAX_MESSAGE_BYTES: usize = 4 * 1024 * 1024;
+
 /// Where in a frame of a qualified connector an agent's words are.
 ///
 /// Each place is read from the root of the frame, as the places of a table's other routes are.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WordsPlaces {
-    /// Where the frame names the conversation the words belong to.
-    pub conversation: FieldPath,
+    /// Where the frame names the thread the words belong to.
+    pub thread: FieldPath,
     /// Where the frame names the connector's own identity for the message.
     pub message: FieldPath,
     /// Where the frame holds the words.
@@ -51,8 +61,8 @@ pub enum NotWords {
     /// The frame names no conversation at the place the table gives.
     #[error("the frame names no conversation where the table says it does")]
     Conversation,
-    /// The frame names no identity for the message, or one that is too long or is not text or a
-    /// whole number.
+    /// The frame names no identity for the message, or one that is too long or is not a non-empty
+    /// string.
     #[error("the frame names no usable identity for the message")]
     Message,
     /// The frame holds no text where the table says it does.
@@ -79,22 +89,29 @@ pub enum WordsRefused {
 
 /// An agent's own words, as one qualified connector's frame gave them.
 ///
-/// The text, the message's identity, the conversation, the instance and the binding revision it
-/// was read under are the frame's own and this module's alone to set. It carries no `Default`,
-/// `Deserialize` or `From`, and its `Debug` leaves the text out.
+/// The text, the message's identity (the instance, the thread and the connector's own identifier
+/// for the message), the binding revision it was read under, and the publisher and the digest of
+/// the package whose table named the places, are the frame's and the connection's own and this
+/// module's alone to set. The package is kept so that words from a release that is later revoked
+/// can be found. It carries no `Default`, `Deserialize` or `From`, and its `Debug` leaves the text
+/// out.
 pub struct AgentWords {
     upstream_message: String,
     instance: ApplicationInstanceId,
     conversation: AgentThreadId,
     binding_revision: AgentBindingRevision,
+    package: PackageIdentity,
     text: String,
 }
 
 impl AgentWords {
     /// Reads an agent's words out of one frame of a qualified connector.
     ///
-    /// `instance` and `binding_revision` are the instance the frame arrived on and the revision
-    /// in force when it did.
+    /// `instance`, `binding_revision` and `package` are the instance the frame arrived on, the
+    /// revision in force when it did, and the package whose connection carried it.
+    ///
+    /// Each place must hold a non-empty string, and the message's identity at most
+    /// [`MAX_UPSTREAM_MESSAGE_BYTES`] bytes.
     ///
     /// # Errors
     ///
@@ -104,31 +121,36 @@ impl AgentWords {
         frame: &serde_json::Value,
         instance: ApplicationInstanceId,
         binding_revision: AgentBindingRevision,
+        package: &PackageIdentity,
     ) -> Result<Self, NotWords> {
-        let conversation = member_at(frame, &places.conversation)
-            .and_then(serde_json::Value::as_str)
+        let named = |place: &FieldPath| {
+            member_at(frame, place)
+                .and_then(serde_json::Value::as_str)
+                .filter(|text| !text.is_empty())
+        };
+        let conversation = named(&places.thread)
             .and_then(|named| AgentThreadId::new(named).ok())
             .ok_or(NotWords::Conversation)?;
-        let upstream_message = match member_at(frame, &places.message) {
-            Some(serde_json::Value::String(named)) => Some(named.clone()),
-            Some(serde_json::Value::Number(number)) if number.is_u64() || number.is_i64() => {
-                Some(number.to_string())
-            }
-            _ => None,
-        }
-        .filter(|named| !named.is_empty() && named.len() <= MAX_UPSTREAM_MESSAGE_BYTES)
-        .ok_or(NotWords::Message)?;
-        let text = member_at(frame, &places.text)
-            .and_then(serde_json::Value::as_str)
-            .ok_or(NotWords::Text)?
+        let upstream_message = named(&places.message)
+            .filter(|named| named.len() <= MAX_UPSTREAM_MESSAGE_BYTES)
+            .ok_or(NotWords::Message)?
             .to_owned();
+        let text = named(&places.text).ok_or(NotWords::Text)?.to_owned();
         Ok(Self {
             upstream_message,
             instance,
             conversation,
             binding_revision,
+            package: package.clone(),
             text,
         })
+    }
+
+    /// The publisher and the digest of the package whose table named the places the words were
+    /// read at.
+    #[must_use]
+    pub const fn package(&self) -> &PackageIdentity {
+        &self.package
     }
 
     /// The connector's own identity for the message.
@@ -164,6 +186,7 @@ impl std::fmt::Debug for AgentWords {
             .field("instance", &self.instance)
             .field("conversation", &self.conversation)
             .field("binding_revision", &self.binding_revision)
+            .field("package", &self.package)
             .finish_non_exhaustive()
     }
 }
@@ -198,8 +221,34 @@ impl SemanticLog {
         if words.binding_revision != under.binding_revision {
             return Err(WordsRefused::OtherRevision);
         }
-        self.push(MESSAGE_KIND, words.text, at, under)
-            .map_err(|Exhausted| WordsRefused::Exhausted)
+        let cursor = self
+            .push(MESSAGE_KIND, words.text, at, under)
+            .map_err(|Exhausted| WordsRefused::Exhausted)?;
+        self.keep_to_the_message_budget();
+        Ok(cursor)
+    }
+
+    /// Drops the oldest entries of the log, whatever their kind, until the words it holds are
+    /// within their budget, as an eviction past the log's own bound does: the earliest cursor the
+    /// log still holds moves on, so a reader that asked for an entry that went is told of a gap.
+    fn keep_to_the_message_budget(&mut self) {
+        let (mut count, mut bytes) = self
+            .entries
+            .iter()
+            .filter(|(_, entry)| entry.kind == MESSAGE_KIND)
+            .fold((0_usize, 0_usize), |(count, bytes), (_, entry)| {
+                (count + 1, bytes + entry.text.len())
+            });
+        while count > MAX_MESSAGE_ENTRIES || bytes > MAX_MESSAGE_BYTES {
+            let Some((evicted, entry)) = self.entries.pop_front() else {
+                break;
+            };
+            if entry.kind == MESSAGE_KIND {
+                count -= 1;
+                bytes -= entry.text.len();
+            }
+            self.first_retained = StreamCursor::new(evicted.get().saturating_add(1));
+        }
     }
 }
 
@@ -208,7 +257,8 @@ mod tests {
     use std::sync::Arc;
 
     use kr_plugin_sdk::connector::FieldSegment;
-    use kr_protocol::ids::AgentTurnId;
+    use kr_protocol::ids::{AgentTurnId, PluginId, PublisherId};
+    use kr_protocol::scalars::Digest256;
 
     use super::*;
     use crate::broker::observation::ObservationLane;
@@ -227,7 +277,7 @@ mod tests {
 
     fn places() -> WordsPlaces {
         WordsPlaces {
-            conversation: path(&["params", "threadId"]),
+            thread: path(&["params", "threadId"]),
             message: path(&["params", "itemId"]),
             text: path(&["params", "text"]),
         }
@@ -266,7 +316,16 @@ mod tests {
 
     /// The words of the frame above, as the one decoder reads them.
     fn words(instance: ApplicationInstanceId, text: &str) -> AgentWords {
-        AgentWords::decode(&places(), &frame(text), instance, revision(1)).expect("words")
+        AgentWords::decode(&places(), &frame(text), instance, revision(1), &package())
+            .expect("words")
+    }
+
+    fn package() -> PackageIdentity {
+        PackageIdentity {
+            plugin_id: PluginId::new("kalareach.codex").expect("valid"),
+            publisher_id: PublisherId::new("kalareach").expect("valid"),
+            package_digest: Digest256::from_bytes([5; 32]),
+        }
     }
 
     #[test]
@@ -337,7 +396,7 @@ mod tests {
     fn a_frame_that_lacks_a_place_is_not_words() {
         let held = instance();
         let decode = |frame: &serde_json::Value| {
-            AgentWords::decode(&places(), frame, held, revision(1)).map(|_| ())
+            AgentWords::decode(&places(), frame, held, revision(1), &package()).map(|_| ())
         };
         assert_eq!(
             decode(&serde_json::json!({ "params": { "itemId": "m", "text": "x" } })),
@@ -368,8 +427,26 @@ mod tests {
             decode(
                 &serde_json::json!({ "params": { "threadId": "t", "itemId": 12, "text": "x" } })
             ),
-            Ok(()),
-            "a connector may number its messages"
+            Err(NotWords::Message),
+            "a number is not an identity: a place holds a non-empty string"
+        );
+        assert_eq!(
+            decode(
+                &serde_json::json!({ "params": { "threadId": "t", "itemId": "m", "text": "" } })
+            ),
+            Err(NotWords::Text)
+        );
+        assert_eq!(
+            decode(
+                &serde_json::json!({ "params": { "threadId": "", "itemId": "m", "text": "x" } })
+            ),
+            Err(NotWords::Conversation)
+        );
+        assert_eq!(
+            decode(
+                &serde_json::json!({ "params": { "threadId": "t", "itemId": "m", "text": "x" } })
+            ),
+            Ok(())
         );
     }
 
@@ -389,6 +466,67 @@ mod tests {
         let (_, entry) = log.entries.back().expect("an entry");
         assert_eq!(entry.text.len(), MAX_ENTRY_TEXT_BYTES);
         assert_eq!(entry.omitted_text_bytes.get(), 10);
+    }
+
+    #[test]
+    fn the_oldest_words_go_past_the_count_budget_and_the_log_says_where_it_begins() {
+        let (mut log, _) = log();
+        let held = instance();
+        let mut first = None;
+        for _ in 0..=MAX_MESSAGE_ENTRIES {
+            let cursor = log
+                .append_agent_words(
+                    words(held, "w"),
+                    held,
+                    Some(&thread()),
+                    TimestampMs::new(1),
+                    under(1),
+                )
+                .expect("written");
+            first.get_or_insert(cursor);
+        }
+        let first = first.expect("a first cursor");
+        assert_eq!(log.entries.len(), MAX_MESSAGE_ENTRIES);
+        assert_eq!(
+            log.entries.front().expect("an entry").0.get(),
+            first.get() + 1
+        );
+        assert_eq!(log.first_retained.get(), first.get() + 1);
+    }
+
+    #[test]
+    fn the_oldest_words_go_past_the_byte_budget_too() {
+        let (mut log, _) = log();
+        let held = instance();
+        let text = "w".repeat(MAX_ENTRY_TEXT_BYTES);
+        let fits = MAX_MESSAGE_BYTES / MAX_ENTRY_TEXT_BYTES;
+        let mut first = None;
+        for _ in 0..=fits {
+            let cursor = log
+                .append_agent_words(
+                    words(held, &text),
+                    held,
+                    Some(&thread()),
+                    TimestampMs::new(1),
+                    under(1),
+                )
+                .expect("written");
+            first.get_or_insert(cursor);
+        }
+        let first = first.expect("a first cursor");
+        assert_eq!(log.entries.len(), fits);
+        assert_eq!(log.first_retained.get(), first.get() + 1);
+    }
+
+    #[test]
+    fn words_keep_the_package_they_were_read_under() {
+        let held = instance();
+        let kept = words(held, "said");
+        assert_eq!(kept.package(), &package());
+        assert_eq!(kept.upstream_message(), "m-1");
+        assert_eq!(kept.instance(), held);
+        assert_eq!(kept.conversation(), &thread());
+        assert_eq!(kept.binding_revision(), revision(1));
     }
 
     #[test]
