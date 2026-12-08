@@ -8,6 +8,14 @@
 //!
 //! The record in the environment's state directory names every path a step can leave before the
 //! step makes it, so a stop at any point leaves a state the next run settles.
+//!
+//! `install` writes the item only where no other account can change what it starts: the control
+//! daemon, every folder above it and the folder the item is written into (up to the home folder)
+//! must belong to this user or to the superuser, and none may be writable by a group or by others.
+//! The one difference between the two systems is that on macOS a folder that only the group of
+//! administrators can write is accepted, since a member of that group can already act as the
+//! superuser; a folder that any account, another group or another account can write is refused on
+//! both.
 
 use kr_ipc::install::Written;
 use kr_ipc::paths::HostPaths;
@@ -231,6 +239,28 @@ mod writer {
                 Shown::root(&program)
             ))),
         }
+    }
+
+    /// Refuses where another account could change the control daemon that the item starts, a
+    /// folder above it, or the folder the item is written into (up to the home folder): the item
+    /// would start that account's program as this user at the next sign-in. On a Mac a member of
+    /// the group of administrators can already act as the superuser, so a folder that only that
+    /// group can write passes there; a folder that any account, another group or another account
+    /// can write is refused on both systems.
+    fn refuse_other_writers(kind: Kind, program: &Path) -> Result<()> {
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .filter(|home| home.is_absolute());
+        let administrators =
+            matches!(kind, Kind::LaunchAgent).then_some(crate::writers::ADMIN_GROUP);
+        crate::writers::refuse_entry(
+            program,
+            &directory(kind)?,
+            home.as_deref(),
+            kr_ipc::paths::current_uid(),
+            administrators,
+        )
+        .map_err(CliError::Usage)
     }
 
     /// What the file holds for `environment`, or the path it cannot hold.
@@ -771,6 +801,7 @@ mod writer {
         // Everything that can refuse comes before the identity, the state directory or any file.
         directory_text(&directory(kind)?)?;
         let program = controller()?;
+        refuse_other_writers(kind, &program)?;
         let probe = Parts {
             label: "kr-desktop-host-x",
             program: text_of(&program, kind)?,

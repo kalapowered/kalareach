@@ -146,6 +146,18 @@ restarts (`KillMode=process`): a worker that stands in the unit's own control gr
 fallback puts one where no manager answered its probe, keeps running. The boot choice is for Linux
 alone: macOS starts the host at login through the login item, and Windows refuses the choice.
 
+### Who can change what the login item starts
+
+`kr host login-item install` makes the same check as the units before it writes the launch agent
+on macOS or the autostart entry on Linux. The control daemon that the item starts, every folder
+above it up to the root, and the folder the item is written into, up to your home folder, must
+belong to you or to the superuser and must not be writable by a group or by others. A link on the
+way is followed and its target is held to the same rule. Where a place fails, the command names the
+first one and writes nothing. The two systems differ in one place: on a Mac, a folder that only the
+group `admin` (group 80) can write is accepted, as `/Applications` is, because a member of that
+group can already act as the superuser. A folder that any account can write, that another group can
+write or that belongs to another account is refused on both systems.
+
 ### Enabling persistence on Linux
 
 Lingering is the user's own setting. Installing the host does not enable it, creating a session does
