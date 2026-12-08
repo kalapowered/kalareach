@@ -43,6 +43,7 @@ import {
   type HostedRow,
   type HostTag
 } from '../../model/attention'
+import { outcomeMessage, outcomeTone } from '../../model/receipts'
 import { Confirmations } from '../../pairing/Confirmations'
 import { KeptAnswers, type SendLocks } from '../../views/Questions'
 import { ask } from '../model/call'
@@ -375,6 +376,39 @@ export function Inbox({
     },
     [takeIntoUse, onOpenTerminal]
   )
+  // The items that a press of Dismiss has sent away and that no answer has come for: a second press
+  // on the same card while the first is out asks nothing more.
+  const dismissing = useRef(new Set<string>())
+  // A finished turn is sent away for this person only: the host leaves what a person acknowledged out
+  // of their next read, so the card goes when that read comes, and never on a failed call. A card of
+  // another computer is acknowledged on that computer, so it is taken into use first.
+  const dismiss = useCallback(
+    (entry: HostedRow) => {
+      const { key, revision } = entry.row.item
+      const held = `${entry.host.reference ?? 'in-use'}:${key}`
+      if (dismissing.current.has(held)) return
+      dismissing.current.add(held)
+      void (async () => {
+        try {
+          if (!(await takeIntoUse(entry))) return
+          const settled = await ask(() => port.attentionAcknowledge({ items: [{ key, revision }] }))
+          // An item that moved on since this phone read it is not the one the person looked at.
+          const stale = settled.value?.stale.includes(key) ?? false
+          if (stale) {
+            say('That changed since you saw it, so it was not dismissed. It is shown as it is now.', 'pending')
+          } else {
+            say(outcomeMessage('Dismissed', settled), outcomeTone(settled))
+          }
+          again()
+        } catch (failure: unknown) {
+          say(failureMessage(failure), 'danger')
+        } finally {
+          dismissing.current.delete(held)
+        }
+      })()
+    },
+    [port, say, takeIntoUse, again]
+  )
   // The generic words for a host that could not be read give way to the row that says it better.
   const inUseOut =
     contacts.some((each) => each.host.reference === null) ||
@@ -456,6 +490,9 @@ export function Inbox({
                       minTarget={target}
                       primary={first}
                       onOpenTerminal={openTerminal}
+                      onDismiss={() => {
+                        dismiss(entry)
+                      }}
                     />
                   )}
                 </li>
