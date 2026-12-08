@@ -12,7 +12,8 @@
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use kr_cli::update::archive::{Limits, unpack};
+use kr_cli::update::archive::unpack;
+use kr_cli::update::release::Limits;
 
 /// The top directory every archive here is under.
 const TOP: &str = "kalareach-x86_64-pc-windows-msvc-0.1.0+aaaaaaaaaaaa";
