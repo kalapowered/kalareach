@@ -64,17 +64,44 @@ const shapes = (page: Page) =>
     firstFilled: document.querySelector('[data-testid="needs-you-list"] > li:first-child .btn-primary') !== null
   }))
 
+/** Makes the host's question a notice, so that one decision waits, and reads again. */
+async function leaveOneDecision(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const question = window.krTestHost?.records.attentionItem('attention.pending_input') as unknown as
+      | { rule: string }
+      | undefined
+    if (question === undefined) throw new Error('the host holds no question')
+    question.rule = 'attention.application_notice'
+  })
+  await readNow(page)
+}
+
 for (const scheme of ['light', 'dark'] as const) {
+  test(`the place has one filled action and no tonal one with one waiting decision, ${scheme}`, async ({ page }, info) => {
+    await page.emulateMedia({ colorScheme: scheme })
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.goto('/harness.html?surface=ios&tab=attention')
+    await page.locator('.nu-card').first().waitFor()
+    await leaveOneDecision(page)
+    await expect(page.locator('[data-testid="needs-you-list"] .nu-card')).toHaveCount(1)
+    const seen = await shapes(page)
+    expect(seen.filled, 'one filled action').toBe(1)
+    expect(seen.firstFilled, 'it is the first card’s').toBe(true)
+    expect(seen.tonal, 'no other card holds a tonal action').toBe(0)
+    await page.screenshot({ path: screenshotPath(`needs-you-one-${scheme}-${info.project.name}`) })
+  })
+
   test(`the place has one filled action with the scripted host's two decisions, ${scheme}`, async ({ page }, info) => {
     await page.emulateMedia({ colorScheme: scheme })
     await page.setViewportSize({ width: 390, height: 844 })
     await page.goto('/harness.html?surface=ios&tab=attention')
     await page.locator('.nu-card').first().waitFor()
     const seen = await shapes(page)
+    expect(seen.cards, 'the scripted host holds two decisions').toBe(2)
     expect(seen.filled, 'one filled action').toBe(1)
     expect(seen.firstFilled, 'it is the first card’s').toBe(true)
     expect(seen.tonal, 'every other card’s action is tonal').toBe(seen.cards - 1)
-    await page.screenshot({ path: screenshotPath(`needs-you-one-${scheme}-${info.project.name}`) })
+    await page.screenshot({ path: screenshotPath(`needs-you-two-${scheme}-${info.project.name}`) })
   })
 
   test(`the place has one filled action with three waiting items, ${scheme}`, async ({ page }, info) => {
@@ -122,6 +149,11 @@ test('the place at 320 by 568 with the largest text keeps one filled action', as
   expect(seen.filled).toBe(1)
   expect(seen.firstFilled).toBe(true)
   await page.screenshot({ path: screenshotPath(`needs-you-largest-${info.project.name}`) })
+  // A card is taller than the screen at this size: the next pictures bring each kind of action into view.
+  await page.locator('[data-testid="needs-you-list"] .btn-primary').scrollIntoViewIfNeeded()
+  await page.screenshot({ path: screenshotPath(`needs-you-largest-filled-${info.project.name}`) })
+  await page.locator('[data-testid="needs-you-list"] .btn.nu-tonal').first().scrollIntoViewIfNeeded()
+  await page.screenshot({ path: screenshotPath(`needs-you-largest-tonal-${info.project.name}`) })
 })
 
 for (const size of [
@@ -160,6 +192,12 @@ for (const size of [
       expect(row.inside, `the switch of ${row.id} lies whole inside its row`).toBe(true)
       expect(row.beside, `the switch of ${row.id} stands beside its label, not under it`).toBe(true)
     }
+    // At the largest text a row is taller than the screen: the pictures bring each switch into view.
+    await page.locator('[data-testid="settings-notifications"] [role="switch"]').scrollIntoViewIfNeeded()
     await page.screenshot({ path: screenshotPath(`settings-switch-rows-${size.width}-${info.project.name}`) })
+    if (size.scale !== 1) {
+      await page.locator('[data-testid="settings-previews"] [role="switch"]').scrollIntoViewIfNeeded()
+      await page.screenshot({ path: screenshotPath(`settings-switch-previews-${size.width}-${info.project.name}`) })
+    }
   })
 }
