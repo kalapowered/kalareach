@@ -229,6 +229,8 @@ const questionLooks = (page: Page) =>
       // The foot's lower padding: the one it has, and the two values that the style file declares.
       room: need('[data-testid="needs-you-sheet"]').getAttribute('data-room'),
       foot: {
+        top: foot.getBoundingClientRect().top,
+        bottom: foot.getBoundingClientRect().bottom,
         end: Number.parseFloat(footStyle.paddingBottom),
         first: Number.parseFloat(footStyle.getPropertyValue('--nu-foot-end')),
         tight: Number.parseFloat(footStyle.getPropertyValue('--nu-foot-end-tight')),
@@ -323,6 +325,7 @@ for (const scale of [1, 1.5, LARGEST]) {
     const numbers = JSON.stringify({
       form: [resting.form, up.form, up.room],
       padding: [resting.foot.end, up.foot.end, resting.foot.first, resting.foot.tight, up.foot.unseen],
+      foot: [up.foot.top, up.foot.bottom],
       sheet: [up.sheet.top, up.sheet.bottom],
       header: [up.header.top, up.header.height],
       close: [up.close.top, up.close.height],
@@ -368,14 +371,24 @@ for (const scale of [1, 1.5, LARGEST]) {
     const own = tightHere ? up.foot.tight : up.foot.first
     expect(up.foot.end, `above the keyboard the foot has the padding of its own form ${numbers}`).toBeCloseTo(own, 0)
     expect(up.foot.unseen, `the foot holds its content whole above the keyboard ${numbers}`).toBeLessThanOrEqual(0.5)
-    // 'Send answer' stands that padding above what stands under the foot (as it does at rest), so with
-    // the first padding it keeps its place from the sheet's lower edge through both changes.
+    // 'Send answer' stands the form's padding above the foot's lower edge, and the foot ends at the
+    // sheet's lower edge: nothing is squeezed out of the foot, and nothing stands under it. The base is
+    // the foot's own box: Send answer's distance from the sheet's edge at rest at the largest text is
+    // the foot's padding alone: a fraction of a point more stands there.
     const fromEdge = (now: QuestionLooks): number => now.sheet.bottom - now.send.bottom
-    const under = fromEdge(resting) - resting.foot.first
-    expect(fromEdge(up), `Send answer stands its form's padding above the sheet's lower edge ${numbers}`).toBeCloseTo(
-      under + own,
+    expect(up.foot.bottom - up.send.bottom, `Send answer stands its form's padding above the foot's edge ${numbers}`).toBeCloseTo(
+      own,
       0
     )
+    expect(up.sheet.bottom - up.foot.bottom, `the foot ends at the sheet's lower edge ${numbers}`).toBeCloseTo(0, 0)
+    // Where the room allows the first padding, 'Send answer' keeps its place from the sheet's lower edge
+    // through both changes.
+    if (!tightHere) {
+      expect(fromEdge(up), `Send answer keeps its place at the lower edge with the keyboard up ${numbers}`).toBeCloseTo(
+        fromEdge(resting),
+        0
+      )
+    }
 
     // The keyboard goes: the head and the rows come back.
     await setKeyboard(0)
