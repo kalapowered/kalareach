@@ -127,11 +127,20 @@ async fn a_build_without_the_tester_set_leaves_every_release_of_a_tester_enrolme
 
     let honoured = states(&catalogue, &live);
     assert_eq!(honoured.len(), 2);
-    assert!(honoured.iter().all(|state| !state.ends_at_next_boundary));
+    // The release the build's pin holds stands. The earlier one that a binding holds is not the
+    // pin's release, so even where the enrolment is honoured it ends at the next boundary.
+    let installed = honoured
+        .iter()
+        .find(|state| state.package_digest == installation.package_digest)
+        .expect("the installed release");
     assert!(
-        honoured
-            .iter()
-            .any(|state| state.grant_cap.contains(&PluginCapability::MetadataMatch)),
+        !installed.ends_at_next_boundary,
+        "the control: the installed release stands"
+    );
+    assert!(
+        installed
+            .grant_cap
+            .contains(&PluginCapability::MetadataMatch),
         "the control: the installed release holds its grants"
     );
 
