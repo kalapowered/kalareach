@@ -1708,11 +1708,30 @@ test.describe("the program's keyboard", () => {
     const field = page.getByLabel('Message this session')
     await field.fill('ls')
     await field.focus()
+    // The page's order is the field and then the controls of its row. Control-Tab goes to the first stop
+    // after the field, as Tab does.
     await page.keyboard.press('Control+Tab')
-    await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeFocused()
+    await expect(page.getByRole('button', { name: 'Attach a photo or file' })).toBeFocused()
+    // Shift-Tab is the platform's and goes to the stop before the field; Control-Shift-Tab goes there too.
+    await field.focus()
+    await page.keyboard.press('Shift+Tab')
+    await page.evaluate(() => {
+      document.activeElement?.setAttribute('data-stop-before-the-field', '')
+    })
+    const before = page.locator('[data-stop-before-the-field]')
+    await expect(before).toHaveCount(1)
+    await expect(before).toBeFocused()
+    const earlier = await before.evaluate((node) => {
+      const own = document.querySelector('textarea[aria-label="Message this session"]')
+      return own !== null && node !== own && (node.compareDocumentPosition(own) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+    })
+    expect(earlier, 'the stop before the field is not the field and stands earlier in the page').toBe(true)
+    for (const name of ['Attach a photo or file', 'Send']) {
+      await expect(page.getByRole('button', { name, exact: true }), `${name} stands after the field`).not.toBeFocused()
+    }
     await field.focus()
     await page.keyboard.press('Control+Shift+Tab')
-    await expect(page.getByRole('button', { name: 'Attach a photo or file' })).toBeFocused()
+    await expect(before, 'Control-Shift-Tab goes to the stop that Shift-Tab goes to').toBeFocused()
     await expect(field).toHaveValue('ls')
   })
 
