@@ -16,8 +16,9 @@
  * nothing. The request draws its answers into that block, so that they keep their state and their
  * locks where the request keeps them.
  *
- * The sheet measures the block's own height against the room that the screen leaves it, less a floor
- * of the grip, one row of the head and one line of the request (`useBlockFit`), and says so as
+ * The sheet measures the block's own height against the room that the screen leaves it, less what must
+ * stand above the block for the request's first line to be whole as the sheet opens: the grip, the head,
+ * the count line of a request among several, and that line (`useBlockFit`). It says so as
  * `data-fit` on the request. Where the block fits, it stands at the sheet's lower edge and the scroll
  * goes by above it; where it does not, it is the last part of the scroll, after the request, with the
  * sentence sticking at the top edge of what is seen while an answer of the block is in view. The
