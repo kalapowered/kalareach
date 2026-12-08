@@ -265,7 +265,7 @@ export function MobileApp({
   const title = inVoice
     ? 'Voice'
     : inDrafts
-      ? 'Kept drafts'
+      ? 'Saved drafts'
       : inSession
         ? 'Session'
         : place.tab === 'attention'
