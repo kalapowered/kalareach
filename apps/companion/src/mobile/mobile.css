@@ -233,8 +233,19 @@
    * spaced much wider than the regular's, where 15 px cut the last letters of the longest word.
    */
   --tab-label-size: min(calc(var(--chrome-unit) * 0.75), 14px);
-  /* The room a label keeps from the screen's edge. Between two labels the room is always `--gap-2`. */
+  /*
+   * The room that a label keeps from the screen's edge, declared as two named values. The product reads
+   * neither: the bar gives each tab a third of the screen and the label sits in it. The cases read the
+   * one that fits the text size they set, and ask the labels to keep that room. Between two labels the
+   * room is always `--gap-2`.
+   *
+   * `--tab-edge-room` is for text sizes below 200 per cent: the gap. No measure shows a label closer to
+   * the edge than that at those sizes.
+   */
   --tab-edge-room: var(--gap-2);
+  /* `--tab-edge-room-large-text` is for 200 per cent and above: the gap, and a measured room on the
+     narrowest screens (below). */
+  --tab-edge-room-large-text: var(--gap-2);
   display: grid;
   grid-auto-flow: column;
   grid-auto-columns: minmax(0, 1fr);
@@ -246,13 +257,14 @@
 @media (max-width: 20rem) {
   .m-tabbar {
     /*
-     * On a screen 320 px wide, at the largest text and in a face whose bold is much wider than its
-     * regular, the outer labels reach 3.3 px (Needs you) and 2.0 px (Computers) of the screen's edge in
-     * WebKit, and 3.7 px and 2.3 px in Chromium: a tab is a third of the bar and the word of the current
-     * tab, in its bold, fills it. The room at the edge is the smaller whole number, 2 px, there; the
-     * person's text size is kept and no word is cut.
+     * Measured on a screen 320 px wide, at a text size of 200 per cent and in a face whose bold is much
+     * wider than its regular: the outer labels reach 3.3 px (Needs you) and 2.0 px (Computers) of the
+     * screen's edge in WebKit, and 3.7 px and 2.3 px in Chromium. A tab is a third of the bar and the
+     * word of the current tab, in its bold, fills it. The room at the edge is the smaller whole number,
+     * 2 px, for that size and the larger ones; the person's text size is kept and no word is cut. Nothing
+     * was measured at the smaller sizes, which keep the gap.
      */
-    --tab-edge-room: 2px;
+    --tab-edge-room-large-text: 2px;
   }
 }
 

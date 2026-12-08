@@ -2294,7 +2294,7 @@ test.describe("the phone's tab bar", () => {
   interface BarLayout {
     /** The room a word keeps from the word beside it: the style's `--gap-2`. */
     readonly gap: number
-    /** The room a word keeps from the screen's edges: the style's `--tab-edge-room`, which is `--gap-2` but on the narrowest screens. */
+    /** The room a word keeps from the screen's edges: the style's value for the text size the case set (`edgeRoom`). */
     readonly edge: number
     readonly bar: Rect
     /** Each tab's word, as typeset, and its glyph. */
@@ -2305,9 +2305,16 @@ test.describe("the phone's tab bar", () => {
       | null
   }
 
-  /** Reads where the bar's words, glyphs and count are. */
-  const readBar = (page: Page): Promise<BarLayout> =>
-    page.evaluate(() => {
+  /**
+   * The style's named room at the screen's edge for the text size a case set: the gap below 200 per
+   * cent, and the room measured at 200 per cent (the gap on screens wider than 20rem) from there on.
+   * The scale is the case's own, as it wrote it ('100%', '200%'), never read back from the page.
+   */
+  const edgeRoom = (scale: string): string => (parseFloat(scale) >= 200 ? '--tab-edge-room-large-text' : '--tab-edge-room')
+
+  /** Reads where the bar's words, glyphs and count are, with the room at the edge that the case's text size asks. */
+  const readBar = (page: Page, scale: string): Promise<BarLayout> =>
+    page.evaluate((edgeProperty) => {
       const bar = document.querySelector('.m-tabbar') as HTMLElement
       // The rooms are the style's own, read where the page is: they grow with the text size. The one at
       // the screen's edge is declared on the bar, so it is read from a probe inside the bar.
@@ -2320,7 +2327,7 @@ test.describe("the phone's tab bar", () => {
         return size
       }
       const gap = room('--gap-2', document.body)
-      const edge = room('--tab-edge-room', bar)
+      const edge = room(edgeProperty, bar)
       const edges = (box: DOMRect): Rect => ({ left: box.left, right: box.right, top: box.top, bottom: box.bottom })
       const tabs = Array.from(bar.querySelectorAll<HTMLElement>('.m-tab'))
       const badge = bar.querySelector<HTMLElement>('.m-tab-badge')
@@ -2349,7 +2356,7 @@ test.describe("the phone's tab bar", () => {
                 tab: tabs.findIndex((tab) => tab.contains(badge))
               }
       }
-    })
+    }, edgeRoom(scale))
 
   /** Whether two boxes share any area, to within half a pixel. */
   const overlap = (a: Rect, b: Rect): boolean =>
@@ -2546,7 +2553,7 @@ test.describe("the phone's tab bar", () => {
           }
           // Every word keeps clear of the screen's edges and of the word beside it, and the count of
           // its own word.
-          const now = await readBar(page)
+          const now = await readBar(page, seen.scale)
           expect.soft(crowding(now, seen.width, `${name} chosen`, false), 'where a label or the count is too close').toEqual([])
           // A person at the end of a list stays there when the bar's own width changes by a pixel and
           // back, which lays the bar out again and leaves the page above it alone; then the screen's
@@ -2655,7 +2662,7 @@ test.describe("the phone's tab bar", () => {
           // Every word keeps the style's room from the screen's edges and from the word beside it, the
           // current tab's word in its bold included, and the count clear of its own word.
           expect
-            .soft(crowding(await readBar(page), seen.width, `tab ${at + 1} chosen, in the wide bold`, false), 'where a label or the count is too close')
+            .soft(crowding(await readBar(page, seen.scale), seen.width, `tab ${at + 1} chosen, in the wide bold`, false), 'where a label or the count is too close')
             .toEqual([])
           // The smaller room at the edge of the narrowest screen never hides a cut word: each word's box
           // lies whole inside the screen and inside its own tab, and no word runs into the next.
@@ -2755,7 +2762,7 @@ test.describe("the phone's tab bar", () => {
       await expect(page.getByRole('navigation', { name: 'Sections' })).toBeVisible()
       // The first tab has a count to show, which is what the badge's checks are about.
       await expect(page.locator('.m-tab-badge')).toBeVisible()
-      const seen = await readBar(page)
+      const seen = await readBar(page, '200%')
       // The count has the glyph's corner, which it is meant to cover.
       failures.push(...crowding(seen, width, `${width} px wide`, false))
     }
@@ -2784,7 +2791,7 @@ test.describe("the phone's tab bar", () => {
             await expectRootSize(page, scale)
             await expect(page.getByRole('navigation', { name: 'Sections' })).toBeVisible()
             await expect(page.locator('.m-tab-badge')).toBeVisible()
-            const seen = await readBar(page)
+            const seen = await readBar(page, scale)
             failures.push(...crowding(seen, width, `${width}×${height} at ${scale}`, true))
           }
           expect(failures, 'where a label, a glyph or the badge is too close').toEqual([])
