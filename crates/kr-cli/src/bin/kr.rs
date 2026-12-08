@@ -31,8 +31,13 @@ use kr_protocol::session::{
 use kr_shell_integration::host::startup::HomeLayout;
 
 fn main() -> ExitCode {
-    let ended = report::ending(command());
-    kr_cli::update_notice::show();
+    let mut line_refused = false;
+    let ended = report::ending(command(&mut line_refused));
+    // A line that was refused is a mistake in what was typed, and nothing of the program ran: the
+    // notice that a newer release is out reads the host's folders and the network, and writes.
+    if !line_refused {
+        kr_cli::update_notice::show();
+    }
     ended
 }
 
@@ -68,8 +73,9 @@ fn protocol_asked_for() -> bool {
     stdio && serves
 }
 
-/// Runs the command the caller named and returns how it ended.
-fn command() -> ExitCode {
+/// Runs the command the caller named and returns how it ended. `line_refused` is set where the
+/// command line itself was refused as a usage mistake.
+fn command(line_refused: &mut bool) -> ExitCode {
     // The call an agent makes inside every tool call answers by a deadline of its own and never
     // fails, so it takes the process over before anything that can wait, read, refuse or print. A
     // line that asks for help is a person's question, not an agent's call: the parser answers it.
@@ -114,6 +120,7 @@ fn command() -> ExitCode {
     let words = match words_of_this_run() {
         Ok(words) => words,
         Err(sentence) => {
+            *line_refused = true;
             let failure = CliError::Usage(Shown::said(sentence));
             report::failed(&failure);
             return ExitCode::from(failure.exit_code());
@@ -121,7 +128,7 @@ fn command() -> ExitCode {
     };
     let cli = match Cli::try_parse_from(words) {
         Ok(cli) => cli,
-        Err(error) => return usage(&error, json),
+        Err(error) => return usage(&error, json, line_refused),
     };
     let json = cli.json;
     let runtime = match tokio::runtime::Builder::new_multi_thread()
@@ -182,7 +189,7 @@ fn with_json(mut arguments: Vec<std::ffi::OsString>, json: bool) -> Vec<std::ffi
 /// A mistake is said as the command's own declarations and the kind of mistake say it, never with
 /// what was typed: an argument this command does not take can be a secret pasted in the wrong
 /// place.
-fn usage(error: &clap::Error, json: bool) -> ExitCode {
+fn usage(error: &clap::Error, json: bool, line_refused: &mut bool) -> ExitCode {
     // `--help` and `--version` are not failures.
     if !error.use_stderr()
         && let Some(help) = kr_cli::shown::help(error)
@@ -190,6 +197,7 @@ fn usage(error: &clap::Error, json: bool) -> ExitCode {
         output::say(&help);
         return ExitCode::SUCCESS;
     }
+    *line_refused = true;
     let failure = CliError::Usage(shown!("{}", kr_cli::shown::usage(error)));
     if json {
         output::document(&report::failure(&failure));
