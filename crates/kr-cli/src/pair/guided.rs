@@ -69,17 +69,10 @@ const LOCK_FILE: &str = "guided-pairing.lock";
 /// not renewed ending of the pairing.
 pub async fn run(paths: &HostPaths, direct: bool, json: bool) -> Result<Completion> {
     if json {
-        return Err(CliError::Usage(shown!(
-            "kr pair guides the whole pairing and has no --json: use kr pair invite, kr pair \
-             status and kr pair confirm, each with --json"
-        )));
+        return Err(json_refusal());
     }
     if !std::io::stdin().is_terminal() || !output::is_terminal() {
-        return Err(CliError::Terminal(shown!(
-            "kr pair guides the whole pairing at a terminal, and standard input or output here is \
-             not one: run kr pair invite --owner, kr pair status <invitation> and kr pair confirm \
-             <invitation> one at a time"
-        )));
+        return Err(no_terminal_refusal());
     }
     let build_id = crate::build_id();
     super::guard(
@@ -110,6 +103,24 @@ pub async fn run(paths: &HostPaths, direct: bool, json: bool) -> Result<Completi
     live.connection().await?;
     let _lock = take_lock(live.environment.paths.runtime_dir())?;
     completed(drive(&mut live).await)
+}
+
+/// The refusal of `--json`, which the guided form does not take: the plain commands each do.
+fn json_refusal() -> CliError {
+    CliError::Usage(shown!(
+        "kr pair guides the whole pairing and has no --json: use kr pair invite, kr pair status and \
+         kr pair confirm, each with --json"
+    ))
+}
+
+/// The refusal of a run whose standard input or output is not a terminal: the plain commands run one
+/// step at a time there.
+fn no_terminal_refusal() -> CliError {
+    CliError::Terminal(shown!(
+        "kr pair guides the whole pairing at a terminal, and standard input or output here is not \
+         one: run kr pair invite --owner, kr pair status <invitation> and kr pair confirm \
+         <invitation> one at a time"
+    ))
 }
 
 /// The proof that the host committed a pairing. Only this module makes it, in [`completed`], so that
