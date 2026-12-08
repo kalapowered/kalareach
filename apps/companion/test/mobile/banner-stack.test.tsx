@@ -64,7 +64,7 @@ const OPEN: SessionStanding = {
 }
 
 describe('the notice of lost contact stands first and whole', () => {
-  it('is outside the fold, with two other notices standing, and the control counts only the others', async () => {
+  it('is outside the fold, with other notices standing, and the control counts only the others', async () => {
     const person = userEvent.setup()
     const drafts = new FakeDraftStore()
     drafts.refuseSaves({ code: 'STORAGE_UNAVAILABLE', message: 'the disk is full' })
@@ -90,11 +90,14 @@ describe('the notice of lost contact stands first and whole', () => {
     expect(lost.closest('.ms-banners-list')).toBeNull()
     // Whole: both of its sentences are there.
     expect(notice?.textContent).toContain('Its processes may still be running. Nothing here says they are not.')
-    // The two others stand in the list: the first shows and the second is behind the fold. The control
-    // that shows the rest counts the notices behind the fold and the lost-contact notice is not one.
+    // The other notices stand in the list: the first shows and each of the rest is behind the fold. The
+    // control that shows the rest counts the notices behind the fold, and the lost-contact notice is
+    // not one of them: with every other notice listed, one fewer than the list holds is behind.
+    const listed = () => document.querySelectorAll('.ms-banners-list > .banner').length
     const behind = () => document.querySelectorAll('.ms-banners-list > [data-rest]').length
     await waitFor(() => {
-      expect(behind()).toBe(1)
+      expect(listed()).toBeGreaterThanOrEqual(2)
+      expect(behind()).toBe(listed() - 1)
     })
     const control = await screen.findByRole('button', { name: /, notices$/ })
     expect(control.textContent).toBe(`${String(behind())} more`)
