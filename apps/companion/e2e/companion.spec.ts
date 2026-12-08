@@ -2546,6 +2546,63 @@ test.describe("the phone's tab bar", () => {
     }
   }
 
+  // The label of the tab the person is on is set in bold, and in some faces the bold's letters are
+  // spaced much wider than the regular's. The bar keeps the room of the bold word in every tab, so a
+  // face with a wide bold neither cuts a label nor moves a tab when the person changes tab.
+  const WIDE_BOLD_RULE = ":root .m-tab[aria-current='page'] .m-tab-label, :root .m-tab-label::after { letter-spacing: 0.2em; }"
+  for (const surface of ['ios', 'android'] as const) {
+    for (const seen of [
+      { width: 390, height: 844, scale: '100%' },
+      { width: 320, height: 720, scale: '200%' }
+    ] as const) {
+      test(`keeps every label whole and every tab still in a face with a wide bold on ${surface} at ${seen.width}×${seen.height} with text at ${seen.scale}`, async ({
+        page
+      }) => {
+        await onPhone(page, surface, seen)
+        await page.addStyleTag({ content: WIDE_BOLD_RULE })
+        const tabs = page.getByRole('navigation', { name: 'Sections' }).getByRole('button')
+        await expect(tabs).toHaveCount(3)
+        const shape = () =>
+          page.evaluate(() =>
+            Array.from(document.querySelectorAll<HTMLElement>('.m-tab')).map((tab) => {
+              const box = tab.getBoundingClientRect()
+              const label = tab.querySelector('.m-tab-label') as HTMLElement
+              const word = document.createRange()
+              word.selectNodeContents(label)
+              return {
+                left: box.left,
+                top: box.top,
+                width: box.width,
+                height: box.height,
+                right: box.right,
+                cut: label.scrollWidth - label.clientWidth,
+                short: word.getBoundingClientRect().width - label.getBoundingClientRect().width
+              }
+            })
+          )
+        const resting = await shape()
+        for (const at of [0, 1, 2, 0]) {
+          await tabs.nth(at).click()
+          await expect(tabs.nth(at)).toHaveAttribute('aria-current', 'page')
+          // The face is in force on the tab the person is on: a rule that did not take would prove nothing.
+          const set = await tabs.nth(at).locator('.m-tab-label').evaluate((label) => {
+            const style = getComputedStyle(label)
+            return { spacing: Number.parseFloat(style.letterSpacing), size: Number.parseFloat(style.fontSize) }
+          })
+          expect(set.spacing, 'the face is in force').toBeCloseTo(0.2 * set.size, 1)
+          for (const [place, each] of (await shape()).entries()) {
+            expect.soft(each.cut, `tab ${place + 1} is whole when tab ${at + 1} is current`).toBeLessThanOrEqual(1)
+            expect.soft(each.short, `tab ${place + 1} shows its whole word when tab ${at + 1} is current`).toBeLessThanOrEqual(0.05)
+            expect.soft(each.right, `tab ${place + 1} ends inside the screen`).toBeLessThanOrEqual(seen.width + 0.5)
+            for (const key of ['left', 'top', 'width', 'height'] as const) {
+              expect.soft(each[key], `tab ${place + 1}'s ${key} when tab ${at + 1} is current`).toBeCloseTo(resting[place]?.[key] ?? -1, 0)
+            }
+          }
+        }
+      })
+    }
+  }
+
   // A label that fills its tab touches the edge of the screen or the word beside it, and a count that
   // is larger than its circle runs over the glyph: neither shows at one width, so every width from a
   // narrow phone to a wide one is looked at. A word keeps clear of the screen's edges and of the word
