@@ -1106,6 +1106,18 @@ test.describe('a passing message', () => {
       expect(layout?.height ?? 720, 'the notice takes under half of the screen').toBeLessThan(720 / 2)
       expect(await overrunning(page, '.toast')).toEqual([])
       expect(layout?.controls.every((control) => control.onScreen && control.inToast)).toBe(true)
+      // The words' size: they follow the text up to the one declared cap, which is 24 px at the largest
+      // size (smaller than the place's own text), and are the chrome's 12 px at the default size. A
+      // return to a smaller cap makes the notice easier to fit and so turns nothing else red.
+      const wordsSize = () =>
+        toast.locator('.toast-text').evaluate((element) => Number.parseFloat(getComputedStyle(element).fontSize))
+      expect(await wordsSize(), 'the words of the notice at the largest size, in px').toBeCloseTo(24, 1)
+      await page.evaluate(() => {
+        document.documentElement.style.setProperty('--text-scale', '1')
+      })
+      await expect
+        .poll(wordsSize, { message: 'the words of the notice at the default size, in px' })
+        .toBeCloseTo(12, 1)
     })
   }
 
