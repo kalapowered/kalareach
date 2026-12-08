@@ -61,8 +61,9 @@ pub fn volume_of(path: &Path) -> io::Result<VolumeId> {
 pub struct Mounted {
     /// How many different volumes show each identity: one, unless a disk was cloned.
     shown: BTreeMap<VolumeId, usize>,
-    /// Whether the table was read whole. A table that was cut at its limit, or read in part, proves
-    /// nothing of what is not on it.
+    /// Whether the table was read whole. A table that was cut at its limit, or read in part (a line
+    /// that could not be read, or a mount whose identity could not be read), proves nothing of what
+    /// is not on it.
     whole: bool,
 }
 
@@ -140,10 +141,43 @@ fn read_growing<T>(
     Ok((last, false))
 }
 
+/// Whether the read of a mount's identity failed because the mount has none to give: the volume
+/// offers no UUID (`Unsupported`), its UUID is all zeros or no UUID's text (`InvalidData`), or the
+/// device or the mount is no longer there (`NotFound`). Any other error is a read that failed: the
+/// mount may be a volume that the table does not show.
+#[cfg(any(test, target_os = "linux", target_os = "macos"))]
+fn has_no_identity(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::Unsupported | io::ErrorKind::InvalidData
+    )
+}
+
+/// The identities that the reads of the mounts gave, and whether every read gave an answer: an
+/// identity, or the word that the mount has none ([`has_no_identity`]). A read that failed leaves
+/// the table in part, since an absence proves nothing of a table that skipped a mount.
+#[cfg(any(test, target_os = "macos"))]
+fn identities_of(reads: impl IntoIterator<Item = io::Result<VolumeId>>) -> (Vec<VolumeId>, bool) {
+    let mut found = Vec::new();
+    let mut every_read_answered = true;
+    for read in reads {
+        match read {
+            Ok(identity) => found.push(identity),
+            Err(error) if has_no_identity(&error) => {}
+            Err(_) => every_read_answered = false,
+        }
+    }
+    (found, every_read_answered)
+}
+
 /// The kernel's table of mounts as text, and which of its lines is the mount a folder is on.
 #[cfg(any(test, target_os = "linux"))]
 mod mountinfo {
-    use std::path::Path;
+    use std::collections::BTreeMap;
+    use std::io;
+    use std::path::{Path, PathBuf};
+
+    use super::{VolumeId, has_no_identity};
 
     /// One mount: the identifier the kernel gives it, the device number the kernel gives its file
     /// system, and what it was mounted from.
@@ -192,6 +226,37 @@ mod mountinfo {
             .source
             .starts_with("/dev/")
             .then(|| Path::new(&mount.source))
+    }
+
+    /// The volumes that the mounts show, one for each different device behind them, and whether
+    /// every mount's identity was read. `named` holds the identity of each device by its own path,
+    /// and `resolve` makes the path of a device out of the name a mount gives its source. A mount
+    /// with no device behind it, or with a device that has no UUID, or that is no longer there,
+    /// has no identity and leaves nothing out of the table. A device that could not be resolved
+    /// for another reason may be a volume that the table does not show, so the table is read in
+    /// part.
+    pub(super) fn volumes_of(
+        mounts: &[Mount],
+        named: &BTreeMap<PathBuf, VolumeId>,
+        resolve: impl Fn(&Path) -> io::Result<PathBuf>,
+    ) -> (BTreeMap<PathBuf, VolumeId>, bool) {
+        let mut volumes = BTreeMap::new();
+        let mut every_mount_read = true;
+        for mount in mounts {
+            let Some(source) = backing(mount) else {
+                continue;
+            };
+            match resolve(source) {
+                Ok(device) => {
+                    if let Some(identity) = named.get(&device) {
+                        volumes.insert(device, identity.clone());
+                    }
+                }
+                Err(error) if has_no_identity(&error) => {}
+                Err(_) => every_mount_read = false,
+            }
+        }
+        (volumes, every_mount_read)
     }
 
     #[cfg(test)]
@@ -277,6 +342,53 @@ mod mountinfo {
                 assert_eq!(backing(&source(named)), None, "{named} names no device");
             }
         }
+
+        #[test]
+        fn a_mount_whose_device_cannot_be_resolved_leaves_the_table_in_part_and_one_with_no_identity_does_not()
+         {
+            let identity = VolumeId::new("3f2a-9c01").expect("an identity");
+            let named = BTreeMap::from([(PathBuf::from("/dev/sda1"), identity.clone())]);
+            let mount = |source: &str| Mount {
+                id: 1,
+                device: (0, 1),
+                source: source.to_owned(),
+            };
+            // What the path of each device resolves to: itself, no node, or a refusal.
+            let resolve = |path: &Path| -> io::Result<PathBuf> {
+                match path.to_str() {
+                    Some("/dev/gone") => Err(io::Error::from(io::ErrorKind::NotFound)),
+                    Some("/dev/refused") => Err(io::Error::from(io::ErrorKind::PermissionDenied)),
+                    _ => Ok(path.to_path_buf()),
+                }
+            };
+            // Mounts with no identity to give leave nothing out of the table: a device that is
+            // mounted twice, a memory file system, a device with no UUID and a node that is gone.
+            let mut mounts = vec![
+                mount("/dev/sda1"),
+                mount("/dev/sda1"),
+                mount("tmpfs"),
+                mount("/dev/plain"),
+                mount("/dev/gone"),
+            ];
+            let (volumes, whole) = volumes_of(&mounts, &named, resolve);
+            assert!(
+                whole,
+                "control: mounts with no identity leave the table whole"
+            );
+            assert_eq!(
+                volumes.len(),
+                1,
+                "a device that is mounted twice is one volume"
+            );
+            assert_eq!(volumes.get(Path::new("/dev/sda1")), Some(&identity));
+            mounts.push(mount("/dev/refused"));
+            let (volumes, whole) = volumes_of(&mounts, &named, resolve);
+            assert!(
+                !whole,
+                "a mount whose device could not be resolved leaves the table in part"
+            );
+            assert_eq!(volumes.len(), 1, "what was read stays");
+        }
     }
 }
 
@@ -310,19 +422,31 @@ mod platform {
         Ok((mounts, whole))
     }
 
-    /// The identity of each device that a file system's UUID names, by the device's own path.
-    fn by_device() -> io::Result<BTreeMap<PathBuf, VolumeId>> {
+    /// The identity of each device that a file system's UUID names, by the device's own path, and
+    /// whether every link was followed: a link to a device that is gone names no volume, and a link
+    /// that could not be followed for another reason may name one that is mounted.
+    fn by_device() -> io::Result<(BTreeMap<PathBuf, VolumeId>, bool)> {
         let mut found = BTreeMap::new();
+        let mut every_link_followed = true;
         for entry in std::fs::read_dir(BY_UUID)? {
             let entry = entry?;
             let Some(identity) = entry.file_name().to_str().and_then(VolumeId::new) else {
                 continue;
             };
-            if let Ok(device) = std::fs::canonicalize(entry.path()) {
-                found.insert(device, identity);
+            match std::fs::canonicalize(entry.path()) {
+                Ok(device) => {
+                    found.insert(device, identity);
+                }
+                Err(error) if super::has_no_identity(&error) => {}
+                Err(_) => every_link_followed = false,
             }
         }
-        Ok(found)
+        Ok((found, every_link_followed))
+    }
+
+    /// The path of the device that a mount names as its source.
+    fn device_of(source: &Path) -> io::Result<PathBuf> {
+        std::fs::canonicalize(source)
     }
 
     fn unknown() -> io::Error {
@@ -353,25 +477,21 @@ mod platform {
         let (mounts, _) = read_mounts()?;
         let mount = mountinfo::find(&mounts, mount_id_of(path), device).ok_or_else(unknown)?;
         let backing = mountinfo::backing(mount).ok_or_else(unknown)?;
-        let backing = std::fs::canonicalize(backing).map_err(|_| unknown())?;
-        by_device()?.remove(&backing).ok_or_else(unknown)
+        let backing = device_of(backing).map_err(|_| unknown())?;
+        by_device()?.0.remove(&backing).ok_or_else(unknown)
     }
 
     pub(super) fn mounted_volumes() -> io::Result<Mounted> {
-        let named = by_device()?;
+        let (named, every_link_followed) = by_device()?;
         let (mounts, whole) = read_mounts()?;
         // One volume for each different device behind a mount: a device that is mounted twice (a
-        // bind mount, or a file system with subvolumes) is one volume.
-        let mut volumes = BTreeMap::new();
-        for mount in &mounts {
-            if let Some(source) = mountinfo::backing(mount)
-                && let Ok(backing) = std::fs::canonicalize(source)
-                && let Some(identity) = named.get(&backing)
-            {
-                volumes.insert(backing, identity.clone());
-            }
-        }
-        Ok(Mounted::new(volumes.into_values(), whole))
+        // bind mount, or a file system with subvolumes) is one volume. A mount whose device could
+        // not be resolved, or a link that could not be followed, leaves the table in part.
+        let (volumes, every_mount_read) = mountinfo::volumes_of(&mounts, &named, device_of);
+        Ok(Mounted::new(
+            volumes.into_values(),
+            whole && every_link_followed && every_mount_read,
+        ))
     }
 }
 
@@ -447,7 +567,13 @@ mod platform {
             )
         };
         if status != 0 {
-            return Err(io::Error::last_os_error());
+            let error = io::Error::last_os_error();
+            // A volume that refuses the query offers no UUID: that is no failed read.
+            return Err(if error.raw_os_error() == Some(libc::ENOTSUP) {
+                io::Error::new(io::ErrorKind::Unsupported, "the volume has no UUID to read")
+            } else {
+                error
+            });
         }
         if usize::try_from(reply.length).ok() != Some(size_of::<Reply>()) {
             return Err(io::Error::new(
@@ -482,16 +608,20 @@ mod platform {
         // for as long as its server stays silent, and a folder on one carries no identity that a
         // later start could find again. Only the local mounts are read.
         let local = libc::MNT_LOCAL as u32;
-        let mut volumes = Vec::new();
-        for mount in mounts.iter().filter(|mount| mount.f_flags & local != 0) {
-            // SAFETY: the name is a terminated string inside the entry, which the call filled.
-            let name = unsafe { CStr::from_ptr(mount.f_mntonname.as_ptr()) };
-            if let Ok(identity) = uuid_at_root(name) {
-                volumes.push(identity);
-            }
-        }
-        // Each mount is one volume here.
-        Ok(Mounted::new(volumes, whole))
+        // A mount whose read failed for another reason than having no UUID leaves the table in
+        // part. Each mount is one volume here.
+        let (volumes, every_mount_read) = super::identities_of(
+            mounts
+                .iter()
+                .filter(|mount| mount.f_flags & local != 0)
+                .map(|mount| {
+                    // SAFETY: the name is a terminated string inside the entry, which the call
+                    // filled.
+                    let name = unsafe { CStr::from_ptr(mount.f_mntonname.as_ptr()) };
+                    uuid_at_root(name)
+                }),
+        );
+        Ok(Mounted::new(volumes, whole && every_mount_read))
     }
 }
 
@@ -619,5 +749,38 @@ mod tests {
         assert_eq!(mounted.shown("0b9d3e11-7a2c-4f5e-9c10-2e8a6b4d1f03"), 0);
         assert!(!mounted.is_whole(), "a table that was cut says so");
         assert!(super::Mounted::new([found(a)], true).is_whole());
+    }
+
+    #[test]
+    fn a_read_of_a_mounts_identity_that_failed_leaves_the_table_in_part_and_one_with_no_identity_does_not()
+     {
+        let a = "5c1f0a52-9b1e-4a77-8d2f-0c3d5e6f7a81";
+        let b = "7e4a1c99-3d08-4b26-a5f7-9c0e2d8b6a14";
+        let found = |text: &str| VolumeId::new(text).expect("an identity");
+        let failed = |kind: std::io::ErrorKind| Err(std::io::Error::from(kind));
+        // A volume that offers no UUID, one whose UUID is all zeros, and one that is no longer
+        // there have no identity to give: the table stays whole.
+        let (volumes, whole) = super::identities_of([
+            Ok(found(a)),
+            failed(std::io::ErrorKind::Unsupported),
+            failed(std::io::ErrorKind::InvalidData),
+            failed(std::io::ErrorKind::NotFound),
+        ]);
+        assert!(
+            whole,
+            "control: a mount with no identity leaves the table whole"
+        );
+        assert_eq!(volumes, vec![found(a)]);
+        // A read that was refused may have been the read of a volume that the table does not show.
+        let (volumes, whole) = super::identities_of([
+            Ok(found(a)),
+            failed(std::io::ErrorKind::PermissionDenied),
+            Ok(found(b)),
+        ]);
+        assert!(
+            !whole,
+            "a mount whose identity could not be read leaves the table in part"
+        );
+        assert_eq!(volumes, vec![found(a), found(b)], "what was read stays");
     }
 }

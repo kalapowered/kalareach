@@ -90,9 +90,14 @@ on a host with no desktop, answers "not there yet" before any look is made.
 "The same" never rests on weak evidence. An identity of all zeros reads as no identity. An identity
 that two mounted volumes show (a disk that was cloned) answers "cannot check" while both are
 mounted, and so does a table of mounts that was cut at its limit or read in part, which never
-proves that a volume is absent. Two limits stay that no code can close: a cloned disk that is
-mounted alone has the identity of the original, and a file system can give a folder's number again
-to another folder at the same path.
+proves that a volume is absent. A table is read in part where a line of it could not be read, and
+where the read of a mount's identity failed. A mount that has no identity to give (a memory file
+system, a network share, a device with no UUID, a volume that offers none, a device or a mount that
+is gone) leaves nothing out of the table. From a table read in part a check takes a volume only
+where one mount shows it; where none shows it, the answer is "cannot check", never "not there yet".
+A check only answers: it changes no entry. Two limits stay that no code can close: a cloned disk
+that is mounted alone has the identity of the original, and a file system can give a folder's
+number again to another folder at the same path.
 
 A set of checks runs under one time limit. A folder on a mount that has stopped answering holds one
 thread until the mount answers, so the number of threads that looks at folders may hold is bounded.
