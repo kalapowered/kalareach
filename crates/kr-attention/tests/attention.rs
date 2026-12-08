@@ -852,13 +852,14 @@ fn agent_done_in(in_session: u8, sequence: u64, product: &str) -> SourceEvent {
     )
 }
 
-/// The event of the next turn beginning: the record settles, and the agent went on.
+/// The event of the next turn beginning, or of a turn cut short: the record settles, and the agent
+/// went on.
 fn agent_settled_of(sequence: u64) -> SourceEvent {
     settled_with(sequence, true)
 }
 
-/// The event of the record settling with the agent not going on: a turn cut short, or the record
-/// ending because the program left the foreground or ended.
+/// The event of the record ending because the program left the foreground or ended: the record
+/// settles, and nothing shows the agent went on.
 fn agent_record_ended_of(sequence: u64) -> SourceEvent {
     settled_with(sequence, false)
 }
@@ -959,8 +960,8 @@ fn an_agents_items_say_a_whole_sentence_and_never_an_empty_line() {
 }
 
 /// A finished turn that an agent's signal raised ends at the next signal of its session that shows
-/// the agent went on (a turn begins, a wait begins, a person's input arrives), and nothing else
-/// ends with it.
+/// the agent went on (a turn begins or is cut short, a wait begins, a person's input arrives), and
+/// nothing else ends with it.
 #[test]
 fn a_finished_turn_ends_at_the_next_signal_and_nothing_else_does() {
     let mut attention = engine();
@@ -984,7 +985,11 @@ fn a_finished_turn_ends_at_the_next_signal_and_nothing_else_does() {
     assert_eq!(left[0].rule, AttentionRule::PendingApproval);
 
     let next_signals = [
-        ("the next turn begins", agent_settled_of(2), 0),
+        (
+            "the next turn begins or is cut short",
+            agent_settled_of(2),
+            0,
+        ),
         (
             "a wait begins, and its item is the one card that stands",
             agent_waiting_of(2, "Claude Code"),
@@ -1044,30 +1049,27 @@ fn one_finished_turn_at_most_stands_for_an_agent() {
 }
 
 /// A finished turn stands when the agent's record ends right after it, as a program that exits at
-/// once after its turn makes it, and when a turn is cut short: its notice is the only one the
-/// person gets, and the announcement is still there to take. The control is the next turn
-/// beginning, which ends it.
+/// once after its turn makes it: its notice is the only one the person gets, and the announcement
+/// is still there to take. The control is the next turn beginning, or a turn cut short, which
+/// shows the agent went on and ends it.
 #[test]
-fn a_finished_turn_stands_when_the_agents_record_ends_or_a_turn_is_cut_short() {
+fn a_finished_turn_stands_when_the_agents_record_ends() {
     let mut attention = engine();
     attention
         .apply(&agent_done_in(1, 1, "Claude Code"), reading(1_000))
         .expect("the store records the decision");
     let done = finished_turn_key(&attention, 1);
-    for sequence in [2, 3] {
-        let outcomes = attention
-            .apply(&agent_record_ended_of(sequence), reading(sequence * 1_000))
-            .expect("the store records the decision");
-        assert!(
-            outcomes.is_empty(),
-            "row {sequence} ends no finished turn: {outcomes:?}"
-        );
-        assert_eq!(
-            lines_of(&attention, AttentionRule::ReviewReady),
-            ["Claude Code finished a turn"],
-            "row {sequence}"
-        );
-    }
+    let outcomes = attention
+        .apply(&agent_record_ended_of(2), reading(2_000))
+        .expect("the store records the decision");
+    assert!(
+        outcomes.is_empty(),
+        "the end of the record ends no finished turn: {outcomes:?}"
+    );
+    assert_eq!(
+        lines_of(&attention, AttentionRule::ReviewReady),
+        ["Claude Code finished a turn"]
+    );
     let taken = attention
         .take_announcements(&|_| true)
         .expect("the store is this owner's");
@@ -1075,12 +1077,12 @@ fn a_finished_turn_stands_when_the_agents_record_ends_or_a_turn_is_cut_short() {
     assert_eq!(taken[0].key, done);
 
     let outcomes = attention
-        .apply(&agent_settled_of(4), reading(4_000))
+        .apply(&agent_settled_of(3), reading(3_000))
         .expect("the store records the decision");
     assert_eq!(
         outcomes,
         [Outcome::Resolved { key: done }],
-        "the control: a turn that begins ends it"
+        "the control: a turn that begins, or is cut short, ends it"
     );
 }
 

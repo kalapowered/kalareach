@@ -2027,9 +2027,9 @@ impl Engine {
 
     /// Ends the finished turns that an agent's signals raised in a session, which a signal that
     /// shows the agent went on does (a turn began, a wait began, a person's input reached the
-    /// terminal, or another turn finished): the turn is no longer the last word. A signal that
-    /// shows no such thing, the end of the agent's record or a turn cut short, ends none: an agent
-    /// that exits at once after its turn must leave its notice standing.
+    /// terminal, another turn finished, or a turn was cut short): the turn is no longer the last
+    /// word. The end of the agent's record shows no such thing and ends none: an agent that exits
+    /// at once after its turn must leave its notice standing.
     ///
     /// An agent's finished turn is found by what the item is (see [`Item::raised_by_signal`]) and
     /// the session it belongs to. The item holds no more of the agent than that. The same rule's
