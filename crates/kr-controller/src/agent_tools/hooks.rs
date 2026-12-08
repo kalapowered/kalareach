@@ -276,6 +276,65 @@ fn refusal_of(error: ControllerError) -> Stop {
     }
 }
 
+/// Reads an error of the file system on a hook file: a refusal of access is a result of the hooks
+/// alone, and every other error is a failure of the host's own.
+fn hook_io(path: &Path, error: std::io::Error) -> ControllerError {
+    if access_refused(&error) {
+        ControllerError::PermissionDenied {
+            detail: format!("{} cannot be changed: {}", display(path), error.kind()),
+        }
+    } else {
+        super::storage(error)
+    }
+}
+
+/// Returns true when the file system refused this account access, whatever the file.
+fn access_refused(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem
+    )
+}
+
+/// Reads the failure of the shared write of a settings file. That write reports every error of the
+/// file system as one of storage, so a folder that does not let this account add a file is found
+/// by taking the step that the write took: where the folder refuses, the hooks alone stop, with
+/// words, and any other failure stays one of the host's own.
+fn write_refusal(path: &Path, error: ControllerError) -> Stop {
+    if !matches!(error, ControllerError::Storage { .. }) {
+        return refusal_of(error);
+    }
+    match folder_refusal(path) {
+        Some(why) => Stop::Refused(why),
+        None => Stop::Failed(error),
+    }
+}
+
+/// Returns why the folder of a settings file does not let this account add a file to it, or `None`
+/// where it does.
+fn folder_refusal(path: &Path) -> Option<String> {
+    let parent = path.parent()?;
+    let probe = parent.join(format!(".probe.{}.kalareach", kr_ipc::new_uuid()));
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+    {
+        Ok(file) => {
+            drop(file);
+            let _ = std::fs::remove_file(&probe);
+            None
+        }
+        Err(error) if access_refused(&error) => Some(format!(
+            "{} cannot be written: {} does not let this account add a file to it ({})",
+            display(path),
+            display(parent),
+            error.kind()
+        )),
+        Err(_) => None,
+    }
+}
+
 /// The words of a refusal as the install result carries them.
 fn not_written(why: &str) -> String {
     format!("{why}; {HOOKS_UNWRITTEN}")
@@ -433,7 +492,7 @@ fn superseded(path: &Path, read: Option<&Snapshot>) -> Result<bool> {
         }
         Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(read.is_some()),
-        Err(error) => return Err(super::storage(error)),
+        Err(error) => return Err(hook_io(path, error)),
     }
     let Some(read) = read else {
         return Ok(true);
@@ -447,9 +506,9 @@ fn superseded(path: &Path, read: Option<&Snapshot>) -> Result<bool> {
         Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
             return Err(changed_to("is not a regular file now"));
         }
-        Err(error) => return Err(super::storage(error)),
+        Err(error) => return Err(hook_io(path, error)),
     };
-    let held = identity_of(&file.metadata().map_err(super::storage)?);
+    let held = identity_of(&file.metadata().map_err(|error| hook_io(path, error))?);
     if held != read.identity {
         return Ok(true);
     }
@@ -457,7 +516,7 @@ fn superseded(path: &Path, read: Option<&Snapshot>) -> Result<bool> {
     (&mut file)
         .take(SETTINGS_LIMIT + 1)
         .read_to_end(&mut bytes)
-        .map_err(super::storage)?;
+        .map_err(|error| hook_io(path, error))?;
     if bytes != read.text.as_bytes() {
         return Ok(true);
     }
@@ -476,7 +535,7 @@ fn superseded(path: &Path, read: Option<&Snapshot>) -> Result<bool> {
         )),
         Ok(metadata) => Ok(identity_of(&metadata)[..2] != held[..2]),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
-        Err(error) => Err(super::storage(error)),
+        Err(error) => Err(hook_io(path, error)),
     }
 }
 
@@ -494,11 +553,11 @@ fn replace_settings(path: &Path, read: Option<&Snapshot>, edited: &str) -> Step<
     if read.is_none()
         && let Some(parent) = path.parent()
     {
-        std::fs::create_dir_all(parent).map_err(super::storage)?;
+        std::fs::create_dir_all(parent).map_err(|error| refusal_of(hook_io(path, error)))?;
     }
     let written =
         write_atomically_unless(path, edited.as_bytes(), PRIVATE, &|| superseded(path, read))
-            .map_err(refusal_of)?;
+            .map_err(|error| write_refusal(path, error))?;
     Ok(if written {
         Replaced::Done
     } else {
@@ -569,7 +628,7 @@ fn remove_settings_file(path: &Path, read: &Snapshot) -> Step<Replaced> {
     if superseded(path, Some(read)).map_err(refusal_of)? {
         return Ok(Replaced::Superseded);
     }
-    std::fs::remove_file(path).map_err(super::storage)?;
+    std::fs::remove_file(path).map_err(|error| refusal_of(hook_io(path, error)))?;
     if let Some(parent) = path.parent() {
         super::sync_directory(parent, kr_flush::NameKind::File)?;
     }
