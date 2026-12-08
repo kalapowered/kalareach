@@ -5327,31 +5327,29 @@ mod tests {
 
         // The repair wants a different entry, because this host now reaches the tools by another
         // path. The note about the old one is the only evidence that the old one is this host's.
-        let moved = Installer::new(
-            tree.home(),
-            installer.records.clone(),
-            "/opt/elsewhere/kr".to_owned(),
-        );
+        let elsewhere = tree.program_outside_a_store("elsewhere");
+        let moved = Installer::new(tree.home(), installer.records.clone(), elsewhere.clone());
         let repaired = moved.install(&params).expect("repairs");
 
-        // That path is not one of a store, so the only word for the person is that no hook line
-        // names it: nothing is left unaccounted for in the record.
-        assert_eq!(repaired.unresolved.len(), 1, "{:?}", repaired.unresolved);
-        assert!(
-            repaired.unresolved[0].contains("not an installed release of a store"),
-            "{:?}",
-            repaired.unresolved
-        );
+        // That path is not one of a store, so on a system that writes hook elements the only word
+        // for the person is that no hook line names it: nothing is left unaccounted for in the
+        // record. Where no hook line is written there is no word to give.
+        if cfg!(unix) {
+            assert_eq!(repaired.unresolved.len(), 1, "{:?}", repaired.unresolved);
+            assert!(
+                repaired.unresolved[0].contains("not an installed release of a store"),
+                "{:?}",
+                repaired.unresolved
+            );
+        } else {
+            assert!(repaired.unresolved.is_empty(), "{:?}", repaired.unresolved);
+        }
         let recorded = moved.recorded(&params).expect("reads").expect("a record");
         assert!(recorded.is_complete());
         assert!(recorded.pending.is_empty());
         assert_eq!(
             recorded.manifest.entry_point,
-            vec![
-                "/opt/elsewhere/kr".to_owned(),
-                "agent-tools".to_owned(),
-                "--stdio".to_owned()
-            ],
+            vec![elsewhere, "agent-tools".to_owned(), "--stdio".to_owned()],
             "and the entry it owns is the new one"
         );
         // Which it can undo, because it owns it.
