@@ -1895,6 +1895,69 @@ test.describe('how the host presents a raw view', () => {
     })
   }
 
+  // KR-REQ-13.02: the notice that the phone is out of contact stands first and whole in the
+  // conversation and in the terminal, at the narrowest phone at the largest text: its words are not
+  // cut at the end of a line, it lies inside the window, and a hit test at its title finds it.
+  for (const view of ['Conversation', 'Terminal'] as const) {
+    test(`the notice of lost contact stands first and whole in the ${view} view at 320 px at the largest text`, async ({
+      page
+    }) => {
+      await withTextSize(page, '312%')
+      await page.setViewportSize({ width: 320, height: 720 })
+      await page.goto(`/harness.html?surface=ios&session=${SESSION_MAIN}`)
+      await page.getByRole('tab', { name: view }).click()
+      await page.evaluate(() => {
+        window.krTestHost?.setConnected(false)
+      })
+      const title = page.getByText('Not in contact with this host')
+      await expect(title).toBeVisible()
+      const read = await page.evaluate(() => {
+        const notice = document.querySelector<HTMLElement>('.ms-banners-lead .banner')
+        const words = notice?.querySelector<HTMLElement>('.spacer') ?? null
+        const strong = words?.querySelector<HTMLElement>('strong') ?? null
+        if (notice === null || words === null || strong === null) return null
+        const box = strong.getBoundingClientRect()
+        const around = notice.getBoundingClientRect()
+        const first = Array.from(document.querySelectorAll('.ms-banners .banner')).at(0)
+        return {
+          cutAcross: words.scrollWidth - words.clientWidth,
+          cutDown: words.scrollHeight - words.clientHeight,
+          ellipsis: getComputedStyle(words).textOverflow,
+          right: around.right,
+          left: around.left,
+          first: first === notice,
+          hit:
+            document
+              .elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+              ?.closest('.ms-banners-lead') !== null
+        }
+      })
+      expect(read, 'the notice stands in its own place at the head of the stack').not.toBeNull()
+      expect(read?.first, 'it comes before every other notice').toBe(true)
+      expect(read?.cutAcross ?? 1, 'no word of it is cut across').toBeLessThanOrEqual(1)
+      expect(read?.cutDown ?? 1, 'no line of it is cut down').toBeLessThanOrEqual(1)
+      expect(read?.ellipsis, 'its words end in no ellipsis').toBe('clip')
+      expect(read?.left ?? -1, 'it lies inside the window').toBeGreaterThanOrEqual(0)
+      expect(read?.right ?? 1000, 'it lies inside the window').toBeLessThanOrEqual(320)
+      expect(read?.hit, 'a hit test at its title finds it').toBe(true)
+    })
+  }
+
+  // KR-REQ-13.12: in the terminal view, an action whose outcome nobody confirmed is said on the thin
+  // line, and a tap on it shows the conversation, where its controls are.
+  test('the terminal view says an action nobody confirmed, and a tap on it shows the conversation', async ({
+    page
+  }) => {
+    await withUnconfirmedAction(page, SESSION_MAIN)
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.goto(`/harness.html?surface=ios&session=${SESSION_MAIN}`)
+    await page.getByRole('tab', { name: 'Terminal' }).click()
+    const line = page.getByTestId('terminal-waiting')
+    await expect(line).toHaveText('Your computer did not confirm your message. Show the conversation.')
+    await line.click()
+    await expect(page.getByRole('tab', { name: 'Conversation' })).toHaveAttribute('aria-selected', 'true')
+  })
+
   // KR-REQ-13.18: a zoom step answers at once. The last frame is drawn again at the new cell size
   // from its top-left corner, where the host anchors the smaller window, and the view reports the
   // grid its surface now holds; the host's next screen says how much of the session it shows.

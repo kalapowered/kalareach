@@ -1382,6 +1382,10 @@ export function MobileSession({
   // show the view directly, what it says of the view comes first, so a person who takes control has
   // read it before typing; the place note or the first warning follows. The tray holds all of it.
   const placeWords = note !== null ? noteWords(note) : (terminalWarnings[0]?.words ?? null)
+  // A send that is held, or an action whose outcome nobody knows, is in the conversation: the thin
+  // line says so and a tap on it goes there. Where both stand, the one that is not known shows.
+  const unconfirmed = waiting.some((each) => each.state === 'unknown')
+  const notSent = waiting.some((each) => each.state === 'queued')
   const thinLine = (
     <>
       {presented === null || presented.state === 'direct' ? null : (
@@ -1393,6 +1397,23 @@ export function MobileSession({
           {presented.sentence}
         </span>
       )}
+      {unconfirmed || notSent ? (
+        <button
+          type="button"
+          className="ms-thin-line ms-thin-link"
+          data-testid="terminal-waiting"
+          data-outcome={unconfirmed ? 'unknown' : 'held'}
+          onClick={() => {
+            remember()
+            setPane('semantic')
+            paneRef.current?.focus({ preventScroll: true })
+          }}
+        >
+          {unconfirmed
+            ? 'Your computer did not confirm your message. Show the conversation.'
+            : 'Your message is not sent yet. Show the conversation.'}
+        </button>
+      ) : null}
       {placeWords === null ? null : <span className="ms-thin-line">{placeWords}</span>}
     </>
   )
@@ -1405,7 +1426,7 @@ export function MobileSession({
       data-keyboard={keyboardUp ? '' : undefined}
     >
       <div>
-        <BannerStack>
+        <BannerStack lead={contact ? <Banner tone={contact.tone} title={contact.title} detail={contact.detail} /> : null}>
         <StandingBanner
           record={opened}
           screen={sessionRef}
@@ -1434,7 +1455,6 @@ export function MobileSession({
             }
           />
         ) : null}
-        {contact ? <Banner tone={contact.tone} title={contact.title} detail={contact.detail} /> : null}
         {draftsStatus !== 'memory-only' && draftsProblem === null && lifecycle.durable ? null : (
           <Banner
             tone="warning"
