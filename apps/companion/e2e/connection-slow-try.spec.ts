@@ -35,7 +35,7 @@ const RUNS_ON =
   'this device is not signed in to the organisation that owns this host, so the host refused the connection: ask an owner of the organisation to add this device to its list of devices'
 
 /** The letter spacing, in em, of a face wide enough that the sentence needs three lines at 320 px. */
-const WIDE_FACE = 0.4
+const WIDE_FACE = 0.9
 
 /** The largest accessibility size's body text, 53 points, against 17 at the default setting. */
 const LARGEST = 53 / 17
