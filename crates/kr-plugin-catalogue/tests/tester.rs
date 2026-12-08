@@ -504,42 +504,15 @@ async fn the_seed_the_change_of_root_and_the_pin_are_inert_where_no_mark_stands(
     assert_eq!(recorded(&catalogue), before);
 }
 
-/// Installs the package from the repository `id`, at the manifest digest its generation names.
-async fn install_from(
-    catalogue: &mut Catalogue,
-    id: &RepositoryId,
-) -> Result<Installation, CatalogueError> {
-    let digest = catalogue
-        .index(id)
-        .expect("an activated generation")
-        .find(&plugin(), &version())
-        .expect("the package")
-        .manifest_digest;
-    catalogue
-        .install(
-            id,
-            environment(),
-            &plugin(),
-            &version(),
-            digest,
-            kr_plugin_catalogue::InstallationGrant::none(),
-        )
-        .await
-}
-
-/// A payload that this start's own bundle does not carry is never requested for a tester package:
-/// after a start in which the seed skipped the package, an install of it is refused with the words
-/// of the refusal before reachability is asked, and nothing is installed. The control: the same
-/// generation enrolled by the owner, whose store holds no payload either, installs by fetching it.
-#[tokio::test]
-async fn a_payload_outside_the_release_is_never_fetched_for_a_tester_package() {
-    // A tester seed whose pin names another manifest skips the package, and installs nothing.
-    let home = tempfile::tempdir().expect("a temporary directory");
-    let generation = adapter(home.path()).await;
+/// A store whose tester seed skipped the package, because its pin names another manifest, started
+/// again by a build that holds no bundle yet and whose pin names the package: the package is in
+/// the repository's index and nowhere else.
+async fn skipped_then_restarted(home: &std::path::Path) -> (Catalogue, Generation) {
+    let generation = adapter(home).await;
     let skipping = trusting_a_pin_edited_by(&generation, |packages| {
         packages[0].manifest_digest = PayloadDigest::of(b"another manifest");
     });
-    let mut catalogue = offline(home.path());
+    let mut catalogue = offline(home);
     catalogue.trust_as(skipping.clone());
     let outcome = catalogue
         .seed(
@@ -552,31 +525,16 @@ async fn a_payload_outside_the_release_is_never_fetched_for_a_tester_package() {
     assert!(!outcome.skipped.is_empty(), "{}", outcome.report());
     drop(catalogue);
 
-    // The daemon starts again, holding no bundle yet, as a build whose pin names the package.
-    let mut catalogue = offline(home.path());
+    let mut catalogue = offline(home);
     catalogue.trust_as(tester_trust_of(&generation));
-    let official = RepositoryId::new("official").expect("an identifier");
-    let refused = install_from(&mut catalogue, &official)
-        .await
-        .expect_err("a payload that nothing carries is not fetched");
-    let words = refused.to_string();
-    assert!(words.contains(tester::REFUSAL), "{words}");
-    assert!(
-        words.contains("a fetch from outside the release"),
-        "{words}"
-    );
-    assert!(
-        catalogue
-            .installation(environment(), &plugin())
-            .expect("records")
-            .is_none(),
-        "nothing was installed"
-    );
+    (catalogue, generation)
+}
 
-    // The control: the owner's own enrolment of the same generation fetches the payload.
-    let owners = tempfile::tempdir().expect("a temporary directory");
-    let own = adapter(owners.path()).await;
-    let mut catalogue = offline(owners.path());
+/// A catalogue of the owner's own, which enrolled the generation under the name `hand-made` and
+/// synchronised it.
+async fn owners_synchronised(home: &std::path::Path) -> (Catalogue, Generation, RepositoryId) {
+    let own = adapter(home).await;
+    let mut catalogue = offline(home);
     let hand_made = RepositoryId::new("hand-made").expect("an identifier");
     catalogue
         .enrol(
@@ -597,9 +555,112 @@ async fn a_payload_outside_the_release_is_never_fetched_for_a_tester_package() {
         .sync(&hand_made)
         .await
         .expect("a verified generation");
+    (catalogue, own, hand_made)
+}
+
+/// The manifest digest that the activated generation of `id` names for the package.
+fn manifest_digest(catalogue: &Catalogue, id: &RepositoryId) -> PayloadDigest {
+    catalogue
+        .index(id)
+        .expect("an activated generation")
+        .find(&plugin(), &version())
+        .expect("the package")
+        .manifest_digest
+}
+
+/// Installs the package from the repository `id`, at the manifest digest its generation names.
+async fn install_from(
+    catalogue: &mut Catalogue,
+    id: &RepositoryId,
+) -> Result<Installation, CatalogueError> {
+    let digest = manifest_digest(catalogue, id);
+    catalogue
+        .install(
+            id,
+            environment(),
+            &plugin(),
+            &version(),
+            digest,
+            kr_plugin_catalogue::InstallationGrant::none(),
+        )
+        .await
+}
+
+/// A payload that this start's own bundle does not carry is never requested for a tester package:
+/// after a start in which the seed skipped the package, an install of it is refused with the words
+/// of the refusal before reachability is asked, and nothing is installed. The control: the same
+/// generation enrolled by the owner, whose store holds no payload either, installs by fetching it.
+#[tokio::test]
+async fn a_payload_outside_the_release_is_never_fetched_for_a_tester_package() {
+    let home = tempfile::tempdir().expect("a temporary directory");
+    let (mut catalogue, _generation) = skipped_then_restarted(home.path()).await;
+    let official = RepositoryId::new("official").expect("an identifier");
+    let refused = install_from(&mut catalogue, &official)
+        .await
+        .expect_err("a payload that nothing carries is not fetched");
+    let words = refused.to_string();
+    assert!(words.contains(tester::REFUSAL), "{words}");
+    assert!(
+        words.contains("a fetch from outside the release"),
+        "{words}"
+    );
+    assert!(
+        catalogue
+            .installation(environment(), &plugin())
+            .expect("records")
+            .is_none(),
+        "nothing was installed"
+    );
+
+    // The control: the owner's own enrolment of the same generation fetches the payload.
+    let owners = tempfile::tempdir().expect("a temporary directory");
+    let (mut catalogue, _own, hand_made) = owners_synchronised(owners.path()).await;
     install_from(&mut catalogue, &hand_made)
         .await
         .expect("the owner's enrolment fetches its payload as before");
+}
+
+/// Preparing an owner's confirmation of a package of the tester catalogue that the store does not
+/// hold asks for no manifest from outside the release either: the statement of what a grant lets it
+/// do is refused with the words of the refusal, before reachability is asked. The control: the
+/// owner's own enrolment of the same generation fetches the manifest and answers.
+#[tokio::test]
+async fn a_manifest_outside_the_release_is_never_fetched_to_prepare_a_confirmation() {
+    let home = tempfile::tempdir().expect("a temporary directory");
+    let (mut catalogue, _generation) = skipped_then_restarted(home.path()).await;
+    let official = RepositoryId::new("official").expect("an identifier");
+    let digest = manifest_digest(&catalogue, &official);
+    let refused = catalogue
+        .grant_statement(
+            &official,
+            &plugin(),
+            &version(),
+            digest,
+            &kr_plugin_catalogue::InstallationGrant::none(),
+        )
+        .await
+        .expect_err("a manifest that nothing carries is not fetched");
+    let words = refused.to_string();
+    assert!(words.contains(tester::REFUSAL), "{words}");
+    assert!(
+        words.contains("a fetch from outside the release"),
+        "{words}"
+    );
+
+    // The control: the owner's own enrolment of the same generation fetches the manifest.
+    let owners = tempfile::tempdir().expect("a temporary directory");
+    let (mut catalogue, _own, hand_made) = owners_synchronised(owners.path()).await;
+    let digest = manifest_digest(&catalogue, &hand_made);
+    catalogue
+        .grant_statement(
+            &hand_made,
+            &plugin(),
+            &version(),
+            digest,
+            &kr_plugin_catalogue::InstallationGrant::none(),
+        )
+        .await
+        .expect("the owner's enrolment fetches its manifest as before");
 }
 
 /// The key of the enrolment named official.
