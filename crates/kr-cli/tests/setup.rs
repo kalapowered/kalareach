@@ -3358,6 +3358,30 @@ fn account_runs() -> Vec<AccountRun> {
                 .account_says(vec![account_document("signed_in_without_the_right")]),
             as_it_is,
         ),
+        // Two of these ends, found in the middle of the wait: the sign-in began, and then the host
+        // is signed in without the relay's right, or its configuration lets it sign in nowhere.
+        (
+            "no-relay-right-in-the-wait",
+            Closes::FirstFix,
+            asking(),
+            Stand::new(Answers::Always(true)).account_says(vec![
+                account_document("signed_out"),
+                account_document("waiting_for_browser"),
+                account_document("signed_in_without_the_right"),
+            ]),
+            as_it_is,
+        ),
+        (
+            "unavailable-in-the-wait",
+            Closes::FirstFix,
+            asking(),
+            Stand::new(Answers::Always(true)).account_says(vec![
+                account_document("signed_out"),
+                account_document("waiting_for_browser"),
+                account_document("unavailable"),
+            ]),
+            as_it_is,
+        ),
         (
             "no-identity",
             Closes::FirstFix,
