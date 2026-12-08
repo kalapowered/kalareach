@@ -1384,6 +1384,11 @@ export function MobileSession({
   const placeWords = note !== null ? noteWords(note) : (terminalWarnings[0]?.words ?? null)
   // A send that is held, or an action whose outcome nobody knows, is in the conversation: the thin
   // line says so and a tap on it goes there. Where both stand, the one that is not known shows.
+  const showConversation = () => {
+    remember()
+    setPane('semantic')
+    paneRef.current?.focus({ preventScroll: true })
+  }
   const unconfirmed = waiting.some((each) => each.state === 'unknown')
   const notSent = waiting.some((each) => each.state === 'queued')
   const thinLine = (
@@ -1403,11 +1408,7 @@ export function MobileSession({
           className="ms-thin-line ms-thin-link"
           data-testid="terminal-waiting"
           data-outcome={unconfirmed ? 'unknown' : 'held'}
-          onClick={() => {
-            remember()
-            setPane('semantic')
-            paneRef.current?.focus({ preventScroll: true })
-          }}
+          onClick={showConversation}
         >
           {unconfirmed
             ? 'Your computer did not confirm your message. Show the conversation.'
@@ -1676,6 +1677,7 @@ export function MobileSession({
                 ) : null
               }
               thin={thinLine}
+              onConversation={showConversation}
               trayId={trayId}
               trayOpen={trayOpen}
               onTray={setTrayOpen}
