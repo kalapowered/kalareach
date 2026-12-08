@@ -331,6 +331,8 @@ export function MobileSession({
   // it at the next commit, where the next drop gives another line, at a change of its slot and at a key's start.
   const [dropped, setDropped] = useState<Role | null>(null)
   const [fit, setFit] = useState<{ readonly lines: number } | null>(null)
+  // The fit of the field for the present form, for the one place that lays the text out again after a change of the mark.
+  const refit = useRef<(() => void) | null>(null)
   const sessionRef = useRef<HTMLDivElement | null>(null)
   // Where the focus goes as one of the composer's sheets closes when the control that opened it has
   // gone: the line of the newest send's state, or the composer's line while nothing has been sent. Never
@@ -1497,12 +1499,26 @@ export function MobileSession({
       setFit((was) => (was?.lines === hidden ? was : hidden === null ? null : { lines: hidden }))
     }
     fitNow()
+    refit.current = fitNow
     const watch = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(fitNow)
     watch?.observe(area.parentElement ?? area)
     return () => {
+      refit.current = null
       watch?.disconnect()
     }
   }, [keyboardUp, lowRoom, draft.text, draftsStatus])
+
+  // The mark of more lines stands beside the field's text, inside the field's frame, never over it: while it
+  // shows, the text's end padding is the mark's own measured width (and its place from the edge) and a gap, so
+  // the text wraps before the mark. The field is then fitted again, for the lines the narrower text now takes.
+  useLayoutEffect(() => {
+    const frame = fieldRef.current?.parentElement
+    if (frame === null || frame === undefined) return
+    const mark = frame.querySelector('.ms-field-more')
+    if (mark === null) frame.style.removeProperty('--field-end')
+    else frame.style.setProperty('--field-end', `calc(${String(mark.getBoundingClientRect().width + 1)}px + var(--gap-2))`)
+    refit.current?.()
+  }, [fit])
 
   return (
     <div
