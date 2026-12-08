@@ -145,6 +145,8 @@ test('a drag of the grip and its return: the grip moves the sheet, and a press i
   await page.mouse.move(x, y + 40, { steps: 5 })
   const during = await page.locator('.sheet').evaluate((element) => element.getBoundingClientRect().top)
   expect(during, 'a drag of the grip moves the sheet').toBeGreaterThan(before + 10)
+  // A finger that stops before it lifts has no speed to throw the sheet away with: the release lets it return.
+  await page.waitForTimeout(250)
   await page.mouse.up()
   await comesToRest(page)
   await pressInsideThenAfter(page)
