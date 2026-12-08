@@ -196,7 +196,7 @@ export function describeOutcome(outcome: AccountOutcome, device: AccountDevice):
         ? 'The browser could not be opened, so signing in stopped. Try again.'
         : 'The browser could not be opened, so signing in stopped.'
     case 'signed_out':
-      return 'Signed out on this device.'
+      return phone ? 'Signed out on this phone.' : 'Signed out on this device.'
     case 'signed_out_pending':
       return phone
         ? 'Signed out on this phone. KalaReach will finish signing you out when it can reach its service.'
