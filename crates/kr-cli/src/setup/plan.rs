@@ -36,13 +36,15 @@ pub enum Step {
     Agents,
     /// Add the terminal profile.
     Terminal,
+    /// Sign this computer in to a KalaReach account, which the relay needs to serve it.
+    Account,
     /// Pair the first phone.
     Pair,
 }
 
 impl Step {
     /// Every step, in the order they run.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::Check,
         Self::Path,
         Self::Shell,
@@ -55,6 +57,7 @@ impl Step {
         Self::Power,
         Self::Agents,
         Self::Terminal,
+        Self::Account,
         Self::Pair,
     ];
 
@@ -74,6 +77,7 @@ impl Step {
             Self::Power => "power",
             Self::Agents => "agents",
             Self::Terminal => "terminal",
+            Self::Account => "account",
             Self::Pair => "pair",
         }
     }
@@ -100,6 +104,7 @@ impl Step {
             Self::Power => "Keep this computer awake while an agent works",
             Self::Agents => "Connect your agents",
             Self::Terminal => "Add the terminal profile",
+            Self::Account => "Sign this computer in",
             Self::Pair => "Pair your phone",
         }
     }
@@ -144,6 +149,9 @@ impl Step {
             Self::Terminal => {
                 "Runs `kr host terminal-profile install` for each supported terminal program you have: each new window becomes a session."
             }
+            Self::Account => {
+                "Runs `kr account sign-in`, so that your phone reaches this computer away from your home network. You can skip it."
+            }
             Self::Pair => {
                 "Shows how to get the phone app, waits for Enter, then runs `kr pair`: the pairing code and the value to compare."
             }
@@ -166,6 +174,7 @@ impl Step {
                 | Self::Power
                 | Self::Agents
                 | Self::Terminal
+                | Self::Account
         )
     }
 
@@ -240,6 +249,24 @@ impl Outcome {
     }
 }
 
+/// The sentence that ends a run in which the account step did not sign this computer in: the step
+/// was skipped or declined, or it is not done yet.
+#[must_use]
+pub fn account_later(results: &[(Step, Outcome)]) -> Option<Shown> {
+    results
+        .iter()
+        .any(|(step, outcome)| {
+            *step == Step::Account
+                && matches!(
+                    outcome,
+                    Outcome::Skipped | Outcome::Declined | Outcome::Pending(_)
+                )
+        })
+        .then(|| {
+            Shown::said("To use your phone away from your home network, run `kr account sign-in`.")
+        })
+}
+
 /// Whether a step of this run ran by a yes, which is a question that got yes or `--yes`: only
 /// then does the run keep a record. The check changes nothing, so it never counts, and a step
 /// that found its work done, or that was declined, skipped or left pending, ran nothing.
@@ -272,7 +299,7 @@ impl Plan {
                     return Err(Shown::said(
                         "--skip names something that is not a step; the steps are check, path, \
                          shell, startup, network, start, login, boot, linger, power, agents, \
-                         terminal and pair",
+                         terminal, account and pair",
                     ));
                 }
             }

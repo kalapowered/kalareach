@@ -6,6 +6,7 @@
 //! for each command it runs and an arm of `run_step`; nothing here changes shape.
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use kr_client::shown;
 use kr_client::shown::Shown;
@@ -17,6 +18,7 @@ use serde::de::DeserializeOwned;
 use super::plan::{Outcome, Plan, Record, Step};
 use super::start::Machine;
 use super::{login, path, start};
+use crate::account::no_display_sentence;
 use crate::error::CliError;
 use crate::update_notice;
 
@@ -116,6 +118,10 @@ pub enum Call {
     ProfileInstall(TerminalId),
     /// `kr pair` with no word: the guided pairing, which the person answers at the keyboard.
     Pair,
+    /// `kr account show --json`.
+    AccountShow,
+    /// `kr account sign-in`: prints the address that the person opens in a browser, and opens it.
+    AccountSignIn,
     /// `kr host restart`.
     Restart,
     /// `kr host power --json`.
@@ -167,6 +173,8 @@ impl Call {
                 vec!["host", "terminal-profile", "install", terminal.as_str()]
             }
             Self::Pair => vec!["pair"],
+            Self::AccountShow => vec!["account", "show", "--json"],
+            Self::AccountSignIn => vec!["account", "sign-in"],
             Self::Restart => vec!["host", "restart"],
             Self::PowerShow => vec!["host", "power", "--json"],
             Self::PowerMains => vec!["host", "power", "--set", "mains_only"],
@@ -195,6 +203,7 @@ impl Call {
             Self::ProfileStatus => "kr host terminal-profile status",
             Self::ProfileInstall(_) => "kr host terminal-profile install <terminal>",
             Self::Pair => "kr pair",
+            Self::AccountShow | Self::AccountSignIn => "kr account sign-in",
             Self::Restart => "kr host restart",
             Self::PowerShow => "kr host power",
             Self::PowerMains => "kr host power --set mains_only",
@@ -247,6 +256,15 @@ pub trait Surface {
     /// within its bound. Nothing is piped, and nothing it shows or reads is captured: a command
     /// that the person answers at the keyboard runs this way.
     fn attach(&self, call: &Call) -> Option<i32>;
+    /// The time on a clock that never goes back. A step that waits for an end by a bound reads
+    /// it, and a case gives the step a clock of its own, so that no case waits for real minutes.
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+    /// Waits for `span`.
+    fn wait(&self, span: Duration) {
+        std::thread::sleep(span);
+    }
 }
 
 /// Whether this installation has an environment identity yet. Reading it creates nothing, and a
@@ -568,6 +586,7 @@ fn run_step(
         Step::Network => join_network(plan, surface, record),
         Step::Agents => connect_agents(host, plan, surface),
         Step::Terminal => add_profile(host, plan, surface),
+        Step::Account => account(host, plan, surface),
         Step::Pair => pair(host, plan, surface),
         Step::Start => start::start_daemon(host, plan, surface),
         Step::Login => login::login_item(host, plan, surface),
@@ -1026,20 +1045,207 @@ fn pair(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
     }
 }
 
+/// How long setup waits for a sign-in to end, after it started one. The daemon waits for the
+/// browser longer than this; a sign-in that is still open when this ends stays open for the
+/// daemon's own time.
+const SIGN_IN_WAIT: Duration = Duration::from_secs(5 * 60);
+
+/// How often setup reads where the sign-in stands while it waits.
+const SIGN_IN_LOOK: Duration = Duration::from_secs(2);
+
+/// What setup reads of the `account show` answer: that it says what the command always says, how
+/// the sign-in stands, and whether the host signs in nowhere. The account's own address and scopes
+/// are not read: setup neither keeps nor says them.
+#[derive(Deserialize)]
+struct AccountDocument {
+    ok: bool,
+    state: String,
+    #[serde(default)]
+    unavailable: Option<String>,
+}
+
+/// Where this computer's sign-in stands, from what `kr account show --json` said. Every state of
+/// the command's document has an arm of its own, and an answer that is not that document is never
+/// a sign-in that stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Standing {
+    /// An account is signed in, and the host presents it.
+    SignedIn,
+    /// An account is signed in, and the host presents none while its configuration is as it is.
+    Withheld,
+    /// No account is signed in.
+    SignedOut,
+    /// A sign-in waits for the browser.
+    Waiting,
+    /// The browser's answer came back, and the daemon is finishing the sign-in.
+    Finishing,
+    /// The service ended the sign-in.
+    Ended,
+    /// The host's configuration lets it sign in nowhere, and no account stands.
+    Unavailable,
+    /// The command failed: no daemon answers.
+    Silent,
+    /// The command ended with success and said something that is not its document.
+    Unread,
+}
+
+/// How the sign-in stands, from one run of `kr account show --json`.
+fn standing(ran: &Ran) -> Standing {
+    if !ran.ok {
+        return Standing::Silent;
+    }
+    let Ok(document) = serde_json::from_slice::<AccountDocument>(&ran.output) else {
+        return Standing::Unread;
+    };
+    if !document.ok {
+        return Standing::Unread;
+    }
+    match (document.state.as_str(), document.unavailable.is_some()) {
+        ("signed_in", false) => Standing::SignedIn,
+        ("signed_in", true) => Standing::Withheld,
+        ("signed_out" | "waiting_for_browser" | "finishing" | "ended", true) => {
+            Standing::Unavailable
+        }
+        ("signed_out", false) => Standing::SignedOut,
+        ("waiting_for_browser", false) => Standing::Waiting,
+        ("finishing", false) => Standing::Finishing,
+        ("ended", false) => Standing::Ended,
+        _ => Standing::Unread,
+    }
+}
+
+/// The words of a step that found the account signed in and presented nowhere.
+fn withheld() -> Outcome {
+    Outcome::Pending(shown!(
+        "this computer is signed in, but it presents no account while its configuration is as it \
+         is; `kr account show` says why"
+    ))
+}
+
+/// The words of a sign-in that ended without one, or did not end in the time setup waits.
+fn not_finished() -> Outcome {
+    Outcome::Pending(shown!(
+        "the sign-in is not finished; run `{}` again at any time; `kr account show` says how it \
+         ended; on your home network the phone works without it",
+        Call::AccountSignIn.retry()
+    ))
+}
+
+/// Signs this computer in to a KalaReach account, so that the relay serves it. It starts a sign-in
+/// only after a yes from a person who can answer, and never for a computer that is signed in.
+fn account(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
+    let later = || {
+        Outcome::Pending(shown!(
+            "run `{}` when you want your phone to reach this computer away from your home network",
+            Call::AccountSignIn.retry()
+        ))
+    };
+    match standing(&surface.invoke(&Call::AccountShow)) {
+        Standing::SignedIn => {
+            surface.say(&Shown::said(
+                "   this computer is signed in already; `kr account show` names the account",
+            ));
+            return Outcome::AlreadyDone;
+        }
+        Standing::Withheld => return withheld(),
+        Standing::Unavailable => {
+            return Outcome::Pending(shown!(
+                "this host's configuration lets it sign in nowhere; `kr account show` says why. \
+                 Run `{}` when that is put right",
+                Call::AccountSignIn.retry()
+            ));
+        }
+        Standing::Silent => {
+            return Outcome::Pending(shown!(
+                "the host's daemon does not answer, so nothing was started. Run `{}` when the \
+                 host runs",
+                Call::AccountSignIn.retry()
+            ));
+        }
+        Standing::Unread => return unread(&Call::AccountShow),
+        // A sign-in that waits or finishes is no account yet: the question is asked as before.
+        Standing::SignedOut | Standing::Waiting | Standing::Finishing | Standing::Ended => {}
+    }
+    if host.in_session {
+        surface.say(&Shown::said(
+            "   setup runs inside a KalaReach session, and the sign-in needs a terminal outside every session",
+        ));
+        return later();
+    }
+    if plan.yes() {
+        surface.say(&Shown::said(
+            "   --yes and --json stop before the sign-in: it needs you at the keyboard",
+        ));
+        return later();
+    }
+    for line in [
+        "   Away from your home network the phone reaches this computer through the KalaReach relay.",
+        "   The relay serves a computer that is signed in.",
+        "   The sign-in opens a browser, where you type an email address and the code that the mail brings.",
+    ] {
+        surface.say(&Shown::said(line));
+    }
+    if !host.machine.desktop {
+        surface.say(&shown!("   {}", no_display_sentence()));
+    }
+    let question = Shown::said("   Sign this computer in to a KalaReach account now?");
+    if !goes_ahead(Step::Account, plan, surface, &question) {
+        return Outcome::Declined;
+    }
+    // The person must see the address that the command prints: it runs attached, as the pairing
+    // does, and setup reads only how it ended.
+    if surface.attach(&Call::AccountSignIn) != Some(0) {
+        return Outcome::Pending(shown!(
+            "the sign-in did not start: read what `{}` printed, and run it again at any time",
+            Call::AccountSignIn.retry()
+        ));
+    }
+    wait_for_sign_in(surface)
+}
+
+/// Reads how the sign-in stands every [`SIGN_IN_LOOK`], until it is signed in, ended without an
+/// account, or [`SIGN_IN_WAIT`] has passed on the surface's clock. An answer that cannot be read is
+/// no end: the wait goes on to its bound, and ends there as a sign-in that is not finished.
+fn wait_for_sign_in(surface: &dyn Surface) -> Outcome {
+    let started = surface.now();
+    loop {
+        match standing(&surface.invoke(&Call::AccountShow)) {
+            Standing::SignedIn => {
+                surface.say(&Shown::said(
+                    "   signed in; `kr account show` names the account",
+                ));
+                return Outcome::Done;
+            }
+            Standing::Withheld => return withheld(),
+            Standing::SignedOut | Standing::Ended | Standing::Unavailable => {
+                return not_finished();
+            }
+            Standing::Waiting | Standing::Finishing | Standing::Silent | Standing::Unread => {}
+        }
+        if surface.now().saturating_duration_since(started) >= SIGN_IN_WAIT {
+            return not_finished();
+        }
+        surface.wait(SIGN_IN_LOOK);
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use kr_protocol::host_account::{
+        AccountAttempt, AccountReport, AccountState, SignInUnavailable,
+    };
     use kr_protocol::hostinfo::configuration::{ControllerStartup, DocumentState};
-    use kr_protocol::scalars::{Digest256, Nullable};
+    use kr_protocol::scalars::{Digest256, Nullable, TimestampMs};
     use kr_protocol::skill::{AgentTarget, AgentToolsStatusResult, InstallScope, InstalledFile};
     use kr_shell_integration::contract::qualification::ShellKind;
 
     use super::{
-        PathBuf, ProfileDocument, Ran, ShellDocument, SkillDocument, StartupDocument,
-        entries_in_place, read, terminals_without_profile,
+        PathBuf, ProfileDocument, Ran, ShellDocument, SkillDocument, Standing, StartupDocument,
+        entries_in_place, read, standing, terminals_without_profile,
     };
     use crate::output::Document;
     use crate::shell::{EntryReport, ShellReport, document};
-    use crate::skill;
+    use crate::{account, skill};
 
     /// What a status command wrote, as the reader gets it.
     fn said(document: &Document) -> Ran {
@@ -1209,6 +1415,162 @@ mod tests {
                 usize::from(needs),
                 "{installed} {profile}"
             );
+        }
+    }
+
+    /// A report of where the host's sign-in stands, in `state`.
+    fn account_report(state: AccountState) -> AccountReport {
+        AccountReport {
+            service: Nullable::some("https://account.example".to_owned()),
+            unavailable: Nullable::null(),
+            state,
+            last_attempt: Nullable::null(),
+        }
+    }
+
+    fn signed_in(email: Option<&str>) -> AccountState {
+        AccountState::SignedIn {
+            origin: "https://account.example".to_owned(),
+            email: email.map_or_else(Nullable::null, |email| Nullable::some(email.to_owned())),
+            scopes: vec!["relay.lease".to_owned()],
+        }
+    }
+
+    fn waiting() -> AccountState {
+        AccountState::WaitingForBrowser {
+            authorise_url: "https://account.example/authorise".to_owned(),
+            redirect_address: "127.0.0.1:8765".to_owned(),
+            expires_at_ms: TimestampMs::new(1),
+        }
+    }
+
+    /// What `kr account show --json` writes for `report`, made by the command's own function.
+    fn account_written(report: &AccountReport) -> Ran {
+        said(&account::document(report))
+    }
+
+    const UNAVAILABLE: [SignInUnavailable; 3] = [
+        SignInUnavailable::NoManagedService,
+        SignInUnavailable::BrokerIsAnotherService,
+        SignInUnavailable::NotUsable,
+    ];
+
+    const ATTEMPTS: [AccountAttempt; 11] = [
+        AccountAttempt::SignedIn,
+        AccountAttempt::Refused,
+        AccountAttempt::ServiceRefused,
+        AccountAttempt::NotForThisAttempt,
+        AccountAttempt::PortBusy,
+        AccountAttempt::TimedOut,
+        AccountAttempt::NotKept,
+        AccountAttempt::Unreachable,
+        AccountAttempt::Superseded,
+        AccountAttempt::ListenerFailed,
+        AccountAttempt::CallOpen,
+    ];
+
+    #[test]
+    fn the_reader_takes_a_signed_in_document_the_command_writes() {
+        for email in [Some("someone@example.com"), None] {
+            let ran = account_written(&account_report(signed_in(email)));
+            assert_eq!(standing(&ran), Standing::SignedIn, "{email:?}");
+        }
+    }
+
+    #[test]
+    fn the_reader_takes_a_signed_in_document_of_a_host_that_presents_none_as_withheld() {
+        for unavailable in UNAVAILABLE {
+            let mut report = account_report(signed_in(None));
+            report.unavailable = Nullable::some(unavailable);
+            assert_eq!(
+                standing(&account_written(&report)),
+                Standing::Withheld,
+                "{unavailable:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_reader_takes_a_signed_out_document_the_command_writes_as_signed_out() {
+        // Whatever the last attempt was, even one that signed in: the state decides.
+        let mut report = account_report(AccountState::SignedOut);
+        assert_eq!(standing(&account_written(&report)), Standing::SignedOut);
+        for attempt in ATTEMPTS {
+            report.last_attempt = Nullable::some(attempt);
+            assert_eq!(
+                standing(&account_written(&report)),
+                Standing::SignedOut,
+                "{attempt:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_reader_takes_a_waiting_document_the_command_writes_as_waiting() {
+        let ran = account_written(&account_report(waiting()));
+        assert_eq!(standing(&ran), Standing::Waiting);
+    }
+
+    #[test]
+    fn the_reader_takes_a_finishing_document_the_command_writes_as_finishing() {
+        let ran = account_written(&account_report(AccountState::Finishing));
+        assert_eq!(standing(&ran), Standing::Finishing);
+    }
+
+    #[test]
+    fn the_reader_takes_an_ended_document_the_command_writes_as_ended() {
+        let ran = account_written(&account_report(AccountState::Ended));
+        assert_eq!(standing(&ran), Standing::Ended);
+    }
+
+    #[test]
+    fn the_reader_takes_a_host_that_signs_in_nowhere_as_unavailable() {
+        for unavailable in UNAVAILABLE {
+            for state in [
+                AccountState::SignedOut,
+                waiting(),
+                AccountState::Finishing,
+                AccountState::Ended,
+            ] {
+                let mut report = account_report(state);
+                report.unavailable = Nullable::some(unavailable);
+                // A host with no service names none.
+                report.service = Nullable::null();
+                assert_eq!(
+                    standing(&account_written(&report)),
+                    Standing::Unavailable,
+                    "{unavailable:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_answer_that_is_not_the_document_is_never_a_sign_in_that_stands() {
+        // No daemon answers: the command failed, even where it printed a document.
+        assert_eq!(standing(&Ran::default()), Standing::Silent);
+        let mut failed = account_written(&account_report(signed_in(None)));
+        failed.ok = false;
+        assert_eq!(standing(&failed), Standing::Silent);
+        // The command ended with success and said something that is not its document.
+        for text in [
+            "",
+            "not a document",
+            "[]",
+            "{}",
+            r#"{"ok":true}"#,
+            r#"{"state":"signed_in"}"#,
+            r#"{"ok":false,"state":"signed_in"}"#,
+            r#"{"ok":true,"state":"signed_in "}"#,
+            r#"{"ok":true,"state":"from_a_newer_kr"}"#,
+            r#"{"ok":true,"state":7}"#,
+            r#"{"ok":true,"state":"signed_in","unavailable":7}"#,
+        ] {
+            let ran = Ran {
+                ok: true,
+                output: text.as_bytes().to_vec(),
+            };
+            assert_eq!(standing(&ran), Standing::Unread, "{text}");
         }
     }
 }
