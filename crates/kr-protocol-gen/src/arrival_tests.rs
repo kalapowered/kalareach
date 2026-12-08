@@ -2204,7 +2204,14 @@ fn the_committed_member_passes_against_a_release_without_it_and_a_shared_definit
         .as_object_mut()
         .expect("members")
         .remove("hidden_when");
-    for name in ["ConditionValue", "RequestCondition"] {
+    // The release the case stands in for holds nothing that arrived after it: the two definitions
+    // that came with `hidden_when`, and the member that routes the agent's words with the
+    // definition it adds, which refers to them.
+    earlier_sdk["$defs"]["Observation"]["properties"]
+        .as_object_mut()
+        .expect("members")
+        .remove("agent_message");
+    for name in ["ConditionValue", "RequestCondition", "AgentMessageRoute"] {
         earlier_sdk["$defs"]
             .as_object_mut()
             .expect("definitions")
@@ -2219,9 +2226,14 @@ fn the_committed_member_passes_against_a_release_without_it_and_a_shared_definit
         &head_contract,
     );
     assert_eq!(outcome.lines, Vec::<String>::new());
+    let mut passed = outcome.passed;
+    passed.sort();
     assert_eq!(
-        outcome.passed,
-        vec!["SelectionRoute.hidden_when arrived at 0.1.7, earlier release at 0.1.6".to_owned()]
+        passed,
+        vec![
+            "Observation.agent_message arrived at 0.1.13, earlier release at 0.1.6".to_owned(),
+            "SelectionRoute.hidden_when arrived at 0.1.7, earlier release at 0.1.6".to_owned()
+        ]
     );
 
     // A definition both schemas really have: the table listing a member of it changes nothing.
