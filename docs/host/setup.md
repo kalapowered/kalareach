@@ -167,8 +167,10 @@ fish it is `config.fish`, which is not the file that `kr shell install` writes:
 - fish: `fish/config.fish`, inside `XDG_CONFIG_HOME` where that is set, with
   `contains -- <directory> $PATH; or set -gx PATH <directory> $PATH`. It holds for the session
   only, works on fish 3.0, and leaves nothing behind when the block is removed.
-- any other shell (tcsh, csh, nu, xonsh, sh): setup writes nothing and prints the one line to add
-  by hand, `export PATH="<directory of kr>:$PATH"`.
+- sh, dash, ash, ksh, ksh93, mksh and pdksh: setup writes nothing and prints the one line to add by
+  hand, `export PATH="<directory of kr>:$PATH"`.
+- any other shell (tcsh, csh, nu, xonsh, and a host with no `$SHELL`): setup writes nothing,
+  prints the directory alone and says that it knows no line for that shell.
 
 Setup says to open a new terminal only where it wrote a file that a new terminal reads.
 
