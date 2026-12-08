@@ -3387,6 +3387,9 @@ fn committing_checked<T>(
             Ok(value)
         })
     })
+            // The tester origin the seed kept for an old root goes with the last installation and
+            // the last retired release of its key, and not before.
+            changes.forget_unused_tester_origins()?;
 }
 
 /// Makes room for `length` more bytes, without touching a live-bound or pinned payload.

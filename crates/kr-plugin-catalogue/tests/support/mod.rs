@@ -1414,3 +1414,40 @@ impl Generation {
         std::fs::read(self.directory().join("metadata").join("root.json")).expect("a root")
     }
 }
+
+/// A broker that reports the releases a test names as held by a live binding, and no worker as
+/// still to answer. A release it reports stays recorded when an installation leaves it.
+#[derive(Debug, Default)]
+pub struct HoldingBroker {
+    held: std::sync::Mutex<Vec<kr_plugin_catalogue::LiveRelease>>,
+}
+
+impl HoldingBroker {
+    /// Reports exactly these releases as live from now on.
+    pub fn hold(&self, releases: Vec<kr_plugin_catalogue::LiveRelease>) {
+        *self.held.lock().expect("the held releases") = releases;
+    }
+}
+
+impl kr_plugin_catalogue::BrokerBridge for HoldingBroker {
+    fn live_evidence(
+        &self,
+        _request: &kr_plugin_catalogue::broker::EvidenceRequest,
+    ) -> Option<kr_plugin_sdk::capability::CapabilityEvidence> {
+        None
+    }
+
+    fn admit_proxy(
+        &self,
+        request: &kr_plugin_catalogue::broker::ProxyRequest,
+    ) -> kr_plugin_catalogue::CatalogueResult<kr_plugin_catalogue::broker::ProxyAdmission> {
+        kr_plugin_catalogue::BrokerBridge::admit_proxy(&kr_plugin_catalogue::UnboundBroker, request)
+    }
+
+    fn live_packages(&self, _revision: u64) -> kr_plugin_catalogue::LivePackages {
+        kr_plugin_catalogue::LivePackages {
+            releases: self.held.lock().expect("the held releases").clone(),
+            pending: Vec::new(),
+        }
+    }
+}

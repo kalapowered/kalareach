@@ -13,8 +13,9 @@ use std::sync::Arc;
 
 use kr_plugin_catalogue::transport::RepositoryTransport;
 use kr_plugin_catalogue::{
-    CapabilityCeiling, Catalogue, CatalogueError, Change, Enrolment, InstallationGrant, Owner,
-    Permitted, Refusal, RepositoryKind, SeedBundle, SeedPoint, SeedTrust, permitted_root,
+    BrokerBridge, CapabilityCeiling, Catalogue, CatalogueError, Change, Enrolment, Installation,
+    InstallationGrant, LiveRelease, Owner, Permitted, Refusal, ReleaseOrigin, ReleaseState,
+    RepositoryKind, SeedBundle, SeedPoint, SeedTrust, permitted_root, this_host,
 };
 use kr_plugin_sdk::capability::PluginCapability;
 use kr_plugin_sdk::digest::PayloadDigest;
@@ -2208,6 +2209,46 @@ async fn a_tester_seed_grants_no_launch_and_no_approval() {
     }
 }
 
+/// A package that asks for what an agent's does of the approval and the terminal, and for no
+/// native bridge and no launch: the owner's confirmation is then asked for what it holds beyond its
+/// repository's ceiling and for nothing that every release has to confirm again.
+fn agent_spec(generation: u64) -> GenerationSpec {
+    let mut spec = adapter_spec(generation);
+    spec.capabilities
+        .retain(|capability| *capability != PluginCapability::NativeBridgeInstall);
+    spec
+}
+
+/// What admission says of the releases of the environment, with these ones held by a worker.
+fn release_states(catalogue: &Catalogue, live: &[LiveRelease]) -> Vec<ReleaseState> {
+    catalogue
+        .admission_plan(environment(), live, &this_host())
+        .expect("a plan")
+        .releases()
+        .to_vec()
+}
+
+/// What admission says of the one release that came through `origin`.
+fn state_of(states: &[ReleaseState], origin: &ReleaseOrigin) -> ReleaseState {
+    let found: Vec<&ReleaseState> = states
+        .iter()
+        .filter(|state| &state.origin == origin)
+        .collect();
+    assert_eq!(found.len(), 1, "one state for the release of {origin:?}");
+    found[0].clone()
+}
+
+/// A release that a worker holds, as the installation describes it.
+fn live_release(installation: &Installation) -> LiveRelease {
+    LiveRelease {
+        plugin_id: installation.plugin_id.clone(),
+        publisher_id: installation.publisher_id.clone(),
+        version: installation.version.clone(),
+        package_digest: installation.package_digest,
+        origin: ReleaseOrigin::of(installation),
+    }
+}
+
 /// A cut that carries a new tester root moves a store seeded under the old one: the old enrolment's
 /// installation is disabled and keeps its grants, then the enrolment and the seed's records of it
 /// go, then the new root is enrolled and nothing is granted under it. The run is stopped after each
@@ -2216,8 +2257,8 @@ async fn a_tester_seed_grants_no_launch_and_no_approval() {
 async fn a_change_of_tester_root_disables_removes_and_never_carries_a_grant() {
     let first_directory = tempfile::tempdir().expect("a temporary directory");
     let second_directory = tempfile::tempdir().expect("a temporary directory");
-    let first = Generation::build(first_directory.path(), adapter_spec(1)).await;
-    let second = Generation::build(second_directory.path(), adapter_spec(1)).await;
+    let first = Generation::build(first_directory.path(), agent_spec(1)).await;
+    let second = Generation::build(second_directory.path(), agent_spec(1)).await;
     let first_trust = support::tester_trust_of(&first);
     let second_trust = support::tester_trust_of(&second);
     let old_bundle = seed_bundle_trusting(&first, first_trust.clone());
@@ -2235,7 +2276,6 @@ async fn a_change_of_tester_root_disables_removes_and_never_carries_a_grant() {
     let granted = [
         PluginCapability::TranscriptTail,
         PluginCapability::TerminalInput,
-        PluginCapability::NativeBridgeInstall,
     ];
     catalogue
         .install_with(
@@ -2256,14 +2296,22 @@ async fn a_change_of_tester_root_disables_removes_and_never_carries_a_grant() {
             .grant
             .capabilities()
             .len(),
-        3
+        granted.len()
     );
     let before = catalogue.admission_revision().expect("a revision");
     drop(catalogue);
 
-    // First start of the new cut: stopped after the old installation is disabled.
+    // First start of the new cut: stopped after the old installation is disabled. A worker's
+    // binding is reported live through the broker once a test says so.
+    let broker = Arc::new(support::HoldingBroker::default());
     let restart = |stop: Option<SeedPoint>| {
-        let mut catalogue = offline(home.path());
+        let mut catalogue = Catalogue::with_broker(
+            &home.path().join("catalogue"),
+            Arc::clone(&broker) as Arc<dyn BrokerBridge>,
+            local(),
+        )
+        .expect("a catalogue");
+        catalogue.set_fetches_network(false);
         catalogue.trust_as(second_trust.clone());
         catalogue.stop_seed_at(stop);
         catalogue
@@ -2275,7 +2323,7 @@ async fn a_change_of_tester_root_disables_removes_and_never_carries_a_grant() {
     assert!(!disabled.enabled, "disabled");
     assert_eq!(
         disabled.grant.capabilities().len(),
-        3,
+        granted.len(),
         "its grants are kept"
     );
     assert!(
@@ -2307,7 +2355,11 @@ async fn a_change_of_tester_root_disables_removes_and_never_carries_a_grant() {
     }
     let kept = installed(&catalogue).expect("never deleted");
     assert!(!kept.enabled);
-    assert_eq!(kept.grant.capabilities().len(), 3, "its grants are kept");
+    assert_eq!(
+        kept.grant.capabilities().len(),
+        granted.len(),
+        "its grants are kept"
+    );
     assert_eq!(kept.enrolment, old_key, "and still name the old enrolment");
     drop(catalogue);
 
@@ -2316,6 +2368,10 @@ async fn a_change_of_tester_root_disables_removes_and_never_carries_a_grant() {
     let outcome = catalogue.seed(&new_bundle, environment(), budgets()).await;
     assert!(outcome.failure.is_none(), "{}", outcome.report());
     let (new_key, value) = seeded_record(&catalogue);
+    assert!(
+        has_record(&catalogue, "tester_left:"),
+        "the old key keeps its tester origin while an installation of it stays"
+    );
     assert_ne!(new_key, old_key);
     assert_eq!(value, "tester");
     assert_eq!(
@@ -2326,7 +2382,7 @@ async fn a_change_of_tester_root_disables_removes_and_never_carries_a_grant() {
     let stayed = installed(&catalogue).expect("never deleted");
     assert!(!stayed.enabled);
     assert_eq!(stayed.enrolment, old_key, "no installation of the new root");
-    assert_eq!(stayed.grant.capabilities().len(), 3);
+    assert_eq!(stayed.grant.capabilities().len(), granted.len());
     assert_eq!(
         catalogue
             .installations()
@@ -2356,4 +2412,111 @@ async fn a_change_of_tester_root_disables_removes_and_never_carries_a_grant() {
 #[test]
 fn a_build_compiles_no_tester_key() {
     assert!(SeedTrust::compiled().tester().is_none());
+
+    // Nothing of the old root is honoured. Its installation still holds its grants, and the key of
+    // its enrolment keeps its tester origin, so enabling the installation, which needs no
+    // confirmation, gives an empty cap and an end at the next boundary, with the new set and with
+    // none.
+    let old_origin = ReleaseOrigin::of(&installation);
+    catalogue
+        .set_enabled(environment(), &plugin(), true)
+        .await
+        .expect("the old installation can be enabled");
+    let enabled = installed(&catalogue).expect("never deleted");
+    assert!(enabled.enabled, "the control: it is enabled");
+    assert_eq!(
+        enabled.grant.capabilities().len(),
+        granted.len(),
+        "the control: it still holds its grants"
+    );
+    for (trust, build) in [
+        (second_trust.clone(), "with the new set"),
+        (SeedTrust::named(Vec::new(), 1, None), "with no set"),
+    ] {
+        catalogue.trust_as(trust);
+        let state = state_of(&release_states(&catalogue, &[]), &old_origin);
+        assert!(
+            state.grant_cap.is_empty(),
+            "an empty cap {build}: {state:?}"
+        );
+        assert!(
+            state.ends_at_next_boundary,
+            "an end at the next boundary {build}"
+        );
+    }
+    catalogue.trust_as(second_trust.clone());
+    catalogue
+        .set_enabled(environment(), &plugin(), false)
+        .await
+        .expect("the old installation is disabled again");
+
+    // The owner's confirmed install from the new root and an enable bring the agent back; the old
+    // root's release, which a worker still holds, keeps an empty cap and an end at the next
+    // boundary.
+    broker.hold(vec![live_release(&installation)]);
+    let new_id = catalogue.repositories().expect("records")[0].id.clone();
+    let new_digest = catalogue
+        .index(&new_id)
+        .expect("an activated generation")
+        .find(&plugin(), &version())
+        .expect("the package")
+        .manifest_digest;
+    catalogue
+        .install_with(
+            &new_id,
+            environment(),
+            &plugin(),
+            &version(),
+            new_digest,
+            InstallationGrant::with(granted),
+            None,
+            &mut Change::new(&Owner::confirming()),
+        )
+        .await
+        .expect("the owner's confirmed install from the new root");
+    let replacement = installed(&catalogue).expect("installed");
+    assert_eq!(replacement.enrolment, new_key);
+    assert!(
+        !replacement.enabled,
+        "the old installation's disabled state is copied: the agent needs an enable"
+    );
+    let new_origin = ReleaseOrigin::of(&replacement);
+    let held = [live_release(&installation)];
+    let states = release_states(&catalogue, &held);
+    assert_eq!(states.len(), 2, "the installed release and the held one");
+    assert!(state_of(&states, &new_origin).ends_at_next_boundary);
+    catalogue
+        .set_enabled(environment(), &plugin(), true)
+        .await
+        .expect("the new installation is enabled");
+    let states = release_states(&catalogue, &held);
+    let back = state_of(&states, &new_origin);
+    assert!(!back.ends_at_next_boundary, "the agent is back");
+    for capability in granted {
+        assert!(
+            back.grant_cap.contains(&capability),
+            "{capability} is held again by the owner's confirmed grant"
+        );
+    }
+    let old = state_of(&states, &old_origin);
+    assert!(
+        old.grant_cap.is_empty(),
+        "nothing of the old root is admitted: {old:?}"
+    );
+    assert!(old.ends_at_next_boundary, "its binding ends");
+    assert!(
+        has_record(&catalogue, "tester_left:"),
+        "the old key keeps its tester origin while a worker holds its release"
+    );
+
+    // Once no installation and no release of the old key remains, its record goes.
+    broker.hold(Vec::new());
+    catalogue
+        .set_enabled(environment(), &plugin(), true)
+        .await
+        .expect("the new installation is enabled again");
+    assert!(
+        !has_record(&catalogue, "tester_left:"),
+        "the record of the old key's origin goes with its last release"
+    );
 }
