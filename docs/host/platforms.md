@@ -126,7 +126,11 @@ of that session's service into a scope of its own where the user's service manag
 section, `[Install]` with `WantedBy=default.target`, and asks the user's service manager to enable
 the unit. The unit's text has fixed words only, and the daemon is named by its stable path. The
 unit is written only where no other account can change the program, a folder above it or the folder
-the unit goes into, up to your home folder. The choice is refused for root, before anything is
+the unit goes into, up to your home folder. A folder that your own group can write is refused too:
+systems that give each user a group of their own and a umask of 002 make folders such as
+`~/.local` writable by that group, and `kr` does not read the system's group tables to prove that a
+group has you as its only member. The words name the folder and the command that fixes it,
+`chmod g-w` and the folder. The choice is refused for root, before anything is
 written, and where the host's first start recorded the system's keyring as its key store (a keyring
 opens only while someone is signed in) or recorded nothing yet. The enable makes one link in
 `default.target.wants` beside the unit, which `kr` records in its own file
