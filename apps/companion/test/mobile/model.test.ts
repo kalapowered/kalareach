@@ -59,7 +59,13 @@ import {
   readRecord,
   writeRecord
 } from '../../src/mobile/model/store'
-import { describeAccount, usageFraction } from '../../src/model/account'
+import {
+  describeAccount,
+  describeOutcome,
+  describeUnavailable,
+  signInHelp,
+  usageFraction
+} from '../../src/model/account'
 import { wordingText } from '../../src/model/wording'
 import { detectSurface, minimumTarget, showsBackControl, TOUCH_TARGET } from '../../src/mobile/platform'
 
@@ -783,11 +789,62 @@ describe('recovery after suspension, termination and a network change (KR-ACC-01
 
 describe('the commercial surface on a mobile build (KR-REQ-17.32)', () => {
   it('says plainly that no account is needed for local work', () => {
-    const text = wordingText(describeAccount({ state: 'signed_out', outcome: null }))
-    expect(text).toContain('work exactly as they do with one')
-    expect(wordingText(describeAccount({ state: 'signed_in', email: 'sam@example.com' } as never))).toBe(
+    const text = wordingText(describeAccount({ state: 'signed_out', outcome: null }, 'phone'))
+    expect(text).toContain('work the same without one')
+    expect(wordingText(describeAccount({ state: 'signed_in', email: 'sam@example.com' } as never, 'phone'))).toBe(
       'Signed in as sam@example.com.'
     )
+  })
+
+  it('says phone and computer on the phone, and keeps the desktop panel its own words', () => {
+    const signedOut = { state: 'signed_out', outcome: null } as const
+    expect(wordingText(describeAccount(signedOut, 'phone'))).toBe(
+      'No account on this phone. Your computers, sessions and agents work the same without one.'
+    )
+    expect(wordingText(describeAccount(signedOut, 'computer'))).toBe(
+      'No account on this device. Your hosts, sessions and agents work exactly as they do with one.'
+    )
+    expect(describeOutcome('refused', 'phone')).toBe('Sign-in did not work. Try again.')
+    expect(describeOutcome('refused', 'computer')).toBe('reach.kala.to did not sign this device in.')
+    expect(describeOutcome('signed_out_pending', 'phone')).toBe(
+      'Signed out on this phone. KalaReach will finish signing you out when it can reach its service.'
+    )
+    expect(signInHelp('phone')).toBe('Opens your browser, where you sign in with a passkey or an email code.')
+    expect(signInHelp('computer')).toBe('Opens reach.kala.to, where you use a passkey or an email code.')
+  })
+
+  it('names no web address and no host on the phone in any sentence of the account', () => {
+    const outcomes = [
+      'cancelled',
+      'refused',
+      'unreachable',
+      'could_not_return',
+      'not_for_this_sign_in',
+      'timed_out',
+      'not_kept',
+      'service_refused',
+      'browser_failed',
+      'signed_out',
+      'signed_out_pending',
+      'sign_out_failed'
+    ] as const
+    const views = [
+      { state: 'signed_out', outcome: null },
+      { state: 'browser_open' },
+      { state: 'finishing' },
+      { state: 'signed_in', email: null },
+      { state: 'ended' }
+    ] as const
+    const said = [
+      ...outcomes.map((outcome) => describeOutcome(outcome, 'phone')),
+      ...views.map((view) => wordingText(describeAccount(view as never, 'phone'))),
+      describeUnavailable('no_returning_browser', 'phone'),
+      describeUnavailable('link_handling_off', 'phone'),
+      signInHelp('phone')
+    ]
+    for (const sentence of said) {
+      expect(sentence).not.toMatch(/reach\.kala\.to|\bhosts?\b/)
+    }
   })
 
   it('reads a usage line as a fraction of what is included', () => {

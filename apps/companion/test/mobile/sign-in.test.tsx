@@ -35,20 +35,20 @@ async function openAccount(person: ReturnType<typeof userEvent.setup>): Promise<
 }
 
 describe('signing in hands the ceremony to the system browser (KR-REQ-17.19)', () => {
-  it('asks the backend once, opens no link itself, and says to continue on the website', async () => {
+  it('asks the backend once, opens no link itself, and says to finish in the browser', async () => {
     const person = userEvent.setup()
     const controls = start()
     const account = await openAccount(person)
     const signIn = await within(account).findByRole('button', { name: 'Sign in' })
-    // The sign-in names its site as text, and the page explains nothing else.
-    expect(account).toHaveTextContent('reach.kala.to')
+    // The page names no web address: the browser is the place to finish.
+    expect(account).not.toHaveTextContent('reach.kala.to')
 
     await person.click(signIn)
     expect(controls.account.signIns).toBe(1)
     expect(controls.openedLinks).toEqual([])
     expect(
       await within(account).findByText(
-        'Continue on reach.kala.to. This screen updates when you finish there.'
+        'Finish signing in in your browser. This screen updates when you are done.'
       )
     ).toBeInTheDocument()
     expect(within(account).getByRole('button', { name: 'Cancel' })).toHaveFocus()
@@ -101,7 +101,7 @@ describe('signing in hands the ceremony to the system browser (KR-REQ-17.19)', (
     controls.account.set({ state: 'unavailable', reason: 'link_handling_off' })
     const account = await openAccount(person)
     expect(
-      await within(account).findByText(/Turn on opening supported links for KalaReach/)
+      await within(account).findByText(/Turn on opening links for KalaReach/)
     ).toBeInTheDocument()
     expect(within(account).queryByRole('button', { name: 'Sign in' })).toBeNull()
   })

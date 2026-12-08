@@ -2,7 +2,7 @@
  * The account page: who you are, what you have used, and nothing to buy.
  *
  * Section 17 permits exactly two things on a store build: signing in, and seeing usage. Signing in
- * hands the passkey ceremony to the system browser on reach.kala.to, which this page names as text;
+ * hands the passkey ceremony to the system browser, which this page names in words and never as a link;
  * there is no payment form, no embedded checkout and no control whose purpose is to send a person
  * somewhere to buy something. The page says what the account is and what it has used, and no more.
  */
@@ -130,13 +130,13 @@ export function Account({
           >
             {busy ? (
               <p className="ms-note">
-                <Wording of={describeAccount(view)} />
+                <Wording of={describeAccount(view, 'phone')} />
               </p>
             ) : null}
             {view.state === 'unavailable' ? (
-              <p className="ms-note">{describeUnavailable(view.reason)}</p>
+              <p className="ms-note">{describeUnavailable(view.reason, 'phone')}</p>
             ) : null}
-            {outcome ? <p className="ms-note">{describeOutcome(outcome)}</p> : null}
+            {outcome ? <p className="ms-note">{describeOutcome(outcome, 'phone')}</p> : null}
           </div>
 
           {view.state === 'signed_in' ? (

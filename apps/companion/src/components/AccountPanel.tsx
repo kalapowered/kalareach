@@ -26,11 +26,11 @@ import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 
 import { follow, type HostPort } from '../host/port'
 import { minimumTarget, type Surface } from '../mobile/platform'
 import {
-  SIGN_IN_HELP,
   describeAccount,
   describeOutcome,
   describeUnavailable,
   describeUsage,
+  signInHelp,
   usageFraction,
   type AccountView,
   type ServiceLine,
@@ -212,12 +212,12 @@ export function AccountPanel({
               aria-busy={view.state === 'finishing'}
             >
               <p className="account-lead">
-                <Wording of={describeAccount(view)} />
+                <Wording of={describeAccount(view, 'computer')} />
               </p>
               {view.state === 'unavailable' ? (
-                <p className="account-note">{describeUnavailable(view.reason)}</p>
+                <p className="account-note">{describeUnavailable(view.reason, 'computer')}</p>
               ) : null}
-              {outcome ? <p className="account-note">{describeOutcome(outcome)}</p> : null}
+              {outcome ? <p className="account-note">{describeOutcome(outcome, 'computer')}</p> : null}
             </div>
             {offersSignIn ? (
               <div className="account-actions">
@@ -230,7 +230,7 @@ export function AccountPanel({
                   Sign in
                 </Button>
                 <p className="account-help" id={helpId}>
-                  {SIGN_IN_HELP}
+                  {signInHelp('computer')}
                 </p>
               </div>
             ) : null}
