@@ -204,6 +204,22 @@ impl Db {
     /// Returns [`CatalogueError::StorageUnavailable`] when the database or a file beside it is a
     /// link or not a file, or when it cannot be opened or its tables cannot be created.
     pub(crate) fn open(root: &Path) -> CatalogueResult<Self> {
+        Self::open_reading_through(root, SCHEMA_VERSION)
+    }
+
+    /// Opens the database as a release that reads formats up to `newest` does, so that a case can
+    /// say what a release from before a format was raised does with a store of this build.
+    ///
+    /// # Errors
+    ///
+    /// Returns what [`Db::open`] returns, and [`CatalogueError::StorageUnavailable`] when the
+    /// database records a format above `newest`; the database is left as it was.
+    #[cfg(feature = "testing")]
+    pub fn open_as_an_older_release(root: &Path, newest: i64) -> CatalogueResult<Self> {
+        Self::open_reading_through(root, newest)
+    }
+
+    fn open_reading_through(root: &Path, newest: i64) -> CatalogueResult<Self> {
         let path = canonical(root)?.join(DATABASE_FILE);
         for suffix in ["", "-wal", "-shm", "-journal"] {
             let mut name = path.clone().into_os_string();
@@ -234,11 +250,11 @@ impl Db {
             .connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .map_err(|source| db.failure(&source))?;
-        if !(OLDEST_SCHEMA_VERSION..=SCHEMA_VERSION).contains(&recorded) {
+        if !(OLDEST_SCHEMA_VERSION..=newest).contains(&recorded) {
             return Err(CatalogueError::StorageUnavailable {
                 detail: format!(
                     "{} records format {recorded}, and this build reads formats \
-                     {OLDEST_SCHEMA_VERSION} to {SCHEMA_VERSION}",
+                     {OLDEST_SCHEMA_VERSION} to {newest}",
                     db.path.display()
                 ),
             });
