@@ -443,6 +443,17 @@ const SNAPSHOTS: &[Counted] = &[
         holds: |text| text.contains("mod net_support;"),
     },
     Counted {
+        file: "crates/kr-controller/tests/a_create_that_names_a_shell.rs",
+        places: 1,
+        reason: "its creates come from a paired device, which sends no environment of its own by \
+                 design (the network door takes the host's and refuses a request that carries \
+                 variables), and from the owner's local door to a host whose supervisor refuses \
+                 every launch; the host is the network suite's, whose daemon names no worker \
+                 program, so no worker and no shell starts",
+        removal: "none while the host is the network suite's",
+        holds: |text| text.contains("mod net_support;"),
+    },
+    Counted {
         file: "crates/kr-controller/tests/device_errors.rs",
         places: 1,
         reason: "its creates are answered with refusals by a host the network suite makes, whose \
@@ -502,11 +513,14 @@ const SNAPSHOTS: &[Counted] = &[
     },
     Counted {
         file: "crates/kr-controller/tests/network.rs",
-        places: 1,
-        reason: "the place is a paired device's create, which sends no environment of its own by \
+        places: 2,
+        reason: "each place is a paired device's create, which sends no environment of its own by \
                  design: the session takes the daemon's, which the harness gives it",
         removal: "none while a device's own environment is never a session's",
-        holds: |text| text.contains("..create_params(environment_id, host.tree().root())"),
+        holds: |text| {
+            text.contains("..create_params(environment_id, host.tree().root())")
+                && text.contains("..create_params(host.environment_id, host.tree().root())")
+        },
     },
     Counted {
         file: "crates/kr-controller/tests/plugin_world/mod.rs",
