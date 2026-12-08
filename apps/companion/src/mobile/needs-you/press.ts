@@ -19,7 +19,7 @@ export const CLOSE_KEYBOARD_LINE = 'Close the keyboard to send your answer.'
 export const TURN_UPRIGHT_LINE = 'Turn the phone upright to answer.'
 
 /** The answers of the block that commits: every control that sends something. */
-const ANSWER = '[data-option], [data-testid="question-send"]'
+export const ANSWER = '[data-option], [data-testid="question-send"]'
 
 /** The line that a refused press leaves in the block, and whether the way to the terminal stands beside it. */
 export interface RefusedLine {
@@ -35,7 +35,7 @@ interface Kept {
   readonly signature: string
 }
 
-function answerOf(control: HTMLElement): string {
+export function answerOf(control: HTMLElement): string {
   return control.getAttribute('data-option') ?? control.getAttribute('data-testid') ?? ''
 }
 
@@ -44,7 +44,7 @@ function answerOf(control: HTMLElement): string {
  * answer of the strong pair, both answers of the pair. It asks for nothing more (not the request, not
  * the head).
  */
-function neededBy(control: HTMLElement): HTMLElement[] {
+export function neededBy(control: HTMLElement): HTMLElement[] {
   const needs = [control]
   const sentence = control.closest('.nu-foot')?.querySelector<HTMLElement>('[data-testid="approval-authority"]')
   if (sentence !== null && sentence !== undefined) needs.push(sentence)
@@ -66,7 +66,7 @@ function pressRoom(control: HTMLElement): Frame {
 }
 
 /** The rectangles of what a press needs, to a tenth of a pixel, as text that two reads can be compared by. */
-function signatureOf(needs: readonly HTMLElement[]): string {
+export function signatureOf(needs: readonly HTMLElement[]): string {
   return needs
     .map((each) => {
       const at = frameOfElement(each)
