@@ -81,6 +81,9 @@ pub(super) struct Holding {
     ends_on_inspect: bool,
     /// Whether the worker never answers when it is asked for an approval's record.
     silent_on_inspect: bool,
+    /// Whether the worker is of a release that has no row for the conversation read, and answers it
+    /// as it answers every method it does not serve.
+    older_than_the_conversation_read: bool,
     /// How many connections the daemon has opened to the worker.
     connections: usize,
     /// The answer to `session.screen.preview`; a worker given none answers as one that cannot.
@@ -261,6 +264,14 @@ fn reply(holding: &Mutex<Holding>, session_id: SessionId, frame: ControlFrame) -
                 Some(Method::QuestionRead) => Ok(encoded(&QuestionReadResult {
                     questions: held.questions.values().cloned().collect(),
                 })),
+                // A worker that does not know the method denies it as it denies any method that its
+                // table does not list.
+                Some(Method::AgentConversation) if held.older_than_the_conversation_read => {
+                    Err(ProtocolError::new(
+                        ErrorCode::PermissionDenied,
+                        kr_protocol::local::METHOD_NOT_REACHABLE,
+                    ))
+                }
                 _ => Err(refused()),
             };
             Reply::Frame(response(forwarded.request.request_id, outcome))
@@ -2179,6 +2190,46 @@ async fn an_agent_conversation_read_reaches_the_worker_with_the_devices_scope_an
             Some(device.grant.history.clone())
         )],
         "the read reached the worker with the grant's scope"
+    );
+    world.serving.abort();
+}
+
+/// A worker of an earlier release has no row for the conversation read and denies it as it denies
+/// every method it does not serve. That denial reaches the device as it is, a failure with the
+/// worker's own code and sentence: the daemon asks no other worker, states no capability of its own
+/// for the read and invents no `absent`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_older_workers_denial_of_the_conversation_read_reaches_the_device_as_it_is() {
+    let (world, holding) = world(
+        Holding {
+            older_than_the_conversation_read: true,
+            ..Holding::default()
+        },
+        holds_question_reads(),
+    )
+    .await;
+    let device = scoped_device(&world.controller, 21, 5_000, &[]);
+    let connection = super::RemoteConnection::for_test(&world.controller, device.clone());
+    let answer = connection
+        .read(&device_read(
+            1,
+            Method::AgentConversation,
+            &kr_protocol::agent::AgentConversationParams {
+                session_id: world.session_id,
+            },
+        ))
+        .await;
+    let denial = refused(answer);
+    assert_eq!(denial.code, ErrorCode::PermissionDenied, "{denial:?}");
+    assert_eq!(
+        denial.message,
+        kr_protocol::local::METHOD_NOT_REACHABLE,
+        "the worker's own sentence"
+    );
+    assert_eq!(
+        holding.lock().expect("held").forwarded.len(),
+        1,
+        "the read was forwarded once and answered by the worker alone"
     );
     world.serving.abort();
 }
