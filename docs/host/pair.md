@@ -86,7 +86,9 @@ The ceremony's checks are those of the plain commands, and are not repeated or r
 Standard input and output must be terminals, the controlling terminal must open before an
 invitation is issued, and the run must be outside every KalaReach session. The first owner is
 confirmed only on those terms (see "A host's first owner" in the command line's reference). With no
-terminal the run refuses and names the three plain commands, which run one at a time.
+terminal the run refuses and names the three plain commands, which run one at a time. The plain
+`kr pair status` shows the verification value that the host expects while a device waits. The value
+to compare is the one that the new device shows, read from that device.
 
 The guided form has no `--json`. A script runs the plain commands, each with `--json`.
 

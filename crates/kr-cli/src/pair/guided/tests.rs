@@ -1039,7 +1039,9 @@ fn only_a_committed_pairing_holds_its_result() {
 /// Where the state of an invitation is not known, or an invitation stands, the words send the
 /// person to the command that ends it and to a new pairing, never to a command that shows the
 /// verification value: a value copied from `kr pair status` into `kr pair confirm` approves a device
-/// that nobody looked at.
+/// that nobody looked at. The two refusals before the host is asked, for `--json` and for no
+/// terminal, send the person to the plain commands, which show that value while a device waits: they
+/// are held as they are, so that a later change of them is seen.
 #[tokio::test]
 async fn no_words_of_the_guided_form_send_a_person_to_the_command_that_shows_the_value() {
     let left = InvitationId::new(kr_ipc::new_uuid());
@@ -1101,6 +1103,18 @@ async fn no_words_of_the_guided_form_send_a_person_to_the_command_that_shows_the
         assert!(
             words.contains("kr pair cancel"),
             "{label}: the words name the end: {words}"
+        );
+    }
+    // The refusals before the host is asked name the plain commands, as the plain flow has them.
+    for (label, refusal, code) in [
+        ("--json", json_refusal(), 2),
+        ("no terminal", no_terminal_refusal(), 6),
+    ] {
+        let words = refusal.said().to_string();
+        assert_eq!(refusal.exit_code(), code, "{label}: {words}");
+        assert!(
+            words.contains("kr pair status") && words.contains("kr pair confirm"),
+            "{label}: the words name the plain commands: {words}"
         );
     }
 }
