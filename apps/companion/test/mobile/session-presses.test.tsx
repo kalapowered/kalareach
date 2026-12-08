@@ -421,7 +421,14 @@ describe("the phone's panels behind Send and Attach", () => {
     const { person } = await open()
     const attach = screen.getByRole('button', { name: 'Attach a photo or file' })
     await person.click(attach)
-    await person.upload(filesInput(), new File(['notes'], 'notes.txt', { type: 'text/plain' }))
+    // The picker's return as the page sees it: the input holds the focus while the picker is open,
+    // and its change event carries the file. (The upload helper of the test library moves the
+    // focus onto the input again after the change, which no browser does for an input not drawn.)
+    const input = filesInput()
+    act(() => {
+      input.focus()
+    })
+    fireEvent.change(input, { target: { files: [new File(['notes'], 'notes.txt', { type: 'text/plain' })] } })
     expect(document.activeElement).toBe(attach)
   })
 })
