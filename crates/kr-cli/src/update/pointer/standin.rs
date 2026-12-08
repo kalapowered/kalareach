@@ -1,6 +1,6 @@
 //! A server on a loopback address that stands in for the site that serves the pointer, for the
-//! cases of this crate. It records the path of every request, answers a path with a body or says
-//! nothing at all, and ends with the case that started it.
+//! cases of this crate. It records the path of every request, answers a path with a body, holds a
+//! body until the case lets it go, or says nothing at all, and ends with the case that started it.
 
 use std::io::{Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
@@ -16,6 +16,9 @@ const SILENCE: Duration = Duration::from_secs(12);
 pub(crate) enum Reply {
     /// Answers with this body.
     Body(Vec<u8>),
+    /// Reads the request and answers with this body once the flag is set; where the case ends or
+    /// the silence is over first, says nothing.
+    Held(Arc<AtomicBool>, Vec<u8>),
     /// Reads the request and says nothing, until the case ends or the silence is over.
     Silent,
     /// Answers with a redirect to this address.
@@ -106,6 +109,23 @@ impl Standin {
         replies.push((path.to_owned(), reply));
     }
 
+    /// Holds the answer of `path`, which must be a body, until the returned flag is set.
+    pub(crate) fn hold(&self, path: &str) -> Arc<AtomicBool> {
+        let gate = Arc::new(AtomicBool::new(false));
+        let mut held = false;
+        let mut replies = self.replies.lock().expect("a lock");
+        for (named, reply) in replies.iter_mut() {
+            if named == path
+                && let Reply::Body(body) = reply
+            {
+                *reply = Reply::Held(Arc::clone(&gate), std::mem::take(body));
+                held = true;
+            }
+        }
+        assert!(held, "{path} has no body to hold");
+        gate
+    }
+
     /// Every path the server was asked for.
     pub(crate) fn requests(&self) -> Vec<String> {
         self.asked.lock().expect("a lock").clone()
@@ -125,6 +145,16 @@ impl Drop for Standin {
             }
         }
     }
+}
+
+/// Answers a request with `body`.
+fn send(connection: &mut TcpStream, body: &[u8]) {
+    let _ = write!(
+        connection,
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = connection.write_all(body);
 }
 
 /// Reads one request's first line and answers it.
@@ -159,13 +189,18 @@ fn answer(
         .find(|(named, _)| *named == path)
         .map(|(_, reply)| reply.clone());
     match reply {
-        Some(Reply::Body(body)) => {
-            let _ = write!(
-                connection,
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                body.len()
-            );
-            let _ = connection.write_all(&body);
+        Some(Reply::Body(body)) => send(&mut connection, &body),
+        Some(Reply::Held(gate, body)) => {
+            let started = Instant::now();
+            while !gate.load(Ordering::SeqCst)
+                && !stop.load(Ordering::SeqCst)
+                && started.elapsed() < SILENCE
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if gate.load(Ordering::SeqCst) {
+                send(&mut connection, &body);
+            }
         }
         Some(Reply::Redirect(to)) => {
             let _ = write!(
