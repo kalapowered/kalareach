@@ -155,6 +155,7 @@ import '../session/session.css'
 import { useCameraControl } from '../model/camera'
 import { afterKey, held as holds, NO_LATCH, type Latch } from '../model/accessory'
 import { ask } from '../model/call'
+import { useAgentSignalled } from '../model/needs-you-reader'
 import { describeMode } from '../model/gestures'
 import { putBack, restOn, type Position } from '../model/keyboard'
 import { readHanded } from '../model/handover'
@@ -202,6 +203,12 @@ const INTERRUPT_LABEL = 'Interrupt the turn'
  */
 const DROPPED_WORDS = 'That press did nothing: the button had just changed.'
 
+/**
+ * What the conversation says where the host knows an agent is in the session and no conversation is
+ * read from it: the way on is the terminal, by the tab that is always there.
+ */
+const AGENT_NOT_REACHED_WORDS = 'The phone does not show this agent’s conversation. Open the Terminal tab to see it and answer.'
+
 /** Actions made so far by this window, which keeps two apart even if the random source repeats itself. */
 let actionsMade = 0
 
@@ -240,7 +247,7 @@ export function MobileSession({
   surface,
   lifecycle,
   connected,
-  initialPane = 'semantic',
+  initialPane,
   onOpenKept,
   onBack
 }: {
@@ -249,7 +256,11 @@ export function MobileSession({
   readonly grantId?: string | null
   readonly surface: Surface
   readonly lifecycle: Lifecycle
-  /** The pane the screen opens on: the conversation, unless the route into it names another. */
+  /**
+   * The pane the screen opens on where the route into it names one. Where it names none, the
+   * conversation opens if the session's agent is bound when the screen is first drawn, and the
+   * terminal opens if it is not.
+   */
   readonly initialPane?: Pane
   /** Opens the list of kept drafts, where the shell has one. */
   readonly onOpenKept?: () => void
@@ -264,10 +275,17 @@ export function MobileSession({
   const { drafts: composers, status: draftsStatus, problem: draftsProblem } = shown
   const channelShelf = useChannelMessages()
   const keptEntryLine = keptEntry(shown, channelShelf, useWaitingHolds(channelShelf.holds))
-  const [pane, setPane] = useState<Pane>(initialPane)
   // The session's agent, read from its own worker while this screen is open, into the session's
   // own store: nothing of another session is ever shown under this one.
   const { state: session } = useSession(sessionId)
+  // The pane is chosen once, at the first drawing, and only the person changes it after that: a route
+  // that names a pane keeps it; otherwise the conversation opens where the agent's conversation is
+  // already read, and the terminal, which works for every session, where it is not or not yet.
+  const [pane, setPane] = useState<Pane>(
+    () => initialPane ?? (session.agent.binding === null ? 'terminal' : 'semantic')
+  )
+  // Whether the host's own signals say that an agent is in this session.
+  const agentSignalled = useAgentSignalled(sessionId)
   // The host opens the session for this screen, under the share it names or the pairing, and says
   // what it allows. Everything this screen asks about the session carries the opening's token.
   const { record: opened, retry } = useSessionOpening(sessionId, grantId)
@@ -526,12 +544,13 @@ export function MobileSession({
       instance: composerInstance(session.agent.instances, liveInstance),
       binding: liveBinding,
       capabilities,
-      rights: rights === null ? null : new Set(rights)
+      rights: rights === null ? null : new Set(rights),
+      signalled: agentSignalled
     })
     if (!over) return asked
     const closed = { offered: false, reason: 'Nothing more can be sent to this session from here.' }
     return { ...asked, submit: closed, queue: closed, steer: closed, interrupt: closed }
-  }, [over, session.agent.instances, liveInstance, liveBinding, capabilities, rights])
+  }, [over, session.agent.instances, liveInstance, liveBinding, capabilities, rights, agentSignalled])
   const submitOffer = offers.submit
   // The commands the draft asks for while it starts with a slash.
   const offeredCommands = useMemo(() => slashCommandsFor(commands, draft.text), [commands, draft.text])
@@ -1732,7 +1751,9 @@ export function MobileSession({
                 // empty: the view says which it knows.
                 <p className="m-empty">
                   {read
-                    ? 'Nothing in this conversation yet.'
+                    ? liveBinding === null && agentSignalled
+                      ? AGENT_NOT_REACHED_WORDS
+                      : 'Nothing in this conversation yet.'
                     : over
                       ? 'None of this conversation was read.'
                       : 'Reading the conversation…'}

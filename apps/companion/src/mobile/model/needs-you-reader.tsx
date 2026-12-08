@@ -22,7 +22,7 @@ import {
   type ReactNode
 } from 'react'
 
-import type { AttentionReadResult } from '@kalareach/protocol'
+import type { ApplicationState, AttentionReadResult } from '@kalareach/protocol'
 
 import { readOnCadence } from '../../app/cadence'
 import { useApp } from '../../app/state'
@@ -54,6 +54,16 @@ const NO_NUMBERS: ReadonlyMap<string, string> = new Map()
 /** No session is known to be busy. */
 const NO_WORKING: readonly WorkingSession[] = []
 
+/** The states that an agent's own signals set: an agent is in the session and busy or waiting. */
+const AGENT_STATES: ReadonlySet<ApplicationState | null> = new Set<ApplicationState | null>([
+  'agent_busy',
+  'awaiting_input',
+  'awaiting_approval'
+])
+
+/** No session is known to hold an agent. */
+const NO_SIGNALLED: ReadonlySet<string> = new Set()
+
 /** What the host in use said of its inbox, and when this device read it. */
 export interface HeldInbox {
   readonly key: ReadKey
@@ -69,6 +79,8 @@ export interface NeedsYouRead {
   readonly numbered: ReadonlyMap<string, string>
   /** The sessions of the host in use that an agent is busy in. */
   readonly working: readonly WorkingSession[]
+  /** The live sessions of the host in use that an agent is in, busy or waiting, by identifier. */
+  readonly signalled: ReadonlySet<string>
   /** Why the host in use could not be read, or null. */
   readonly error: string | null
   /** This device's clock as of the last read. */
@@ -100,6 +112,8 @@ function useRead(): NeedsYouRead {
     readonly named: ReadonlyMap<string, string>
     /** The sessions whose summary says that an agent is busy. */
     readonly working: readonly WorkingSession[]
+    /** The live sessions whose summary says that an agent is in them, busy or waiting. */
+    readonly signalled: ReadonlySet<string>
   } | null>(null)
   const [nowMs, setNowMs] = useState(() => Date.now())
   const { latest, hosts, contacts, again: seeOthersAgain } = useReadOtherHosts()
@@ -157,7 +171,11 @@ function useRead(): NeedsYouRead {
             return true
           }
           const busy: WorkingSession[] = []
+          const signalled = new Set<string>()
           for (const session of answer.value.sessions) {
+            if (session.state === 'live' && AGENT_STATES.has(session.application_state)) {
+              signalled.add(session.session_id)
+            }
             // "Working" is told only where the host's own summary says an agent is busy.
             if (session.application_state === 'agent_busy' && session.state !== 'closed') {
               busy.push({
@@ -170,7 +188,8 @@ function useRead(): NeedsYouRead {
           setNumbers({
             key: answer.key,
             named: new Map(answer.value.sessions.map((session) => [session.session_id, session.display_number])),
-            working: busy
+            working: busy,
+            signalled
           })
           return false
         },
@@ -234,6 +253,8 @@ function useRead(): NeedsYouRead {
     numbers !== null && latest !== null && holdsFor(numbers.key, latest) ? numbers.named : NO_NUMBERS
   const working: readonly WorkingSession[] =
     numbers !== null && latest !== null && holdsFor(numbers.key, latest) ? numbers.working : NO_WORKING
+  const signalled: ReadonlySet<string> =
+    numbers !== null && latest !== null && holdsFor(numbers.key, latest) ? numbers.signalled : NO_SIGNALLED
 
   const actionable = useMemo(() => {
     let total = here === null ? 0 : count(here.result).actionable
@@ -244,8 +265,8 @@ function useRead(): NeedsYouRead {
   }, [here, hosts])
 
   return useMemo(
-    () => ({ here, numbered, working, error, nowMs, tick, others, again, actionable }),
-    [here, numbered, working, error, nowMs, tick, others, again, actionable]
+    () => ({ here, numbered, working, signalled, error, nowMs, tick, others, again, actionable }),
+    [here, numbered, working, signalled, error, nowMs, tick, others, again, actionable]
   )
 }
 
@@ -267,6 +288,14 @@ export function useNeedsYouRead(): NeedsYouRead {
   const read = useContext(Reader)
   if (read === null) throw new Error('what waits is read above this screen: a NeedsYouReader is missing')
   return read
+}
+
+/**
+ * Whether the host in use says, from its agents' own signals, that an agent is in this session. False
+ * while that is not read, and where no reader stands above the screen.
+ */
+export function useAgentSignalled(sessionId: string): boolean {
+  return useContext(Reader)?.signalled.has(sessionId) ?? false
 }
 
 /**

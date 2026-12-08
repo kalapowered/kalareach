@@ -798,6 +798,12 @@ export interface FakeHostControls {
    */
   addSessions(count: number): void
   /**
+   * Adds one session to the host's list in which an agent works, as its own signals say, while no
+   * agent is bound to it: the listing says `agent_busy`, and the session's worker holds no agent.
+   * Answers the session's identifier.
+   */
+  addWorkingSession(): string
+  /**
    * Reaches the host as a paired device does: every read answers as before, and the host refuses
    * the two writes of description setup, which only its own socket may make.
    */
@@ -4399,6 +4405,22 @@ export function fakeHost(
         created.push(summary)
         records.startShell(summary.session_id)
       }
+    },
+    addWorkingSession() {
+      const first = sessions().sessions[0]
+      const summary = createdSession(
+        {
+          cwd: `/Users/rs/work/project-${String(created.length + 1)}`,
+          shell_mode: 'managed',
+          environment_id: first?.environment_id,
+          worker_profile: first?.worker_profile
+        } as unknown as SessionCreateParams,
+        created.length,
+        stockShell
+      )
+      created.push({ ...summary, application: 'Claude Code', application_state: 'agent_busy' })
+      records.startShell(summary.session_id)
+      return summary.session_id
     },
     reachAsPairedDevice() {
       pairedDevice = true

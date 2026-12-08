@@ -2,25 +2,41 @@
  * The pane a phone's session screen opens on (KR-REQ-12.25).
  *
  * A route into a session can name the pane, so an approval that is answered in the terminal opens
- * the session there; a route that names none opens the conversation.
+ * the session there. A route that names none opens the terminal, which works for every session,
+ * unless the session's agent is bound when the screen is first drawn. The pane never moves by
+ * itself after that first drawing: what the host says of the session later changes the words of the
+ * conversation, not the pane.
  */
 
-import { describe, expect, it } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { afterEach, describe, expect, it } from 'vitest'
+import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 
-import { AppProvider } from '../../src/app/state'
+import { AppProvider, useSession } from '../../src/app/state'
 import { fakeHost } from '../../src/host/fake'
+import type { HostPort } from '../../src/host/port'
+import { MobileApp } from '../../src/mobile/MobileApp'
 import { MobileSession } from '../../src/mobile/views/MobileSession'
 import { useLifecycle } from '../../src/mobile/useLifecycle'
 import type { ReactNode } from 'react'
 
 const SESSION_MAIN = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 
-function OnSession({ initialPane }: { readonly initialPane?: 'semantic' | 'terminal' }): ReactNode {
+afterEach(() => {
+  cleanup()
+})
+
+function OnSession({
+  initialPane,
+  sessionId = SESSION_MAIN
+}: {
+  readonly initialPane?: 'semantic' | 'terminal'
+  readonly sessionId?: string
+}): ReactNode {
   const lifecycle = useLifecycle(null)
   return (
     <MobileSession
-      sessionId={SESSION_MAIN}
+      sessionId={sessionId}
       surface="ios"
       lifecycle={lifecycle}
       connected={true}
@@ -28,6 +44,26 @@ function OnSession({ initialPane }: { readonly initialPane?: 'semantic' | 'termi
       onBack={() => undefined}
     />
   )
+}
+
+/** Says whether the session's conversation has been read into the window yet. */
+function Read({ sessionId }: { readonly sessionId: string }): ReactNode {
+  const { state } = useSession(sessionId)
+  return <p data-testid="read">{state.agent.binding === null ? 'unread' : 'read'}</p>
+}
+
+/** The phone, opened on one session as a notification about it opens it: no pane is named. */
+function openFromAddress(port: HostPort, sessionId: string): void {
+  window.history.replaceState(null, '', `/?session=${sessionId}`)
+  try {
+    render(
+      <AppProvider port={port}>
+        <MobileApp surface="ios" storage={null} />
+      </AppProvider>
+    )
+  } finally {
+    window.history.replaceState(null, '', '/')
+  }
 }
 
 const paneShown = () => document.querySelector('[data-pane]')?.getAttribute('data-pane') ?? null
@@ -45,14 +81,126 @@ describe('the pane the phone session screen opens on', () => {
     })
   })
 
-  it('opens_on_the_conversation_when_the_route_names_none', async () => {
+  it('keeps_the_conversation_when_the_route_names_it_and_no_agent_is_bound', async () => {
     const { port } = fakeHost()
     render(
       <AppProvider port={port}>
-        <OnSession />
+        <OnSession initialPane="semantic" />
       </AppProvider>
     )
     await screen.findByTestId('mobile-conversation')
     expect(paneShown()).toBe('semantic')
+  })
+
+  it('changes_nothing_when_the_tab_of_the_pane_already_shown_is_tapped', async () => {
+    const person = userEvent.setup()
+    const { port } = fakeHost()
+    render(
+      <AppProvider port={port}>
+        <OnSession initialPane="semantic" />
+      </AppProvider>
+    )
+    await screen.findByTestId('mobile-conversation')
+    await person.click(screen.getByRole('tab', { name: 'Conversation' }))
+    expect(paneShown()).toBe('semantic')
+    expect(screen.getByTestId('mobile-conversation')).toBeInTheDocument()
+    await person.click(screen.getByRole('tab', { name: 'Terminal' }))
+    await waitFor(() => {
+      expect(paneShown()).toBe('terminal')
+    })
+    await person.click(screen.getByRole('tab', { name: 'Terminal' }))
+    expect(paneShown()).toBe('terminal')
+    expect(screen.queryByTestId('mobile-conversation')).toBeNull()
+  })
+
+  it('opens_on_the_terminal_when_the_route_names_none_and_no_agent_is_bound', async () => {
+    const { port } = fakeHost()
+    render(
+      <AppProvider port={port}>
+        <Read sessionId={SESSION_MAIN} />
+        <OnSession />
+      </AppProvider>
+    )
+    await waitFor(() => {
+      expect(paneShown()).toBe('terminal')
+    })
+    expect(screen.queryByTestId('mobile-conversation')).toBeNull()
+  })
+
+  it('opens_on_the_conversation_when_the_route_names_none_and_the_agent_is_bound_at_the_first_drawing', async () => {
+    const { port } = fakeHost()
+    const visit = (stage: 'first' | 'away' | 'again'): ReactNode => (
+      <AppProvider port={port}>
+        <Read sessionId={SESSION_MAIN} />
+        {stage === 'away' ? null : <OnSession key={stage} />}
+      </AppProvider>
+    )
+    const { rerender } = render(visit('first'))
+    // The first visit reads the agent after it is drawn: the binding arrives later, and the pane,
+    // which the first drawing chose, does not move for it.
+    await waitFor(() => {
+      expect(screen.getByTestId('read')).toHaveTextContent('read')
+    })
+    expect(paneShown()).toBe('terminal')
+    // The person comes back to the session: the window holds the binding now.
+    rerender(visit('away'))
+    rerender(visit('again'))
+    await screen.findByTestId('mobile-conversation')
+    expect(paneShown()).toBe('semantic')
+  })
+
+  it('keeps_a_pane_the_route_names_when_the_agent_is_bound_at_the_first_drawing', async () => {
+    const { port } = fakeHost()
+    const visit = (stage: 'first' | 'away' | 'again'): ReactNode => (
+      <AppProvider port={port}>
+        <Read sessionId={SESSION_MAIN} />
+        {stage === 'away' ? null : <OnSession key={stage} initialPane={stage === 'again' ? 'terminal' : undefined} />}
+      </AppProvider>
+    )
+    const { rerender } = render(visit('first'))
+    await waitFor(() => {
+      expect(screen.getByTestId('read')).toHaveTextContent('read')
+    })
+    rerender(visit('away'))
+    rerender(visit('again'))
+    await waitFor(() => {
+      expect(paneShown()).toBe('terminal')
+    })
+  })
+})
+
+describe('the words of a session with no agent bound, opened from an address', () => {
+  const REASON = 'Messages from the phone do not reach this agent. Use the Terminal tab.'
+  const PANE =
+    'The phone does not show this agent’s conversation. Open the Terminal tab to see it and answer.'
+
+  it('says_that_the_phone_does_not_reach_an_agent_the_host_knows_is_working', async () => {
+    const person = userEvent.setup()
+    const { port, controls } = fakeHost()
+    openFromAddress(port, controls.addWorkingSession())
+    await waitFor(() => {
+      expect(paneShown()).toBe('terminal')
+    })
+    await person.click(screen.getByRole('tab', { name: 'Conversation' }))
+    expect(await screen.findByText(PANE)).toBeInTheDocument()
+    expect(screen.getByText(REASON)).toBeInTheDocument()
+    // The pane stays where the person put it: nothing the host says later moves it.
+    expect(paneShown()).toBe('semantic')
+  })
+
+  it('keeps_the_sentences_for_a_session_in_which_no_agent_is_known', async () => {
+    const person = userEvent.setup()
+    const { port, controls } = fakeHost()
+    controls.addSessions(1)
+    const listed = await port.sessionList({ environment_id: null, include_closed: false })
+    const shell = listed.sessions.at(-1)?.session_id ?? ''
+    openFromAddress(port, shell)
+    await waitFor(() => {
+      expect(paneShown()).toBe('terminal')
+    })
+    await person.click(screen.getByRole('tab', { name: 'Conversation' }))
+    expect(await screen.findByText('Nothing in this conversation yet.')).toBeInTheDocument()
+    expect(screen.getByText('No agent is running in this session.')).toBeInTheDocument()
+    expect(screen.queryByText(REASON)).toBeNull()
   })
 })
