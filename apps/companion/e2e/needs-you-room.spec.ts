@@ -6,11 +6,12 @@
  * was given, and the line.
  */
 
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page } from '@playwright/test'
 
 import { PRESENTATION_DEADLINE } from './bounds'
 import { nameTheRequest } from './named-request'
 import { defineSeenRoom, type SeenRoom } from './seen-room'
+import { press } from './tap'
 
 const APPROVAL = 'attention.pending_approval'
 const QUESTION = 'attention.pending_input'
@@ -20,6 +21,9 @@ const LARGEST = 53 / 17
 
 /** How long a press is left to stand still before it comes: the settle time, with room to spare. */
 const AFTER_THE_TIME = 700
+
+/** How long a press is held where the case is about the hold itself: a quarter of a second. */
+const HELD = 250
 
 /** The ratio the system gives the page, set before it loads, as a phone that already had it opens it. */
 async function withSystemTextScale(page: Page, ratio: number): Promise<void> {
@@ -129,22 +133,8 @@ const sent = (page: Page) =>
 
 const whole = (page: Page) => page.evaluate(() => (window as unknown as RoomHelpers).whole())
 
-/**
- * Presses the allowing answer: with a pointer at its centre where the element at that point is the answer,
- * else as an activation with no pointer (what an assistive technology does for an answer out of view).
- */
-async function pressAllow(page: Page): Promise<void> {
-  const allow = page.locator('.approval-pair [data-option]').last()
-  const point = await allow.evaluate((element) => {
-    const at = element.getBoundingClientRect()
-    const x = at.left + at.width / 2
-    const y = at.top + at.height / 2
-    const found = document.elementFromPoint(x, y)
-    return { x, y, lands: found !== null && element.contains(found) }
-  })
-  if (point.lands) await page.mouse.click(point.x, point.y)
-  else await allow.evaluate((element) => (element as HTMLElement).click())
-}
+/** Presses the allowing answer of the pair. */
+const pressAllow = (page: Page) => press(page, page.locator('.approval-pair [data-option]').last())
 
 const refusedLine = (page: Page) => page.getByTestId('needs-you-refused')
 
@@ -283,7 +273,7 @@ for (const size of [
       }, 200)
       await page.waitForTimeout(AFTER_THE_TIME)
       const before = await whole(page)
-      await page.getByTestId('question-send').evaluate((element) => (element as HTMLElement).click())
+      await press(page, page.getByTestId('question-send'))
       if (before.send) {
         await expect(refusedLine(page), 'a press with the answer whole is not refused').toHaveCount(0)
         return
@@ -353,18 +343,109 @@ test('a press that begins on a whole set and ends after the set was cut sends no
   expect(await sent(page), 'nothing was sent').toBe(0)
 })
 
-test('a press that is held for the length of a tap sends the pressed answer once', async ({ page }) => {
-  await openSheet(page, { width: 390, height: 844 }, APPROVAL)
-  await recordAnswers(page)
-  await page.waitForTimeout(AFTER_THE_TIME)
-  const at = await page.locator('.approval-pair [data-option]').last().boundingBox()
-  if (at === null) throw new Error('the allowing answer has no box')
+/** Holds the pointer down on an answer's centre for `HELD`, and runs `between` while it is down. */
+async function holdOn(page: Page, answer: Locator, between?: () => Promise<void>): Promise<void> {
+  const at = await answer.boundingBox()
+  if (at === null) throw new Error('the answer has no box')
   await page.mouse.move(at.x + at.width / 2, at.y + at.height / 2)
   await page.mouse.down()
   // The control takes its pressed look while the finger rests on it: that look is no movement of the answer.
-  await page.waitForTimeout(250)
+  await page.waitForTimeout(HELD / 2)
+  if (between !== undefined) await between()
+  await page.waitForTimeout(HELD / 2)
   await page.mouse.up()
+}
+
+/** An approval at 390 by 844 and a text scale, its allowing answer held for a quarter of a second. */
+async function holdTheAllowingAnswer(page: Page, scale: number): Promise<void> {
+  await withSystemTextScale(page, scale)
+  await openSheet(page, { width: 390, height: 844 }, APPROVAL)
+  await recordAnswers(page)
+  await page.waitForTimeout(AFTER_THE_TIME)
+  await holdOn(page, page.locator('.approval-pair [data-option]').last())
   await expect.poll(() => sent(page), { message: 'a press held for a tap sends the pressed answer once' }).toBe(1)
+}
+
+test('a press that is held for a quarter of a second at text 100% sends the pressed answer once', async ({ page }) => {
+  await holdTheAllowingAnswer(page, 1)
+})
+
+test('a press that is held for a quarter of a second at text 200% sends the pressed answer once', async ({ page }) => {
+  await holdTheAllowingAnswer(page, 2)
+})
+
+test('a press on Send answer that is held for a quarter of a second sends the answer once', async ({ page }) => {
+  await openSheet(page, { width: 390, height: 844 }, QUESTION)
+  await page.getByTestId('question').first().getByRole('radio').first().check()
+  await page.waitForTimeout(AFTER_THE_TIME)
+  await holdOn(page, page.getByTestId('question-send'))
+  await expect
+    .poll(() => page.evaluate(() => window.krTestHost?.questions.sent.length ?? 0), {
+      message: 'a press on Send answer held for a tap sends the answer once'
+    })
+    .toBe(1)
+})
+
+// Only the control's own pressed scale is taken out of its rectangle. An answer that the layout moves or
+// resizes while it is pressed, by as little as the pressed scale itself changes it, is still seen, and the
+// press that was under way is refused. The answer is about 54 pixels high, so the scale takes about 1.6 off
+// its height: the layout changes it by that much.
+/**
+ * Holds the allowing answer of a paired approval and, while it is held, runs `change` on its element in
+ * the page: the function stands alone, since the page runs it without this file's names.
+ */
+async function holdWhile(page: Page, change: (element: Element) => void): Promise<void> {
+  await openSheet(page, { width: 390, height: 844 }, APPROVAL)
+  await recordAnswers(page)
+  await page.waitForTimeout(AFTER_THE_TIME)
+  const allow = page.locator('.approval-pair [data-option]').last()
+  await holdOn(page, allow, () => allow.evaluate(change))
+}
+
+test('an answer that the layout moves by as little as its pressed scale changes it, while it is held: the press sends nothing and the line says so', async ({
+  page
+}) => {
+  await holdWhile(page, (element) => {
+    const { style } = element as HTMLElement
+    style.position = 'relative'
+    style.top = `${String(element.getBoundingClientRect().height * 0.03)}px`
+  })
+  await expect(refusedLine(page), 'the refused press says so').toBeVisible()
+  expect(await sent(page), 'nothing was sent').toBe(0)
+})
+
+test('an answer that the layout grows by as little as its pressed scale changes it, while it is held: the press sends nothing and the line says so', async ({
+  page
+}) => {
+  await holdWhile(page, (element) => {
+    const { style } = element as HTMLElement
+    const height = element.getBoundingClientRect().height
+    style.minHeight = `${String(height / 0.97 + height * 0.03)}px`
+  })
+  await expect(refusedLine(page), 'the refused press says so').toBeVisible()
+  expect(await sent(page), 'nothing was sent').toBe(0)
+})
+
+// The comparison of two readings of an answer's rectangles has a tolerance of a quarter of a pixel
+// (`SAME_PLACE`): a shift of a tenth of a pixel under a held press is reading noise, and the press sends
+// one; a shift of a pixel is a movement, and the press sends nothing.
+test('an answer that is shifted by a tenth of a pixel while it is held: the press sends one', async ({ page }) => {
+  await holdWhile(page, (element) => {
+    const { style } = element as HTMLElement
+    style.position = 'relative'
+    style.top = '0.1px'
+  })
+  await expect.poll(() => sent(page), { message: 'a shift under the tolerance is no movement, and the press sends one' }).toBe(1)
+})
+
+test('an answer that is shifted by a pixel while it is held: the press sends nothing and the line says so', async ({ page }) => {
+  await holdWhile(page, (element) => {
+    const { style } = element as HTMLElement
+    style.position = 'relative'
+    style.top = '1px'
+  })
+  await expect(refusedLine(page), 'the refused press says so').toBeVisible()
+  expect(await sent(page), 'nothing was sent').toBe(0)
 })
 
 test('a press that begins on a cut set and ends after the set is whole again sends nothing', async ({ page }) => {
@@ -433,7 +514,7 @@ for (const part of ['sentence', 'allow', 'refuse'] as const) {
     await recordAnswers(page)
     await page.waitForTimeout(AFTER_THE_TIME)
     await cutOut(page, part, 0.5)
-    await page.locator('.approval-pair [data-option]').last().evaluate((element) => (element as HTMLElement).click())
+    await pressAllow(page)
     await expect.poll(() => sent(page), { message: 'a part within the tolerance is whole, and the press sends one' }).toBe(1)
   })
 }

@@ -14,6 +14,7 @@ import { expect, test, type Page } from '@playwright/test'
 import { PRESENTATION_DEADLINE } from './bounds'
 import { moveTheRequestOutOfTheTable, nameTheRequest } from './named-request'
 import { defineSeenRoom, type SeenRoom } from './seen-room'
+import { press } from './tap'
 
 const APPROVAL = 'attention.pending_approval'
 const QUESTION = 'attention.pending_input'
@@ -104,9 +105,8 @@ const comesToRest = (page: Page) =>
       })
   )
 
-/** Presses the allowing answer as an activation with no pointer (what an assistive technology does). */
-const pressAllow = (page: Page) =>
-  page.locator('.approval-pair [data-option]').last().evaluate((element) => (element as HTMLElement).click())
+/** Presses the allowing answer of the pair, held for the length of a tap. */
+const pressAllow = (page: Page) => press(page, page.locator('.approval-pair [data-option]').last())
 
 /** What the press at `INSIDE` and the press at `AFTER` do, asserted last: nothing, then exactly one. */
 async function pressInsideThenAfter(page: Page): Promise<void> {
@@ -232,11 +232,11 @@ test('a keyboard of another height under a question: a press on Send answer insi
   await page.waitForTimeout(AFTER)
   await setKeyboard(260)
   await page.waitForTimeout(INSIDE)
-  await page.getByTestId('question-send').evaluate((element) => (element as HTMLElement).click())
+  await press(page, page.getByTestId('question-send'))
   await expect(refusedLine(page), 'the press inside the time says why nothing was sent').toBeVisible()
   expect(await sentQuestions(page), 'the press inside the time sent nothing').toBe(0)
   await page.waitForTimeout(AFTER)
-  await page.getByTestId('question-send').evaluate((element) => (element as HTMLElement).click())
+  await press(page, page.getByTestId('question-send'))
   await expect.poll(() => sentQuestions(page), { message: 'the press after the time sends the answer once' }).toBe(1)
 })
 
@@ -369,10 +369,10 @@ test('a new shape of the same request: a press inside the time sends nothing, an
   await expect(page.locator('.approval-pair'), 'the same answers now stand all alike').toHaveCount(0)
   const first = page.locator('[data-option="accept"]')
   await page.waitForTimeout(INSIDE)
-  await first.evaluate((element) => (element as HTMLElement).click())
+  await press(page, first)
   await expect(refusedLine(page), 'the press inside the time says why nothing was sent').toContainText(MOVED)
   expect(await sent(page), 'the press inside the time sent nothing').toBe(0)
   await page.waitForTimeout(AFTER)
-  await first.evaluate((element) => (element as HTMLElement).click())
+  await press(page, first)
   await expect.poll(() => sent(page), { message: 'the press after the time sends the pressed answer once' }).toBe(1)
 })
