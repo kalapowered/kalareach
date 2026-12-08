@@ -9,6 +9,7 @@
 import type { ReactNode } from 'react'
 
 import { App } from '../App'
+import { PhoneBoundary } from './components/PhoneBoundary'
 import { FirstRun } from './first-run/FirstRun'
 import { PHONE_SHOWS } from './hidden-features'
 import { MobileApp, type MobileBuild } from './MobileApp'
@@ -49,5 +50,6 @@ export function Shell({
   // with it false both addresses open what the entry opens with no such word. They also stand behind
   // the first launch like the application: with no host paired there is nothing to talk to.
   const app = PHONE_SHOWS.voice && isVoice ? <VoiceRoute surface={surface} /> : <MobileApp surface={surface} build={build} />
-  return firstRun ? <FirstRun surface={surface}>{app}</FirstRun> : app
+  // Last, around all of it: what the bars themselves throw is caught here and not by the screen's own.
+  return <PhoneBoundary form="app">{firstRun ? <FirstRun surface={surface}>{app}</FirstRun> : app}</PhoneBoundary>
 }

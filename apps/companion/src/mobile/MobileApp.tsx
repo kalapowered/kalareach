@@ -28,6 +28,7 @@ import {
   TopBar,
   type Destination
 } from './components/chrome'
+import { PhoneBoundary } from './components/PhoneBoundary'
 import { Account } from './views/Account'
 import { Inbox } from './views/Inbox'
 import { MobileHosts, MobileSessions } from './views/Places'
@@ -284,6 +285,15 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
             : place.tab === 'hosts'
               ? 'Computers'
               : 'Account'
+  // Which screen is drawn in the main region. The settings are a sheet over it and do not change
+  // it; a move to another screen does, and clears what the boundary around the screen showed.
+  const shownKey = inSession
+    ? `session:${place.sessionId ?? ''}`
+    : inVoice
+      ? 'voice'
+      : inDrafts
+        ? 'drafts'
+        : place.tab
 
   const setSettings = useCallback((open: boolean) => {
     setPlace((current) => ({ ...current, settings: open }))
@@ -391,44 +401,46 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
       />
 
       <main className="m-main" id="main" tabIndex={-1}>
-        {place.tab === 'attention' ? (
-          <Inbox surface={resolved} onOpenSession={openSession} onOpenTerminal={openTerminal} />
-        ) : null}
-        {place.tab === 'sessions' && !inSession && !inVoice && !inDrafts ? (
-          <MobileSessions
-            surface={resolved}
-            onOpen={openSession}
-            onOpenVoice={connection?.connected === true ? openVoice : undefined}
-            onOpenDrafts={openDrafts}
-            onOpenComputers={openComputers}
-            connected={connection?.connected ?? null}
-            environmentId={connection?.environmentId ?? null}
-          />
-        ) : null}
-        {inVoice ? <VoiceRoute surface={resolved} embedded /> : null}
-        {inDrafts ? <KeptDrafts phone /> : null}
-        {inSession && place.sessionId ? (
-          <MobileSession
-            sessionId={place.sessionId}
-            grantId={place.grantId ?? null}
-            initialPane={place.pane}
-            surface={resolved}
-            lifecycle={lifecycle}
-            connected={connection?.connected ?? null}
-            onOpenKept={openDrafts}
-            onBack={() => {
-              setPlace({ tab: 'sessions' })
-            }}
-          />
-        ) : null}
-        {place.tab === 'hosts' ? (
-          <MobileHosts
-            surface={resolved}
-            connected={connection?.connected ?? null}
-            environmentId={connection?.environmentId ?? null}
-          />
-        ) : null}
-        {place.tab === 'account' ? <Account surface={resolved} channel={build.channel} /> : null}
+        <PhoneBoundary form="place" placeKey={shownKey}>
+          {place.tab === 'attention' ? (
+            <Inbox surface={resolved} onOpenSession={openSession} onOpenTerminal={openTerminal} />
+          ) : null}
+          {place.tab === 'sessions' && !inSession && !inVoice && !inDrafts ? (
+            <MobileSessions
+              surface={resolved}
+              onOpen={openSession}
+              onOpenVoice={connection?.connected === true ? openVoice : undefined}
+              onOpenDrafts={openDrafts}
+              onOpenComputers={openComputers}
+              connected={connection?.connected ?? null}
+              environmentId={connection?.environmentId ?? null}
+            />
+          ) : null}
+          {inVoice ? <VoiceRoute surface={resolved} embedded /> : null}
+          {inDrafts ? <KeptDrafts phone /> : null}
+          {inSession && place.sessionId ? (
+            <MobileSession
+              sessionId={place.sessionId}
+              grantId={place.grantId ?? null}
+              initialPane={place.pane}
+              surface={resolved}
+              lifecycle={lifecycle}
+              connected={connection?.connected ?? null}
+              onOpenKept={openDrafts}
+              onBack={() => {
+                setPlace({ tab: 'sessions' })
+              }}
+            />
+          ) : null}
+          {place.tab === 'hosts' ? (
+            <MobileHosts
+              surface={resolved}
+              connected={connection?.connected ?? null}
+              environmentId={connection?.environmentId ?? null}
+            />
+          ) : null}
+          {place.tab === 'account' ? <Account surface={resolved} channel={build.channel} /> : null}
+        </PhoneBoundary>
       </main>
 
       <TabBar
