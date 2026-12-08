@@ -305,10 +305,12 @@ for (const surface of ['ios', 'android'] as const) {
 
 // The words about the camera arrive in a region a screen reader watches. With nothing to say, the
 // region takes no room and stays in the accessibility tree, so the first words that arrive are heard.
+// The region is drawn with the choices of where a file comes from, in the sheet that the attach control opens.
 for (const surface of ['ios', 'android'] as const) {
   test(`keeps the camera's status region in the accessibility tree while it is empty, on ${surface}`, async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 })
     await page.goto(`/harness.html?surface=${surface}&session=8a7b6c50-22bb-4c3d-8e4f-000000000101`)
+    await page.getByRole('button', { name: 'Attach a photo or file' }).click()
     const region = page.getByTestId('camera-notice')
     await expect(region).toBeEmpty()
     await expect(page.getByRole('status').and(region), 'the empty region is one a screen reader finds').toHaveCount(1)
