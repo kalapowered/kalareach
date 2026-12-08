@@ -15,6 +15,17 @@ export interface Frame {
 /** How far a rectangle may lie outside the room and still be whole, in pixels: what rounding leaves. */
 export const TOLERANCE = 1
 
+/**
+ * How far an edge may differ between two readings of the same rectangle and still be the same place, in
+ * pixels. A reading of an unmoved rectangle is not exact: edges come as single-precision numbers, and the
+ * division of a control's own scale (see `frameOfElement`) works from a transform that the page prints to
+ * six digits; together they stay far under a hundredth of a pixel. A quarter of a pixel is far above that
+ * noise, so noise never reads as movement. It is also under a pixel, and under the 0.8 pixel that the
+ * pressed scale takes off each edge of the shortest answer, so a layout that moves or resizes an answer by
+ * as little as that is still seen.
+ */
+export const SAME_PLACE = 0.25
+
 function intersect(a: Frame, b: Frame): Frame {
   return {
     left: Math.max(a.left, b.left),
@@ -81,6 +92,23 @@ export function seenRoom(element: Element): Frame {
     if (up.classList.contains('sheet')) break
   }
   return room
+}
+
+/** Whether two readings of the same rectangles are one place: no edge differs by more than `SAME_PLACE`. */
+export function samePlace(a: readonly Frame[], b: readonly Frame[]): boolean {
+  return (
+    a.length === b.length &&
+    a.every((was, at) => {
+      const now = b[at]
+      return (
+        now !== undefined &&
+        Math.abs(was.left - now.left) <= SAME_PLACE &&
+        Math.abs(was.top - now.top) <= SAME_PLACE &&
+        Math.abs(was.right - now.right) <= SAME_PLACE &&
+        Math.abs(was.bottom - now.bottom) <= SAME_PLACE
+      )
+    })
+  )
 }
 
 /** Whether a rectangle has room: it is not empty, and no edge lies outside the room by more than the tolerance. */
