@@ -822,6 +822,32 @@ fn a_block_for_another_folder_is_not_this_installations_block() {
     assert!(matches!(outcome(&results, Step::Path), Outcome::Pending(_)));
 }
 
+/// The block of this folder, whole, with the line ends that an editor makes: setup says that the line
+/// ends were changed, names the folder once, and writes nothing.
+#[test]
+fn a_block_whose_line_ends_were_changed_is_said_so_and_left_alone() {
+    let world = World::new();
+    let host = world.with_everything();
+    let block = path::block(Syntax::Posix, &host.kr_directory).expect("a block");
+    let before = format!("{ORIGINAL}{}", block.replace('\n', "\r\n")).into_bytes();
+    fs::write(world.zshrc(), &before).expect("a profile");
+    let stand = Stand::new(Answers::Defaults);
+    let results = run_yes(&host, &stand);
+    let Outcome::Pending(words) = outcome(&results, Step::Path) else {
+        panic!("{:?}", outcome(&results, Step::Path));
+    };
+    let words = words.to_string();
+    assert!(words.contains("line ends"), "{words}");
+    let directory = host.kr_directory.display().to_string();
+    assert_eq!(
+        count(&words, &directory),
+        1,
+        "the folder is named once: {words}"
+    );
+    assert!(!words.contains(" not for "), "{words}");
+    assert_eq!(fs::read(world.zshrc()).expect("the profile"), before);
+}
+
 #[test]
 fn the_profile_is_the_shells_own() {
     let world = World::new();
@@ -2272,32 +2298,6 @@ fn by_hand_words(shell: Option<&str>) -> (String, PathBuf) {
         fs::read_dir(world.home()).expect("home").next().is_none(),
         "{shell:?}: no file is written"
     );
-}
-
-#[test]
-fn a_startup_file_that_another_run_holds_is_not_written() {
-    let world = World::new();
-    fs::write(world.zshrc(), ORIGINAL).expect("a profile");
-    // The case holds the lock on its own copy of the open file, as another run of setup would.
-    let held = fs::OpenOptions::new()
-        .read(true)
-        .append(true)
-        .open(world.zshrc())
-        .expect("the case's own handle");
-    held.lock().expect("the lock is taken");
-    let profile = zshrc_profile(&world);
-    let result = path::add(&profile, &world.home(), Path::new("/opt/kr/bin"));
-    assert!(
-        result.is_err(),
-        "a file that another run holds is not written"
-    );
-    assert_eq!(
-        fs::read_to_string(world.zshrc()).expect("the profile"),
-        ORIGINAL,
-        "the file is as it was"
-    );
-    let words = result
-        .err()
     let Outcome::Pending(words) = path_step else {
         panic!("{path_step:?}");
     };
@@ -2325,6 +2325,32 @@ fn a_shell_with_no_known_line_is_given_the_folder_alone() {
         assert!(!words.contains("export"), "{shell:?}: {words}");
         assert!(words.contains("knows no line"), "{shell:?}: {words}");
     }
+}
+
+#[test]
+fn a_startup_file_that_another_run_holds_is_not_written() {
+    let world = World::new();
+    fs::write(world.zshrc(), ORIGINAL).expect("a profile");
+    // The case holds the lock on its own copy of the open file, as another run of setup would.
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .append(true)
+        .open(world.zshrc())
+        .expect("the case's own handle");
+    held.lock().expect("the lock is taken");
+    let profile = zshrc_profile(&world);
+    let result = path::add(&profile, &world.home(), Path::new("/opt/kr/bin"));
+    assert!(
+        result.is_err(),
+        "a file that another run holds is not written"
+    );
+    assert_eq!(
+        fs::read_to_string(world.zshrc()).expect("the profile"),
+        ORIGINAL,
+        "the file is as it was"
+    );
+    let words = result
+        .err()
         .map(|words| words.to_string())
         .unwrap_or_default();
     assert!(words.contains("in use by another run of setup"), "{words}");
