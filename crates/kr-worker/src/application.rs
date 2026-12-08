@@ -328,16 +328,24 @@ impl Producer {
     ///
     /// # Panics
     ///
-    /// Panics when the publisher has gone, which it does only with the producer.
+    /// Panics when the publisher has gone, which it does only with the producer, and when it has
+    /// not answered within thirty seconds, so that a stuck publisher fails the case that waits.
     #[cfg(feature = "testing")]
     pub fn settle(&self) {
+        const DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
         let (done, settled) = std::sync::mpsc::channel();
         self.owed
             .send(Wake::Settled(done))
             .expect("the publisher is there while the producer is");
-        settled
-            .recv()
-            .expect("the publisher answers while the producer is there");
+        match settled.recv_timeout(DEADLINE) {
+            Ok(()) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                panic!("the publisher did not answer within {DEADLINE:?}");
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                panic!("the publisher answers while the producer is there");
+            }
+        }
     }
 
     /// Returns how many helper threads of this producer are alive, for this host's own tests: its
