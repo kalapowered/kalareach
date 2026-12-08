@@ -3990,6 +3990,133 @@ mod tests {
         installer.write(&claude_params(), &record).expect("writes");
     }
 
+    /// A settings file that the system will not let this account replace ('not permitted',
+    /// 'permission denied', 'read-only file system') stops the hooks alone, with words that name the
+    /// file: the rest of the installation is done, no note is left, and a removal goes on and takes
+    /// the rest out. Any other failure of the replacement stays a failure of the whole command.
+    #[cfg(unix)]
+    #[test]
+    fn a_settings_file_the_system_will_not_let_this_account_replace_stops_the_hooks_alone() {
+        for code in [1, 13, 30] {
+            let tree = Tree::create();
+            put_settings(&tree, HAND_WRITTEN);
+            let installer = tree.installer();
+            let _reset = SeamsReset;
+            hooks::SEAMS.with(|seams| {
+                seams.borrow_mut().replacement =
+                    Some(Box::new(move || std::io::Error::from_raw_os_error(code)));
+            });
+            let installed = installer.install(&claude_params());
+            assert!(
+                installed.is_ok(),
+                "error {code}: the hooks alone stop: {:?}",
+                installed.as_ref().err()
+            );
+            let result = installed.expect("the rest installs");
+            assert_eq!(
+                std::fs::read_to_string(settings(&tree)).expect("reads"),
+                HAND_WRITTEN,
+                "error {code}: the file is as it was"
+            );
+            assert_eq!(
+                result.unresolved.len(),
+                1,
+                "error {code}: one line: {:?}",
+                result.unresolved
+            );
+            assert!(
+                result.unresolved[0].contains(&format!(
+                    "{} cannot be replaced: the system does not let this account replace it",
+                    settings(&tree).display()
+                )),
+                "error {code}: the words name the file: {:?}",
+                result.unresolved
+            );
+            assert_hooks_stopped_alone(&tree, &result, "does not let this account replace it");
+            let record = installer
+                .recorded(&claude_params())
+                .expect("reads")
+                .expect("a record");
+            assert!(record.pending.is_empty(), "no note: {:?}", record.pending);
+            assert!(record.is_complete(), "the record is closed");
+            hooks::SEAMS.with(|seams| *seams.borrow_mut() = hooks::Seams::default());
+            installer.remove(&claude_params()).expect("removes");
+            assert!(
+                !tree
+                    .home()
+                    .join(".claude/skills/kalareach-contact")
+                    .exists(),
+                "error {code}: the removal took the rest out"
+            );
+        }
+        // A full disk is no refusal of access: it ends the command.
+        let tree = Tree::create();
+        put_settings(&tree, HAND_WRITTEN);
+        let _reset = SeamsReset;
+        hooks::SEAMS.with(|seams| {
+            seams.borrow_mut().replacement =
+                Some(Box::new(|| std::io::Error::from_raw_os_error(28)));
+        });
+        let failed = tree.installer().install(&claude_params());
+        assert!(
+            matches!(failed, Err(ControllerError::Storage { .. })),
+            "{:?}",
+            failed.as_ref().err()
+        );
+    }
+
+    /// The same refusal where the system marks the file itself as not changeable. Only this
+    /// platform can set the mark; it is taken away again when the case ends, wherever it fails.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_settings_file_that_the_system_marks_as_not_changeable_stops_the_hooks_alone() {
+        use std::process::Command;
+
+        /// The mark that the case put on the file, taken away when this is dropped.
+        struct Unmarked(PathBuf);
+
+        impl Drop for Unmarked {
+            fn drop(&mut self) {
+                let _ = Command::new("/usr/bin/chflags")
+                    .arg("nouchg")
+                    .arg(&self.0)
+                    .status();
+            }
+        }
+
+        let tree = Tree::create();
+        put_settings(&tree, HAND_WRITTEN);
+        // Declared after the tree, so it is dropped first: a file that this account may not
+        // change would keep the tree it is in from ever being removed.
+        let marked = Unmarked(settings(&tree));
+        let set = Command::new("/usr/bin/chflags")
+            .arg("uchg")
+            .arg(&marked.0)
+            .status()
+            .expect("runs the system's tool");
+        assert!(set.success(), "the file is marked: {set:?}");
+        let installer = tree.installer();
+        let result = installer
+            .install(&claude_params())
+            .expect("the rest installs");
+        assert_eq!(
+            std::fs::read_to_string(settings(&tree)).expect("reads"),
+            HAND_WRITTEN,
+            "the file is as it was"
+        );
+        assert_eq!(result.unresolved.len(), 1, "{:?}", result.unresolved);
+        assert_hooks_stopped_alone(&tree, &result, "does not let this account replace it");
+        installer.remove(&claude_params()).expect("removes");
+        assert!(
+            !tree
+                .home()
+                .join(".claude/skills/kalareach-contact")
+                .exists(),
+            "the removal took the rest out"
+        );
+        drop(marked);
+    }
+
     /// A refusal at the replacement means the file was not written: the notes made for the write
     /// are gone and the record is closed, so a later installation does not say that an element may
     /// or may not have been written.
