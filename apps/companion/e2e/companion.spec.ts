@@ -3224,6 +3224,30 @@ test.describe("the phone's conversation", () => {
       })
     }
   }
+
+  // An empty field is one line high at every text size: its height follows its value, and its hint, which
+  // would wrap to several lines at the largest text, is cut at the field's edge.
+  for (const surface of ['ios', 'android'] as const) {
+    test(`keeps an empty field one line high, whatever its hint, on ${surface} at 320×720 with text at 200%`, async ({
+      page
+    }) => {
+      await onPhone(page, surface, { width: 320, height: 720, scale: '200%' }, `&session=${SESSION_MAIN}`)
+      const field = page.getByLabel('Message this session')
+      await expect(field).toHaveValue('')
+      await expect
+        .poll(
+          () =>
+            field.evaluate((node) => {
+              const style = getComputedStyle(node)
+              const own = ['paddingTop', 'paddingBottom', 'borderTopWidth', 'borderBottomWidth'] as const
+              const line = parseFloat(style.lineHeight) + own.reduce((sum, name) => sum + (parseFloat(style[name]) || 0), 0)
+              return node.getBoundingClientRect().height - Math.max(line, parseFloat(style.minHeight) || 0)
+            }),
+          { message: 'what the empty field is higher than one line of its text, or than the least height of a control', timeout: PRESENTATION_DEADLINE }
+        )
+        .toBeLessThanOrEqual(1)
+    })
+  }
 })
 
 // KR-REQ-08.75, KR-REQ-13.18: in view mode the wheel and a drag move the window across the session

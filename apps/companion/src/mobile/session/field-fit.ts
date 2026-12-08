@@ -59,15 +59,19 @@ export function fitField(area: HTMLTextAreaElement, most: number | null): Fit | 
   if (!(line > 0)) return null
   const above = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.borderTopWidth) || 0)
   const below = (parseFloat(style.paddingBottom) || 0) + (parseFloat(style.borderBottomWidth) || 0)
+  const inner = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0)
   area.style.height = 'auto'
-  const content = area.scrollHeight + (parseFloat(style.borderTopWidth) || 0) + (parseFloat(style.borderBottomWidth) || 0)
+  // The field's height follows its value alone. An empty field is one line high whatever its hint says:
+  // the engine counts the hint's lines into the scroll height, and a hint that wraps would make the field
+  // as high as the hint.
+  const taken = area.value === '' ? line + inner : area.scrollHeight
+  const content = taken + (parseFloat(style.borderTopWidth) || 0) + (parseFloat(style.borderBottomWidth) || 0)
   const wanted = most === null ? content : Math.min(content, most * line + above + below)
   area.style.height = `${String(wanted)}px`
   const shown = area.clientHeight
-  const inner = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0)
   const top = caretTop(area, style) + (parseFloat(style.paddingTop) || 0)
   const bottom = top + line + (parseFloat(style.paddingBottom) || 0)
   if (bottom > area.scrollTop + shown) area.scrollTop = bottom - shown
   else if (top < area.scrollTop) area.scrollTop = Math.max(0, top - (parseFloat(style.paddingTop) || 0))
-  return { lines: Math.max(1, Math.round((area.scrollHeight - inner) / line)), whole: area.scrollHeight <= shown + 1 }
+  return { lines: Math.max(1, Math.round((taken - inner) / line)), whole: taken <= shown + 1 }
 }

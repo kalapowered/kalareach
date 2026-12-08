@@ -180,10 +180,7 @@ describe("the phone's slash commands (KR-REQ-13.12)", () => {
 
   it('says in the field that a slash asks for a command, where the agent advertises some', async () => {
     await open()
-    expect(screen.getByLabelText('Message this session')).toHaveAttribute(
-      'placeholder',
-      'Message this session, or type / for a command'
-    )
+    expect(screen.getByLabelText('Message this session')).toHaveAttribute('placeholder', 'Message, or / for a command')
   })
 })
 

@@ -1279,7 +1279,10 @@ export function MobileSession({
       ref={fieldRef}
       id={`composer-${sessionId}`}
       value={draft.text}
-      placeholder={commands.length > 0 ? 'Message this session, or type / for a command' : 'Message this session'}
+      // The hint is short and stands on one line; the field's name is its label's, not the hint's. The field
+      // is one line high until its value takes more: its height follows the value (see `fitField`).
+      placeholder={commands.length > 0 ? 'Message, or / for a command' : 'Message'}
+      rows={1}
       aria-describedby={describedBy}
       // The list of commands stands before the field in the reading order, so the field names it
       // while it shows. A textbox takes no aria-expanded: the status above the list says it opened.
