@@ -5957,6 +5957,14 @@ read before privacy mode was turned on, and has not yet been written to the read
 written without its bytes, as a range that is gone. A `privacy.set` that turns privacy mode on runs
 the removal before it answers, so the answer says where it stands.
 
+The worker also removes the command records it keeps for a session (each holds the line a person
+typed, its directory, its times and its status) in the same step, and keeps none while privacy mode
+is on. `session.read` then answers a null `last_command_block`, and the adoption watch's foreground
+read finds no line whose answers to name. A command that began before privacy mode
+turned on, or under it, is not kept by its ending after privacy mode is turned off: retention starts
+again with the next command. A command that fails under privacy mode still reaches the attention
+store with its status and nothing of its line or directory.
+
 Creating a new session in privacy mode doesn't wait for a tick. The daemon records the new session's
 obligation before it asks for the worker. That write waits for whatever holds the record, a change
 of privacy mode among it, and if the obligation cannot be written the create starts nothing. A
