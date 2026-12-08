@@ -1,10 +1,11 @@
 //! What a paired device that may create sessions and may not type in terminals can make the host
 //! start.
 //!
-//! A create that names a shell asks the host to start that program, so the network door refuses it
-//! to a device whose grant lacks the right to type, in either shell mode, before it claims the
-//! action identifier, reserves a session or records the request. A create that names none, a create
-//! from a device that may type and a create at the owner's local door are taken as they always were.
+//! A create that names a shell names the program its session runs, so the network door refuses it
+//! to a device that may not type in terminals in every session, in either shell mode, before it
+//! claims the action identifier, reserves a session or records the request. A create that names
+//! none, a create from a device that may type and a create at the owner's local door are taken as
+//! they always were.
 //!
 //! One real daemon on the loopback network and one real paired device over the transport. The
 //! directory the sessions' directories lie in is a file, so a create that gets past the door is

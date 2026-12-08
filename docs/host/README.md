@@ -1893,9 +1893,15 @@ The create token is the request's action identifier. A retry with the same paylo
 same reservation; the same token with a different payload is refused rather than becoming a second
 session. A lost reply never causes a second launch.
 
-A request that names a shell also needs the right to type in terminals when it comes from a paired
-device, and the network door refuses it before it claims the action identifier, so a refused
-request leaves no reservation and its identifier stays free.
+A request that names a shell, in either shell mode, also needs the right to type in terminals, held
+in every session, when it comes from a paired device. The network door refuses it with
+`PERMISSION_DENIED` before it claims the action identifier, so a fresh, valid create that this
+check refuses leaves no reservation and its identifier stays free; other refusals can spend one, and
+a retained reply comes before the check. A create that names no shell is unchanged, and so is every
+create at a local door: the host starts its own shell in the folder that the request names, and that
+shell reads the person's own start-up files. Where a start-up file of the person's runs a file of
+the current folder, a device that can put a file there through another right decides what runs:
+that is the person's own configuration, and this rule does not reach it.
 
 A reservation records the create request without the environment variables its creator sent. The list in a recorded request is always empty and says nothing about what the creator sent. The environment is kept in memory in the daemon in the entry corresponding to a create request waiting for a worker to claim it. When a worker claims the create request, the environment is "moved" (once) from the waiting create request to the specification of what needs to be launched by the worker. A create that stops waiting takes back whatever the claim has not taken, whether its launch could not start or the time it waits for its worker ran out (30 seconds, and 45 more for a managed create: 30 for its shell to qualify, which the worker reports itself after, and 15 for the worker to see a shell it gave up on end before it says why), so a claim that arrives afterwards finds none.
 

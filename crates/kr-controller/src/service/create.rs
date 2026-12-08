@@ -115,14 +115,23 @@ const NAMED_SHELL_NEEDS_TYPING: &str = "naming the shell of a new session needs 
 /// a device that may type in one named session only must not choose the program of a new one, as a
 /// workflow node that names a shell may not.
 ///
-/// A shell the request names is started as it stands, in either shell mode, so a device that may
-/// create sessions and may not type could otherwise make the host start any program its account
-/// can run. A request that names none is served as it always was.
+/// What the request names is the program its session runs. In the stock-shell mode the worker
+/// starts it as it stands; in the managed mode it selects an installed package by its file name and
+/// the worker starts that package's program. The host refuses in both modes, so one rule holds for
+/// both, and a device that may create sessions and may not type cannot make the host start a
+/// program that it names.
 ///
-/// The network door asks this before it claims the request's action identifier, so a refused
-/// request leaves nothing behind: no claim, no reservation, no recorded request, and the same
-/// identifier is free for a request that names no shell. A request whose parameters do not parse
-/// is not refused here: the create reports it as it does at every door.
+/// A create that names no shell is unchanged, and so is every create at a local door: the host
+/// starts its own shell in the folder that the request names, and that shell reads the person's own
+/// start-up files. Where a start-up file of the person's runs a file of the current folder, a
+/// device that can put a file there through another right decides what runs: that is the person's
+/// own configuration, and this rule does not reach it.
+///
+/// The network door asks this before it claims the request's action identifier, so a fresh, valid
+/// create that is refused here leaves nothing behind: no claim, no reservation, no recorded
+/// request, and the same identifier is free for a request that names no shell. Other refusals can
+/// spend an identifier, and a retained reply comes before this check. A request whose parameters do
+/// not parse is not refused here: the create reports it as it does at every door.
 pub(crate) fn named_shell_refusal(
     params: &ParamsValue,
     rights: &CanonicalSet<ActionRight>,
