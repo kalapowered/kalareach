@@ -1642,6 +1642,36 @@ export class ScriptedRecords {
     })
   }
 
+  /**
+   * Raises the item of an agent that finished a turn in a session, under `key`, as the host raises
+   * it from the agent's own signal: the rule for finished work, notable, routed by the owner's
+   * policy, with the host's own line `summary` (an empty line included) or, when it is null, with the
+   * line withheld.
+   */
+  raiseFinishedTurn(sessionId: string, key: string, summary: string | null): void {
+    const { nowMs } = this.#ids
+    this.#revision += 1
+    this.#attention.push({
+      key: `attention.review_ready|~${key}`,
+      rule: 'attention.review_ready',
+      source: 'host_events',
+      level: 'notable',
+      session_id: sessionId,
+      summary,
+      trusted: true,
+      routing: 'owner_policy',
+      occurrences: '1',
+      first_seen_ms: String(nowMs - 120_000),
+      last_seen_ms: String(nowMs - 120_000),
+      notification: 'delivered',
+      awaiting_delivery: false,
+      acknowledged: false,
+      uncertain: false,
+      revision: String(this.#revision),
+      automation: null
+    })
+  }
+
   /** The first item `rule` raised, as the host holds it now. */
   attentionItem(rule: AttentionItem['rule']): AttentionItem {
     const item = this.#attention.find((each) => each.rule === rule)
