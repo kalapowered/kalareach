@@ -2612,6 +2612,13 @@
           "$ref": "#/$defs/ChangeManifest",
           "description": "What was changed, and how to undo it."
         },
+        "next_steps": {
+          "description": "What the person does next, outside this host, once the installation is done.\n\nEmpty in the ordinary case. A line here does not make the installation unfinished: the\nfiles and entries are written and recorded, and this is the step that only the person can\ntake, as trusting a hook in the agent's own settings is.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "unresolved": {
           "description": "What an earlier attempt may have written and this one could not account for.\n\nEmpty in the ordinary case. A line here means the installation is not finished: the change\nit names is neither owned nor undone, and somebody has to look at it.",
           "items": {
@@ -2623,7 +2630,8 @@
       "required": [
         "manifest",
         "already_installed",
-        "unresolved"
+        "unresolved",
+        "next_steps"
       ],
       "type": "object"
     },
