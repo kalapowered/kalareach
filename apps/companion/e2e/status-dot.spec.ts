@@ -322,9 +322,9 @@ const SCENARIOS: readonly Scenario[] = [
     ratios: [1, LARGEST],
     prepare: async (page) => {
       await setHosts(page)
-      await expect(hostRow(page, 1)).toContainText('Offline')
+      await expect(hostRow(page, 0)).toContainText('Offline')
     },
-    line: (page) => hostRow(page, 1)
+    line: (page) => hostRow(page, 0)
   }
 ]
 
@@ -460,7 +460,8 @@ test.describe('the status dot', () => {
     await expect(phoneLine(page).locator('.status-dot')).toHaveAttribute('aria-hidden', 'true')
     await open(page, '/harness.html?surface=ios&tab=hosts', 390, 844, 1)
     await setHosts(page)
-    await expect(hostRow(page, 0).locator('.status-dot')).toHaveCount(0)
-    await expect(hostRow(page, 1).locator('.status-dot')).toHaveAttribute('aria-hidden', 'true')
+    // Only the computer that cannot be reached draws a dot; the one in contact draws none.
+    await expect(page.locator('li.divided-row .status-dot')).toHaveCount(1)
+    await expect(hostRow(page, 0).locator('.status-dot')).toHaveAttribute('aria-hidden', 'true')
   })
 })
