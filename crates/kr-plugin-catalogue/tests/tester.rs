@@ -420,6 +420,8 @@ impl Mixed {
 
 /// Builds the two enrolments, with the package installed from `official` where
 /// `installed_from_official` and from `hand-made` otherwise, and the other's release held live.
+/// The installation is enabled: an install leaves a package disabled, and a disabled installation
+/// is a release the host's own records end, which these cases must not rest on.
 async fn mixed_store(home: &std::path::Path, installed_from_official: bool) -> Mixed {
     let (mut catalogue, generation, from_official, broker) = tester_store_holding(home).await;
     let official = RepositoryId::new("official").expect("an identifier");
@@ -478,12 +480,20 @@ async fn mixed_store(home: &std::path::Path, installed_from_official: bool) -> M
         catalogue
             .uninstall(environment(), &plugin())
             .expect("uninstalled");
-        let again = install_from(&mut catalogue, &official)
+        install_from(&mut catalogue, &official)
             .await
             .expect("installed from the tester catalogue");
+        let again = catalogue
+            .set_enabled(environment(), &plugin(), true)
+            .await
+            .expect("enabled");
         (again, held_release(&from_owners))
     } else {
-        (from_owners, held_release(&from_official))
+        let enabled = catalogue
+            .set_enabled(environment(), &plugin(), true)
+            .await
+            .expect("enabled");
+        (enabled, held_release(&from_official))
     };
     Mixed {
         catalogue,
