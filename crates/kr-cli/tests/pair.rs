@@ -1029,13 +1029,12 @@ async fn a_host_that_answers_the_first_status_read_late_does_not_hold_the_confir
         ),
     )
     .await
-    .map_err(|_| "still waiting");
+    .expect("the command was still running at the guard: it was never bounded");
     slow.abort();
-    // What the command ended with, as values: the guard only labels a command that was never bounded.
+    // What the command itself ended with, as values.
     let (code, words) = match &ended {
-        Ok(Err(error)) => (Some(error.exit_code()), error.to_string()),
-        Ok(Ok(_)) => (None, "the confirmation was taken".to_owned()),
-        Err(waiting) => (None, (*waiting).to_owned()),
+        Err(error) => (Some(error.exit_code()), error.to_string()),
+        Ok(_) => (None, "the confirmation was taken".to_owned()),
     };
     assert_eq!(code, Some(3), "the command ended with: {words}");
     assert!(
