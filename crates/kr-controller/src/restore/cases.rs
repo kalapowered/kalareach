@@ -564,6 +564,71 @@ fn the_notice_of_a_file_that_was_refused_stands_after_the_first_write_replaces_i
 }
 
 #[test]
+fn the_boots_value_has_a_limit_of_its_own() {
+    let (probe, clock) = (Arc::new(FakeProbe::default()), TestClock::at(1_000));
+    let directory = tempfile::tempdir().expect("a directory");
+    let path = directory.path().join(RESTORE_FILE);
+    let boot_of = |length: usize| BootIdentity {
+        source: BootIdentitySource::LinuxBootId,
+        value: Bytes::new(vec![7; length]),
+    };
+
+    let at_the_limit = boot_of(record::MAX_BOOT_VALUE_BYTES);
+    let bytes = list_of(
+        Some(at_the_limit.clone()),
+        vec![entry(1, 0, State::Offered)],
+    )
+    .encode()
+    .expect("encodes");
+    kr_ipc::paths::write_owner_only_file(&path, &bytes).expect("write");
+    let read = Restore::open(path.clone(), seams(&probe, &clock));
+    assert_eq!(read.notice(), None, "control: a value at the limit is read");
+    assert_eq!(read.shared.lock().list.boot, Some(at_the_limit));
+
+    let over = list_of(
+        Some(boot_of(record::MAX_BOOT_VALUE_BYTES + 1)),
+        vec![entry(1, 0, State::Offered)],
+    )
+    .encode()
+    .expect("encodes");
+    kr_ipc::paths::write_owner_only_file(&path, &over).expect("write");
+    let refused = Restore::open(path, seams(&probe, &clock));
+    assert!(
+        entries(&refused).is_empty() && refused.shared.lock().list.boot.is_none(),
+        "a boot's value over the limit is not accepted"
+    );
+    assert!(refused.notice().is_some(), "and the empty list is said");
+}
+
+#[test]
+fn a_volumes_text_is_kept_in_the_form_that_was_checked() {
+    let (probe, clock) = (Arc::new(FakeProbe::default()), TestClock::at(1_000));
+    let directory = tempfile::tempdir().expect("a directory");
+    let path = directory.path().join(RESTORE_FILE);
+    let good = list_of(Some(boot(1)), vec![entry(1, 0, State::Offered)]);
+
+    // The check trims the text and reads it in lower case; what the list keeps is that form.
+    let mut padded: serde_json::Value = serde_json::to_value(&good).expect("a value");
+    padded["entries"][0]["folder"]["volume"] =
+        serde_json::json!(format!("  {}  ", VOLUME_A.to_ascii_uppercase()));
+    kr_ipc::paths::write_owner_only_file(&path, padded.to_string().as_bytes()).expect("write");
+    let restore = Restore::open(path, seams(&probe, &clock));
+    assert_eq!(
+        restore.notice(),
+        None,
+        "control: the padded text passes the check"
+    );
+    assert_eq!(
+        entries(&restore)[0]
+            .folder
+            .as_ref()
+            .and_then(|folder| folder.volume.as_deref()),
+        Some(VOLUME_A),
+        "the text kept is the text that was checked"
+    );
+}
+
+#[test]
 fn a_list_of_a_newer_release_is_never_written_over() {
     let (probe, clock) = (Arc::new(FakeProbe::default()), TestClock::at(1_000_000));
     let directory = tempfile::tempdir().expect("a directory");
