@@ -2733,19 +2733,31 @@ fn a_signed_in_computer_without_the_relays_right_is_not_done_and_the_words_say_w
     assert!(restart < sign_in, "{words}");
     assert!(!stand.sign_in_started());
     assert_eq!(account_questions(&stand), 0);
-    // After the sign-in: a read that finds the account and not the right is no 'done'.
-    let stand = Stand::new(Answers::Always(true)).account_says(vec![
-        account_document("signed_out"),
-        account_document("signed_in_without_the_right"),
-    ]);
+    // After the sign-in, on a host that was running before this run: a read that finds the account
+    // and not the right is no 'done', and the host may have asked before its configuration named
+    // the account service, so the restart comes first. (A host that this run started has the
+    // words of the service's own answer: the case of the fewer rights holds that form.)
+    let stand = Stand::new(Answers::Always(true))
+        .holding("daemon")
+        .account_says(vec![
+            account_document("signed_out"),
+            account_document("signed_in_without_the_right"),
+        ]);
     let results = execute(
         &world.with_everything(),
         &asking(),
         &stand,
         &mut Record::default(),
     );
+    assert!(matches!(
+        outcome(&results, Step::Start),
+        Outcome::AlreadyDone
+    ));
     let words = words_of(&results);
-    assert!(words.contains("kr host restart"), "{words}");
+    assert!(
+        stands_in_order(&words, &["kr host restart", "kr account sign-in"]),
+        "{words}"
+    );
     assert!(stand.sign_in_started());
     // The words of a host that signs in nowhere name the restart too: its configuration may have
     // changed after it started.
