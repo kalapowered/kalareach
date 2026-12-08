@@ -423,12 +423,21 @@ test('a press at the place of Next request, at once after it, answers nothing of
   await expect(next).toBeVisible()
   const at = await next.boundingBox()
   if (at === null) throw new Error('Next request has no box')
-  const point = { x: at.x + at.width / 2, y: at.y + at.height / 2 }
   const given = (await answersGiven(page)).length
   expect(given, 'the first request was answered once').toBe(1)
 
-  // Next request, and at once a second press at the same point, where the answers come up under it.
-  await page.mouse.click(point.x, point.y)
+  // Next request, and at once a second press where an answer of the request that comes stands: the
+  // answers are read after the request has changed, so the press lands on one.
+  await page.mouse.click(at.x + at.width / 2, at.y + at.height / 2)
+  const coming = page.locator('[data-testid="needs-you-foot"] [data-option]').first()
+  await expect(coming).toBeVisible()
+  const place = await coming.boundingBox()
+  if (place === null) throw new Error('an answer of the next request has no box')
+  const point = { x: place.x + place.width / 2, y: place.y + place.height / 2 }
+  expect(
+    await page.getByTestId('needs-you-sheet').getAttribute('data-settled'),
+    'the answers have not stood still when the second press comes'
+  ).toBe('false')
   await page.mouse.click(point.x, point.y)
   // The second press has to have landed on an answer: a press on the sentence, a gap or the body answers
   // nothing with the rule or without it.
