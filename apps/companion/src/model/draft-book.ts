@@ -161,21 +161,23 @@ export function keptEntry(
   /** How many of the shelf's records of sends this window gives no Remove: their row waits for the host's answer. */
   waitingHolds = 0
 ): KeptEntry | null {
-  const alone = (label: string, rest: string): KeptEntry => ({ title: `${label} ${rest}`.replace(/\.$/, ''), label, rest })
+  const alone = (title: string, label: string, rest: string): KeptEntry => ({ title, label, rest })
   const messagesUnreadable = shelf.unreadableMessages.layout + shelf.unreadableMessages.now
   const holdsUnreadable = shelf.unreadableHolds.layout + shelf.unreadableHolds.now + shelf.damagedHolds.length
-  if (book.ledger !== 'ok') return alone('The list of removals for drafts', 'could not be read.')
+  if (book.ledger !== 'ok') return alone(UNREAD_TITLE, 'The list of removals for drafts', 'could not be read.')
   // A newest read that failed counts as a failed read whether or not an earlier one worked: what is
   // listed may be out of date, and the person is told.
-  if (shelf.status === 'failed' || shelf.stale) return alone('Channel messages', 'could not be read now.')
+  if (shelf.status === 'failed' || shelf.stale) {
+    return alone(UNREAD_TITLE, 'Channel messages', 'could not be read now.')
+  }
   if (book.unreadable > 0 && messagesUnreadable > 0) {
-    return alone('Some drafts and channel messages', 'could not be read.')
+    return alone(UNREAD_TITLE, 'Some drafts and channel messages', 'could not be read.')
   }
   if (book.unreadable > 0 && holdsUnreadable > 0) {
-    return alone('Some drafts and records of messages being sent', 'could not be read.')
+    return alone(UNREAD_TITLE, 'Some drafts and records of messages being sent', 'could not be read.')
   }
-  if (messagesUnreadable > 0) return alone('Some channel messages', 'could not be read.')
-  if (holdsUnreadable > 0) return alone('Some records of messages being sent', 'could not be read.')
+  if (messagesUnreadable > 0) return alone(UNREAD_TITLE, 'Some channel messages', 'could not be read.')
+  if (holdsUnreadable > 0) return alone(UNREAD_TITLE, 'Some records of messages being sent', 'could not be read.')
   const stored = book.kept.length
   const held = book.unstored.length
   const messages = shelf.messages.length
@@ -183,14 +185,13 @@ export function keptEntry(
   if (stored === 0 && held === 0 && messages === 0) {
     if (holds > 0) {
       const label = holds === 1 ? 'One record of a message being sent' : `${String(holds)} records of messages being sent`
+      const title = waiting(holds)
       // The line promises a control only where the page gives one for each record.
       return waitingHolds === 0
-        ? alone(label, 'can be removed on this page.')
-        : alone(label, holds === 1 ? 'is kept on this device.' : 'are kept on this device.')
+        ? alone(title, label, 'can be removed on this page.')
+        : alone(title, label, holds === 1 ? 'is kept on this device.' : 'are kept on this device.')
     }
-    return book.unreadable === 0
-      ? null
-      : { title: 'Some drafts could not be read', label: 'Some drafts', rest: 'could not be read.' }
+    return book.unreadable === 0 ? null : alone(UNREAD_TITLE, 'Some drafts', 'could not be read.')
   }
   const messagesLabel = messages === 0 ? '' : messages === 1 ? 'One channel message' : `${String(messages)} channel messages`
   if (stored === 0 && messages === 0) {
@@ -201,14 +202,30 @@ export function keptEntry(
   const draftsLabel = stored === 0 ? '' : stored === 1 ? 'One kept draft' : `${String(stored)} kept drafts`
   const label =
     draftsLabel === '' ? messagesLabel : messagesLabel === '' ? draftsLabel : `${draftsLabel} and ${messagesLabel.toLowerCase()}`
+  const draftsTitle = stored === 0 ? '' : stored === 1 ? 'One saved draft' : `${String(stored)} saved drafts`
+  const messagesTitle = messages === 0 ? '' : waiting(messages)
+  const title =
+    draftsTitle === ''
+      ? messagesTitle
+      : messagesTitle === ''
+        ? draftsTitle
+        : `${draftsTitle} and ${messagesTitle.toLowerCase()}`
   const heldNote = held === 0 ? '' : ' Some text is held in this window only.'
   const plural = stored + messages > 1
   const rest = `${plural ? 'are' : 'is'} not in a composer.${heldNote}`
   return {
-    title: held === 0 ? label : `${label}, and text held in this window only`,
+    title: held === 0 ? title : `${title}, and text held in this window only`,
     label,
     rest
   }
+}
+
+/** What the phone's button says when the drafts or the messages could not be loaded. */
+const UNREAD_TITLE = 'Could not load your saved drafts'
+
+/** The phone's words for messages that are kept and not yet sent. */
+function waiting(count: number): string {
+  return count === 1 ? 'One message waiting to send' : `${String(count)} messages waiting to send`
 }
 
 /** How a prompt that was sent from a draft ended. */
