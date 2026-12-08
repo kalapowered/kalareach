@@ -281,6 +281,12 @@ pub struct AgentToolsInstallResult {
     /// Empty in the ordinary case. A line here means the installation is not finished: the change
     /// it names is neither owned nor undone, and somebody has to look at it.
     pub unresolved: Vec<String>,
+    /// What the person does next, outside this host, once the installation is done.
+    ///
+    /// Empty in the ordinary case. A line here does not make the installation unfinished: the
+    /// files and entries are written and recorded, and this is the step that only the person can
+    /// take, as trusting a hook in the agent's own settings is.
+    pub next_steps: Vec<String>,
 }
 
 /// The result of `agent_tools.status`.

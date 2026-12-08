@@ -102,9 +102,18 @@ pub fn hooked_events(agent: AgentTarget) -> Vec<&'static str> {
 /// new or changed hook only after the person trusts it. It is a thing to do and not a gap of the
 /// installation: the trust is Codex's own record, and this host does not read it.
 pub const CODEX_TRUST: &str = "Codex runs new or changed hooks only after you trust them: start \
-                           Codex once and choose 'Trust all and continue' (or review them first) at \
-                           'Hooks need review'; a later change of the hook line asks for that trust \
-                           again";
+                           Codex once, review them at 'Hooks need review', and then choose \
+                           'Trust all and continue'; a later change of the hook line asks for that \
+                           trust again";
+
+/// What the hook layer tells the person after an installation: what is not finished, and what the
+/// person does next. A refusal of the layer is the first; the trust that Codex asks for is the
+/// second, because the installation is complete without it.
+#[derive(Debug, Default)]
+pub(super) struct HookNotes {
+    pub(super) unresolved: Vec<String>,
+    pub(super) next_steps: Vec<String>,
+}
 
 /// The line each element runs, with the absolute path of `kr` and the agent's word filled in.
 ///
@@ -976,10 +985,13 @@ impl Installer {
         params: &AgentToolsParams,
         document: &HookDocument,
         record: &mut InstallationRecord,
-    ) -> Result<Vec<String>> {
+    ) -> Result<HookNotes> {
         match self.write_hooks(params, document, record) {
-            Ok(lines) => Ok(lines),
-            Err(Stop::Refused(why)) => Ok(vec![not_written(&why)]),
+            Ok(notes) => Ok(notes),
+            Err(Stop::Refused(why)) => Ok(HookNotes {
+                unresolved: vec![not_written(&why)],
+                next_steps: Vec::new(),
+            }),
             Err(Stop::Failed(error)) => Err(error),
         }
     }
@@ -989,7 +1001,7 @@ impl Installer {
         params: &AgentToolsParams,
         document: &HookDocument,
         record: &mut InstallationRecord,
-    ) -> Step<Vec<String>> {
+    ) -> Step<HookNotes> {
         let program = self.hook_program().map_err(Stop::Refused)?;
         let table = wanted_elements(program, document);
         let path = document.path.as_path();
@@ -1021,7 +1033,10 @@ impl Installer {
                 if (&record.manifest.operations, &record.pending) != (&before.0, &before.1) {
                     self.write(params, record)?;
                 }
-                return Ok(plan.lines);
+                return Ok(HookNotes {
+                    unresolved: plan.lines,
+                    next_steps: Vec::new(),
+                });
             }
             self.write(params, record)?;
             if replace_settings(path, read.as_ref(), &plan.edited)? == Replaced::Done {
@@ -1032,12 +1047,15 @@ impl Installer {
                 retire(record, path, &plan.retired);
                 self.write(params, record)?;
                 let mode_line = keep_mode(path, read.as_ref(), &plan.edited);
-                let mut lines = plan.lines;
-                lines.extend(mode_line);
+                let mut notes = HookNotes {
+                    unresolved: plan.lines,
+                    next_steps: Vec::new(),
+                };
+                notes.unresolved.extend(mode_line);
                 if document.agent == "codex" && !plan.written.is_empty() {
-                    lines.push(CODEX_TRUST.to_owned());
+                    notes.next_steps.push(CODEX_TRUST.to_owned());
                 }
-                return Ok(lines);
+                return Ok(notes);
             }
         }
         record.pending.retain(|note| !is_hook_note(note, path));

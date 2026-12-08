@@ -187,6 +187,7 @@ impl Installer {
                 manifest: existing.manifest.clone(),
                 already_installed: true,
                 unresolved: Vec::new(),
+                next_steps: Vec::new(),
             });
         }
         let root = layout.skills.clone();
@@ -282,9 +283,9 @@ impl Installer {
         // The hook elements of the agent's own settings, where this host writes any. A refusal of
         // this layer stops the hooks alone: it comes back as words for the person, and the
         // installation above stands as it is where no hook is asked for.
-        let hook_lines = match hooks::document_for(&self.home, params.agent, params.scope) {
+        let hook_notes = match hooks::document_for(&self.home, params.agent, params.scope) {
             Some(document) => self.install_hooks(params, &document, &mut record)?,
-            None => Vec::new(),
+            None => hooks::HookNotes::default(),
         };
         // What this run could not account for. Every change it made resolved its own note, and a
         // note about a directory was dropped above, so anything still here belongs to an earlier
@@ -309,11 +310,12 @@ impl Installer {
         self.write(params, &record)?;
         // What the hooks need from the person does not hold the record open: the skill and the
         // server entry are installed. It is the install's word that the hooks are not all there.
-        unresolved.extend(hook_lines);
+        unresolved.extend(hook_notes.unresolved);
         Ok(AgentToolsInstallResult {
             manifest: record.manifest,
             already_installed: false,
             unresolved,
+            next_steps: hook_notes.next_steps,
         })
     }
 
@@ -1516,7 +1518,7 @@ struct InstallationRecord {
 }
 
 /// The format of the retained installation actions this build writes, recorded in each as `version`.
-pub const ACTION_RECORD_VERSION: u32 = 1;
+pub const ACTION_RECORD_VERSION: u32 = 2;
 
 /// The shape of the installation record this build writes, recorded in it as `version`. A record
 /// that states none is one of two earlier shapes, which `read_record` converts.
@@ -1554,7 +1556,8 @@ impl InstallationRecord {
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct ActionRecord {
     /// The format of the record: [`ACTION_RECORD_VERSION`] in every record this build writes, `0`
-    /// in one that states none, which an earlier build wrote.
+    /// in one that states none, which an earlier build wrote. A record of format 1 holds a result
+    /// with no list of what the person does next, which [`carry_result_forward`] adds, empty.
     ///
     /// A record is stamped, and its result converted, when it is next asked for. Remove the
     /// default, and the conversion of such a record's result that [`carry_result_forward`] makes,
@@ -1835,21 +1838,22 @@ fn decode_result(text: &str) -> Result<kr_protocol::envelope::ParamsValue> {
 ///
 /// An action is answered once: what it produced is replayed, never done again. A result that build
 /// wrote has to be readable by a client of this one, and the only difference is the list of what an
-/// installation could not account for, which that build had no way to leave behind. An empty list
-/// is what it means.
+/// installation could not account for and the list of what the person does next, which that build
+/// had no way to leave behind. An empty list is what each means.
 fn carry_result_forward(value: kr_cbor::CanonicalValue) -> Result<kr_cbor::CanonicalValue> {
     let kr_cbor::CanonicalValue::Map(mut map) = value else {
         return Ok(value);
     };
-    if map.get("manifest").is_some()
-        && map.get("already_installed").is_some()
-        && map.get("unresolved").is_none()
-    {
-        map.insert(
-            "unresolved".to_owned(),
-            kr_cbor::CanonicalValue::Array(Vec::new()),
-        )
-        .map_err(|error| ControllerError::InvalidArgument(error.to_string()))?;
+    if map.get("manifest").is_some() && map.get("already_installed").is_some() {
+        for member in ["unresolved", "next_steps"] {
+            if map.get(member).is_none() {
+                map.insert(
+                    member.to_owned(),
+                    kr_cbor::CanonicalValue::Array(Vec::new()),
+                )
+                .map_err(|error| ControllerError::InvalidArgument(error.to_string()))?;
+            }
+        }
     }
     Ok(kr_cbor::CanonicalValue::Map(map))
 }
@@ -2951,6 +2955,7 @@ mod tests {
     #[cfg(unix)]
     fn assert_hooks_stopped_alone(tree: &Tree, result: &AgentToolsInstallResult, why: &str) {
         assert_eq!(result.unresolved.len(), 1, "{:?}", result.unresolved);
+        assert!(result.next_steps.is_empty(), "{:?}", result.next_steps);
         assert!(
             result.unresolved[0].contains("no hook element is written"),
             "{:?}",
@@ -3599,13 +3604,12 @@ mod tests {
         put_codex_hooks(&tree, HAND_WRITTEN);
         let installer = tree.installer();
         let result = installer.install(&codex_params()).expect("installs");
-        assert_eq!(
-            result.unresolved.len(),
-            1,
-            "the person is told one thing to do: {:?}",
+        assert!(
+            result.unresolved.is_empty(),
+            "the trust is a step of the person's and leaves nothing unresolved: {:?}",
             result.unresolved
         );
-        assert_trust_line(&result.unresolved);
+        assert_trust_line(&result.next_steps);
         let text = std::fs::read_to_string(codex_hooks(&tree)).expect("reads");
         assert!(text.contains(THEIR_STOP), "the person's own hook is kept");
         let found = owned(&text);
@@ -3643,6 +3647,7 @@ mod tests {
         let again = installer.install(&codex_params()).expect("installs");
         assert!(again.already_installed);
         assert!(again.unresolved.is_empty(), "{:?}", again.unresolved);
+        assert!(again.next_steps.is_empty(), "{:?}", again.next_steps);
         assert_eq!(
             std::fs::read_to_string(codex_hooks(&tree)).expect("reads"),
             text
@@ -3668,13 +3673,8 @@ mod tests {
         )
         .expect("writes");
         let repaired = installer.install(&codex_params()).expect("installs");
-        assert_eq!(
-            repaired.unresolved.len(),
-            1,
-            "the trust is asked for again, once: {:?}",
-            repaired.unresolved
-        );
-        assert_trust_line(&repaired.unresolved);
+        assert!(repaired.unresolved.is_empty(), "{:?}", repaired.unresolved);
+        assert_trust_line(&repaired.next_steps);
         assert_eq!(
             owned(&std::fs::read_to_string(codex_hooks(&tree)).expect("reads")).len(),
             5
@@ -4611,6 +4611,11 @@ mod tests {
             panic!("a result is a map");
         };
         assert!(kept.get("unresolved").is_some(), "the result is converted");
+        assert!(
+            kept.get("next_steps").is_some(),
+            "the list of the person's next steps is added"
+        );
+        assert!(result.next_steps.is_empty());
     }
 
     /// A retained installation action names the format it is written in, and one of a later format
