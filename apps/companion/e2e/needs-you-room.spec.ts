@@ -353,6 +353,20 @@ test('a press that begins on a whole set and ends after the set was cut sends no
   expect(await sent(page), 'nothing was sent').toBe(0)
 })
 
+test('a press that is held for the length of a tap sends the pressed answer once', async ({ page }) => {
+  await openSheet(page, { width: 390, height: 844 }, APPROVAL)
+  await recordAnswers(page)
+  await page.waitForTimeout(AFTER_THE_TIME)
+  const at = await page.locator('.approval-pair [data-option]').last().boundingBox()
+  if (at === null) throw new Error('the allowing answer has no box')
+  await page.mouse.move(at.x + at.width / 2, at.y + at.height / 2)
+  await page.mouse.down()
+  // The control takes its pressed look while the finger rests on it: that look is no movement of the answer.
+  await page.waitForTimeout(250)
+  await page.mouse.up()
+  await expect.poll(() => sent(page), { message: 'a press held for a tap sends the pressed answer once' }).toBe(1)
+})
+
 test('a press that begins on a cut set and ends after the set is whole again sends nothing', async ({ page }) => {
   await openSheet(page, { width: 390, height: 844 }, APPROVAL)
   await recordAnswers(page)
