@@ -1112,36 +1112,54 @@ fn each_class_of_test_has_a_job_that_runs_its_tool_on_a_runner_that_has_it() {
             "the evidence check does not run on every runner of the matrix"
         );
     }
-    for (job_name, artefact, path, writer, first_try) in [
+    for (job_name, first, artefact, path, writer, first_try, empty) in [
         (
             "companion",
+            "Keep the desktop controls' evidence",
             "companion-evidence-",
             "${{ env.KR_TEST_ARTIFACTS_DIR }}",
             "scripts/desktop-controls-macos.sh",
-            // The desktop controls write on the macOS leg alone, so the Linux leg has nothing to
-            // keep.
+            // The desktop controls write on the macOS leg alone, and always write their picture.
             "${{ !cancelled() && runner.os == 'macOS' }}",
+            "error",
+        ),
+        (
+            // The Linux leg keeps what the native backend's tests append, which is written only
+            // where a wait was slow, so an empty directory is no failure there.
+            "companion",
+            "Keep the native backend's evidence",
+            "companion-evidence-",
+            "${{ env.KR_TEST_ARTIFACTS_DIR }}",
+            "cargo test --locked -p companion-tauri -p kr-client",
+            "${{ !cancelled() && runner.os == 'Linux' }}",
+            "ignore",
         ),
         (
             "companion-e2e",
+            "Keep the end-to-end evidence",
             "companion-e2e-evidence-",
             "${{ env.KR_TEST_ARTIFACTS_DIR }}",
             "pnpm -C apps/companion run e2e",
             "${{ !cancelled() }}",
+            "error",
         ),
         (
             "android-app",
+            "Keep the Android evidence",
             "test-evidence-android",
             "${{ env.KR_TEST_ARTIFACTS_DIR }}",
             "scripts/android-app-launch.sh",
             "${{ !cancelled() }}",
+            "error",
         ),
         (
             "ios",
+            "Keep the iOS evidence",
             "test-evidence-ios",
             "${{ env.KR_TEST_ARTIFACTS_DIR }}",
             "scripts/ios-app-launch.sh",
             "${{ !cancelled() }}",
+            "error",
         ),
     ] {
         let text = job(&workflow, job_name);
@@ -1150,20 +1168,32 @@ fn each_class_of_test_has_a_job_that_runs_its_tool_on_a_runner_that_has_it() {
             "the {job_name} job is disabled or lets its failure pass"
         );
         // The first try and the second one: the form of both is held for every upload by the case
-        // below; this one holds what these three jobs' evidence needs of each.
-        let uploads = steps_holding(&text, &format!("name: {artefact}"));
+        // below; this one holds what these jobs' evidence needs of each.
+        let second_name = format!("{first}, second try");
+        let uploads: Vec<String> = steps_of(&text)
+            .into_iter()
+            .filter(|step| {
+                value_at(step, 8, "uses").is_some()
+                    && value_at(step, 8, "name")
+                        .is_some_and(|name| name == first || name == second_name)
+            })
+            .collect();
         assert_eq!(
             uploads.len(),
             2,
-            "the {job_name} job's upload of {artefact} is not a first try and a second one"
+            "the {job_name} job's upload {first:?} is not a first try and a second one"
         );
         let id = value_at(&uploads[0], 8, "id")
             .unwrap_or_else(|| panic!("the first try of {artefact} has no id"));
         for (upload, second) in uploads.iter().zip([false, true]) {
+            assert!(
+                value_at(upload, 10, "name").is_some_and(|kept| kept.starts_with(artefact)),
+                "the {job_name} job's upload {first:?} keeps an artifact other than {artefact}"
+            );
             assert_eq!(
                 value_at(upload, 10, "if-no-files-found").as_deref(),
-                Some("error"),
-                "the {job_name} job's upload of {artefact} does not fail when it kept nothing"
+                Some(empty),
+                "the {job_name} job's upload of {artefact} does not do what it should where it kept nothing"
             );
             // The first try lets its failure pass to the second, and nothing else is disabled.
             assert!(
@@ -1193,7 +1223,7 @@ fn each_class_of_test_has_a_job_that_runs_its_tool_on_a_runner_that_has_it() {
             // After the step that writes last, or the upload leaves that step's files behind.
             let placed = steps_of(&text)
                 .iter()
-                .position(|step| step.contains(&format!("name: {artefact}")))
+                .position(|step| value_at(step, 8, "name").is_some_and(|name| name == first))
                 .expect("the upload is a step of the job");
             assert!(
                 position_of_tool(&text, writer).is_some_and(|written| written < placed),
@@ -1386,6 +1416,12 @@ const FIRST_TRIES: &[(&str, &str, &str, Option<&str>)] = &[
         "companion",
         "keep-the-desktop-controls-evidence",
         Some("${{ !cancelled() && runner.os == 'macOS' }}"),
+    ),
+    (
+        "core-ci.yml",
+        "companion",
+        "keep-the-native-backend-evidence",
+        Some("${{ !cancelled() && runner.os == 'Linux' }}"),
     ),
     (
         "core-ci.yml",
@@ -2841,7 +2877,7 @@ fn the_upgrade_suites_that_no_linux_test_job_builds_run_in_the_contract_script_w
 /// is three steps of the workflow, the upload action named in the workflow so that the runner
 /// fetches it when the job is set up: the first try, with its failure let pass; a pause of 60
 /// seconds that runs only where the first try failed; and the second try, the same pinned action
-/// with the same inputs, that runs only there too and whose failure fails the job. Twelve copies
+/// with the same inputs, that runs only there too and whose failure fails the job. Thirteen copies
 /// of that cannot drift: this holds the form of every one of them, in the two workflows and in
 /// the proof workflow that exercises it: the three steps in that order, the keys each one has and
 /// no other (so no `overwrite`, no retention, no second `continue-on-error`), the same full pin
@@ -2853,7 +2889,7 @@ fn the_upgrade_suites_that_no_linux_test_job_builds_run_in_the_contract_script_w
 fn every_evidence_upload_has_a_second_try_after_a_pause_and_fails_the_job_when_both_fail() {
     let mut counted = Vec::new();
     for (file, expected) in [
-        ("core-ci.yml", 12),
+        ("core-ci.yml", 13),
         ("conformance.yml", 6),
         ("keep-evidence-test.yml", 3),
     ] {
@@ -3075,15 +3111,16 @@ fn upload_paths(step: &str) -> Vec<String> {
 /// what it does where it finds no file, by the rule written for it below: it fails (`error`) where
 /// the step's own writer always writes a file first, it warns (`warn`) where none does, since a job
 /// that stopped at its build leaves nothing and that stop is already the job's failure, and the
-/// test evidence of the three platform jobs ignores (`ignore`) an empty directory, as the comment
-/// above each of those steps says.
+/// test evidence of the three platform jobs and the native backend's evidence on the Linux leg of
+/// the companion job ignore (`ignore`) an empty directory, as the comment above each of those
+/// steps says.
 #[test]
 fn every_evidence_upload_keeps_the_directory_the_variable_names_and_says_what_it_does_without_a_file()
  {
     const WHOLE: &str = "${{ env.KR_TEST_ARTIFACTS_DIR }}";
     // The name of the first try, and the rule of both tries. The shell packages' patch sets and the
     // WSL acceptance's Linux set are build outputs, not evidence; each keeps a folder of its own.
-    const RULES: [(&str, Option<&str>); 13] = [
+    const RULES: [(&str, Option<&str>); 14] = [
         ("Keep the deployment legs' logs", Some("warn")),
         ("Keep the performance evidence", Some("error")),
         ("Keep the real-proxy evidence", Some("error")),
@@ -3091,6 +3128,7 @@ fn every_evidence_upload_keeps_the_directory_the_variable_names_and_says_what_it
         ("Keep the Android evidence", Some("error")),
         ("Keep the iOS evidence", Some("error")),
         ("Keep the desktop controls' evidence", Some("error")),
+        ("Keep the native backend's evidence", Some("ignore")),
         ("Keep the end-to-end evidence", Some("error")),
         ("Publish the patch sets and identity records", None),
         ("Keep the set", None),
@@ -3148,9 +3186,9 @@ fn every_evidence_upload_keeps_the_directory_the_variable_names_and_says_what_it
             }
         }
     }
-    // Every site is read: the landing workflow's 22 uploads, the conformance workflow's 6 and the
+    // Every site is read: the landing workflow's 24 uploads, the conformance workflow's 6 and the
     // WSL acceptance's one.
-    assert_eq!(seen, 29, "the number of evidence uploads read");
+    assert_eq!(seen, 31, "the number of evidence uploads read");
 }
 
 /// KR-REQ-27.02, the WSL2 run: the release's WSL2 acceptance has a workflow of its own, started by
@@ -5986,7 +6024,7 @@ const LIST: &[Listed] = &[
                 r#""KR_TEST_ARTIFACTS_DIR=$temporary\kr-test-artifacts" >> $env:GITHUB_ENV"#,
                 1,
             ),
-            ("path: ${{ env.KR_TEST_ARTIFACTS_DIR }}", 18),
+            ("path: ${{ env.KR_TEST_ARTIFACTS_DIR }}", 20),
             ("${{ env.KR_TEST_ARTIFACTS_DIR }}", 2),
             ("${{ env.KR_TEST_ARTIFACTS_DIR }}/deployment-*", 2),
             ("${{ env.KR_TEST_ARTIFACTS_DIR }}/m1b-*", 2),

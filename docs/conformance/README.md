@@ -222,8 +222,10 @@ Section 21 names a tool for each class of test and asks for the tests' screensho
 
 A job that drives a browser, a desktop or a phone writes its screenshots under
 `KR_TEST_ARTIFACTS_DIR` and uploads that directory: `companion-e2e-evidence-<runner>-<shard>-<attempt>`
-for each shard of the browser run, `companion-evidence-<runner>` for the desktop controls,
-`test-evidence-ios` and `test-evidence-android` for the phones.
+for each shard of the browser run, `companion-evidence-<runner>` for the desktop controls on macOS
+and for the record of slow phone-session waits that the native backend's tests keep on Linux (an
+empty directory is no failure there), `test-evidence-ios` and `test-evidence-android` for the
+phones.
 `scripts/check-test-evidence.sh` fails each browser shard when it kept no screenshot there or left one
 named `kr-*.png` in the temporary directory.
 
