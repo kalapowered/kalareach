@@ -1831,5 +1831,6 @@ for (const [phone, size, percent] of LINE_ROOMS) {
     expect(met.stop || !met.button, "Stop or no control at Send's old centre").toBe(true)
     await page.mouse.click(x, y)
     await expect(page.getByRole('dialog'), 'a sheet after a tap at where Send stood').toHaveCount(0)
+    await page.screenshot({ path: shot(`stop-room-${String(phone.width)}x${String(phone.height)}-${percent.replace('%', '')}`) })
   })
 }
