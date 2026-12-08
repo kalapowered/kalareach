@@ -23,6 +23,7 @@ import { receivedFailure } from '../../src/host/tauri'
 import type { CeremonyKind, ConfirmationRequest, HostPort } from '../../src/host/port'
 import { Shell } from '../../src/mobile/entry'
 import { MobileApp, type MobileBuild } from '../../src/mobile/MobileApp'
+import { openRow } from './open-row'
 import { AttachmentPicker } from '../../src/mobile/components/picker'
 import { Inbox } from './with-reader'
 import { PURCHASE_WORDS } from '../purchase-words'
@@ -321,7 +322,7 @@ describe('the terminal keys and the two views (KR-REQ-13.17, 13.03)', () => {
     const person = userEvent.setup()
     start('android')
     await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
-    await person.click(await screen.findByRole('button', { name: /Session 1/ }))
+    await openRow(person)
     await person.click(await screen.findByRole('tab', { name: 'Terminal' }))
 
     const keys = screen.getByRole('group', { name: 'Terminal keys' })
@@ -343,7 +344,7 @@ describe('the terminal keys and the two views (KR-REQ-13.17, 13.03)', () => {
     const person = userEvent.setup()
     start('ios')
     await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
-    await person.click(await screen.findByRole('button', { name: /Session 1/ }))
+    await openRow(person)
 
     const group = await openAttach()
     const inputs = group.parentElement?.querySelectorAll('input[type="file"]') ?? []
@@ -359,7 +360,7 @@ describe('the attachment controls are one named button each (KR-REQ-13.19)', () 
     const person = userEvent.setup()
     start('ios')
     await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
-    await person.click(await screen.findByRole('button', { name: /Session 1/ }))
+    await openRow(person)
 
     const group = await openAttach()
     const inputs = [...(group.parentElement?.querySelectorAll<HTMLInputElement>('input[type="file"]') ?? [])]
@@ -390,7 +391,7 @@ describe('the camera of the attachment picker, when the system refuses it (KR-RE
     const { controls } = start('android')
     controls.setCameraAccess(access)
     await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
-    await person.click(await screen.findByRole('button', { name: /Session 1/ }))
+    await openRow(person)
     await openAttach()
     return { person, controls }
   }
@@ -433,7 +434,7 @@ describe('the camera of the attachment picker, when the system refuses it (KR-RE
     // A phone that may not send files to its host: the picker is drawn and offers nothing.
     controls.reachAsPhone({ rights: ['session.view'] })
     await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
-    await person.click(await screen.findByRole('button', { name: /Session 1/ }))
+    await openRow(person)
     // The control that opens the choices is off, so no choice and no word about the camera is drawn.
     expect(await screen.findByRole('button', { name: 'Attach a photo or file' })).toBeDisabled()
     await waitFor(() => {
@@ -562,7 +563,7 @@ describe('a picked file is uploaded, not held in the screen (KR-REQ-13.17)', () 
     const person = userEvent.setup({ applyAccept: false })
     const { controls } = start('ios')
     await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
-    await person.click(await screen.findByRole('button', { name: /Session 1/ }))
+    await openRow(person)
     await screen.findByText('Find why the reconnect test is flaky.')
     await person.type(screen.getByLabelText('Message this session'), 'Look at this')
 
@@ -654,7 +655,7 @@ describe('local feedback and the receipt (KR-REQ-13.05)', () => {
     const person = userEvent.setup()
     start('ios')
     await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
-    await person.click(await screen.findByRole('button', { name: /Session 1/ }))
+    await openRow(person)
     const composer = await screen.findByLabelText('Message this session')
     await person.type(composer, 'run the tests')
     await person.click(screen.getByRole('button', { name: 'Send' }))
@@ -684,7 +685,7 @@ describe('local feedback and the receipt (KR-REQ-13.05)', () => {
       </AppProvider>
     )
     await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
-    await person.click(await screen.findByRole('button', { name: /Session 1/ }))
+    await openRow(person)
     const composer = await screen.findByLabelText('Message this session')
     await person.type(composer, 'do not lose me')
     await person.click(screen.getByRole('button', { name: 'Send' }))
@@ -699,7 +700,7 @@ describe('local feedback and the receipt (KR-REQ-13.05)', () => {
     const person = userEvent.setup()
     start('ios')
     await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
-    await person.click(await screen.findByRole('button', { name: /Session 1/ }))
+    await openRow(person)
     await person.type(await screen.findByLabelText('Message this session'), 'in session one')
     await person.click(screen.getByRole('button', { name: 'Send' }))
     await waitFor(() => {
@@ -707,7 +708,7 @@ describe('local feedback and the receipt (KR-REQ-13.05)', () => {
     })
 
     await person.click(screen.getByRole('button', { name: 'Back to sessions' }))
-    await person.click(await screen.findByRole('button', { name: /Session 2/ }))
+    await openRow(person, /Session 2/)
     await screen.findByLabelText('Message this session')
     expect(screen.queryByText('Applied')).toBeNull()
   })
@@ -721,7 +722,7 @@ describe('local feedback and the receipt (KR-REQ-13.05)', () => {
     const device = new FakeDraftStore()
     const first = render(wrap('ios', storage, device))
     await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
-    await person.click(await screen.findByRole('button', { name: /Session 1/ }))
+    await openRow(person)
     await person.type(await screen.findByLabelText('Message this session'), 'half a thought')
     // A run in which nothing broke says nothing about recovery.
     expect(screen.queryByText(/draft kept/)).toBeNull()
@@ -743,7 +744,7 @@ describe('local feedback and the receipt (KR-REQ-13.05)', () => {
       </AppProvider>
     )
     await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
-    await person.click(await screen.findByRole('button', { name: /Session 1/ }))
+    await openRow(person)
     expect(await screen.findByLabelText('Message this session')).toHaveValue('half a thought')
     expect(screen.getByText(/1 draft kept/)).toBeInTheDocument()
     expect(screen.getByText(/Nothing was sent again\./)).toBeInTheDocument()
@@ -844,7 +845,7 @@ describe('what a build must not let happen twice (KR-ACC-012)', () => {
       </AppProvider>
     )
     await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
-    await person.click(await screen.findByRole('button', { name: /Session 1/ }))
+    await openRow(person)
     await person.type(await screen.findByLabelText('Message this session'), 'run the migration')
     await person.click(screen.getByRole('button', { name: 'Send' }))
 
@@ -881,7 +882,7 @@ describe('what a build must not let happen twice (KR-ACC-012)', () => {
       </AppProvider>
     )
     await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
-    await person.click(await screen.findByRole('button', { name: /Session 1/ }))
+    await openRow(person)
     await person.type(await screen.findByLabelText('Message this session'), 'run the migration')
     await person.click(screen.getByRole('button', { name: 'Send' }))
     const said = await screen.findAllByText(
@@ -903,7 +904,7 @@ describe('what a build must not let happen twice (KR-ACC-012)', () => {
       </AppProvider>
     )
     await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
-    await person.click(await screen.findByRole('button', { name: /Session 1/ }))
+    await openRow(person)
     await person.type(await screen.findByLabelText('Message this session'), 'a')
     await waitFor(() => {
       expect(screen.getByText('This device will not keep what you write')).toBeInTheDocument()
@@ -921,7 +922,7 @@ describe('what a build must not let happen twice (KR-ACC-012)', () => {
       </AppProvider>
     )
     await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
-    await person.click(await screen.findByRole('button', { name: /Session 1/ }))
+    await openRow(person)
     await person.type(await screen.findByLabelText('Message this session'), 'a')
     await waitFor(() => {
       expect(kept.all().map((draft) => draft.text)).toEqual(['a'])
@@ -950,7 +951,7 @@ describe('what a build must not let happen twice (KR-ACC-012)', () => {
       </AppProvider>
     )
     await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
-    await person.click(await screen.findByRole('button', { name: /Session 1/ }))
+    await openRow(person)
     await person.type(await screen.findByLabelText('Message this session'), 'send me')
     await waitFor(() => {
       expect(kept.all().map((draft) => draft.text)).toEqual(['send me'])
@@ -1253,6 +1254,7 @@ describe('the phone claims no contact before its first answer (KR-REQ-13.02)', (
     await waitFor(() => {
       expect(held.count).toBe(1)
     })
+    await userEvent.click(await screen.findByRole('tab', { name: 'Conversation' }))
     await screen.findByLabelText('Message this session')
 
     expect(topBar()).toBe('Checking the connection…')

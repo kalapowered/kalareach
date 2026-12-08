@@ -41,6 +41,7 @@ function OnSession({ grantId = null }: { readonly grantId?: string | null }): Re
       grantId={grantId}
       surface="ios"
       lifecycle={lifecycle}
+      initialPane="semantic"
       connected={true}
       onBack={() => undefined}
     />

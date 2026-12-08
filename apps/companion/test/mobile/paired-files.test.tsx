@@ -16,6 +16,7 @@ import { AppProvider, useApp } from '../../src/app/state'
 import { fakeHost, type FakeHostControls } from '../../src/host/fake'
 import { receivedFailure } from '../../src/host/tauri'
 import { MobileApp } from '../../src/mobile/MobileApp'
+import { openRow } from './open-row'
 import { handedLimit } from '../../src/mobile/model/media'
 import type { AccountView } from '../../src/model/account'
 import { UNREADABLE_WORDS } from '../../src/model/paired-uploads'
@@ -85,7 +86,7 @@ async function open(
   )
   const person = userEvent.setup({ applyAccept: false })
   await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
-  await person.click(await screen.findByRole('button', { name: /Session 1/ }))
+  await openRow(person)
   await attachControl()
   if (shared.drafts === null) throw new Error('the draft store was not read')
   return { controls, person, port, drafts: shared.drafts }
@@ -421,7 +422,7 @@ describe('a file picked on a phone paired with a host', () => {
       const first = await started(controls)
       // Leaving the session ends its screen and opening it makes a new one; the first file goes on.
       await person.click(screen.getByRole('button', { name: 'Back to sessions' }))
-      await person.click(await screen.findByRole('button', { name: /Session 1/ }))
+      await openRow(person)
       await attachControl()
       await pick(person, 'two.pdf', 4)
       await screen.findByText('two.pdf')
@@ -565,7 +566,7 @@ describe('a file picked on a phone paired with a host', () => {
     )
     const person = userEvent.setup({ applyAccept: false })
     await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
-    await person.click(await screen.findByRole('button', { name: /Session 1/ }))
+    await openRow(person)
     await screen.findByTestId('draft-attachments')
     expect(screen.getAllByTestId('m-upload')).toHaveLength(2)
     expect(lineOfFile('published-1.bin').getByTestId('upload-line')).toHaveTextContent(
@@ -634,7 +635,7 @@ describe('the draft the application keeps across a restart', () => {
     )
     const person = userEvent.setup({ applyAccept: false })
     await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
-    await person.click(await screen.findByRole('button', { name: /Session 1/ }))
+    await openRow(person)
     await waitFor(() => {
       expect(screen.getAllByTestId('m-upload')).toHaveLength(2)
     })
@@ -684,7 +685,7 @@ describe('a card the device stored, before the application has said what it hold
     )
     const person = userEvent.setup({ applyAccept: false })
     await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
-    await person.click(await screen.findByRole('button', { name: /Session 1/ }))
+    await openRow(person)
     const row = await screen.findByTestId('m-upload')
     await waitFor(() => {
       expect(listing).toHaveBeenCalled()
@@ -735,7 +736,7 @@ describe('a card the device stored, before the application has said what it hold
     )
     const person = userEvent.setup({ applyAccept: false })
     await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
-    await person.click(await screen.findByRole('button', { name: /Session 1/ }))
+    await openRow(person)
     await waitFor(() => {
       expect(lineOfFile('stored.pdf').getByTestId('upload-line')).toHaveTextContent('Added to this draft')
     })
@@ -799,7 +800,7 @@ describe('a file whose bind the application refuses for want of a record of it',
     )
     const person = userEvent.setup({ applyAccept: false })
     await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
-    await person.click(await screen.findByRole('button', { name: /Session 1/ }))
+    await openRow(person)
     await person.click(await screen.findByRole('button', { name: 'Add to draft' }))
     // The announcement of the outcome comes whatever the row says; then the row's words are read.
     await screen.findByText(/^published-1\.bin: /)
@@ -825,7 +826,7 @@ describe('what the picker offers on a paired host', () => {
     )
     const person = userEvent.setup({ applyAccept: false })
     await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
-    await person.click(await screen.findByRole('button', { name: /Session 1/ }))
+    await openRow(person)
     expect(await screen.findByTestId('attach-reason')).toHaveTextContent(words.NO_RIGHT_TO_SEND)
     // The control that opens the choices is off, so no choice can be reached and none is drawn.
     expect(await attachControl()).toBeDisabled()

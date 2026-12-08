@@ -18,6 +18,7 @@ import { FakeDraftStore } from '../../src/host/fake-drafts'
 import type { HostPort } from '../../src/host/port'
 import { MobileApp } from '../../src/mobile/MobileApp'
 import { anyFileInput, attachControl } from './attach'
+import { openRow } from './open-row'
 
 const SESSION_MAIN = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 const GONE = 'aaaaaaaa-aaaa-4aaa-8aaa-00000000dead'
@@ -64,7 +65,7 @@ describe('the phone’s composer and the device’s store (KR-REQ-13.13)', () =>
       }
     }))
     await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
-    await person.click(await screen.findByRole('button', { name: /Session 1/ }))
+    await openRow(person)
     expect(await screen.findByText('Opening your drafts…')).toBeInTheDocument()
     expect(screen.queryByRole('textbox', { name: 'Message this session' })).toBeNull()
 
@@ -78,7 +79,7 @@ describe('the phone’s composer and the device’s store (KR-REQ-13.13)', () =>
     const person = userEvent.setup()
     open(device)
     await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
-    await person.click(await screen.findByRole('button', { name: /Session 1/ }))
+    await openRow(person)
     await person.type(await screen.findByLabelText('Message this session'), 'typed anyway')
     expect(screen.getByText('This device will not keep what you write')).toBeInTheDocument()
     expect(screen.getByLabelText('Message this session')).toHaveValue('typed anyway')
@@ -92,7 +93,7 @@ describe('a phone whose drafts could not be opened', () => {
     const person = userEvent.setup()
     open(device)
     await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
-    await person.click(await screen.findByRole('button', { name: /Session 1/ }))
+    await openRow(person)
     await person.type(await screen.findByLabelText('Message this session'), 'typed meanwhile')
     expect(screen.getByText('This device will not keep what you write')).toBeInTheDocument()
 
@@ -114,7 +115,7 @@ describe('a draft whose host stops answering while the phone stays in front (KR-
     const person = userEvent.setup()
     const { controls } = open(device)
     await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
-    await person.click(await screen.findByRole('button', { name: /Session 1/ }))
+    await openRow(person)
     await person.type(await screen.findByLabelText('Message this session'), 'half a thought')
     await waitFor(() => {
       expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()
@@ -156,7 +157,7 @@ describe('the field of the session screen on a phone', () => {
       }
     }))
     await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
-    await person.click(await screen.findByRole('button', { name: /Session 1/ }))
+    await openRow(person)
     const field = await screen.findByLabelText('Message this session')
     expect(field).toHaveAttribute('placeholder', 'Message, or / for a command')
     await person.type(field, 'run the tests')
@@ -213,7 +214,7 @@ describe('the drafts no composer shows, on a phone (KR-REQ-13.13)', () => {
     })
 
     await person.click(screen.getByRole('button', { name: 'Back to sessions' }))
-    await person.click(await screen.findByRole('button', { name: /Session 1/ }))
+    await openRow(person)
     expect(await screen.findByLabelText('Message this session')).toHaveValue('for a session that went')
   })
 
@@ -231,7 +232,7 @@ describe('a file picked on a phone (KR-REQ-13.14, 13.17)', () => {
   async function onTheSession(person: ReturnType<typeof userEvent.setup>) {
     const host = open(new FakeDraftStore())
     await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
-    await person.click(await screen.findByRole('button', { name: /Session 1/ }))
+    await openRow(person)
     await screen.findByLabelText('Message this session')
     return host
   }

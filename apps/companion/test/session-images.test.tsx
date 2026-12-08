@@ -594,7 +594,16 @@ describe("the phone's list of a session's pictures", () => {
     w.controls.images.set(S, [listed(w.environment, S, 1, { name: 'first.png' })])
     function OnSession(): ReactNode {
       const lifecycle = useLifecycle(null)
-      return <MobileSession sessionId={S} surface="ios" lifecycle={lifecycle} connected={true} onBack={() => undefined} />
+      return (
+        <MobileSession
+          sessionId={S}
+          surface="ios"
+          lifecycle={lifecycle}
+          initialPane="semantic"
+          connected={true}
+          onBack={() => undefined}
+        />
+      )
     }
     render(
       <AppProvider port={w.port}>

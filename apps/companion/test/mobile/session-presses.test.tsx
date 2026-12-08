@@ -46,6 +46,7 @@ function OnSession({
       grantId={grantId}
       surface="ios"
       lifecycle={lifecycle}
+      initialPane="semantic"
       connected={true}
       onBack={() => undefined}
     />

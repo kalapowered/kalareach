@@ -24,7 +24,14 @@ const SESSION_MAIN = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 function OnSession({ sessionId }: { readonly sessionId: string }): ReactNode {
   const lifecycle = useLifecycle(null)
   return (
-    <MobileSession sessionId={sessionId} surface="ios" lifecycle={lifecycle} connected={true} onBack={() => undefined} />
+    <MobileSession
+      sessionId={sessionId}
+      surface="ios"
+      lifecycle={lifecycle}
+      initialPane="semantic"
+      connected={true}
+      onBack={() => undefined}
+    />
   )
 }
 

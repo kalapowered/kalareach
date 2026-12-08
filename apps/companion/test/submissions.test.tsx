@@ -20,6 +20,7 @@ import { FakeDraftStore } from '../src/host/fake-drafts'
 import type { HostPort, Settled } from '../src/host/port'
 import type { Supersession } from '../src/model/receipt-reads'
 import { MobileApp } from '../src/mobile/MobileApp'
+import { openRow } from './mobile/open-row'
 
 const SESSION_MAIN = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 const ACTION = '00000000-0000-4000-8000-00000000abcd'
@@ -1203,7 +1204,7 @@ describe('on the phone', () => {
     )
     const person = userEvent.setup()
     await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
-    await person.click(await screen.findByRole('button', { name: /Session 1/ }))
+    await openRow(person)
     await person.type(await screen.findByLabelText('Message this session'), 'run the migration')
     await waitFor(() => {
       expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()
@@ -1458,7 +1459,7 @@ describe('on the phone', () => {
       await person.click(await release())
       // The person leaves the session and opens it again: a new opening takes the screen's place.
       await person.click(screen.getByRole('button', { name: 'Back to sessions' }))
-      await person.click(await screen.findByRole('button', { name: /Session 1/ }))
+      await openRow(person)
       letGo()
       await flush()
       expect(sent).toHaveLength(1)
@@ -1691,7 +1692,7 @@ describe('on the phone', () => {
     )
     const person = userEvent.setup()
     await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
-    await person.click(await screen.findByRole('button', { name: /Session 1/ }))
+    await openRow(person)
     await person.type(await screen.findByLabelText('Message this session'), 'run the migration')
     await person.click(screen.getByRole('button', { name: 'Send' }))
     await person.click(await screen.findByRole('button', { name: 'I checked; send anyway' }))
@@ -1743,7 +1744,7 @@ describe('on the phone', () => {
       }
       const open = async () => {
         await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
-        await person.click(await screen.findByRole('button', { name: /Session 1/ }))
+        await openRow(person)
         return await screen.findByLabelText('Message this session')
       }
       return { device, person, run, open }
