@@ -10,7 +10,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import type { AgentApprovalInspectResult, OfferedDecision, PendingResource } from '@kalareach/protocol'
+import type { AgentApprovalInspectResult, OfferedDecision, PendingResource, Receipt } from '@kalareach/protocol'
 
 import { AppProvider } from '../../src/app/state'
 import { fakeHost } from '../../src/host/fake'
@@ -58,6 +58,21 @@ const DECISIONS: readonly OfferedDecision[] = [
   { option_id: 'decline', label: 'Decline' },
   { option_id: 'decline-and-stop', label: 'Decline and stop' }
 ]
+
+/** The receipt of an answer that the host did not take. */
+const REFUSED: Receipt = {
+  accepted_deadline_ms: null,
+  action_id: 'c4c4c4c4-0000-4000-8000-000000000001',
+  actor_id: 'phone',
+  error: null,
+  method: 'agent.approval.respond',
+  method_version: 1,
+  payload_digest: '',
+  reason: null,
+  revision: '1',
+  state: 'refused',
+  updated_at_ms: '0'
+}
 
 /** A paired device's host: a second approval can arrive, the read can fail, and the digest can move. */
 function host() {
@@ -118,8 +133,9 @@ function host() {
           state.release = resolve
         })
       }
-      const done = await respond({ ...params, option_id: TAKEN_BY_THE_HOST })
-      return state.refuse && done.receipt !== null ? { ...done, receipt: { ...done.receipt, state: 'refused' as const } } : done
+      // The host refuses the answer: the request stays pending, to be answered again.
+      if (state.refuse) return { receipt: REFUSED, value: null, action_id: REFUSED.action_id, answer_lost: false }
+      return respond({ ...params, option_id: TAKEN_BY_THE_HOST })
     }
   }
   return { port: wrapped, controls, state, sent }
