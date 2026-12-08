@@ -373,7 +373,17 @@ for (const phone of PHONES) {
       await expectTouchTarget(keys.getByRole('button', { name: 'More keys and options' }), phone.target)
       // The terminal takes what the dock leaves of the screen.
       const terminal = await page.getByTestId('mobile-terminal').boundingBox()
-      expect(terminal?.height ?? 0, 'the terminal takes the room the dock and the bars leave').toBeGreaterThan(phone.height * 0.3)
+      // Where the host's statement stands on the thin line, the terminal gives up that line and no more:
+      // its own measured height and the dock's gap beside it.
+      const thin = await page.locator('.ms-thin').evaluate((node) => {
+        const standing = node.querySelector('.ms-thin-statement') !== null
+        const gap = parseFloat(getComputedStyle(node.parentElement as Element).rowGap) || 0
+        return standing ? node.getBoundingClientRect().height + gap : 0
+      })
+      expect(
+        terminal?.height ?? 0,
+        'the terminal takes the room the dock and the bars leave, less the statement'
+      ).toBeGreaterThan(phone.height * 0.3 - thin)
       await keyboard(page, phone.keyboard)
       await expectInView(page, [control, keys], phone.keyboard)
       await page.screenshot({ path: shot(`terminal-${phone.surface}-${phone.width}`) })
@@ -426,13 +436,13 @@ for (const phone of PHONES) {
   })
 }
 
-/** Sets the root text to the largest accessibility size before the page loads, as a phone that has it opens the page. */
-async function atLargestText(page: Page): Promise<void> {
-  await page.addInitScript(() => {
+/** Sets the root text to `size` (a percentage of the base) before the page loads, as a phone that has it opens the page. */
+async function atTextSize(page: Page, size: string): Promise<void> {
+  await page.addInitScript((percent) => {
     const apply = (): boolean => {
       const root = document.documentElement as HTMLElement | null
       if (root === null) return false
-      root.style.fontSize = '312%'
+      root.style.fontSize = percent
       return true
     }
     if (!apply()) {
@@ -440,7 +450,7 @@ async function atLargestText(page: Page): Promise<void> {
         if (apply()) observer.disconnect()
       }).observe(document, { childList: true })
     }
-  })
+  }, size)
 }
 
 /**
@@ -459,14 +469,19 @@ async function reachedAtCentre(item: Locator): Promise<boolean> {
 // narrowest phones: each is inside the left and right edges, scrolls inside where its items do not
 // fit the room above the line, and every item is reached by a hit test at its centre after a
 // scroll into view, on the phone's own height, on a short window and with the keyboard up.
+for (const [size, percent] of [
+  ['the ordinary text size', '100%'],
+  ['150 per cent text', '150%'],
+  ['the largest text', '312%']
+] as const) {
 for (const phone of [PHONES[1], PHONES[3]]) {
   for (const where of [
     { name: 'on the phone', height: phone.height, covered: 0 },
     { name: 'on a short window', height: SHORT.height, covered: 0 },
     { name: 'with the keyboard up', height: phone.height, covered: phone.keyboard }
   ]) {
-    test(`both panels fit ${where.name} at the largest text, ${phone.label}`, async ({ page }) => {
-      await atLargestText(page)
+    test(`both panels fit ${where.name} at ${size}, ${phone.label}`, async ({ page }) => {
+      await atTextSize(page, percent)
       await page.setViewportSize({ width: phone.width, height: where.height })
       await page.goto(`/harness.html?surface=${phone.surface}&session=${SESSION}`)
       const field = page.getByLabel('Message this session')
@@ -488,6 +503,10 @@ for (const phone of [PHONES[1], PHONES[3]]) {
         }
       ]
       for (const each of panels) {
+        // A person scrolls the page to the opener where the keyboard and the bar leave it no room in view.
+        await each.opener.evaluate((node) => {
+          node.scrollIntoView({ block: 'center' })
+        })
         await each.opener.click()
         await expect(each.panel).toBeVisible()
         const box = await each.panel.boundingBox()
@@ -506,6 +525,7 @@ for (const phone of [PHONES[1], PHONES[3]]) {
       }
     })
   }
+}
 }
 
 // KR-REQ-13.12: with reduced motion each panel arrives with no travel, where it otherwise rises a
