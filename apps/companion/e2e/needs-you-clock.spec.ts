@@ -14,7 +14,8 @@ import { expect, test, type Page } from '@playwright/test'
 import { PRESENTATION_DEADLINE } from './bounds'
 import { moveTheRequestOutOfTheTable, nameTheRequest } from './named-request'
 import { defineSeenRoom, type SeenRoom } from './seen-room'
-import { press, TAP } from './tap'
+import { pressIn, type Form } from './answer-press'
+import { TAP } from './tap'
 
 const APPROVAL = 'attention.pending_approval'
 const QUESTION = 'attention.pending_input'
@@ -105,18 +106,23 @@ const comesToRest = (page: Page) =>
       })
   )
 
-/** Presses the allowing answer of the pair, held for the length of a tap. */
-const pressAllow = (page: Page) => press(page, page.locator('.approval-pair [data-option]').last())
+/**
+ * Presses the allowing answer of the pair, held for the length of a tap, in the form that the sheet has at the size of
+ * the case ('fits' unless the case says so): the press is asserted to come in that form and from a pointer, or from no
+ * pointer where the case says that the answer lies out of view.
+ */
+const pressAllow = (page: Page, form: Form = 'fits', by: 'a pointer' | 'no pointer' = 'a pointer') =>
+  pressIn(page, page.locator('.approval-pair [data-option]').last(), form, by)
 
 /** What the press at `INSIDE` and the press at `AFTER` do, asserted last: nothing, then exactly one. */
-async function pressInsideThenAfter(page: Page): Promise<void> {
+async function pressInsideThenAfter(page: Page, form: Form = 'fits'): Promise<void> {
   await page.waitForTimeout(INSIDE)
-  await pressAllow(page)
+  await pressAllow(page, form)
   await expect(refusedLine(page), 'the press inside the time says why nothing was sent').toBeVisible()
   await expect(refusedLine(page)).toContainText(MOVED)
   expect(await sent(page), 'the press inside the time sent nothing').toBe(0)
   await page.waitForTimeout(AFTER)
-  await pressAllow(page)
+  await pressAllow(page, form)
   await expect.poll(() => sent(page), { message: 'the press after the time sends the pressed answer once' }).toBe(1)
 }
 
@@ -167,15 +173,16 @@ test('the sheet scrolls to the answers by itself after a refused press: a press 
     return allow !== null && seen.whole(allow)
   })
   expect(atStart, 'the allowing answer is out of view at the sheet start').toBe(false)
-  // The first press is refused for the cut set, and the sheet scrolls to show it: a movement of its own.
-  await pressAllow(page)
+  // The first press is refused for the cut set, and the sheet scrolls to show it: a movement of its own. The answer
+  // lies out of view, so the first press is an activation with no pointer; the two that follow are by a pointer.
+  await pressAllow(page, 'scrolls', 'no pointer')
   await expect(refusedLine(page), 'the first press says why nothing was sent').toBeVisible()
   expect(await sent(page), 'the first press sent nothing').toBe(0)
   await page.waitForTimeout(INSIDE)
-  await pressAllow(page)
+  await pressAllow(page, 'scrolls')
   expect(await sent(page), 'a press inside the time after the sheet scrolled by itself sent nothing').toBe(0)
   await page.waitForTimeout(AFTER)
-  await pressAllow(page)
+  await pressAllow(page, 'scrolls')
   await expect.poll(() => sent(page), { message: 'a press after the time sends the pressed answer once' }).toBe(1)
 })
 
@@ -217,7 +224,7 @@ test('a person scrolls a part that holds an answer, and no list names it: a pres
     sheet.scrollTop = end
     await frame()
   })
-  await pressInsideThenAfter(page)
+  await pressInsideThenAfter(page, 'scrolls')
 })
 
 test('a keyboard of another height under a question: a press on Send answer inside the time sends nothing', async ({ page }) => {
@@ -232,11 +239,11 @@ test('a keyboard of another height under a question: a press on Send answer insi
   await page.waitForTimeout(AFTER)
   await setKeyboard(260)
   await page.waitForTimeout(INSIDE)
-  await press(page, page.getByTestId('question-send'))
+  await pressIn(page, page.getByTestId('question-send'), 'fits')
   await expect(refusedLine(page), 'the press inside the time says why nothing was sent').toBeVisible()
   expect(await sentQuestions(page), 'the press inside the time sent nothing').toBe(0)
   await page.waitForTimeout(AFTER)
-  await press(page, page.getByTestId('question-send'))
+  await pressIn(page, page.getByTestId('question-send'), 'fits')
   await expect.poll(() => sentQuestions(page), { message: 'the press after the time sends the answer once' }).toBe(1)
 })
 
@@ -493,9 +500,9 @@ async function cutSideways(page: Page): Promise<void> {
 }
 
 for (const size of [
-  { width: 390, height: 844, scale: 1, bring: false },
-  { width: 320, height: 568, scale: LARGEST, bring: true }
-]) {
+  { width: 390, height: 844, scale: 1, bring: false, form: 'fits' },
+  { width: 320, height: 568, scale: LARGEST, bring: true, form: 'scrolls' }
+] as const) {
   test(`a refusal's line, with the way to the terminal in it, moves no answer at ${String(size.width)} by ${String(size.height)}: the next press sees the answer where it stood, and commits once`, async ({
     page
   }) => {
@@ -519,7 +526,7 @@ for (const size of [
     const slotBefore = await readSlot(page)
     // The refusal, by a pointer: the room is cut at the side, where no scroll helps.
     await cutSideways(page)
-    await pressAllow(page)
+    await pressAllow(page, size.form)
     await expect(refusedLine(page), 'the refusal says that there is no room').toContainText('There is no room to answer here.')
     await expect(refusedLine(page).getByRole('button', { name: 'Open terminal' }), 'the way to the terminal stands in the line').toBeVisible()
     const standing = await readAnswer(page)
@@ -614,10 +621,10 @@ test('a new shape of the same request: a press inside the time sends nothing, an
   await expect(page.locator('.approval-pair'), 'the same answers now stand all alike').toHaveCount(0)
   const first = page.locator('[data-option="accept"]')
   await page.waitForTimeout(INSIDE)
-  await press(page, first)
+  await pressIn(page, first, 'fits')
   await expect(refusedLine(page), 'the press inside the time says why nothing was sent').toContainText(MOVED)
   expect(await sent(page), 'the press inside the time sent nothing').toBe(0)
   await page.waitForTimeout(AFTER)
-  await press(page, first)
+  await pressIn(page, first, 'fits')
   await expect.poll(() => sent(page), { message: 'the press after the time sends the pressed answer once' }).toBe(1)
 })
