@@ -13,6 +13,7 @@ import { expect, test, type Locator, type Page } from '@playwright/test'
 
 import { PRESENTATION_DEADLINE } from './bounds'
 import { screenshotPath } from './evidence'
+import { keyboard } from './keyboard'
 import { raiseRequests } from './phone-sizes'
 
 /** The largest accessibility size's body text, 53 points, against 17 at the default setting. */
@@ -636,6 +637,129 @@ test('on the session a press on the message opens and sends nothing, and a press
   await expect
     .poll(() => page.evaluate(() => window.krTestHost?.submissions ?? -1), {
       message: 'a press on Send while the message stands sends the prompt',
+      timeout: PRESENTATION_DEADLINE
+    })
+    .toBe(1)
+})
+
+/** What a software keyboard covers on a screen 320 by 568: the session is then taller than the room above it. */
+const TALL_KEYBOARD = 368
+
+/** The least that the place must scroll for the case to say anything about a scroll. */
+const LEAST_SCROLL = 24
+
+/** Puts the pointer on the message's words, which holds the message while the case reads. */
+async function holdMessage(page: Page): Promise<void> {
+  const words = await page.locator('.m-shell > .toast .toast-text').boundingBox()
+  if (words === null) throw new Error('the message has no words drawn')
+  await page.mouse.move(words.x + words.width / 2, words.y + words.height / 2)
+}
+
+/** Where the message, the composer, Send and the top bar lie, and how far the place has scrolled and can scroll. */
+function readScrolled(page: Page) {
+  return page.evaluate(() => {
+    const find = (selector: string): HTMLElement => {
+      const found = document.querySelector<HTMLElement>(selector)
+      if (found === null) throw new Error(`nothing matches ${selector}`)
+      return found
+    }
+    const edges = (box: DOMRect) => ({ top: box.top, bottom: box.bottom, height: box.height })
+    const probe = document.createElement('span')
+    probe.style.cssText = 'position:absolute;visibility:hidden;inline-size:0;block-size:var(--gap-2)'
+    find('.m-shell').append(probe)
+    const gap = probe.getBoundingClientRect().height
+    probe.remove()
+    const place = find('.m-main')
+    const toast = find('.m-shell > .toast')
+    return {
+      gap,
+      held: toast.hasAttribute('data-held'),
+      toast: edges(toast.getBoundingClientRect()),
+      composer: edges(find('.m-session > .m-composer').getBoundingClientRect()),
+      send: edges(find('[data-watch="send"]').getBoundingClientRect()),
+      bar: edges(find('.m-topbar').getBoundingClientRect()),
+      scrolled: place.scrollTop,
+      room: place.scrollHeight - place.clientHeight
+    }
+  })
+}
+
+/**
+ * With a keyboard up the session is taller than the room above it, and the place scrolls with the
+ * composer in it: the composer's top moves and nothing changes its size. A message that stands while the
+ * place scrolls is carried with it, so it never lies over the composer or Send, and Send still sends.
+ */
+test('the message stays clear of the composer and of Send when the place scrolls under a keyboard, and Send sends', async ({
+  page
+}) => {
+  await openSessionTerminal(page, 'ios', SCREENS[1], 1)
+  await fillTooLong(page)
+  await raiseOnSession(page)
+  // The keyboard comes with nothing in the composer focused, so the page does not scroll the place to a field.
+  await page.evaluate(() => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+  })
+  await keyboard(page, TALL_KEYBOARD)
+  await expect
+    .poll(async () => (await readScrolled(page)).room, {
+      message: 'with the keyboard up the session is taller than the place, which scrolls',
+      timeout: PRESENTATION_DEADLINE
+    })
+    .toBeGreaterThanOrEqual(LEAST_SCROLL)
+  // The reach that the message rests above is the composer's: the difference of the two is read until it is none.
+  await expect
+    .poll(
+      () =>
+        page.evaluate(() => {
+          const toast = document.querySelector<HTMLElement>('.m-shell > .toast')
+          const composer = document.querySelector('.m-session > .m-composer')
+          if (toast === null || composer === null) throw new Error('the message or the composer is not drawn')
+          const frame = toast.offsetParent
+          if (frame === null) throw new Error('the message has no frame')
+          const reach = Math.max(0, Math.ceil(frame.getBoundingClientRect().bottom - composer.getBoundingClientRect().top))
+          return Number.parseFloat(document.documentElement.style.getPropertyValue('--toast-composer-room')) - reach
+        }),
+      { message: "the composer's reach is published for the message", timeout: PRESENTATION_DEADLINE }
+    )
+    .toBe(0)
+  await holdMessage(page)
+  const before = await readScrolled(page)
+  expect(before.held, 'the message is not held under the top bar before the scroll').toBe(false)
+  // The place is scrolled as far as keeps the message, with the gaps it keeps, under the top bar.
+  const want = before.composer.top - (before.bar.bottom + before.toast.height + 3 * before.gap + 4)
+  const by = Math.floor(Math.min(want, before.room - before.scrolled))
+  expect(by, 'the place scrolls by enough to move the composer with the message clear of the top bar').toBeGreaterThanOrEqual(
+    LEAST_SCROLL
+  )
+  await page.evaluate((distance) => {
+    const place = document.querySelector<HTMLElement>('.m-main')
+    if (place === null) throw new Error('the place is not drawn')
+    place.scrollTop += distance
+  }, by)
+  await settle(page)
+  await holdMessage(page)
+  const after = await readScrolled(page)
+
+  expect(before.composer.top - after.composer.top, 'the composer moved up with the place, in pixels').toBeGreaterThanOrEqual(
+    LEAST_SCROLL - 1
+  )
+  expect(
+    before.toast.bottom,
+    "the scroll took the composer's top above where the message's foot was, so a message that stayed would lie over it"
+  ).toBeGreaterThan(after.composer.top + 0.5)
+  expect(after.held, 'the message is not held under the top bar after the scroll').toBe(false)
+  expect(after.toast.bottom, "the message's foot against the top of the composer, in pixels").toBeLessThanOrEqual(
+    after.composer.top + 0.5
+  )
+  expect(after.toast.bottom, "the message's foot against the top of Send, in pixels").toBeLessThanOrEqual(after.send.top + 0.5)
+
+  // A prompt that can be sent, typed and pressed as a person does, with the keyboard still up.
+  expect(await page.evaluate(() => window.krTestHost?.submissions ?? -1), 'the host has received no send yet').toBe(0)
+  await page.getByLabel('Message this session').fill('Run the tests again.')
+  await page.getByRole('button', { name: 'Send', exact: true }).click()
+  await expect
+    .poll(() => page.evaluate(() => window.krTestHost?.submissions ?? -1), {
+      message: 'a press on Send after the place has scrolled sends the prompt',
       timeout: PRESENTATION_DEADLINE
     })
     .toBe(1)
