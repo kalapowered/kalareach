@@ -2253,6 +2253,13 @@ fn live_release(installation: &Installation) -> LiveRelease {
 /// installation is disabled and keeps its grants, then the enrolment and the seed's records of it
 /// go, then the new root is enrolled and nothing is granted under it. The run is stopped after each
 /// step and started again: each restart finds the store where the step left it and goes on.
+///
+/// Nothing of the old root is honoured after the change. Enabling its installation, which needs no
+/// confirmation, gives an empty cap and an end at the next boundary, with the new set and with
+/// none; an install from the new root asks every grant again, though the old installation held
+/// them; the owner's confirmed install and an enable bring the agent back; and the old root's
+/// release, which a worker still holds, keeps an empty cap while the record of its origin stays,
+/// which is exactly as long as a release of it does.
 #[tokio::test]
 async fn a_change_of_tester_root_disables_removes_and_never_carries_a_grant() {
     let first_directory = tempfile::tempdir().expect("a temporary directory");
@@ -2361,6 +2368,10 @@ async fn a_change_of_tester_root_disables_removes_and_never_carries_a_grant() {
         "its grants are kept"
     );
     assert_eq!(kept.enrolment, old_key, "and still name the old enrolment");
+    assert!(
+        has_record(&catalogue, "tester_left:"),
+        "the old key keeps its tester origin while an installation of it stays"
+    );
     drop(catalogue);
 
     // Fourth start: the new root is enrolled, and the old installation is left as it is.
@@ -2368,10 +2379,6 @@ async fn a_change_of_tester_root_disables_removes_and_never_carries_a_grant() {
     let outcome = catalogue.seed(&new_bundle, environment(), budgets()).await;
     assert!(outcome.failure.is_none(), "{}", outcome.report());
     let (new_key, value) = seeded_record(&catalogue);
-    assert!(
-        has_record(&catalogue, "tester_left:"),
-        "the old key keeps its tester origin while an installation of it stays"
-    );
     assert_ne!(new_key, old_key);
     assert_eq!(value, "tester");
     assert_eq!(
@@ -2405,13 +2412,6 @@ async fn a_change_of_tester_root_disables_removes_and_never_carries_a_grant() {
         catalogue.admission_revision().expect("a revision"),
         revision
     );
-}
-
-/// A build that has not been given a tester set trusts no tester root: nothing compiled here names
-/// one, with the feature or without it.
-#[test]
-fn a_build_compiles_no_tester_key() {
-    assert!(SeedTrust::compiled().tester().is_none());
 
     // Nothing of the old root is honoured. Its installation still holds its grants, and the key of
     // its enrolment keeps its tester origin, so enabling the installation, which needs no
@@ -2461,6 +2461,28 @@ fn a_build_compiles_no_tester_key() {
         .find(&plugin(), &version())
         .expect("the package")
         .manifest_digest;
+    // An install from the new root asks every grant again, though the old installation held them.
+    let asked = catalogue
+        .install_with(
+            &new_id,
+            environment(),
+            &plugin(),
+            &version(),
+            new_digest,
+            InstallationGrant::with(granted),
+            None,
+            &mut Change::new(&Owner::acting()),
+        )
+        .await;
+    assert!(
+        matches!(asked, Err(CatalogueError::OwnerConfirmationRequired { .. })),
+        "a grant the old installation held is asked again: {asked:?}"
+    );
+    assert_eq!(
+        installed(&catalogue).expect("installed").enrolment,
+        old_key,
+        "nothing was installed"
+    );
     catalogue
         .install_with(
             &new_id,
@@ -2519,4 +2541,11 @@ fn a_build_compiles_no_tester_key() {
         !has_record(&catalogue, "tester_left:"),
         "the record of the old key's origin goes with its last release"
     );
+}
+
+/// A build that has not been given a tester set trusts no tester root: nothing compiled here names
+/// one, with the feature or without it.
+#[test]
+fn a_build_compiles_no_tester_key() {
+    assert!(SeedTrust::compiled().tester().is_none());
 }
