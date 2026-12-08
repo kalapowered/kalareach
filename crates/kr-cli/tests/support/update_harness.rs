@@ -2191,6 +2191,12 @@ impl Host {
                 self.tree.paths().state_root().display().to_string(),
             )
             .current_dir(self.tree.root());
+        // The check of who can write the program of a unit (`kr host startup --set service`) reads
+        // every folder from the program up to the root, unless a top is named. The programs of this
+        // host stand in the tree's own folder, which is the top; a hosted runner has no temporary
+        // folder of its own, so the tree stands under `/tmp`, which every account can write.
+        #[cfg(unix)]
+        command.env("KR_TESTING_WRITERS_TOP", self.tree.root());
         command
     }
 
