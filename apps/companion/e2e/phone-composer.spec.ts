@@ -524,6 +524,39 @@ test(`a press that goes down on Send and lifts on Stop stops nothing, and a pres
   await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeVisible()
 })
 
+// The same press, with the finger sliding on to Stop before it lifts there: the control that stands where
+// the finger lifts is Stop, and the press that began on Send commits nothing on it, and says so.
+test(`a press that goes down on Send and slides to Stop before it lifts stops nothing, and says so, on ${PHONES[0].label}`, async ({
+  page
+}) => {
+  await openSession(page, PHONES[0])
+  const field = page.getByLabel('Message this session')
+  await field.fill('then run the linter')
+  const send = page.getByRole('button', { name: 'Send', exact: true })
+  const box = await send.boundingBox()
+  expect(box, 'Send has a box').not.toBeNull()
+  if (box === null) return
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+  await page.mouse.down()
+  await field.fill('')
+  const stop = page.getByTestId('composer-interrupt')
+  await expect(stop).toBeVisible()
+  const over = await stop.boundingBox()
+  expect(over, 'Stop has a box').not.toBeNull()
+  if (over === null) return
+  await page.mouse.move(over.x + over.width / 2, over.y + over.height / 2)
+  await page.mouse.up()
+  await expect(page.getByTestId('press-dropped')).toHaveText(NOT_SENT)
+  await expect(stop, 'Stop after the finger lifted on it').toBeVisible()
+  await expect(page.locator('.m-composer').getByText('Applied')).toHaveCount(0)
+
+  // A press that begins after the settle time stops the turn once.
+  await page.waitForTimeout(SLOT_SETTLE_MS)
+  await stop.click()
+  await expect(page.locator('.m-composer').getByText('Applied')).toBeVisible()
+  await expect(stop).toBeHidden()
+})
+
 /** Sets the root text to `size` (a percentage of the base) before the page loads, as a phone that has it opens the page. */
 async function atTextSize(page: Page, size: string): Promise<void> {
   await page.addInitScript((percent) => {
