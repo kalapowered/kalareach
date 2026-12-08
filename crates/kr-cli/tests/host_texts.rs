@@ -327,6 +327,7 @@ fn the_remove_guide_keeps_its_required_steps_in_order() {
         "the guide's steps are numbered 1 to 12, in order"
     );
     let required = [
+        ("command -v kr", 1),
         ("kr host paths", 1),
         ("kr skill remove --agent claude-code --scope user", 4),
         ("kr skill remove --agent codex --scope user", 4),
@@ -364,17 +365,29 @@ fn the_remove_guide_keeps_its_required_steps_in_order() {
     );
 }
 
-/// The words, flags and shell runners with which a line removes a file or a folder.
-const REMOVALS: [&str; 14] = [
-    "rm", "rmdir", "unlink", "shred", "srm", "find", "xargs", "-delete", "-exec", "-execdir",
-    "-ok", "-okdir", "-rf", "-fr",
+/// The words and flags with which a line removes a file or a folder. The scan is a list of words
+/// and cannot know every tool that removes something.
+const REMOVALS: [&str; 17] = [
+    "rm", "rmdir", "unlink", "shred", "srm", "trash", "rmtree", "find", "xargs", "-delete",
+    "--delete", "-exec", "-execdir", "-ok", "-okdir", "-rf", "-fr",
 ];
 
-/// The shells whose `-c` runs a line that is given as one word.
-const SHELLS: [&str; 6] = ["sh", "bash", "zsh", "fish", "dash", "ksh"];
+/// The interpreters whose `-c` or `-e` runs a line that is given as one word.
+const SHELLS: [&str; 9] = [
+    "sh",
+    "bash",
+    "zsh",
+    "fish",
+    "dash",
+    "ksh",
+    "python3",
+    "perl",
+    "osascript",
+];
 
-/// What in `line` removes something: a removal word or flag, or a shell run with `-c`, in any kind
-/// of code, in a fence of any kind, in inline code and in running prose.
+/// What in `line` removes something: a removal word or flag, `git clean`, or an interpreter run
+/// with `-c` or `-e`, in any kind of code, in a fence of any kind, in inline code and in running
+/// prose.
 fn removal_in(line: &str) -> Option<String> {
     let words: Vec<&str> = line
         .split(|character: char| {
@@ -387,9 +400,8 @@ fn removal_in(line: &str) -> Option<String> {
             return Some((*word).to_owned());
         }
         if let Some(next) = words.get(at + 1)
-            && SHELLS.contains(word)
-            && next.starts_with('-')
-            && next.contains('c')
+            && (*word == "git" && *next == "clean"
+                || SHELLS.contains(word) && next.starts_with('-') && next.contains(['c', 'e']))
         {
             return Some(format!("{word} {next}"));
         }
@@ -437,6 +449,13 @@ fn the_removal_scan_reads_every_form_it_names() {
         "bash -c 'echo'",
         "Run `unlink \"$d\"` now.",
         "echo \"$d\" | xargs echo",
+        "trash \"$d\"",
+        "find \"$d\" --delete",
+        "shutil.rmtree(d)",
+        "python3 -c 'print(1)'",
+        "perl -e 'print 1'",
+        "osascript -e 'tell application \"Finder\" to delete POSIX file d'",
+        "git clean -fdx",
     ] {
         assert!(removal_in(line).is_some(), "the scan passes {line:?}");
     }
@@ -495,9 +514,10 @@ fn the_sentences_that_cure_the_remove_guides_faults_stand_on_the_page() {
     );
     let mac = at(&restart, "Restart it on a Mac too");
     let alone = at(&restart, "A logout alone never clears the way to step 11.");
-    let check = at(
+    let check = at(&restart, "It must say that no host is running.");
+    let sessions = at(
         &restart,
-        "It must say that no host is running and list no session.",
+        "Step 3's last `kr list` showed that no session was open, and a restart ends every program of this user that still ran.",
     );
     let each = at(
         &restart,
@@ -508,7 +528,12 @@ fn the_sentences_that_cure_the_remove_guides_faults_stand_on_the_page() {
         "Do not go on to step 11 until nothing runs anywhere.",
     );
     assert!(
-        lingering < alone && mac < alone && alone < check && check < each && each < stop,
+        lingering < alone
+            && mac < alone
+            && alone < check
+            && check < sessions
+            && sessions < each
+            && each < stop,
         "step 9 gives the restart, then the check that nothing runs, then the stop"
     );
 
@@ -570,7 +595,10 @@ fn the_remove_guide_names_the_folders_and_says_what_the_person_keeps_and_leaves(
     for sentence in [
         "The page gives no command that removes a folder.",
         "The state folder follows `KR_STATE_DIR` and, on Linux, `XDG_STATE_HOME`.",
-        "The runtime folder follows `KR_RUNTIME_DIR` and, on Linux, `XDG_RUNTIME_DIR` (on macOS it lies under `TMPDIR`).",
+        "The runtime folder follows `KR_RUNTIME_DIR` and, on Linux, `XDG_RUNTIME_DIR` (on macOS it lies under `TMPDIR`, and where that variable is not set it is `/tmp/kalareach-` followed by your user number).",
+        "On macOS it lies under `TMPDIR`, or is `/tmp/kalareach-` followed by your user number where that variable is not set",
+        "the file that only the product's own programs write there",
+        "Nothing needs to be put back.",
         "The store of programs follows `XDG_DATA_HOME` on Linux, and no variable on macOS.",
         "follow the folders that step 1 gave you, in the environment that you are removing, and no other folder.",
         "Write down every answer below",
@@ -600,9 +628,88 @@ fn the_remove_guide_names_the_folders_and_says_what_the_person_keeps_and_leaves(
         "the guarded lines",
         "names every element that it leaves",
         "and the system clears it",
+        "and list no session",
+        "no more than five times",
     ] {
         assert!(!text.contains(gone), "the guide still says {gone:?}");
     }
+}
+
+/// Each instruction to run a command again has an end, in its own step: three runs of the list of
+/// sessions in step 3, the third run of the stop in step 6, the second try of the check in step 9,
+/// and the twentieth run of the key command in step 12, after which the rest goes by name.
+#[test]
+fn each_repeat_the_remove_guide_asks_for_ends_in_its_own_step() {
+    let guide = remove_guide();
+    for (step, sentence) in [
+        (
+            "## 3. ",
+            "Do this up to three times; if a session is still listed after the third run, stop and report what `kr list` printed.",
+        ),
+        (
+            "## 6. ",
+            "run it again, up to three times; if the third run still reports one, stop and report what it printed.",
+        ),
+        (
+            "## 9. ",
+            "if it still shows after the second try, stop and report what it printed.",
+        ),
+        (
+            "## 12. ",
+            "if the twentieth run still finds one, stop, and remove the rest by name in the key manager, as the last paragraph says",
+        ),
+    ] {
+        assert!(
+            section(&guide, step).contains(sentence),
+            "the step that starts {step:?} lacks {sentence:?}"
+        );
+    }
+}
+
+/// The command that turns lingering off is for Linux alone: the block that holds `kr host linger
+/// --disable` holds exactly it and `kr host linger`, and the sentence before that block begins "On
+/// Linux only", so that a person on a Mac does not paste a command that stops them. The line moved
+/// back into step 7's first block, or the sentence taken out, fails here.
+#[test]
+fn the_remove_guide_gives_the_lingering_command_to_linux_alone() {
+    let guide = remove_guide();
+    let lines: Vec<&str> = guide.lines().collect();
+    let at = lines
+        .iter()
+        .position(|line| *line == "kr host linger --disable")
+        .expect("the guide has the line `kr host linger --disable`");
+    let opening = lines[..at]
+        .iter()
+        .rposition(|above| above.starts_with("```"))
+        .expect("the line stands in a block");
+    let closing = at
+        + lines[at..]
+            .iter()
+            .position(|below| below.starts_with("```"))
+            .expect("the block is closed");
+    assert_eq!(
+        lines[opening + 1..closing].to_vec(),
+        ["kr host linger --disable", "kr host linger"],
+        "the block of `kr host linger --disable` holds those two lines alone"
+    );
+    let end = lines[..opening]
+        .iter()
+        .rposition(|above| !above.trim().is_empty())
+        .expect("a sentence stands before the block")
+        + 1;
+    let start = lines[..end]
+        .iter()
+        .rposition(|above| above.trim().is_empty())
+        .map_or(0, |blank| blank + 1);
+    let announcement = flowed(&lines[start..end].join("\n"));
+    assert!(
+        announcement.starts_with("On Linux only"),
+        "the block is not announced for Linux alone: {announcement:?}"
+    );
+    assert!(
+        announcement.ends_with(':'),
+        "the sentence does not lead into the block: {announcement:?}"
+    );
 }
 
 /// A text that tells a person to end a process by force says `kill -KILL`, or `taskkill /F`: a
