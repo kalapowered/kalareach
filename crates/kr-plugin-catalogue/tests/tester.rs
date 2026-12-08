@@ -400,7 +400,12 @@ async fn a_tester_enrolment_is_never_synchronised() {
             true,
         )
         .expect("the owner's own enrolment");
-    let refused = catalogue.sync(&second).await.expect_err("refused");
+    let attempt = catalogue.sync(&second).await;
+    assert!(
+        attempt.is_err(),
+        "a second enrolment of a tester root is not synchronised"
+    );
+    let refused = attempt.expect_err("refused");
     assert!(
         matches!(&refused, CatalogueError::Untrusted { detail } if detail.contains(tester::REFUSAL)),
         "{refused}"
