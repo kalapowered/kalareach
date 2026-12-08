@@ -230,9 +230,22 @@ struct Inner {
     refused: Option<String>,
     /// Whether the last entry that was wanted found the list full.
     full: bool,
+    /// The sessions whose folder was never read, because no thread was free to start the look
+    /// when their entry was made. The notice says so while one of them is still on the list.
+    unread: BTreeSet<SessionId>,
     /// Closures that arrived before their session was on the list: a session whose shell ended
     /// between the worker's report and the entry. The entry takes the closure when it is made.
     early: BTreeMap<SessionId, (ClosureReason, u64)>,
+}
+
+impl Inner {
+    /// Whether an entry on the list has a folder that was never read.
+    fn has_unread(&self) -> bool {
+        self.list
+            .entries
+            .iter()
+            .any(|entry| self.unread.contains(&entry.session_id))
+    }
 }
 
 /// How many early closures are held. A closure of a session that is never listed (a workflow
@@ -304,6 +317,7 @@ impl Restore {
                     grace_ends,
                     refused,
                     full: false,
+                    unread: BTreeSet::new(),
                     early: BTreeMap::new(),
                 }),
                 outbox,
@@ -313,7 +327,7 @@ impl Restore {
     }
 
     /// Why the list is empty or stale, where it is: a file that could not be used at the start, a
-    /// list that has no room, or a write that failed since.
+    /// list that has no room, an entry whose folder was never read, or a write that failed since.
     #[must_use]
     pub fn notice(&self) -> Option<String> {
         let inner = self.shared.lock();
@@ -321,6 +335,12 @@ impl Restore {
             .refused
             .clone()
             .or_else(|| inner.full.then(|| "the restore list is full".to_owned()))
+            .or_else(|| {
+                inner.has_unread().then(|| {
+                    "the folder of a session was not read, because no thread was free to read it"
+                        .to_owned()
+                })
+            })
             .or_else(|| self.shared.outbox.failure())
     }
 
@@ -398,6 +418,7 @@ impl Restore {
             return;
         }
         let Some(place) = self.threads.take() else {
+            self.shared.lock().unread.insert(session_id);
             return;
         };
         let (shared, probe) = (Arc::clone(&self.shared), Arc::clone(&self.probe));
@@ -409,7 +430,7 @@ impl Restore {
         // The place goes into the thread and comes back when the look returns. A thread that
         // cannot be started drops the closure, and the place with it. The thread changes memory
         // only: the writer owns the file.
-        let _ = std::thread::Builder::new()
+        let started = std::thread::Builder::new()
             .name("kr-restore-folder".to_owned())
             .spawn(move || {
                 let _place = place;
@@ -418,6 +439,9 @@ impl Restore {
                     shared.fill(session_id, folder_of(&look));
                 }
             });
+        if started.is_err() {
+            self.shared.lock().unread.insert(session_id);
+        }
     }
 
     /// A session's closure has been recorded.
@@ -555,7 +579,15 @@ impl Restore {
         host_has_desktop: bool,
         budget: Duration,
     ) -> Vec<(SessionId, Answer)> {
-        folder::check_within(&self.probe, &self.threads, asked, host_has_desktop, budget).await
+        folder::check_within(
+            &self.probe,
+            &self.threads,
+            &self.shared.clock,
+            asked,
+            host_has_desktop,
+            budget,
+        )
+        .await
     }
 }
 
@@ -623,6 +655,9 @@ impl Shared {
         inner
             .grace_ends
             .retain(|session_id, _| entries.iter().any(|entry| entry.session_id == *session_id));
+        inner
+            .unread
+            .retain(|session_id| entries.iter().any(|entry| entry.session_id == *session_id));
         if inner.list.entries.len() != before {
             self.snapshot(inner);
         }

@@ -1,10 +1,12 @@
 //! A saved folder against the folder as it is now.
 //!
 //! Looking at a folder opens it, and a folder on a mount that has stopped answering holds the
-//! thread that looks for as long as the mount stays silent. So every look runs on a thread of its
-//! own that nothing waits for, a set of looks is given one time limit as a whole, a look that has
-//! not answered by then is "cannot check", and the number of threads that silent mounts may hold
-//! is bounded: past it, a look is not started and answers "cannot check" at once.
+//! thread that looks for as long as the mount stays silent. So every look runs on a thread that
+//! nothing waits for, and the number of threads that silent mounts may hold is bounded. A set of
+//! looks takes at most that many threads, and each takes the next entry once its look has
+//! returned, so an entry is looked at whenever a thread is free to take it. The set is given one
+//! time limit as a whole: no look is given out after it, an answer that returned after it is not
+//! taken, and an entry that has no answer by then is "cannot check".
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -13,6 +15,7 @@ use std::time::Duration;
 
 use kr_protocol::ids::SessionId;
 
+use super::Clock;
 use super::record::Folder;
 
 /// What a look at a path found.
@@ -251,55 +254,92 @@ impl Drop for Place {
     }
 }
 
+/// The entries that a set of looks takes from, one after another.
+struct Work {
+    /// Each entry's position in the question and the folder it saved.
+    entries: Vec<(usize, Folder)>,
+    /// The position in `entries` of the next one to look at.
+    next: AtomicUsize,
+}
+
+/// A look's answer on its way back: the entry's position in the question, the answer, and the
+/// reading of the boot's clock at which the look returned.
+type Arrival = (usize, Answer, u64);
+
 /// Checks `asked` against the file system, all under one time limit.
 ///
 /// An entry bound to a desktop on a host with none answers "not there yet" without a look, as an
-/// entry on a volume that is not mounted does. An answer that has not come by the end of `budget`,
-/// a look that could not be started because the bound on threads was reached, and an entry whose
-/// folder is not fully known all answer "cannot check".
+/// entry on a volume that is not mounted does. The rest are looked at by at most as many threads as
+/// there are places among the bound on threads, and each thread takes the next entry when its look
+/// returns. The limit is read when a look is given out and again at the time an answer returned: a
+/// look is not given out after it, and an answer that returned after it is not taken. An entry
+/// that has no answer by the end of `budget`, one whose folder is not fully known, and every entry
+/// where no thread could be started (each place is held by a look that has not returned) answer
+/// "cannot check".
 pub async fn check_within(
     probe: &Arc<dyn Probe>,
     threads: &Threads,
+    clock: &Arc<dyn Clock>,
     asked: &[Asked],
     host_has_desktop: bool,
     budget: Duration,
 ) -> Vec<(SessionId, Answer)> {
     let deadline = tokio::time::Instant::now() + budget;
-    let (answers, mut arrivals) = tokio::sync::mpsc::unbounded_channel();
+    let deadline_ms = clock
+        .boot_ms()
+        .saturating_add(u64::try_from(budget.as_millis()).unwrap_or(u64::MAX));
     let mut results: Vec<(SessionId, Answer)> = asked
         .iter()
         .map(|entry| (entry.session_id, Answer::CannotCheck))
         .collect();
-    let mut pending = 0_usize;
+    let mut entries = Vec::new();
     for (index, entry) in asked.iter().enumerate() {
         if entry.needs_desktop && !host_has_desktop {
             results[index].1 = Answer::NotThereYet;
-            continue;
+        } else if let Some(folder) = &entry.folder {
+            entries.push((index, folder.clone()));
         }
-        let Some(folder) = entry.folder.clone() else {
-            continue;
-        };
+    }
+    let work = Arc::new(Work {
+        entries,
+        next: AtomicUsize::new(0),
+    });
+    let (answers, mut arrivals) = tokio::sync::mpsc::unbounded_channel::<Arrival>();
+    // No more threads than entries, and no more than the places that are free.
+    for _ in 0..work.entries.len() {
         let Some(place) = threads.take() else {
-            continue;
+            break;
         };
-        let (probe, answers) = (Arc::clone(probe), answers.clone());
+        let (probe, clock) = (Arc::clone(probe), Arc::clone(clock));
+        let (work, answers) = (Arc::clone(&work), answers.clone());
         let started = std::thread::Builder::new()
             .name("kr-restore-check".to_owned())
             .spawn(move || {
                 let _place = place;
-                let answer = answer_for(&*probe, &folder);
-                let _ = answers.send((index, answer));
+                while clock.boot_ms() <= deadline_ms {
+                    let position = work.next.fetch_add(1, Ordering::AcqRel);
+                    let Some((index, folder)) = work.entries.get(position) else {
+                        break;
+                    };
+                    let answer = answer_for(&*probe, folder);
+                    if answers.send((*index, answer, clock.boot_ms())).is_err() {
+                        break;
+                    }
+                }
             });
-        if started.is_ok() {
-            pending += 1;
+        if started.is_err() {
+            break;
         }
     }
     drop(answers);
-    while pending > 0 {
+    let mut arrived = 0_usize;
+    while arrived < work.entries.len() {
         match tokio::time::timeout_at(deadline, arrivals.recv()).await {
-            Ok(Some((index, answer))) => {
-                results[index].1 = answer;
-                pending -= 1;
+            Ok(Some((index, answer, returned_ms))) => {
+                arrived += 1;
+                if returned_ms <= deadline_ms {
+                    results[index].1 = answer;
+                }
             }
             Ok(None) | Err(_) => break,
         }

@@ -65,8 +65,20 @@ mounted alone has the identity of the original, and a file system can give a fol
 to another folder at the same path.
 
 A set of checks runs under one time limit. A folder on a mount that has stopped answering holds one
-thread until the mount answers; the number of such threads is bounded, and a check that cannot get
-one answers "cannot check".
+thread until the mount answers, so the number of threads that looks at folders may hold is bounded.
+A set takes as many of them as are free, up to one for each entry, and each takes the next entry
+when its look returns: an entry is looked at whenever a thread is free to take it, however many
+entries there are. The limit is read when a look is given out and again when an answer returns. No
+look is given out after the limit, and an answer that returned after it is not taken. An entry that
+has no answer by the limit answers "cannot check", and so does every entry of a set that found no
+free thread, because every one is held by a look that has not returned. A session whose folder could
+not be read at its creation for want of a free thread is left without a folder, and the host's notice
+says so while its entry stands.
+
+On macOS the host reads the identities of local volumes only. A network share or a user-space file
+system can hold the call for as long as its server stays silent. The host asks again with more room
+where the table of mounts filled every place it was given, and says that the table was read in part
+where it never stopped filling.
 
 ## Where it is kept, and privacy mode
 

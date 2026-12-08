@@ -102,6 +102,44 @@ pub fn mounted_volumes() -> io::Result<Mounted> {
     platform::mounted_volumes()
 }
 
+/// How many times a table that grows between the call that counts it and the call that fills it is
+/// asked for again.
+#[cfg(any(test, target_os = "macos"))]
+const TABLE_ATTEMPTS: usize = 4;
+
+/// The most places a table is asked for: more than any host mounts.
+#[cfg(any(test, target_os = "macos"))]
+const TABLE_ROOM_LIMIT: usize = 16 * 1024;
+
+/// Reads a table whose size is counted by one call and filled by another, so that it can grow
+/// between them. `fill(room)` returns what it holds, at most `room` entries. An answer that fills
+/// every place may have been cut, so the table is asked for again with twice the room; it is read
+/// whole when an answer leaves a place free. After [`TABLE_ATTEMPTS`] answers, or at
+/// [`TABLE_ROOM_LIMIT`] places, the last answer is returned with `false`: it was read in part.
+///
+/// # Errors
+///
+/// Returns the error of a call that failed.
+#[cfg(any(test, target_os = "macos"))]
+fn read_growing<T>(
+    counted: usize,
+    mut fill: impl FnMut(usize) -> io::Result<Vec<T>>,
+) -> io::Result<(Vec<T>, bool)> {
+    let mut room = counted.saturating_add(16).min(TABLE_ROOM_LIMIT);
+    let mut last = Vec::new();
+    for _ in 0..TABLE_ATTEMPTS {
+        last = fill(room)?;
+        if last.len() < room {
+            return Ok((last, true));
+        }
+        if room >= TABLE_ROOM_LIMIT {
+            break;
+        }
+        room = room.saturating_mul(2).min(TABLE_ROOM_LIMIT);
+    }
+    Ok((last, false))
+}
+
 #[cfg(target_os = "linux")]
 mod platform {
     use std::collections::BTreeMap;
@@ -295,17 +333,27 @@ mod platform {
         // SAFETY: a null buffer with a zero size asks only for the number of mounts.
         let count = unsafe { libc::getfsstat(std::ptr::null_mut(), 0, libc::MNT_NOWAIT) };
         let count = usize::try_from(count).map_err(|_| io::Error::last_os_error())?;
-        // SAFETY: a `statfs` is plain integers and character arrays, for which all zeros is a
-        // valid value.
-        let mut mounts = vec![unsafe { std::mem::zeroed::<libc::statfs>() }; count];
-        let size = libc::c_int::try_from(count * size_of::<libc::statfs>())
-            .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
-        // SAFETY: the buffer is a live vector of `count` entries and `size` is its size in bytes,
-        // which the call fills and never writes past.
-        let filled = unsafe { libc::getfsstat(mounts.as_mut_ptr(), size, libc::MNT_NOWAIT) };
-        let filled = usize::try_from(filled).map_err(|_| io::Error::last_os_error())?;
+        // A mount can appear between the call that counts and the call that fills, so a table that
+        // fills every place it was given is asked for again with more room.
+        let (mounts, whole) = super::read_growing(count, |room| {
+            // SAFETY: a `statfs` is plain integers and character arrays, for which all zeros is a
+            // valid value.
+            let mut mounts = vec![unsafe { std::mem::zeroed::<libc::statfs>() }; room];
+            let size = libc::c_int::try_from(room * size_of::<libc::statfs>())
+                .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
+            // SAFETY: the buffer is a live vector of `room` entries and `size` is its size in
+            // bytes, which the call fills and never writes past.
+            let filled = unsafe { libc::getfsstat(mounts.as_mut_ptr(), size, libc::MNT_NOWAIT) };
+            let filled = usize::try_from(filled).map_err(|_| io::Error::last_os_error())?;
+            mounts.truncate(filled);
+            Ok(mounts)
+        })?;
+        // A mount that is not local (a network share, a user-space file system) can hold a call
+        // for as long as its server stays silent, and a folder on one carries no identity that a
+        // later start could find again. Only the local mounts are read.
+        let local = libc::MNT_LOCAL as u32;
         let mut volumes = Vec::new();
-        for mount in mounts.iter().take(filled) {
+        for mount in mounts.iter().filter(|mount| mount.f_flags & local != 0) {
             // SAFETY: the name is a terminated string inside the entry, which the call filled.
             let name = unsafe { CStr::from_ptr(mount.f_mntonname.as_ptr()) };
             if let Ok(identity) = volume_of(Path::new(std::ffi::OsStr::from_bytes(name.to_bytes())))
@@ -314,7 +362,7 @@ mod platform {
             }
         }
         // Each mount is one volume here.
-        Ok(Mounted::new(volumes, true))
+        Ok(Mounted::new(volumes, whole))
     }
 }
 
@@ -364,6 +412,47 @@ mod tests {
         assert!(
             VolumeId::new("00000000-0000-0000-0000-000000000001").is_some(),
             "control: an identity with one digit that is not zero is one"
+        );
+    }
+
+    #[test]
+    fn a_table_that_fills_every_place_is_asked_for_again_with_more_room() {
+        let held = 100_usize;
+        let asked = std::cell::RefCell::new(Vec::new());
+        let (table, whole) = super::read_growing(10, |room| {
+            asked.borrow_mut().push(room);
+            Ok(vec![0_u8; room.min(held)])
+        })
+        .expect("a table");
+        assert!(whole, "an answer that left a place free is the whole table");
+        assert_eq!(table.len(), held, "the whole table, not its first part");
+        assert!(
+            asked.borrow().len() > 1,
+            "the first room was full, so the table was asked for again"
+        );
+        let calls = asked.borrow().len();
+        assert!(
+            calls <= super::TABLE_ATTEMPTS,
+            "the number of asks is bounded"
+        );
+    }
+
+    #[test]
+    fn a_table_that_never_leaves_a_place_free_is_asked_for_a_bounded_number_of_times_and_read_in_part()
+     {
+        let calls = std::cell::Cell::new(0_usize);
+        let (table, whole) = super::read_growing(10, |room| {
+            calls.set(calls.get() + 1);
+            assert!(calls.get() <= super::TABLE_ATTEMPTS, "asked without end");
+            Ok(vec![0_u8; room])
+        })
+        .expect("a table");
+        assert!(!whole, "a table that was cut at every ask was read in part");
+        assert!(!table.is_empty());
+        let (control, whole) = super::read_growing(10, |_| Ok(Vec::<u8>::new())).expect("a table");
+        assert!(
+            whole && control.is_empty(),
+            "control: an empty table is whole"
         );
     }
 

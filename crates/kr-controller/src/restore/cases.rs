@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex};
 
 use kr_protocol::identity::{BootIdentity, BootIdentitySource};
@@ -112,6 +112,8 @@ struct FakeProbe {
     looks: Mutex<BTreeMap<String, Look>>,
     mounted: Mutex<Option<kr_ipc::volume::Mounted>>,
     gate: Mutex<Option<Arc<Gate>>>,
+    /// How many looks have begun, whether or not they have returned.
+    begun: AtomicUsize,
 }
 
 impl FakeProbe {
@@ -140,10 +142,15 @@ impl FakeProbe {
     fn hold_looks_at(&self, gate: &Arc<Gate>) {
         *self.gate.lock().expect("the gate") = Some(Arc::clone(gate));
     }
+
+    fn looks_begun(&self) -> usize {
+        self.begun.load(Ordering::SeqCst)
+    }
 }
 
 impl Probe for FakeProbe {
     fn look(&self, path: &Path) -> Look {
+        self.begun.fetch_add(1, Ordering::SeqCst);
         let gate = self.gate.lock().expect("the gate").clone();
         if let Some(gate) = gate {
             gate.wait();
@@ -953,14 +960,19 @@ async fn looks_at_folders_hold_no_more_threads_than_the_bound() {
         .map(|id| asked(id, Some(folder.clone()), false))
         .collect();
 
-    // Five checks against mounts that never answer: none is answered, and no more than the
-    // bound's threads are held by them.
+    // Five checks against mounts that never answer: all five are answered by the deadline, none
+    // with a folder's answer, and no more than the bound's threads are held by them.
     let answers = restore.check(&many, true, Duration::from_millis(200)).await;
+    assert_eq!(
+        answers.len(),
+        5,
+        "every entry has an answer by the deadline"
+    );
     assert!(
         answers
             .iter()
             .all(|(_, answer)| *answer == Answer::CannotCheck),
-        "a late answer and a look that was not started are both cannot-check"
+        "an entry that no thread could look at in time is cannot-check"
     );
     let held = restore.live_threads();
     gate.release();
@@ -978,6 +990,121 @@ async fn looks_at_folders_hold_no_more_threads_than_the_bound() {
         Answer::Same,
         "control: with the gate open a look answers"
     );
+}
+
+/// `count` entries whose folders the probe holds, each on its own path.
+fn folders_held(probe: &FakeProbe, count: u8) -> Vec<Asked> {
+    probe.mount(&[VOLUME_A]);
+    (1..=count)
+        .map(|id| {
+            let path = format!("/work/{id}");
+            probe.put(&path, present(&path, 1, VOLUME_A, u64::from(id)));
+            asked(id, Some(saved(&path, VOLUME_A, u64::from(id))), false)
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn thirty_seven_entries_on_a_probe_that_answers_all_get_their_answer_from_four_threads() {
+    let (probe, clock) = (Arc::new(FakeProbe::default()), TestClock::at(1_000));
+    let directory = tempfile::tempdir().expect("a directory");
+    let bounded = seams(&probe, &clock);
+    assert_eq!(bounded.most_threads, 4, "the bound of the case");
+    let restore = Restore::open(directory.path().join(RESTORE_FILE), bounded);
+    let many = folders_held(&probe, 37);
+
+    let answers = restore.check(&many, true, Duration::from_secs(5)).await;
+
+    assert_eq!(answers.len(), 37);
+    for (position, (session_id, answer)) in answers.iter().enumerate() {
+        let id = u8::try_from(position + 1).expect("a small count");
+        assert_eq!(*session_id, session(id), "the answers keep the order asked");
+        assert_eq!(
+            *answer,
+            Answer::Same,
+            "entry {id} was looked at, though only four threads were free to look"
+        );
+    }
+    settled(&restore);
+    assert_eq!(probe.looks_begun(), 37, "one look for each entry");
+}
+
+#[tokio::test]
+async fn an_answer_that_returns_after_the_deadline_is_refused_and_no_look_is_given_out_after_it() {
+    let (probe, clock) = (Arc::new(FakeProbe::default()), TestClock::at(1_000));
+    let directory = tempfile::tempdir().expect("a directory");
+    let mut bounded = seams(&probe, &clock);
+    bounded.most_threads = 2;
+    let restore = Restore::open(directory.path().join(RESTORE_FILE), bounded);
+    let many = folders_held(&probe, 5);
+    let budget = Duration::from_secs(5);
+
+    // Control: with the mounts answering, every entry has its answer.
+    let control = restore.check(&many, true, budget).await;
+    assert!(
+        control.iter().all(|(_, answer)| *answer == Answer::Same),
+        "control: every entry answers while the mounts answer"
+    );
+    settled(&restore);
+    let begun = probe.looks_begun();
+
+    // Both threads stand in a look that does not return. The deadline passes, and then the mounts
+    // wake up and answer.
+    let gate = Gate::closed();
+    probe.hold_looks_at(&gate);
+    let (answers, ()) = tokio::join!(restore.check(&many, true, budget), async {
+        for _ in 0..5_000 {
+            if probe.looks_begun() == begun + 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        assert_eq!(probe.looks_begun(), begun + 2, "one look for each thread");
+        clock.advance(5_001);
+        gate.release();
+    });
+    settled(&restore);
+
+    assert!(
+        answers
+            .iter()
+            .all(|(_, answer)| *answer == Answer::CannotCheck),
+        "an answer that returned after the deadline is not taken"
+    );
+    assert_eq!(
+        probe.looks_begun(),
+        begun + 2,
+        "no look is given out after the deadline"
+    );
+}
+
+#[test]
+fn a_create_whose_look_could_not_be_started_sets_the_notice_while_its_entry_stands() {
+    let (probe, clock) = (Arc::new(FakeProbe::default()), TestClock::at(1_000));
+    probe.put("/work", present("/work", 5, VOLUME_A, 7));
+    let directory = tempfile::tempdir().expect("a directory");
+    let mut bounded = seams(&probe, &clock);
+    bounded.most_threads = 1;
+    let restore = Arc::new(Restore::open(directory.path().join(RESTORE_FILE), bounded));
+    let gate = Gate::closed();
+    probe.hold_looks_at(&gate);
+
+    // The first look holds the one place, as a mount that has stopped answering does.
+    restore.created(session(1), Some("/work"));
+    assert_eq!(restore.notice(), None, "control: every look so far started");
+    restore.created(session(2), Some("/work"));
+    gate.release();
+    settled(&restore);
+
+    assert_eq!(entries(&restore).len(), 2, "the entry is made all the same");
+    assert!(
+        restore.notice().is_some(),
+        "an entry whose folder was never read is said so in the notice"
+    );
+
+    // The entry that was never read leaves the list, and the notice with it.
+    restore.closed(session(2), ClosureReason::CloseRequested, 2_000);
+    assert_eq!(restore.notice(), None, "no entry is left without its look");
 }
 
 #[test]
