@@ -173,6 +173,52 @@ const SAME: &[Same] = &[
                  The retained level's daemon does not retain this build's level, so it never \
                  reads a claim that carries it.",
     },
+    Same {
+        root: "Question",
+        digest: "3aa1e4ef5f21843cfe2aca8a275c812ca2f0674f61b848dd59302a23d20a4198",
+        reason: "A member that is null, and absent from the wire, for every question but a quiet \
+                 link item, which no worker of the retained level writes, so this build's daemon \
+                 reads that level's questions as before. This build's worker writes the member of \
+                 an item in its events and stored records with the address null, and gives the \
+                 address only in the answer to a read by an owner device whose connection offered \
+                 the item capability, which no earlier build offers: every other reader is \
+                 answered as for an identifier nobody holds, so no reader of the retained level is \
+                 given an item. The retained level's daemon does not retain this build's level, so \
+                 it exchanges nothing but the hello with this build's worker.",
+    },
+    Same {
+        root: "AttentionQuestionRecord",
+        digest: "19d78fea416b4fbd170ab4079dabf06b4bd694396e612589c95e923382040638",
+        reason: "A member that is absent from the wire unless the question is a quiet link item. A \
+                 worker of the retained level never writes it, so this build's daemon reads that \
+                 level's records as before. This build's worker sets it in the record of every \
+                 item, and the record goes only to the daemon that holds the worker, which turns \
+                 it into an entry of the inbox; no device is sent the record. The retained \
+                 level's daemon does not retain this build's level, so it never reads a record \
+                 that carries the member.",
+    },
+    Same {
+        root: "ForwardedMutation",
+        digest: "f098cb1b7e061d72504b71ead8c0fb75918f4e4a583a4dffe75f2f12e0480977",
+        reason: "A member that is absent from the wire unless it is true. This build's daemon \
+                 sets it only when the caller is an owner device whose connection offered the \
+                 item capability and the worker states `forwarded.item-reach/1`, which a worker \
+                 of the retained level does not, so every frame to that level is byte for byte \
+                 what that level reads. The retained level's daemon does not retain this build's \
+                 level, so it never sends a frame that carries the member to a worker of this \
+                 build.",
+    },
+    Same {
+        root: "ForwardedRequest",
+        digest: "009d061e836592e4c6819b92a8a141a50f540d0c897f1499641989c38fafe2ba",
+        reason: "A member that is absent from the wire unless it is true. This build's daemon \
+                 sets it only when the caller is an owner device whose connection offered the \
+                 item capability and the worker states `forwarded.item-reach/1`, which a worker \
+                 of the retained level does not, so every frame to that level is byte for byte \
+                 what that level reads. The retained level's daemon does not retain this build's \
+                 level, so it never sends a frame that carries the member to a worker of this \
+                 build.",
+    },
 ];
 
 /// The rules of the surface, as the roots the walker follows them from:
