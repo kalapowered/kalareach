@@ -32,22 +32,48 @@ fn boot(byte: u8) -> BootIdentity {
     }
 }
 
-/// A clock that only the case moves.
-struct TestClock(AtomicU64);
+/// The two clocks of the list, which only the case moves: the wall clock, and the boot's continuous
+/// clock, which starts at a reading of its own so that a case cannot mix the two up.
+struct TestClock {
+    wall: AtomicU64,
+    boot: AtomicU64,
+}
+
+/// Where the boot's clock stands when a case's clock is made.
+const BOOT_START_MS: u64 = 50_000;
 
 impl TestClock {
     fn at(ms: u64) -> Arc<Self> {
-        Arc::new(Self(AtomicU64::new(ms)))
+        Arc::new(Self {
+            wall: AtomicU64::new(ms),
+            boot: AtomicU64::new(BOOT_START_MS),
+        })
     }
 
+    /// Time passes: both clocks move.
     fn advance(&self, ms: u64) {
-        self.0.fetch_add(ms, Ordering::SeqCst);
+        self.wall.fetch_add(ms, Ordering::SeqCst);
+        self.boot.fetch_add(ms, Ordering::SeqCst);
+    }
+
+    /// A person or a time service sets the wall clock: the boot's clock does not move.
+    fn set_wall(&self, ms: u64) {
+        self.wall.store(ms, Ordering::SeqCst);
+    }
+
+    /// The machine starts again: the boot's clock begins at a new reading.
+    fn restart_boot(&self, ms: u64) {
+        self.boot.store(ms, Ordering::SeqCst);
     }
 }
 
 impl Clock for TestClock {
     fn now_ms(&self) -> u64 {
-        self.0.load(Ordering::SeqCst)
+        self.wall.load(Ordering::SeqCst)
+    }
+
+    fn boot_ms(&self) -> u64 {
+        self.boot.load(Ordering::SeqCst)
     }
 }
 
@@ -490,17 +516,181 @@ fn a_requested_close_removes_the_entry_at_once_and_another_close_keeps_it_for_te
         "and leaves when ten minutes have passed"
     );
 
-    // A daemon that started after the ten minutes were up did not run through them: the entry
-    // stays for the next boot to offer.
+    // A daemon that starts after the ten minutes were up takes the entry at its first sweep, so a
+    // crash long before a reboot is not offered by what the boot's last start finds.
     restore.closed(session(3), ClosureReason::WorkerCrash, clock.now_ms());
     written(&restore);
     clock.advance(GRACE_MS * 3);
     let later = Restore::open(path, seams(&probe, &clock));
     later.sweep();
+    assert!(
+        entries(&later).is_empty(),
+        "an entry that fell due while no daemon ran goes at the first sweep"
+    );
+}
+
+#[test]
+fn a_daemon_that_starts_again_inside_the_ten_minutes_keeps_the_entry_to_their_end() {
+    let (probe, clock) = (Arc::new(FakeProbe::default()), TestClock::at(1_000_000));
+    let directory = tempfile::tempdir().expect("a directory");
+    let path = directory.path().join(RESTORE_FILE);
+    let restore = Arc::new(Restore::open(path.clone(), seams(&probe, &clock)));
+    restore.created(session(1), Some("/work"));
+    settled(&restore);
+    restore.closed(session(1), ClosureReason::WorkerCrash, clock.now_ms());
+    written(&restore);
+    drop(restore);
+
+    // No daemon runs for a little less than the ten minutes, and one starts again.
+    clock.advance(GRACE_MS - 1_000);
+    let again = Restore::open(path, seams(&probe, &clock));
+    again.sweep();
     assert_eq!(
-        entries(&later).len(),
+        entries(&again).len(),
         1,
-        "an entry that fell due while no daemon ran stays"
+        "control: the ten minutes are not up at the start"
+    );
+    clock.advance(999);
+    again.sweep();
+    assert_eq!(
+        entries(&again).len(),
+        1,
+        "nor a millisecond before their end"
+    );
+    clock.advance(1);
+    again.sweep();
+    assert!(
+        entries(&again).is_empty(),
+        "the ten minutes end at the same moment as for a daemon that ran through them"
+    );
+}
+
+#[test]
+fn the_ten_minutes_run_on_the_boots_clock_and_no_setting_of_the_wall_clock_moves_them() {
+    let (probe, clock) = (Arc::new(FakeProbe::default()), TestClock::at(1_000_000_000));
+    let directory = tempfile::tempdir().expect("a directory");
+    let restore = Arc::new(Restore::open(
+        directory.path().join(RESTORE_FILE),
+        seams(&probe, &clock),
+    ));
+    for id in 1..=3 {
+        restore.created(session(id), Some("/work"));
+    }
+    settled(&restore);
+
+    // One entry closes, and the wall clock is set back an hour: the ten minutes end on the boot's
+    // clock all the same, though the wall clock reads less than ten minutes after the close.
+    restore.closed(session(1), ClosureReason::RootExit, clock.now_ms());
+    let closed_at = clock.now_ms();
+    clock.set_wall(closed_at - 60 * 60 * 1000);
+    clock.advance(GRACE_MS - 1);
+    restore.sweep();
+    assert_eq!(
+        entries(&restore).len(),
+        3,
+        "control: a millisecond before the ten minutes the entry stays"
+    );
+    clock.advance(1);
+    restore.sweep();
+    let left: Vec<_> = entries(&restore).iter().map(|e| e.session_id).collect();
+    assert_eq!(
+        left,
+        vec![session(2), session(3)],
+        "a wall clock set back does not keep the entry past ten minutes of the boot's time"
+    );
+
+    // Another entry closes, and the wall clock is set forward a day: it does not take the entry
+    // before the ten minutes are up.
+    restore.closed(session(2), ClosureReason::RootExit, clock.now_ms());
+    clock.set_wall(clock.now_ms() + 24 * 60 * 60 * 1000);
+    clock.advance(GRACE_MS - 1);
+    restore.sweep();
+    assert_eq!(
+        entries(&restore).len(),
+        2,
+        "a wall clock set forward does not take the entry before ten minutes of the boot's time"
+    );
+    clock.advance(1);
+    restore.sweep();
+    let left: Vec<_> = entries(&restore).iter().map(|e| e.session_id).collect();
+    assert_eq!(
+        left,
+        vec![session(3)],
+        "and the entry goes when they are up"
+    );
+}
+
+#[test]
+fn a_session_that_was_alive_when_the_boot_ended_is_offered_whatever_the_wall_clock_says() {
+    let (probe, clock) = (Arc::new(FakeProbe::default()), TestClock::at(1_000_000));
+    let directory = tempfile::tempdir().expect("a directory");
+    let path = directory.path().join(RESTORE_FILE);
+    let restore = Arc::new(Restore::open(path.clone(), seams(&probe, &clock)));
+    // The session is alive when the boot ends: it never closed, so the list holds no close time
+    // for it.
+    restore.created(session(1), Some("/work"));
+    settled(&restore);
+    restore.begin_boot(&boot(1), &BTreeSet::new());
+    written(&restore);
+    drop(restore);
+
+    // The wall clock reads a day later, and the machine starts again: a new boot.
+    clock.advance(24 * 60 * 60 * 1000);
+    clock.restart_boot(1_000);
+    let next = Restore::open(path, seams(&probe, &clock));
+    next.sweep();
+    assert_eq!(
+        entries(&next).len(),
+        1,
+        "no ten minutes run for a session that has no close time, whatever the clocks say"
+    );
+    next.begin_boot(&boot(2), &BTreeSet::new());
+    next.sweep();
+    let offered: Vec<_> = next.offer().iter().map(|e| e.session_id).collect();
+    assert_eq!(
+        offered,
+        vec![session(1)],
+        "the new boot offers the session that the end of the boot took"
+    );
+}
+
+#[test]
+fn a_look_is_taken_to_answer_by_the_boots_clock_and_no_setting_of_the_wall_clock_moves_its_bound() {
+    let (probe, clock) = (Arc::new(FakeProbe::default()), TestClock::at(1_000_000_000));
+    probe.put("/work", present("/work", 5, VOLUME_A, 7));
+    let directory = tempfile::tempdir().expect("a directory");
+    let restore = Arc::new(Restore::open(
+        directory.path().join(RESTORE_FILE),
+        seams(&probe, &clock),
+    ));
+    let gate = Gate::closed();
+    probe.hold_looks_at(&gate);
+
+    // The wall clock is set back an hour, and the look answers after the bound on the boot's
+    // clock: the answer is not taken, though the wall clock reads little time since the create.
+    restore.created(session(1), Some("/work"));
+    clock.set_wall(clock.now_ms() - 60 * 60 * 1000);
+    clock.advance(READ_BOUND_MS + 1);
+    gate.release();
+    settled(&restore);
+    assert_eq!(
+        entries(&restore)[0].folder,
+        None,
+        "a late answer is not taken, whatever the wall clock reads"
+    );
+
+    // The wall clock is set forward a day while a look is under way, and the look answers at
+    // once on the boot's clock: the answer is taken.
+    let quick = Gate::closed();
+    probe.hold_looks_at(&quick);
+    restore.created(session(2), Some("/work"));
+    clock.set_wall(clock.now_ms() + 24 * 60 * 60 * 1000);
+    quick.release();
+    settled(&restore);
+    assert_eq!(
+        entries(&restore)[1].folder,
+        Some(saved("/work", VOLUME_A, 7)),
+        "an answer in time is taken, whatever the wall clock reads"
     );
 }
 

@@ -88,7 +88,8 @@ pub struct Entry {
     pub order: u64,
     /// Where the session started, or nothing where that could not be read.
     pub folder: Option<Folder>,
-    /// When the session closed, for a close that did not remove it at once.
+    /// When the session closed, by the wall clock, for a close that did not remove it at once. The
+    /// ten minutes that follow are counted on the boot's clock, from this time at a start.
     pub closed_at_ms: Option<u64>,
     /// Where the entry stands.
     pub state: State,

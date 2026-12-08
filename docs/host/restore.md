@@ -20,9 +20,12 @@ A session leaves the list in one of three ways:
 
 - At once, when a person or a client asked it to close.
 - Ten minutes after any other close (the shell ended, the worker crashed, the desktop was lost, a
-  signal). The host removes it then only if it was running at that moment, so a crash weeks
-  before a restart is not offered, and a shell that ends in a shutdown's last minutes is.
-- Seven days after it was offered.
+  signal), counted on the boot's continuous clock, so setting the wall clock moves nothing. A host
+  that starts again in the same boot removes at its first sweep what fell due while it was not
+  running, so a crash long before a reboot is not offered by what that boot's last start finds, and
+  a shell that ends in a shutdown's last minutes is. The ten minutes belong to an entry that has a
+  close time: a session that was alive when the boot ended has none and is offered by the next boot.
+- Seven days after it was offered, by the wall clock.
 
 At the first start of the host in a new boot, after it has recorded the earlier boot's closures,
 the sessions on the list that no longer live become the offer. The list's own stamp says that the
@@ -76,6 +79,12 @@ start waits as long as that disk takes. The file can lag behind the list while t
 a crash of the host loses the changes that the writer has not yet written. A stop waits for a write
 that the disk holds and has no bound of its own for it; the system ends the process at its own stop
 deadline.
+
+Two limits come with the ten minutes. A host that starts again in the same boot reads the time of
+each close from the file, which is the wall clock's time, so a wall clock that was set while no host
+ran moves the end of that entry's ten minutes by what it was set. A host that did not run at all
+between a close and a reboot offers the entry, because it cannot say how long the machine ran after
+the close.
 
 Privacy mode does not remove the folders. The host lists them among what it keeps, because a
 session's summary keeps the same folder.

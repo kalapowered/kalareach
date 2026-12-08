@@ -11,8 +11,11 @@
 //! * **Which sessions a restart closed.** The list holds every session that a shell root made and
 //!   that has not left it. A session leaves the list at once when a person or a client asked it to
 //!   close. After any other close (the shell ended, the worker crashed, the desktop went, a signal)
-//!   it leaves ten minutes later, if the daemon still runs then, so that a crash weeks before a
-//!   restart is not offered, and a shell that ends in a shutdown's last minutes is. At the first
+//!   it leaves ten minutes later, counted on the boot's continuous clock, so that a crash long
+//!   before a reboot is not offered, and a shell that ends in a shutdown's last minutes is. A
+//!   daemon that starts again in the same boot takes what fell due while none ran at its first
+//!   sweep; the ten minutes belong to an entry that has a close time, never to a session that was
+//!   alive when the boot ended. At the first
 //!   start of a daemon in a new boot, after that daemon has recorded the earlier boot's closures
 //!   and has given the list every closure that the registry holds for a listed session, the list
 //!   is frozen as the offer: the entries of sessions that no longer live (where the kernel does not
@@ -66,7 +69,8 @@ use outbox::Outbox;
 /// The name of the list's file in the state directory.
 pub const RESTORE_FILE: &str = "restore";
 
-/// How long after a close that nobody asked for an entry leaves the list.
+/// How long after a close that nobody asked for an entry leaves the list, counted on the boot's
+/// continuous clock: a change of the wall clock moves no entry's time.
 pub const GRACE_MS: u64 = 10 * 60 * 1000;
 
 /// How long an offered entry stays, from the moment it was offered.
@@ -75,8 +79,9 @@ pub const OFFER_LIFE_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 /// How long the daemon waits between looks at what has become due to leave the list.
 const SWEEP_PERIOD: Duration = Duration::from_secs(30);
 
-/// How long the read of a session's start folder is taken to answer. A later answer is dropped and
-/// the entry keeps no folder, so a mount that wakes up a day later says nothing of the day before.
+/// How long the read of a session's start folder is taken to answer, counted on the boot's
+/// continuous clock. A later answer is dropped and the entry keeps no folder, so a mount that wakes
+/// up a day later says nothing of the day before.
 const READ_BOUND_MS: u64 = 5_000;
 
 /// The most threads that looks at folders may hold at once, between the reads at creates and the
@@ -84,19 +89,41 @@ const READ_BOUND_MS: u64 = 5_000;
 const MOST_THREADS: usize = 8;
 
 /// The time the list reads, so that a case can move it.
+///
+/// Two clocks, and each bound uses the one that fits it. The wall clock dates what the file keeps
+/// across boots (the time of a close, the time of an offer, and the seven days of an offer). The
+/// boot's continuous clock counts the bounds that run inside one boot (the ten minutes after a
+/// close, and the bound on a read): a person or a time service that sets the wall clock moves it
+/// by nothing, and it means nothing across boots.
 pub trait Clock: Send + Sync + 'static {
     /// Milliseconds since the Unix epoch.
     fn now_ms(&self) -> u64;
+
+    /// Milliseconds since this boot, on the machine's continuous clock.
+    fn boot_ms(&self) -> u64;
 }
 
-/// The host's own clock.
+/// The host's own clocks.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct WallClock;
+pub struct HostClock;
 
-impl Clock for WallClock {
+impl Clock for HostClock {
     fn now_ms(&self) -> u64 {
         kr_ipc::now_ms().get()
     }
+
+    fn boot_ms(&self) -> u64 {
+        kr_ipc::clock::boot_elapsed_ms()
+    }
+}
+
+/// The reading of the boot's clock at which the ten minutes after a close made at `closed_at_ms`
+/// (by the wall clock) end. The time since the close is read from the wall clock once, here: a
+/// wall clock that was set back since then reads as no time, so the entry waits its ten minutes
+/// from now at most, and one that was set forward moves the end by what it was set.
+fn grace_ends(clock: &dyn Clock, closed_at_ms: u64) -> u64 {
+    let ago = clock.now_ms().saturating_sub(closed_at_ms);
+    clock.boot_ms().saturating_add(GRACE_MS.saturating_sub(ago))
 }
 
 /// What the list stands on: who runs the daemon, what the file system says, and the time.
@@ -124,7 +151,7 @@ impl Seams {
             root: running_as_root(),
             probe: Arc::new(SystemProbe),
             store: Arc::new(SystemStore),
-            clock: Arc::new(WallClock),
+            clock: Arc::new(HostClock),
             most_threads: MOST_THREADS,
             read_bound_ms: READ_BOUND_MS,
         }
@@ -184,15 +211,16 @@ pub struct Restore {
 struct Shared {
     root: bool,
     clock: Arc<dyn Clock>,
-    /// When this daemon started: an entry that fell due before it was never seen to fall due by a
-    /// daemon that ran, and stays.
-    started_ms: u64,
     inner: Mutex<Inner>,
     outbox: Arc<Outbox>,
 }
 
 struct Inner {
     list: List,
+    /// For each listed entry that has a close time, the reading of the boot's clock at which its
+    /// ten minutes end. It is kept in memory only: the file keeps the wall clock's time of the
+    /// close, and a daemon that starts again works the end out from it once, at `open`.
+    grace_ends: BTreeMap<SessionId, u64>,
     /// Why the file was not used at the start, where it was not.
     refused: Option<String>,
     /// Whether the last entry that was wanted found the list full.
@@ -228,6 +256,19 @@ impl Restore {
                 ),
             }
         };
+        // An entry that closed before this daemon started has its ten minutes counted from here:
+        // what fell due while no daemon ran is due now, and the first sweep takes it.
+        let grace_ends = list
+            .entries
+            .iter()
+            .filter(|entry| entry.state == State::Listed)
+            .filter_map(|entry| {
+                Some((
+                    entry.session_id,
+                    grace_ends(&*seams.clock, entry.closed_at_ms?),
+                ))
+            })
+            .collect();
         let outbox = Arc::new(Outbox::new(path, seams.store));
         // The superuser's host writes no list, so it has no writer.
         let writer = if seams.root {
@@ -241,10 +282,10 @@ impl Restore {
             read_bound_ms: seams.read_bound_ms,
             shared: Arc::new(Shared {
                 root: seams.root,
-                started_ms: seams.clock.now_ms(),
                 clock: seams.clock,
                 inner: Mutex::new(Inner {
                     list,
+                    grace_ends,
                     refused,
                     full: false,
                     early: BTreeMap::new(),
@@ -331,6 +372,10 @@ impl Restore {
                 state: State::Listed,
                 offered_at_ms: None,
             });
+            if let Some((_, closed_at_ms)) = early {
+                let ends = grace_ends(&*self.shared.clock, closed_at_ms);
+                inner.grace_ends.insert(session_id, ends);
+            }
             self.shared.snapshot(&mut inner);
         }
         if !record::path_is_kept(requested) {
@@ -342,7 +387,7 @@ impl Restore {
         let (shared, probe) = (Arc::clone(&self.shared), Arc::clone(&self.probe));
         let (path, began, bound) = (
             requested.to_owned(),
-            self.shared.clock.now_ms(),
+            self.shared.clock.boot_ms(),
             self.read_bound_ms,
         );
         // The place goes into the thread and comes back when the look returns. A thread that
@@ -353,7 +398,7 @@ impl Restore {
             .spawn(move || {
                 let _place = place;
                 let look = probe.look(std::path::Path::new(&path));
-                if shared.clock.now_ms() <= began.saturating_add(bound) {
+                if shared.clock.boot_ms() <= began.saturating_add(bound) {
                     shared.fill(session_id, folder_of(&look));
                 }
             });
@@ -381,6 +426,8 @@ impl Restore {
             inner.list.entries.remove(position);
         } else {
             inner.list.entries[position].closed_at_ms = Some(closed_at_ms);
+            let ends = grace_ends(&*self.shared.clock, closed_at_ms);
+            inner.grace_ends.insert(session_id, ends);
         }
         self.shared.snapshot(&mut inner);
     }
@@ -431,9 +478,9 @@ impl Restore {
         });
     }
 
-    /// Removes what has fallen due: an entry closed ten minutes ago by a close that nobody asked
-    /// for, when this daemon ran at that moment, and an offered entry seven days after it was
-    /// offered.
+    /// Removes what has fallen due: an entry whose ten minutes after a close that nobody asked for
+    /// have passed on the boot's clock, whether or not a daemon ran through them, and an offered
+    /// entry seven days (by the wall clock) after it was offered.
     pub fn sweep(&self) {
         self.shared.sweep();
     }
@@ -539,21 +586,29 @@ impl Shared {
     }
 
     fn sweep(&self) {
-        let now = self.clock.now_ms();
-        let started = self.started_ms;
-        let mut inner = self.lock();
+        let (now, boot_now) = (self.clock.now_ms(), self.clock.boot_ms());
+        let mut guard = self.lock();
+        let inner = &mut *guard;
         let before = inner.list.entries.len();
+        let ends_at = &inner.grace_ends;
         inner.list.entries.retain(|entry| match entry.state {
-            State::Listed => entry.closed_at_ms.is_none_or(|closed| {
-                let due = closed.saturating_add(GRACE_MS);
-                now < due || due < started
+            // An entry with no close time belongs to a session that has not closed: no ten
+            // minutes run for it, whatever the clocks say.
+            State::Listed => entry.closed_at_ms.is_none_or(|_| {
+                ends_at
+                    .get(&entry.session_id)
+                    .is_none_or(|ends| boot_now < *ends)
             }),
             State::Offered | State::Restored | State::Dismissed => entry
                 .offered_at_ms
                 .is_none_or(|offered| now < offered.saturating_add(OFFER_LIFE_MS)),
         });
+        let entries = &inner.list.entries;
+        inner
+            .grace_ends
+            .retain(|session_id, _| entries.iter().any(|entry| entry.session_id == *session_id));
         if inner.list.entries.len() != before {
-            self.snapshot(&mut inner);
+            self.snapshot(inner);
         }
     }
 }
