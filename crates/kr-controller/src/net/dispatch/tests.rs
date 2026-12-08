@@ -758,6 +758,19 @@ async fn every_read_the_method_table_admits_for_a_device_is_served_or_refused_by
         "methods whose routing decision does not match whether the method table admits them \
          as a paired device's request, with that admission: {undecided:?}"
     );
+    // The conversation read takes the forward the agents' read takes, so it meets the same
+    // deadline: the daemon's wait for a worker that never answers is one mechanism for every
+    // forwarded read, and this read has none of its own.
+    assert!(
+        matches!(
+            super::routes::DeviceRead::of(Method::AgentConversation),
+            Some(super::routes::DeviceRead::Worker)
+        ) && matches!(
+            super::routes::DeviceRead::of(Method::AgentInstances),
+            Some(super::routes::DeviceRead::Worker)
+        ),
+        "the conversation read and the agents' read are forwarded by the same route"
+    );
 
     let recorded: fake::Recorded = Arc::default();
     let world = fake::fake_worker(Some(Arc::clone(&recorded))).await;
