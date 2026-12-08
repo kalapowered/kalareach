@@ -4185,6 +4185,10 @@
           "$ref": "#/$defs/QuestionId",
           "description": "The question."
         },
+        "quiet_item": {
+          "description": "Whether the question is a quiet item, which the store keeps in the inbox and announces to\nnobody. It is the item's own mark: `verified` keeps its meaning, and an item holds no\naddress here or in any record of this feed.\n\nAbsent from the wire unless it is true, so the record of every other question is what it\nalways was.",
+          "type": "boolean"
+        },
         "recorded_at_ms": {
           "$ref": "#/$defs/TimestampMs",
           "description": "When this transition was recorded."

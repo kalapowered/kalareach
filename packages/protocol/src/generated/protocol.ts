@@ -7559,6 +7559,15 @@ export interface AttentionQuestionRecord {
    */
   question_id: string
   /**
+   * Whether the question is a quiet item, which the store keeps in the inbox and announces to
+   * nobody. It is the item's own mark: `verified` keeps its meaning, and an item holds no
+   * address here or in any record of this feed.
+   *
+   * Absent from the wire unless it is true, so the record of every other question is what it
+   * always was.
+   */
+  quiet_item?: boolean
+  /**
    * A UTC timestamp in milliseconds, as a decimal string in JSON.
    */
   recorded_at_ms: string

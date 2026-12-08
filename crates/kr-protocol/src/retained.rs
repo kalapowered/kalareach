@@ -560,6 +560,13 @@ pub static RETAINED: [RetainedLevel; 1] = [RetainedLevel::new(
                  quiet item to no caller on a frame that does not say so.",
         },
         Compatible {
+            at: "AttentionQuestionRecord.quiet_item",
+            reason: "A member that is absent from the wire unless it is true. A worker writes it \
+                 only for a quiet item, which no caller of the retained level can raise, so a \
+                 controller of that level reads every record it is sent as it always did. A \
+                 controller of this build reads an absent member as false.",
+        },
+        Compatible {
             at: "InsertionBegin.at_submission",
             reason: "A member that is absent from the wire unless the claim is made for the \
                  submission of a prompt, which no worker of the retained level makes. A worker of \
