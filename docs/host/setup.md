@@ -63,7 +63,7 @@ own would not change.
 | 10 | `power` | On a computer with a battery, runs `kr host power --set <choice>`: `mains_only` or `battery_too`, whichever you choose, so that the computer stays awake while an agent works. | yes | **no** |
 | 11 | `agents` | For `claude` and `codex` found on the search path, runs `kr skill install --agent <agent> --scope user`. An agent is "already connected" only where its status says installed and lists nothing that no longer matches (a hook element that is missing, an older skill); otherwise the install is offered again. The step says nothing of what the person does next: `kr skill install` says it, once, under "One step is yours:" where it wrote Codex's hook elements (Codex runs them only after you trust them). A run of setup with `--json` reports no next step of the installer; `kr skill install --json` does. | one for each agent | yes |
 | 12 | `terminal` | For each supported terminal program that is installed and has no profile, runs `kr host terminal-profile install <terminal>`. | one | **no** |
-| 13 | `account` | Reads `kr account show --json`. A computer that is signed in already is "already done" and is not asked. Otherwise it says what the sign-in is for and asks; on yes it runs `kr account sign-in` and waits for the end. See below. | yes | yes |
+| 13 | `account` | Reads `kr account show --json`, but only after the host has started. A computer that is signed in and holds the relay's right is "already done" and is not asked. Where the sign-in would fail until something else is put right, the step is "not done yet" and names that. Otherwise it says what the sign-in is for and asks; on yes it runs `kr account sign-in` and waits up to five minutes for the end. See below. | yes | yes |
 | 14 | `pair` | Says how to get the phone app, waits for Enter, then runs `kr pair`. See below. | Enter | |
 
 Before the first step, in a build that holds the address of the update pointer, setup says the
@@ -88,30 +88,36 @@ relay serves a computer that is signed in to a KalaReach account. The `account` 
 sign-in. You can skip it: answer no, or run `kr setup --skip account`. On your home network the
 phone works without it, and the phone needs no account of its own.
 
-The step first reads `kr account show --json`, but only where the host has started: on a computer
-where no host has started, the read would make the host's identity, so the step runs no account
-command and is "not done yet". A computer that is signed in, and holds the relay's right, is
-"already done", and nothing is asked. A daemon that does not answer, a configuration that allows no
-sign-in, a signed-in host that presents no account, an account without the relay's right (the host
-reads its configuration when it starts, so run `kr host restart` and then `kr account sign-in`), and
-an answer that setup cannot read leave the step "not done yet", and nothing is started. The closing
-words of the run name what to put right first, or `kr account sign-in` where that command can work
-next. Setup then says in three short sentences what the sign-in is for and asks. On a computer with
-no display, or in a remote shell, it adds the sentence that `kr account sign-in` itself prints for
-that case. On yes it runs `kr account sign-in` as one child that holds this terminal's own input,
-output and errors, so that you see the address it prints; the command opens a browser, or prints the
-address to open, and there you type an email address and the code that the mail brings. Setup says
-that it waits up to five minutes and that Enter goes on without waiting, and then reads
-`kr account show --json` every two seconds. Where the terminal cannot be asked whether a line is
-ready, the wait has no Enter, and the line does not promise one. The answer "signed in", with the
-relay's right, ends the wait and the step is "done". An answer that the sign-in ended without an
-account, the five minutes, or an Enter leave the step "not done yet" and setup goes on to the
-pairing. What you type while setup waits is thrown away, so that it answers no later question. If
-`kr account sign-in` itself ends without success, setup reads the answer once more: a sign-in that
-waits or finishes is waited for in the same way, and any other answer leaves the step "not done yet"
-with the words that setup could not confirm the sign-in. A sign-in that is still open when setup
-moves on stays open until the host ends it, the page in the browser works until then, and a person
-who finishes it there is signed in; `kr account show` says how it ended.
+The step reads `kr account show --json` first, but only where the host has started. On a computer
+where no host has started, that read would make the host's identity, so the step runs no account
+command and is "not done yet".
+
+A computer that is signed in and holds the relay's right is "already done", and setup asks nothing.
+Each of the following leaves the step "not done yet" and starts nothing: a daemon that does not
+answer, a configuration that allows no sign-in, a signed-in host that presents no account, an
+account without the relay's right, and an answer that setup cannot read. The host reads its
+configuration only when it starts, so for an account without the relay's right the words say to run
+`kr host restart` and then `kr account sign-in`. The closing words of the run name what to put right
+first, or `kr account sign-in` where that command can work next.
+
+Setup then says in three short sentences what the sign-in is for, and asks. On a computer with no
+display, or in a remote shell, it adds the sentence that `kr account sign-in` itself prints for that
+case. If you answer yes, setup runs `kr account sign-in` as one child that holds this terminal's own
+input, output and errors, so that you see the address it prints. The command opens a browser, or
+prints the address to open, and there you type an email address and the code that the mail brings.
+
+Setup says that it waits up to five minutes and that Enter goes on without waiting, and then it
+reads `kr account show --json` every two seconds. Where the terminal cannot be asked whether a line
+is ready, the wait has no Enter, and the line does not promise one. The answer "signed in", with the
+relay's right, ends the wait, and the step is "done". If the sign-in ended without an account, the
+five minutes pass, or you press Enter, the step is "not done yet" and setup goes on to the pairing.
+Whatever you type while setup waits is thrown away, so it answers no later question.
+
+If `kr account sign-in` itself ends without success, setup reads the answer once more. A sign-in
+that waits or finishes is waited for in the same way. Any other answer leaves the step "not done
+yet", with the words that setup could not confirm the sign-in. A sign-in that is still open when
+setup moves on stays open until the host ends it. The page in the browser works until then, and a
+person who finishes it there is signed in. `kr account show` says how it ended.
 
 With `--yes` or `--json`, and inside a KalaReach session, setup stops before the question and
 starts nothing: it never opens a browser for nobody. A skipped, declined or "not done yet" step
