@@ -699,8 +699,12 @@ pub enum State {
     /// A file kr did not write is where the definition belongs.
     Foreign,
     /// kr wrote the file and nobody changed it, but this installation writes something else now:
-    /// another program, other directories or another domain.
+    /// another program, other directories, another domain, or the text of an earlier release.
     Outdated,
+    /// kr wrote the file and nobody changed it, and it is what an earlier release wrote for this
+    /// installation's paths: this release's text without the line that ends the daemon alone. A
+    /// start goes on with it; a stop of the daemon ends the sessions.
+    Earlier,
     /// The file is exactly what this installation writes, and kr has no record of writing it.
     Unrecorded,
 }
@@ -715,6 +719,7 @@ impl State {
             Self::Changed => "changed",
             Self::Foreign => "foreign",
             Self::Outdated => "outdated",
+            Self::Earlier => "earlier",
             Self::Unrecorded => "unrecorded",
         }
     }
@@ -743,8 +748,16 @@ impl State {
                 SETUP_ACTION
             )),
             Self::Outdated => Some(shown!(
-                "the service definition {} names another program, other directories or another \
-                 domain than this installation's; {} to write this installation's",
+                "the service definition {} is unchanged since kr wrote it, and this release would \
+                 write it differently: kr wrote it for other paths, or an earlier release wrote \
+                 it; {} to write it again",
+                *path,
+                SETUP_ACTION
+            )),
+            Self::Earlier => Some(shown!(
+                "the service definition {} is an earlier release's; when the daemon stops (a \
+                 stop, a restart, an update or a crash), the sessions end with it; {} to write \
+                 this release's",
                 *path,
                 SETUP_ACTION
             )),
@@ -831,6 +844,9 @@ fn state(path: &Path, record: Option<&Record>, expected: &Definition) -> State {
         Some(record) if bytes == record.contents.as_bytes() => {
             if current {
                 State::Matches
+            } else if is_an_earlier_releases_unit(path, record, expected) {
+                // Remove at the full release: its page asks for a fresh installation, and no earlier text is then supported.
+                State::Earlier
             } else {
                 State::Outdated
             }
@@ -839,6 +855,21 @@ fn state(path: &Path, record: Option<&Record>, expected: &Definition) -> State {
         None if current => State::Unrecorded,
         None => State::Foreign,
     }
+}
+
+/// Whether a unit that equals its record is the one an earlier release wrote, and nobody changed,
+/// for this installation: a systemd unit at the path this installation derives, the record's manager
+/// and label being the expected ones, the record carrying no boot section, and the record's text
+/// being this release's text without the one fixed line that no earlier release wrote. Anything
+/// else that differs from this release's text stays outdated.
+fn is_an_earlier_releases_unit(path: &Path, record: &Record, expected: &Definition) -> bool {
+    expected.manager == Manager::Systemd
+        && expected.path == path
+        && record.manager == expected.manager
+        && record.label == expected.label
+        && record.domain == expected.domain
+        && !record.boots()
+        && platform::earlier_text(expected).is_some_and(|earlier| earlier == record.contents)
 }
 
 /// What moving a definition aside for a check found.
@@ -1232,7 +1263,7 @@ pub fn install(
             }
             publish(&expected)?;
         }
-        (State::Outdated, Some(record)) => {
+        (State::Outdated | State::Earlier, Some(record)) => {
             // An enable the old unit made is taken back while that unit still stands, when the
             // new one does not carry the choice.
             if record.boots() && !expected.boots() {
@@ -1267,7 +1298,7 @@ pub fn install(
             }
             let _ = std::fs::remove_file(&aside);
         }
-        (State::Outdated, None) => return Err(refused(State::Foreign)),
+        (State::Outdated | State::Earlier, None) => return Err(refused(State::Foreign)),
     }
     let mut notes: Vec<Line> = told(link_notes).collect();
     // The job the earlier definition was loaded as, in a domain this one is not loaded into, is
@@ -2135,6 +2166,11 @@ mod platform {
         })
     }
 
+    /// No release before this one wrote a job definition that this one writes differently.
+    pub(super) fn earlier_text(_definition: &Definition) -> Option<String> {
+        None
+    }
+
     /// Text as an XML property list's string holds it.
     fn escaped(value: &str) -> String {
         value
@@ -2494,7 +2530,7 @@ mod platform {
     //! stay as they are, all of them reach the same one. What the manager holds is read from
     //! `systemctl show`'s key=value lines, and the drop-ins it names are read from disk.
 
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     use kr_client::shown;
     use kr_client::shown::Shown;
@@ -2704,19 +2740,24 @@ mod platform {
             .join(format!("{label}.service")))
     }
 
-    /// Writes the unit.
-    pub(super) fn render(
+    /// The line that tells the manager to end the daemon alone when the unit stops, which keeps a
+    /// worker in the unit's own control group running. Releases before this one wrote no such line.
+    const KILL_MODE_LINE: &str = "KillMode=process\n";
+
+    /// The text of the unit. With `earlier` it is the text that a release before this one wrote for
+    /// the same arguments: this release's text without [`KILL_MODE_LINE`], and nothing else
+    /// different.
+    fn unit_text(
         label: &str,
-        _domain: Option<String>,
-        arguments: Vec<String>,
+        arguments: &[String],
         working_directory: &str,
         log: &str,
-    ) -> Result<Definition> {
-        let path = definition_path(label)?;
+        earlier: bool,
+    ) -> String {
         // `:` before the program turns environment expansion off for the whole command line.
         let mut command = vec![word(&format!(":{}", arguments[0]))];
         command.extend(arguments[1..].iter().map(|argument| word(argument)));
-        let contents = format!(
+        format!(
             "# The KalaReach control daemon, started when a kr command finds none running.\n\
              # kr host startup wrote this file and kr host startup --clear removes it.\n\
              [Unit]\n\
@@ -2730,12 +2771,38 @@ mod platform {
              StandardOutput=append:{}\n\
              StandardError=append:{}\n\
              Restart=no\n\
-             KillMode=process\n",
+             {}",
             command.join(" "),
             setting(working_directory),
             setting(log),
             setting(log),
-        );
+            if earlier { "" } else { KILL_MODE_LINE },
+        )
+    }
+
+    /// The text that a release before this one wrote for the unit that `definition` is, where this
+    /// one writes it with the same arguments and the same log.
+    pub(super) fn earlier_text(definition: &Definition) -> Option<String> {
+        let log = Path::new(&definition.working_directory).join(crate::startup::LOG_FILE);
+        Some(unit_text(
+            &definition.label,
+            &definition.arguments,
+            &definition.working_directory,
+            text(&log).ok()?,
+            true,
+        ))
+    }
+
+    /// Writes the unit.
+    pub(super) fn render(
+        label: &str,
+        _domain: Option<String>,
+        arguments: Vec<String>,
+        working_directory: &str,
+        log: &str,
+    ) -> Result<Definition> {
+        let path = definition_path(label)?;
+        let contents = unit_text(label, &arguments, working_directory, log, false);
         text(&path)?;
         Ok(Definition {
             manager: Manager::Systemd,
@@ -3373,6 +3440,10 @@ mod platform {
         Err(unsupported())
     }
 
+    pub(super) fn earlier_text(_definition: &Definition) -> Option<String> {
+        None
+    }
+
     pub(super) fn take(_definition: &Definition) -> Result<Vec<Line>> {
         Err(unsupported())
     }
@@ -3494,6 +3565,7 @@ mod tests {
             State::Changed,
             State::Foreign,
             State::Outdated,
+            State::Earlier,
             State::Unrecorded,
         ] {
             let trouble = state.trouble(&said).expect("a trouble");
