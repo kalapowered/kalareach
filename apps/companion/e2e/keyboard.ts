@@ -21,6 +21,25 @@ export async function keyboard(page: Page, inset: number): Promise<void> {
   }, inset)
 }
 
+/**
+ * Waits out the time the session takes to work out where its field rests after a change of the
+ * keyboard (`SETTLE_MS`, 150 ms, in the session's view): a scroll made before that is undone when the
+ * field is put on the keyboard's edge again.
+ */
+async function settled(page: Page): Promise<void> {
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        const until = performance.now() + 300
+        const frame = () => {
+          if (performance.now() >= until) resolve()
+          else requestAnimationFrame(frame)
+        }
+        requestAnimationFrame(frame)
+      })
+  )
+}
+
 /** What a person sees of one control once the page is scrolled to it above a keyboard. */
 export interface Sighting {
   /** Pixels of the control that lie outside the screen above the keyboard, or outside a box that clips it. */
@@ -37,6 +56,7 @@ export interface Sighting {
  * control centres it in the whole window, which a keyboard covers the foot of.
  */
 export async function bringAboveKeyboard(control: Locator, inset: number): Promise<Sighting> {
+  await settled(control.page())
   return control.evaluate((node, covered) => {
     const room = window.innerHeight - covered
     node.scrollIntoView({ block: 'center' })
@@ -145,6 +165,7 @@ export async function caretLine(field: Locator): Promise<CaretLine> {
  * where it never does, fails with the line's place and the field's.
  */
 export async function expectCaretInView(field: Locator, covered: number): Promise<void> {
+  await settled(field.page())
   let last = 'no reading'
   try {
     await expect

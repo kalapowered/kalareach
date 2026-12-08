@@ -1897,19 +1897,10 @@ test.describe('how the host presents a raw view', () => {
       const statement = page.getByTestId('terminal-presentation')
       // Where the page holds more than the visible room, the statement is brought whole into view by a
       // scroll of the page, with the keyboard still up.
-      await statement.evaluate((node) => {
-        node.scrollIntoView({ block: 'center' })
-      })
-      const box = await statement.boundingBox()
-      expect(box, 'the statement is drawn').not.toBeNull()
-      const x = (box?.x ?? 0) + (box?.width ?? 0) / 2
-      const y = (box?.y ?? 0) + (box?.height ?? 0) / 2
-      expect(y, 'the statement lies above the keyboard').toBeLessThan(720 - 260)
-      const found = await page.evaluate(
-        ([px, py]) => document.elementFromPoint(px, py)?.getAttribute('data-testid') ?? null,
-        [x, y] as const
-      )
-      expect(found, 'what a hit test at the statement finds').toBe('terminal-presentation')
+      const seen = await bringAboveKeyboard(statement, 260)
+      expect(seen.centre, 'the statement lies above the keyboard').toBeLessThan(720 - 260)
+      expect(seen.lacking, `what of the statement a person does not see: ${JSON.stringify(seen)}`).toBeLessThanOrEqual(1)
+      expect(seen.found, `what a hit test at the statement finds: ${JSON.stringify(seen)}`).toBe(true)
       // Its words are whole to a screen reader, though the line may cut them with an ellipsis.
       await expect(statement).toContainText('This view is shown a viewport because')
       await expect(page.locator('.ms-thin-line:visible')).toHaveCount(1)
@@ -1920,8 +1911,9 @@ test.describe('how the host presents a raw view', () => {
   // with the largest text and a keyboard up, 308 points (a screen of 568) or 460 (a screen of 720) are
   // left to see, which hold neither the statement, the control row, the keys and the field together nor
   // more than part of them. What holds there: the line of the field that holds the caret stands above
-  // the keyboard, the statement is said to a screen reader as before and its row drops no words but the
-  // reason beside the switch, and nothing is lost for good: the statement, the control that shows the
+  // the keyboard, the statement is said to a screen reader as before, the control row gives up only the
+  // reason beside the switch (which stays in the switch's description), and nothing is lost for good:
+  // the statement, the control that shows the
   // conversation, the control row, the switch, the keys and the opener of the tray are each brought
   // whole into view by a scroll of the page with the keyboard still up, and a hit test at each centre
   // finds it.
