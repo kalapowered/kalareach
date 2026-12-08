@@ -28,6 +28,13 @@ const LARGEST = 53 / 17
 /** The smallest side of a control that a finger is given, in points. */
 const TOUCH = 44
 
+/**
+ * How far below the screen's end the block may stand with the sheet scrolled to its end: one pixel. A
+ * scroller's position is a whole number of pixels, so the end of a block of a fractional height can stand up
+ * to one pixel past the end that the scroll reaches. It is the pixel that the other bounds of these cases use.
+ */
+const WHOLE_PIXEL = 1
+
 /** The screens and the system's text sizes that the pair is held at. */
 const SIZES = [
   { name: '320 by 568 at the largest text', slug: '320x568-largest', width: 320, height: 568, scale: LARGEST },
@@ -174,7 +181,12 @@ const measure = (page: Page) =>
     // The sentence about what an answer allows: where it stands, and what a finger at its centre finds.
     const sentenceElement = document.querySelector<HTMLElement>('[data-testid="approval-authority"]')
     const sentenceBox = sentenceElement === null ? null : box(sentenceElement)
+    // The last part of the block that a person can see or press: the line of a refused press where one
+    // stands, else the last answer of the block.
+    const lineElement = document.querySelector<HTMLElement>('[data-testid="needs-you-refused"]')
+    const lastElement = lineElement ?? Array.from(foot.querySelectorAll<HTMLElement>('[data-option]')).at(-1) ?? null
     return {
+      last: lastElement === null ? null : { ...box(lastElement), inView: seen.whole(lastElement) },
       screen: { width: window.innerWidth, height: window.innerHeight },
       root: Number.parseFloat(getComputedStyle(document.documentElement).fontSize),
       sheet: box(need('.sheet')),
@@ -315,7 +327,10 @@ function expectThePair(shown: Measured, when: string, reached: boolean): void {
   expect(shown.body.lastLineIsTheBody, say("a finger at the body's last visible line finds the body")).toBe(true)
   expect(shown.sheet.top, say('the sheet starts inside the screen')).toBeGreaterThanOrEqual(-0.5)
   if (reached) {
-    expect(shown.foot.bottom, say('the block ends inside the screen')).toBeLessThanOrEqual(shown.screen.height + 0.5)
+    expect(shown.foot.bottom, say('the block ends inside the screen')).toBeLessThanOrEqual(shown.screen.height + WHOLE_PIXEL)
+    // The wider bound hides no cut control: what a person can see or press last in the block is whole.
+    if (shown.last === null) throw new Error('the foot draws no last part')
+    expect(shown.last.inView, say('the last part of the block that a person can see or press is whole inside the screen')).toBe(true)
   }
 
   // The sentence about what an answer allows is the first part of the block, above every answer of it. It is
