@@ -306,7 +306,7 @@ the closing mark's line, each ended by a line feed. The line feed is written als
 file. A removal takes out exactly the block with that one line feed, so the file is what it was, also
 where lines were added above the block since, or where the file has CRLF line ends. It refuses, with
 words, a mark alone, a mark twice, marks in the wrong order and lines between the marks that are not
-the block's. `kr host uninstall` removes the block in another part and has to agree on these bytes.
+the block's. [remove.md](remove.md) shows how to take the block out by hand.
 
 ## Options
 
