@@ -36,10 +36,10 @@
 # half (`gen/android/app/proguard-rules.pro`), restoring the file afterwards: the run then fails its
 # deployed-service check, which is what shows the check can fail.
 #
-# A simulator or an emulator only inside the Mac's device lease, and the build inside a build slot:
+# It needs one build slot for the build and the Mac's single device lease for the emulator. Run it
+# only where both are held.
 #
-#   bash lead-scripts/with-slot.sh <label> bash lead-scripts/with-device.sh <label> \
-#     scripts/e2e-android-release.sh [--without-keep-rule]
+# Usage: scripts/e2e-android-release.sh [--without-keep-rule]
 #
 # KR_RELEASE_APK names a signed package to install instead of making one. KR_RELEASE_NO_DEPLOYED=1 leaves
 # out the attempt at the deployed service, for a run that is about the local control alone.

@@ -39,10 +39,10 @@
 # this shows a relaunch and a record that is gone; it cannot show a reboot of the phone, nor the
 # system's own refusal and notification at a real first unlock, which only a phone shows.
 #
-# A simulator only inside the Mac's device lease, and a build inside a build slot:
+# It needs one build slot for the build and the Mac's single device lease for the simulator. Run it
+# only where both are held:
 #
-#   bash lead-scripts/with-slot.sh <label> bash lead-scripts/with-device.sh <label> \
-#     scripts/e2e-device-records.sh
+#   scripts/e2e-device-records.sh
 #
 # Exit codes: 0 every check passed, 2 bad usage or a failed check, 3 the device is not available.
 set -uo pipefail

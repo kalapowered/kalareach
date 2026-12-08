@@ -41,11 +41,11 @@
 #               application. A staging run with the staging sender credentials, or the person's
 #               own phone, adds those.
 #
-# A simulator or an emulator only inside the Mac's device lease, and the builds inside a build slot:
+# It needs one build slot for the builds and the Mac's single device lease for the simulator or the
+# emulator. Run it only where both are held, with KR_WEB_TREE naming a built checkout of the web
+# repository:
 #
-#   KR_WEB_TREE=<a built checkout of the web repository> \
-#   bash lead-scripts/with-slot.sh <label> bash lead-scripts/with-device.sh <label> \
-#     scripts/e2e-push-device.sh android
+#   KR_WEB_TREE=<a built checkout of the web repository> scripts/e2e-push-device.sh android
 #
 # Usage:
 #   scripts/e2e-push-device.sh ios

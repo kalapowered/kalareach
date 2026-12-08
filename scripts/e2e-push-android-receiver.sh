@@ -12,11 +12,10 @@
 #
 # The test package is built for the arm64 flavour with Gradle, beside the application's own build
 # for it (`pnpm android --target aarch64 --debug`), and both are installed on the emulator of
-# KalaReach's own virtual device. An emulator only inside the Mac's device lease, and the build
-# inside a build slot:
+# KalaReach's own virtual device. It needs one build slot for the build and the Mac's single device
+# lease for the emulator. Run it only where both are held:
 #
-#   bash lead-scripts/with-slot.sh <label> bash lead-scripts/with-device.sh <label> \
-#     scripts/e2e-push-android-receiver.sh
+#   scripts/e2e-push-android-receiver.sh
 #
 # Exit codes: 0 every case passed, 2 a case failed or a build did, 3 the device is not available.
 set -uo pipefail

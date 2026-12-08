@@ -7,7 +7,7 @@ name: sandbox-probe
 
 on:
   push:
-    branches: ["task/T-CI-LEGS-5-probe"]
+    branches: ["probe/sandbox"]
 
 permissions: {}
 
