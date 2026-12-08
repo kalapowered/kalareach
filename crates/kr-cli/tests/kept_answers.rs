@@ -516,6 +516,7 @@ fn pending_question(session_id: SessionId) -> Question {
         expires_at_ms: TimestampMs::new(now + 60 * 60 * 1000),
         answer: Nullable::null(),
         resolved_at_ms: Nullable::null(),
+        item: Nullable::null(),
     }
 }
 

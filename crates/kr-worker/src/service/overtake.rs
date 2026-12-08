@@ -293,6 +293,7 @@ mod tests {
             actor: actor(),
             authority_deadline_boot_ms: Nullable::null(),
             history: None,
+            items_readable: false,
         }))
     }
 
@@ -306,6 +307,7 @@ mod tests {
             screen_basis: None,
             workflow_run_id: None,
             lease: None,
+            items_readable: false,
         }))
     }
 

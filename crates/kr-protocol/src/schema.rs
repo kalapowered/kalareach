@@ -220,11 +220,11 @@ use crate::push::{
     PushSenderRevocation,
 };
 use crate::question::{
-    Alert, AlertCreateParams, AlertCreateResult, AnswerRecord, Question, QuestionAnswer,
-    QuestionAnswerParams, QuestionCancelOwnParams, QuestionCancelParams, QuestionChoice,
-    QuestionCreateParams, QuestionCreateResult, QuestionEvent, QuestionOwnResult,
-    QuestionReadOwnParams, QuestionReadParams, QuestionReadResult, QuestionResolveResult,
-    QuestionSource,
+    Alert, AlertCreateParams, AlertCreateResult, AnswerRecord, ItemCreateParams, ItemCreateResult,
+    ItemInput, Question, QuestionAnswer, QuestionAnswerParams, QuestionCancelOwnParams,
+    QuestionCancelParams, QuestionChoice, QuestionCreateParams, QuestionCreateResult,
+    QuestionEvent, QuestionOwnResult, QuestionReadOwnParams, QuestionReadParams,
+    QuestionReadResult, QuestionResolveResult, QuestionSource, QuietItem,
 };
 use crate::receipt::{
     ActionCancelParams, ActionCancelResult, ActionReadParams, ActionReadResult, Receipt,
@@ -1110,6 +1110,12 @@ pub fn protocol_schema() -> Value {
         "search_path_source" => SearchPathSource,
         "agent_tools_install_user_params" => AgentToolsInstallUserParams,
         "agent_tools_install_user_result" => AgentToolsInstallUserResult,
+        // The quiet item a program of a session raises: one web address for the owner's phone.
+        // Appended for the same reason.
+        "item_create_params" => ItemCreateParams,
+        "item_create_result" => ItemCreateResult,
+        "item_input" => ItemInput,
+        "quiet_item" => QuietItem,
     }
     properties.insert(
         "identifiers".to_owned(),

@@ -527,6 +527,7 @@ pub(super) fn question(
         expires_at_ms: TimestampMs::new(created_at_ms + 86_400_000),
         answer: Nullable::null(),
         resolved_at_ms: Nullable::null(),
+        item: Nullable::null(),
     }
 }
 

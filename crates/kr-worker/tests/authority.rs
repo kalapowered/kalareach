@@ -1169,6 +1169,7 @@ fn a_read_admitted_under_a_revision_the_worker_has_passed_keeps_its_link() {
                 },
                 authority_deadline_boot_ms: Nullable::null(),
                 history: None,
+                items_readable: false,
             }));
             controller.send(&read).await.expect("writes the read");
             let ControlFrame::Response(response) =

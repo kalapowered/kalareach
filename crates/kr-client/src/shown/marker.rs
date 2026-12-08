@@ -1033,6 +1033,7 @@ mod cases {
             expires_at_ms: TimestampMs::new(2_000),
             answer: Nullable::null(),
             resolved_at_ms: Nullable::null(),
+            item: Nullable::null(),
         };
         renders_only(
             &crate::answers::Answered::Sent(Box::new(

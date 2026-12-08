@@ -479,6 +479,7 @@ impl WorkerProxy {
             lease: vouched
                 .lease
                 .filter(|_| mutation.method.method().is_none_or(needs_a_dispatch_lease)),
+            items_readable: false,
         }));
         self.call(request_id, &frame, still_admitted).await
     }
@@ -547,6 +548,7 @@ impl WorkerProxy {
             actor: actor.clone(),
             authority_deadline_boot_ms,
             history: history.cloned(),
+            items_readable: false,
         }));
         self.call(request_id, &frame, still_admitted).await
     }

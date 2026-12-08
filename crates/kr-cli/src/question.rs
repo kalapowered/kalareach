@@ -2228,6 +2228,7 @@ mod tests {
             expires_at_ms: TimestampMs::new(20),
             answer: Nullable::null(),
             resolved_at_ms: Nullable::null(),
+            item: Nullable::null(),
         }
     }
 

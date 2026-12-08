@@ -5529,6 +5529,7 @@ async fn forwarded_receipt_answer(
         )),
         actor: envelope.clone(),
         history: None,
+        items_readable: false,
     }));
     daemon.send(&frame).await.expect("writes the read");
     loop {
@@ -8995,6 +8996,7 @@ async fn forwarded_approval_record(
         )),
         actor: a_test_phone(),
         history: Some(common::a_scope_with_the_live_screen()),
+        items_readable: false,
     }));
     let outcome = within("the device's read of the approval's record", async {
         daemon.send(&frame).await.expect("writes the read");

@@ -332,6 +332,7 @@ fn forwarded_read(
         },
         actor: actor.clone(),
         history,
+        items_readable: false,
     }))
 }
 
@@ -3582,6 +3583,7 @@ impl Wired {
             authority_deadline_boot_ms: Nullable::some(U64::new(deadline_boot_ms)),
             actor: device(revision),
             history: None,
+            items_readable: false,
         }));
         answer(daemon, frame, request_id)
             .await

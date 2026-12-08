@@ -243,6 +243,20 @@ pub static RULES: &[Rule] = &[
         trusted: true,
         droppable: false,
     },
+    // A program of a session offered the owner's phone a web address. The item the worker keeps is
+    // the host's own record and ends by itself, so the entry is trusted. It is history in the sense
+    // that nobody is held up: it is only in the inbox, is never announced (no push, no reminder),
+    // does not climb, and may be dropped to keep the inbox within its bound, because the item the
+    // entry stands for ends by its own clock whatever happens to the entry.
+    Rule {
+        id: AttentionRule::QuietItem,
+        initial: AttentionLevel::Informational,
+        steps: &[],
+        repeat_ms: None,
+        dedup_window_ms: DEDUPLICATION_WINDOW_MS,
+        trusted: true,
+        droppable: true,
+    },
 ];
 
 /// Returns the rule with this identifier.
@@ -293,6 +307,15 @@ impl Rule {
             _ => None,
         }
     }
+
+    /// Returns whether an item of this rule is ever announced.
+    ///
+    /// A quiet item is in the inbox and nowhere else: no notification, no reminder and nothing for
+    /// a delivery consumer to send, whatever the quiet hours say.
+    #[must_use]
+    pub const fn announces(&self) -> bool {
+        !matches!(self.id, AttentionRule::QuietItem)
+    }
 }
 
 /// How many times a waiting agent is announced again after its first announcement.
@@ -310,6 +333,26 @@ mod tests {
             assert_eq!(found.len(), 1, "{id} has exactly one rule");
             assert_eq!(rule(*id).id, *id);
         }
+    }
+
+    /// The quiet item's rule is the one rule that is never announced: it asks for nothing, does not
+    /// climb, repeats never, and every other rule is announced.
+    #[test]
+    fn only_the_quiet_item_is_never_announced_and_it_asks_for_nothing() {
+        for rule in RULES {
+            assert_eq!(
+                rule.announces(),
+                rule.id != AttentionRule::QuietItem,
+                "{}",
+                rule.id
+            );
+        }
+        let quiet = rule(AttentionRule::QuietItem);
+        assert_eq!(quiet.initial, AttentionLevel::Informational);
+        assert!(quiet.steps.is_empty());
+        assert_eq!(quiet.repeat_ms, None);
+        assert_eq!(quiet.repeat_limit(), None);
+        assert_eq!(AttentionRule::QuietItem.as_str(), "attention.quiet_item");
     }
 
     #[test]

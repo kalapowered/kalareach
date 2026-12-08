@@ -7594,6 +7594,7 @@ impl Proxied {
                     screen_basis,
                     workflow_run_id: None,
                     lease: Some(common::a_lease(1, 1)),
+                    items_readable: false,
                 },
             )))
             .await
@@ -7629,6 +7630,7 @@ impl Proxied {
                     actor: self.actor.clone(),
                     authority_deadline_boot_ms: Nullable::null(),
                     history: None,
+                    items_readable: false,
                 },
             )))
             .await

@@ -57,9 +57,10 @@ use crate::projection::{
     ProjectionSnapshot,
 };
 use crate::question::{
-    AlertCreateParams, AlertCreateResult, QuestionAnswerParams, QuestionCancelOwnParams,
-    QuestionCancelParams, QuestionCreateParams, QuestionCreateResult, QuestionOwnResult,
-    QuestionReadOwnParams, QuestionReadParams, QuestionReadResult, QuestionResolveResult,
+    AlertCreateParams, AlertCreateResult, ItemCreateParams, ItemCreateResult, QuestionAnswerParams,
+    QuestionCancelOwnParams, QuestionCancelParams, QuestionCreateParams, QuestionCreateResult,
+    QuestionOwnResult, QuestionReadOwnParams, QuestionReadParams, QuestionReadResult,
+    QuestionResolveResult,
 };
 use crate::receipt::{ActionCancelParams, ActionCancelResult, ActionReadParams, ActionReadResult};
 use crate::recovery::{
@@ -237,6 +238,7 @@ fn table() -> Vec<ServedMethod> {
         method::<QuestionCancelOwnParams, QuestionOwnResult>(Method::QuestionCancelOwn),
         method::<AlertCreateParams, AlertCreateResult>(Method::AlertCreate),
         method::<AgentSignalSetParams, AgentSignalSetResult>(Method::AgentSignalSet),
+        method::<ItemCreateParams, ItemCreateResult>(Method::ItemCreate),
         method::<QuestionAnswerParams, QuestionResolveResult>(Method::QuestionAnswer),
         method::<QuestionCancelParams, QuestionResolveResult>(Method::QuestionCancel),
         method::<AgentPromptParams, AgentMutationResult>(Method::AgentPromptSubmit),
