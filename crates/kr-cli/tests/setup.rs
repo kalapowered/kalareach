@@ -401,6 +401,12 @@ impl Surface for Stand {
             Call::AccountShow => {
                 let read = self.account_reads.get();
                 self.account_reads.set(read + 1);
+                // A loop over the product's answers has a count limit of its own: after this many
+                // readings the stand-in says the sign-in ended, so that a wait with no bound ends
+                // here and fails the case at what it observed.
+                if read >= 400 {
+                    return account_document("signed_out");
+                }
                 match self.account.get(read).or_else(|| self.account.last()) {
                     Some(answer) => answer.clone(),
                     None if done("signed-in") => account_document("signed_in"),
