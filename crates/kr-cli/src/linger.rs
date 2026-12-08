@@ -509,22 +509,17 @@ fn take_back(uid: u32, number: &str) -> (bool, Setting) {
 }
 
 /// Turns lingering off for `uid` only while the record still fits, and takes the record away once
-/// it has. Otherwise nothing is changed.
-///
-/// # Errors
-///
-/// Returns what the system refused, with the plain command, and keeps the record; and a record
-/// that could not be removed.
-pub fn disable(paths: &HostPaths, uid: u32) -> Result<Change> {
-    disable_in(paths, uid, &login_folder())
-}
-
-/// [`disable`], with the folder of the login manager's files given.
+/// it has. Otherwise nothing is changed. The folder of the login manager's files is given.
 ///
 /// It reads the setting and the login manager's file first. Where lingering is off, or the file is
 /// not the one the record names (it was turned off and on again for a need of someone's own), the
 /// record is removed and nothing else is changed. Where the setting or the file cannot be read,
 /// nothing is changed, and the record stays.
+///
+/// # Errors
+///
+/// Returns what the system refused, with the plain command, and keeps the record; and a record
+/// that could not be removed.
 fn disable_in(paths: &HostPaths, uid: u32, folder: &Path) -> Result<Change> {
     let setting = present(uid);
     let Some(recorded) = marker(paths.state_root()) else {
@@ -607,8 +602,7 @@ fn fits(state_root: &Path, uid: u32, folder: &Path) -> bool {
 
 /// Whether this command turned lingering on and nothing has changed it since: the record in
 /// `state_root` fits what stands now. A record that only parses is no such sign. This is the one
-/// test of the record: the offer of the later uninstall, the take-back of the boot start and what
-/// `kr host startup --clear` says of lingering all ask it.
+/// test of the record: what `kr host startup --clear` says of lingering asks it.
 #[must_use]
 pub fn recorded(state_root: &Path, uid: u32) -> bool {
     fits(state_root, uid, &login_folder())
