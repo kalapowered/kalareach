@@ -175,6 +175,38 @@ pub struct AgentCapabilitiesResult {
     pub capabilities: CapabilityMap,
 }
 
+/// Parameters of `agent.conversation`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AgentConversationParams {
+    /// The session whose conversation service is read.
+    pub session_id: SessionId,
+}
+
+/// Whether a session has a conversation that its host serves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ConversationService {
+    /// No agent of this session has had its own words routed by a qualified connector: a shell,
+    /// an agent that runs in a terminal alone, an agent whose package routes no words, and the
+    /// time before an agent's first instance.
+    Absent,
+    /// A qualified connector routes an agent's own words for an instance of this session now, or
+    /// did at a moment the caller's history reaches. It stays so after the instance ends.
+    Served,
+}
+
+/// The result of `agent.conversation`.
+///
+/// Read-only metadata: a member added later is explicitly optional, and a reader whose schema
+/// predates it ignores it rather than refusing the answer. The answer holds a state and no text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(extend("x-kalareach-read-only-metadata" = true))]
+pub struct AgentConversationResult {
+    /// Whether the host serves a conversation in this session.
+    pub state: ConversationService,
+}
+
 /// Parameters of `agent.snapshot`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

@@ -32,9 +32,9 @@ use schemars::JsonSchema;
 use crate::agent::{
     AgentApprovalInspectParams, AgentApprovalInspectResult, AgentApprovalRespondParams,
     AgentApprovalRespondResult, AgentCancelParams, AgentCapabilitiesParams,
-    AgentCapabilitiesResult, AgentCommandsParams, AgentCommandsResult, AgentMutationResult,
-    AgentPromptParams, AgentSnapshotParams, AgentSnapshotResult, AgentSteerParams,
-    PluginActionInvokeParams, PluginActionInvokeResult,
+    AgentCapabilitiesResult, AgentCommandsParams, AgentCommandsResult, AgentConversationParams,
+    AgentConversationResult, AgentMutationResult, AgentPromptParams, AgentSnapshotParams,
+    AgentSnapshotResult, AgentSteerParams, PluginActionInvokeParams, PluginActionInvokeResult,
 };
 use crate::attachment::{
     AttachmentConfigureParams, AttachmentViewportParams, AttachmentViewportResult, GeometryResult,
@@ -192,6 +192,7 @@ fn table() -> Vec<ServedMethod> {
         ),
         method::<EventsSnapshotParams, EventsSnapshotResult>(Method::EventsSnapshot),
         method::<AgentInstancesParams, AgentInstancesResult>(Method::AgentInstances),
+        method::<AgentConversationParams, AgentConversationResult>(Method::AgentConversation),
         method::<ShellLaunchSurfaceParams, ShellLaunchSurfaceResult>(Method::ShellLaunchSurface),
         method::<HistoryPageParams, HistoryPageResult>(Method::HistoryPage),
         method::<EventsSubscribeParams, EventsSubscribeResult>(Method::EventsSubscribe),

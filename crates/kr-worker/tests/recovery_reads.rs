@@ -22,6 +22,7 @@ use kr_ipc::client::{BoundLink, Client, Codec, LocalClient};
 use kr_ipc::endpoint::Listener;
 use kr_ipc::verify::{ControllerIdentity, WorkerIdentity};
 use kr_protocol::actor::{ActorEnvelope, ActorIngress};
+use kr_protocol::agent::{AgentConversationParams, AgentConversationResult, ConversationService};
 use kr_protocol::attachment::{
     AttachMode, AttachmentCapability, SessionAttachParams, SessionAttachResult,
 };
@@ -939,6 +940,121 @@ async fn kr_req_19_08_the_agent_instances_are_the_snapshots_two_members_under_th
         refused.code,
         kr_protocol::error::ErrorCode::UnsupportedCapability,
         "{refused:?}"
+    );
+}
+
+/// `agent.conversation` says whether the session has a conversation that the host serves. The
+/// worker keeps no mark of a qualified connector's service yet, so a session with no agent and a
+/// session whose agent runs in a terminal alone are both `absent`, for the local owner and for a
+/// device that reaches back to a bound. The read is held to the session and the scope of
+/// `agent.instances` and refuses as that read refuses: a session this endpoint does not serve and
+/// a caller that arrives with no scope get the refusals of the agents' read, so a refusal says
+/// nothing about whether the session or an agent exists.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_conversation_service_is_absent_and_refuses_as_the_agents_read_does() {
+    let host = host().await;
+    let params = AgentConversationParams {
+        session_id: host.session_id,
+    };
+    let mut window = owner(&host, ReceiveLimits::default()).await;
+    let owner_state = |answer: ParamsValue| {
+        answer
+            .to_typed::<AgentConversationResult>()
+            .expect("decodes")
+            .state
+    };
+
+    let alone = within(
+        "the conversation service of a session with no agent",
+        window.request(Method::AgentConversation, &params),
+    )
+    .await
+    .expect("the call reaches the worker")
+    .expect("the conversation service");
+    assert_eq!(owner_state(alone), ConversationService::Absent);
+
+    host.runtime
+        .session()
+        .announce_instance(kr_protocol::projection::AgentInstanceSummary {
+            application_instance_id: instance(),
+            plugin_id: Nullable::null(),
+            profile_id: Nullable::null(),
+            mode: IntegrationMode::Gateway,
+            bypass: Nullable::null(),
+            started_at: TimestampMs::new(1),
+            ended_at: Nullable::null(),
+            refusal: Nullable::null(),
+        });
+    let terminal_alone = within(
+        "the conversation service of an agent in a terminal alone",
+        window.request(Method::AgentConversation, &params),
+    )
+    .await
+    .expect("the call reaches the worker")
+    .expect("the conversation service");
+    assert_eq!(owner_state(terminal_alone), ConversationService::Absent);
+
+    // A device is answered within its scope.
+    let mut daemon = daemon(&host).await;
+    let shown = forwarded(
+        &mut daemon,
+        Some(reaching_back_to(3_000)),
+        Method::AgentConversation,
+        &params,
+    )
+    .await
+    .expect("the device's conversation service is answered");
+    assert_eq!(owner_state(shown), ConversationService::Absent);
+
+    // A caller with no scope is refused as the agents' read refuses it.
+    let instances_params = AgentInstancesParams {
+        session_id: host.session_id,
+        agent_resources_from: Nullable::null(),
+    };
+    let no_scope = forwarded(&mut daemon, None, Method::AgentConversation, &params)
+        .await
+        .expect_err("a reader with no scope is refused");
+    let no_scope_instances =
+        forwarded(&mut daemon, None, Method::AgentInstances, &instances_params)
+            .await
+            .expect_err("a reader with no scope is refused");
+    assert_eq!(
+        (no_scope.code, no_scope.message.as_str()),
+        (no_scope_instances.code, no_scope_instances.message.as_str()),
+        "the same refusal as the agents' read"
+    );
+
+    // A session this endpoint does not serve is refused as the agents' read refuses it.
+    let elsewhere = SessionId::new(kr_ipc::new_uuid());
+    let other = within(
+        "the conversation service of another session",
+        window.request(
+            Method::AgentConversation,
+            &AgentConversationParams {
+                session_id: elsewhere,
+            },
+        ),
+    )
+    .await
+    .expect("the call reaches the worker")
+    .expect_err("another session is not this endpoint's to show");
+    let other_instances = within(
+        "the agents of another session",
+        window.request(
+            Method::AgentInstances,
+            &AgentInstancesParams {
+                session_id: elsewhere,
+                agent_resources_from: Nullable::null(),
+            },
+        ),
+    )
+    .await
+    .expect("the call reaches the worker")
+    .expect_err("another session is not this endpoint's to show");
+    assert_eq!(
+        (other.code, other.message.as_str()),
+        (other_instances.code, other_instances.message.as_str()),
+        "the same refusal as the agents' read, and none that names whether the session exists"
     );
 }
 

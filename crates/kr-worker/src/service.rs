@@ -8166,6 +8166,7 @@ impl WorkerService {
             Method::SessionScreenPreview => self.session_screen_preview(&request.params, caller),
             Method::EventsSnapshot => self.events_snapshot(state, &request.params, caller),
             Method::AgentInstances => self.agent_instances(state, &request.params, caller),
+            Method::AgentConversation => self.agent_conversation(&request.params, caller),
             Method::ShellLaunchSurface => self.shell_launch_surface(state, &request.params, caller),
             Method::HistoryPage => self.history_page(state, &request.params, caller),
             Method::EventsSubscribe => self.events_subscribe(state, &request.params, caller),
@@ -11855,6 +11856,31 @@ impl WorkerService {
         };
         Self::within_the_frame(state, &answer)?;
         encode(&answer)
+    }
+
+    /// Answers `agent.conversation`: whether this session has a conversation that its host serves.
+    ///
+    /// It is asked under the rights and the history bound of `agent.instances`, in the same order:
+    /// the session is checked first, then the caller's history scope, so a caller that may not
+    /// read the agents is told what a caller of a session that does not exist is told, and the
+    /// answer holds a state and no text.
+    ///
+    /// No session has a conversation that its host serves until the broker keeps the mark of a
+    /// qualified connector's service, so every session answers `absent` here. The answer is the
+    /// read's own state, never the reader's guess: a reader that cannot ask, or is refused, has no
+    /// answer at all.
+    fn agent_conversation(&self, params: &ParamsValue, caller: &Caller) -> Result<ParamsValue> {
+        let params: kr_protocol::agent::AgentConversationParams = parse(params)?;
+        let session = self.runtime.session();
+        Self::check_session(&session, params.session_id)?;
+        Self::history_of(
+            caller,
+            Method::AgentConversation,
+            "the conversation service",
+        )?;
+        encode(&kr_protocol::agent::AgentConversationResult {
+            state: kr_protocol::agent::ConversationService::Absent,
+        })
     }
 
     /// Returns how much of a recovery one page may carry, or refuses the peer outright.

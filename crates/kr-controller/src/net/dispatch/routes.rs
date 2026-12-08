@@ -174,6 +174,7 @@ impl DeviceRead {
             | Method::AgentCommands
             | Method::AgentApprovalInspect
             | Method::AgentInstances
+            | Method::AgentConversation
             | Method::ShellLaunchSurface
             | Method::QuestionRead => Self::Worker,
             Method::WorkflowRead => Self::Workflow,

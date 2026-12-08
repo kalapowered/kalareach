@@ -20,9 +20,9 @@ use crate::actor::ActorEnvelope;
 use crate::agent::{
     AgentApprovalInspectParams, AgentApprovalInspectResult, AgentApprovalRespondParams,
     AgentApprovalRespondResult, AgentBindingState, AgentCancelParams, AgentCapabilitiesParams,
-    AgentCapabilitiesResult, AgentCommandsParams, AgentCommandsResult, AgentMutationResult,
-    AgentPromptParams, AgentSnapshotParams, AgentSnapshotResult, AgentSteerParams,
-    PluginActionInvokeParams, PluginActionInvokeResult,
+    AgentCapabilitiesResult, AgentCommandsParams, AgentCommandsResult, AgentConversationParams,
+    AgentConversationResult, AgentMutationResult, AgentPromptParams, AgentSnapshotParams,
+    AgentSnapshotResult, AgentSteerParams, PluginActionInvokeParams, PluginActionInvokeResult,
 };
 use crate::archive::{
     ArchiveDescriptor, BackupGenerationPublication, BackupWriterRecord, RecoveryBundle,
@@ -350,6 +350,8 @@ pub fn protocol_schema() -> Value {
         "agent_capabilities_result" => AgentCapabilitiesResult,
         "agent_commands_params" => AgentCommandsParams,
         "agent_commands_result" => AgentCommandsResult,
+        "agent_conversation_params" => AgentConversationParams,
+        "agent_conversation_result" => AgentConversationResult,
         "agent_instance_event" => AgentInstanceEvent,
         "agent_instances_params" => AgentInstancesParams,
         "agent_instances_result" => AgentInstancesResult,
