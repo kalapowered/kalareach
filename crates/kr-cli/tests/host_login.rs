@@ -736,6 +736,11 @@ fn clear_leaves_a_link_of_the_unit_that_it_did_not_record() {
     symlink(world.units.join(&name), other.join(&name)).expect("a second link");
     let cleared = world.kr(&["host", "startup", "--clear"], &[]);
     assert!(
+        cleared.said.contains("of the unit stays") && cleared.said.contains("other.target.wants"),
+        "the clear names the link that it leaves: {}",
+        cleared.said
+    );
+    assert!(
         other.join(&name).symlink_metadata().is_ok(),
         "a link that was not recorded is left: {}",
         cleared.said
@@ -808,19 +813,23 @@ fn a_link_record_that_does_not_fit_removes_nothing_and_is_deleted() {
     assert!(cleared.said.contains("did not fit"), "{}", cleared.said);
 }
 
+/// Records that the first start of the case's host chose the owner-only directory, as the
+/// library's own selection does where no keyring answers, with no daemon running.
+fn the_first_start_chose_the_directory(world: &World) {
+    let _closed = Switch::take("kalareach-host-login-case");
+    let opened = open_store(
+        "kalareach-host-login-case",
+        &world.secrets(),
+        KeyOwner::Host,
+    )
+    .expect("the first start's selection");
+    assert_eq!(opened.kind, StoreKind::FileFallback);
+}
+
 /// A host whose first start chose the owner-only directory, with no daemon running, and the boot
 /// unit installed: the unit's file name.
 fn boot_unit_without_a_daemon(world: &World) -> String {
-    {
-        let _closed = Switch::take("kalareach-host-login-case");
-        let opened = open_store(
-            "kalareach-host-login-case",
-            &world.secrets(),
-            KeyOwner::Host,
-        )
-        .expect("the first start's selection");
-        assert_eq!(opened.kind, StoreKind::FileFallback);
-    }
+    the_first_start_chose_the_directory(world);
     let boot = world.kr(&["host", "startup", "--set", "service", "--boot"], &[]);
     assert!(boot.success, "{}", boot.said);
     world.unit().expect("the boot unit").0
@@ -856,6 +865,40 @@ fn a_link_record_that_fits_again_after_a_rollback_is_deleted_at_the_installation
         link.symlink_metadata().is_ok(),
         "the link that the case made stays: {}",
         cleared.said
+    );
+}
+
+#[test]
+fn a_link_that_cannot_be_recorded_is_removed_again_and_the_command_fails() {
+    let world = World::new();
+    the_first_start_chose_the_directory(&world);
+    let plain = world.kr(&["host", "startup", "--set", "service"], &[]);
+    assert!(plain.success, "{}", plain.said);
+    let (name, _) = world.unit().expect("the unit");
+    // The record cannot be written: a folder stands where its file goes.
+    let record = world
+        .host
+        .environment()
+        .state_dir()
+        .join("controller-service-link.json");
+    fs::create_dir(&record).expect("a folder in the record's place");
+    let boot = world.kr(&["host", "startup", "--set", "service", "--boot"], &[]);
+    assert!(
+        !boot.success && boot.said.contains("removed it again"),
+        "the command fails and says that it took the link back: {}",
+        boot.said
+    );
+    let link = world.units.join("default.target.wants").join(&name);
+    assert!(
+        link.symlink_metadata().is_err(),
+        "no link stands afterwards: {}",
+        boot.said
+    );
+    assert_eq!(
+        world.called("systemctl enable"),
+        1,
+        "the enable was made and taken back: {:?}",
+        world.calls()
     );
 }
 
