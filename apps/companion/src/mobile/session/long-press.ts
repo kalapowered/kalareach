@@ -2,9 +2,12 @@
  * A long press on a control, as a shortcut to what a visible control beside it opens.
  *
  * The press fires once its time has passed with the finger still on the control and nearly where it
- * began. The press that fired is not also a tap: the click that follows its release is swallowed, so
- * the control's own action runs once or not at all. The system's own answers to a long press (the
- * text selection and the callout) are held back by the control's style and by the context menu event.
+ * began, and only where the action says that it opened something: a slow tap on a control with
+ * nothing to open is a tap. A press that fired owns its whole press: its end is heard on the
+ * document, wherever the pointer is by then, and the click that its release makes is swallowed,
+ * wherever the pointer went in between. No timer decides that. The system's own answers to a long
+ * press (the text selection and the callout) are held back by the control's style and by the context
+ * menu event.
  */
 
 import { useCallback, useEffect, useRef, type PointerEvent as ReactPointerEvent, type SyntheticEvent } from 'react'
@@ -19,8 +22,6 @@ export interface LongPress {
   readonly handlers: {
     readonly onPointerDown: (event: ReactPointerEvent<HTMLElement>) => void
     readonly onPointerMove: (event: ReactPointerEvent<HTMLElement>) => void
-    readonly onPointerUp: () => void
-    readonly onPointerCancel: () => void
     readonly onPointerLeave: () => void
     readonly onContextMenu: (event: SyntheticEvent) => void
   }
@@ -28,12 +29,19 @@ export interface LongPress {
   readonly swallowClick: () => boolean
 }
 
-/** Runs `onLongPress` when a press on the control outlasts `LONG_PRESS_MS`. */
-export function useLongPress(onLongPress: () => void): LongPress {
+/**
+ * Runs `onLongPress` when a press on the control outlasts `LONG_PRESS_MS`. The action answers
+ * whether it opened something; only then does the press own its release and its click.
+ */
+export function useLongPress(onLongPress: () => boolean): LongPress {
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const reset = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const fired = useRef(false)
   const origin = useRef<{ readonly x: number; readonly y: number } | null>(null)
+  // The pointer whose press began on the control and has not ended.
+  const pressed = useRef<number | null>(null)
+  // That press fired, and has not ended.
+  const fired = useRef(false)
+  // That press ended with a release, and the click that the release makes has not come yet.
+  const owed = useRef(false)
   const action = useRef(onLongPress)
   useEffect(() => {
     action.current = onLongPress
@@ -44,23 +52,31 @@ export function useLongPress(onLongPress: () => void): LongPress {
     timer.current = null
     origin.current = null
   }, [])
-  useEffect(
-    () => () => {
-      stop()
-      if (reset.current !== null) clearTimeout(reset.current)
-    },
-    [stop]
-  )
 
-  // The click that ends a long press comes straight after its release. If the finger left the
-  // control first, no click comes, and the mark must not outlive the press to swallow a later tap.
-  const settle = useCallback(() => {
-    stop()
-    if (!fired.current) return
-    if (reset.current !== null) clearTimeout(reset.current)
-    reset.current = setTimeout(() => {
+  // The end of the press is heard where a release outside the control is still seen. A cancel makes
+  // no click. A release makes one, on the control or on what the pointer is over, and the mark
+  // ends at that click when it reaches the document, after the control's own handler has read it.
+  useEffect(() => {
+    const end = (event: PointerEvent) => {
+      if (pressed.current !== event.pointerId) return
+      pressed.current = null
+      stop()
+      if (!fired.current) return
       fired.current = false
-    }, 100)
+      owed.current = event.type === 'pointerup'
+    }
+    const clicked = () => {
+      owed.current = false
+    }
+    document.addEventListener('pointerup', end, true)
+    document.addEventListener('pointercancel', end, true)
+    document.addEventListener('click', clicked)
+    return () => {
+      document.removeEventListener('pointerup', end, true)
+      document.removeEventListener('pointercancel', end, true)
+      document.removeEventListener('click', clicked)
+      stop()
+    }
   }, [stop])
 
   const handlers: LongPress['handlers'] = {
@@ -68,13 +84,13 @@ export function useLongPress(onLongPress: () => void): LongPress {
       // Only a primary press counts: a second finger or a right button is not the start of one.
       if (!event.isPrimary || (event.pointerType === 'mouse' && event.button !== 0)) return
       stop()
-      if (reset.current !== null) clearTimeout(reset.current)
+      pressed.current = event.pointerId
       fired.current = false
+      owed.current = false
       origin.current = { x: event.clientX, y: event.clientY }
       timer.current = setTimeout(() => {
         timer.current = null
-        fired.current = true
-        action.current()
+        fired.current = action.current()
       }, LONG_PRESS_MS)
     },
     onPointerMove: (event) => {
@@ -82,17 +98,17 @@ export function useLongPress(onLongPress: () => void): LongPress {
       if (start === null) return
       if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > DRIFT) stop()
     },
-    onPointerUp: settle,
-    onPointerCancel: settle,
-    onPointerLeave: settle,
+    // A pointer that leaves before the press fires ends the wait. One that left after it fired
+    // still owns its press.
+    onPointerLeave: stop,
     onContextMenu: (event) => {
       event.preventDefault()
     }
   }
 
   const swallowClick = useCallback((): boolean => {
-    const was = fired.current
-    fired.current = false
+    const was = owed.current
+    owed.current = false
     return was
   }, [])
 

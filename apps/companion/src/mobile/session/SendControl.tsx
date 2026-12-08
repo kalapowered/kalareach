@@ -179,8 +179,11 @@ export function SendControl({
   ]
   const panelShown = open && !stopInSlot && items.length > 0
 
+  // A long press owns its press only where it opened the panel; with nothing to open it is a tap.
   const press = useLongPress(() => {
-    if (items.length > 0 && !stopInSlot) setOpen(true)
+    if (items.length === 0 || stopInSlot) return false
+    setOpen(true)
+    return true
   })
 
   // A press anywhere outside closes the panel, and Escape closes it with the focus back on its control.
