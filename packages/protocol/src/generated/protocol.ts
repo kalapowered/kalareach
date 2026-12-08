@@ -6068,8 +6068,9 @@ export interface AgentResourceSnapshot1 {
  * It names the agent process by its whole identity and the conversation by its digest, and says
  * nothing of what the agent was doing: no tool, no key, no text. The store raises the urgent item
  * of a waiting agent from a `Waiting` change and ends it from any later change of the same
- * record, so a rebuild from the journal gives the inbox the live host had. The daemon reads the
- * row's time for the sleep lease.
+ * record, so a rebuild from the journal gives the inbox the live host had. The row's time is the
+ * time the journal wrote it: no lease reads it, because the worker holds the leases on its own
+ * clock and reports their result as the session's state.
  */
 export interface AgentSignalNotice {
   /**
@@ -6134,7 +6135,9 @@ export interface AgentSignalSetParams {
    * For `blocked` and `clear` and for no other state: a digest of the vendor's invocation
    * identity where the hook's input gives one, and otherwise of the tool's name and input. The
    * host keeps the digest and none of what it covers. The worker holds it in its memory only: it
-   * is not journaled and not sent to a client.
+   * is not journaled and not sent to a client, and the call's stored intent holds it as null.
+   * What the worker's database keeps of an admitted call is the `source` digest, the state and
+   * the agent's kind; a malformed call is refused before anything of it is kept.
    */
   key: Digest256 | null
   /**
