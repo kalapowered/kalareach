@@ -324,9 +324,9 @@ pub fn wire(
                 // The wire has one word for a package this host does not allow; the detail carries
                 // the true reason, which the doctor reads: this build does not trust the tester
                 // catalogue.
-                NotAdmittedReason::NotAllowed | NotAdmittedReason::TesterCatalogueNotTrusted => {
-                    PluginLeftOutReason::NotAllowed
-                }
+                NotAdmittedReason::NotAllowed
+                | NotAdmittedReason::TesterCatalogueNotTrusted
+                | NotAdmittedReason::TesterPackageNotPinned(_) => PluginLeftOutReason::NotAllowed,
                 NotAdmittedReason::Unsupported { .. } => PluginLeftOutReason::Unsupported,
                 NotAdmittedReason::Incomplete(_) => PluginLeftOutReason::Incomplete,
                 NotAdmittedReason::PastALimit(_) => PluginLeftOutReason::PastALimit,

@@ -18,9 +18,13 @@ use kr_plugin_catalogue::{
     this_host,
 };
 use kr_plugin_sdk::capability::PluginCapability;
+use kr_plugin_sdk::catalogue::QualifiedBuild;
 use kr_plugin_sdk::digest::PayloadDigest;
 use kr_plugin_sdk::ids::PluginId;
 use kr_plugin_sdk::limits::RepositoryBudgets;
+use kr_plugin_sdk::matching::{Architecture, OperatingSystem};
+use kr_plugin_sdk::text::Label;
+use kr_plugin_sdk::version::PackageVersion;
 use kr_protocol::ids::EnvironmentId;
 use kr_protocol::scalars::Uuid;
 
@@ -74,7 +78,7 @@ fn another_tester_set() -> SeedTrust {
 /// A store seeded under a tester root, read by a build that knows that tester set.
 async fn tester_store(home: &std::path::Path) -> (Catalogue, Generation, Installation) {
     let generation = adapter(home).await;
-    let trust = tester_trust_of(&generation.root_bytes_highest());
+    let trust = tester_trust_of(&generation);
     let mut catalogue = offline(home);
     catalogue.trust_as(trust.clone());
     let outcome = catalogue
@@ -195,7 +199,7 @@ async fn a_tester_build_leaves_a_development_seeded_store_out() {
 #[tokio::test]
 async fn the_admission_revision_rises_once_when_the_standing_changes() {
     let home = tempfile::tempdir().expect("a temporary directory");
-    let (mut catalogue, _generation, _installation) = tester_store(home.path()).await;
+    let (mut catalogue, generation, _installation) = tester_store(home.path()).await;
     let owner = kr_plugin_catalogue::Owner::acting();
     let revision = catalogue.admission_revision().expect("a revision");
 
@@ -216,8 +220,7 @@ async fn the_admission_revision_rises_once_when_the_standing_changes() {
     );
 
     // The build that honours the mark again: the revision follows that too.
-    let generation_root = catalogue.repositories().expect("records")[0].root.clone();
-    catalogue.trust_as(tester_trust_of(&generation_root));
+    catalogue.trust_as(tester_trust_of(&generation));
     assert!(catalogue.settle_tester_standing(&owner).expect("settles"));
     assert_eq!(
         catalogue.admission_revision().expect("revision"),
@@ -330,4 +333,245 @@ async fn every_rule_is_inert_where_no_mark_stands() {
             .contains(&PluginCapability::MetadataMatch)
     );
     assert!(!states[0].ends_at_next_boundary);
+}
+
+fn version() -> PackageVersion {
+    PackageVersion::parse("0.1.0").expect("a valid version")
+}
+
+/// One build record of an agent, as a signed index names it.
+fn build(tag: &str) -> QualifiedBuild {
+    QualifiedBuild {
+        application: Label::new("Example Agent").expect("a label"),
+        distribution: Label::new(tag).expect("a label"),
+        version: PackageVersion::parse("1.0.0").expect("a valid version"),
+        os: OperatingSystem::Linux,
+        architecture: Architecture::X86_64,
+        executable_digest: PayloadDigest::of(tag.as_bytes()),
+    }
+}
+
+/// What a build trusts for the generation's root, with a pin made from the generation's own pin by
+/// `edit`.
+fn trusting_a_pin_edited_by(
+    generation: &Generation,
+    edit: impl FnOnce(&mut Vec<tester::PinnedPackage>),
+) -> SeedTrust {
+    let mut packages = generation.pin().packages().to_vec();
+    edit(&mut packages);
+    no_tester_set().with_tester(TesterSet::new(
+        support::root_keys(&generation.root_bytes_highest()),
+        1,
+        TesterPin::new(packages),
+    ))
+}
+
+/// The pins that differ from the package the generation publishes, each in one respect.
+fn planted_pins(generation: &Generation) -> Vec<(&'static str, SeedTrust)> {
+    vec![
+        (
+            "another version",
+            trusting_a_pin_edited_by(generation, |packages| {
+                packages[0].version = PackageVersion::parse("0.2.0").expect("a valid version");
+            }),
+        ),
+        (
+            "another manifest digest",
+            trusting_a_pin_edited_by(generation, |packages| {
+                packages[0].manifest_digest = PayloadDigest::of(b"another manifest");
+            }),
+        ),
+        (
+            "a build record the entry lacks",
+            trusting_a_pin_edited_by(generation, |packages| {
+                packages[0].builds.push(build("required"));
+            }),
+        ),
+        (
+            "no package",
+            trusting_a_pin_edited_by(generation, Vec::clear),
+        ),
+    ]
+}
+
+/// A tester package is held to the pin where the seed installs it, where an owner installs it and
+/// where admission admits it: a pin that differs in the identifier, the version, the manifest
+/// digest or a build record refuses it at each place, and the pin that names it whole lets it
+/// through at each.
+#[tokio::test]
+async fn a_tester_package_is_held_to_the_pin_at_the_seed_the_install_and_admission() {
+    let home = tempfile::tempdir().expect("a temporary directory");
+    let (mut catalogue, generation, installation) = tester_store(home.path()).await;
+    let id = catalogue.repositories().expect("records")[0].id.clone();
+    let control = states(&catalogue, &[]);
+    assert!(
+        control[0]
+            .grant_cap
+            .contains(&PluginCapability::MetadataMatch)
+            && !control[0].ends_at_next_boundary,
+        "the control: the pin that names the package admits it"
+    );
+
+    for (what, trust) in planted_pins(&generation) {
+        // Admission: the installed release gets an empty cap and an end at the next boundary.
+        catalogue.trust_as(trust.clone());
+        let held = states(&catalogue, &[]);
+        assert!(
+            held[0].grant_cap.is_empty() && held[0].ends_at_next_boundary,
+            "{what}: admission leaves the release out"
+        );
+        let admissions = catalogue
+            .admissions(environment(), &[], &this_host())
+            .expect("admissions");
+        assert!(admissions.packages.is_empty(), "{what}");
+        assert!(
+            admissions.not_admitted.iter().any(|left| matches!(
+                left.reason,
+                NotAdmittedReason::TesterPackageNotPinned(_)
+            ) && left
+                .detail()
+                .contains(tester::INSTALL_AGAIN)),
+            "{what}: the doctor is told to install it again"
+        );
+        // An install: refused with the pin's words, and the installation is as it was.
+        let refused = catalogue
+            .install_with(
+                &id,
+                environment(),
+                &plugin(),
+                &version(),
+                installation.package_digest,
+                kr_plugin_catalogue::InstallationGrant::none(),
+                None,
+                &mut kr_plugin_catalogue::Change::new(&kr_plugin_catalogue::Owner::acting()),
+            )
+            .await
+            .expect_err("a package that differs from the pin is not installed");
+        assert!(
+            matches!(refused, CatalogueError::Untrusted { .. }),
+            "{what}: {refused}"
+        );
+        assert_eq!(
+            catalogue
+                .installation(environment(), &plugin())
+                .expect("records")
+                .expect("kept")
+                .package_digest,
+            installation.package_digest
+        );
+
+        // The seed: a fresh store installs nothing of it, and a later start under the pin that
+        // names it installs it.
+        let fresh = tempfile::tempdir().expect("a temporary directory");
+        let scratch = tempfile::tempdir().expect("a temporary directory");
+        let other = adapter(scratch.path()).await;
+        let mut seeded = offline(fresh.path());
+        let planted = planted_pins(&other)
+            .into_iter()
+            .find(|(named, _)| *named == what)
+            .map(|(_, trust)| trust)
+            .expect("the same pin for the other generation");
+        seeded.trust_as(planted.clone());
+        let outcome = seeded
+            .seed(
+                &seed_bundle_trusting(&other, planted),
+                environment(),
+                RepositoryBudgets::defaults(),
+            )
+            .await;
+        assert!(outcome.installed.is_empty(), "{what}: {}", outcome.report());
+        assert_eq!(outcome.skipped.len(), 1, "{what}: {}", outcome.report());
+        assert!(
+            seeded
+                .installation(environment(), &plugin())
+                .expect("records")
+                .is_none(),
+            "{what}: nothing was installed"
+        );
+        let trust = tester_trust_of(&other);
+        seeded.trust_as(trust.clone());
+        let outcome = seeded
+            .seed(
+                &seed_bundle_trusting(&other, trust),
+                environment(),
+                RepositoryBudgets::defaults(),
+            )
+            .await;
+        assert_eq!(
+            outcome.installed,
+            [plugin()],
+            "{what}: {}",
+            outcome.report()
+        );
+    }
+}
+
+/// The comparison itself: identity and manifest digest, then the build records as an unordered set
+/// of whole values. An absent record and a record the pin does not hold each refuse, and the order
+/// of a list changes nothing; a release no entry describes is refused as lacking its records.
+#[tokio::test]
+async fn the_pin_compares_the_builds_as_a_set_and_refuses_what_differs() {
+    let home = tempfile::tempdir().expect("a temporary directory");
+    let (catalogue, generation, installation) = tester_store(home.path()).await;
+    let id = catalogue.repositories().expect("records")[0].id.clone();
+    let entry = catalogue
+        .index(&id)
+        .expect("an active generation")
+        .find(&plugin(), &version())
+        .expect("the package")
+        .clone();
+    let pin_with = |builds: Vec<QualifiedBuild>| {
+        let mut packages = generation.pin().packages().to_vec();
+        packages[0].builds = builds;
+        TesterPin::new(packages)
+    };
+    let with_builds = |builds: Vec<QualifiedBuild>| {
+        let mut entry = entry.clone();
+        entry.builds = builds;
+        entry
+    };
+    let (a, b) = (build("a"), build("b"));
+
+    assert_eq!(generation.pin().check(&entry), Ok(()), "the control");
+    assert_eq!(
+        pin_with(vec![a.clone(), b.clone()]).check(&with_builds(vec![b.clone(), a.clone()])),
+        Ok(()),
+        "the order of a list decides nothing"
+    );
+    assert!(matches!(
+        pin_with(vec![a.clone(), b.clone()]).check(&with_builds(vec![a.clone()])),
+        Err(tester::PinRefusal::BuildAbsent { .. })
+    ));
+    assert!(matches!(
+        pin_with(vec![a.clone()]).check(&with_builds(vec![a.clone(), b.clone()])),
+        Err(tester::PinRefusal::BuildUnpinned { .. })
+    ));
+    assert!(matches!(
+        pin_with(vec![a.clone()]).check(&with_builds(vec![b])),
+        Err(tester::PinRefusal::BuildAbsent { .. })
+    ));
+    let mut moved = build("a");
+    moved.executable_digest = PayloadDigest::of(b"another executable");
+    assert!(matches!(
+        pin_with(vec![a.clone()]).check(&with_builds(vec![moved])),
+        Err(tester::PinRefusal::BuildAbsent { .. })
+    ));
+
+    // A release the current generation no longer carries cannot show its records.
+    assert!(matches!(
+        generation.pin().check_without_entry(
+            &installation.plugin_id,
+            &installation.version,
+            installation.package_digest
+        ),
+        Err(tester::PinRefusal::BuildAbsent { .. })
+    ));
+    assert!(matches!(
+        generation.pin().check_without_entry(
+            &installation.plugin_id,
+            &PackageVersion::parse("0.0.9").expect("a valid version"),
+            installation.package_digest
+        ),
+        Err(tester::PinRefusal::Version { .. })
+    ));
 }

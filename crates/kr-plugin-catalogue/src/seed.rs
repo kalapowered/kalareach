@@ -1334,6 +1334,13 @@ impl Catalogue {
                 plugin_id, package.version
             )));
         }
+        // A package of the tester catalogue is the one the build's pin holds, whole, or the seed
+        // does not install it: what the bundle's index says is checked against what the build says.
+        if let Err(refusal) = self.db.read(|records| {
+            crate::tester::refuse_unpinned(&bundle.trust, records, &enrolled.key, &entry)
+        }) {
+            return Ok(Seeded::Skipped(refusal.to_string()));
+        }
         crate::check_seeded_installation(&entry, &enrolled.enrolment.ceiling)?;
         let ready = self
             .activate_locked(

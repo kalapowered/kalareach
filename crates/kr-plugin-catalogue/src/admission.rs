@@ -176,6 +176,9 @@ pub enum NotAdmittedReason {
     /// The enrolment it came through is the tester catalogue's, and this build does not honour
     /// it.
     TesterCatalogueNotTrusted,
+    /// The enrolment it came through is the tester catalogue's, which this build honours, and the
+    /// release is not the one this build's pin holds.
+    TesterPackageNotPinned(crate::tester::PinRefusal),
     /// Its manifest does not support this host.
     Unsupported {
         /// What it does not support.
@@ -271,6 +274,12 @@ impl NotAdmitted {
             }
             NotAdmittedReason::TesterCatalogueNotTrusted => {
                 format!("{subject} is left out: {}", crate::tester::NOT_TRUSTED)
+            }
+            NotAdmittedReason::TesterPackageNotPinned(refusal) => {
+                format!(
+                    "{subject} is left out: {refusal}; {}",
+                    crate::tester::INSTALL_AGAIN
+                )
             }
             NotAdmittedReason::Unsupported {
                 what,
@@ -450,8 +459,9 @@ impl AdmissionPlan {
 
 /// Says why an installation is left out by its standing alone, before anything about its package
 /// is read: it is disabled, its release is revoked, the enrolment it came through is the tester
-/// catalogue's and this build does not honour it (`honoured` is false), or the organisation's
-/// allowlist does not name it. `None` where it stands.
+/// catalogue's and this build does not honour it (`honoured` is false), the release is not the one
+/// this build's pin holds (`unpinned`), or the organisation's allowlist does not name it. `None`
+/// where it stands.
 ///
 /// This is the one place that decides it, for the admissions and for everything else that acts on
 /// an installation in an application's name (a native bridge), so no second reading of "may this
@@ -462,6 +472,7 @@ pub(crate) fn left_out_by_standing(
     revocation: Option<RevocationRecord>,
     allowed: Option<&BTreeSet<PluginId>>,
     honoured: bool,
+    unpinned: Option<crate::tester::PinRefusal>,
 ) -> Option<NotAdmittedReason> {
     if !installation.enabled {
         return Some(NotAdmittedReason::Disabled);
@@ -471,6 +482,9 @@ pub(crate) fn left_out_by_standing(
     }
     if !honoured {
         return Some(NotAdmittedReason::TesterCatalogueNotTrusted);
+    }
+    if let Some(refusal) = unpinned {
+        return Some(NotAdmittedReason::TesterPackageNotPinned(refusal));
     }
     if allowed.is_some_and(|allowed| !allowed.contains(&installation.plugin_id)) {
         return Some(NotAdmittedReason::NotAllowed);
@@ -541,6 +555,14 @@ pub(crate) fn plan(
             &installation.grant,
         );
         let honoured = honours(&installation.enrolment)?;
+        // A release of the tester catalogue that is not the one the build's pin holds stands no
+        // better than one this build does not honour: an empty cap and an end at the next boundary.
+        let unpinned = if honoured {
+            tester::unpinned(trust, records, installation, entry.as_ref())?
+        } else {
+            None
+        };
+        let stands = honoured && unpinned.is_none();
         states.insert(
             (
                 installation.plugin_id.clone(),
@@ -552,14 +574,14 @@ pub(crate) fn plan(
                 package_digest: installation.package_digest,
                 origin: origin.clone(),
                 revocation: revocation.clone(),
-                grant_cap: if honoured {
+                grant_cap: if stands {
                     grants.clone()
                 } else {
                     BTreeSet::new()
                 },
                 ends_at_next_boundary: !installation.enabled
                     || !permitted(&installation.plugin_id)
-                    || !honoured,
+                    || !stands,
             },
         );
         let refuse = |reason| NotAdmitted {
@@ -567,7 +589,9 @@ pub(crate) fn plan(
             package_digest: installation.package_digest,
             reason,
         };
-        if let Some(reason) = left_out_by_standing(installation, revocation, allowed, honoured) {
+        if let Some(reason) =
+            left_out_by_standing(installation, revocation, allowed, honoured, unpinned)
+        {
             not_admitted.push(refuse(reason));
             continue;
         }

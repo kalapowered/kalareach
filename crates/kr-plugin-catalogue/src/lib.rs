@@ -1023,11 +1023,19 @@ impl Catalogue {
             .db
             .read(|records| tester::honours(&self.trust, records, &installation.enrolment))
             .unwrap_or(false);
+        // Where `entry` is read, a release of the tester catalogue is held to the build's pin; a
+        // caller that has read no entry asks only the standing the records alone give.
+        let unpinned = entry.and_then(|entry| {
+            self.db
+                .read(|records| tester::unpinned(&self.trust, records, installation, Some(entry)))
+                .unwrap_or(None)
+        });
         admission::left_out_by_standing(
             installation,
             entry.and_then(|entry| entry.revocation.0.clone()),
             self.allowed_adapters.as_ref(),
             honoured,
+            unpinned,
         )
     }
 
@@ -2819,6 +2827,10 @@ impl Catalogue {
                 ),
             });
         }
+        // A release of the tester catalogue is the one this build's pin holds, or it is not
+        // installed.
+        self.db
+            .read(|records| tester::refuse_unpinned(&self.trust, records, &enrolled.key, &entry))?;
         // The name this package lists is held by one root, and nothing is fetched for a package
         // under a name another root holds.
         let publishers = BTreeSet::from([entry.publisher_id.to_string()]);
