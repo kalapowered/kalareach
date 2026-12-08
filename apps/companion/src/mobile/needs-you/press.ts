@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useState } from 'react'
 
 import type { PressGuard } from '../../components/ui'
-import { frameOfElement, hasLayout, isWhole, samePlace, seenRoom, type Frame } from './room'
+import { frameOfElement, hasLayout, isWhole, keyboardTakesRoom, samePlace, seenRoom, type Frame } from './room'
 
 /** What a refused press says, for the settle time and for a rectangle that moved under the press. */
 export const MOVED_LINE = 'Nothing was sent: the sheet had just moved. Press again.'
@@ -12,11 +12,14 @@ export const SHOWN_LINE = 'Nothing was sent. The safety note and the answers now
 /** The same, for a question: its answer alone is what must show. */
 export const SHOWN_QUESTION_LINE = 'Nothing was sent. The answer now shows in full. Press again.'
 
-/** What a question above a keyboard says where no scroll can make "Send answer" whole. */
+/** What a request says where a keyboard takes the room and no scroll can make what the answer needs whole. */
 export const CLOSE_KEYBOARD_LINE = 'Close the keyboard to send your answer.'
 
-/** What an approval says where no scroll can make the safety note and its answers whole. */
+/** What a request says where the screen is wider than it is high and no scroll can make what the answer needs whole. */
 export const TURN_UPRIGHT_LINE = 'Turn the phone upright to answer.'
+
+/** What a request says on an upright screen with no keyboard, where no scroll can make what the answer needs whole. */
+export const NO_ROOM_LINE = 'There is no room to answer here.'
 
 /** The answers of the block that commits: every control that sends something. */
 export const ANSWER = '[data-option], [data-testid="question-send"]'
@@ -25,6 +28,33 @@ export const ANSWER = '[data-option], [data-testid="question-send"]'
 export interface RefusedLine {
   readonly words: string
   readonly terminal: boolean
+}
+
+/**
+ * Every line that a refused press on a request of this kind can leave, in the form it is drawn in. The sheet
+ * draws each of them unseen in the room of the line, so that room is as high as the tallest of them, at
+ * every width and every text size, and a line that comes or goes moves no answer. A sheet with no way to
+ * the terminal draws none, and reserves no room for one.
+ */
+export function refusalsOf(asksApproval: boolean, canOpenTerminal: boolean): readonly RefusedLine[] {
+  return [
+    { words: MOVED_LINE, terminal: false },
+    { words: asksApproval ? SHOWN_LINE : SHOWN_QUESTION_LINE, terminal: false },
+    { words: CLOSE_KEYBOARD_LINE, terminal: false },
+    { words: TURN_UPRIGHT_LINE, terminal: canOpenTerminal },
+    { words: NO_ROOM_LINE, terminal: canOpenTerminal }
+  ]
+}
+
+/**
+ * What a press says where no scroll can make what the answer needs whole: the keyboard's sentence where a
+ * keyboard takes the room; else the turn, where the screen is wider than it is high; else that there is no
+ * room, with the way to the terminal beside the last two where the sheet has it.
+ */
+function whyNoRoom(canOpenTerminal: boolean): RefusedLine {
+  if (keyboardTakesRoom()) return { words: CLOSE_KEYBOARD_LINE, terminal: false }
+  if (window.innerWidth > window.innerHeight) return { words: TURN_UPRIGHT_LINE, terminal: canOpenTerminal }
+  return { words: NO_ROOM_LINE, terminal: canOpenTerminal }
 }
 
 /** What is kept for one press from its start to its release. */
@@ -144,7 +174,8 @@ function bringIntoView(control: HTMLElement): void {
  * whole in the room that a person sees with the answer's centre uncovered; what the press saw is kept.
  * At the release: the same request, the same answer, the same rectangles, still whole. A press that
  * fails either sends nothing, now or later; it brings what the answer needs into view where a scroll
- * can, starts the clocks again (`onRefused`), and leaves one line in the block (`line`).
+ * can, starts the clocks again (`onRefused`), and leaves one line in the block (`line`). The line changes
+ * only where a press is refused and where the request changes, never at a press's start.
  */
 export function usePressGuard({
   request,
@@ -173,20 +204,14 @@ export function usePressGuard({
 
   const refuse = useCallback(
     (control: HTMLElement, moved: boolean) => {
-      let words = MOVED_LINE
-      let terminal = false
+      let said: RefusedLine = { words: MOVED_LINE, terminal: false }
       if (!moved && hasLayout()) {
         bringIntoView(control)
-        if (shownWhole(control)) {
-          words = asksApproval ? SHOWN_LINE : SHOWN_QUESTION_LINE
-        } else if (asksApproval) {
-          words = TURN_UPRIGHT_LINE
-          terminal = canOpenTerminal
-        } else {
-          words = CLOSE_KEYBOARD_LINE
-        }
+        said = shownWhole(control)
+          ? { words: asksApproval ? SHOWN_LINE : SHOWN_QUESTION_LINE, terminal: false }
+          : whyNoRoom(canOpenTerminal)
       }
-      setLine({ words, terminal })
+      setLine(said)
       onRefused()
     },
     [asksApproval, canOpenTerminal, onRefused]
@@ -207,7 +232,8 @@ export function usePressGuard({
           refuse(control, false)
           return null
         }
-        setLine(null)
+        // The start of a press changes nothing that a person sees in the block: the line that an earlier
+        // refusal left stays until a refusal replaces it or the request changes.
         const kept: Kept = {
           began,
           request,
