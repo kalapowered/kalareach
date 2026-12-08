@@ -29,7 +29,11 @@
 //! * **The journal** gets one [`AgentSignalNotice`] for each change that the attention store reads.
 //!   A change and the rows it makes are queued while the records' lock is held, so the rows of one
 //!   record reach the journal in the order the record changed. A renewal of the working state
-//!   writes no row.
+//!   writes no row. The rows that end a turn, `done` and `idle`, of all the session's records come
+//!   from one allowance of [`TURN_ROW_BURST`] rows, given back one each [`TURN_ROW_REFILL_MS`]:
+//!   over it the row is owed and says the record's last state when the allowance gives one back,
+//!   so the session's state can lag by as long as the allowance takes to return. The row that ends
+//!   a wait and the row that ends a record are never held back.
 //! * **The end of a record** is the first of: the program leaving the foreground, the program
 //!   ending, and 24 hours ([`Agents::sweep`]).
 
@@ -97,11 +101,12 @@ enum Phase {
 /// signal after the span, and not at all when the wait ends before then.
 pub const WAITING_ROW_SPAN_MS: u64 = 10_000;
 
-/// How many rows a record may queue in a burst for the turns it starts: the working rows that end
-/// no wait. The record is given one back each [`TURN_ROW_REFILL_MS`].
+/// How many rows a record may queue in a burst for the turns it starts (the working rows that end
+/// no wait), and how many the session may queue in a burst for the turns that finish (the `done`
+/// rows of all its records). Each allowance is given one back each [`TURN_ROW_REFILL_MS`].
 pub const TURN_ROW_BURST: u32 = 6;
 
-/// How often a record is given back one row of its allowance for turns.
+/// How often an allowance for turns is given back one row.
 pub const TURN_ROW_REFILL_MS: u64 = 10_000;
 
 /// One wait of a record: how many identical calls stand, and when it was set.
@@ -111,11 +116,21 @@ struct Wait {
     set_ms: u64,
 }
 
-/// A record's allowance of rows for the turns it starts.
+/// An allowance of rows: a burst of [`TURN_ROW_BURST`], given back slowly.
 #[derive(Debug)]
 struct Bucket {
     tokens: u32,
     at_ms: u64,
+}
+
+impl Default for Bucket {
+    /// A full allowance. It counts its refill from the first row taken.
+    fn default() -> Self {
+        Self {
+            tokens: TURN_ROW_BURST,
+            at_ms: 0,
+        }
+    }
 }
 
 impl Bucket {
@@ -160,6 +175,11 @@ struct Record {
     facts: Facts,
     /// The allowance of rows for the turns this record starts.
     bucket: Bucket,
+    /// When the record began to owe the row that ends its turn, which row that is (`done` or
+    /// `idle`), and what the worker read with the signal. Set while the record holds no wait and
+    /// the session's allowance had no row to give; a row is queued from it when one is given back,
+    /// and the record's own last state is what the row says.
+    owed_end: Option<(u64, AgentSignalChange, Facts)>,
 }
 
 /// How many records a session holds at once. A program in the session that invents conversations
@@ -285,6 +305,25 @@ fn announce(key: &RecordKey, record: &mut Record, now: u64, force: bool, rows: &
     }
 }
 
+/// Decides whether the row that ends a record's turn leaves now: the session's allowance gives it
+/// one row, or the row is owed. A row that is owed says what the record says when the allowance
+/// gives one back, and the record keeps the time it began to owe, which orders the owed rows.
+fn turn_end(
+    allowance: &mut Bucket,
+    record: &mut Record,
+    change: AgentSignalChange,
+    facts: Facts,
+    now: u64,
+) -> Option<(AgentSignalChange, bool)> {
+    if allowance.take(now) {
+        record.owed_end = None;
+        return Some((change, false));
+    }
+    let since = record.owed_end.map_or(now, |(since, ..)| since);
+    record.owed_end = Some((since, change, facts));
+    None
+}
+
 /// The records of one session. Every method takes the time of the change, which the caller reads
 /// from the clock while it holds the lock that guards this table.
 #[derive(Debug, Default)]
@@ -294,6 +333,11 @@ struct Table {
     closed: bool,
     /// How many readings of the records' evidence have been taken.
     readings: u64,
+    /// The session's one allowance of rows for the turns that end, the `done` rows and the `idle`
+    /// rows of all its records. It is held here, beside the records and not in one, so that a
+    /// record that ends or is given up for a new conversation takes none of it away and a new
+    /// conversation brings none of its own.
+    turn_end_allowance: Bucket,
 }
 
 impl Table {
@@ -350,6 +394,7 @@ impl Table {
                     tokens: TURN_ROW_BURST,
                     at_ms: now,
                 },
+                owed_end: None,
             }
         });
         record.product = product;
@@ -376,6 +421,8 @@ impl Table {
             AgentSignalState::Working => {
                 record.waits.clear();
                 record.phase = Phase::Working;
+                // The record works again, so no row that ends its turn is owed.
+                record.owed_end = None;
                 if was_waiting && record.announced {
                     change = Some((AgentSignalChange::Working, false));
                 } else if !was_waiting
@@ -404,6 +451,8 @@ impl Table {
                     wait.count = wait.count.saturating_add(1);
                 }
                 if !was_waiting && !record.waits.is_empty() {
+                    // A record that holds a wait is waiting: no row that ends its turn is owed.
+                    record.owed_end = None;
                     record.attended = false;
                     record.announced = false;
                     record.facts = facts;
@@ -434,7 +483,13 @@ impl Table {
                 // before the turn is reported as finished.
                 leading = was_waiting && record.announced;
                 if was_waiting || was_phase != Phase::Done || created {
-                    change = Some((AgentSignalChange::Done, false));
+                    change = turn_end(
+                        &mut self.turn_end_allowance,
+                        record,
+                        AgentSignalChange::Done,
+                        facts,
+                        now,
+                    );
                 }
                 record.announced = false;
             }
@@ -447,15 +502,20 @@ impl Table {
                     leading = was_waiting && record.announced;
                     record.phase = Phase::Done;
                     record.announced = false;
-                    change = Some((AgentSignalChange::Idle, false));
+                    change = turn_end(
+                        &mut self.turn_end_allowance,
+                        record,
+                        AgentSignalChange::Idle,
+                        facts,
+                        now,
+                    );
                 }
             }
         }
-        let Some((change, sheddable)) = change else {
-            return;
-        };
         let product = record.product;
         if leading {
+            // The row that ends the waits that stood is never held back, whether or not the row
+            // that follows it is.
             rows.push(row(
                 &record_key,
                 product,
@@ -464,14 +524,34 @@ impl Table {
                 false,
             ));
         }
-        rows.push(row(&record_key, product, change, facts, sheddable));
+        if let Some((change, sheddable)) = change {
+            rows.push(row(&record_key, product, change, facts, sheddable));
+        }
     }
 
-    /// Queues the row of every wait whose row is owed and whose record's span has run out.
+    /// Queues the row of every wait whose row is owed and whose record's span has run out, and the
+    /// row that ends the turn of every record that owes one while the session's allowance has a row
+    /// to give, the record that has owed longest first.
     fn flush_owed(&mut self, now: u64, rows: &mut Vec<Row>) {
         for (key, record) in &mut self.records {
             if !record.waits.is_empty() && !record.announced {
                 announce(key, record, now, false, rows);
+            }
+        }
+        let mut owed: Vec<(u64, RecordKey)> = self
+            .records
+            .iter()
+            .filter_map(|(key, record)| record.owed_end.map(|(since, ..)| (since, key.clone())))
+            .collect();
+        owed.sort();
+        for (_, key) in owed {
+            if !self.turn_end_allowance.take(now) {
+                break;
+            }
+            if let Some(record) = self.records.get_mut(&key)
+                && let Some((_, change, facts)) = record.owed_end.take()
+            {
+                rows.push(row(&key, record.product, change, facts, false));
             }
         }
     }
@@ -898,15 +978,29 @@ mod tests {
 
     /// What the journal's queue holds, oldest first, and empties it. The count is bounded.
     fn drained(notices: &SessionNotices) -> Vec<AgentSignalChange> {
-        let mut changes = Vec::new();
+        seen(notices)
+            .into_iter()
+            .map(|(change, _)| change)
+            .collect()
+    }
+
+    /// The same, with what the worker read that each row carries. The count is bounded.
+    fn seen(notices: &SessionNotices) -> Vec<(AgentSignalChange, Facts)> {
+        let mut rows = Vec::new();
         for _ in 0..64 {
             let Some((SessionEventNotice::AgentSignal(notice), _)) = notices.front() else {
                 break;
             };
-            changes.push(notice.change);
+            rows.push((
+                notice.change,
+                Facts {
+                    terminal: notice.terminal,
+                    typed: notice.typed,
+                },
+            ));
             notices.taken();
         }
-        changes
+        rows
     }
 
     /// The agents of one case, with a clock that only the case moves and the queue that the journal
@@ -949,6 +1043,21 @@ mod tests {
             state: AgentSignalState,
             key: Option<u8>,
         ) -> Vec<AgentSignalChange> {
+            self.apply_seen(at, source, state, key, Facts::default())
+                .into_iter()
+                .map(|(change, _)| change)
+                .collect()
+        }
+
+        /// The same, for a signal that carries `facts`, with what each row queued carries.
+        fn apply_seen(
+            &self,
+            at: u64,
+            source: u8,
+            state: AgentSignalState,
+            key: Option<u8>,
+            facts: Facts,
+        ) -> Vec<(AgentSignalChange, Facts)> {
             self.at(at);
             self.agents.change(|table, now, rows| {
                 table.apply(
@@ -959,12 +1068,12 @@ mod tests {
                         source: digest(source),
                         state,
                         key: key.map(digest),
-                        facts: Facts::default(),
+                        facts,
                     },
                     rows,
                 );
             });
-            self.drain()
+            seen(&self.notices)
         }
 
         fn evidence(&self, at: u64) -> Option<Evidence> {
@@ -1814,31 +1923,198 @@ mod tests {
         );
     }
 
-    /// The rows that start a turn come from an allowance of a few, given back slowly; the rows
-    /// that end a turn are never held back.
+    /// The rows that start a turn come from an allowance of a few for each record, and the rows that
+    /// end one from one allowance of a few for the session, both given back slowly. A hundred turns
+    /// that finish in one second leave the allowance's rows, and then ONE owed row that says the
+    /// record's last state when the allowance gives a row back.
     #[test]
-    fn the_rows_that_start_turns_come_from_a_small_allowance_and_the_rows_that_end_them_do_not() {
+    fn a_hundred_finished_turns_in_one_second_leave_the_allowances_rows_and_one_owed_row() {
         let rig = Rig::new();
+        let allowance = usize::try_from(TURN_ROW_BURST).expect("a small count");
+        let typed = Facts {
+            terminal: false,
+            typed: true,
+        };
         let mut written = Vec::new();
-        for _ in 0..100 {
-            written.extend(rig.apply(AT, 1, AgentSignalState::Working, None));
-            written.extend(rig.apply(AT, 1, AgentSignalState::Done, None));
+        for turn in 0..100 {
+            written.extend(rig.apply_seen(
+                AT,
+                1,
+                AgentSignalState::Working,
+                None,
+                Facts::default(),
+            ));
+            let facts = if turn == 99 { typed } else { Facts::default() };
+            written.extend(rig.apply_seen(AT, 1, AgentSignalState::Done, None, facts));
         }
-        let count = |change| written.iter().filter(|written| **written == change).count();
-        assert_eq!(
-            count(AgentSignalChange::Working),
-            usize::try_from(TURN_ROW_BURST).expect("a small count")
-        );
+        let count = |change| written.iter().filter(|(row, _)| *row == change).count();
+        assert_eq!(count(AgentSignalChange::Working), allowance);
         assert_eq!(
             count(AgentSignalChange::Done),
-            100,
-            "no row that ends a turn is held back"
+            allowance,
+            "the rows that finish turns leave from the session's allowance and no more"
         );
         assert_eq!(
-            rig.apply(AT + TURN_ROW_REFILL_MS, 1, AgentSignalState::Working, None),
-            [AgentSignalChange::Working],
-            "one row is given back after the refill time"
+            rig.apply_seen(
+                AT + TURN_ROW_REFILL_MS,
+                1,
+                AgentSignalState::Working,
+                None,
+                Facts::default()
+            ),
+            [
+                (AgentSignalChange::Done, typed),
+                (AgentSignalChange::Working, Facts::default())
+            ],
+            "one row is given back after the refill time, and the owed row says the last state"
         );
+    }
+
+    /// The same for the rows of turns that are cut short: they come from the same one allowance.
+    #[test]
+    fn a_hundred_cut_short_turns_in_one_second_leave_the_allowances_rows_and_one_owed_row() {
+        let rig = Rig::new();
+        let allowance = usize::try_from(TURN_ROW_BURST).expect("a small count");
+        let typed = Facts {
+            terminal: false,
+            typed: true,
+        };
+        let mut written = Vec::new();
+        for turn in 0..100 {
+            written.extend(rig.apply_seen(
+                AT,
+                1,
+                AgentSignalState::Working,
+                None,
+                Facts::default(),
+            ));
+            let facts = if turn == 99 { typed } else { Facts::default() };
+            written.extend(rig.apply_seen(AT, 1, AgentSignalState::Idle, None, facts));
+        }
+        let count = |change| written.iter().filter(|(row, _)| *row == change).count();
+        assert_eq!(count(AgentSignalChange::Working), allowance);
+        assert_eq!(
+            count(AgentSignalChange::Idle),
+            allowance,
+            "the rows that cut turns short leave from the same allowance and no more"
+        );
+        assert_eq!(
+            rig.apply_seen(
+                AT + TURN_ROW_REFILL_MS,
+                1,
+                AgentSignalState::Working,
+                None,
+                Facts::default()
+            ),
+            [
+                (AgentSignalChange::Idle, typed),
+                (AgentSignalChange::Working, Facts::default())
+            ],
+            "one row is given back after the refill time, and the owed row says the last state"
+        );
+    }
+
+    /// The row that ends a wait is never held back: a wait that ends by going idle writes its row at
+    /// once while the session's allowance for the rows that end turns is empty, and the idle row
+    /// that follows it is owed.
+    #[test]
+    fn a_wait_that_ends_by_idle_writes_its_row_at_once_while_the_allowance_is_empty() {
+        let rig = Rig::new();
+        for _ in 0..TURN_ROW_BURST {
+            let _ = rig.apply(AT, 1, AgentSignalState::Working, None);
+            assert_eq!(
+                rig.apply(AT, 1, AgentSignalState::Done, None),
+                [AgentSignalChange::Done]
+            );
+        }
+        assert_eq!(
+            rig.apply(AT, 2, AgentSignalState::Blocked, Some(7)),
+            [AgentSignalChange::Waiting]
+        );
+        assert_eq!(
+            rig.apply(AT, 2, AgentSignalState::Idle, None),
+            [AgentSignalChange::Working],
+            "the row that ends the wait is written at once, and the idle row is owed"
+        );
+        rig.at(AT + TURN_ROW_REFILL_MS);
+        assert!(!rig.agents.sweep(Look::Program(&process(100))));
+        assert_eq!(rig.drain(), [AgentSignalChange::Idle]);
+    }
+
+    /// A record that ends before its owed row leaves gets the row that ends it at once, and the
+    /// owed row is never written after it.
+    #[test]
+    fn a_record_that_ends_before_its_owed_row_leaves_gets_its_ending_row_at_once() {
+        let rig = Rig::new();
+        for _ in 0..TURN_ROW_BURST {
+            let _ = rig.apply(AT, 1, AgentSignalState::Working, None);
+            let _ = rig.apply(AT, 1, AgentSignalState::Done, None);
+        }
+        let _ = rig.apply(AT, 2, AgentSignalState::Working, None);
+        assert_eq!(
+            rig.apply(AT, 2, AgentSignalState::Done, None),
+            [],
+            "the allowance is empty, so the row is owed"
+        );
+        rig.at(AT + 1);
+        assert!(rig.agents.sweep(Look::Empty));
+        assert_eq!(
+            rig.drain(),
+            [AgentSignalChange::Ended, AgentSignalChange::Ended],
+            "both records end at once, the one that owed a row too"
+        );
+        rig.at(AT + 2 * TURN_ROW_REFILL_MS);
+        assert!(!rig.agents.sweep(Look::Empty));
+        assert_eq!(
+            rig.drain(),
+            [],
+            "no owed row is written for a record that has ended"
+        );
+    }
+
+    /// The owed rows are written oldest first, and a conversation that takes the place of another
+    /// brings no allowance of its own: its row is owed behind those that owe longer.
+    #[test]
+    fn owed_rows_are_written_oldest_first_and_a_new_conversation_brings_no_allowance() {
+        let rig = Rig::new();
+        let owes = |source: u8| {
+            rig.agents
+                .lock()
+                .records
+                .get(&(process(100), digest(source)))
+                .is_some_and(|record| record.owed_end.is_some())
+        };
+        let sources = u8::try_from(MAX_RECORDS).expect("a small count");
+        for source in 0..sources {
+            let at = AT + u64::from(source);
+            let _ = rig.apply(at, source, AgentSignalState::Working, None);
+            let _ = rig.apply(at, source, AgentSignalState::Done, None);
+        }
+        assert!(
+            !owes(0) && !owes(5),
+            "the first rows left from the allowance"
+        );
+        assert!(owes(6) && owes(sources - 1), "the rest are owed");
+
+        // The table is full: the seventeenth conversation takes the place of the oldest record.
+        let at = AT + u64::from(sources);
+        assert_eq!(
+            rig.apply(at, sources, AgentSignalState::Working, None),
+            [AgentSignalChange::Ended, AgentSignalChange::Working]
+        );
+        assert_eq!(
+            rig.apply(at, sources, AgentSignalState::Done, None),
+            [],
+            "it has no allowance of its own: its row is owed"
+        );
+        assert!(owes(sources));
+
+        // One row is given back: it goes to the record that has owed longest.
+        rig.at(at + TURN_ROW_REFILL_MS);
+        assert!(!rig.agents.sweep(Look::Program(&process(100))));
+        assert_eq!(rig.drain(), [AgentSignalChange::Done]);
+        assert!(!owes(6), "the record that owed longest has its row");
+        assert!(owes(7), "the next one still owes");
     }
 
     /// A table that is full gives a new conversation the place of the record that says `done` and
@@ -1847,8 +2123,10 @@ mod tests {
     #[test]
     fn a_full_table_gives_a_new_conversation_the_place_of_the_oldest_record_that_is_done() {
         let rig = Rig::new();
+        // Each conversation finishes its turn a refill apart, so the session's allowance for the
+        // rows that end turns never runs out here.
         for source in 0..u8::try_from(MAX_RECORDS).expect("a small count") {
-            let at = AT + u64::from(source) * 1_000;
+            let at = AT + u64::from(source) * TURN_ROW_REFILL_MS;
             let _ = rig.apply(at, source, AgentSignalState::Working, None);
             assert_eq!(
                 rig.apply(at + 1, source, AgentSignalState::Done, None),
@@ -1856,13 +2134,25 @@ mod tests {
             );
         }
         assert_eq!(rig.records(), MAX_RECORDS);
+        // The first conversation, the oldest by its creation, counts a signal again: the one that
+        // last counted a signal longest ago is now the second.
+        let again =
+            AT + u64::from(u8::try_from(MAX_RECORDS).expect("a small count")) * TURN_ROW_REFILL_MS;
+        assert_eq!(
+            rig.apply(again, 0, AgentSignalState::Working, None),
+            [AgentSignalChange::Working]
+        );
+        assert_eq!(
+            rig.apply(again + 1, 0, AgentSignalState::Done, None),
+            [AgentSignalChange::Done]
+        );
         // The seventeenth conversation of the same agent process.
         let newest = u8::try_from(MAX_RECORDS).expect("a small count");
-        let at = AT + u64::from(newest) * 1_000;
+        let at = again + TURN_ROW_REFILL_MS;
         assert_eq!(
             rig.apply(at, newest, AgentSignalState::Working, None),
             [AgentSignalChange::Ended, AgentSignalChange::Working],
-            "the oldest record that is done leaves, and its end is journaled"
+            "the record that is done and last counted a signal longest ago leaves, and its end is journaled"
         );
         assert_eq!(
             rig.apply(at + 1, newest, AgentSignalState::Done, None),
@@ -1870,13 +2160,20 @@ mod tests {
             "the seventeenth conversation still raises its item's row"
         );
         assert_eq!(rig.records(), MAX_RECORDS);
-        assert!(
-            !rig.agents
+        let held = |source: u8| {
+            rig.agents
                 .lock()
                 .records
                 .keys()
-                .any(|(_, source)| *source == digest(0)),
-            "the record that left is the oldest"
+                .any(|(_, held)| *held == digest(source))
+        };
+        assert!(
+            !held(1),
+            "the record that left is the one whose last signal is the oldest"
+        );
+        assert!(
+            held(0),
+            "the oldest by creation stays: it counted a signal again"
         );
 
         // A table of conversations that all work has no place to give: the call is ignored.
