@@ -309,6 +309,28 @@ pub fn show() {
     }
 }
 
+/// Runs the notice for a run that is described and not observed, and says how many lines it said:
+/// the notice's own steps with the facts given, for the cases that need the files it leaves made by
+/// its own writer. The pointer is read at `address`, a loopback address; `terminals` says whether
+/// standard output and standard error are terminals, and `now` is the second the run is at. The
+/// person must have been told already.
+#[doc(hidden)]
+#[must_use]
+pub fn run_described(paths: &HostPaths, address: &str, terminals: (bool, bool), now: u64) -> usize {
+    let Some(locations) = Locations::new(address, address, true) else {
+        return 0;
+    };
+    let facts = Facts::from_parts(&[], None, terminals, false, Arc::new(move || now));
+    after(
+        paths,
+        &locations,
+        &facts,
+        Instant::now(),
+        &Standing::of_this_host,
+    )
+    .len()
+}
+
 /// The lines the notice prints: the one line that says a newer release is out, or none. Nothing is
 /// read or printed before the mark that setup writes stands. The read, when one is due, is made
 /// here, in this process, and ends within the limit counted from `started`.
