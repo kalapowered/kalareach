@@ -127,6 +127,14 @@
   letter-spacing: -0.014em;
   font-weight: 620;
   text-align: center;
+  /* The title takes two lines at most and ends in an ellipsis after them; its whole text stays the
+     heading's name for a screen reader. The bar does not grow past two lines of it. */
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: break-word;
 }
 
 .m-topbar-side {
@@ -192,7 +200,10 @@
   overscroll-behavior-y: contain;
   -webkit-overflow-scrolling: touch;
   padding-inline: calc(var(--safe-left) + var(--gap-4)) calc(var(--safe-right) + var(--gap-4));
-  padding-block: var(--gap-4) var(--gap-5);
+  /* While a passing message stands, the list ends above it: the page takes the message's own measured
+     height (`--toast-room`, which the message publishes) as room at its end, so that the last card
+     can be brought whole into view above it. */
+  padding-block: var(--gap-4) max(var(--gap-5), calc(var(--toast-room, 0px) + var(--gap-3) * 2));
   scroll-padding-block-end: var(--gap-6);
 }
 
@@ -204,9 +215,15 @@
 /* ---- The tab bar ----------------------------------------------------------------------------- */
 
 .m-tabbar {
+  /*
+   * A label grows with the text up to 1.25 times its size at the default setting (12 px, so 15 px)
+   * and stays there, as the system's own bars hold theirs: the bar is one row at every text size, and
+   * the content above it is what takes the larger text.
+   */
+  --tab-label-size: min(calc(var(--chrome-unit) * 0.75), 15px);
   display: grid;
   grid-auto-flow: column;
-  grid-auto-columns: 1fr;
+  grid-auto-columns: minmax(0, 1fr);
   border-block-start: 1px solid var(--line);
   padding-block-end: var(--safe-bottom);
   padding-inline: calc(var(--safe-left)) calc(var(--safe-right));
@@ -218,13 +235,13 @@
   align-content: center;
   gap: 2px;
   min-block-size: var(--target);
-  min-inline-size: var(--target);
-  padding: var(--gap-2);
+  min-inline-size: 0;
+  padding: var(--gap-2) 0;
   border: 0;
   background: none;
   color: var(--faint);
   font: inherit;
-  font-size: calc(var(--chrome-unit) * 0.75);
+  font-size: var(--tab-label-size);
   /* A label is 12 px and not smaller; its line is as tall as the 11 px label's was, so the bar keeps its height. */
   line-height: 1.375;
   letter-spacing: 0.01em;
@@ -245,10 +262,9 @@
 }
 
 /*
- * A label stays inside its own tab. In the bar's first form a tab keeps a gap's room on each side of
- * its label, so a word that would touch the edge of the screen or the next word takes the next form
- * instead. Where even the bar's last form leaves a tab too narrow for it, it ends in an ellipsis
- * rather than run into the next tab; its whole name stays for a screen reader.
+ * A label stays inside its own tab, which keeps a gap's room on each side of it. Where a face is so
+ * wide that a label still does not fit at the cap, it ends in an ellipsis rather than run into the
+ * next tab; its whole name stays for a screen reader.
  *
  * A label keeps the room of its bold form, which the tab the person is on is set in: the tabs keep
  * the same widths wherever the person is, since a face's bold is wider than its regular. Under its
@@ -263,11 +279,6 @@
   white-space: nowrap;
 }
 
-/* While the bar decides its form, every label is set as the current tab's is: the widest it is set. */
-.m-tabbar[data-measuring] .m-tab-label {
-  font-weight: var(--tab-current-weight);
-}
-
 .m-tab-label::after {
   content: attr(data-label);
   content: attr(data-label) / '';
@@ -276,51 +287,6 @@
   overflow: hidden;
   visibility: hidden;
   font-weight: var(--tab-current-weight);
-}
-
-/*
- * With text too large for four labels side by side, the tabs take two rows of two, in the same
- * order, each glyph beside its label as on a short landscape screen. Each column is as wide as its
- * widest tab needs and the rest of the bar is shared out, so a long label gets the room a short one
- * leaves, and what a tab holds is centred in its column, which keeps neighbours apart. Where a face
- * is wide enough that two columns still cut a label, each tab has a row of its own.
- *
- * The first tab holds a count beside its glyph, so two columns have little to spare on a narrow
- * screen: a label sits one gap from its glyph, the smaller of the two, and the glyph has no margin
- * of its own. A bold wide enough to cut a label in two columns on the narrowest phone, at the largest
- * text, is what takes a tab to a row of its own, and not the room a count and a gap would have taken.
- *
- * A word keeps a gap (`--gap-2`) from the edge of the screen in every form: the tabs of the row are
- * padded by it, the tabs of the column by more, and the bar of the pairs by it, since the columns
- * share the room that is left and each tab's words are centred in its own. The bar is measured with
- * that padding, so the pairs are the form only where the labels still show whole inside it.
- */
-.m-tabbar[data-form] {
-  grid-auto-flow: row;
-}
-
-.m-tabbar[data-form='pairs'] {
-  grid-template-columns: repeat(2, minmax(0, auto));
-  padding-inline: calc(var(--safe-left) + var(--gap-2)) calc(var(--safe-right) + var(--gap-2));
-}
-
-.m-tabbar[data-form='column'] {
-  grid-template-columns: minmax(0, 1fr);
-}
-
-.m-tabbar[data-form] .m-tab {
-  grid-auto-flow: column;
-  grid-template-columns: auto minmax(0, max-content);
-  justify-content: center;
-  align-items: center;
-  gap: var(--gap-1);
-  padding: var(--gap-1) 0;
-}
-
-/* A tab has no neighbour on its row here, so its glyph and label start on the edge the page's content does. */
-.m-tabbar[data-form='column'] .m-tab {
-  justify-content: start;
-  padding-inline: var(--gap-4);
 }
 
 .m-tab:focus-visible {
@@ -376,34 +342,6 @@
 
 :root[data-theme='dark'] .m-tab-badge {
   color: var(--bg);
-}
-
-/* Beside its glyph a word starts where the glyph's gap ends, whatever room its bold form keeps. */
-.m-tabbar[data-form] .m-tab-label {
-  text-align: start;
-}
-
-/*
- * Beside its label, a glyph's badge takes up room in the row, beside the glyph and clear of it, and
- * a wider count moves the label along rather than covering it. These are the forms of text too
- * large for the corner a badge takes in one row, where it would sit over the glyph.
- */
-.m-tabbar[data-form] .m-tab-glyph {
-  display: flex;
-  align-items: center;
-  gap: var(--gap-1);
-  inline-size: auto;
-  block-size: auto;
-  min-block-size: 26px;
-}
-
-.m-tabbar[data-form] .m-tab-glyph > svg {
-  flex: none;
-  margin: 0;
-}
-
-.m-tabbar[data-form] .m-tab-badge {
-  position: static;
 }
 
 /* ---- Rows and cards -------------------------------------------------------------------------- */
@@ -581,24 +519,22 @@
 
 /* ---- Filters --------------------------------------------------------------------------------- */
 
+/* The chips are content: they follow the text size and wrap onto further rows, each whole, with no
+   sideways scroll. A chip wider than the row takes the row and wraps its own words. */
 .m-filters {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--gap-2);
   margin-block-end: var(--gap-4);
   padding-block-end: var(--gap-1);
-  overflow-x: auto;
-  overscroll-behavior-x: contain;
-  scrollbar-width: none;
-}
-
-.m-filters::-webkit-scrollbar {
-  display: none;
 }
 
 .m-filter {
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+  max-inline-size: 100%;
   min-block-size: var(--target);
   min-inline-size: var(--target);
+  overflow-wrap: break-word;
   padding: var(--gap-2) var(--gap-4);
   border: 1px solid var(--line);
   border-radius: 999px;
@@ -1243,25 +1179,63 @@
  */
 .m-shell > .toast {
   --toast-bottom: calc(max(var(--tabbar-room, 0px), var(--keyboard)) + var(--gap-3));
+  /* The place is what lies between the two bars; the message takes two fifths of it at most. */
+  --toast-place: calc(100dvh - var(--topbar-room, 0px) - var(--tabbar-room, 0px));
   position: absolute;
   bottom: var(--toast-bottom);
+  /* Inside the side gutters of the place, as wide as they leave it, and never over a bar. */
+  left: calc(var(--safe-left) + var(--gap-4));
+  right: calc(var(--safe-right) + var(--gap-4));
+  width: auto;
+  max-width: none;
+  max-block-size: calc(var(--toast-place) * 0.4);
+  /* It comes up from the bottom edge a short way, and goes back the way it came: only the
+     transform and the opacity move. The shell's own message is the only one that leaves by a motion;
+     a message in a sheet keeps the sheet's form. */
+  transform: none;
 }
 
-/* Its words keep to half of the screen, as everywhere, and to what the shell has between the top bar
-   and the message's foot, so that a keyboard and a large text do not take it up over the bar's
-   controls. The floor is one line of the words: a message of no words says nothing, and where even
-   one line has no room (a short screen, a tall keyboard, the largest text) it reaches over the bar. */
+@starting-style {
+  .m-shell > .toast {
+    opacity: 0;
+    transform: translateY(var(--gap-4));
+  }
+}
+
+.m-shell > .toast[data-leaving='true'] {
+  opacity: 0;
+  transform: translateY(var(--gap-4));
+}
+
+/* Its words keep to two fifths of the place, and to what the shell has between the top bar and the
+   message's foot, so that a keyboard and a large text do not take it up over the bar's controls; a
+   longer text scrolls inside its own box. The floor is one line of the words: a message of no words
+   says nothing, and where even one line has no room (a short screen, a tall keyboard, the largest
+   text) it reaches over the bar. */
 .m-shell > .toast .toast-text {
-  max-height: min(
-    12rem,
-    max(
-      1.05rem,
-      min(
-        calc(49dvh - var(--toast-controls) - 24px),
-        calc(100dvh - var(--topbar-room, 0px) - var(--toast-bottom) - var(--toast-controls) - 24px - var(--gap-3))
-      )
+  max-height: max(
+    1.05rem,
+    min(
+      calc(var(--toast-place) * 0.4 - var(--toast-controls) - 24px),
+      calc(100dvh - var(--topbar-room, 0px) - var(--toast-bottom) - var(--toast-controls) - 24px - var(--gap-3))
     )
   );
+}
+
+@media (prefers-reduced-motion: reduce) {
+  /* It fades and does not move. */
+  .m-shell > .toast,
+  .m-shell > .toast[data-leaving='true'] {
+    transform: none;
+    transition: opacity 120ms ease;
+  }
+
+  @starting-style {
+    .m-shell > .toast {
+      opacity: 0;
+      transform: none;
+    }
+  }
 }
 
 /* ---- Landscape and larger screens ------------------------------------------------------------ */

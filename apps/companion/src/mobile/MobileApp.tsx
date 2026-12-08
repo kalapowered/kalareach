@@ -456,7 +456,7 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
         }
       />
 
-      <Toast message={toast} onDismiss={dismissToast} />
+      <Toast message={toast} onDismiss={dismissToast} leaves />
     </div>
   )
   return <ShellConnection.Provider value={held}>{shell}</ShellConnection.Provider>
