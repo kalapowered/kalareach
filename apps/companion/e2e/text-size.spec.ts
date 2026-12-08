@@ -1131,10 +1131,10 @@ test.describe('a passing message', () => {
       await toast.dispatchEvent('pointerover', { pointerType: 'mouse', pointerId: 1 })
 
       // The picked file's row, and the path of the file once it is sent, come into the composer a moment after
-      // the message, and the card rests above the composer. A name this long wraps over very many lines at the
-      // largest text in a column this narrow, so with the file on the draft the composer is taller than the
-      // screen and the card is held under the top bar as one line. The card is measured with no file on the
-      // draft: the file is taken off as a person does, and the card is read once the composer has come to rest.
+      // the message, and the card rests above the composer. A name this long wraps over very many lines at this
+      // text size, so with the file on the draft the composer is taller than the screen and the card is held
+      // under the top bar as one line. The card is measured with no file on the draft: the file is taken off as a
+      // person does, and the card is read once the composer has come to rest.
       const rows = page.getByTestId('draft-attachments')
       await expect(rows, 'the picked file stands on the draft').toBeVisible()
       await rows.getByRole('button', { name: /^Remove /u }).click()
