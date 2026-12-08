@@ -626,7 +626,7 @@ final class LinkTapTests: HarnessTestCase {
 
     /// Opens the second session, the one whose conversation is short before the record adds to it.
     private func openSecondSession() {
-        app.buttons["Sessions"].tap()
+        openPlace(.sessions)
         let row = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Session 2'")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 20), "no second session in the list")
         row.tap()
