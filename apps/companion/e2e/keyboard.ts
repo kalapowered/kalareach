@@ -7,16 +7,53 @@
  * WebKit sends one such event soon after a page loads. A value written by hand just ahead of that
  * event was measured away to no keyboard, and the field stood under a keyboard that was no longer
  * there. A viewport that holds the keyboard is measured as holding it by every event after.
+ *
+ * A phone shows a keyboard while a text field has the focus and takes it away when none has: the
+ * stand-in does the same. It comes up when a text field takes the focus (at once, when one has it
+ * as the stand-in is set), stays while the focus goes from one text field to another, and goes when
+ * the focus goes to anything else or is lost. It never stands while no text field has the focus.
  */
 
 import { expect, type Locator, type Page } from '@playwright/test'
 
-/** Covers the bottom `inset` pixels of the screen, as a software keyboard does. */
+/**
+ * Sets the stand-in for a software keyboard that covers the bottom `inset` pixels of the screen
+ * while a text field has the focus. An `inset` of 0 takes the stand-in away.
+ */
 export async function keyboard(page: Page, inset: number): Promise<void> {
   await page.evaluate((covered) => {
     const viewport = window.visualViewport
     if (viewport === null) throw new Error('the page has no visual viewport')
-    Object.defineProperty(viewport, 'height', { configurable: true, get: () => window.innerHeight - covered })
+    const held = window as typeof window & { standInKeyboardOff?: () => void }
+    held.standInKeyboardOff?.()
+    let up = false
+    Object.defineProperty(viewport, 'height', {
+      configurable: true,
+      get: () => window.innerHeight - (up ? covered : 0)
+    })
+    const takesText = (node: Element | null): boolean =>
+      node instanceof HTMLTextAreaElement ||
+      (node instanceof HTMLInputElement &&
+        /^(text|search|email|url|tel|password|number)$/.test(node.type)) ||
+      (node instanceof HTMLElement && node.isContentEditable)
+    // The focus is read once the engine has moved it: a focus that leaves one field for another
+    // does not lower the keyboard.
+    const follow = (): void => {
+      const now = covered > 0 && takesText(document.activeElement)
+      if (now === up) return
+      up = now
+      viewport.dispatchEvent(new Event('resize'))
+    }
+    const later = (): void => {
+      window.setTimeout(follow, 0)
+    }
+    document.addEventListener('focusin', later, true)
+    document.addEventListener('focusout', later, true)
+    held.standInKeyboardOff = () => {
+      document.removeEventListener('focusin', later, true)
+      document.removeEventListener('focusout', later, true)
+    }
+    up = covered > 0 && takesText(document.activeElement)
     viewport.dispatchEvent(new Event('resize'))
   }, inset)
 }
