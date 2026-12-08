@@ -601,8 +601,16 @@ test('the end of a lock on the request: a press inside the time sends nothing, a
       }
     }
   })
+  // The answers take a press only after they have stood still: the first press waits for the sheet's own state, and
+  // a press that did not reach the host says what the sheet's refusal line read.
+  await expect(page.getByTestId('needs-you-sheet')).toHaveAttribute('data-settled', 'true')
   await pressAllow(page)
-  await expect.poll(() => sent(page), { message: 'the first press reached the host' }).toBe(1)
+  try {
+    await expect.poll(() => sent(page), { message: 'the first press reached the host' }).toBe(1)
+  } catch (error) {
+    const said = await refusedLine(page).allTextContents()
+    throw new Error(`the first press did not reach the host; the refusal line reads ${JSON.stringify(said)}`, { cause: error })
+  }
   await expect(page.locator('.approval-pair [data-option]').last(), 'the answers are free again at the reply').toBeEnabled()
   await page.waitForTimeout(INSIDE)
   await pressAllow(page)
