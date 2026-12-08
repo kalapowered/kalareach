@@ -1,0 +1,8 @@
+{
+  "ok": true,
+  "scopes": [
+    "relay.lease"
+  ],
+  "state": "signed_in",
+  "unavailable": "no_managed_service"
+}
