@@ -10,6 +10,7 @@ import type { PendingResource } from '@kalareach/protocol'
 import { PRESENTATION_DEADLINE } from './bounds'
 import { screenshotPath } from './evidence'
 import { defineSeenRoom, NOT_SCROLLED, type SeenRoom } from './seen-room'
+import { press } from './tap'
 
 const SESSION_MAIN = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 
@@ -764,25 +765,16 @@ test('answers that come back with Try again take no press at once, and one that 
     ;(window as unknown as { restoreReads: () => void }).restoreReads()
   })
   await page.getByRole('button', { name: 'Try again' }).click()
-  // The press comes in the first frame in which an answer stands, with no pointer: the answers have not
-  // stood still, so it answers nothing.
-  const early = await page.evaluate(async () => {
-    for (let frame = 0; frame < 120; frame += 1) {
-      const answer = document.querySelector<HTMLButtonElement>('[data-testid="needs-you-foot"] [data-option]:not([disabled])')
-      if (answer !== null) {
-        const settled = document.querySelector('[data-testid="needs-you-sheet"]')?.getAttribute('data-settled') ?? null
-        answer.click()
-        return { drawn: true, settled }
-      }
-      await new Promise((resolve) => requestAnimationFrame(resolve))
-    }
-    return { drawn: false, settled: null }
-  })
-  expect(early, 'the answers came back, before they had stood still').toEqual({ drawn: true, settled: 'false' })
-  await page.waitForTimeout(150)
+  // The press comes in the first frame in which an answer stands, with a real pointer held for a tap's
+  // length: the answers have not stood still, so it answers nothing and says so.
+  const answerOnShow = page.locator('[data-testid="needs-you-foot"] [data-option]:not([disabled])').first()
+  expect(await press(page, answerOnShow), 'the press came with a pointer, on an answer').toBe(true)
+  await expect(page.getByTestId('needs-you-refused'), 'the press inside the time says why nothing was sent').toContainText(
+    /the sheet had just moved/
+  )
   expect(await answersGiven(page), 'a press inside the time answered nothing').toHaveLength(0)
   await expect(page.getByTestId('needs-you-sheet')).toHaveAttribute('data-settled', 'true')
-  await page.locator('[data-testid="needs-you-foot"] [data-option]:not([disabled])').first().click()
+  expect(await press(page, answerOnShow), 'the press after the time came with a pointer, on an answer').toBe(true)
   await expect.poll(async () => (await answersGiven(page)).length, { message: 'a press after the time answers, once' }).toBe(1)
 })
 
