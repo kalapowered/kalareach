@@ -488,6 +488,81 @@ fn a_link_among_the_abandoned_downloads_is_left_and_not_followed() {
     );
 }
 
+/// Runs `kr` of the host's current release with `arguments`, its standard output and standard error
+/// in pipes and no input, and the variables that point it at the case's own server.
+fn kr_in_pipes(
+    host: &Host,
+    variables: &[(&str, std::ffi::OsString)],
+    arguments: &[&str],
+) -> Output {
+    assert_no_built_in_address();
+    let set: Vec<(&str, &std::ffi::OsStr)> = variables
+        .iter()
+        .map(|(name, value)| (*name, value.as_os_str()))
+        .collect();
+    host.kr_json_with(&set, arguments).0
+}
+
+/// A host that the person was told about, current at the first release, and a server that serves a
+/// pointer naming the second: a notice that were not silent would read it and say that a newer
+/// release is out.
+fn told_and_offered() -> (Host, PointerServer) {
+    let (host, server, _archive) = offered(2, second().name().as_str());
+    kr_cli::update_notice::mark_told(host.tree.paths()).expect("the mark that setup writes");
+    let mark = host
+        .tree
+        .paths()
+        .state_root()
+        .join("update-notice")
+        .join("told");
+    assert!(mark.is_file(), "the control: the person was told");
+    (host, server)
+}
+
+/// The words of the notice's line, which no run in a pipe says.
+const NOTICE: &str = "A newer KalaReach host is out";
+
+/// KR-REQ-26.09: the notice on the real path of a program. An ordinary command whose standard output
+/// and standard error are pipes asks the pointer for nothing and says nothing, though the person was
+/// told and the pointer names a newer release. The terminal tests are the process's own: the case
+/// has no terminal to stand at, so the arm of a run at two terminals is a named limit.
+#[test]
+fn a_command_with_its_output_in_pipes_reads_no_pointer_and_says_nothing() {
+    let (host, server) = told_and_offered();
+    let output = kr_in_pipes(&host, &server.variables(), &["host", "versions"]);
+    assert!(output.status.success(), "{}", words(&output));
+    assert!(
+        server.requests().is_empty(),
+        "the pointer was asked for: {:?}",
+        server.requests()
+    );
+    assert!(!words(&output).contains(NOTICE), "{}", words(&output));
+}
+
+/// KR-REQ-26.09: the same for the call that an agent's hook makes: it asks the pointer for nothing
+/// and says nothing. Its own silence, which holds at a terminal too, is held by the pure case of
+/// the notice; here the call is run as a program.
+#[test]
+fn the_agent_hook_reads_no_pointer_and_says_nothing() {
+    let (host, server) = told_and_offered();
+    let output = kr_in_pipes(
+        &host,
+        &server.variables(),
+        &["agent", "hook", "claude-code"],
+    );
+    assert!(
+        output.status.code().is_some(),
+        "the call ended by itself: {}",
+        words(&output)
+    );
+    assert!(
+        server.requests().is_empty(),
+        "the pointer was asked for: {:?}",
+        server.requests()
+    );
+    assert!(!words(&output).contains(NOTICE), "{}", words(&output));
+}
+
 /// KR-REQ-26.09: an archive whose SHA-256 is not the pointer's stops before the hand-over: the
 /// archive was downloaded, nothing of it was unpacked, and the store is as it was.
 #[test]
