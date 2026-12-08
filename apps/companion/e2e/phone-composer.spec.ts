@@ -1148,6 +1148,125 @@ test(`the caret's line stays in the field in the short form that a low window ke
   }
 })
 
+/** The phones that the cases of the composer's two forms cross between, each with room for the whole form when tall. */
+const CROSSING_PHONES = [PHONES[0], PHONES[2]] as const
+
+/** A tall window made short and tall again, twice: each step crosses the boundary of the composer's two forms. */
+const CROSSINGS = ['short', 'tall', 'short', 'tall'] as const
+
+/** Sets the window to the height of one of the composer's two forms and waits until the composer has that form. */
+async function inForm(page: Page, phone: Phone, form: (typeof CROSSINGS)[number]): Promise<void> {
+  const height = form === 'short' ? SHORT.height : ROOMY.height
+  await page.setViewportSize({ width: phone.width, height })
+  const session = page.locator('.m-session')
+  const message = `the composer's form in a window ${String(height)} points high`
+  if (form === 'short') await expect(session, message).toHaveAttribute('data-composer', 'line')
+  else await expect(session, message).not.toHaveAttribute('data-composer', 'line')
+}
+
+// KR-REQ-13.19: the field is the same element through a tall window made short and tall again, twice: its text and
+// its caret stay, and so does the focus, whether it stood on the field or on Send.
+for (const phone of CROSSING_PHONES) {
+  for (const holder of ['the field', 'Send'] as const) {
+    test(`keeps the field, its text, its caret and the focus on ${holder} through the short form and the tall one, on ${phone.label}`, async ({
+      page
+    }) => {
+      await openSession(page, phone)
+      await inForm(page, phone, 'tall')
+      const { field, caret } = await draftWithCaretInTheMiddle(page)
+      const send = page.getByRole('button', { name: 'Send', exact: true })
+      const fieldBefore = await field.elementHandle()
+      const sendBefore = await send.elementHandle()
+      if (holder === 'Send') await send.focus()
+      const text = await field.inputValue()
+      for (const form of CROSSINGS) {
+        await inForm(page, phone, form)
+        const at = `in the ${form} form`
+        expect(await field.evaluate((node, kept) => node === kept, fieldBefore), `the field ${at} is the one before`).toBe(true)
+        expect(await send.evaluate((node, kept) => node === kept, sendBefore), `Send ${at} is the one before`).toBe(true)
+        await expect(field, `the field's text ${at}`).toHaveValue(text)
+        expect(await selectionOf(field), `the caret ${at}`).toEqual([caret, caret])
+        if (holder === 'Send') {
+          await expect(send, `the focus ${at}`).toBeFocused()
+          await expect(field, `the field has no focus ${at}`).not.toBeFocused()
+        } else {
+          await expect(field, `the focus ${at}`).toBeFocused()
+          await expect(send, `Send has no focus ${at}`).not.toBeFocused()
+        }
+      }
+    })
+  }
+}
+
+// KR-REQ-13.12, rule A: the keyboard reaches the composer's controls in one order in each form: Attach, Send, then
+// the small control, after the field.
+for (const phone of CROSSING_PHONES) {
+  test(`reaches the field's controls in one order in the short form and in the tall one, on ${phone.label}`, async ({
+    page
+  }) => {
+    await openSession(page, phone)
+    await inForm(page, phone, 'tall')
+    const field = page.getByLabel('Message this session')
+    await field.fill('use the other file')
+    for (const form of CROSSINGS) {
+      await inForm(page, phone, form)
+      await field.focus()
+      const reached: string[] = []
+      for (let tabs = 0; tabs < 6; tabs += 1) {
+        await page.keyboard.press('Tab')
+        const name = await page.evaluate(() => {
+          const node = document.activeElement
+          if (!(node instanceof HTMLElement) || node.closest('.m-composer') === null) return null
+          return node.getAttribute('aria-label') ?? node.textContent ?? ''
+        })
+        if (name === null) break
+        reached.push(name)
+      }
+      expect(reached, `the controls that Tab reaches after the field in the ${form} form`).toEqual([
+        ATTACH_SHEET,
+        'Send',
+        SEND_SHEET
+      ])
+    }
+  })
+}
+
+// KR-REQ-13.12, rule A: Send's sheet keeps its actions in one order, and the focus on the action that has it,
+// through a tall window made short and tall again, twice.
+for (const phone of CROSSING_PHONES) {
+  test(`keeps the actions of Send's sheet in one order and the focus on the action that has it through both forms, on ${phone.label}`, async ({
+    page
+  }) => {
+    await openSession(page, phone)
+    await inForm(page, phone, 'tall')
+    await page.getByLabel('Message this session').fill('use the other file')
+    await page.getByRole('button', { name: SEND_SHEET }).click()
+    await sheetAtRest(page, SEND_SHEET)
+    const sheet = page.getByRole('dialog', { name: SEND_SHEET })
+    const names = () =>
+      sheet
+        .getByRole('button')
+        .evaluateAll((nodes) => nodes.map((node) => node.getAttribute('aria-label') ?? node.textContent ?? ''))
+    const ACTIONS = ['Steer', 'Queue', 'Stop']
+    expect((await names()).filter((name) => name !== 'Close'), 'the actions as the sheet opens').toEqual(ACTIONS)
+    for (const action of ACTIONS) {
+      await sheet.getByRole('button', { name: action, exact: true }).focus()
+      for (const form of CROSSINGS) {
+        await inForm(page, phone, form)
+        await sheetAtRest(page, SEND_SHEET)
+        expect(
+          (await names()).filter((name) => name !== 'Close'),
+          `the actions in the ${form} form with the focus on ${action}`
+        ).toEqual(ACTIONS)
+        await expect(
+          sheet.getByRole('button', { name: action, exact: true }),
+          `the focus in the ${form} form`
+        ).toBeFocused()
+      }
+    }
+  })
+}
+
 // KR-REQ-13.12, rule B: while sending is held back, the first reason stands in one line above the
 // composer's row, in view above the keyboard, and Send's description names it.
 for (const phone of PHONES) {
