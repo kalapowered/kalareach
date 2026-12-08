@@ -388,6 +388,64 @@ describe("the phone's record of a press on Send or Stop", () => {
     expect(log.stopped).toEqual(['stop'])
   })
 
+  it('ends at a release outside the wrapper where the place changed hands, says so, and leaves no record', () => {
+    const { log, stop } = pressedOnSendThenStop()
+    // The finger lifts where Send stood, which is no longer the control's: no click comes of it.
+    fireEvent.pointerUp(document.body, FINGER)
+    expect(log.dropped.at(-1)).toBe('send')
+    expect(log.stopped).toEqual([])
+    // A later activation that no pointer made begins when it comes, and acts.
+    fireEvent.click(stop)
+    expect(log.stopped).toEqual(['stop'])
+  })
+
+  it('says nothing for a release outside the wrapper where the place kept its control, and commits nothing', () => {
+    vi.useFakeTimers({ toFake: ['performance'] })
+    const log = logged()
+    render(<Bare empty={false} log={log} />)
+    act(() => {
+      vi.advanceTimersByTime(2000)
+    })
+    const send = screen.getByRole('button', { name: 'Send' })
+    // A person who slides away from Send and lifts elsewhere has cancelled.
+    fireEvent.pointerDown(send, FINGER)
+    fireEvent.pointerUp(document.body, FINGER)
+    expect(log.dropped.filter((each) => each !== null)).toEqual([])
+    expect(log.sent).toEqual([])
+    // A later activation that no pointer made acts.
+    fireEvent.click(send, { detail: 0 })
+    expect(log.sent).toEqual(['send'])
+  })
+
+  it('ends at the cancel of its own pointer outside the wrapper, and says so where the place changed hands', () => {
+    const { log, stop } = pressedOnSendThenStop()
+    fireEvent.pointerCancel(document.body, FINGER)
+    expect(log.dropped.at(-1)).toBe('send')
+    fireEvent.click(stop)
+    expect(log.stopped).toEqual(['stop'])
+  })
+
+  it('ends at the window losing the pointer, and says so where the place changed hands', () => {
+    const { log, stop } = pressedOnSendThenStop()
+    window.dispatchEvent(new Event('blur'))
+    expect(log.dropped.at(-1)).toBe('send')
+    fireEvent.click(stop)
+    expect(log.stopped).toEqual(['stop'])
+  })
+
+  it('ends at the page being hidden, and says so where the place changed hands', () => {
+    const { log, stop } = pressedOnSendThenStop()
+    const state = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    try {
+      document.dispatchEvent(new Event('visibilitychange'))
+    } finally {
+      state.mockRestore()
+    }
+    expect(log.dropped.at(-1)).toBe('send')
+    fireEvent.click(stop)
+    expect(log.stopped).toEqual(['stop'])
+  })
+
   it('takes its snapshot at a click that no pointer press came before, on every control that can take the focus', () => {
     const log = logged()
     const view = render(<Bare empty={false} log={log} />)
@@ -755,6 +813,32 @@ describe("the phone's panels behind Send and Attach", () => {
     expect(seen.submitted).toEqual([])
     expect(seen.interrupted).toEqual([])
     // A press that crossed a session says nothing in the new one.
+    expect(screen.getByTestId('press-dropped').textContent).toBe('')
+  })
+
+  it('leaves no record of a press of the previous session that lifted outside the control, so a screen reader acts', async () => {
+    const { person, rerender, seen } = await open((host) => {
+      host.controls.records.endTurn(SESSION_MAIN)
+    })
+    await person.type(screen.getByLabelText('Message this session'), 'x')
+    rerender(SESSION_BUILD)
+    await waitFor(() => {
+      expect(shows(SESSION_BUILD)).toBe(true)
+    })
+    await person.type(screen.getByLabelText('Message this session'), 'ls')
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Send' }), FINGER)
+    rerender(SESSION_MAIN)
+    await waitFor(() => {
+      expect(shows(SESSION_MAIN)).toBe(true)
+    })
+    const next = await screen.findByRole('button', { name: 'Send' })
+    // The finger lifts on the page, outside the control, and no click comes of it.
+    fireEvent.pointerUp(document.body, FINGER)
+    // An activation that no pointer made, as a screen reader's, acts: the old press left no record to refuse it.
+    fireEvent.click(next, { detail: 0 })
+    await waitFor(() => {
+      expect(seen.submitted).toEqual(['x'])
+    })
     expect(screen.getByTestId('press-dropped').textContent).toBe('')
   })
 
