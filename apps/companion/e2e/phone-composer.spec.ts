@@ -20,6 +20,20 @@ import { overrunning } from './layout'
 // A control that is not there fails its case at once, at the line that asks for it.
 test.use({ actionTimeout: 5_000 })
 
+// A page error (an exception that nothing catches, such as React's limit on nested updates, which takes the whole
+// screen away) fails the case that met it, whatever that case asserts.
+const pageErrors = new WeakMap<Page, string[]>()
+test.beforeEach(({ page }) => {
+  const seen: string[] = []
+  pageErrors.set(page, seen)
+  page.on('pageerror', (error) => {
+    seen.push(error.message.slice(0, 200))
+  })
+})
+test.afterEach(({ page }) => {
+  expect(pageErrors.get(page) ?? [], 'uncaught page errors during the case').toEqual([])
+})
+
 const SESSION = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 
 /** The phone sizes: both platforms at a common size and at their narrowest and shortest. */
@@ -1359,6 +1373,81 @@ for (const phone of PHONES) {
     await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeVisible()
   })
 }
+
+// KR-REQ-13.12, rule B: a draft on the edge of the text's column comes to rest. The mark's label sets the room the
+// text has (the text ends where the mark begins), and the room sets the count in the label. Where the labels of two
+// counts differ in width (a face with proportional figures draws '20 lines' wider than '31 lines'), a draft that takes
+// 20 lines in the wider room of the narrow label and 31 in the narrower room of the wide one has no count that agrees
+// with its own label, and the screen must still stop at one of them. This build's face has figures of equal width, so a
+// style gives the labels that begin with a 2 six pixels more room than the others, as that face does. The field's frame
+// is set one pixel at a time over a range that crosses the edge in each engine; at each width, once the layout rests,
+// the page still stands with its mark, the label does not change over a moment, and it says the count of lines that the
+// field draws. The labels met and the widths at which they changed are printed under FIELD-EDGE.
+test(`a draft on the edge of the text's column comes to rest with labels of unequal widths, on ${PHONES[1].label}`, async ({
+  page
+}) => {
+  test.setTimeout(240_000)
+  const phone = PHONES[1]
+  await openSession(page, phone)
+  await page.addStyleTag({ content: ".ms-field-more[aria-label^='2'] { padding-inline: calc(var(--gap-2) + 6px); }" })
+  const field = page.getByLabel('Message this session')
+  await field.focus()
+  await keyboard(page, phone.keyboard)
+  await field.fill(Array.from({ length: 20 }, (_, index) => `line ${String(index + 1)}`).join('\n'))
+  await expect(page.getByRole('button', { name: /^\d+ lines\. Show more of the draft$/ })).toBeVisible()
+  const rows = await page.evaluate(async () => {
+    interface Reading {
+      readonly label: string
+      readonly drawn: number
+    }
+    const rest = (ms: number): Promise<void> =>
+      new Promise<void>((resolve) => {
+        setTimeout(resolve, ms)
+      })
+    // The label on the mark, and the count of lines that the field draws at the column it has now.
+    const read = (): Reading | null => {
+      const area = document.querySelector<HTMLTextAreaElement>('.ms-composer-line .ms-field > textarea')
+      const mark = document.querySelector<HTMLElement>('.ms-field-more')
+      if (area === null || mark === null) return null
+      const style = getComputedStyle(area)
+      const inner = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0)
+      return { label: mark.textContent ?? '', drawn: Math.round((area.scrollHeight - inner) / parseFloat(style.lineHeight)) }
+    }
+    const taken: { width: number; standing: boolean; first: Reading | null; second: Reading | null }[] = []
+    for (let width = 100; width <= 260; width += 1) {
+      const frame = document.querySelector<HTMLElement>('.ms-composer-line .ms-field')
+      if (frame === null) {
+        taken.push({ width, standing: false, first: null, second: null })
+        break
+      }
+      frame.style.flex = 'none'
+      frame.style.inlineSize = `${String(width)}px`
+      await rest(80)
+      const first = read()
+      await rest(80)
+      const second = read()
+      taken.push({ width, standing: document.querySelector('.m-session') !== null, first, second })
+      if (first === null || second === null) break
+    }
+    return taken
+  })
+  const met: string[] = []
+  for (const row of rows) {
+    const said = JSON.stringify(row)
+    expect(
+      row.standing && row.first !== null && row.second !== null,
+      `the page still stands with its mark at a frame of ${String(row.width)} px (the field's tree gone is the loop's signature): ${said}`
+    ).toBe(true)
+    if (row.first === null || row.second === null) return
+    expect(row.second.label, `the label rests at a frame of ${String(row.width)} px: ${said}`).toBe(row.first.label)
+    expect(row.second.label, `the label says the count of lines that the field draws at a frame of ${String(row.width)} px: ${said}`).toBe(
+      `${String(row.second.drawn)} lines`
+    )
+    if (met.at(-1)?.split(' from ')[0] !== row.second.label) met.push(`${row.second.label} from ${String(row.width)} px`)
+  }
+  console.log(`FIELD-EDGE ${test.info().project.name}, ${phone.label}: labels met over ${String(rows.length)} widths: ${met.join('; ')}`)
+  expect(met.length, `the sweep crosses the edge between two counts: ${met.join('; ')}`).toBeGreaterThanOrEqual(2)
+})
 
 // KR-REQ-13.12, rule B: the mark of more lines stands beside the field's text inside the field's frame, never over
 // it: the text's box ends where the mark begins and the text wraps before it, and the mark is whole inside the frame
