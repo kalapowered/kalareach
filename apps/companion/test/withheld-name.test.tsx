@@ -88,10 +88,11 @@ function asOwnerNamed(name: string): HostPort {
   }
 }
 
-/** The line of a computer's details that names its system and account, on a phone. */
+/** The value of the System row in a computer's details on a phone: its system and its account. */
 async function phoneEnvironmentLine(): Promise<string> {
   await userEvent.click(await screen.findByTestId('computer-details-toggle'))
-  return environmentLine()
+  const row = await screen.findByTestId('host-system')
+  return row.querySelector('dd')?.textContent ?? ''
 }
 
 /** The line that says what an environment runs on and as whom. */
@@ -119,7 +120,7 @@ describe('an account name the host withholds (KR-REQ-23.25)', () => {
       </AppProvider>
     )
     const line = await phoneEnvironmentLine()
-    expect(line).toBe('macos · aarch64 · account name withheld')
+    expect(line).toBe('macOS · account name withheld')
     expect(line).not.toContain('bytes')
   })
 })
@@ -185,7 +186,7 @@ describe("the owner's own reading (KR-REQ-23.25)", () => {
         <MobileHosts surface="android" connected={true} environmentId={ENVIRONMENT} />
       </AppProvider>
     )
-    expect(await phoneEnvironmentLine()).toBe('macos · aarch64 · rs')
+    expect(await phoneEnvironmentLine()).toBe('macOS · rs')
   })
 
   it("shows an owner's account as it came, even one called by the record's text", async () => {
