@@ -658,6 +658,16 @@ pub fn unpack_within(
                 "has an entry that declares a size in a form that a release's archive does not use",
             ));
         }
+        // A size field in the text form is read only as spaces, octal digits and then spaces or NUL
+        // bytes, which is how a release's archive writes it. The tar crate's own reading of the
+        // field is wider (a sign, a line feed, a byte after a NUL), and the size it gives is the
+        // one that every bound below counts.
+        if !plain_size_field(&entry.header().as_old().size) {
+            return Err(refused_archive(
+                archive,
+                "has an entry whose size field is not plain octal digits, a form that a release's archive does not use",
+            ));
+        }
         let kind = entry.header().entry_type();
         let declared = entry.size();
         let name_body = kind.is_gnu_longname() || kind.is_gnu_longlink();
@@ -866,6 +876,21 @@ fn pax_records(body: &[u8]) -> Option<Vec<(&[u8], &[u8])>> {
         rest = &rest[length..];
     }
     Some(records)
+}
+
+/// Whether the twelve bytes of a header's size field are spaces (none or more), octal digits (one
+/// or more), and then spaces or NUL bytes to the field's end.
+#[cfg(unix)]
+fn plain_size_field(field: &[u8]) -> bool {
+    let start = field.iter().take_while(|byte| **byte == b' ').count();
+    let digits = field[start..]
+        .iter()
+        .take_while(|byte| matches!(**byte, b'0'..=b'7'))
+        .count();
+    digits > 0
+        && field[start + digits..]
+            .iter()
+            .all(|byte| matches!(*byte, b' ' | 0))
 }
 
 /// Whether `key` is a key that a release's archive has: it does not begin with a space or a tab and
@@ -2330,6 +2355,77 @@ mod tests {
                 );
                 assert!(said.contains(words), "{kind:?} with {what}: {said}");
             }
+        }
+    }
+
+    /// KR-REQ-26.09: a size field is read only as spaces, octal digits and then spaces or NUL bytes,
+    /// whatever the kind of the header, before its size is used for a bound, a read or a skip. The
+    /// field as the tar crate's builder writes it and as an older packer writes it, with spaces
+    /// before and after, unpacks.
+    #[cfg(unix)]
+    #[test]
+    fn a_size_field_that_is_not_plain_octal_digits_is_refused() {
+        use tar::EntryType;
+
+        let directory = tempfile::tempdir().expect("a directory");
+        let words = "has an entry whose size field is not plain octal digits";
+        // The twelve bytes of a size field that begins with `text` and is NUL bytes after it.
+        let padded = |text: &[u8]| {
+            let mut field = [0_u8; 12];
+            field[..text.len()].copy_from_slice(text);
+            field
+        };
+        let file = tar_entry(EntryType::Regular, "r/y", 3, b"abc");
+        let refused = [
+            ("a plus sign", padded(b"+3")),
+            ("a minus sign", padded(b"-3")),
+            ("a line feed", padded(b"\n3")),
+            ("a tab", padded(b"\t3")),
+            ("a byte above 0x7f after a space", padded(b" \xc2\xa03")),
+            ("a digit after a NUL", padded(b"3\x003")),
+            ("a digit after a space", padded(b"3 3")),
+            ("a letter after a digit", padded(b"3a")),
+            ("an eight", padded(b"8")),
+            ("a nine", padded(b"9")),
+            ("spaces and no digit", [b' '; 12]),
+            ("NUL bytes and no digit", [0; 12]),
+        ];
+        for (kind, name) in [
+            (EntryType::Regular, "r/x"),
+            (EntryType::Directory, "r/"),
+            (EntryType::GNULongName, "././@LongLink"),
+            (EntryType::GNULongLink, "././@LongLink"),
+            (EntryType::XHeader, "././@PaxHeader"),
+            (EntryType::XGlobalHeader, "pax_global_header"),
+        ] {
+            for (index, (what, field)) in refused.iter().enumerate() {
+                let entry = with_size_field(tar_entry(kind, name, 3, b"abc"), *field);
+                let said = said_of(
+                    directory.path(),
+                    &format!("refused-{kind:?}-{index}"),
+                    &[entry, file.clone()],
+                );
+                assert!(said.contains(words), "{kind:?} with {what}: {said}");
+            }
+        }
+
+        // The controls: the field as the crate's builder writes it, and the plain forms around it.
+        let controls = [
+            ("the crate's own", None),
+            ("one digit and NUL bytes", Some(padded(b"3"))),
+            ("leading zeros and a NUL byte", Some(*b"00000000003\0")),
+            ("leading zeros and a space", Some(*b"00000000003 ")),
+            ("spaces before and one after", Some(*b"   00000003 ")),
+            ("spaces on both sides", Some(padded(b"        3 "))),
+        ];
+        for (index, (what, field)) in controls.into_iter().enumerate() {
+            let made = tar_entry(EntryType::Regular, "r/x", 3, b"abc");
+            let entry = match field {
+                Some(field) => with_size_field(made, field),
+                None => made,
+            };
+            let unpacked = unpacked_of(directory.path(), &format!("plain-{index}"), &[entry]);
+            assert!(unpacked.is_ok(), "{what}: {:?}", unpacked.err());
         }
     }
 
