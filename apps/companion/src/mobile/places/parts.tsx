@@ -14,6 +14,7 @@ import './places.css'
  * them, so no state is told by a colour alone.
  */
 export function StatusPill({ status }: { readonly status: Status }): ReactNode {
+  if (status.words === null) return null
   return (
     <span className="pl-status" data-status={status.kind} data-testid="status-pill">
       <span className="pl-dot" aria-hidden="true" />

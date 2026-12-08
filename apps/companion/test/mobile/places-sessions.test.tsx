@@ -149,12 +149,9 @@ describe('the sessions place of a phone', () => {
     await waitFor(() => {
       expect(screen.getAllByTestId('status-pill').map((pill) => pill.textContent)).toEqual([
         'Working',
-        'Live',
-        'Live',
         'Needs you',
         'Needs you',
-        'Starting',
-        'Closed'
+        'Ended'
       ])
     })
   })
@@ -187,7 +184,7 @@ describe('the sessions place of a phone', () => {
       'Checks the code-entry flow',
       'Out of date',
       'Claude Code',
-      '2 views attached',
+      'Open on 2 screens',
       'Stock shell',
       'Working'
     ]

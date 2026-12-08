@@ -22,6 +22,7 @@ import type { HostPort, HostRow } from '../src/host/port'
 import { MobileHosts, MobileSessions } from '../src/mobile/views/Places'
 
 const SESSION_MAIN = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
+const SESSIONS_FAILED = 'Could not load your sessions. They load again when your computer answers.'
 /** The one computer this phone is paired with, and the one in use. */
 const STUDIO: HostRow = {
   reference: 'studio-reference',
@@ -485,7 +486,7 @@ describe("the phone's lists show their newest read", () => {
     await answer(held, 1)
     await answer(held, 0)
     expect(titles()).toEqual(['Session 1', 'Session 2', 'Session 3'])
-    expect(screen.queryByText('The sessions could not be read')).toBeNull()
+    expect(screen.queryByText(SESSIONS_FAILED)).toBeNull()
   })
 
   it('keeps the newer failure over an older session list that answers after it', async () => {
@@ -500,9 +501,9 @@ describe("the phone's lists show their newest read", () => {
     await made(held, 2)
 
     await answer(held, 1)
-    expect(screen.getByText('The sessions could not be read')).toBeInTheDocument()
+    expect(screen.getByText(SESSIONS_FAILED)).toBeInTheDocument()
     await answer(held, 0)
-    expect(screen.getByText('The sessions could not be read')).toBeInTheDocument()
+    expect(screen.getByText(SESSIONS_FAILED)).toBeInTheDocument()
     expect(titles()).toEqual([])
   })
 
@@ -544,7 +545,7 @@ describe("the phone's lists show their newest read", () => {
     await waitFor(() => {
       expect(titles()).toEqual(['Session 1', 'Session 2', 'Session 3'])
     })
-    expect(screen.getByText('Claude Code · 2 views attached')).toBeInTheDocument()
+    expect(screen.getByText('Claude Code · Open on 2 screens')).toBeInTheDocument()
   })
 
   it('keeps the newer host list when two reads answer in reverse order', async () => {

@@ -101,6 +101,18 @@ function rowOf(session: SessionListResult['sessions'][number]): Row {
   }
 }
 
+/** What an empty list says: that there are none, and how to start one. */
+function NoSessions(): ReactNode {
+  return (
+    <div className="m-empty">
+      <p>No sessions yet.</p>
+      <p>
+        Type <code>kr</code> in a terminal on your computer.
+      </p>
+    </div>
+  )
+}
+
 /** The sessions on every computer this device can see. */
 export function MobileSessions({
   surface,
@@ -289,16 +301,24 @@ export function MobileSessions({
           Talk to your host
         </button>
       ) : null}
-      {error ? <Banner tone="warning" title="The sessions could not be read" detail={error} /> : null}
+      {error ? (
+        <Banner
+          tone="warning"
+          title="Could not load your sessions. They load again when your computer answers."
+          detail={error}
+        />
+      ) : null}
       <SharedWithYou view={shared} surface={surface} onOpen={onOpen} />
       {noneOfItsOwn && !sharedHere ? (
-        <p className="m-empty">
-          {shared.status === 'ready'
-            ? 'Nothing is shared with this phone.'
-            : shared.stale
-              ? 'What is shared with this phone could not be read just now.'
+        shared.status === 'ready' ? (
+          <NoSessions />
+        ) : (
+          <p className="m-empty">
+            {shared.stale
+              ? 'Could not load what is shared with this phone. Try again in a moment.'
               : 'Reading what is shared with this phone…'}
-        </p>
+          </p>
+        )
       ) : null}
 
       {noComputer ? (
@@ -324,7 +344,7 @@ export function MobileSessions({
         </h2>
       ) : null}
       {several ? inUseLines : null}
-      {rows && rows.length === 0 ? <p className="m-empty">No sessions on this computer.</p> : null}
+      {rows && rows.length === 0 ? <NoSessions /> : null}
       {hasRows && !fresh && readAt !== null ? (
         <p className="pl-read-note" data-testid="list-read-at">
           {listReadWords(Math.max(now - readAt, FRESH_FOR_MS))}
