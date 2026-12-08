@@ -12,12 +12,16 @@ gives it, and reads it back out of the built program.
 (`option_env!`). A release build takes it from `release/tester-channel/pointer-address` and from nowhere
 else, and these checks hold every step of that:
 
-  * `check-file`: the file is exactly one line, which begins with `https://`, has a host of letters,
-    digits, dots and hyphens alone (no port, no user information), a path of letters, digits, dots,
-    hyphens and slashes alone (no empty or dot segment, no query or fragment), no white space and no
-    control character, is at most 200 characters long and ends in `/latest.json`, and the line has its
-    line end. This is narrower than the product's own rule for an address (`Locations::new`), so that
-    an address the product takes but that makes no place to read from never reaches a build.
+  * `check-file`: the file is exactly one line, which begins with `https://`, has a host that is a
+    name (labels of lower-case letters, digits and inner hyphens, one dot between two labels, no label
+    in the encoded form `xn--`, no empty label, no dot at the end, a last label that begins with a
+    letter so that the product's reader never takes the host for a number; no port, no user
+    information), a path of letters, digits, dots, hyphens and slashes alone (no empty or dot
+    segment, no query or fragment), no white space and no control character, is at most 200
+    characters long and ends in `/latest.json`, and the line has its line end. This is narrower than
+    the product's own rule for an address (`Locations::new`), so that an address the product takes
+    but that makes no place to read from never reaches a build. The host is in lower case because the
+    reader writes a host in lower case: the place it keeps is then the file's line, as text.
   * `check-install-script`: the text `KR_SITE_URL=` or `KR_SITE_URL+=` occurs once in the whole install
     script, in any form (after another command, after `export`, in quotes, in a here-document), and
     its line is the constant for that address, byte for byte; the one fetch of the pointer reads
@@ -67,6 +71,9 @@ RECORD_LINE = "# env-dep:" + VARIABLE
 RECORD_NAME = re.compile(r"kr_cli-[0-9a-f]+\.d")
 LONGEST_ADDRESS = 200
 ADDRESS_END = "/latest.json"
+# One label of a host: lower-case letters, digits and hyphens that are not at its edge, and not in the
+# encoded form that the reader of a URL decodes (`xn--`), which it refuses where it is not a good one.
+LABEL = re.compile(r"(?!xn--)[a-z0-9](?:[a-z0-9-]*[a-z0-9])?")
 LARGEST_RECORD = 16 * 1024 * 1024
 LARGEST_SCRIPT = 4 * 1024 * 1024
 # An assignment of the install script's site constant, in any form: the two texts that make one.
@@ -130,8 +137,17 @@ def address_from(path):
         raise Refused(f"{path} holds an address with user information, a query or a fragment")
     # Narrower than the product's own rule (`Locations::new`), which takes a port, an escape and more:
     # an address that the product takes but that makes no place to read from must not reach a build.
-    if not re.fullmatch(r"[A-Za-z0-9.-]+", host):
-        raise Refused(f"{path} holds an address whose host is not letters, digits, dots and hyphens alone (no port, no escape)")
+    # The host is a name. The reader of a URL takes a host whose last label is a number, or begins like
+    # one (`123`, `0x1f`), for an address in the form of a number, and refuses it where it is not a
+    # good one (`1.2.3.256`), so the last label begins with a letter.
+    labels = host.split(".")
+    if not all(LABEL.fullmatch(label) for label in labels):
+        raise Refused(
+            f"{path} holds an address whose host is not a name: labels of lower-case letters, digits and inner hyphens, "
+            "one dot between two labels, no label in the encoded form (xn--), no empty label, no dot at the end, no port, no escape"
+        )
+    if not re.match(r"[a-z]", labels[-1]):
+        raise Refused(f"{path} holds an address whose host does not end in a label that begins with a letter, which the product's reader takes for a number")
     route = rest[len(host) :]
     if not re.fullmatch(r"/[A-Za-z0-9./-]*", route) or any(part in ("", ".", "..") for part in route.split("/")[1:]):
         raise Refused(f"{path} holds an address whose path is not letters, digits, dots, hyphens and slashes alone, with no empty or dot segment")
@@ -350,12 +366,6 @@ def case_an_address_file_that_is_not_one_plain_https_line_is_refused(scratch):
         (b"https://user@reach.kala.to/tester/latest.json\n", "user information"),
         (b"https://reach.kala.to/tester/latest.json?x=1/latest.json\n", "user information"),
         # An address that the product's own rule takes, and that makes no place to read from.
-        (b"https://reach.kala.to:8443/tester/latest.json\n", "host is not letters"),
-        (b"https://reach.kala.to:99999/tester/latest.json\n", "host is not letters"),
-        (b"https://reach.kala.to:/tester/latest.json\n", "host is not letters"),
-        (b"https://reach%2ekala.to/tester/latest.json\n", "host is not letters"),
-        (b"https://reach|kala.to/tester/latest.json\n", "host is not letters"),
-        (b"https://[::1]/tester/latest.json\n", "host is not letters"),
         (b"https://reach.kala.to/te%73ter/latest.json\n", "path is not letters"),
         (b"https://reach.kala.to/tester|x/latest.json\n", "path is not letters"),
         (b"https://reach.kala.to/tester/../latest.json\n", "path is not letters"),
@@ -365,6 +375,39 @@ def case_an_address_file_that_is_not_one_plain_https_line_is_refused(scratch):
         path = plant(os.path.join(scratch, f"file-{index}"), content)
         refuses(lambda path=path: address_from(path), says)
     refuses(lambda: address_from(os.path.join(scratch, "missing")), "does not exist")
+
+
+def case_an_address_file_whose_host_is_not_a_name_is_refused(scratch):
+    # What the host may not be: not a name at all, or a name that the product's reader takes for a number.
+    not_a_name = "host is not a name"
+    number = "does not end in a label that begins with a letter"
+    faulty = (
+        (b"https://reach.kala.to:8443/tester/latest.json\n", not_a_name),
+        (b"https://reach.kala.to:99999/tester/latest.json\n", not_a_name),
+        (b"https://reach.kala.to:/tester/latest.json\n", not_a_name),
+        (b"https://reach%2ekala.to/tester/latest.json\n", not_a_name),
+        (b"https://reach|kala.to/tester/latest.json\n", not_a_name),
+        (b"https://[::1]/tester/latest.json\n", not_a_name),
+        (b"https://reach..kala.to/tester/latest.json\n", not_a_name),
+        (b"https://.reach.kala.to/tester/latest.json\n", not_a_name),
+        (b"https://reach.kala.to./tester/latest.json\n", not_a_name),
+        (b"https://-reach.kala.to/tester/latest.json\n", not_a_name),
+        (b"https://reach-.kala.to/tester/latest.json\n", not_a_name),
+        (b"https://Reach.kala.to/tester/latest.json\n", not_a_name),
+        (b"https://xn--reach.kala.to/tester/latest.json\n", not_a_name),
+        (b"https://reach.kala.123/tester/latest.json\n", number),
+        (b"https://1.2.3.256/tester/latest.json\n", number),
+        (b"https://127.0.0.1/tester/latest.json\n", number),
+        (b"https://reach.kala.0x1f/tester/latest.json\n", number),
+        (b"https://reach.kala.1a/tester/latest.json\n", number),
+    )
+    for index, (content, says) in enumerate(faulty):
+        path = plant(os.path.join(scratch, f"host-{index}"), content)
+        refuses(lambda path=path: address_from(path), says)
+    # Names that stand: one label, hyphens inside a label, digits in a label that is not the last.
+    for index, host in enumerate(("localhost", "reach.kala.to", "r-e.a-ch.k1.to", "1.2.example")):
+        path = plant(os.path.join(scratch, f"name-{index}"), f"https://{host}/tester/latest.json\n".encode())
+        passes(lambda path=path: address_from(path))
 
 
 def case_a_program_that_holds_the_address_passes(scratch):
