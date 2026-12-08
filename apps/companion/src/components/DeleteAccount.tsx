@@ -594,7 +594,10 @@ export function DeleteAccount({
       actions = cancel
       break
     case 'failed':
-      lead = 'KalaReach could not read what deleting does.'
+      lead =
+        surface === 'desktop'
+          ? 'KalaReach could not read what deleting does.'
+          : 'Could not load what deleting does. Try again.'
       actions = (
         <>
           <Button
