@@ -172,8 +172,8 @@ for (const surface of ['ios', 'android'] as const) {
       ).toBe(true)
 
       // The controls: with the text kept from wrapping, the same measure sees it run out of its box.
-      await stopWrapping(page, ['[data-testid="question"]', '.dialog-header', '.dialog-footer'])
-      for (const root of ['[data-testid="question"]', '.dialog-header', '.dialog-footer']) {
+      await stopWrapping(page, ['[data-testid="question"]', '.dialog-header', '.nu-foot-pair'])
+      for (const root of ['[data-testid="question"]', '.dialog-header', '.nu-foot-pair']) {
         expect(await overrunning(page, root), `the measure sees text of ${root} that cannot wrap`).not.toEqual([])
       }
     })
