@@ -1566,3 +1566,48 @@ for (const [phone, size, percent, up] of WORDS_AT) {
     }
   })
 }
+
+// Stop takes Send's place when the field empties, and the small control goes. The controls beside Send must not move
+// into the place that a second tap meant for Send lands on: a tap at Send's old centre meets Stop (which drops it
+// inside its quiet time) or nothing, never Attach or the small control, and no sheet opens.
+for (const [phone, size, percent] of LINE_ROOMS) {
+  test(`keeps the room of the small control while Stop stands, so a second tap at Send's old centre opens nothing, at ${size}, ${phone.label}`, async ({
+    page
+  }) => {
+    await atTextSize(page, percent)
+    await openSession(page, phone)
+    const field = page.getByLabel('Message this session')
+    const stop = page.getByTestId('composer-interrupt')
+    const send = page.getByRole('button', { name: 'Send', exact: true })
+    await expect(stop).toBeVisible()
+    await page.waitForTimeout(SLOT_SETTLE_MS)
+    await field.fill('then run the linter')
+    await expect(send).toBeVisible()
+    await send.scrollIntoViewIfNeeded()
+    const box = await send.boundingBox()
+    expect(box, 'Send has a box').not.toBeNull()
+    if (box === null) return
+    const x = box.x + box.width / 2
+    const y = box.y + box.height / 2
+    await field.fill('')
+    await expect(stop).toBeVisible()
+    const met = await page.evaluate(
+      ([px, py]) => {
+        const hit = document.elementFromPoint(px, py)
+        const inside = (selector: string): boolean => hit !== null && hit.closest(selector) !== null
+        return {
+          attach: inside('.ms-attach-button'),
+          more: inside('.ms-send-more'),
+          stop: inside('[data-testid="composer-interrupt"]'),
+          button: inside('button')
+        }
+      },
+      [x, y] as const
+    )
+    expect(met.attach, "Attach at Send's old centre").toBe(false)
+    expect(met.more, "the small control at Send's old centre").toBe(false)
+    expect(met.stop || !met.button, "Stop or no control at Send's old centre").toBe(true)
+    await page.mouse.click(x, y)
+    await expect(page.getByRole('dialog'), 'a sheet after a tap at where Send stood').toHaveCount(0)
+  })
+}
