@@ -15,7 +15,6 @@ import { DeleteAccount, useDeletion } from '../../components/DeleteAccount'
 import { Button } from '../../components/ui'
 import { Wording } from '../../components/Wording'
 import {
-  ACCOUNT_HOST,
   describeAccount,
   describeOutcome,
   describeUnavailable,
@@ -113,12 +112,7 @@ export function Account({
                 ) : null}
               </ControlRow>
             ) : (
-              <ControlRow
-                surface={surface}
-                title="Not signed in"
-                detail={ACCOUNT_HOST}
-                testId="account-signed-out"
-              >
+              <ControlRow surface={surface} title="Not signed in" testId="account-signed-out">
                 {offersSignIn ? (
                   <Button tone="primary" style={{ minBlockSize: target }} onClick={account.signIn}>
                     Sign in
@@ -192,7 +186,7 @@ function UsageGroup({
     body = <p className="ms-note">Usage has not been read yet.</p>
   } else if (usage.state === 'could_not_read') {
     body = (
-      <ControlRow surface={surface} title="Usage could not be read">
+      <ControlRow surface={surface} title="Usage could not be loaded">
         <Button style={{ minBlockSize: minimumTarget(surface) }} onClick={onRetry}>
           Try again
         </Button>

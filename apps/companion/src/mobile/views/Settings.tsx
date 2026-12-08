@@ -15,7 +15,6 @@ import { useState, type ReactNode } from 'react'
 import { useApp } from '../../app/state'
 import { useAccount } from '../../components/AccountPanel'
 import { Button, Sheet, ThemeChooser } from '../../components/ui'
-import { ACCOUNT_HOST } from '../../model/account'
 import type { Surface } from '../platform'
 import { minimumTarget } from '../platform'
 import {
@@ -61,8 +60,7 @@ export function MobileSettings({
   const view = account.view
   const signedIn = view?.state === 'signed_in' ? view : null
   const accountTitle = signedIn === null ? 'Sign in' : (signedIn.name ?? signedIn.email ?? 'Signed in')
-  const accountDetail =
-    signedIn === null ? ACCOUNT_HOST : signedIn.name !== null ? (signedIn.email ?? undefined) : undefined
+  const accountDetail = signedIn !== null && signedIn.name !== null ? (signedIn.email ?? undefined) : undefined
 
   return (
     <Sheet
