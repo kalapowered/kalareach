@@ -622,6 +622,8 @@ pub fn unpack_within(
     let mut top: Option<String> = None;
     let mut written = Written::new();
     let (mut counted, mut total) = (0_usize, 0_u64);
+    // The folders that the unpack has made so far, below the staging directory.
+    let mut folders = std::collections::BTreeSet::<PathBuf>::new();
     // The long name and the extended header that were read and describe the entry that comes next.
     let (mut long_name, mut extended): (Option<Vec<u8>>, Option<Vec<u8>>) = (None, None);
     // The entries are read raw. The tar crate otherwise reads a long name, a long link name or an
@@ -786,7 +788,20 @@ pub fn unpack_within(
         let destination = relative
             .iter()
             .fold(directory.clone(), |path, part| path.join(part));
+        // Every folder this makes counts as an entry against the bound and takes a block of the
+        // disk: the folders that a path makes as well as the entry that names one, so that an
+        // archive of folders and nothing else is bounded as one of files is.
+        let made_for_the_path = fresh_folders(staging, destination.parent(), &mut folders);
+        counted = counted.saturating_add(made_for_the_path);
+        if counted > limits.entries {
+            return Err(refused_archive(
+                archive,
+                "holds more entries than a release does",
+            ));
+        }
         if kind.is_dir() {
+            let made = made_for_the_path + usize::from(folders.insert(destination.clone()));
+            ensure_space(staging, folder_bytes(made.max(1)))?;
             create_directories(staging, &destination)?;
             continue;
         }
@@ -799,7 +814,10 @@ pub fn unpack_within(
         if let Some(parent) = destination.parent() {
             create_directories(staging, parent)?;
         }
-        ensure_space(staging, entry.size())?;
+        ensure_space(
+            staging,
+            entry.size().saturating_add(folder_bytes(made_for_the_path)),
+        )?;
         let summary = write_new(&destination, &mut entry)
             .map_err(|failure| write_failure(&destination, &failure))?;
         if written.insert(relative.join("/"), summary).is_some() {
@@ -950,6 +968,32 @@ fn split_entry(path: &Path) -> Option<(String, Vec<String>)> {
     }
     let top = parts.remove(0);
     Some((top, parts))
+}
+
+/// What a folder takes of the disk, for the check of the space that staging needs: one block.
+#[cfg(unix)]
+const FOLDER_BYTES: u64 = 4096;
+
+/// What `count` folders take of the disk.
+#[cfg(unix)]
+fn folder_bytes(count: usize) -> u64 {
+    FOLDER_BYTES.saturating_mul(u64::try_from(count).unwrap_or(u64::MAX))
+}
+
+/// How many of the folders from `directory` up to, and not including, `staging` are not in
+/// `made` yet; they are put in it.
+#[cfg(unix)]
+fn fresh_folders(
+    staging: &Path,
+    directory: Option<&Path>,
+    made: &mut std::collections::BTreeSet<PathBuf>,
+) -> usize {
+    directory
+        .into_iter()
+        .flat_map(Path::ancestors)
+        .take_while(|folder| folder.starts_with(staging) && *folder != staging)
+        .filter(|folder| made.insert(folder.to_path_buf()))
+        .count()
 }
 
 /// Creates `directory` and its parents below `staging`, owner-only.
@@ -1702,6 +1746,88 @@ mod tests {
         assert!(
             words(&heavy, &small).contains("holds more bytes than a release does"),
             "the size of all the files"
+        );
+    }
+
+    /// KR-REQ-26.09: every folder that the unpack makes counts as an entry against the bound, the
+    /// folders that a path makes as well as the ones that entries name, so an archive of nested empty
+    /// folders is refused at the entries bound as one of files is.
+    #[cfg(unix)]
+    #[test]
+    fn nested_empty_folders_are_refused_at_the_entries_bound() {
+        let directory = tempfile::tempdir().expect("a directory");
+        // The entries of a release archive that holds no data: a name that ends in a slash is a
+        // folder, any other is an empty file.
+        let pack = |names: &[&str]| {
+            let file = directory.path().join("folders.tar.gz");
+            let encoder = flate2::write::GzEncoder::new(
+                std::fs::File::create(&file).expect("an archive"),
+                flate2::Compression::fast(),
+            );
+            let mut builder = tar::Builder::new(encoder);
+            for name in names {
+                let mut header = tar::Header::new_gnu();
+                header.set_path(name).expect("a name");
+                header.set_entry_type(if name.ends_with('/') {
+                    tar::EntryType::Directory
+                } else {
+                    tar::EntryType::Regular
+                });
+                header.set_size(0);
+                header.set_mode(0o755);
+                header.set_cksum();
+                builder.append(&header, std::io::empty()).expect("an entry");
+            }
+            builder
+                .into_inner()
+                .expect("the end")
+                .finish()
+                .expect("done");
+            file
+        };
+        let staged = |name: &str| {
+            let staging = directory.path().join(name);
+            let _ = std::fs::remove_dir_all(&staging);
+            kr_ipc::paths::create_private_tree(&staging, &staging).expect("an owner-only staging");
+            staging
+        };
+        let limits = Limits {
+            entries: 4,
+            depth: 10,
+            ..Limits::DEFAULT
+        };
+        let words = |names: &[&str], name: &str| {
+            let outcome = unpack_within(&pack(names), &staged(name), &limits);
+            assert!(outcome.is_err(), "{names:?} is refused");
+            outcome.err().map_or_else(String::new, |refused| {
+                kr_client::shown::Said::said(&refused).to_string()
+            })
+        };
+
+        // The control: two folder entries make two folders, and they unpack.
+        let staging = staged("control");
+        let unpacked = unpack_within(&pack(&["r/", "r/a/"]), &staging, &limits);
+        assert!(unpacked.is_ok(), "two folders unpack");
+        assert!(
+            staging.join("r").join("a").is_dir(),
+            "the folders were made"
+        );
+
+        let refusal = "holds more entries than a release does";
+        // One folder entry whose path makes five folders above it: six folders from one entry.
+        assert!(
+            words(&["r/a/b/c/d/e/"], "nested").contains(refusal),
+            "the folders that a path makes"
+        );
+        // One file under the same path makes the same folders.
+        assert!(
+            words(&["r/a/b/c/d/file"], "deep-file").contains(refusal),
+            "the folders a file's path makes"
+        );
+        // Three entries, each making new folders above it.
+        assert!(
+            words(&["r/a/", "r/b/c/", "r/d/e/f/"], "many").contains(refusal),
+            "folders made one entry after another"
         );
     }
 
