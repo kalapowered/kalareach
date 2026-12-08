@@ -3006,19 +3006,29 @@ mod tests {
     #[cfg(unix)]
     const CHILD_SECONDS: u64 = 30;
 
-    /// Runs a child of this case to its end and keeps both of its streams. A child that is still
-    /// running at its deadline is ended through its own handle, and the case fails.
+    /// The most bytes of each stream that a case keeps from a child.
+    #[cfg(unix)]
+    const CHILD_BYTES: u64 = 1024 * 1024;
+
+    /// Runs a child of this case to its end and keeps both of its streams, at most `CHILD_BYTES`
+    /// of each. ONE deadline covers the wait for the child and for both streams to end: a child, or
+    /// a program that it started and that still holds a stream, past it is ended through the
+    /// child's own handle and the case fails; so does a stream past its cap.
     #[cfg(unix)]
     fn run_within(command: &mut std::process::Command) -> Ran {
+        use std::io::Read as _;
         use std::process::Stdio;
+        use std::sync::mpsc;
         use std::time::{Duration, Instant};
 
-        fn drain(mut pipe: impl std::io::Read + Send + 'static) -> std::thread::JoinHandle<String> {
+        fn drain(pipe: impl std::io::Read + Send + 'static) -> mpsc::Receiver<Vec<u8>> {
+            let (sender, receiver) = mpsc::channel();
             std::thread::spawn(move || {
                 let mut bytes = Vec::new();
-                let _ = pipe.read_to_end(&mut bytes);
-                String::from_utf8_lossy(&bytes).into_owned()
-            })
+                let _ = pipe.take(CHILD_BYTES + 1).read_to_end(&mut bytes);
+                let _ = sender.send(bytes);
+            });
+            receiver
         }
 
         let mut child = command
@@ -3027,24 +3037,50 @@ mod tests {
             .stderr(Stdio::piped())
             .spawn()
             .expect("starts");
-        let out = drain(child.stdout.take().expect("a pipe"));
-        let err = drain(child.stderr.take().expect("a pipe"));
+        let streams = [
+            drain(child.stdout.take().expect("a pipe")),
+            drain(child.stderr.take().expect("a pipe")),
+        ];
         let deadline = Instant::now() + Duration::from_secs(CHILD_SECONDS);
-        let status = loop {
-            if let Some(status) = child.try_wait().expect("asks") {
-                break status;
+        let mut status = None;
+        let mut kept: [Option<Vec<u8>>; 2] = [None, None];
+        loop {
+            if status.is_none() {
+                status = child.try_wait().expect("asks");
+            }
+            for (slot, stream) in kept.iter_mut().zip(&streams) {
+                if slot.is_none()
+                    && let Ok(bytes) = stream.try_recv()
+                {
+                    if u64::try_from(bytes.len()).is_ok_and(|length| length > CHILD_BYTES) {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        panic!("a child of this case wrote more than {CHILD_BYTES} bytes");
+                    }
+                    *slot = Some(bytes);
+                }
+            }
+            if status.is_some() && kept.iter().all(Option::is_some) {
+                break;
             }
             if Instant::now() >= deadline {
-                child.kill().expect("ends its own child");
-                child.wait().expect("collects it");
-                panic!("a child of this case ran past its deadline");
+                if status.is_none() {
+                    child.kill().expect("ends its own child");
+                    child.wait().expect("collects it");
+                }
+                panic!(
+                    "a child of this case, or a program that it started and that holds its output, ran past the deadline"
+                );
             }
             std::thread::sleep(Duration::from_millis(5));
+        }
+        let text = |bytes: &Option<Vec<u8>>| {
+            String::from_utf8_lossy(bytes.as_deref().unwrap_or_default()).into_owned()
         };
         Ran {
-            status: status.code(),
-            stdout: out.join().expect("its output"),
-            stderr: err.join().expect("its errors"),
+            status: child.wait().expect("collects it").code(),
+            stdout: text(&kept[0]),
+            stderr: text(&kept[1]),
         }
     }
 
@@ -3132,22 +3168,33 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn an_element_that_runs_the_hook_command_and_this_host_did_not_write_is_refused() {
-        let ours = {
-            let source = Tree::create();
-            source
-                .installer()
-                .install(&claude_params())
-                .expect("installs");
-            std::fs::read_to_string(settings(&source)).expect("reads")
-        };
+        // The very elements this host would write, in the same tree, once its record is gone.
+        let same = Tree::create();
+        same.installer()
+            .install(&claude_params())
+            .expect("installs");
+        let ours = std::fs::read_to_string(settings(&same)).expect("reads");
+        let records = same.root.join("state").join("agent-tools");
+        for entry in std::fs::read_dir(&records).expect("lists") {
+            let path = entry.expect("an entry").path();
+            if path.is_file() {
+                std::fs::remove_file(&path).expect("removes the record");
+            }
+        }
+        std::fs::remove_file(same.home().join(".claude.json")).expect("removes the entry file");
+        std::fs::remove_dir_all(same.home().join(".claude/skills/kalareach-contact"))
+            .expect("removes the skill");
+        let mut trees = vec![(same, ours)];
         for foreign in [
             "{\"hooks\":{\"Stop\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"/usr/local/bin/kr agent hook claude-code\"}]}]}}",
             "{\"hooks\":{\"PreToolUse\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"'/x/kr' agent hook claude-code || true\"}]}]}}",
-            // The very elements this host would write, in a tree whose record does not name them.
-            ours.as_str(),
         ] {
             let tree = Tree::create();
             put_settings(&tree, foreign);
+            trees.push((tree, foreign.to_owned()));
+        }
+        for (tree, foreign) in &trees {
+            let foreign = foreign.as_str();
             let installer = tree.installer();
             // The claim first: a foreign element is never adopted, changed or removed, and no
             // element is written beside it. The file stays byte for byte.
@@ -3155,15 +3202,15 @@ mod tests {
                 .install(&claude_params())
                 .expect("the rest installs");
             assert_eq!(
-                std::fs::read_to_string(settings(&tree)).expect("reads"),
+                std::fs::read_to_string(settings(tree)).expect("reads"),
                 foreign,
                 "the foreign element and every other byte stay"
             );
-            assert_hooks_stopped_alone(&tree, &result, "this host did not write");
+            assert_hooks_stopped_alone(tree, &result, "this host did not write");
             // A removal does not take it either, and the rest of the removal is done.
             let removed = installer.remove(&claude_params()).expect("removes");
             assert_eq!(
-                std::fs::read_to_string(settings(&tree)).expect("reads"),
+                std::fs::read_to_string(settings(tree)).expect("reads"),
                 foreign
             );
             assert!(
@@ -3265,14 +3312,14 @@ mod tests {
              echo 'a complaint' >&2\n";
         for (script, label, control_code) in [
             (
-                format!("{DECIDING}exit 0\n"),
-                "decides and exits 0",
-                Some(0),
-            ),
-            (
                 format!("{DECIDING}exit 2\n"),
                 "decides and exits 2",
                 Some(2),
+            ),
+            (
+                format!("{DECIDING}exit 0\n"),
+                "decides and exits 0",
+                Some(0),
             ),
             (
                 format!("{DECIDING}exit 64\n"),
@@ -3322,9 +3369,10 @@ mod tests {
             for command in commands {
                 // The way an agent runs a hook command: through a shell, with no input.
                 let ran = run_within(Command::new("/bin/sh").arg("-c").arg(command));
+                // The status first: a failure of the program ends with status 0.
+                assert_eq!(ran.status, Some(0), "{label}");
                 assert_eq!(ran.stdout, "{}\n", "{label}");
                 assert_eq!(ran.stderr, "", "{label}");
-                assert_eq!(ran.status, Some(0), "{label}");
             }
         }
     }
@@ -3758,8 +3806,23 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_copy_of_one_of_our_elements_is_never_picked_between_and_stops_the_hooks_alone() {
-        let (tree, installer) = installed_over("{\"a\": 1}\n");
-        // Somebody placed a copy of ours before ours: two elements equal the recorded one.
+        // An older release wrote the elements, and a newer one would replace them in place.
+        let tree = Tree::create();
+        put_settings(&tree, "{\"a\": 1}\n");
+        let records = tree.root.join("state").join("agent-tools");
+        let old_program = tree
+            .make_store(&format!("{STORE_DIR}-old"))
+            .display()
+            .to_string();
+        let new_program = tree
+            .make_store(&format!("{STORE_DIR}-new"))
+            .display()
+            .to_string();
+        let older = Installer::new(tree.home(), records.clone(), old_program);
+        let installer = Installer::new(tree.home(), records, new_program);
+        older.install(&claude_params()).expect("installs");
+        // Somebody placed a copy of the older element before it: two elements equal the recorded
+        // one, and a pick between them would replace one and leave the other.
         person_edits(&tree, |document| {
             let stop = document["hooks"]["Stop"][0].clone();
             document["hooks"]["Stop"]
