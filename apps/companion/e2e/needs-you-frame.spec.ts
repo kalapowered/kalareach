@@ -246,6 +246,21 @@ const lastOfTheBody = (page: Page, how: 'focus' | 'nearest') =>
     }
   }, how)
 
+/**
+ * Focus on the answer that sends a question, which is a control of the block that commits and not of the
+ * body: where the sheet's scroll stood at its start and where it stands after the focus.
+ */
+const focusOnTheAnswer = (page: Page) =>
+  page.evaluate(() => {
+    const sheet = document.querySelector<HTMLElement>('.sheet')
+    const answer = document.querySelector<HTMLElement>('[data-testid="needs-you-foot"] [data-testid="question-send"]')
+    if (sheet === null || answer === null) throw new Error('the sheet is not drawn')
+    sheet.scrollTop = 0
+    const before = sheet.scrollTop
+    answer.focus()
+    return { before, after: sheet.scrollTop, focused: document.activeElement === answer }
+  })
+
 for (const where of [
   { width: 390, height: 844, scale: LARGEST, words: 'the largest text' },
   { width: 320, height: 568, scale: 1.5, words: 'text 150%' }
@@ -255,6 +270,9 @@ for (const where of [
   }) => {
     await withSystemTextScale(page, where.scale)
     await openSheet(page, { width: where.width, height: where.height }, 'attention.pending_input')
+    // An answer is chosen, so that Send answer can take the focus; the answers then stand still again.
+    await page.getByTestId('question').first().getByRole('radio').first().check()
+    await expect(page.getByTestId('needs-you-sheet')).toHaveAttribute('data-settled', 'true')
     // The form where the block sticks: the case is about it alone.
     await expect(page.getByTestId('needs-you-sheet')).toHaveAttribute('data-fit', 'fits')
     for (const how of ['focus', 'nearest'] as const) {
@@ -269,6 +287,11 @@ for (const where of [
         found: true
       })
     }
+    // The room is given to what the body brings into view alone: an answer of the block is in view where it
+    // stands, and focus on it moves nothing in the sheet.
+    const answer = await focusOnTheAnswer(page)
+    expect(answer.focused, 'Send answer has the focus').toBe(true)
+    expect(answer.after, 'focus on an answer of the block leaves the sheet where it was').toBe(answer.before)
   })
 }
 

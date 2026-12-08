@@ -448,12 +448,16 @@ li:has(> .nu-line) {
 }
 
 /* Where the block sticks at the sheet's lower edge, it lies over the part of the scroll that goes by under
-   it, and a control that focus or a scroll to the nearest edge brings into view would rest under it. The
-   scroll padding at the end is the block's height, which the sheet's measure keeps in `--nu-block`, so
-   that control rests above the block. Where the block is the last part of the scroll, nothing lies over
-   the scroll and there is no padding. */
-.sheet:has(.nu-sheet[data-fit='fits']) {
-  scroll-padding-block-end: var(--nu-block, 0px);
+   it, and a control of the body that focus or a scroll to the nearest edge brings into view would rest under
+   it. Each control of the body that can take focus keeps a scroll margin at its end that is the block's
+   height, which the sheet's measure keeps in `--nu-block`, so that control rests above the block. The
+   sheet itself has no scroll padding at its end: a control of the block is in view where it stands, and
+   focus on it moves nothing. Where the block is the last part of the scroll, nothing lies over the scroll
+   and there is no margin. */
+.sheet:has(.nu-sheet[data-fit='fits'])
+  > .dialog-body
+  :is(button, input, select, textarea, summary, a[href], [tabindex]:not([tabindex='-1']), [contenteditable='true']) {
+  scroll-margin-block-end: var(--nu-block, 0px);
 }
 
 .sheet:has(.nu-sheet) > .sheet-grip {
