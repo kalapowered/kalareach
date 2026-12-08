@@ -8,7 +8,7 @@
  * presents it as a viewport for that reason unless it says otherwise.
  */
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
@@ -187,6 +187,41 @@ describe("the phone's raw view says the same (KR-REQ-08.02)", () => {
     })
     expect(document.querySelector('.ms-tray')).toBeNull()
     expect(document.querySelector('.ms-thin')?.firstElementChild).toBe(statement())
+  })
+
+  it('opens the tray scrolled to the sentence from the statement, and at its top from the keys control', async () => {
+    const { port, controls } = fakeHost()
+    controls.presentTerminal('viewport', 'size_mismatch')
+    const person = await openTerminal(port)
+    // jsdom lays nothing out: the tray's top is at 100 and the sentence's at 220, so the sentence is 120 px down in it.
+    const at = (top: number): DOMRect => ({
+      x: 0,
+      y: top,
+      top,
+      bottom: top + 20,
+      left: 0,
+      right: 300,
+      width: 300,
+      height: 20,
+      toJSON: () => ({})
+    })
+    const box = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.matches('.ms-tray')) return at(100)
+      if (this.matches('[data-testid="terminal-presentation-whole"]')) return at(220)
+      return at(0)
+    })
+    try {
+      await person.click(await screen.findByRole('button', { name: /Show all of it\.$/ }))
+      expect(document.querySelector<HTMLElement>('.ms-tray')?.scrollTop, 'the tray is scrolled to the sentence').toBe(120)
+
+      // The control of the keys shuts the tray and opens it again at its top.
+      await person.click(screen.getByRole('button', { name: 'More keys and options' }))
+      expect(document.querySelector('.ms-tray')).toBeNull()
+      await person.click(screen.getByRole('button', { name: 'More keys and options' }))
+      expect(document.querySelector<HTMLElement>('.ms-tray')?.scrollTop, 'the tray is at its top').toBe(0)
+    } finally {
+      box.mockRestore()
+    }
   })
 
   it('never shows a viewport whose worker gave no reason as direct', async () => {
