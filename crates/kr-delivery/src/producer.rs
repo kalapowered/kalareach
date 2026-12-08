@@ -4395,7 +4395,8 @@ mod tests {
     /// the case holds whatever the words are; the known product's name is the control. This crate
     /// writes no log line at all (a search of its sources and its manifest for `tracing`, `log::`,
     /// `println!` and `eprintln` finds none), so there is none to capture and this case reads
-    /// what the crate stores and builds.
+    /// what the crate stores and builds. A sealed body in the alert never reaches a reader: the
+    /// journal refuses such an alert whole, so the case first states that the take is admitted.
     #[test]
     fn the_planted_names_of_a_wait_reach_nothing_of_the_alert_in_privacy_mode() {
         let planted = [
@@ -4434,12 +4435,21 @@ mod tests {
                 generation: 1,
                 private: true,
             };
-            let taken = take(
-                &mut producer,
+            // The journal refuses an alert that carries a sealed body, so a take that builds one
+            // fails whole: the claim that the alert is admitted is stated before anything reads it.
+            let taken = producer.take_from_attention(
                 &mut attention,
+                &|_| true,
                 &Everything(BTreeSet::new()),
+                SCOPE,
                 private,
+                1_000,
             );
+            assert!(
+                taken.is_ok(),
+                "{words}: the wait's alert is admitted as an alert with no sealed body: {taken:?}"
+            );
+            let taken = taken.expect("a take");
             assert_eq!(taken.alerts, 2, "{words}: the wait, once for each phone");
             let deliveries = producer.journal().deliveries().expect("a read");
             assert_eq!(deliveries.len(), 2, "{words}");
