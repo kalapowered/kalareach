@@ -82,7 +82,7 @@ show it; each says below what it proves and what it does not:
   * `check-doctor`: the document that the installed program's `kr --json doctor` wrote, which
     `scripts/check-host-start.sh` takes while its daemon is up where the install step sets
     `KR_HOST_START_EXPECTS_UPDATE_POINTER`. The check `update-check` stands in it once, and its
-    sentence is not the first arm's (`this build holds no update pointer, so kr reads none`), which
+    sentence is not the first arm's (`this build holds no update pointer, so the daily read does not run`), which
     the doctor gives for a build that holds no pointer. Any other sentence is of an arm that the
     doctor reads only for a build that does hold one, so the sentence decides, and not the status
     (`not_applicable` is also the status of the arm for a state directory that is not known). This
@@ -176,7 +176,7 @@ GUARDED_STEPS = (
 # which says that this build holds no pointer. The status `not_applicable` is not enough to tell: the arm
 # that finds this host's state directory unknown gives it too, for a build that does hold a pointer.
 DOCTOR_CHECK = "update-check"
-NO_POINTER_SENTENCE = "this build holds no update pointer, so kr reads none"
+NO_POINTER_SENTENCE = "this build holds no update pointer, so the daily read does not run"
 LARGEST_DOCUMENT = 4 * 1024 * 1024
 
 
@@ -862,9 +862,9 @@ def case_a_workflow_that_does_not_run_the_products_case_is_refused(scratch):
 
 
 # The other sentences of the doctor's check, each of an arm that is read only when the build holds a pointer.
-SAID_OFF_BY_VARIABLE = "KR_NO_UPDATE_CHECK is set, so kr reads no update pointer"
-SAID_OFF_BY_KEY = "updates.check is off, so kr reads no update pointer"
-SAID_NOT_TOLD = "setup has not yet told what the daily read does, so kr reads no update pointer"
+SAID_OFF_BY_VARIABLE = "KR_NO_UPDATE_CHECK is set, so the daily read does not run"
+SAID_OFF_BY_KEY = "updates.check is off, so the daily read does not run"
+SAID_NOT_TOLD = "setup has not yet told what the daily read does, so it does not run"
 SAID_NO_STATE = "this host's state directory is not known, so the last read is not either"
 UPDATE_TITLE = "The daily read of the update pointer that says when a newer host release is out"
 
@@ -934,10 +934,10 @@ def case_the_sentences_that_the_doctor_documents_here_hold_are_the_doctors_own(s
     assert f'pub const UPDATE_CHECK: &str = "{DOCTOR_CHECK}";' in check, "the doctor's check is no longer named " + DOCTOR_CHECK
     for sentence in (NO_POINTER_SENTENCE, SAID_NOT_TOLD, SAID_NO_STATE):
         assert check.count(f'"{sentence}"') == 1, f"the doctor's own text does not hold exactly one {sentence!r}"
-    for name, rest in (("KR_NO_UPDATE_CHECK", " is set, so kr reads no update pointer"), ("updates.check", " is off, so kr reads no update pointer")):
+    for name, rest in (("KR_NO_UPDATE_CHECK", " is set, so the daily read does not run"), ("updates.check", " is off, so the daily read does not run")):
         assert check.count(f'"{rest}"') == 1, f"the doctor's own text does not hold exactly one {rest!r}"
         assert f'= "{name}";' in notice, f"the name {name} is not the one the notice module holds"
-    assert check.index(f'"{NO_POINTER_SENTENCE}"') < check.index('" is set, so kr reads no update pointer"'), "the sentence of a build with no pointer is no longer the first arm's"
+    assert check.index(f'"{NO_POINTER_SENTENCE}"') < check.index('" is set, so the daily read does not run"'), "the sentence of a build with no pointer is no longer the first arm's"
 
 
 # The constant of the product's case that names the variable giving the address the case expects.
