@@ -865,12 +865,20 @@ mod tests {
         assert!(!expected.agrees(&release, 7, "aarch64-unknown-linux-gnu"));
     }
 
+    /// The variable that gives this build's address as the release expects it: the release
+    /// workflow (`release-tree.yml`) and the build host's job set it from
+    /// `release/tester-channel/pointer-address`, in the command that runs the case below.
+    const EXPECTED_ADDRESS: &str = "KR_TEST_EXPECTED_POINTER_ADDRESS";
+
     /// The check that a tester cut runs against the value it builds in: `KR_TESTER_POINTER_ADDRESS`
     /// set to a value that is not an `https` address makes a build that reads nothing and says
     /// nothing. The release workflow (`release-tree.yml`) runs this case alone, for the Linux x86-64
-    /// target, with the variable set from `release/tester-channel/pointer-address`, and a value that
-    /// makes no place to read from fails it and stops the release. A build with no value has
-    /// nothing to check.
+    /// target, with that variable set from `release/tester-channel/pointer-address` and the
+    /// variable above set to the same line. The case then asks `locations()`, the function that
+    /// this program reads through, and holds the place it keeps to that line as text: a build that
+    /// reads from no place, or from another one, fails it and stops the release. A build with no
+    /// value has nothing to check, and a run that gives no expected address checks the built-in
+    /// value alone.
     #[test]
     fn the_address_this_build_holds_makes_a_place_to_read_from() {
         if let Some(address) = BUILT_IN_ADDRESS {
@@ -880,6 +888,29 @@ mod tests {
                  information, query or fragment"
             );
         }
+        let expected = match std::env::var(EXPECTED_ADDRESS) {
+            Ok(expected) => expected,
+            Err(std::env::VarError::NotPresent) => return,
+            Err(std::env::VarError::NotUnicode(_)) => panic!("{EXPECTED_ADDRESS} is not text"),
+        };
+        // A debug build reads these two before the address it was built with, so a place that
+        // they give would be taken for the build's own.
+        for variable in ["KR_UPDATE_POINTER_ADDRESS", "KR_UPDATE_POINTER_BASE"] {
+            assert!(
+                std::env::var_os(variable).is_none(),
+                "{variable} is set, and a debug build reads it in place of the address it was built \
+                 with: unset it before this case runs"
+            );
+        }
+        let place = locations()
+            .expect("this build reads from no place, though the address it should hold was given");
+        // The address is written in the form that the reader keeps (a lower-case host, a path of
+        // plain segments), so the kept form is the line itself.
+        assert_eq!(
+            place.pointer.as_str(),
+            expected.as_str(),
+            "this build reads from another place than the address it should hold"
+        );
     }
 
     /// KR-REQ-26.09: a build that holds no address of the pointer has no place to read it from.
