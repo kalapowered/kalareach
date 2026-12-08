@@ -206,7 +206,11 @@ jobs:
 
       # The address of the update pointer, which a tester's `kr` is built to read, comes from one file
       # of the tree and from nothing else: no input, variable or secret carries it. A tree without the
-      # file is not a tester cut, and the run stops here.
+      # file is not a tester cut, and the run stops here. The checks here read text, and the guard of
+      # this workflow is a guard against an accident: it reads the lines of two steps (the one that
+      # runs the product's own case, and the one that installs and starts the built tree) and nothing
+      # of the job around them. What holds the property is the case in the Linux leg, the installed
+      # program's own doctor on every target, and the log of the run, which is read at each cut.
       - name: Hold the update pointer's address to its one file
         run: |
           address_file=release/tester-channel/pointer-address
@@ -227,11 +231,12 @@ jobs:
             cargo build --locked --release --target "$TARGET" -p "${executable%/*}" --bin "${executable#*/}"
           done
 
-      # This check reads `kr` and starts nothing: a `kr` whose address makes no place to read from
-      # reads nothing and says nothing, so a run of it would show nothing. The compiler's own record of
-      # the variable holds exactly the file's address, and the program's bytes hold it.
-      # No cache restores a target folder in this job, and the stamp refuses a program or a record
-      # that is older than the build step above.
+      # This check reads `kr` and starts nothing: the program's doctor needs a host that runs, and the
+      # step that installs and starts the tree below is the one that has one (it runs the installed
+      # program's doctor, which says whether the build holds an update pointer). The compiler's own
+      # record of the variable holds exactly the file's address, and the program's bytes hold it. No
+      # cache restores a target folder in this job, and the stamp refuses a program or a record that is
+      # older than the build step above. None of these shows which constant the program reads.
       - name: Read the built kr for the update pointer's address
         run: |
           python3 scripts/check-update-pointer-build.py check \
@@ -246,8 +251,9 @@ jobs:
       # together with the address the case should find, which it holds to the place that `kr` reads
       # through (`locations()`), and a failure stops the release. One target runs it, since the case
       # reads the value and no program. Each variable the case reads is set by one line of its own,
-      # so a second one is one more line. A filter that matches no case runs none and passes, so the
-      # case is listed first.
+      # so a second one is one more line. A filter that matches no case runs none and passes, and an
+      # ignored case runs none either, so the case is listed first and its own line that it passed and
+      # the count of exactly one case passed are required after the run.
       - name: Make a place to read from out of the update pointer's address
         if: matrix.target == 'x86_64-unknown-linux-gnu'
         run: |
@@ -258,7 +264,11 @@ jobs:
           case_name=update::pointer::tests::the_address_this_build_holds_makes_a_place_to_read_from
           cases="$(cargo test --locked -p kr-cli --lib -- --list)"
           grep -qx "$case_name: test" <<<"$cases"
-          cargo test --locked -p kr-cli --lib -- --exact "$case_name"
+          log="$RUNNER_TEMP/the-address-case.log"
+          cargo test --locked -p kr-cli --lib -- --exact "$case_name" > "$log" 2>&1 || { cat "$log"; exit 1; }
+          cat "$log"
+          grep -qxF "test $case_name ... ok" "$log"
+          grep -q '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$log"
 
       - name: Build the release tool
         run: cargo build --locked --release -p kr-release
@@ -435,13 +445,18 @@ jobs:
 
       # What a host does with it: unpack, verify the signature and every file, install it into a store
       # of its own, and start the Zsh package from the unpacked tree and from the store, which is a
-      # package moved from where it was built.
+      # package moved from where it was built. The host start check also runs the installed program's
+      # own doctor, on all four targets, and refuses a build whose doctor says that it holds no update
+      # pointer: it is the one test that runs the shipped program's own reading, and it prints one
+      # line that says so.
       - name: Unpack, verify, install and start it
         # The host start loads jobs into the account's own launchd, and stands down with a refusal in
         # a run that does not ask for it, as a person's own Mac does. This runner's account is for
-        # the run alone, so here it asks.
+        # the run alone, so here it asks. The second variable makes the host start check read the
+        # installed program's doctor while its daemon is up; this step alone sets it.
         env:
           KR_ALLOW_ACCOUNT_LAUNCHD: "1"
+          KR_HOST_START_EXPECTS_UPDATE_POINTER: "1"
         run: |
           mkdir -p "$RUNNER_TEMP/unpacked"
           tar -C "$RUNNER_TEMP/unpacked" -xzf "$RUNNER_TEMP/archive/$TOP.tar.gz"
