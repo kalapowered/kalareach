@@ -107,7 +107,7 @@ for (const surface of ['ios', 'android'] as const) {
         })
         await expect(page.getByRole('heading', { name: 'Type this value on your computer' })).toBeVisible()
         await expect(
-          page.getByText(/If a device that is already paired asks instead, approve this one there only if it shows the same value/)
+          page.getByText(/If another phone is already paired, approve this phone there only if it shows the same value/)
         ).toBeVisible()
         // The value wraps between its groups, and each group stays whole.
         const groups = await page.locator('.verification-group').evaluateAll((all) =>
