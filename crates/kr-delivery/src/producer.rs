@@ -4636,10 +4636,23 @@ mod tests {
     #[test]
     fn each_phone_of_an_owner_has_the_cap_of_its_own() {
         let mut producer = producer();
-        let phones: Vec<DestinationRecord> = ["phone-a", "phone-b", "phone-c", "phone-d"]
-            .iter()
-            .map(|name| push_destination(name, true))
-            .collect();
+        let phones: Vec<DestinationRecord> = [
+            ("phone-a", 11),
+            ("phone-b", 12),
+            ("phone-c", 13),
+            ("phone-d", 14),
+        ]
+        .iter()
+        .map(|(name, byte)| {
+            // An installation belongs to one destination, so each phone has its own.
+            let mut phone = push_destination(name, true);
+            if let Destination::Push(push) = &mut phone.destination {
+                push.installation_id = InstallationId::new(Uuid::from_bytes([*byte; 16]));
+                push.sender_record_id = PushSenderRecordId::new(Uuid::from_bytes([*byte; 16]));
+            }
+            phone
+        })
+        .collect();
         for phone in &phones {
             producer
                 .journal_mut()
