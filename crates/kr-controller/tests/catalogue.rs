@@ -5731,15 +5731,15 @@ mod native_bridges {
         assert!(left_out[0].tester_not_trusted && left_out[0].detail.contains(said));
     }
 
-    /// A worker outlives the daemon and holds its bindings under the standing of the build that
-    /// made them. The daemon that starts again as a build with no tester set raises the admission
-    /// revision before it serves anything, and the admissions it then hands over give the release
-    /// that the binding holds an empty cap and an end at the next boundary: the worker loses the
-    /// grant there, and no new binding finds the package. The control: before the start the same
-    /// release holds the grant the owner confirmed.
+    /// A daemon that starts again as a build with no tester set raises the admission revision
+    /// before it serves anything, and the admissions it then computes give the release that a
+    /// worker's binding would hold an empty cap and an end at the next boundary, and no new
+    /// binding finds the package. This case shows what the daemon computes and starts no worker;
+    /// the case below applies the same admissions in a worker. The control: before the start the
+    /// same release holds the grant the owner confirmed.
     #[cfg(unix)]
     #[tokio::test]
-    async fn a_worker_that_outlived_the_daemon_loses_its_grant_at_the_next_boundary() {
+    async fn a_restarted_daemon_computes_an_empty_cap_and_an_end_for_an_untrusted_catalogue() {
         let site = Site::new();
         let home = tempfile::tempdir().expect("a temporary directory");
         let mut host = tester_seeded(&site, home.path()).await;
@@ -5793,6 +5793,182 @@ mod native_bridges {
                 .all(|package| package.plugin_id != claude_code()),
             "no new binding finds the package"
         );
+    }
+
+    /// Overwrites every index document of every repository the host's catalogue holds, as a store
+    /// whose documents were damaged, and returns how many it changed.
+    #[cfg(unix)]
+    fn spoil_every_index(host: &Host) -> usize {
+        let repositories = host
+            ._temp
+            .environment()
+            .state_dir()
+            .join("catalogue")
+            .join("repositories");
+        let mut spoiled = 0;
+        for repository in std::fs::read_dir(&repositories).expect("the repositories directory") {
+            let index = repository.expect("an entry").path().join("index");
+            let Ok(documents) = std::fs::read_dir(&index) else {
+                continue;
+            };
+            for document in documents {
+                let path = document.expect("an entry").path();
+                // A document may be kept read-only: it is replaced, not written through.
+                std::fs::remove_file(&path).expect("removable");
+                std::fs::write(&path, b"not an index").expect("writable");
+                spoiled += 1;
+            }
+        }
+        spoiled
+    }
+
+    /// A worker that outlives the daemon holds a binding made under the standing of the build
+    /// that made it. The daemon starts again as a build with no tester set over a store whose
+    /// index is damaged. The worker, here the worker's own broker and admissions in this process,
+    /// applies the admissions that new daemon computes: the release's cap it holds is empty, its
+    /// binding ends at the next boundary, and a rich admission through it is refused. The control:
+    /// the admissions of the build that trusts the catalogue leave the binding with its record, its
+    /// work open and no refusal.
+    ///
+    /// The binding closes in the same application that gives it the end, since no admitted work is
+    /// open on it, so the empty cap is read on what the worker holds for the release. The worker
+    /// here has no session. The cases that show a binding's end leaving the native terminal route
+    /// in use are the two in the plugin runtime's suites whose names end in "and the native
+    /// terminal goes on" (the component that faults) and "and the terminal goes on" (three
+    /// observations that fault).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_worker_holding_a_binding_of_an_untrusted_catalogue_loses_it_whatever_state_its_index_is_in()
+     {
+        use kr_protocol::admission::FrameId;
+        use kr_protocol::broker::{ActionName, BrokerGrant, IntegrationMode};
+        use kr_protocol::ids::{
+            ActorId, AgentBindingRevision, ApplicationInstanceId, BrokerBindingId,
+            ControllerGeneration, SessionId,
+        };
+        use kr_protocol::scalars::{U64, Uuid};
+        use kr_worker::broker::binder::MatchedExecutable;
+        use kr_worker::broker::catalogue::Admissions;
+        use kr_worker::broker::connectors::ConnectorSources;
+        use kr_worker::broker::{Broker, Invocation};
+
+        let site = Site::new();
+        let home = tempfile::tempdir().expect("a temporary directory");
+        let mut host = tester_seeded(&site, home.path()).await;
+        let digest = seeded_digest(&host).await;
+        let _: wire::PluginInstallResult = ok(install_from(&host, "official", &digest, true).await);
+        let later = || tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+        let environment_id = host.environment_id;
+
+        // The worker: the product's own broker and admissions, which apply a snapshot's parts as a
+        // worker process does.
+        let broker = Broker::open(
+            None,
+            SessionId::new(Uuid::from_bytes([1; 16])),
+            kr_worker::persistence::JournalHealth::shared(),
+        )
+        .expect("the worker's broker opens");
+        let admissions = Admissions::new();
+        let sources = ConnectorSources::new();
+        let hand_over = |snapshot: &kr_controller::catalogue::admissions::Snapshot, round: u64| {
+            let frame = FrameId {
+                generation: ControllerGeneration::new(1),
+                revision: U64::new(snapshot.revision),
+                round: U64::new(round),
+            };
+            let parts = snapshot.parts(environment_id, frame).expect("parts");
+            let prepared = admissions
+                .prepare(&parts)
+                .expect("a frame newer than the one held");
+            admissions.publish(prepared, &sources, &broker, kr_ipc::now_ms());
+            frame
+        };
+
+        // Before the start: the trusting build's admissions, and a binding on the package.
+        let before = host
+            .module
+            .snapshot_within(&[], later())
+            .await
+            .expect("computed");
+        let frame = hand_over(&before, 1);
+        let package = before
+            .packages
+            .iter()
+            .find(|package| package.plugin_id == claude_code())
+            .expect("the package is admitted")
+            .clone();
+        let build = package.builds.first().expect("a signed build of this host");
+        let instance = ApplicationInstanceId::new(Uuid::from_bytes([2; 16]));
+        let binding = BrokerBindingId::new(Uuid::from_bytes([102; 16]));
+        broker
+            .register_instance(instance, IntegrationMode::NativeBridge, None, None)
+            .expect("the instance is registered");
+        broker
+            .bind(
+                binding,
+                instance,
+                package.package_digest,
+                frame,
+                MatchedExecutable {
+                    path: "/usr/local/bin/claude".to_owned(),
+                    digest: build.executable_digest,
+                },
+                kr_ipc::now_ms(),
+            )
+            .expect("the package binds");
+        let held = broker
+            .binding_record(binding)
+            .expect("the control: the binding is live");
+        assert!(!held.ending, "the control: it is not ending: {held:?}");
+        assert!(
+            held.rich_disabled.is_none(),
+            "the control: no refusal stands: {held:?}"
+        );
+
+        // The index is damaged and the daemon starts again with no tester set.
+        assert!(spoil_every_index(&host) > 0, "the store holds an index");
+        restarted(&mut host, &site);
+        let after = host
+            .module
+            .snapshot_within(&[], later())
+            .await
+            .expect("the admissions are computed whatever state the index is in");
+        assert!(after.revision > before.revision, "the revision rose");
+        hand_over(&after, 2);
+
+        let state = admissions
+            .releases()
+            .into_iter()
+            .find(|state| state.package_digest == package.package_digest)
+            .expect("the worker holds a state for the release");
+        assert!(
+            state.grant_cap.is_empty(),
+            "the cap the worker holds is empty: {state:?}"
+        );
+        assert!(
+            broker.binding_record(binding).is_none(),
+            "the binding ended at the boundary"
+        );
+        assert!(
+            broker.live_bindings().is_empty(),
+            "no binding of the release is live"
+        );
+        let refused = broker.issue_token(
+            binding,
+            &Invocation {
+                actor_id: ActorId::new("device-1").expect("valid"),
+                grant: BrokerGrant::UpstreamAction,
+                grant_id: None,
+                application_instance_id: instance,
+                binding_revision: AgentBindingRevision::new(1),
+                action: ActionName::new("prompt.send").expect("valid"),
+                draft_id: None,
+                capability: None,
+                parameters: b"{\"text\":\"hello\"}".to_vec(),
+            },
+            kr_ipc::now_ms(),
+        );
+        assert!(refused.is_err(), "a rich admission is refused");
     }
 
     /// KR-REQ-11.42: a bundled generation newer than the one in use is followed as a

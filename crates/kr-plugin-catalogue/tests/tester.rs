@@ -180,9 +180,9 @@ fn spoil_the_index_of(catalogue: &Catalogue, id: &RepositoryId, remove: bool) ->
     let mut changed = 0;
     for document in std::fs::read_dir(&directory).expect("the index directory is there") {
         let path = document.expect("an entry").path();
-        if remove {
-            std::fs::remove_file(&path).expect("removable");
-        } else {
+        // A document may be kept read-only: it is replaced, not written through.
+        std::fs::remove_file(&path).expect("removable");
+        if !remove {
             std::fs::write(&path, b"not an index").expect("writable");
         }
         changed += 1;
