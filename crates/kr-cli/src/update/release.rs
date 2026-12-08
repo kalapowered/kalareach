@@ -2403,7 +2403,9 @@ mod tests {
     /// KR-REQ-26.09: a size field is read only as spaces, octal digits and then spaces or NUL bytes,
     /// whatever the kind of the header, before its size is used for a bound, a read or a skip. The
     /// field as the tar crate's builder writes it and as an older packer writes it, with spaces
-    /// before and after, unpacks.
+    /// before and after, unpacks. A bad field that the tar crate cannot read at all is refused as
+    /// an archive that could not be read, and one that it does read, with a sign or a line feed
+    /// among others, is refused with the form's own words; either way nothing is unpacked.
     #[cfg(unix)]
     #[test]
     fn a_size_field_that_is_not_plain_octal_digits_is_refused() {
@@ -2432,6 +2434,20 @@ mod tests {
             ("spaces and no digit", [b' '; 12]),
             ("NUL bytes and no digit", [0; 12]),
         ];
+        // The tar crate's own reader fails on a field that it cannot read at all, as the entry is
+        // made and before the field's form is looked at: the archive is refused as one that could
+        // not be read. Only a field that the crate does read reaches the words of the form's
+        // refusal. The case asks the crate which of the two a field is.
+        let read_by_the_crate = |field: &[u8; 12]| {
+            let mut header = tar::Header::new_gnu();
+            header.as_old_mut().size = *field;
+            header.entry_size().is_ok()
+        };
+        let reads = refused
+            .iter()
+            .filter(|(_, field)| read_by_the_crate(field))
+            .count();
+        assert!(reads >= 4, "fields that the crate reads: {reads}");
         for (kind, name) in [
             (EntryType::Regular, "r/x"),
             (EntryType::Directory, "r/"),
@@ -2442,12 +2458,25 @@ mod tests {
         ] {
             for (index, (what, field)) in refused.iter().enumerate() {
                 let entry = with_size_field(tar_entry(kind, name, 3, b"abc"), *field);
-                let said = said_of(
-                    directory.path(),
-                    &format!("refused-{kind:?}-{index}"),
-                    &[entry, file.clone()],
+                let archive = format!("refused-{kind:?}-{index}");
+                let said = said_of(directory.path(), &archive, &[entry, file.clone()]);
+                let expected = if read_by_the_crate(field) {
+                    words
+                } else {
+                    "could not be read"
+                };
+                assert!(
+                    !said.is_empty() && said.contains(expected),
+                    "{kind:?} with {what}: {said}"
                 );
-                assert!(said.contains(words), "{kind:?} with {what}: {said}");
+                let staging = directory.path().join(&archive);
+                assert_eq!(
+                    std::fs::read_dir(&staging)
+                        .expect("the staging folder")
+                        .count(),
+                    0,
+                    "{kind:?} with {what}: the staging folder holds something of the archive"
+                );
             }
         }
 
