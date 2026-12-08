@@ -44,6 +44,9 @@ test.afterEach(({ page }) => {
   const noticed = observerNotices.get(page) ?? 0
   if (noticed > 0) console.log(`OBSERVER-NOTICE ${test.info().project.name}, ${test.info().title}: ${String(noticed)}`)
   expect(pageErrors.get(page) ?? [], 'uncaught page errors during the case').toEqual([])
+  // The allowance is bounded: a loop through the observers would bring the notice again and again, so a case that met
+  // it more than four times fails.
+  expect(noticed, 'notices of the browser about its observers during the case (at most four are allowed)').toBeLessThanOrEqual(4)
 })
 
 const SESSION = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
@@ -1436,6 +1439,8 @@ interface Rest {
   readonly form: string | null
   readonly field: number | null
   readonly mark: boolean
+  /** Whether the field shows the whole draft (what it holds is no taller than what it shows). */
+  readonly whole: boolean
 }
 
 async function readRest(page: Page): Promise<Rest> {
@@ -1443,7 +1448,9 @@ async function readRest(page: Page): Promise<Rest> {
     const session = document.querySelector('.m-session')
     const area = document.querySelector<HTMLTextAreaElement>('.ms-composer-line .ms-field > textarea')
     const mark = document.querySelector<HTMLElement>('.ms-field-more')
-    if (session === null || area === null) return { standing: false, label: null, drawn: null, form: null, field: null, mark: false }
+    if (session === null || area === null) {
+      return { standing: false, label: null, drawn: null, form: null, field: null, mark: false, whole: true }
+    }
     const style = getComputedStyle(area)
     const inner = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0)
     return {
@@ -1452,22 +1459,27 @@ async function readRest(page: Page): Promise<Rest> {
       drawn: Math.round((area.scrollHeight - inner) / parseFloat(style.lineHeight)),
       form: session.getAttribute('data-composer'),
       field: Math.round(area.getBoundingClientRect().height),
-      mark: mark !== null
+      mark: mark !== null,
+      whole: area.scrollHeight <= area.clientHeight + 1
     }
   })
 }
 
 /**
  * Waits for the layout to rest, then reads the composer twice, a moment apart: the page still stands, the two readings
- * are the same (nothing changes by itself), and a label that stands says the count of lines that the field draws.
+ * are the same (nothing changes by itself), and a label that stands says the count of lines that the field draws. With
+ * `needsMark` (a keyboard is up) a draft that the field does not show whole has its mark: a missing mark does not pass.
  */
-async function expectRest(page: Page, where: string, truth = true): Promise<Rest> {
+async function expectRest(page: Page, where: string, truth = true, needsMark = false): Promise<Rest> {
   await page.waitForTimeout(220)
   const first = await readRest(page)
   await page.waitForTimeout(120)
   const second = await readRest(page)
   expect(first.standing && second.standing, `the page still stands ${where}`).toBe(true)
   expect(second, `the composer rests ${where}: ${JSON.stringify([first, second])}`).toEqual(first)
+  if (needsMark && !second.whole) {
+    expect(second.mark, `the mark stands where the draft does not fit the field ${where}: ${JSON.stringify(second)}`).toBe(true)
+  }
   // A case that says the label itself asks for no reading of its truth here, so that its own assertion is the one that fails.
   if (truth && second.label !== null) {
     expect(second.label, `the label says the count of lines that the field draws ${where}: ${JSON.stringify(second)}`).toBe(
@@ -1509,7 +1521,8 @@ async function sweepSizes(page: Page, frames: readonly number[], sizes: readonly
           drawn: Math.round((area.scrollHeight - inner) / parseFloat(style.lineHeight)),
           form: session.getAttribute('data-composer'),
           field: Math.round(area.getBoundingClientRect().height),
-          mark: mark !== null
+          mark: mark !== null,
+          whole: area.scrollHeight <= area.clientHeight + 1
         }
       }
       const taken: SizedRow[] = []
@@ -1541,8 +1554,10 @@ async function sweepSizes(page: Page, frames: readonly number[], sizes: readonly
 /**
  * What is wrong at the rows, as sentences (at most three, the first rows that go wrong): the page does not stand, the two
  * readings differ, or the field in the short form is lower than its floor. A case asserts that there are none. A label that
- * differs from the drawn count is not one of them: after a change of the text's size alone the fit does not run, and the
- * count can stand stale until the next input (a named limit of the first tester build); `printStale` says each such reading.
+ * differs from the drawn count is not one of them: after a change of the text's size ALONE the fit does not run, and the
+ * field's height, the mark's presence and its count can stand as they were until the next input (a named limit of the
+ * first tester build: a draft that no longer fits can then be scrolled inside the field with no mark; no loop, no page
+ * error, no control out of reach); `printStale` says each stale count.
  */
 function steadyProblems(rows: readonly SizedRow[], what: string, floor: number): string[] {
   const problems: string[] = []
@@ -1702,7 +1717,8 @@ test(`a draft of two lines at the edge of the field's least height keeps its mar
   // waited, and a label that stands says the count of lines that the field draws.
   await field.press('x')
   await field.press('Backspace')
-  await expectRest(page, 'after a letter typed and taken away at the end of the sizes')
+  // The draft of two lines does not fit the one line that the field shows at the smallest phone: its mark stands.
+  await expectRest(page, 'after a letter typed and taken away at the end of the sizes', true, true)
 })
 
 // KR-REQ-13.12, rule B: a keystroke between two widths of the edge changes nothing that breaks the rest. At each width of
@@ -1768,9 +1784,11 @@ test(`the keyboard closed and raised at each width of the edge leaves the compos
 // KR-REQ-13.12, rule B: a change of the text size on a standing draft at widths of the edge: the size is taken up from 90%
 // to 130% and down again, in steps of two percent, at three frame widths; at each size the page stands, the composer
 // rests and the field keeps its floor. A label that differs from the drawn count is not a failure here: after a change
-// of the text's size alone the fit does not run, and the count can stand stale until the next input (a named limit of
-// the first tester build); each such reading is printed under STALE-LABEL. At the end one letter is typed and taken away,
-// the settle is waited, and the label then says the count of lines that the field draws.
+// of the text's size ALONE the fit does not run, and the field's height, the mark's presence and its count can stand as
+// they were until the next input (a named limit of the first tester build: a draft that no longer fits can then be
+// scrolled inside the field with no mark; no loop, no page error, no control out of reach); each stale count is printed
+// under STALE-LABEL. At the end one letter is typed and taken away, the settle is waited, and the mark then stands with
+// the count of lines that the field draws.
 test(`a change of the text size on a standing draft at the edge leaves the composer at rest, on ${PHONES[1].label}`, async ({ page }) => {
   test.setTimeout(240_000)
   const phone = PHONES[1]
@@ -1793,7 +1811,7 @@ test(`a change of the text size on a standing draft at the edge leaves the compo
   // waited, and the label says the count of lines that the field draws.
   await field.press('x')
   await field.press('Backspace')
-  const last = await expectRest(page, 'after a letter typed and taken away at the end of the sizes')
+  const last = await expectRest(page, 'after a letter typed and taken away at the end of the sizes', true, true)
   expect(last.label, 'the mark stands on the long draft after the letter').not.toBeNull()
 })
 
