@@ -28,7 +28,7 @@ import {
 } from 'react'
 
 import { CommitButton, Sheet } from '../../components/ui'
-import { useLongPress } from './long-press'
+import { madeBy, useLongPress } from './long-press'
 import { CLICK_WAIT_MS, SETTLE_MS } from './settle'
 
 /** One action of the composer, as the caller decides it. */
@@ -312,17 +312,21 @@ export function SendControl({
     }
   }, [finish])
 
-  const commit = () => {
+  const commit = (event: ReactMouseEvent<HTMLElement>) => {
     onPress()
     const held = pressed.read()
     pressed.write(null)
-    // The first click after a long press belongs to the press, which opened the sheet or was cancelled.
-    if (press.swallowClick()) return
-    // A press that began in an earlier mount (a session shown under the finger) is no press of this one.
-    if (held !== null && held.mount !== mount) return
-    // A click is the end of a recorded press only where the record says that its press has just ended; any
-    // other click begins when it comes. How the click was made (its `detail`) decides nothing.
-    const counted = held !== null && held.ended ? held : null
+    // The first click that a long press makes belongs to the press, which opened the sheet or was cancelled.
+    if (press.swallowClick(event.nativeEvent)) return
+    // A click is the click of a recorded press only where the record says that its press has ended on this
+    // control (the record still stands: no pointer or key has begun since, and the click wait has not passed) and
+    // the click is that press's own: the same pointer where the engine names one. Every other click is a person's
+    // own activation and begins when it comes. How the click was made (its `detail`) decides nothing.
+    const counted =
+      held !== null && held.ended && (held.by === 'key' || madeBy(event.nativeEvent, held.pointer)) ? held : null
+    // The click of a press that began in an earlier mount (a session shown under the finger) commits nothing in
+    // this one, and says nothing: a press that never ended refused nothing here.
+    if (counted !== null && counted.mount !== mount) return
     if (counted !== null && counted.role !== role) {
       onDropped(counted.role)
       return
