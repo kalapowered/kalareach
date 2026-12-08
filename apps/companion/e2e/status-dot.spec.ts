@@ -457,6 +457,10 @@ test.describe('the status dot', () => {
     await expect(topBar(page)).toContainText('Connected to this machine')
     await expect(topBar(page).locator('.status-dot')).toHaveAttribute('aria-hidden', 'true')
     await open(page, '/harness.html?surface=ios&tab=sessions', 390, 844, 1)
+    // In contact the phone's line says nothing and draws no dot; while offline its dot is hidden.
+    await expect(phoneLine(page).locator('.status-dot')).toHaveCount(0)
+    await setConnected(page, false, '')
+    await expect(phoneLine(page)).toContainText('Offline')
     await expect(phoneLine(page).locator('.status-dot')).toHaveAttribute('aria-hidden', 'true')
     await open(page, '/harness.html?surface=ios&tab=hosts', 390, 844, 1)
     await setHosts(page)
