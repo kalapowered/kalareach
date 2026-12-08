@@ -1141,26 +1141,39 @@ test('a press on a row of a list while the end room is on its way out lands on t
     )
     .toBe(true)
   // A Review control that lies in the list above the message, under the finger.
-  const point = await page.evaluate(() => {
+  const found = await page.evaluate(() => {
     const toast = document.querySelector('.m-shell > .toast')
     const main = document.querySelector('.m-main')
     if (main === null) throw new Error('the place is not drawn')
     const top = toast?.getBoundingClientRect().top ?? main.getBoundingClientRect().bottom
     const head = main.getBoundingClientRect().top
+    // What the search read, for a failure to print: each control's box, the list's head, the message's top and
+    // the list's scroll position.
+    const seen: string[] = []
     // The part of a control that the list shows above the message: its middle is where the finger goes.
     for (const control of Array.from(main.querySelectorAll<HTMLElement>('[data-review]'))) {
       const box = control.getBoundingClientRect()
       const from = Math.max(box.top, head)
       const to = Math.min(box.bottom, top)
-      if (to - from < 16) continue
       const x = box.left + box.width / 2
       const y = (from + to) / 2
-      const hit = document.elementFromPoint(x, y)
-      if (hit !== null && control.contains(hit)) return { x, y }
+      const hit = to - from < 16 ? null : document.elementFromPoint(x, y)
+      seen.push(`${box.top.toFixed(1)} to ${box.bottom.toFixed(1)}${to - from < 16 ? ' (under 16 px shows)' : hit === null || !control.contains(hit) ? ' (a hit test misses it)' : ''}`)
+      if (to - from >= 16 && hit !== null && control.contains(hit)) return { point: { x, y }, seen }
     }
-    return null
+    return {
+      point: null,
+      seen: [
+        `list head ${head.toFixed(1)}`,
+        `message top ${top.toFixed(1)}${toast === null ? ' (no message drawn)' : ''}`,
+        `scrolled ${main.scrollTop.toFixed(1)} of ${(main.scrollHeight - main.clientHeight).toFixed(1)}`,
+        `animations ${String(main.getAnimations().length)}`,
+        `controls: ${seen.join('; ')}`
+      ]
+    }
   })
-  if (point === null) throw new Error('no Review control shows in the list above the message')
+  const point = found.point
+  if (point === null) throw new Error(`no Review control shows in the list above the message: ${found.seen.join(', ')}`)
   await page.mouse.click(point.x, point.y)
   await settle(page)
   const started = await page.evaluate(
