@@ -1744,10 +1744,32 @@ async function wordsOf(page: Page): Promise<Words> {
     ).flatMap((control) => {
       if (words.contains(control)) return []
       const box = control.getBoundingClientRect()
-      const left = Math.max(box.left, at.left)
-      const right = Math.min(box.right, at.right)
-      const upper = Math.max(box.top, at.top, 0)
-      const lower = Math.min(box.bottom, at.bottom, height)
+      // What a person can see of the control: its box inside every box that clips what it holds (a scroll box, or
+      // one that hides its overflow). A control scrolled out of such a box is not under the words for a person.
+      let seenLeft = box.left
+      let seenRight = box.right
+      let seenTop = box.top
+      let seenBottom = box.bottom
+      // A fixed box is clipped by none of them, and an absolute one only by the boxes from its containing block up.
+      let passing = false
+      for (let held: Element = control; held.parentElement !== null; held = held.parentElement) {
+        const where = getComputedStyle(held).position
+        if (where === 'fixed') break
+        if (where === 'absolute') passing = true
+        const holder = held.parentElement
+        const holds = getComputedStyle(holder)
+        if (passing && holds.position !== 'static') passing = false
+        if (passing || (holds.overflowX === 'visible' && holds.overflowY === 'visible')) continue
+        const clip = holder.getBoundingClientRect()
+        seenLeft = Math.max(seenLeft, clip.left)
+        seenRight = Math.min(seenRight, clip.right)
+        seenTop = Math.max(seenTop, clip.top)
+        seenBottom = Math.min(seenBottom, clip.bottom)
+      }
+      const left = Math.max(seenLeft, at.left)
+      const right = Math.min(seenRight, at.right)
+      const upper = Math.max(seenTop, at.top, 0)
+      const lower = Math.min(seenBottom, at.bottom, height)
       if (box.width < 2 || box.height < 2 || right - left < 2 || lower - upper < 2) return []
       const found = document.elementFromPoint((left + right) / 2, (upper + lower) / 2)
       const name = control.getAttribute('aria-label') ?? control.textContent?.trim().slice(0, 40) ?? control.tagName
