@@ -67,6 +67,11 @@ code 8, because the host already offers an invitation. The words say that an ear
 left it open, that it ends by itself within five minutes, and that `kr pair cancel <invitation>`
 ends it now, for a person who has its identifier from that run.
 
+The terminal is opened before the lock is taken and before the first invitation is issued, on a host
+with an owner as on one without. No case opens it on a host with an owner where it cannot be opened.
+The host is given 300 seconds to answer a withdrawal. That bound has no case of its own; the wrapper
+that holds it has cases.
+
 Only one guided run works in an environment at a time. A second run refuses before it asks
 anything, names the invitation of the first run, and says that the pairing is finished there or
 ended with `kr pair cancel <invitation>`.
