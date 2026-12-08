@@ -181,9 +181,10 @@
   padding-inline: calc(var(--safe-left) + var(--gap-4)) calc(var(--safe-right) + var(--gap-4));
   /* While a passing message lies over the page it says how high it is (`--toast-room`), and the
      content keeps that much room under its end: a control at the end of it can always be scrolled
-     clear of the message. */
+     clear of the message. Scrolling a control into view, as the focus does, rests it above the
+     message too. */
   padding-block: var(--gap-4) calc(var(--gap-5) + var(--toast-room, 0px));
-  scroll-padding-block-end: var(--gap-6);
+  scroll-padding-block-end: calc(var(--gap-6) + var(--toast-room, 0px));
 }
 
 .m-main:focus-visible {
