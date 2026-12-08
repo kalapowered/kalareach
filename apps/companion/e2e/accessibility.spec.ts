@@ -3340,14 +3340,21 @@ test.describe('the words of a link', () => {
     await pressPage(page, 'ios', { only: [PLAIN, PLAIN, WORDS_MESSAGES.image, PLAIN, PLAIN] })
     await putImage(page, WORDS_IMAGE, 'a picture', false)
     const lines = await textLinesOf(page, WORDS_IMAGE)
-    const image = await page.evaluate(() => {
-      const rect = document.querySelector('.m-node .md-link[title="https://example.org/words-image"] img')?.getBoundingClientRect()
-      return rect ? ([rect.left, rect.top, rect.right, rect.bottom] as const) : null
-    })
+    const imageBox = () =>
+      page.evaluate(() => {
+        const rect = document.querySelector('.m-node .md-link[title="https://example.org/words-image"] img')?.getBoundingClientRect()
+        return rect ? ([rect.left, rect.top, rect.right, rect.bottom] as const) : null
+      })
+    const image = await imageBox()
     expect(image, 'the image’s border box').not.toBeNull()
     expect(lines[lines.length - 1], 'the last of the label’s words').toEqual(image)
-    expectSameRects(await recordedWords(page, WORDS_IMAGE), await textLinesOf(page, WORDS_IMAGE), 'the rectangles of the words the record lists')
-    const middle = lines[lines.length - 1]
+    // The record's strip takes room from the pane the first time it is opened, and the label moves with the pane: the words are read
+    // again once the strip stands, and the tap goes to where the image lies then, not where it lay before.
+    const listed = await recordedWords(page, WORDS_IMAGE)
+    const steady = await textLinesOf(page, WORDS_IMAGE)
+    expectSameRects(listed, steady, 'the rectangles of the words the record lists')
+    expect(steady[steady.length - 1], 'the last of the label’s words with the strip standing').toEqual(await imageBox())
+    const middle = steady[steady.length - 1]
     if (middle === undefined) throw new Error('the label has no image')
     const made = await tapAndRead(page, (middle[0] + middle[2]) / 2, (middle[1] + middle[3]) / 2)
     expect(made.opened, 'links opened by a tap on the image').toEqual([WORDS_IMAGE])
