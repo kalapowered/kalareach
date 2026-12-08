@@ -3750,7 +3750,7 @@ export function failureWords(value: unknown): string {
   const own = failure !== null ? failure.message : value instanceof Error ? value.message : ''
   const codeFirst = failure === null ? '' : `${failure.code}: `
   const words = codeFirst !== '' && own.startsWith(codeFirst) ? own.slice(codeFirst.length) : own
-  return words.trim().length > 0 ? words : 'Something went wrong.'
+  return words.trim().length > 0 ? words : 'That did not work. Try again.'
 }
 
 /** The protocol code of a failure, or null when it did not carry one. */

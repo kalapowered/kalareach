@@ -211,7 +211,7 @@ describe("the phone's session view keeps each read to its own session", () => {
     )
 
     expect(await screen.findByText('This conversation could not be read')).toBeInTheDocument()
-    expect(screen.getByText('Something went wrong.')).toBeInTheDocument()
+    expect(screen.getByText('That did not work. Try again.')).toBeInTheDocument()
     expect(screen.queryByText('Nothing in this conversation yet.')).toBeNull()
   })
 

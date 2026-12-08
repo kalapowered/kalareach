@@ -202,7 +202,7 @@ describe('the conversation reads the agent from its worker (KR-REQ-13.02, 11.03)
 
     const refusal = await screen.findByTestId('conversation-unread')
     expect(refusal.textContent).toContain('This conversation could not be read')
-    expect(refusal.textContent).toContain('Something went wrong.')
+    expect(refusal.textContent).toContain('That did not work. Try again.')
   })
 
   it('reads again once the host is back, and the refusal goes', async () => {
