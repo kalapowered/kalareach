@@ -46,9 +46,9 @@
 # The build number is recorded only for a build that passed every check. A failed one leaves its
 # files, and a failed check leaves a `store-build.json` whose `holds` is false: none of it is to be
 # uploaded. The receipt holds the highest number whose build passed every step of this script.
-# Nothing is uploaded by this script. A build is a heavy step:
+# Nothing is uploaded by this script. A build is a heavy step, which needs one build slot:
 #
-#   bash lead-scripts/with-slot.sh <label> scripts/store-ios.sh
+#   scripts/store-ios.sh
 #
 # Exit codes: 0 every check passed, 2 bad usage, a missing input or a failed check.
 set -uo pipefail

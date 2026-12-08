@@ -12,9 +12,9 @@
 # Firebase project and is not kept in this repository. The build here is given a throwaway one
 # made for the run, with placeholder values, which the check does not read and nothing sends
 # anywhere: no simulator starts and nothing is signed or uploaded. Because the build runs
-# `xcodebuild` and compiles the Rust archive, run it inside a build slot on this Mac:
+# `xcodebuild` and compiles the Rust archive, run it where one build slot is held on this Mac:
 #
-#   bash lead-scripts/with-slot.sh <label> scripts/ios-privacy-manifest.sh
+#   scripts/ios-privacy-manifest.sh
 #
 # Exit codes: 0 the manifests hold, 1 a manifest does not hold, 2 the build failed or the check
 # could not run.

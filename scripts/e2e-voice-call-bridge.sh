@@ -16,11 +16,8 @@
 # nowhere, so the connection is described and applied and never carries media. What this proves is
 # the bridge (commands, news, refusals and the end), not a provider and not audio.
 #
-# A simulator, an emulator or a VM only inside the Mac's device lease, and a build inside a build
-# slot:
-#
-#   bash lead-scripts/with-slot.sh <label> bash lead-scripts/with-device.sh <label> \
-#     scripts/e2e-voice-call-bridge.sh ios
+# It needs one build slot for the build and the Mac's single device lease for the simulator, the
+# emulator or the VM. Run it only where both are held.
 #
 # Usage:
 #   scripts/e2e-voice-call-bridge.sh ios

@@ -24,15 +24,14 @@
 #
 # The second form installs the bundle's universal package, signed with the same key, on the
 # KalaReach emulator, starts it, records what the platform says about its page size and its app
-# links, and then runs the release TLS check on it. It starts an emulator, so it runs inside the
-# device lease:
+# links, and then runs the release TLS check on it. It starts an emulator, so it needs the Mac's
+# single device lease as well as one build slot:
 #
-#   bash lead-scripts/with-slot.sh <label> bash lead-scripts/with-device.sh <label> \
-#     scripts/store-android.sh --device <directory>
+#   scripts/store-android.sh --device <directory>
 #
-# and the first form is a heavy build:
+# and the first form is a heavy build, which needs one build slot:
 #
-#   bash lead-scripts/with-slot.sh <label> scripts/store-android.sh
+#   scripts/store-android.sh
 #
 # Exit codes: 0 every check passed, 2 bad usage, a missing input or a failed check, 3 no device.
 set -uo pipefail

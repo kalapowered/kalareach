@@ -31,10 +31,8 @@
 # `phone-value.txt`. The application is a build made as `scripts/e2e-pairing-device.sh` makes its own (its
 # `run_ios` and `run_android`), named by KR_ISSUER_IOS_APP or KR_ISSUER_ANDROID_APK.
 #
-# A simulator or an emulator only inside the Mac's device lease, and the host builds inside a build slot:
-#
-#   bash lead-scripts/with-slot.sh <label> bash lead-scripts/with-device.sh <label> \
-#     scripts/e2e-pairing-issuer-device.sh ios
+# It needs one build slot for the host builds and the Mac's single device lease for the simulator or
+# the emulator. Run it only where both are held.
 #
 # Usage:
 #   KR_ISSUER_IOS_APP=<KalaReach.app> scripts/e2e-pairing-issuer-device.sh ios

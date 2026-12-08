@@ -126,11 +126,8 @@
 # keep the class. The variable is 1 or not set (the debug build is then not minified); any other
 # value stops the run.
 #
-# A simulator or an emulator only inside the Mac's device lease, and the builds inside a build
-# slot:
-#
-#   bash lead-scripts/with-slot.sh <label> bash lead-scripts/with-device.sh <label> \
-#     scripts/e2e-voice-call-device.sh ios
+# It needs one build slot for the builds and the Mac's single device lease for the simulator or the
+# emulator. Run it only where both are held.
 #
 # Usage:
 #   scripts/e2e-voice-call-device.sh ios [native-failure|outage]

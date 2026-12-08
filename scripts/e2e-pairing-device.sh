@@ -52,10 +52,8 @@
 #                          as the phone is: the inbox before the bound, empty, and after it who the host
 #                          is, the opening of the connection and the inbox read, each refused
 #
-# A simulator or an emulator only inside the Mac's device lease, and the builds inside a build slot:
-#
-#   bash lead-scripts/with-slot.sh <label> bash lead-scripts/with-device.sh <label> \
-#     scripts/e2e-pairing-device.sh ios
+# It needs one build slot for the builds and the Mac's single device lease for the simulator or the
+# emulator. Run it only where both are held.
 #
 # Usage:
 #   scripts/e2e-pairing-device.sh ios
