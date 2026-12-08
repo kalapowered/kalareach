@@ -152,6 +152,13 @@ beside the unit can change what a stop ends and what an enable links; `kr` write
 its own unit file. The boot choice is for Linux alone: macOS starts the host at login through the
 login item, and Windows refuses the choice.
 
+A unit that an earlier release wrote, and that nobody has changed since, lacks the
+`KillMode=process` line; this release still starts the daemon from it and writes nothing at a start.
+When that daemon stops (a stop, a restart, an update or a crash), its sessions end with it, so
+`kr host restart` refuses before it stops anything, and `kr doctor` and `kr host startup` say so.
+`kr host startup --set service` writes this release's unit, and writes again any other unchanged
+unit that this release would write differently.
+
 ### Who can change what the login item starts
 
 `kr host login-item install` makes the same check as the units before it writes the launch agent
