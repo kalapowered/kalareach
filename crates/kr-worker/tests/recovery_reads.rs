@@ -943,13 +943,14 @@ async fn kr_req_19_08_the_agent_instances_are_the_snapshots_two_members_under_th
     );
 }
 
-/// `agent.conversation` says whether the session has a conversation that the host serves. The
-/// worker keeps no mark of a qualified connector's service yet, so a session with no agent and a
-/// session whose agent runs in a terminal alone are both `absent`, for the local owner and for a
+/// `agent.conversation` says whether the session has a conversation that the host serves. No
+/// qualified connector that routes the agent's words is bound here, so a session with no agent and
+/// a session whose agent runs in a terminal alone are both `absent`, for the local owner and for a
 /// device that reaches back to a bound. The read is held to the session and the scope of
 /// `agent.instances` and refuses as that read refuses: a session this endpoint does not serve and
 /// a caller that arrives with no scope get the refusals of the agents' read, so a refusal says
-/// nothing about whether the session or an agent exists.
+/// nothing about whether the session or an agent exists, and a refused read leaves the agents'
+/// read of the same device answered.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_conversation_service_is_absent_and_refuses_as_the_agents_read_does() {
     let host = host().await;
@@ -1035,6 +1036,18 @@ async fn the_conversation_service_is_absent_and_refuses_as_the_agents_read_does(
         ),
         "the same refusal as the agents' read"
     );
+    // The refusal of one read leaves the other read of a device within its scope answered.
+    let still_answered = forwarded(
+        &mut daemon,
+        Some(reaching_back_to(3_000)),
+        Method::AgentInstances,
+        &instances_params,
+    )
+    .await
+    .expect("the agents' read is answered after the conversation read was refused");
+    still_answered
+        .to_typed::<AgentInstancesResult>()
+        .expect("the answer is the agents' read's own");
 
     // A session this endpoint does not serve is refused as the agents' read refuses it.
     let elsewhere = SessionId::new(kr_ipc::new_uuid());
