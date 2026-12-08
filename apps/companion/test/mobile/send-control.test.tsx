@@ -3,13 +3,13 @@
  * opens, and what holds while a pick is under way.
  */
 
-import { type ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { AttachControl } from '../../src/mobile/session/AttachControl'
 import { LONG_PRESS_MS } from '../../src/mobile/session/long-press'
-import { SendControl, type SendAction } from '../../src/mobile/session/SendControl'
+import { SendControl, createPressRecord, type SendAction } from '../../src/mobile/session/SendControl'
 import { SETTLE_MS } from '../../src/mobile/session/settle'
 
 afterEach(() => {
@@ -44,6 +44,7 @@ function Harness({
   /** The field's own mark across drawings, where a case reads what the control does with it. */
   readonly mark?: { current: boolean }
 }): ReactNode {
+  const [pressed] = useState(createPressRecord)
   return (
     <SendControl
       sendId="send"
@@ -60,6 +61,7 @@ function Harness({
       leaveField={() => calls.left.push('left')}
       onPress={() => undefined}
       typedRef={mark ?? { current: typing }}
+      pressed={pressed}
       focusWhenGone={() => null}
     />
   )

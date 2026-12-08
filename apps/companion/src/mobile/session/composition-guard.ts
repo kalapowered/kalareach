@@ -23,15 +23,29 @@ interface Shown {
   readonly without: string
 }
 
-/** Records the field's value at a press, and puts it back if the focus leaving dropped the marked text. */
+/**
+ * Records the field's value at a press, and puts it back if the focus leaving dropped the marked text.
+ * What it recorded belongs to `scope` (the session that shows the field): when the scope changes, the
+ * record and the wait for the end of a composition are dropped, so a late check never writes one
+ * session's text into another session's draft.
+ */
 export function useCompositionGuard(
   field: RefObject<HTMLTextAreaElement | null>,
   restore: (text: string) => void,
-  present: boolean
+  present: boolean,
+  scope: string
 ): { readonly pressed: () => void } {
   const marked = useRef<string | null>(null)
   const shown = useRef<Shown | null>(null)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  useEffect(
+    () => () => {
+      shown.current = null
+      if (timer.current !== null) clearTimeout(timer.current)
+      timer.current = null
+    },
+    [scope]
+  )
   // What the end of a composition, or the wait for one, does: kept in a ref so that the listeners and
   // the timer always run the latest.
   const check = useRef<() => void>(() => undefined)
