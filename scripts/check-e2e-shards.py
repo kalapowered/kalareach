@@ -69,6 +69,8 @@ def walk(suite, titles, found, top):
             if status not in STATUS:
                 raise Unreadable(f"holds the outcome {status!r}, which Playwright does not report")
             key = (test["projectName"], spec["file"], tuple(here + [spec["title"]]))
+            if not all(isinstance(part, str) for part in (key[0], key[1], *key[2])):
+                raise Unreadable("is not Playwright's JSON report: a project, a file or a title is not text")
             found.append((key, status, test.get("expectedStatus")))
     for child in suite.get("suites") or []:
         walk(child, here, found, False)
@@ -376,6 +378,34 @@ def an_absent_or_unreadable_record_fails():
             )
 
 
+def a_record_whose_project_file_or_title_is_no_text_is_unreadable():
+    case = "a_record_whose_project_file_or_title_is_no_text_is_unreadable"
+
+    def first_spec(report_of):
+        return report_of["suites"][0]["suites"][0]["specs"][0]
+
+    spoiled = {
+        "a project that is not text": lambda report_of: first_spec(report_of)["tests"][0].update(projectName=7),
+        "a file that is not text": lambda report_of: first_spec(report_of).update(file=["first.spec.ts"]),
+        "a test title that is not text": lambda report_of: first_spec(report_of).update(title=5),
+        "a group title that is not text": lambda report_of: report_of["suites"][0]["suites"][0].update(title=None),
+    }
+    for kind, spoil in spoiled.items():
+        with tempfile.TemporaryDirectory() as directory:
+            held = divide(rows_of(), 4)
+            lay_division(directory, rows_of(), skip=(2,))
+            record = report(held[2])
+            spoil(record)
+            lay(directory, 2, 1, text=json.dumps(record))
+            status, out = run(directory)
+            expect(case, status == 1, f"a record with {kind} passed with {status}: {out}")
+            expect(
+                case,
+                "::error::shard 2/4: the record" in out and "is not Playwright's JSON report" in out,
+                f"a record with {kind} is not named as unreadable, with its shard: {out}",
+            )
+
+
 def a_shard_that_ran_no_case_fails():
     case = "a_shard_that_ran_no_case_fails"
     with tempfile.TemporaryDirectory() as directory:
@@ -445,7 +475,6 @@ def a_flaky_case_fails_the_check():
         status, out = run(directory)
         expect(case, status == 1, f"a record with a flaky case passed with {status}: {out}")
         expect(case, "::error::shard 2/4: 1 case(s) ended in a result other than the one before it" in out, f"the flaky case is not named: {out}")
-
 
 def an_interrupted_case_fails_the_check_and_a_skip_by_the_test_does_not():
     case = "an_interrupted_case_fails_the_check_and_a_skip_by_the_test_does_not"
@@ -526,6 +555,7 @@ CASES = {
         a_case_that_no_shard_ran_fails,
         a_case_that_two_shards_ran_fails,
         an_absent_or_unreadable_record_fails,
+        a_record_whose_project_file_or_title_is_no_text_is_unreadable,
         a_shard_that_ran_no_case_fails,
         a_case_the_whole_list_lacks_fails,
         a_shard_run_again_is_read_from_its_newest_attempt,
