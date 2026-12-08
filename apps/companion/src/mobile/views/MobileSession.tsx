@@ -148,7 +148,7 @@ import { AttachControl } from '../session/AttachControl'
 import { BannerStack } from '../session/BannerStack'
 import { useCompositionGuard } from '../session/composition-guard'
 import { fitField } from '../session/field-fit'
-import { SendControl, type SendAction } from '../session/SendControl'
+import { SendControl, createPressRecord, type SendAction } from '../session/SendControl'
 import { tapKey } from '../session/key-send'
 import { TerminalDock } from '../session/TerminalDock'
 import '../session/session.css'
@@ -317,6 +317,10 @@ export function MobileSession({
   // that shows the letter's change: Send taking Stop's place for it is the person's own act, and no press
   // waits for it (a draft that arrives from elsewhere does).
   const typedHere = useRef(false)
+  // The press under way on Send or Stop. ONE record for the screen, outside the keyed mounts of the two
+  // controls: a press that began in an earlier mount (another session shown under the finger) commits
+  // nothing in the present one.
+  const [sendPress] = useState(createPressRecord)
   const [fit, setFit] = useState<{ readonly lines: number } | null>(null)
   const sessionRef = useRef<HTMLDivElement | null>(null)
   // Where the focus goes as one of the composer's sheets closes when the control that opened it has
@@ -1464,7 +1468,7 @@ export function MobileSession({
   )
 
   // A press on a control that takes the focus from the field keeps what the field showed in the draft.
-  const guard = useCompositionGuard(fieldRef, typeInto, draftsStatus !== 'opening')
+  const guard = useCompositionGuard(fieldRef, typeInto, draftsStatus !== 'opening', sessionId)
 
   // The field grows with its text, to the style file's most lines while a keyboard is up (one line
   // where the room is low) and as far as its style allows otherwise; it scrolls to the line of its
@@ -2020,6 +2024,7 @@ export function MobileSession({
                   leaveField={leaveField}
                   onPress={guard.pressed}
                   typedRef={typedHere}
+                  pressed={sendPress}
                   focusWhenGone={focusAfterSheet}
                 />
                 </div>
