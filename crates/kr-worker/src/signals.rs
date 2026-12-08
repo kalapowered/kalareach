@@ -224,9 +224,10 @@ pub struct Arrival<'a> {
     pub terminal: bool,
 }
 
-/// One row to queue, and whether the queue may shed it when it is full. The rows that start a wait,
-/// that attend it and that start a turn may be shed; the rows that end a wait, a turn or a record
-/// never are.
+/// One row to queue, and whether the queue may shed it when it is full. The rows that start a wait
+/// and that start a turn may be shed; the rows that end a wait, a turn or a record, and the row that
+/// says the person is there, never are: a wait that is marked attended in the record has no other
+/// row that says so, and the phone would be told of it again.
 #[derive(Debug)]
 struct Row {
     notice: AgentSignalNotice,
@@ -279,7 +280,7 @@ fn announce(key: &RecordKey, record: &mut Record, now: u64, force: bool, rows: &
             record.product,
             AgentSignalChange::Attended,
             Facts::default(),
-            true,
+            false,
         ));
     }
 }
@@ -489,7 +490,7 @@ impl Table {
                         record.product,
                         AgentSignalChange::Attended,
                         Facts::default(),
-                        true,
+                        false,
                     ));
                 }
             }
@@ -1532,6 +1533,45 @@ mod tests {
             [AgentSignalChange::Attended],
             "a wait that begins later is not attended by input that came before it"
         );
+    }
+
+    /// The row that says the person is there is never shed: the record has marked the wait attended
+    /// and nothing repairs a row that was dropped, so the phone would still be told of that wait. A
+    /// queue that holds as many rows as it may still takes it.
+    #[test]
+    fn a_full_queue_still_takes_the_row_that_says_the_wait_is_attended() {
+        let rig = Rig::new();
+        let _ = rig.apply(AT, 1, AgentSignalState::Working, None);
+        let _ = rig.apply(AT + 1, 1, AgentSignalState::Blocked, Some(7));
+        // The journal's store is full, so the queue holds every row nobody took.
+        for _ in 0..crate::notices::CAPACITY {
+            rig.notices.push(
+                SessionEventNotice::AgentSignal(AgentSignalNotice {
+                    process: process(7),
+                    source: digest(9),
+                    change: AgentSignalChange::Working,
+                    product: Nullable(None),
+                    terminal: false,
+                    typed: false,
+                }),
+                None,
+            );
+        }
+        rig.agents.local_input();
+        let mut changes = Vec::new();
+        for _ in 0..=crate::notices::CAPACITY + 1 {
+            let Some((SessionEventNotice::AgentSignal(notice), _)) = rig.notices.front() else {
+                break;
+            };
+            changes.push(notice.change);
+            rig.notices.taken();
+        }
+        assert_eq!(
+            changes.len(),
+            crate::notices::CAPACITY + 1,
+            "the attended row joined the rows that were queued"
+        );
+        assert_eq!(changes.last(), Some(&AgentSignalChange::Attended));
     }
 
     #[test]

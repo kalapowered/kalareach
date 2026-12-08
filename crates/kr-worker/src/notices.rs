@@ -34,7 +34,8 @@ pub struct SessionNotices {
 
 /// How many notices the queue holds before it sheds the notices that may be shed. A journal that
 /// takes nothing, such as one whose store is full, leaves the queue growing; the rows that start a
-/// wait, attend it or start a turn are the ones given up, and the rows that end one are not.
+/// wait or start a turn are the ones given up, and the rows that end one, and the row that says the
+/// person attended a wait, are not.
 pub const CAPACITY: usize = 256;
 
 impl SessionNotices {
