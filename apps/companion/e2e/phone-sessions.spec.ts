@@ -1,7 +1,8 @@
 /**
  * The phone's sessions place and computers place at the size of an ordinary phone, light and dark:
  * a session row says its title, one status and its number and folder; a computer card says its
- * state in plain words and keeps Forget behind its details, where nothing is removed by one press.
+ * state in plain words and keeps Forget behind its details, where nothing is removed by one press;
+ * a session opened from the list shows its terminal first, where no conversation is read from its agent.
  * Every screenshot goes under the test artefact directory, named for the screen, the scheme and the
  * engine.
  */
@@ -102,6 +103,41 @@ for (const scheme of ['light', 'dark'] as const) {
     await page.getByTestId('keep-host').click()
     await expect(page.getByTestId('forget-host-ask')).toHaveCount(0)
     expect(await page.evaluate(() => window.krTestHost?.forgottenHosts.length)).toBe(0)
+  })
+
+  test(`opens a session of the list on its terminal when no conversation is read from its agent, at 390 by 844, ${scheme}`, async ({
+    page
+  }) => {
+    await page.emulateMedia({ colorScheme: scheme })
+    await page.setViewportSize({ width: 390, height: 844 })
+    await openPlace(page, 'attention')
+    // A session in which the host's own signals say that an agent works, and to which no agent is bound.
+    const working = await page.evaluate(() => {
+      const added = window.krTestHost?.addWorkingSession() ?? ''
+      // The page is shown again: what the shell reads of the sessions is read now, not on its next turn.
+      document.dispatchEvent(new Event('visibilitychange'))
+      return added
+    })
+    expect(working).not.toBe('')
+    await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: /^Sessions/ }).click()
+    const row = page.locator(`.pl-row[data-session="${working}"]`)
+    await expect(row.getByTestId('status-pill')).toHaveText('Working')
+
+    await row.click()
+    await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'terminal')
+    await expect(page.getByRole('tab', { name: 'Terminal' })).toHaveAttribute('aria-selected', 'true')
+    await expect(page.getByTestId('mobile-terminal-line').first()).toBeVisible()
+    await page.screenshot({ path: shot('session-opened', scheme) })
+
+    // The pane stays where it opened. The conversation is one tap away and says why nothing is sent.
+    await page.getByRole('tab', { name: 'Conversation' }).click()
+    await expect(
+      page.getByText('The phone does not show this agent’s conversation. Open the Terminal tab to see it and answer.')
+    ).toBeVisible()
+    await expect(
+      page.getByText('Messages from the phone do not reach this agent. Use the Terminal tab.')
+    ).toBeVisible()
+    await page.screenshot({ path: shot('session-conversation', scheme) })
   })
 }
 

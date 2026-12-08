@@ -187,6 +187,33 @@ describe('what the composer offers (KR-REQ-13.12, 11.03)', () => {
     expect(unread.submit).toEqual({ offered: false, reason: 'Reading this session’s agent…' })
   })
 
+  it('says that the phone does not reach an agent the host knows from its signals, and offers nothing', () => {
+    const signalled = composerOffers({
+      known: true,
+      instance: null,
+      binding: null,
+      capabilities: capabilities(),
+      rights: EVERY_RIGHT,
+      signalled: true
+    })
+    for (const offer of Object.values(signalled)) {
+      expect(offer).toEqual({
+        offered: false,
+        reason: 'Messages from the phone do not reach this agent. Use the Terminal tab.'
+      })
+    }
+    // A binding that stands is judged as before, whatever the signals say.
+    const bound = composerOffers({
+      known: true,
+      instance: null,
+      binding: binding(),
+      capabilities: capabilities(),
+      rights: EVERY_RIGHT,
+      signalled: true
+    })
+    expect(bound.submit.reason).not.toBe('Messages from the phone do not reach this agent. Use the Terminal tab.')
+  })
+
   it('offers nothing while the binding is unverified, in the host’s words where it gave any', () => {
     const suspended = composerOffers({
       known: true,
