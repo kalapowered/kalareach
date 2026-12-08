@@ -535,6 +535,20 @@
   text-align: start;
 }
 
+/* The host's statement is the control that opens the tray: the line cuts a long sentence, and the tray holds all of it. */
+.ms-thin-opener {
+  inline-size: 100%;
+  min-block-size: var(--target);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: var(--target);
+  text-align: start;
+}
+
+.ms-thin-opener:focus-visible,
 .ms-thin-link:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;

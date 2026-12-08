@@ -1866,6 +1866,16 @@ test.describe('how the host presents a raw view', () => {
       await expect(page.getByTestId('terminal-presentation')).toHaveText(
         "This view is shown a viewport because its client declared no terminal profile, so what the session's output would do on its terminal is not known."
       )
+      // What a person sees as well as what the page holds: the statement is drawn inside the phone's width, and the
+      // control that it is names the reason and what a press on it does.
+      const statementBox = await page.getByTestId('terminal-presentation').boundingBox()
+      expect(statementBox === null ? null : [statementBox.x >= 0, statementBox.x + statementBox.width <= 320]).toEqual([
+        true,
+        true
+      ])
+      await expect(
+        page.getByRole('button', { name: /^This view is shown a viewport because .* Show all of it\.$/ })
+      ).toHaveCount(1)
       await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
       await page.screenshot({
         path: shotFor(`terminal-presentation-08.02-phone-320-${theme}`),
@@ -1901,6 +1911,57 @@ test.describe('how the host presents a raw view', () => {
         path: shotFor(`terminal-08.02-phone-390-${theme}`),
         fullPage: true
       })
+    })
+  }
+
+  // KR-REQ-08.02: the host's reason for a viewport is read by a sighted person. The thin line is one line and cuts a
+  // sentence of up to 150 characters; the control that it is opens the tray with ONE press, and the tray holds the
+  // whole sentence, wrapped: no ellipsis rule applies to it and every line of its text lies inside the tray and the window.
+  for (const [width, height, size] of [
+    [320, 720, { label: 'the ordinary text', percent: '100%' }],
+    [320, 720, { label: 'the largest text', percent: '312%' }],
+    [390, 844, { label: 'the ordinary text', percent: '100%' }],
+    [390, 844, { label: 'the largest text', percent: '312%' }]
+  ] as const) {
+    test(`the tray holds the whole reason of a viewport, wrapped, at ${String(width)} px at ${size.label}`, async ({
+      page
+    }) => {
+      await withTextSize(page, size.percent)
+      await page.setViewportSize({ width, height })
+      await page.goto(`/harness.html?surface=ios&session=${SESSION_MAIN}`)
+      await page.evaluate(() => {
+        window.krTestHost?.presentTerminal('viewport', 'no_terminal_profile')
+      })
+      await page.getByRole('tab', { name: 'Terminal' }).click()
+      const sentence =
+        "This view is shown a viewport because its client declared no terminal profile, so what the session's output would do on its terminal is not known."
+      const opener = page.getByRole('button', { name: `${sentence} Show all of it.` })
+      expect(await opener.count(), 'the thin line holds one control that opens the tray, named by the reason').toBe(1)
+      await opener.scrollIntoViewIfNeeded()
+      await opener.click()
+      expect(await page.getByRole('button', { name: 'More keys and options' }).getAttribute('aria-expanded'), 'the tray after one press').toBe('true')
+      const whole = page.getByTestId('terminal-presentation-whole')
+      expect(await whole.count(), 'the sentence in the tray').toBe(1)
+      expect((await whole.textContent()) ?? '', 'the tray holds the whole sentence').toBe(sentence)
+      const held = await whole.evaluate((node) => {
+        const tray = node.closest('.ms-tray')
+        if (tray === null) throw new Error('the sentence is not inside the tray')
+        const cut: string[] = []
+        for (let around: Element | null = node; around !== null && around !== tray.parentElement; around = around.parentElement) {
+          const style = getComputedStyle(around)
+          if (style.textOverflow === 'ellipsis' || style.whiteSpace === 'nowrap') cut.push(around.tagName.toLowerCase())
+        }
+        const range = document.createRange()
+        range.selectNodeContents(node)
+        const lines = Array.from(range.getClientRects()).filter((box) => box.width > 0)
+        const box = tray.getBoundingClientRect()
+        const outside = lines.filter(
+          (line) => line.left < Math.max(0, box.left) - 0.5 || line.right > Math.min(window.innerWidth, box.right) + 0.5 || line.top < box.top - 0.5 || line.bottom > box.bottom + 0.5
+        ).length
+        return { cut, outside, lines: lines.length }
+      })
+      expect(held.cut, 'elements of the tray that cut or hold the sentence on one line').toEqual([])
+      expect(held.outside, `lines of the sentence outside the tray or the window (of ${String(held.lines)})`).toBe(0)
     })
   }
 
