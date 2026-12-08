@@ -851,19 +851,26 @@ mod tests {
 
     /// The check that a tester cut runs against the value it builds in: `KR_TESTER_POINTER_ADDRESS`
     /// set to a value that is not an `https` address makes a build that reads nothing and says
-    /// nothing, so the cut runs this case with the variable set to the value, in the build
-    /// environment that makes the cut (`cargo test -p kr-cli --lib the_address_this_build_holds`),
-    /// and it fails for a value that makes no place to read from. A build with no value has nothing
-    /// to check.
+    /// nothing, and so does a cut that leaves the variable out or spells it wrong. The cut sets
+    /// `KR_TESTER_POINTER_CUT` as well, in the build environment that makes it, and runs this case
+    /// (`cargo test -p kr-cli --lib the_address_this_build_holds`): with the switch set, the case
+    /// fails for an address that is absent or makes no place to read from. Without the switch the
+    /// case stands down with a notice.
     #[test]
     fn the_address_this_build_holds_makes_a_place_to_read_from() {
-        if let Some(address) = BUILT_IN_ADDRESS {
-            assert!(
-                Locations::new(address, ARCHIVE_BASE, false).is_some(),
-                "the address this build holds is not an https address that has a host and no user \
-                 information, query or fragment"
+        if option_env!("KR_TESTER_POINTER_CUT").is_none() && BUILT_IN_ADDRESS.is_none() {
+            println!(
+                "stood down the_address_this_build_holds_makes_a_place_to_read_from: this is not \
+                 a tester cut (KR_TESTER_POINTER_CUT is not set)"
             );
+            return;
         }
+        let address = BUILT_IN_ADDRESS.unwrap_or_default();
+        assert!(
+            Locations::new(address, ARCHIVE_BASE, false).is_some(),
+            "the address this build holds is absent, or is not an https address that has a host and \
+             no user information, query or fragment: {address:?}"
+        );
     }
 
     /// KR-REQ-26.09: a build that holds no address of the pointer has no place to read it from.
