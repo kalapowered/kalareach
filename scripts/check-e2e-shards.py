@@ -4,9 +4,10 @@
 The `companion-e2e` job of `.github/workflows/core-ci.yml` runs the companion's browser tests in
 four shards on each system (`playwright test --shard=<i>/4`), and each shard keeps Playwright's
 JSON report of its run, `companion-e2e-record.json`, in the artifact `<prefix><shard>-<attempt>`.
-Every case that the tests have must run in exactly one shard, once. This reads the report of
-`playwright test --list` with no shard (the whole list) and the newest record of each shard, and
-fails when
+Shard 1 also keeps the report of `playwright test --list` with no shard, the whole list of the
+system that it ran on, as `companion-e2e-whole.json` in the same artifact. Every case that the
+tests have must run in exactly one shard, once. This reads the whole list from the artifact of
+shard 1's newest attempt and the newest record of each shard, and fails when
 
   * a case of the whole list is in no record, or in fewer records than the list names it,
   * a case is in two records, or twice in one,
@@ -26,7 +27,7 @@ read, and one that cannot be read is not replaced by an older one. For each shar
 prints the counts of passed, failed, skipped and flaky cases, by the outcome that the report gives
 each case; a case that the test skips itself is a skipped case and counts for the case it is.
 
-  scripts/check-e2e-shards.py check --whole FILE --directory DIR --prefix PREFIX --shards N
+  scripts/check-e2e-shards.py check --directory DIR --prefix PREFIX --shards N
   scripts/check-e2e-shards.py self-test [CASE]
 
 Exit status: 0 when every case ran once, 1 when a fault is found, 2 for a usage fault.
@@ -48,6 +49,9 @@ from collections import Counter
 
 # The file that each shard's artifact holds: the workflow's reporter writes it there.
 RECORD = "companion-e2e-record.json"
+
+# The file that the artifact of shard 1 holds besides: the whole list of cases of the system.
+WHOLE = "companion-e2e-whole.json"
 
 # What Playwright's JSON report calls the outcome of a case, and the word this prints for it.
 STATUS = {"expected": "passed", "unexpected": "failed", "skipped": "skipped", "flaky": "flaky"}
@@ -139,6 +143,14 @@ def newest(directory, prefix, shard):
     return f"{prefix}{shard}-{chosen}"
 
 
+def whole_list(directory, prefix):
+    """The artifact of shard 1's newest attempt and the cases of the whole list that it holds."""
+    name = newest(directory, prefix, 1)
+    if name is None:
+        raise Unreadable(f"is absent: no artifact of shard 1 stands in {directory} under {prefix}1-<attempt>")
+    return name, cases_of(os.path.join(directory, name, WHOLE))
+
+
 def named(keys):
     """The first of some cases, one to a line: the project, the file and the titles."""
     lines = [f"  {project} | {file} | {' > '.join(titles)}" for project, file, titles in keys[:SHOWN]]
@@ -147,15 +159,17 @@ def named(keys):
     return lines
 
 
-def check(whole, directory, prefix, shards, say):
-    """Reads the whole list and the shards' records; returns the faults found."""
+def check(directory, prefix, shards, say):
+    """Reads the whole list that shard 1 kept and the shards' records; returns the faults found."""
     faults = []
     try:
-        listed = Counter(key for key, _, _ in cases_of(whole))
+        folder, listing = whole_list(directory, prefix)
+        listed = Counter(key for key, _, _ in listing)
     except Unreadable as error:
         listed = None
-        faults.append(f"the whole list {error}")
+        faults.append(f"the whole list of shard 1 {error}")
     else:
+        say(f"the whole list: {folder}/{WHOLE}: {len(listing)} cases")
         if not listed:
             faults.append("the whole list holds no case")
         doubled = sorted(key for key, times in listed.items() if times > 1)
@@ -212,7 +226,7 @@ def run_check(args):
     if args.shards < 1:
         print("check-e2e-shards: --shards is at least 1", file=sys.stderr)
         return 2
-    faults = check(args.whole, args.directory, args.prefix, args.shards, print)
+    faults = check(args.directory, args.prefix, args.shards, print)
     for fault in faults:
         print(f"::error::{fault}")
     if faults:
@@ -292,22 +306,25 @@ def divide(rows, shards):
     return {shard: rows[shard - 1 :: shards] for shard in range(1, shards + 1)}
 
 
-def run_over(directory, whole, shards=4):
-    """Runs the check over `directory` against the whole list in the file `whole`; returns its exit status and output."""
+def run_over(directory, shards=4):
+    """Runs the check over `directory`, which holds the records and the whole list; returns its exit status and output."""
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
-        status = main(
-            ["check", "--whole", whole, "--directory", directory, "--prefix", PREFIX, "--shards", str(shards)]
-        )
+        status = main(["check", "--directory", directory, "--prefix", PREFIX, "--shards", str(shards)])
     return status, out.getvalue()
 
 
+def lay_whole(directory, shard, attempt, listed=UNIVERSE, text=None):
+    """Writes the whole list into the artifact of one attempt of a shard: a list of `listed`, or `text` as it is."""
+    path = os.path.join(directory, f"{PREFIX}{shard}-{attempt}", WHOLE)
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(text if text is not None else json.dumps(report([(*case, "not-run") for case in listed])))
+
+
 def run(directory, shards=4, listed=UNIVERSE):
-    """Makes the whole list of `listed`, runs the check over `directory`, and returns its exit status and output."""
-    whole = os.path.join(directory, "whole.json")
-    with open(whole, "w", encoding="utf-8") as handle:
-        json.dump(report([(*case, "not-run") for case in listed]), handle)
-    return run_over(directory, whole, shards)
+    """Puts the whole list of `listed` into shard 1's first attempt, runs the check over `directory`, and returns its exit status and output."""
+    lay_whole(directory, 1, 1, listed)
+    return run_over(directory, shards)
 
 
 def lay_division(directory, rows, shards=4, skip=()):
@@ -328,6 +345,7 @@ def a_full_division_passes():
             f"the counts are not the division's: {out}",
         )
         expect(case, "shard 4/4" in out, f"the output does not name each shard: {out}")
+        expect(case, f"the whole list: {PREFIX}1-1/{WHOLE}: 12 cases" in out, f"the output does not name shard 1's list: {out}")
 
 
 def a_case_that_no_shard_ran_fails():
@@ -506,23 +524,68 @@ def an_interrupted_case_fails_the_check_and_a_skip_by_the_test_does_not():
 
 def an_absent_or_unreadable_whole_list_fails():
     case = "an_absent_or_unreadable_whole_list_fails"
+    # The whole list in shard 1's artifact in each state that it cannot be taken in, with the words
+    # that name the fault.
     broken = {
-        "absent": None,
-        "empty": "",
-        "truncated": '{"suites": [{"title": "first.spec.ts", "specs": [',
-        "another shape": '{"unrelated": 1}',
-        "a list of no case": json.dumps(report([])),
+        "absent from the artifact of shard 1": (None, "the whole list of shard 1 is absent"),
+        "empty": ("", "the whole list of shard 1 cannot be read"),
+        "truncated": (
+            '{"suites": [{"title": "first.spec.ts", "specs": [',
+            "the whole list of shard 1 cannot be read",
+        ),
+        "another shape": ('{"unrelated": 1}', "the whole list of shard 1 is not Playwright's JSON report"),
+        "a list of no case": (json.dumps(report([])), "the whole list holds no case"),
     }
-    for kind, text in broken.items():
+    for kind, (text, words) in broken.items():
         with tempfile.TemporaryDirectory() as directory:
             lay_division(directory, rows_of())
-            whole = os.path.join(directory, "whole.json")
             if text is not None:
-                with open(whole, "w", encoding="utf-8") as handle:
-                    handle.write(text)
-            status, out = run_over(directory, whole)
+                lay_whole(directory, 1, 1, text=text)
+            status, out = run_over(directory)
             expect(case, status == 1, f"four readable records passed with a whole list that is {kind}: {status}: {out}")
-            expect(case, "::error::the whole list" in out, f"a whole list that is {kind} is not named: {out}")
+            expect(case, f"::error::{words}" in out, f"a whole list that is {kind} is not named: {out}")
+    with tempfile.TemporaryDirectory() as directory:
+        lay_division(directory, rows_of(), skip=(1,))
+        status, out = run_over(directory)
+        expect(case, status == 1, f"three shards passed with no artifact of shard 1, which holds the whole list: {status}: {out}")
+        expect(case, "::error::the whole list of shard 1 is absent" in out, f"the missing list is not named: {out}")
+
+
+def a_whole_list_in_another_shard_alone_is_not_read():
+    case = "a_whole_list_in_another_shard_alone_is_not_read"
+    with tempfile.TemporaryDirectory() as directory:
+        lay_division(directory, rows_of())
+        for shard in (2, 3, 4):
+            lay_whole(directory, shard, 1)
+        status, out = run_over(directory)
+        expect(case, status == 1, f"whole lists in shards 2 to 4 stood for the list of shard 1: {status}: {out}")
+        expect(case, "::error::the whole list of shard 1 is absent" in out, f"the list that shard 1 lacks is not named: {out}")
+
+
+def the_whole_list_of_a_shard_run_again_is_read_from_its_newest_attempt():
+    case = "the_whole_list_of_a_shard_run_again_is_read_from_its_newest_attempt"
+    held = divide(rows_of(), 4)
+    # The first attempt of shard 1 made a list that lacks a case; the list of its second attempt is whole.
+    with tempfile.TemporaryDirectory() as directory:
+        lay(directory, 1, 1, held[1])
+        lay_whole(directory, 1, 1, UNIVERSE[1:])
+        lay(directory, 1, 2, held[1])
+        lay_whole(directory, 1, 2)
+        for shard in (2, 3, 4):
+            lay(directory, shard, 1, held[shard])
+        status, out = run_over(directory)
+        expect(case, status == 0, f"the whole list of the newest attempt was not the one read: {status}: {out}")
+        expect(case, f"the whole list: {PREFIX}1-2/{WHOLE}: 12 cases" in out, f"the newest attempt's list is not named: {out}")
+    # The second attempt kept no list: the whole list of the first attempt is not read in its place.
+    with tempfile.TemporaryDirectory() as directory:
+        lay(directory, 1, 1, held[1])
+        lay_whole(directory, 1, 1)
+        lay(directory, 1, 2, held[1])
+        for shard in (2, 3, 4):
+            lay(directory, shard, 1, held[shard])
+        status, out = run_over(directory)
+        expect(case, status == 1, f"an older attempt's list stood for the newest attempt's: {status}: {out}")
+        expect(case, "::error::the whole list of shard 1 is absent" in out, f"the newest attempt's missing list is not named: {out}")
 
 
 # Two cases whose titles read alike once they are joined with " > ": the group `a > b` with the test
@@ -572,6 +635,8 @@ CASES = {
         a_case_the_whole_list_lacks_fails,
         a_shard_run_again_is_read_from_its_newest_attempt,
         an_absent_or_unreadable_whole_list_fails,
+        a_whole_list_in_another_shard_alone_is_not_read,
+        the_whole_list_of_a_shard_run_again_is_read_from_its_newest_attempt,
         a_failed_case_fails_the_check,
         a_flaky_case_fails_the_check,
         an_interrupted_case_fails_the_check_and_a_skip_by_the_test_does_not,
@@ -606,7 +671,6 @@ def main(argv):
     parser = argparse.ArgumentParser(description="Holds the browser run's shards to the whole list.")
     commands = parser.add_subparsers(dest="command", required=True)
     checking = commands.add_parser("check", help="the shards' records against the whole list")
-    checking.add_argument("--whole", required=True, help="the JSON report of `playwright test --list`")
     checking.add_argument("--directory", required=True, help="where the shards' artifacts were downloaded")
     checking.add_argument("--prefix", required=True, help="the artifact name up to the shard's number")
     checking.add_argument("--shards", required=True, type=int, help="the number of shards")

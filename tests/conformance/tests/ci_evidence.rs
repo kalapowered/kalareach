@@ -1349,6 +1349,86 @@ fn the_check_of_the_browser_shards_runs_unless_the_run_is_cancelled_and_fails_wi
     );
 }
 
+/// KR-REQ-21.01, the browser tests in shards: the whole list of the cases of a system is made on
+/// that system, by shard 1 of it, before the browser run, and kept in the evidence that the check
+/// reads it from, as the file that the script names. The check job makes no list of its own and
+/// installs nothing that a list needs, so that the list it reads and the list the shards ran from
+/// can never differ unseen.
+#[test]
+fn the_whole_list_of_a_system_is_made_by_its_first_shard_and_read_by_the_check() {
+    const FILE: &str = "companion-e2e-whole.json";
+    let workflow = fs::read_to_string(repository().join(".github/workflows/core-ci.yml"))
+        .expect("the landing workflow");
+    let shards = job(&workflow, "companion-e2e");
+    let check = job(&workflow, "companion-e2e-check");
+    let making = steps_called(&shards, "Make the whole list of the browser tests");
+    assert_eq!(
+        making.len(),
+        1,
+        "the shard job has not one step that makes the whole list"
+    );
+    let making = &making[0];
+    assert!(
+        !is_disabled(making),
+        "the step that makes the whole list is disabled or lets its failure pass"
+    );
+    assert_eq!(
+        step_condition(making),
+        Some(compact("${{ matrix.shard == 1 }}")),
+        "the whole list is not made by shard 1 alone"
+    );
+    assert_eq!(
+        value_at(making, 8, "shell"),
+        None,
+        "the step that makes the whole list names a shell, which can drop its failure"
+    );
+    let export = format!("export PLAYWRIGHT_JSON_OUTPUT_FILE=\"$kr_artifacts/{FILE}\"");
+    let command: Vec<String> = [
+        ". scripts/lib/artifacts-dir.sh",
+        "kr_artifacts_dir",
+        export.as_str(),
+        "pnpm -C apps/companion exec playwright test --list --reporter=json",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    assert_eq!(
+        run_lines(making),
+        command,
+        "the step that makes the whole list does not write Playwright's list, with no shard, to the file {FILE} in the evidence directory"
+    );
+    for port in ["KR_E2E_HARNESS_PORT", "KR_E2E_DESKTOP_PORT"] {
+        assert!(
+            value_at(making, 10, port).is_some(),
+            "the step that makes the whole list sets no {port}, which the configuration reads"
+        );
+    }
+    let made = position_called(&shards, "Make the whole list of the browser tests")
+        .expect("the step that makes the whole list stands in the shard job");
+    let driven = position_of_tool(&shards, "pnpm -C apps/companion run e2e")
+        .expect("the shard job runs the browser tests");
+    assert!(
+        made < driven,
+        "the whole list is not made before the browser run"
+    );
+    // The file that the check reads is the one that the shard writes.
+    let script = fs::read_to_string(repository().join("scripts/check-e2e-shards.py"))
+        .expect("the shard check");
+    assert!(
+        script
+            .lines()
+            .any(|line| line == format!("WHOLE = \"{FILE}\"")),
+        "the check of the shards does not read the file {FILE} that shard 1 writes"
+    );
+    // The check job reads the list from the evidence and makes none.
+    for word in ["playwright", "--list", "--whole", "pnpm"] {
+        assert!(
+            !check.contains(word),
+            "the check of the shards makes or takes a whole list of its own: it names {word}"
+        );
+    }
+}
+
 /// The inputs of a step: its `with:` block, without the blank line that ends the step.
 fn inputs_of(step: &str) -> Option<&str> {
     step.split_once("\n        with:\n")

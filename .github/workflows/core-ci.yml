@@ -4477,6 +4477,23 @@ jobs:
       - name: Install the browsers the end-to-end run drives
         run: pnpm -C apps/companion exec playwright install chromium webkit
 
+      # Shard 1 of each system keeps, beside its record, the whole list of the browser tests as
+      # this system makes it: every case of the configuration's two projects, with no shard. The
+      # job after this one holds the shards of the system to that list. It is made before the
+      # browser run, so that a run that fails or is stopped leaves the list in the evidence. A list
+      # runs no case and serves nothing, but the configuration reads the two ports of the servers
+      # that a run starts, and any value stands for them here.
+      - name: Make the whole list of the browser tests
+        if: ${{ matrix.shard == 1 }}
+        env:
+          KR_E2E_HARNESS_PORT: "1"
+          KR_E2E_DESKTOP_PORT: "1"
+        run: |
+          . scripts/lib/artifacts-dir.sh
+          kr_artifacts_dir
+          export PLAYWRIGHT_JSON_OUTPUT_FILE="$kr_artifacts/companion-e2e-whole.json"
+          pnpm -C apps/companion exec playwright test --list --reporter=json
+
       # The run is the package's own (`e2e`: it builds both bundles, serves each and runs
       # Playwright), given its shard, and a reporter beside the two that the configuration names:
       # the JSON report is this shard's record of the cases it ran with the outcome of each, which
@@ -4549,10 +4566,10 @@ jobs:
         run: bash scripts/disk-report.sh end "what the disk has left"
 
   # The four shards of each system, held to the whole list of the browser tests: the list that
-  # Playwright makes at this commit with no shard, against the record that each shard kept, so that
-  # a case that no shard ran, or that two ran, or a shard that kept no readable record or ran no
-  # case, fails the gate however green the shards are. It prints each shard's counts of passed,
-  # failed, skipped and flaky cases and their sum.
+  # Playwright makes at this commit with no shard, which shard 1 of the system kept in its evidence,
+  # against the record that each shard kept, so that a case that no shard ran, or that two ran, or a
+  # shard that kept no readable record or ran no case, fails the gate however green the shards are.
+  # It prints each shard's counts of passed, failed, skipped and flaky cases and their sum.
   #
   # It is part of the gate and must never read as skipped where the shards ran. It waits for every
   # leg of the shard job, those of the other system too, because `needs` names a job and not a leg;
@@ -4562,11 +4579,12 @@ jobs:
   # A shard that was run again has an artifact for each attempt and the check reads the highest.
   #
   # Both legs run on the Linux runner. `matrix.os` names the system whose shards a leg reads and
-  # gives the leg its name; the records come from the run's artifacts, which any runner downloads,
-  # and the whole list is made on Linux for both systems. A leg on macOS would wait for a macOS
-  # runner after the last macOS shard had ended, behind the gate's other macOS jobs. A case that
-  # only one system defines is then lost or foreign for the other system's records, and fails the
-  # check: define the case on both systems and skip it at run time.
+  # gives the leg its name; the records and the whole list come from the run's artifacts, which any
+  # runner downloads, and the leg makes no list of its own. The whole list of a system is made on
+  # that system, by its shard 1, so that a case that one system alone defines is in that system's
+  # list and fails that system's check when no shard of it ran the case; the other system's check
+  # does not know it. A leg on macOS would wait for a macOS runner after the last macOS shard had
+  # ended, behind the gate's other macOS jobs.
   companion-e2e-check:
     name: companion-e2e-check
     needs: companion-e2e
@@ -4581,22 +4599,8 @@ jobs:
       - name: Check out
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
-      - name: Install pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
-        with:
-          version: 11.14.0
-
-      - name: Install Node
-        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
-        with:
-          node-version: 22.23.1
-          cache: pnpm
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
       # Each shard's artifact, in a folder of its own named for it. The check reads the record that
-      # each holds.
+      # each holds, and the whole list from the folder of shard 1's newest attempt.
       - name: Download the shards' records
         if: ${{ !cancelled() }}
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -4604,23 +4608,10 @@ jobs:
           pattern: companion-e2e-evidence-${{ matrix.os }}-*
           path: shards
 
-      # Every case of the browser tests with the configuration's two projects, as the shards had
-      # them, made on this Linux runner for the shards of either system. A list runs none and serves
-      # nothing, but the configuration reads the two ports of the servers that a run starts, and any
-      # value stands for them here.
-      - name: Make the whole list of the browser tests
-        if: ${{ !cancelled() }}
-        env:
-          KR_E2E_HARNESS_PORT: "1"
-          KR_E2E_DESKTOP_PORT: "1"
-          PLAYWRIGHT_JSON_OUTPUT_FILE: ${{ runner.temp }}/companion-e2e-whole.json
-        run: pnpm -C apps/companion exec playwright test --list --reporter=json
-
       - name: The shards ran every case of the whole list once
         if: ${{ !cancelled() }}
         run: |
           python3 -I -B scripts/check-e2e-shards.py check \
-            --whole "$RUNNER_TEMP/companion-e2e-whole.json" \
             --directory shards \
             --prefix "companion-e2e-evidence-${{ matrix.os }}-" \
             --shards 4
