@@ -10,6 +10,7 @@ import type { PendingResource } from '@kalareach/protocol'
 import { PRESENTATION_DEADLINE } from './bounds'
 import { screenshotPath } from './evidence'
 import { overrunning } from './layout'
+import { defineSeenRoom, type SeenRoom } from './seen-room'
 
 const SESSION_MAIN = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 
@@ -53,6 +54,7 @@ async function openSheet(
   await expect(page.getByTestId('sheet')).toHaveAttribute('data-presentation', 'here', {
     timeout: PRESENTATION_DEADLINE
   })
+  await defineSeenRoom(page)
 }
 
 for (const scale of [1, 2]) {
@@ -183,7 +185,19 @@ test('the sheet of a question rests above a software keyboard, with its send con
     document.documentElement.style.setProperty('--keyboard', `${height}px`)
   }, keyboard)
   const send = page.getByTestId('needs-you-foot').getByRole('button', { name: 'Send answer' })
-  await send.scrollIntoViewIfNeeded()
+  // The sheet's one scroll brings the control into view, as a finger does; the sheet follows the keyboard
+  // by a measure, so the control is read until it stands whole in the room that a person sees.
+  await expect
+    .poll(
+      () =>
+        send.evaluate((element) => {
+          const { seen } = window as unknown as { seen: SeenRoom }
+          seen.reach(element)
+          return { whole: seen.whole(element), found: seen.found(element) }
+        }),
+      { message: 'the send control is whole in the room that a person sees and found at its centre' }
+    )
+    .toEqual({ whole: true, found: true })
   const screen = page.viewportSize()
   if (screen === null) throw new Error('the page has no size')
   const sheet = await page.locator('.sheet').boundingBox()
@@ -224,19 +238,24 @@ const questionLooks = (page: Page) =>
     const close = need('[data-sheet-close]')
     const foot = need('[data-testid="needs-you-foot"]')
     const footStyle = getComputedStyle(foot)
+    const request = need('[data-testid="needs-you-sheet"]')
+    const { seen } = window as unknown as { seen: SeenRoom }
     return {
-      state: need('[data-testid="needs-you-sheet"]').getAttribute('data-keyboard'),
-      // The foot's lower padding: the one it has, and the two values that the style file declares.
-      room: need('[data-testid="needs-you-sheet"]').getAttribute('data-room'),
+      state: request.getAttribute('data-keyboard'),
+      // Whether the block that commits fits the room that a person sees: it then sticks at the sheet's
+      // lower edge; where it does not it is the last part of the sheet's one scroll.
+      fit: request.getAttribute('data-fit'),
+      // The foot's lower padding: the one it has and the one that the style file declares, and where the
+      // last part of the block (the line's room) ends against the foot's lower edge.
       foot: {
         top: foot.getBoundingClientRect().top,
         bottom: foot.getBoundingClientRect().bottom,
         end: Number.parseFloat(footStyle.paddingBottom),
-        first: Number.parseFloat(footStyle.getPropertyValue('--nu-foot-end')),
-        tight: Number.parseFloat(footStyle.getPropertyValue('--nu-foot-end-tight')),
-        unseen: foot.scrollHeight - foot.clientHeight
+        declared: Number.parseFloat(footStyle.getPropertyValue('--nu-foot-end')),
+        lineBottom: need('[data-testid="needs-you-line"]').getBoundingClientRect().bottom
       },
-      form: need('[data-testid="needs-you-sheet"]').getAttribute('data-form') ?? 'ordinary',
+      // The room that a person sees for the field (the block that sticks at the lower edge is out of it).
+      room: seen.room(field),
       sheet: box(sheet),
       header: box(need('.sheet > .dialog-header')),
       heading: {
@@ -247,12 +266,10 @@ const questionLooks = (page: Page) =>
         cut: getComputedStyle(heading).textOverflow,
         wraps: getComputedStyle(heading).whiteSpace
       },
-      body: box(need('.sheet > .dialog-body')),
-      rows: box(need('[data-testid="needs-you-foot-rows"]')),
       field: fieldBox,
       line: { top: first, bottom: first + lineHeight },
-      send: { ...box(send), hit: hits(send) },
-      close: { ...box(close), hit: hits(close) }
+      send: { ...box(send), hit: hits(send), whole: seen.whole(send) },
+      close: { ...box(close), hit: hits(close), whole: seen.whole(close) }
     }
   })
 
@@ -261,14 +278,12 @@ type QuestionLooks = Awaited<ReturnType<typeof questionLooks>>
 const within = (box: { top: number; bottom: number }, frame: { top: number; bottom: number }): boolean =>
   box.top >= frame.top - 0.5 && box.bottom <= frame.bottom + 0.5
 
-// On a screen 320 by 568 a keyboard of 270 leaves 298 above it. The keyboard is one state of a
-// question's sheet: the foot's rows are at nothing, the head is one row (the close control whole and
-// the heading on one line, cut with an ellipsis, its whole text still the sheet's name; where the room
-// alone makes the short form at rest, as at the largest text here, the head is that row already), and
-// the body takes the rest. 'Send answer' stands in the foot's part that never scrolls, whole above the keyboard,
-// and the line of the field that holds the caret lies whole inside the body's visible box, at every
-// text size. When the keyboard goes the head and the rows come back and 'Send answer' has not moved
-// from the sheet's lower edge.
+// On a screen 320 by 568 a keyboard of 270 leaves 298 above it. The sheet is one scroll above the
+// keyboard, with the head's words whole (the heading is cut by nothing and still the sheet's name):
+// 'Send answer' is reached by that scroll and lies whole above the keyboard, the line of the field that
+// holds the caret lies whole in the room that a person sees, and the foot has its declared lower padding,
+// at every text size. When the keyboard goes the head is as it was and 'Send answer' stands where it stood
+// in the foot.
 for (const scale of [1, 1.5, LARGEST]) {
   test(`the sheet of a question keeps Send answer and the caret's line whole above a keyboard on a screen 320 by 568, at text ${String(Math.round(scale * 100))}%`, async ({
     page
@@ -293,113 +308,100 @@ for (const scale of [1, 1.5, LARGEST]) {
       }, height)
     await setKeyboard(keyboard)
     await expect(page.getByTestId('needs-you-sheet')).toHaveAttribute('data-keyboard', 'up')
-    // The room above the keyboard is under the tight room at the largest text only (the style file's
-    // own measure: the text's line and a fixed part), and the foot's lower padding is then its second.
-    const tightHere = scale === LARGEST
-    if (tightHere) await expect(page.getByTestId('needs-you-sheet')).toHaveAttribute('data-room', 'tight')
     await field.focus()
-    // The caret's line is brought into the body's box once the engine has made its own scroll.
+    // The caret's line is brought into the room that a person sees once the engine has made its own scroll.
     // The poll gives 'whole', or the boxes that stand when it gives up, so that a failure prints them.
     await expect
       .poll(
         async () => {
           const now = await questionLooks(page)
-          if (within(now.line, now.body) && within(now.send, now.sheet)) return 'whole'
+          if (within(now.line, now.room)) return 'whole'
           return JSON.stringify({
             sheet: [now.sheet.top, now.sheet.bottom],
             header: [now.header.top, now.header.bottom],
-            body: [now.body.top, now.body.bottom],
-            rows: [now.rows.top, now.rows.bottom],
+            room: [now.room.top, now.room.bottom],
             field: [now.field.top, now.field.bottom],
             line: [now.line.top, now.line.bottom],
             send: [now.send.top, now.send.bottom]
           })
         },
-        { message: "the caret's line lies whole inside the body's visible box, and Send answer inside the sheet" }
+        { message: "the caret's line lies whole inside the room that a person sees" }
       )
       .toBe('whole')
-    const up = await questionLooks(page)
+    const caret = await questionLooks(page)
     await page.screenshot({
       path: screenshotPath(`needs-you-question-keyboard-${String(Math.round(scale * 100))}-light-${info.project.name}`)
     })
+    // 'Send answer' is reached by the sheet's one scroll, as a finger reaches it.
+    await page.evaluate(() => {
+      const { seen } = window as unknown as { seen: SeenRoom }
+      const send = document.querySelector('[data-testid="question-send"]')
+      if (send === null) throw new Error('the page draws no Send answer')
+      seen.reach(send)
+    })
+    const up = await questionLooks(page)
     const numbers = JSON.stringify({
-      form: [resting.form, up.form, up.room],
-      padding: [resting.foot.end, up.foot.end, resting.foot.first, resting.foot.tight, up.foot.unseen],
-      foot: [up.foot.top, up.foot.bottom],
+      fit: [resting.fit, up.fit],
+      padding: [resting.foot.end, up.foot.end, resting.foot.declared],
+      foot: [up.foot.top, up.foot.bottom, up.foot.lineBottom],
       sheet: [up.sheet.top, up.sheet.bottom],
       header: [up.header.top, up.header.height],
-      close: [up.close.top, up.close.height],
-      body: [up.body.top, up.body.height],
-      rows: up.rows.height,
+      room: [caret.room.top, caret.room.bottom],
       field: [up.field.top, up.field.height],
-      line: [up.line.top, up.line.bottom],
+      line: [caret.line.top, caret.line.bottom],
       send: [up.send.top, up.send.height]
     })
     expect(up.sheet.bottom, `the sheet ends above the keyboard ${numbers}`).toBeLessThanOrEqual(keyboardTop + 1)
     expect(up.sheet.top, `the sheet starts inside the screen ${numbers}`).toBeGreaterThanOrEqual(0)
-    expect(within(up.send, up.sheet), `Send answer lies whole inside the sheet ${numbers}`).toBe(true)
+    expect(up.send.whole, `Send answer lies whole in the room that a person sees ${numbers}`).toBe(true)
     expect(up.send.bottom, `Send answer is above the keyboard ${numbers}`).toBeLessThanOrEqual(keyboardTop + 1)
     expect(up.send.hit, `at the centre of Send answer lies Send answer ${numbers}`).toBe(true)
-    expect(within(up.close, up.sheet), `the close control lies whole inside the sheet ${numbers}`).toBe(true)
-    expect(up.close.hit, `at the centre of the close control lies the close control ${numbers}`).toBe(true)
-    expect(up.rows.height, `the foot's rows are at nothing ${numbers}`).toBeLessThanOrEqual(0.5)
-    expect(up.form, `the keyboard makes the sheet's short form ${numbers}`).toBe('short')
-    if (resting.form === 'ordinary') {
-      expect(up.header.height, `the head is one row, less than at rest ${numbers}`).toBeLessThan(resting.header.height)
-    } else {
-      // The room alone made the form short at rest (the largest text on this screen): the head was
-      // its one row already, and the keyboard leaves it as it was.
-      expect(up.header.height, `the head is one row, as at rest ${numbers}`).toBeCloseTo(resting.header.height, 0)
-    }
-    expect(up.heading.height, `the heading is on one line ${numbers}`).toBeLessThanOrEqual(up.heading.font * 1.8)
-    expect(up.heading.cut, 'the heading is cut with an ellipsis').toBe('ellipsis')
-    expect(up.heading.wraps, 'the heading does not wrap').toBe('nowrap')
+    // The close control is in the head: the sheet's scroll to its start brings it into view.
+    await page.evaluate(() => {
+      const { seen } = window as unknown as { seen: SeenRoom }
+      const close = document.querySelector('[data-sheet-close]')
+      if (close === null) throw new Error('the page draws no close control')
+      seen.reach(close)
+    })
+    const closed = await questionLooks(page)
+    expect(closed.close.whole, `the close control is reached by the scroll, whole in the room that a person sees ${numbers}`).toBe(true)
+    expect(closed.close.hit, `at the centre of the close control lies the close control ${numbers}`).toBe(true)
+    // The head's words are whole: the heading is cut by nothing, and it is still the sheet's name.
+    expect(up.heading.cut, 'the heading is not cut with an ellipsis').not.toBe('ellipsis')
+    expect(up.heading.wraps, 'the heading is allowed to wrap').not.toBe('nowrap')
     expect(up.heading.text, 'the heading keeps its whole text').toBe(resting.heading.text)
     expect(up.heading.named, "the heading is still the sheet's name").toBe(true)
-    expect(within(up.line, up.body), `the caret's line lies inside the body's visible box ${numbers}`).toBe(true)
-    // The foot's lower padding has two values that the style file declares: the first at rest and above
-    // the keyboard where the room allows it, the second, smaller, only where the room above the keyboard
-    // is under the tight room. Each form is held to its own, and the foot gives up nothing else.
-    expect(resting.foot.first, `the style file declares the foot's lower padding ${numbers}`).toBeGreaterThan(0)
-    expect(resting.foot.tight, `the style file declares a smaller one for the keyboard ${numbers}`).toBeGreaterThan(0)
-    expect(resting.foot.tight, `the keyboard form's padding is the smaller ${numbers}`).toBeLessThan(resting.foot.first)
-    expect(resting.room, 'no keyboard, no tight form').toBeNull()
-    expect(resting.foot.end, `at rest the foot has the first padding ${numbers}`).toBeCloseTo(resting.foot.first, 0)
-    expect(up.room, `the tight form holds above the keyboard at the largest text only ${numbers}`).toBe(
-      tightHere ? 'tight' : null
-    )
-    const own = tightHere ? up.foot.tight : up.foot.first
-    expect(up.foot.end, `above the keyboard the foot has the padding of its own form ${numbers}`).toBeCloseTo(own, 0)
-    expect(up.foot.unseen, `the foot holds its content whole above the keyboard ${numbers}`).toBeLessThanOrEqual(0.5)
-    // 'Send answer' stands the form's padding above the foot's lower edge, and the foot ends at the
-    // sheet's lower edge: nothing is squeezed out of the foot, and nothing stands under it. The base is
-    // the foot's own box: Send answer's distance from the sheet's edge at rest at the largest text is
-    // the foot's padding alone: a fraction of a point more stands there.
-    const fromEdge = (now: QuestionLooks): number => now.sheet.bottom - now.send.bottom
-    expect(up.foot.bottom - up.send.bottom, `Send answer stands its form's padding above the foot's edge ${numbers}`).toBeCloseTo(
-      own,
+    expect(within(caret.line, caret.room), `the caret's line lies inside the room that a person sees ${numbers}`).toBe(true)
+    // The foot's lower padding is the one value that the style file declares, at rest and above the
+    // keyboard; the block's last part, the room of the line that says why a press sent nothing, ends that
+    // padding above the foot's lower edge, so nothing is squeezed out of the foot and nothing stands under it.
+    expect(resting.foot.declared, `the style file declares the foot's lower padding ${numbers}`).toBeGreaterThan(0)
+    expect(resting.foot.end, `at rest the foot has its declared lower padding ${numbers}`).toBeCloseTo(resting.foot.declared, 0)
+    expect(up.foot.end, `above the keyboard the foot has its declared lower padding ${numbers}`).toBeCloseTo(up.foot.declared, 0)
+    expect(up.foot.bottom - up.foot.lineBottom, `the block's last part ends the declared padding above the foot's edge ${numbers}`).toBeCloseTo(
+      up.foot.declared,
       0
     )
-    expect(up.sheet.bottom - up.foot.bottom, `the foot ends at the sheet's lower edge ${numbers}`).toBeCloseTo(0, 0)
-    // Where the room allows the first padding, 'Send answer' keeps its place from the sheet's lower edge
-    // through both changes.
-    if (!tightHere) {
+    // Where the block fits the room it sticks at the sheet's lower edge, with the keyboard up and at rest,
+    // and 'Send answer' keeps its place from that edge through both changes.
+    const fromEdge = (now: QuestionLooks): number => now.sheet.bottom - now.send.bottom
+    if (resting.fit === 'fits' && up.fit === 'fits') {
+      expect(up.sheet.bottom - up.foot.bottom, `the foot ends at the sheet's lower edge ${numbers}`).toBeCloseTo(0, 0)
       expect(fromEdge(up), `Send answer keeps its place at the lower edge with the keyboard up ${numbers}`).toBeCloseTo(
         fromEdge(resting),
         0
       )
     }
 
-    // The keyboard goes: the head and the rows come back, and 'Send answer' stands the first padding
-    // above the foot's lower edge (the declared value, on both sides: the foot's box is the base, as above).
+    // The keyboard goes: the head is as it was, and 'Send answer' stands where it stood in the foot.
     await setKeyboard(0)
     await expect(page.getByTestId('needs-you-sheet')).not.toHaveAttribute('data-keyboard', 'up')
     await expect
       .poll(async () => {
         const now = await questionLooks(page)
-        return [now.header.height, now.rows.height, now.foot.bottom - now.send.bottom].map((value) => Math.round(value))
+        return [now.header.height, now.foot.bottom - now.send.bottom].map((value) => Math.round(value))
       })
-      .toEqual([resting.header.height, resting.rows.height, resting.foot.first].map((value) => Math.round(value)))
+      .toEqual([resting.header.height, resting.foot.bottom - resting.send.bottom].map((value) => Math.round(value)))
   })
 }
 
@@ -407,19 +409,20 @@ for (const scale of [1, 1.5, LARGEST]) {
 // sentence and its pair stand as they do with no keyboard.
 /**
  * The line of the typed field that holds the caret, as the case knows it by construction (`index`, the
- * line counted from the field's first), and the body's visible box, with the field's own scroll counted.
+ * line counted from the field's first), and the room that a person sees for the field, with the field's
+ * own scroll counted.
  */
 const caretAt = (page: Page, index: number) =>
   page.evaluate((line) => {
     const field = document.querySelector<HTMLTextAreaElement>('.question-sheet textarea')
-    const body = document.querySelector<HTMLElement>('.sheet > .dialog-body')
-    if (field === null || body === null) throw new Error('the page draws no field or body')
+    if (field === null) throw new Error('the page draws no field')
+    const { seen } = window as unknown as { seen: SeenRoom }
     const style = getComputedStyle(field)
     const height = Number.parseFloat(style.lineHeight) || Number.parseFloat(style.fontSize) * 1.2
     const where = field.getBoundingClientRect()
     const top =
       where.top + Number.parseFloat(style.borderTopWidth) + Number.parseFloat(style.paddingTop) + line * height - field.scrollTop
-    const view = body.getBoundingClientRect()
+    const view = seen.room(field)
     return { line: { top, bottom: top + height }, body: { top: view.top, bottom: view.bottom } }
   }, index)
 
@@ -483,8 +486,8 @@ test("the caret's line is the line of the whole text when the caret stands insid
   // The body is read from its start, so that the caret's line has to be revealed; then the caret moves
   // inside the word, a change of the selection alone.
   await page.evaluate((caret) => {
-    const body = document.querySelector<HTMLElement>('.sheet > .dialog-body')
-    if (body !== null) body.scrollTop = 0
+    const sheet = document.querySelector<HTMLElement>('.sheet')
+    if (sheet !== null) sheet.scrollTop = 0
     document.querySelector<HTMLTextAreaElement>('.question-sheet textarea')?.setSelectionRange(caret, caret)
   }, made.caret)
   await expect
@@ -493,7 +496,7 @@ test("the caret's line is the line of the whole text when the caret stands insid
         const now = await caretAt(page, made.line)
         return now.line.top >= now.body.top - 0.5 && now.line.bottom <= now.body.bottom + 0.5
       },
-      { message: "the caret's line, the second of the field, lies whole inside the body's visible box" }
+      { message: "the caret's line, the second of the field, lies whole inside the room that a person sees" }
     )
     .toBe(true)
 })
@@ -505,8 +508,8 @@ test("the caret's line is revealed on a later line of a field of several lines",
   // The caret at the start of 'six', the sixth line: a change of the selection alone, with no input.
   const caret = lines.slice(0, 5).join('\n').length + 1
   await page.evaluate((at) => {
-    const body = document.querySelector<HTMLElement>('.sheet > .dialog-body')
-    if (body !== null) body.scrollTop = 0
+    const sheet = document.querySelector<HTMLElement>('.sheet')
+    if (sheet !== null) sheet.scrollTop = 0
     document.querySelector<HTMLTextAreaElement>('.question-sheet textarea')?.setSelectionRange(at, at)
   }, caret)
   await expect
@@ -515,7 +518,7 @@ test("the caret's line is revealed on a later line of a field of several lines",
         const now = await caretAt(page, 5)
         return now.line.top >= now.body.top - 0.5 && now.line.bottom <= now.body.bottom + 0.5
       },
-      { message: "the caret's line, the sixth of the field, lies whole inside the body's visible box" }
+      { message: "the caret's line, the sixth of the field, lies whole inside the room that a person sees" }
     )
     .toBe(true)
 })
@@ -546,7 +549,7 @@ test("the sheet of an approval is the same with the keyboard's measure set", asy
         state: need('[data-testid="needs-you-sheet"]').getAttribute('data-keyboard'),
         header: box(need('.sheet > .dialog-header')).height,
         rows: rows.height,
-        // The sentence stands in the part of the foot that never scrolls: whole inside the foot and the sheet.
+        // The sentence stands in the foot, the block that commits: whole inside the foot and the sheet.
         sentenceShown: sentence.top >= foot.top - 0.5 && sentence.bottom <= Math.min(foot.bottom, lower) + 0.5,
         answers
       }
