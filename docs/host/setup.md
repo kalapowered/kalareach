@@ -178,7 +178,7 @@ Then it runs `kr pair` as one child that holds this terminal's own input, output
 reads only the code it exited with: 0 is done; 10 (you cancelled) and 11 (the invitation ended and
 you asked for no new one) mean nothing is paired and the step is not done yet, with `kr pair` as
 the command to run later; 1 means the outcome is not known, so the phone may be paired, and the
-words say to run `kr pair status` to look; every other code is a failure. The word you type and the
+words say to run `kr device list` to look; every other code is a failure. The word you type and the
 value the phone shows are typed in `kr pair`, never in setup: nothing is piped, no pseudo-terminal
 stands between, and no output is captured. With `--yes` or `--json`, and inside a KalaReach session (`KR_SESSION` or
 `KR_ATTACHMENT` is set), setup stops before the step and prints `kr pair` as the command to run.
