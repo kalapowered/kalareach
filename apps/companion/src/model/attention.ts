@@ -208,6 +208,14 @@ export interface AttentionRow {
   readonly actionable: boolean
 }
 
+/**
+ * The host's own line of an item, or null where the host served none. A line that is empty or holds
+ * only white space is none: a heading drawn from it would be empty.
+ */
+function hostLine(item: AttentionItem): string | null {
+  return item.summary !== null && item.summary.trim().length > 0 ? item.summary : null
+}
+
 /** What the row says under its title. */
 export function detailOf(item: AttentionItem, nowMs: number): string {
   const sentences: string[] = []
@@ -219,7 +227,7 @@ export function detailOf(item: AttentionItem, nowMs: number): string {
       `No contact for ${describeElapsed(since)}.`,
       'Its sessions may still be running; nothing here says they are not.'
     )
-  } else if (item.summary !== null) {
+  } else if (hostLine(item) !== null) {
     // The item's own line is the title; this says which rule raised it.
     sentences.push(`${RULE_WORDS[item.rule]}.`)
   } else {
@@ -228,7 +236,7 @@ export function detailOf(item: AttentionItem, nowMs: number): string {
   if (!item.trusted) {
     sentences.push('A program in the session printed it. It is not a request from the host.')
   }
-  if (kind === 'automation_notice' && item.summary !== null) {
+  if (kind === 'automation_notice' && hostLine(item) !== null) {
     // The host observed the notice node settle; the words are the workflow author's.
     sentences.push('The words are the workflow’s, not the host’s.')
   }
@@ -251,7 +259,7 @@ const DECIDED_HERE: ReadonlySet<AttentionItem['rule']> = new Set([
 export function present(item: AttentionItem, nowMs: number): AttentionRow {
   const kind = kindOf(item)
   const label = KIND_LABEL[kind]
-  const title = item.summary ?? RULE_WORDS[item.rule]
+  const title = hostLine(item) ?? RULE_WORDS[item.rule]
   const detail = detailOf(item, nowMs)
   return {
     item,
