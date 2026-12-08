@@ -4044,11 +4044,23 @@ async fn send_a_signal_under(
     action: ActionId,
     params: &kr_protocol::signal::AgentSignalSetParams,
 ) -> Result<kr_protocol::signal::AgentSignalSetResult, ProtocolError> {
-    let target = wired.target();
     let mut window = wired.window().await;
+    send_a_signal_on(wired, &mut window, action, params).await
+}
+
+/// The same, on the window's connection that the caller names: a call sent again under its action's
+/// identifier is the same call only on the window it was first sent on, because the window is part
+/// of what the receipt's digests cover.
+#[cfg(unix)]
+async fn send_a_signal_on(
+    wired: &Wired,
+    window: &mut LocalClient,
+    action: ActionId,
+    params: &kr_protocol::signal::AgentSignalSetParams,
+) -> Result<kr_protocol::signal::AgentSignalSetResult, ProtocolError> {
     within(
         "the signal",
-        window.mutate(Method::AgentSignalSet, action, target, params),
+        window.mutate(Method::AgentSignalSet, action, wired.target(), params),
     )
     .await
     .expect("the call reaches the worker")
@@ -4250,20 +4262,21 @@ async fn the_digests_of_a_signals_receipt_do_not_cover_its_key() {
     let wired = wired("sleep 120").await;
     adopt_the_test_process(&wired);
     let action = ActionId::new(kr_ipc::new_uuid());
+    let mut window = wired.window().await;
     let mut call = a_wait(&wired);
-    send_a_signal_under(&wired, action, &call)
+    send_a_signal_on(&wired, &mut window, action, &call)
         .await
         .expect("a caller inside the session is taken");
 
     call.key = Nullable::some(Digest256::from_bytes([0x55; 32]));
-    let again = send_a_signal_under(&wired, action, &call).await;
+    let again = send_a_signal_on(&wired, &mut window, action, &call).await;
     assert!(
         again.is_ok(),
         "a call that differs only in its key is the same call: {again:?}"
     );
 
     call.source = Digest256::from_bytes([0x66; 32]);
-    let different = send_a_signal_under(&wired, action, &call).await;
+    let different = send_a_signal_on(&wired, &mut window, action, &call).await;
     let conflict = different.expect_err("another conversation under the same identifier");
     assert_eq!(conflict.code, ErrorCode::IdConflict, "{conflict:?}");
     wired.close();
@@ -4420,27 +4433,31 @@ async fn ended_within_the_deadline(child: &mut std::process::Child) -> std::proc
     }
 }
 
-/// How many receipts of a signal the session's journal holds.
+/// How many receipts of a signal the session's journal holds in `state`.
 #[cfg(unix)]
-fn receipts_of_signals(wired: &Wired) -> i64 {
+fn receipts_of_signals(wired: &Wired, state: &str) -> i64 {
     rusqlite::Connection::open(wired._temp.environment().journal_database(wired.session_id))
         .expect("the session's journal")
         .query_row(
-            "SELECT COUNT(*) FROM receipts WHERE method = ?1",
-            ["agent.signal.set"],
+            "SELECT COUNT(*) FROM receipts WHERE method = ?1 AND state = ?2",
+            ["agent.signal.set", state],
             |row| row.get::<_, i64>(0),
         )
         .expect("the receipts are counted")
 }
 
-/// A caller that ends while the worker asks the kernel who it is gets no signal taken, through the
-/// service and not through the binding alone: the call that was in flight leaves no receipt. The
-/// control: the same caller, left running, is a process inside the session, and its call is taken
-/// and leaves its receipt, so the missing receipt is the ended caller's and not the call's.
+/// A caller that ends while the worker asks the kernel who it is is refused, through the service
+/// and not through the binding alone: the call that was in flight leaves a receipt that reads
+/// `rejected`, none that reads `applied`, and no signal row in the host's journal. The control: the
+/// same caller, left running, is a process inside the session, and its call is taken and leaves a
+/// receipt that reads `applied`, so the refusal is the ended caller's and not the call's. The
+/// callers are this test's own children, which are neither the foreground program nor its child, so
+/// what a taken call leaves for a person to see is its receipt and nothing else.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_signal_from_a_caller_that_ends_while_it_is_bound_leaves_nothing() {
-    const CASE: &str = "a_signal_from_a_caller_that_ends_while_it_is_bound_leaves_nothing";
+async fn a_signal_from_a_caller_that_ends_while_it_is_bound_is_refused_and_applies_nothing() {
+    const CASE: &str =
+        "a_signal_from_a_caller_that_ends_while_it_is_bound_is_refused_and_applies_nothing";
     if std::env::var_os(CALLER_ENDPOINT).is_some() {
         send_a_signal_as_the_caller().await;
         return;
@@ -4455,9 +4472,9 @@ async fn a_signal_from_a_caller_that_ends_while_it_is_bound_leaves_nothing() {
         "the caller that stays is taken: {status:?}"
     );
     assert_eq!(
-        receipts_of_signals(&wired),
+        receipts_of_signals(&wired, "applied"),
         1,
-        "the call of the caller that stayed left its receipt"
+        "the call of the caller that stayed is applied"
     );
 
     let (arrived, release) = wired.service.pause_in_binding();
@@ -4470,16 +4487,39 @@ async fn a_signal_from_a_caller_that_ends_while_it_is_bound_leaves_nothing() {
     ended_within_the_deadline(&mut leaves).await;
     release.send(()).expect("the binding is let go");
 
-    // Nothing may appear for the call that was bound after its caller ended: the receipts are read
-    // for as long as a taken call needs to leave one, a few hundred times that.
+    // The call settles as a refusal or as an effect, whichever the worker decides: the receipts are
+    // read until both calls have settled, and then the state each settled in is what is asserted.
+    let began = std::time::Instant::now();
+    while receipts_of_signals(&wired, "applied") + receipts_of_signals(&wired, "rejected") < 2 {
+        assert!(
+            began.elapsed() < LIVENESS_DEADLINE,
+            "the call whose caller ended settles within {LIVENESS_DEADLINE:?}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+
+    // Nothing may be applied for the call that was bound after its caller ended: the receipts are
+    // read for as long as a taken call needs to be applied, a few hundred times that.
     let began = std::time::Instant::now();
     while began.elapsed() < std::time::Duration::from_secs(3) {
         assert_eq!(
-            receipts_of_signals(&wired),
+            receipts_of_signals(&wired, "applied"),
             1,
-            "a call whose caller ended before it was bound leaves no receipt"
+            "a call whose caller ended before it was bound is not applied"
+        );
+        assert_eq!(
+            receipts_of_signals(&wired, "rejected"),
+            1,
+            "a call whose caller ended before it was bound is refused, and its receipt reads rejected"
         );
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
+    let kinds = host_event_kinds_after_a_failed_command(&wired);
+    assert!(
+        !kinds
+            .iter()
+            .any(|kind| kind == kr_worker::journal::AGENT_SIGNAL),
+        "no signal row was journaled for the refused call: {kinds:?}"
+    );
     wired.close();
 }
