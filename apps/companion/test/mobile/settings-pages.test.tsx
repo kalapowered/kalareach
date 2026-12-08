@@ -124,7 +124,20 @@ describe('Advanced settings', () => {
     const sheet = await openAdvanced(person)
     await person.click(within(sheet).getByRole('button', { name: 'Saved commands' }))
     const page = await screen.findByTestId('saved-commands')
-    expect(page).toHaveTextContent('Do not put a secret in one')
+    expect(page).toHaveTextContent('Do not save a secret here. The command is typed into the terminal')
     expect(page).not.toHaveTextContent('verified empty prompt')
+  })
+
+  it.each([
+    ['serve', 'No saved commands yet.'],
+    ['not_served', 'This computer does not offer saved commands.'],
+    ['unreadable', 'Could not load the saved commands. Try again.']
+  ] as const)('says in plain words what a %s read of the saved commands comes to', async (scenario, words) => {
+    const { person, controls } = start()
+    controls.launchCommands.scenario = scenario
+    const sheet = await openAdvanced(person)
+    await person.click(within(sheet).getByRole('button', { name: 'Saved commands' }))
+    const page = await screen.findByTestId('saved-commands')
+    expect(await within(page).findByText(words)).toBeInTheDocument()
   })
 })

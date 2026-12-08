@@ -93,6 +93,21 @@ export const WORDS = {
   unconfirmed: 'The host could not confirm the change. Look at the list to see what it holds.'
 } as const
 
+/** The words of the phone's page of saved commands, which only reads the list; the desktop keeps `WORDS`. */
+export const PHONE_WORDS = {
+  /** The warning at the top of the page. */
+  secret:
+    'Do not save a secret here. The command is typed into the terminal, where anyone who sees it or its history can read it.',
+  /** An empty list that was read. */
+  none: 'No saved commands yet.',
+  /** A computer that does not serve the list. */
+  notServed: 'This computer does not offer saved commands.',
+  /** A list that could not be read. */
+  unread: 'Could not load the saved commands. Try again.',
+  /** A connection that may not read the list. */
+  refused: "This phone cannot see this computer's saved commands."
+} as const
+
 /** Replacing a command: the saved spelling of its label. */
 export function replaceWarning(saved: string): string {
   return `A command named "${saved}" is already saved. Saving this one replaces it.`

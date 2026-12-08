@@ -16,8 +16,8 @@ import { useApp } from '../../app/state'
 import { Button, Switch } from '../../components/ui'
 import { ServiceAddress } from '../../components/ServiceAddress'
 import { failureMessage, follow, type SettingsView } from '../../host/port'
-import { WORDS } from '../../model/launch-commands'
-import { NOTICES_FAILED, NOTICES_READING, NOTICES_TITLE } from '../../model/notices'
+import { PHONE_WORDS } from '../../model/launch-commands'
+import { NOTICES_READING, NOTICES_TITLE, PHONE_NOTICES_FAILED } from '../../model/notices'
 import { minimumTarget, type Surface } from '../platform'
 import { ControlRow, Group, PressRow } from './rows'
 
@@ -329,14 +329,14 @@ function SavedCommandsPage({ surface }: { readonly surface: Surface }): ReactNod
   const refused = saved.state === 'refused' || (rights !== null && !mayRead)
   return (
     <div className="ms-page" data-testid="saved-commands">
-      <p className="ms-note">{WORDS.secret}</p>
-      {saved.state === 'not_served' ? <p className="ms-note">{WORDS.notServed}</p> : null}
-      {refused ? <p className="ms-note">{WORDS.refused}</p> : null}
-      {saved.state === 'failed' ? <p className="ms-note">{WORDS.unread}</p> : null}
+      <p className="ms-note">{PHONE_WORDS.secret}</p>
+      {saved.state === 'not_served' ? <p className="ms-note">{PHONE_WORDS.notServed}</p> : null}
+      {refused ? <p className="ms-note">{PHONE_WORDS.refused}</p> : null}
+      {saved.state === 'failed' ? <p className="ms-note">{PHONE_WORDS.unread}</p> : null}
       {saved.state === 'served' && !refused ? (
         saved.list.commands.length === 0 ? (
           <p className="ms-note" data-testid="launch-commands-none">
-            {WORDS.none}
+            {PHONE_WORDS.none}
           </p>
         ) : (
           <Group>
@@ -395,7 +395,7 @@ function LicencesPage(): ReactNode {
       ) : null}
       {reading.state === 'failed' ? (
         <p className="ms-note" role="status">
-          {NOTICES_FAILED}
+          {PHONE_NOTICES_FAILED}
         </p>
       ) : null}
       {reading.state === 'read' ? (
