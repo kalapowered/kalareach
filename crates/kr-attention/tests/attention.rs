@@ -673,6 +673,7 @@ fn a_finished_turn_is_not_pushed_while_a_person_types_at_an_attached_terminal() 
                         turn_id: kr_protocol::ids::AgentTurnId::new("signal-1").expect("an id"),
                         version: 1,
                         at_terminal,
+                        product: String::new(),
                     },
                 ),
                 reading(0),
@@ -816,6 +817,312 @@ fn a_waiting_agent_ends_with_its_session_when_no_settle_row_ever_came() {
         "a later row of a closed session changes nothing"
     );
     assert_eq!(whole_inbox(&attention).len(), 1);
+}
+
+/// The event of an agent that begins to wait in session one, naming `product`.
+fn agent_waiting_of(sequence: u64, product: &str) -> SourceEvent {
+    event(
+        AttentionSource::HostEvents,
+        sequence,
+        sequence * 1_000,
+        EventKind::AgentWaiting {
+            session_id: session(1),
+            pid: 41,
+            start_value: 9,
+            source: "aa".to_owned(),
+            product: product.to_owned(),
+        },
+    )
+}
+
+/// The event of a turn that an agent finished in session `in_session`, as the record's row
+/// number `sequence` says.
+fn agent_done_in(in_session: u8, sequence: u64, product: &str) -> SourceEvent {
+    SourceEvent::new(
+        EventCursor::in_session(session(in_session), AttentionSource::HostEvents, sequence),
+        TimestampMs::new(NOON + sequence * 1_000),
+        EventKind::AgentDone {
+            session_id: session(in_session),
+            turn_id: AgentTurnId::new(format!("signal-{sequence}")).expect("an identifier"),
+            version: sequence,
+            at_terminal: false,
+            product: product.to_owned(),
+        },
+    )
+}
+
+/// The event of the record changing in a way that ends its wait, such as the next turn beginning.
+fn agent_settled_of(sequence: u64) -> SourceEvent {
+    event(
+        AttentionSource::HostEvents,
+        sequence,
+        sequence * 1_000,
+        EventKind::AgentSettled {
+            session_id: session(1),
+            pid: 41,
+            start_value: 9,
+            source: "aa".to_owned(),
+        },
+    )
+}
+
+/// The event of a person's local input reaching the session of a wait.
+fn agent_attended_of(sequence: u64) -> SourceEvent {
+    event(
+        AttentionSource::HostEvents,
+        sequence,
+        sequence * 1_000,
+        EventKind::AgentAttended {
+            session_id: session(1),
+            pid: 41,
+            start_value: 9,
+            source: "aa".to_owned(),
+        },
+    )
+}
+
+/// The worker's own record of a turn that ended in session one, which is review work of another
+/// source than an agent's signal.
+fn worker_turn(sequence: u64, turn: &str) -> SourceEvent {
+    event(
+        AttentionSource::HostEvents,
+        sequence,
+        sequence * 1_000,
+        EventKind::TurnCompleted {
+            session_id: session(1),
+            turn_id: AgentTurnId::new(turn).expect("an identifier"),
+            version: sequence,
+            change_set: None,
+            summary: String::new(),
+        },
+    )
+}
+
+/// The lines of the inbox's items of one rule, in the order the inbox is read.
+fn lines_of(attention: &Attention, id: AttentionRule) -> Vec<String> {
+    whole_inbox(attention)
+        .into_iter()
+        .filter(|item| item.rule == id)
+        .map(|item| item.summary.0.unwrap_or_default())
+        .collect()
+}
+
+/// The key of the item that the signal row number `sequence` raised for a finished turn.
+fn finished_turn_key(attention: &Attention, sequence: u64) -> AttentionKey {
+    key(
+        attention,
+        AttentionRule::ReviewReady,
+        &Subject::turn(session(1), &format!("signal-{sequence}")),
+    )
+}
+
+/// An agent's item says a whole sentence: the product's name where the host's table knows it and
+/// "An agent" where it does not, for a wait and for a finished turn, and never an empty line.
+#[test]
+fn an_agents_items_say_a_whole_sentence_and_never_an_empty_line() {
+    for (product, who) in [
+        ("Claude Code", "Claude Code"),
+        ("Codex", "Codex"),
+        ("", "An agent"),
+    ] {
+        let mut waiting = engine();
+        waiting
+            .apply(&agent_waiting_of(1, product), reading(1_000))
+            .expect("the store records the decision");
+        assert_eq!(
+            lines_of(&waiting, AttentionRule::AgentWaiting),
+            [format!("{who} needs you")],
+            "a wait of {product:?}"
+        );
+
+        let mut done = engine();
+        done.apply(&agent_done_in(1, 1, product), reading(1_000))
+            .expect("the store records the decision");
+        assert_eq!(
+            lines_of(&done, AttentionRule::ReviewReady),
+            [format!("{who} finished a turn")],
+            "a finished turn of {product:?}"
+        );
+    }
+}
+
+/// A finished turn that an agent's signal raised ends at the next signal of its session, whatever
+/// that signal is, and nothing else ends with it.
+#[test]
+fn a_finished_turn_ends_at_the_next_signal_and_nothing_else_does() {
+    let mut attention = engine();
+    attention
+        .apply(&approval(1, 500, "write"), reading(500))
+        .expect("the store records the decision");
+    attention
+        .apply(&agent_done_in(1, 1, "Claude Code"), reading(1_000))
+        .expect("the store records the decision");
+    let done = finished_turn_key(&attention, 1);
+    let outcomes = attention
+        .apply(&agent_settled_of(2), reading(2_000))
+        .expect("the store records the decision");
+    assert_eq!(
+        outcomes,
+        [Outcome::Resolved { key: done }],
+        "the turn ends, and the settle ends no other item"
+    );
+    let left = whole_inbox(&attention);
+    assert_eq!(left.len(), 1, "the approval beside it stands");
+    assert_eq!(left[0].rule, AttentionRule::PendingApproval);
+
+    let next_signals = [
+        ("the next turn begins", agent_settled_of(2), 0),
+        (
+            "a wait begins, and its item is the one card that stands",
+            agent_waiting_of(2, "Claude Code"),
+            1,
+        ),
+        ("a person's input arrives", agent_attended_of(2), 0),
+    ];
+    for (what, next, standing) in next_signals {
+        let mut attention = engine();
+        attention
+            .apply(&agent_done_in(1, 1, "Claude Code"), reading(1_000))
+            .expect("the store records the decision");
+        assert_eq!(lines_of(&attention, AttentionRule::ReviewReady).len(), 1);
+        let outcomes = attention
+            .apply(&next, reading(2_000))
+            .expect("the store records the decision");
+        assert!(
+            outcomes.contains(&Outcome::Resolved {
+                key: finished_turn_key(&attention, 1)
+            }),
+            "{what}: the finished turn ends"
+        );
+        assert!(
+            lines_of(&attention, AttentionRule::ReviewReady).is_empty(),
+            "{what}"
+        );
+        assert_eq!(whole_inbox(&attention).len(), standing, "{what}");
+    }
+}
+
+/// A turn that finished and one that finished after it are one item, the newer, and the push that
+/// is owed is the newer's alone.
+#[test]
+fn one_finished_turn_at_most_stands_for_an_agent() {
+    let mut attention = engine();
+    for sequence in 1..=3 {
+        attention
+            .apply(
+                &agent_done_in(1, sequence, "Claude Code"),
+                reading(sequence * 1_000),
+            )
+            .expect("the store records the decision");
+    }
+    let items = whole_inbox(&attention);
+    assert_eq!(items.len(), 1, "one item at most stands for the agent");
+    assert_eq!(items[0].key, finished_turn_key(&attention, 3), "the newer");
+    let taken = attention
+        .take_announcements(&|_| true)
+        .expect("the store is this owner's");
+    assert_eq!(taken.len(), 1, "the older turns' pushes went with them");
+    assert_eq!(taken[0].key, items[0].key);
+}
+
+/// A finished turn that a signal raised ends with the agent's record when its session closes, as a
+/// wait does, though no later row came. The worker's own record of a turn stays: finished work
+/// outlives its session. Another session's finished turn stands.
+#[test]
+fn a_finished_turn_ends_with_its_session_and_the_workers_own_turn_stays() {
+    let mut attention = engine();
+    attention
+        .apply(&worker_turn(1, "turn-1"), reading(1_000))
+        .expect("the store records the decision");
+    attention
+        .apply(&agent_done_in(1, 2, "Claude Code"), reading(2_000))
+        .expect("the store records the decision");
+    attention
+        .apply(&agent_done_in(2, 1, "Codex"), reading(3_000))
+        .expect("the store records the decision");
+    assert_eq!(lines_of(&attention, AttentionRule::ReviewReady).len(), 3);
+
+    let outcomes = attention
+        .finalise(session(1), reading(4_000))
+        .expect("the store records the end");
+    assert_eq!(
+        outcomes,
+        [Outcome::Ended {
+            key: finished_turn_key(&attention, 2)
+        }],
+        "the signal's turn ends with its session, and nothing else does"
+    );
+    let left: BTreeSet<_> = whole_inbox(&attention)
+        .into_iter()
+        .map(|item| item.session_id.0)
+        .collect();
+    assert_eq!(
+        left,
+        BTreeSet::from([Some(session(1)), Some(session(2))]),
+        "the worker's turn of the closed session and the other session's turn stand"
+    );
+    assert_eq!(whole_inbox(&attention).len(), 2);
+}
+
+/// An item of the review rule from another source than an agent's signal stands through every
+/// signal: the worker's own record of a turn, and an event of the environment's.
+#[test]
+fn an_item_of_the_review_rule_from_another_source_stands_through_an_agents_signals() {
+    let mut attention = engine();
+    attention
+        .apply(&worker_turn(1, "turn-1"), reading(1_000))
+        .expect("the store records the decision");
+    let environment_turn = SourceEvent::new(
+        EventCursor::new(AttentionSource::Semantic, 1),
+        TimestampMs::new(NOON + 1_000),
+        EventKind::TurnCompleted {
+            session_id: session(1),
+            turn_id: AgentTurnId::new("turn-2").expect("an identifier"),
+            version: 1,
+            change_set: None,
+            summary: "Renamed the parser's entry points".to_owned(),
+        },
+    );
+    attention
+        .apply(&environment_turn, reading(1_000))
+        .expect("the store records the decision");
+    let standing: BTreeSet<_> = whole_inbox(&attention)
+        .into_iter()
+        .map(|item| item.key)
+        .collect();
+    assert_eq!(standing.len(), 2);
+
+    let signals = [
+        agent_waiting_of(2, "Claude Code"),
+        agent_attended_of(3),
+        agent_settled_of(4),
+        agent_done_in(1, 5, "Claude Code"),
+        agent_settled_of(6),
+        agent_done_in(1, 7, ""),
+    ];
+    for signal in signals {
+        let sequence = signal.cursor.sequence;
+        attention
+            .apply(&signal, reading(sequence * 1_000))
+            .expect("the store records the decision");
+        let kept: BTreeSet<_> = whole_inbox(&attention)
+            .into_iter()
+            .map(|item| item.key)
+            .filter(|key| standing.contains(key))
+            .collect();
+        assert_eq!(kept, standing, "after the signal of row {sequence}");
+    }
+    for announcement in attention
+        .take_announcements(&|_| true)
+        .expect("the store is this owner's")
+        .iter()
+        .filter(|announcement| standing.contains(&announcement.key))
+    {
+        assert!(
+            !announcement.is_agent_signal(),
+            "another source's item is not an agent's signal"
+        );
+    }
 }
 
 #[test]

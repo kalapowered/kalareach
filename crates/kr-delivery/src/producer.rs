@@ -31,7 +31,9 @@
 //! generation contract's `accepts_result` rule applied at the one place this crate publishes: a
 //! result from before the boundary belongs to work privacy mode cancelled.
 
-use kr_attention::engine::{Announcement, Engine, Item, Text};
+use kr_attention::engine::{
+    Announcement, Engine, Item, Text, agent_waiting_words, is_agent_waiting_words,
+};
 use kr_protocol::attention::{AttentionLevel, AttentionRouting, AttentionRule};
 use kr_protocol::grant::SessionSelector;
 use kr_protocol::ids::{
@@ -40,7 +42,6 @@ use kr_protocol::ids::{
 use kr_protocol::push::{PushAlert, PushDeliveryRequest, PushPlatformHints, PushUrgency};
 use kr_protocol::rights::ActionRight;
 use kr_protocol::scalars::{CanonicalSet, Nullable, TimestampMs, Uuid};
-use kr_protocol::signal::SignalAgent;
 use kr_worker::history_filter::{HistoryFilter, ViewerScope};
 
 use crate::budget::{Admission, Budget, collapse_id};
@@ -722,7 +723,7 @@ fn host_lines(rule: AttentionRule, notice: &Notice) -> Vec<ContentLine> {
         AttentionRule::ReceiptUncertain => format!("An action's result is unknown{place}."),
         AttentionRule::ReceiptsGap => format!("Some action results cannot be read{place}."),
         AttentionRule::AutomationNotice => "An automation notice was raised.".to_owned(),
-        AttentionRule::AgentWaiting => format!("{} needs you{place}.", waiting_agent(notice)),
+        AttentionRule::AgentWaiting => format!("{}{place}.", waiting_agent(notice)),
     };
     let line = |text: String| ContentLine {
         session_id: notice.session_id,
@@ -740,16 +741,16 @@ fn host_lines(rule: AttentionRule, notice: &Notice) -> Vec<ContentLine> {
     lines
 }
 
-/// How the host names a waiting agent in a push: the product's name when the item's summary is
-/// exactly the name of a product the host's own table knows, and "An agent" for anything else.
-/// Nothing a caller wrote and no raw program name can reach the words through here, because only a
-/// fixed name passes.
-fn waiting_agent(notice: &Notice) -> &'static str {
-    SignalAgent::ALL
-        .iter()
-        .map(|product| product.product_name())
-        .find(|name| *name == notice.summary)
-        .unwrap_or("An agent")
+/// How the host says that an agent waits, in a message outside the host: the item's own line when
+/// that line is exactly one the host makes (a product its own table knows, or none), and the line
+/// for no product for anything else. Nothing a caller wrote and no raw program name can reach the
+/// words through here, because only a line the host made passes.
+fn waiting_agent(notice: &Notice) -> String {
+    if is_agent_waiting_words(&notice.summary) {
+        notice.summary.clone()
+    } else {
+        agent_waiting_words("")
+    }
 }
 
 /// An announcement taken as an event nothing is produced from.
@@ -2266,6 +2267,7 @@ mod tests {
             routing: kr_protocol::attention::AttentionRouting::OwnerPolicy,
             session_id: Some(session(1)),
             text,
+            by_signal: false,
         }
     }
 
@@ -3709,15 +3711,18 @@ mod tests {
     }
 
     /// The host's line for a waiting agent names a product only when the notice's summary is
-    /// exactly the product's name in the host's own table, so an unknown program, a raw program
-    /// name and any text a caller wrote all read as "An agent".
+    /// exactly the sentence the host makes for a product in its own table, so an unknown program, a
+    /// raw program name, a bare product name and any text a caller wrote all read as "An agent".
     #[test]
     fn the_host_line_of_a_waiting_agent_names_only_a_product_the_host_knows() {
         for (summary, who) in [
-            ("Claude Code", "Claude Code"),
-            ("Codex", "Codex"),
+            ("Claude Code needs you", "Claude Code"),
+            ("Codex needs you", "Codex"),
+            ("An agent needs you", "An agent"),
             ("", "An agent"),
-            ("claude", "An agent"),
+            ("Claude Code", "An agent"),
+            ("claude needs you", "An agent"),
+            ("Claude Code needs you now", "An agent"),
             ("2.1.295", "An agent"),
             ("the deploy key rotates", "An agent"),
         ] {
@@ -3731,6 +3736,48 @@ mod tests {
                     .collect::<Vec<_>>(),
                 [format!("{who} needs you in session {}.", session(1))],
                 "summary {summary:?}"
+            );
+        }
+    }
+
+    /// The push of a finished turn that a signal raised carries the item's own sentence, which
+    /// names a product only where the host's table knows one, and is counted as a signal's.
+    #[test]
+    fn the_push_of_a_finished_turn_says_a_whole_sentence() {
+        for (product, sentence) in [
+            ("Claude Code", "Claude Code finished a turn"),
+            ("", "An agent finished a turn"),
+        ] {
+            let mut attention = store();
+            attention
+                .apply(
+                    &SourceEvent::new(
+                        EventCursor::in_session(session(1), AttentionSource::HostEvents, 1),
+                        TimestampMs::new(NOON),
+                        EventKind::AgentDone {
+                            session_id: session(1),
+                            turn_id: kr_protocol::ids::AgentTurnId::new("signal-1")
+                                .expect("an identifier"),
+                            version: 1,
+                            at_terminal: false,
+                            product: product.to_owned(),
+                        },
+                    ),
+                    reading(0, NOON),
+                )
+                .expect("the store records the turn");
+            let announcements = attention
+                .take_announcements(&|_| true)
+                .expect("the announcements");
+            assert_eq!(announcements.len(), 1, "{product:?}");
+            assert!(announcements[0].is_agent_signal(), "{product:?}");
+            let notice = Notice::from_announcement(&announcements[0], audience(0), NOON);
+            assert_eq!(notice.summary, sentence, "{product:?}");
+            assert!(
+                notice
+                    .signal
+                    .is_some_and(|signal| signal.class == crate::signal_limits::Class::Done),
+                "{product:?}: a finished turn counts as a signal's"
             );
         }
     }
@@ -4368,8 +4415,11 @@ mod tests {
                 );
             }
             assert!(
-                matches!(&announcements[0].text, Text::Host(words) if words == product_words),
-                "{program}: the item's words are the product's name or nothing: {item}"
+                matches!(
+                    &announcements[0].text,
+                    Text::Host(words) if *words == format!("{who} needs you")
+                ),
+                "{program}: the item's words are the product's sentence, never a program's name: {item}"
             );
 
             // The push words built from that announcement.
