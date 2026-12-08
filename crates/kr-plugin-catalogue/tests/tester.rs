@@ -464,6 +464,27 @@ async fn every_rule_is_inert_where_no_mark_stands() {
             .contains(&PluginCapability::MetadataMatch)
     );
     assert!(!states[0].ends_at_next_boundary);
+
+    // The same store where the record of its enrolment is one this build cannot read: a build with
+    // no tester set reads no enrolment record to honour a seeded one, so the settle at the
+    // daemon's start goes on and changes nothing, as it did before the mark.
+    drop(catalogue);
+    let connection =
+        rusqlite::Connection::open(seeded.path().join("catalogue").join("catalogue.sqlite3"))
+            .expect("the records open");
+    connection
+        .execute("UPDATE enrolments SET kind = 'not a kind'", [])
+        .expect("a record this build cannot read");
+    drop(connection);
+    let mut catalogue = offline(seeded.path());
+    catalogue.trust_as(no_tester_set());
+    let revision = catalogue.admission_revision().expect("revision");
+    let settled = catalogue.settle_tester_standing(&owner);
+    assert!(
+        matches!(settled, Ok(false)),
+        "the settle goes on over a record it has no need to read: {settled:?}"
+    );
+    assert_eq!(catalogue.admission_revision().expect("revision"), revision);
 }
 
 /// What the records say of the enrolments and of the one package's installation: the enrolments by

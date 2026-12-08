@@ -1034,7 +1034,9 @@ impl Catalogue {
         installation: &Installation,
         entry: Option<&IndexEntry>,
     ) -> Option<NotAdmittedReason> {
-        // A record that cannot be read does not stand: what cannot be read cannot be honoured.
+        // A record that cannot be read does not stand: what cannot be read cannot be honoured. A
+        // store with no mark meets this too, where its settings cannot be read; a build with no
+        // tester set reads no enrolment record to honour an owner's or a seeded enrolment.
         let honoured = self
             .db
             .read(|records| tester::honours(&self.trust, records, &installation.enrolment))
