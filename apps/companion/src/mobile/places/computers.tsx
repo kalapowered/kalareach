@@ -349,15 +349,26 @@ export function MobileHosts({
                 {environment.label}
               </p>
             )}
-            <p className="pl-fact">{accessWords(host)}</p>
-            <p className="pl-fact" data-testid="host-mark">
-              Mark <HostMark mark={host.mark} />
-            </p>
-            {environment === undefined ? null : (
-              <p className="pl-fact" data-testid="host-system">
-                {environment.os} · {environment.arch} · {accountName(environment)}
-              </p>
-            )}
+            <dl className="pl-facts">
+              <div className="pl-facts-row">
+                <dt>Role</dt>
+                <dd>{accessWords(host)}</dd>
+              </div>
+              <div className="pl-facts-row" data-testid="host-mark">
+                <dt>Fingerprint</dt>
+                <dd>
+                  <HostMark mark={host.mark} />
+                </dd>
+              </div>
+              {environment === undefined ? null : (
+                <div className="pl-facts-row" data-testid="host-system">
+                  <dt>System</dt>
+                  <dd>
+                    {systemName(environment.os)} · {accountName(environment)}
+                  </dd>
+                </div>
+              )}
+            </dl>
             {host.refusal === undefined ? null : (
               <p className="pl-fact" data-testid="host-refusal">
                 {host.refusal}
@@ -371,9 +382,9 @@ export function MobileHosts({
                 data-testid="forget-host-ask"
               >
                 <p className="pl-fact">
-                  Forget {host.name}? This phone stops listing it and stops reaching it. The host keeps
-                  any access it still gives this phone until you remove the phone there.
-                  {host.owner ? ' This phone also stops confirming requests from it.' : ''}
+                  Forget {host.name}? This phone will no longer show or reach it. The computer still lets
+                  this phone in until you remove the phone there.
+                  {host.owner ? ' This phone also stops confirming its requests.' : ''}
                 </p>
                 <div className="pl-ask-buttons">
                   <Button
@@ -419,7 +430,7 @@ export function MobileHosts({
                         })
                     }}
                   >
-                    Forget
+                    Forget this computer
                   </Button>
                 </div>
               </div>
@@ -440,7 +451,7 @@ export function MobileHosts({
                     setAsking(host.reference)
                   }}
                 >
-                  Forget
+                  Forget this computer
                 </Button>
                 {using === null ? null : (
                   <p className="pl-fact" data-testid="forget-unavailable">
@@ -457,7 +468,7 @@ export function MobileHosts({
 
   return (
     <div className="pl-place" ref={place} tabIndex={-1}>
-      {error ? <Banner tone="warning" title="The computers could not be read" detail={error} /> : null}
+      {error ? <Banner tone="warning" title="Could not load your computers." detail={error} /> : null}
       <ul className="pl-cards" data-testid="computer-cards">
         {paired.map(card)}
       </ul>
