@@ -403,6 +403,12 @@ li:has(> .nu-line) {
   initial-value: 0;
 }
 
+@property --nu-short-room {
+  syntax: '<length>';
+  inherits: true;
+  initial-value: 0px;
+}
+
 /*
  * Above a software keyboard the sheet rests on the keyboard's top edge, by the measure the phone
  * keeps (`--keyboard`, less what the platform has panned the page by), and is no taller than what is
@@ -424,9 +430,11 @@ li:has(> .nu-line) {
      unit: a gap in the text's own unit would take the screen at the largest size. */
   --nu-calm: min(88vh, 88dvh, calc(100dvh - var(--safe-top, 0px) - var(--gap-3)));
   /* The text's own line, and below how many of them the room is too low for the sheet's ordinary
-     form (see the short form below). The sheet reads these three as lengths and a number. */
+     form (see the short form below), and below how many points it is too low at any text size (a
+     phone on its side). The sheet reads these four as lengths and a number. */
   --nu-line: calc(var(--text-body) * 1.45);
   --nu-short-lines: 7.5;
+  --nu-short-room: 420px;
   /* What is left of the screen for the sheet: the foot's share is measured against it. */
   --nu-room: min(var(--nu-calm), calc(100dvh - var(--nu-lift) - var(--safe-top, 0px) - var(--gap-3)));
   /* Every answer of the foot, the pair and the others and the one that sends a question, takes this
@@ -441,8 +449,9 @@ li:has(> .nu-line) {
  * THE SHORT FORM. The sheet has two forms and no shrink factors beyond them. The ordinary form: the
  * head whole, the body takes what is left and scrolls, the foot as below. The short form, for every
  * request, has two causes that the sheet reads into one attribute, `data-form="short"`: a keyboard
- * that is up over a question, and a room under `--nu-short-lines` lines of the text (so low that the
- * ordinary form would leave the request less than a line). In it: the head is one row (the close
+ * that is up over a question, and a low room: under `--nu-short-lines` lines of the text, or under
+ * `--nu-short-room` points whatever the text size (so low that the ordinary form would leave the
+ * request less than a line). In it: the head is one row (the close
  * control whole, the heading on one line cut with an ellipsis at the size that the bars have, its
  * whole text still its name, and no line under it); the body never has less than one line of its
  * text in view; and the foot takes what is left of the room and scrolls inside itself where its
@@ -464,9 +473,15 @@ li:has(> .nu-line) {
   display: none;
 }
 
-/* One line of the text and the body's own padding above and below it. */
+/* One line of the text and the body's own padding above and below it. The request's first line is the
+   body's first line at open: the count of requests, which stands above it in the ordinary form, is not
+   drawn here. */
 .sheet:has(.nu-sheet[data-form='short']) > .dialog-body {
   min-block-size: calc(var(--nu-line) + 48px);
+}
+
+.sheet:has(.nu-sheet[data-form='short']) .nu-step {
+  display: none;
 }
 
 /*
