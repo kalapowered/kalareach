@@ -20,14 +20,16 @@ use kr_protocol::ids::QuestionId;
 pub const ITEM_PROGRAM: &str = "kr-open-link";
 
 /// Returns where the program that raises link items stands in this installation: beside this
-/// worker, as its path reads once every link in it is followed.
+/// worker's own release's worker, as its path reads once every link in it is followed.
 ///
 /// `None` where no such program stands. Windows has none, because only a Unix kernel names the
 /// executable of a caller as a path.
 #[cfg(unix)]
 #[must_use]
 pub fn item_program_beside_worker() -> Option<std::path::PathBuf> {
-    let worker = std::env::current_exe().ok()?;
+    let worker = kr_ipc::install::this_process()
+        .ok()?
+        .own(kr_ipc::install::Program::Worker);
     std::fs::canonicalize(worker.with_file_name(ITEM_PROGRAM)).ok()
 }
 
