@@ -1306,6 +1306,57 @@ fn observe_rows(
         .expect("the store records the rows");
 }
 
+/// The time each item of the store was first seen, and its key.
+fn held_waits(attention: &kr_controller::attention::AttentionModule) -> Vec<(u64, String)> {
+    attention
+        .take_for_delivery(|store, _| {
+            store
+                .engine()
+                .expect("the store is this owner's")
+                .items()
+                .map(|item| (item.first_seen_ms.get(), item.key.as_str().to_owned()))
+                .collect()
+        })
+        .expect("the store is taken")
+}
+
+/// The waits of conversations 1 and 2, first seen at the same millisecond, one after the other:
+/// for each, the time it was first seen and the key of its item.
+fn two_waits_of(attention: &kr_controller::attention::AttentionModule) -> [(u64, String); 2] {
+    use kr_protocol::signal::AgentSignalChange as Change;
+    observe_rows(attention, &[signal_row(1, NOW, 1, Change::Waiting)]);
+    let first = held_waits(attention);
+    assert_eq!(first.len(), 1, "a wait for the first conversation");
+    observe_rows(attention, &[signal_row(2, NOW, 2, Change::Waiting)]);
+    let second: Vec<(u64, String)> = held_waits(attention)
+        .into_iter()
+        .filter(|wait| *wait != first[0])
+        .collect();
+    assert_eq!(second.len(), 1, "a wait for the second conversation");
+    assert_eq!(
+        first[0].0, second[0].0,
+        "the two waits were first seen at the same time"
+    );
+    [first[0].clone(), second[0].clone()]
+}
+
+/// A delivery environment with a phone, whose pushes ask the attention store whether their wait
+/// still stands where they are to leave.
+fn environment_asking(
+    attention: &Arc<kr_controller::attention::AttentionModule>,
+) -> (Environment, DestinationRecord) {
+    let environment = environment();
+    let destination = push_destination(&environment, true);
+    environment
+        .module
+        .configure(&destination)
+        .expect("a destination");
+    assert!(environment.module.attach_standing(
+        Arc::clone(attention) as Arc<dyn kr_delivery::signal_limits::SignalStanding>
+    ));
+    (environment, destination)
+}
+
 /// A page of an agent's signal rows goes through the host's map to items, each arm of it: a wait
 /// raises the urgent item of its source; working, idle and the end of a record each settle the
 /// item of their source; a wait attended at a terminal stays and its pushes go to the terminal's
@@ -1364,40 +1415,15 @@ fn a_page_of_signal_rows_raises_and_settles_the_item_each_arm_of_the_map_names()
 
 /// The complete path of an idle signal: the wait of a conversation has a push decided and queued,
 /// the conversation's idle settles its item, and where the push would leave the real store says
-/// the wait does not stand, so it is dropped unsent; another conversation's push leaves.
+/// the wait does not stand, so it is dropped unsent; another conversation's push leaves. Both waits
+/// were first seen at the same millisecond, so the comparison of the item's key is what tells
+/// them apart.
 #[test]
 fn an_idle_signal_drops_the_push_of_its_wait_and_another_conversations_push_leaves() {
     use kr_protocol::signal::AgentSignalChange as Change;
     let (_temp, attention) = attention_module();
-    observe_rows(
-        &attention,
-        &[
-            signal_row(1, NOW, 1, Change::Waiting),
-            signal_row(2, NOW + 1_000, 2, Change::Waiting),
-        ],
-    );
-    let mut waits: Vec<(u64, String)> = attention
-        .take_for_delivery(|store, _| {
-            store
-                .engine()
-                .expect("the store is this owner's")
-                .items()
-                .map(|item| (item.first_seen_ms.get(), item.key.as_str().to_owned()))
-                .collect()
-        })
-        .expect("the store is taken");
-    waits.sort();
-    assert_eq!(waits.len(), 2, "a wait for each conversation");
-
-    let environment = environment();
-    let destination = push_destination(&environment, true);
-    environment
-        .module
-        .configure(&destination)
-        .expect("a destination");
-    assert!(environment.module.attach_standing(
-        Arc::clone(&attention) as Arc<dyn kr_delivery::signal_limits::SignalStanding>
-    ));
+    let waits = two_waits_of(&attention);
+    let (environment, destination) = environment_asking(&attention);
     let pushes: Vec<Notice> = waits
         .iter()
         .zip(1_u64..)
@@ -1430,6 +1456,99 @@ fn an_idle_signal_drops_the_push_of_its_wait_and_another_conversations_push_leav
     );
     assert_eq!(
         standing_of(&environment, &pushes[1].event).0,
+        DeliveryState::Accepted
+    );
+}
+
+/// A wait that the person has attended at a terminal stays in the inbox but goes to the terminal's
+/// holder, so where its push is to leave the real store says the item is no longer the owner's
+/// phones' to be told of: the push is dropped unsent, and another conversation's push leaves.
+#[test]
+fn an_attended_wait_drops_its_push_and_another_conversations_push_leaves() {
+    use kr_protocol::signal::AgentSignalChange as Change;
+    let (_temp, attention) = attention_module();
+    let waits = two_waits_of(&attention);
+    let (environment, destination) = environment_asking(&attention);
+    let pushes: Vec<Notice> = waits
+        .iter()
+        .zip(1_u64..)
+        .map(|((first_seen, item), number)| {
+            waiting_notice_seen_at(number, item, session(), *first_seen)
+        })
+        .collect();
+    for (push, number) in pushes.iter().zip(1_u64..) {
+        take_and_produce(
+            &environment,
+            push,
+            std::slice::from_ref(&destination),
+            number,
+        );
+    }
+
+    // The person types at the terminal of the first conversation, whose wait is marked attended.
+    observe_rows(
+        &attention,
+        &[signal_row(3, NOW + 2_000, 1, Change::Attended)],
+    );
+    assert_eq!(
+        one_pass(&environment).sent().len(),
+        1,
+        "only the other conversation's push leaves"
+    );
+    let (attended, detail) = standing_of(&environment, &pushes[0].event);
+    assert_eq!(attended, DeliveryState::Cancelled);
+    assert!(
+        detail.contains("no longer stands"),
+        "the record says why: {detail}"
+    );
+    assert_eq!(
+        standing_of(&environment, &pushes[1].event).0,
+        DeliveryState::Accepted
+    );
+}
+
+/// A wait that ended and began again is a new occurrence of the same item: where the push of the
+/// first occurrence is to leave, the real store says the item was first seen at another time, so
+/// that push is dropped unsent, and the push of the occurrence that stands now leaves.
+#[test]
+fn a_wait_that_ended_and_began_again_drops_the_push_of_its_first_occurrence() {
+    use kr_protocol::signal::AgentSignalChange as Change;
+    let (_temp, attention) = attention_module();
+    observe_rows(&attention, &[signal_row(1, NOW, 1, Change::Waiting)]);
+    let first = held_waits(&attention);
+    assert_eq!(first.len(), 1, "one wait");
+    let (environment, destination) = environment_asking(&attention);
+    let old = waiting_notice_seen_at(1, &first[0].1, session(), first[0].0);
+    take_and_produce(&environment, &old, std::slice::from_ref(&destination), 1);
+
+    // The turn goes on, and the conversation waits again: the same item, seen again later.
+    observe_rows(
+        &attention,
+        &[
+            signal_row(2, NOW + 1_000, 1, Change::Working),
+            signal_row(3, NOW + 2_000, 1, Change::Waiting),
+        ],
+    );
+    let again = held_waits(&attention);
+    assert_eq!(again.len(), 1, "one wait stands");
+    assert_eq!(again[0].1, first[0].1, "the same item");
+    assert_ne!(again[0].0, first[0].0, "first seen at another time");
+    let new = waiting_notice_seen_at(2, &again[0].1, session(), again[0].0);
+    take_and_produce(&environment, &new, std::slice::from_ref(&destination), 2);
+
+    assert_eq!(
+        one_pass(&environment).sent().len(),
+        1,
+        "only the push of the wait that stands now leaves"
+    );
+    let (ended, detail) = standing_of(&environment, &old.event);
+    assert_eq!(ended, DeliveryState::Cancelled);
+    assert!(
+        detail.contains("no longer stands"),
+        "the record says why: {detail}"
+    );
+    assert_eq!(
+        standing_of(&environment, &new.event).0,
         DeliveryState::Accepted
     );
 }
