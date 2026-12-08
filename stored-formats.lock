@@ -285,10 +285,10 @@
           "kind": "sqlite_table",
           "table": "delivery_schema"
         },
-        "version": 11,
+        "version": 12,
         "migrates_from": 11
       },
-      "digest": "43f4a7424a4d46099716d218f15f800f6210548642af93eeb27efe6b6d4ed0e1",
+      "digest": "741ff9c69a335d48eaa1d88b2110c46a889587c8cf1aea329a846ed89350387a",
       "kept": [
         "PushDeliveryRequest",
         "SealedEnvelope",
@@ -296,6 +296,7 @@
         "PushUrgency",
         "Production, Notice, Audience (crates/kr-delivery/src/producer.rs)",
         "PreviewBody (crates/kr-delivery/src/preview.rs)",
+        "SignalPush, Class (crates/kr-delivery/src/signal_limits.rs)",
         "EventKey, EventSource, DeliveryState (crates/kr-delivery/src/journal.rs)",
         "DestinationKind (crates/kr-delivery/src/destination.rs)",
         "NextAction (crates/kr-delivery/src/push.rs)",
