@@ -548,7 +548,15 @@ pub fn execute(
         let outcome = if plan.skips(step) {
             Outcome::Skipped
         } else {
-            run_step(step, host, plan, surface, record, &mut sign_in_started)
+            run_step(
+                step,
+                host,
+                plan,
+                surface,
+                record,
+                &results,
+                &mut sign_in_started,
+            )
         };
         surface.say(&shown!("   {}", closing(&outcome)));
         record.note(step, &outcome);
@@ -562,7 +570,7 @@ pub fn execute(
             index + 1,
             Step::Account.title()
         ));
-        let outcome = read_the_sign_in(host, surface, record);
+        let outcome = read_the_sign_in(host, surface, &results);
         surface.say(&shown!("   {}", closing(&outcome)));
         record.note(Step::Account, &outcome);
         results[index].1 = outcome;
@@ -578,13 +586,15 @@ pub fn execute(
     results
 }
 
-/// Runs one step. `sign_in_started` is set by the account step where it started a sign-in.
+/// Runs one step. `results` are what the steps before it came to in this run, and
+/// `sign_in_started` is set by the account step where it started a sign-in.
 fn run_step(
     step: Step,
     host: &Host,
     plan: &Plan,
     surface: &dyn Surface,
     record: &mut Record,
+    results: &[(Step, Outcome)],
     sign_in_started: &mut bool,
 ) -> Outcome {
     match step {
@@ -595,19 +605,19 @@ fn run_step(
         Step::Network => join_network(plan, surface, record),
         Step::Agents => connect_agents(host, plan, surface),
         Step::Terminal => add_profile(host, plan, surface),
-        Step::Account => account(host, plan, surface, record, sign_in_started),
+        Step::Account => account(host, plan, surface, results, sign_in_started),
         Step::Pair => pair(host, plan, surface),
         Step::Start => start::start_daemon(host, plan, surface),
         Step::Login => login::login_item(host, plan, surface),
         // The boot start is read from the host's start, which makes the host's identity where none
         // is recorded: that read is not made before a yes, and nothing has started yet.
-        Step::Boot if nothing_started(host, record) => {
+        Step::Boot if nothing_started(host, results) => {
             surface.say(&Shown::said(
                 "   the host has not started yet, so there is no boot start to set up; run `kr setup` again after it has",
             ));
             Outcome::NotNeeded
         }
-        Step::Linger if nothing_started(host, record) => {
+        Step::Linger if nothing_started(host, results) => {
             surface.say(&Shown::said(
                 "   lingering matters only with the boot start, which is not chosen and enabled",
             ));
@@ -619,16 +629,20 @@ fn run_step(
     }
 }
 
-/// Whether no identity is recorded and the start step has not made one in this run. The commands
-/// that read the host's state make the identity where there is none.
-fn no_identity(host: &Host, record: &Record) -> bool {
-    matches!(host.environment, Environment::Absent) && !record.holds(Step::Start)
+/// Whether no identity is recorded and the start step of THIS run has not made one: what an earlier
+/// run recorded of the start says nothing about the identity that stands now. The commands that
+/// read the host's state make the identity where there is none.
+fn no_identity(host: &Host, results: &[(Step, Outcome)]) -> bool {
+    let started_here = results
+        .iter()
+        .any(|(step, outcome)| *step == Step::Start && outcome.holds());
+    matches!(host.environment, Environment::Absent) && !started_here
 }
 
-/// Whether no identity is recorded and the start step has not made one in this run: on Linux, where
+/// Whether no identity is recorded and the start step of this run has not made one: on Linux, where
 /// the boot start is offered. The commands that read the boot start would make the identity.
-fn nothing_started(host: &Host, record: &Record) -> bool {
-    !host.macos && no_identity(host, record)
+fn nothing_started(host: &Host, results: &[(Step, Outcome)]) -> bool {
+    !host.macos && no_identity(host, results)
 }
 
 fn check(host: &Host, surface: &dyn Surface) -> Outcome {
@@ -1231,7 +1245,7 @@ fn account(
     host: &Host,
     plan: &Plan,
     surface: &dyn Surface,
-    record: &Record,
+    results: &[(Step, Outcome)],
     sign_in_started: &mut bool,
 ) -> Outcome {
     let later = || {
@@ -1242,7 +1256,7 @@ fn account(
     };
     // The command that shows the account finds this installation's environment, and makes it
     // where it is not there: with no identity recorded it is not run, and nothing is written.
-    if no_identity(host, record) {
+    if no_identity(host, results) {
         return no_host_yet();
     }
     match standing(&surface.invoke(&Call::AccountShow)) {
@@ -1323,8 +1337,8 @@ fn account(
 /// finishes in the browser while they run, and nothing waits for it. What the read says is the
 /// step's outcome, and its words say what the person does next. The read is behind the same guard
 /// as the first one.
-fn read_the_sign_in(host: &Host, surface: &dyn Surface, record: &Record) -> Outcome {
-    if no_identity(host, record) {
+fn read_the_sign_in(host: &Host, surface: &dyn Surface, results: &[(Step, Outcome)]) -> Outcome {
+    if no_identity(host, results) {
         return no_host_yet();
     }
     match standing(&surface.invoke(&Call::AccountShow)) {
