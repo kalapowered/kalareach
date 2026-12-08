@@ -577,6 +577,9 @@ impl DeliveryRuntime {
             private: published.private,
         };
         let now_ms = self.pass_clock.now_ms();
+        if let Err(error) = self.module.observe_steady(self.pass_clock.steady_ms()) {
+            eprintln!("kr-controller: the producer was not given the steady clock: {error}");
+        }
         let taken = attention.take_for_delivery(|store, offer| {
             self.module.with(|producer| {
                 producer

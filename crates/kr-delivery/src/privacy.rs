@@ -293,6 +293,7 @@ mod tests {
                     suppression: None,
                     detail: None,
                     dispatched: false,
+                    signal: None,
                 })
                 .expect("admitted");
         }
@@ -460,6 +461,7 @@ mod tests {
                 suppression: None,
                 detail: None,
                 dispatched: false,
+                signal: None,
             })
             .expect("admitted");
         notification_id

@@ -3119,6 +3119,7 @@ mod tests {
                             suppression: None,
                             detail: None,
                             dispatched: false,
+                            signal: None,
                         })
                         .expect("admitted");
                     assert!(matches!(

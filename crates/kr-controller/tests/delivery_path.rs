@@ -5791,6 +5791,7 @@ async fn a_detail_that_does_not_fit_is_in_the_devices_mailbox_before_the_push_th
             sessions: vec![environment.worker_session],
             at_ms: at,
         },
+        signal: None,
     };
     environment
         .controller()

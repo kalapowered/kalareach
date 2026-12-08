@@ -741,6 +741,12 @@ pub fn table() -> Vec<Store> {
                     &["Production", "Notice", "Audience"],
                 ),
                 Kept::Source("crates/kr-delivery/src/preview.rs", &["PreviewBody"]),
+                // What a delivery's row says a signal caused it to be about, and the notice's own
+                // copy of it.
+                Kept::Source(
+                    "crates/kr-delivery/src/signal_limits.rs",
+                    &["SignalPush", "Class"],
+                ),
                 Kept::Source(
                     "crates/kr-delivery/src/journal.rs",
                     &["EventKey", "EventSource", "DeliveryState"],
