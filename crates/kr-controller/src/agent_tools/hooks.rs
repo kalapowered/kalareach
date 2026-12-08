@@ -40,7 +40,7 @@ use super::{
     ControllerError, InstallationRecord, Installer, PRIVATE, Result, digest_of, display,
     guard_access_controls, merge, names_path, same_target, under,
 };
-use crate::catalogue::files::write_atomically_unless;
+use crate::catalogue::files::{WriteFailure, write_atomically_reporting};
 use crate::catalogue::native_bridge::json;
 
 /// The events whose hook this host installs for Claude Code, each with the time limit, in seconds,
@@ -302,16 +302,31 @@ fn access_refused(error: &std::io::Error) -> bool {
     )
 }
 
-/// Reads the failure of the shared write of a settings file. That write reports every error of the
-/// file system as one of storage, so a folder that does not let this account add a file is found
-/// by taking the step that the write took: where the folder refuses, the hooks alone stop, with
-/// words, and any other failure stays one of the host's own.
-fn write_refusal(path: &Path, error: ControllerError) -> Stop {
-    if !matches!(error, ControllerError::Storage { .. }) {
-        return refusal_of(error);
+/// Reads the failure of the shared write of a settings file. A refusal of a check around the
+/// replacement is read as one of this layer. A step of the file system that failed is read by its
+/// own error: a folder that does not let this account add a file is found by taking the step that
+/// the write took, and a refusal of access at any step, as the replacement of a file that the system
+/// marks as not changeable gives, stops the hooks alone, with words. Any other failure stays one of
+/// the host's own.
+fn write_refusal(path: &Path, failure: WriteFailure) -> Stop {
+    let (error, access) = match failure {
+        WriteFailure::Checked(error) if !matches!(error, ControllerError::Storage { .. }) => {
+            return refusal_of(error);
+        }
+        WriteFailure::Checked(error) => (error, None),
+        WriteFailure::System(error) => {
+            let refused = access_refused(&error).then(|| error.kind());
+            (super::storage(error), refused)
+        }
+    };
+    if let Some(why) = folder_refusal(path) {
+        return Stop::Refused(why);
     }
-    match folder_refusal(path) {
-        Some(why) => Stop::Refused(why),
+    match access {
+        Some(kind) => Stop::Refused(format!(
+            "{} cannot be replaced: the system does not let this account replace it ({kind})",
+            display(path)
+        )),
         None => Stop::Failed(error),
     }
 }
@@ -486,6 +501,9 @@ pub(super) struct Seams {
     /// Called in the last look after the file was compared and before the path is looked at once
     /// more, with the path: it is where a case puts a new file at the path.
     pub(super) between: Option<Between>,
+    /// Stands for a step of the file system that fails at the replacement: the error it answers is
+    /// the one that the shared write would report, and nothing is written.
+    pub(super) replacement: Option<Box<dyn Fn() -> std::io::Error>>,
 }
 
 #[cfg(test)]
@@ -581,9 +599,15 @@ fn replace_settings(path: &Path, read: Option<&Snapshot>, edited: &str) -> Step<
     {
         std::fs::create_dir_all(parent).map_err(|error| refusal_of(hook_io(path, error)))?;
     }
+    #[cfg(test)]
+    if let Some(error) =
+        SEAMS.with(|seams| seams.borrow().replacement.as_ref().map(|fails| fails()))
+    {
+        return Err(write_refusal(path, WriteFailure::System(error)));
+    }
     let written =
-        write_atomically_unless(path, edited.as_bytes(), PRIVATE, &|| superseded(path, read))
-            .map_err(|error| write_refusal(path, error))?;
+        write_atomically_reporting(path, edited.as_bytes(), PRIVATE, &|| superseded(path, read))
+            .map_err(|failure| write_refusal(path, failure))?;
     Ok(if written {
         Replaced::Done
     } else {
