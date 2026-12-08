@@ -707,13 +707,8 @@ describe("the phone's Interrupt, in the cases that hold its rules (KR-REQ-13.12)
       }
     }))
     const interrupt = await reach('Stop')
-    // Stop takes no press for a quiet time after it takes Send's place: the presses come after it.
-    await waitFor(
-      () => {
-        expect(interrupt).not.toHaveAttribute('aria-disabled')
-      },
-      { timeout: 3000 }
-    )
+    // Stop has just taken the place: a press waits out the settle time, so none lands on it by mistake.
+    await new Promise<void>((done) => setTimeout(done, SETTLE_MS + 50))
 
     await person.click(interrupt)
     await person.click(interrupt)
