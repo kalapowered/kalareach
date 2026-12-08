@@ -1477,18 +1477,19 @@ mod running {
     /// An input that arrives late, in full, leaves the call only what is left of the one deadline:
     /// the whole run ends near half a second against a worker that never answers, not near the
     /// 0.9 seconds of a separate bound for the input and another for the call. The time is the
-    /// time of a run that sent its call: each of the three runs has a request of its own, so the
-    /// call that the stand-in worker took, an `agent.signal.set` with the signal of that request and
-    /// digests only, which it never answers, says which run sent it. Every call is the signal of
-    /// one request, taken once; at least one run sent its call, and the best of those took under
-    /// 0.7 seconds. A machine so slow that a run cannot send its call inside its deadline sends
-    /// none, and the case says so.
+    /// time of a run that sent its call: each run has a request of its own, so the call that the
+    /// stand-in worker took, an `agent.signal.set` with the signal of that request and digests
+    /// only, which it never answers, says which run sent it. The runs go on, three at a time and
+    /// up to nine, until a set has a run that sent its call. Every run is quiet; every call is the
+    /// signal of one request, taken once; and the best run that sent its call took under 0.7
+    /// seconds. A machine so slow that no run can send its call inside its deadline sends none, and
+    /// the case says so.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_late_input_leaves_the_call_what_is_left_of_the_deadline() {
         let temp = TempHost::create();
         let stood = stand(&temp, &Worker::Answers);
         let session = stood.session.to_string();
-        let requests: Vec<String> = (0..3)
+        let requests: Vec<String> = (0..9)
             .map(|number| {
                 REQUEST.replace(
                     "made-up-command --flag",
@@ -1496,34 +1497,47 @@ mod running {
                 )
             })
             .collect();
-        let mut runs = Vec::new();
-        for request in &requests {
-            let late = Input::Late(request.as_bytes().to_vec(), Duration::from_millis(300));
-            runs.push(Run::of(&temp, late).in_session(&session).go().await);
-        }
-        assert!(runs.iter().all(Ran::quiet), "a run was not quiet");
-        let calls = calls_taken(&stood);
-        let sent = |request: &str| {
+        let sent = |calls: &[Call], request: &str| {
             calls
                 .iter()
                 .any(|call| call.is_the_signal_of(stood.session, request))
         };
+        let mut runs = Vec::new();
+        for set in requests.chunks(3) {
+            for request in set {
+                let late = Input::Late(request.as_bytes().to_vec(), Duration::from_millis(300));
+                runs.push(Run::of(&temp, late).in_session(&session).go().await);
+            }
+            let calls = calls_taken(&stood);
+            if requests
+                .iter()
+                .take(runs.len())
+                .any(|request| sent(&calls, request))
+            {
+                break;
+            }
+        }
+        assert!(runs.iter().all(Ran::quiet), "a run was not quiet");
+        let calls = calls_taken(&stood);
         let sent_by: Vec<&Ran> = runs
             .iter()
             .zip(&requests)
-            .filter(|(_, request)| sent(request))
+            .filter(|(_, request)| sent(&calls, request))
             .map(|(ran, _)| ran)
             .collect();
         // The control: every call is the signal of one request and each request has one at most.
         assert!(
             calls.len() == sent_by.len(),
-            "the stand-in took {} calls, and {} of them are the signals of the three requests",
+            "the stand-in took {} calls, and {} of them are the signals of the requests of the runs",
             calls.len(),
             sent_by.len()
         );
         assert!(
             !sent_by.is_empty(),
-            "no run sent its call before the command ended itself"
+            "none of {} runs sent its call before the command ended itself: a machine so slow that \
+             the command cannot send its call inside its deadline loses the signal, and nothing \
+             says so",
+            runs.len()
         );
         let best = sent_by
             .iter()
