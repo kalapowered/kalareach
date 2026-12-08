@@ -190,8 +190,9 @@ for (const size of [
       expect(await sent(page), 'nothing is sent while the sentence or the pair is cut').toBe(0)
       await expect(refusedLine(page), 'the refused press says so').toBeVisible()
       const words = await refusedLine(page).innerText()
-      // Where no scroll can show the set, the line says to turn the phone, and nothing more is claimed.
-      if (/Turn the phone upright/.test(words)) return
+      // Where no scroll can show the set, the line says why (to turn the phone where the screen is wider
+      // than it is high, else that there is no room), and nothing more is claimed.
+      if (/Turn the phone upright|There is no room to answer here/.test(words)) return
       const after = await whole(page)
       expect(after, 'the set was brought into view').toMatchObject({ allow: true, refuse: true, sentence: true })
       await page.waitForTimeout(AFTER_THE_TIME)
@@ -524,8 +525,8 @@ for (const part of ['sentence', 'allow', 'refuse'] as const) {
 // the sheet's scroll the first answer of the block lies under it: a finger on it meets the sentence, so a
 // pointer's press sends nothing. A press with no pointer reaches the answer: the sheet scrolls it out from
 // under the sentence and says that the answers show in full. Only where no scroll can make it whole (a room
-// shorter than the answer) does the sheet say to turn the phone.
-test('an answer that the stuck sentence covers: a press with no pointer brings it out from under the sentence, and only a room too small for it says to turn the phone', async ({
+// shorter than the answer) does the sheet say why none helps.
+test('an answer that the stuck sentence covers: a press with no pointer brings it out from under the sentence, and only a room too small for it says that there is no room', async ({
   page
 }) => {
   await withSystemTextScale(page, LARGEST)
@@ -559,14 +560,15 @@ test('an answer that the stuck sentence covers: a press with no pointer brings i
     found: true,
     underTheSentence: false
   })
-  // A room shorter than the answer: no scroll makes it whole, and the sheet says to turn the phone.
+  // A room shorter than the answer on an upright screen, with no keyboard: no scroll makes it whole, and the
+  // sheet says that there is no room. The visual viewport begins 20 pixels above the screen's lower edge.
   await page.waitForTimeout(AFTER_THE_TIME)
   await page.evaluate(() => {
     const viewport = {
       offsetLeft: 0,
-      offsetTop: 0,
+      offsetTop: window.innerHeight - 20,
       width: window.innerWidth,
-      height: 20,
+      height: window.innerHeight,
       scale: 1,
       addEventListener: () => undefined,
       removeEventListener: () => undefined
@@ -574,8 +576,67 @@ test('an answer that the stuck sentence covers: a press with no pointer brings i
     Object.defineProperty(window, 'visualViewport', { configurable: true, value: viewport })
   })
   await first.evaluate((element) => (element as HTMLElement).click())
-  await expect(refusedLine(page), 'a room too small for the answer says to turn the phone').toContainText(/Turn the phone upright/)
+  await expect(refusedLine(page), 'a room too small for the answer says that there is no room').toContainText(
+    'There is no room to answer here.'
+  )
   expect(await sent(page), 'nothing was sent').toBe(0)
+})
+
+// Where no scroll can make the set whole, the line says why. On a screen that is wider than it is high it says
+// to turn the phone; on an upright screen where a keyboard takes the room it says to close the keyboard; on an
+// upright screen with neither it says that there is no room. The two that stand where the way to the terminal
+// is, draw that control beside the words; the keyboard's line has none. Nothing is sent in any of them.
+test('a press where no scroll helps says why: to turn the phone on its side, to close the keyboard upright with one, that there is no room upright with neither', async ({
+  page
+}) => {
+  test.setTimeout(90_000)
+  const lines = [
+    { when: 'on its side', size: { width: 844, height: 390 }, cut: 'side', words: 'Turn the phone upright to answer.', terminal: true },
+    {
+      when: 'upright with a keyboard',
+      size: { width: 390, height: 844 },
+      cut: 'keyboard',
+      words: 'Close the keyboard to send your answer.',
+      terminal: false
+    },
+    {
+      when: 'upright with a small room and no keyboard',
+      size: { width: 390, height: 844 },
+      cut: 'side',
+      words: 'There is no room to answer here.',
+      terminal: true
+    }
+  ] as const
+  for (const line of lines) {
+    await openSheet(page, line.size, APPROVAL)
+    await recordAnswers(page)
+    await page.waitForTimeout(AFTER_THE_TIME)
+    if (line.cut === 'side') {
+      // Both answers of the pair are cut at the side: no scroll mends it, and no keyboard is there.
+      await cutOut(page, 'refuse')
+    } else {
+      // A visual viewport that a keyboard shortens to less than the height of an answer.
+      await page.evaluate(() => {
+        const viewport = {
+          offsetLeft: 0,
+          offsetTop: 0,
+          width: window.innerWidth,
+          height: 20,
+          scale: 1,
+          addEventListener: () => undefined,
+          removeEventListener: () => undefined
+        }
+        Object.defineProperty(window, 'visualViewport', { configurable: true, value: viewport })
+      })
+    }
+    await page.locator('.approval-pair [data-option]').last().evaluate((element) => (element as HTMLElement).click())
+    await expect(refusedLine(page), `${line.when}: the line says why`).toContainText(line.words)
+    await expect(
+      refusedLine(page).getByRole('button', { name: 'Open terminal' }),
+      `${line.when}: the way to the terminal stands in the line only where it should`
+    ).toHaveCount(line.terminal ? 1 : 0)
+    expect(await sent(page), `${line.when}: nothing was sent`).toBe(0)
+  }
 })
 
 // The sentence stands in its place below the room, and the allowing answer is out of view: a press with no

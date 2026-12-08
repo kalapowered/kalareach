@@ -66,6 +66,18 @@ function aboveKeyboardFrame(): Frame {
   return { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight - Math.max(0, taken - panned) }
 }
 
+/**
+ * Whether a keyboard takes the lower part of the screen: the shell measures one, or the visual viewport
+ * ends above the layout viewport's lower edge. A page that is zoomed in has a smaller visual viewport,
+ * which is no keyboard.
+ */
+export function keyboardTakesRoom(): boolean {
+  const viewport = window.visualViewport
+  const zoomed = viewport !== null && viewport !== undefined && viewport.scale > 1
+  const seen = zoomed ? window.innerHeight : visualViewportFrame().bottom
+  return Math.min(seen, aboveKeyboardFrame().bottom) < window.innerHeight - TOLERANCE
+}
+
 /** Whether an element clips what it holds: it scrolls, or it hides what lies outside it. */
 function clips(element: Element): boolean {
   const style = getComputedStyle(element)
