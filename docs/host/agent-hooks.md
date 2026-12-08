@@ -73,10 +73,12 @@ elements as described below, and nothing else.
 This host writes elements only for a path that an installed release's store accepts as the stable
 path of `kr`. A build that runs outside a store writes none, and says so. Before it writes, it
 checks that the program, and every folder above it up to the person's home or the root, can be
-written by the person alone: no group or other write bit, no owner but the person or the
-superuser, and no access list. It does not check the person's home folder or the folders that a
-link's hops pass. The line runs inside every tool call of the person's agent, so a program that
-another account could replace is not named. The path holds only letters, digits and `/ . _ + @ -` and the
+written by the person alone: no group or other write bit, and no owner but the person or the
+superuser. It reads the mode and the owner of each step and no access list, because the system
+puts one entry on the folders that hold the store on every Mac. A list that lets another account
+write the program or a folder of its path is therefore not seen. The check does not look at the
+person's home folder or the folders that a link's hops pass. The line runs inside every tool call
+of the person's agent, so a program that another account could replace is not named. The path holds only letters, digits and `/ . _ + @ -` and the
 space, so a shell reads each character as itself.
 
 ## What stays as it is
