@@ -17,6 +17,7 @@ import { usePairedFiles } from '../../src/mobile/usePairedFiles'
 import type { AccountView } from '../../src/model/account'
 import { startDraft, type DraftAttachment } from '../../src/model/drafts'
 import { UNREADABLE_WORDS } from '../../src/model/paired-uploads'
+import { anyFileInput, attachControl } from './attach'
 import { FILES_OF_EARLIER_SIGN_IN_REMOVED, KEPT_FOR_ITS_ACCOUNT, SIGN_IN_AGAIN } from '../../src/model/transfer-words'
 
 const SESSION = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
@@ -82,7 +83,7 @@ describe('a file being read when the account changes', () => {
     const person = userEvent.setup({ applyAccept: false })
     await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
     await person.click(await screen.findByRole('button', { name: /Session 1/ }))
-    await screen.findByRole('group', { name: 'Add an attachment', hidden: true })
+    await attachControl()
     // The window has read the account once: what follows is a change.
     await waitFor(() => {
       expect(status).toHaveBeenCalled()
@@ -95,11 +96,7 @@ describe('a file being read when the account changes', () => {
     })
     const reading = vi.spyOn(File.prototype, 'arrayBuffer').mockImplementation(() => read.then(() => new ArrayBuffer(12)))
     try {
-      const group = screen.getByRole('group', { name: 'Add an attachment', hidden: true })
-      const input = [...(group.parentElement?.querySelectorAll<HTMLInputElement>('input[type="file"]') ?? [])].find(
-        (each) => each.getAttribute('accept') === '*/*'
-      )
-      if (input === undefined) throw new Error('no file input')
+      const input = anyFileInput()
       await person.upload(input, new File([new Uint8Array(12)], 'report.pdf', { type: 'application/pdf' }))
       expect(screen.getByText('report.pdf')).toBeInTheDocument()
 
@@ -149,16 +146,12 @@ describe('files picked on the phone, when the account changes before their turn'
     const person = userEvent.setup({ applyAccept: false })
     await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
     await person.click(await screen.findByRole('button', { name: /Session 1/ }))
-    await screen.findByRole('group', { name: 'Add an attachment', hidden: true })
+    await attachControl()
     await waitFor(() => {
       expect(status).toHaveBeenCalled()
     })
     await Promise.all(status.mock.results.map((result) => result.value as Promise<unknown>))
-    const group = screen.getByRole('group', { name: 'Add an attachment', hidden: true })
-    const input = [...(group.parentElement?.querySelectorAll<HTMLInputElement>('input[type="file"]') ?? [])].find(
-      (each) => each.getAttribute('accept') === '*/*'
-    )
-    if (input === undefined) throw new Error('no file input')
+    const input = anyFileInput()
     const uploads = app.uploads
     const drafts = app.drafts
     if (uploads === null || drafts === null) throw new Error('the stores were not read')
@@ -929,7 +922,7 @@ describe('the host the window was last connected to, as the phone follows the co
     const person = userEvent.setup({ applyAccept: false })
     await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
     await person.click(await screen.findByRole('button', { name: /Session 1/ }))
-    await screen.findByRole('group', { name: 'Add an attachment', hidden: true })
+    await attachControl()
     await waitFor(() => {
       expect(status).toHaveBeenCalled()
     })

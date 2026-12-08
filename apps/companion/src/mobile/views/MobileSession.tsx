@@ -299,10 +299,6 @@ export function MobileSession({
   const modeButtonId = useId()
   const noControlId = useId()
   const sendId = useId()
-  const draftField = useRef<HTMLTextAreaElement | null>(null)
-  const focusDraft = () => {
-    draftField.current?.focus()
-  }
   const interruptId = useId()
   const steerId = useId()
   const queueId = useId()
@@ -312,6 +308,12 @@ export function MobileSession({
   // Whether a software keyboard hides part of the session.
   const [keyboardUp, setKeyboardUp] = useState(false)
   const sessionRef = useRef<HTMLDivElement | null>(null)
+  // Where the focus goes as one of the composer's sheets closes when the control that opened it has
+  // gone: the line of the newest send's state, or the composer's line while nothing has been sent. Never
+  // the field, whose focus raises the keyboard.
+  const stateRef = useRef<HTMLParagraphElement | null>(null)
+  const lineRef = useRef<HTMLDivElement | null>(null)
+  const focusAfterSheet = useCallback(() => stateRef.current ?? lineRef.current, [])
   // The files the person took off the draft while they uploaded: what their uploads answer is
   // about files that are no longer there, and nothing is said about them.
   const removedFiles = useRef(new Set<string>())
@@ -1226,7 +1228,6 @@ export function MobileSession({
   ) : (
     <textarea
       id={`composer-${sessionId}`}
-      ref={draftField}
       value={draft.text}
       placeholder={commands.length > 0 ? 'Message this session, or type / for a command' : 'Message this session'}
       aria-describedby={describedBy}
@@ -1356,6 +1357,8 @@ export function MobileSession({
   const lastState = mine.slice(-1).map((submission) => (
     <p
       key={submission.localId}
+      ref={stateRef}
+      tabIndex={-1}
       className="ms-state"
       data-testid="send-state"
       data-state={submission.state}
@@ -1891,13 +1894,12 @@ export function MobileSession({
                   {fileOffer.reason}
                 </p>
               )}
-              <div className="m-composer-line ms-composer-line">
+              <div className="m-composer-line ms-composer-line" ref={lineRef} tabIndex={-1}>
                 <AttachControl
-                  key={`attach:${sessionId}:${token ?? ''}`}
                   disabled={!fileOffer.offered}
-                  refused={camera.refusedJustNow === true}
                   target={target}
-                  focusField={focusDraft}
+                  leaveField={leaveField}
+                  focusWhenGone={focusAfterSheet}
                 >
                   {(close) => (
                     <AttachmentPicker
@@ -1921,7 +1923,6 @@ export function MobileSession({
                 </AttachControl>
                 {field}
                 <SendControl
-                  key={`send:${sessionId}:${token ?? ''}`}
                   sendId={sendId}
                   describedBy={describedBy}
                   sendDisabled={
@@ -1939,7 +1940,8 @@ export function MobileSession({
                   queue={queueAction}
                   stop={stopAction}
                   target={target}
-                  focusField={focusDraft}
+                  leaveField={leaveField}
+                  focusWhenGone={focusAfterSheet}
                 />
               </div>
               {lastState}
@@ -1949,6 +1951,15 @@ export function MobileSession({
       </div>
     </div>
   )
+}
+
+/**
+ * Takes the focus from the field that has it, so that the software keyboard goes. What the field
+ * holds, where its selection lies and how far it has scrolled stay: a blur changes none of them.
+ */
+function leaveField(): void {
+  const active = document.activeElement
+  if (active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement) active.blur()
 }
 
 /** The zoom step nearest `scale`. */
