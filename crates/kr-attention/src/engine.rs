@@ -1510,7 +1510,8 @@ impl Engine {
                 &Subject::adapter(origin, plugin_id),
             ),
             // The words are the host's own: a product its table knows, or none. Nothing a caller
-            // wrote reaches them. Every signal of an agent ends the turn that it finished before.
+            // wrote reaches them. A wait that begins shows the agent went on, so it ends the turn that
+            // it finished before.
             EventKind::AgentWaiting {
                 session_id,
                 pid,
@@ -1537,8 +1538,12 @@ impl Engine {
                 pid,
                 start_value,
                 source,
+                went_on,
             } => {
-                let mut outcomes = self.end_finished_turns_of(*session_id);
+                let mut outcomes = Vec::new();
+                if *went_on {
+                    outcomes.extend(self.end_finished_turns_of(*session_id));
+                }
                 outcomes.extend(self.resolve(
                     AttentionRule::AgentWaiting,
                     &Subject::agent(*session_id, *pid, *start_value, source),
@@ -2020,8 +2025,11 @@ impl Engine {
         vec![Outcome::Resolved { key }]
     }
 
-    /// Ends the finished turns that an agent's signals raised in a session, which an agent's next
-    /// signal does: the agent has gone on, so the turn is no longer the last word.
+    /// Ends the finished turns that an agent's signals raised in a session, which a signal that
+    /// shows the agent went on does (a turn began, a wait began, a person's input reached the
+    /// terminal, or another turn finished): the turn is no longer the last word. A signal that
+    /// shows no such thing, the end of the agent's record or a turn cut short, ends none: an agent
+    /// that exits at once after its turn must leave its notice standing.
     ///
     /// An agent's finished turn is found by what the item is (see [`Item::raised_by_signal`]) and
     /// the session it belongs to. The item holds no more of the agent than that. The same rule's
