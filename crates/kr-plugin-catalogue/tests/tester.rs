@@ -8,14 +8,15 @@
 #[allow(dead_code)]
 mod support;
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use kr_plugin_catalogue::tester::{self, TesterPin, TesterSet};
 use kr_plugin_catalogue::transport::RepositoryTransport;
 use kr_plugin_catalogue::{
     BrokerBridge, CapabilityCeiling, Catalogue, CatalogueError, Enrolment, Installation,
-    LiveRelease, NotAdmittedReason, ReleaseOrigin, ReleaseState, RepositoryId, RepositoryKind,
-    SeedTrust, this_host,
+    LiveRelease, NotAdmittedReason, Owner, ReleaseOrigin, ReleaseState, RepositoryId,
+    RepositoryKind, SeedTrust, this_host,
 };
 use kr_plugin_sdk::capability::PluginCapability;
 use kr_plugin_sdk::catalogue::QualifiedBuild;
@@ -202,8 +203,9 @@ fn spoil_the_index_of(catalogue: &Catalogue, id: &RepositoryId, remove: bool) ->
 /// A release of an enrolment this build does not honour gets its empty cap and its end whatever
 /// state the index of its enrolment is in: a damaged index and a missing one leave the plan whole
 /// for it, so the round that takes the grant away is sent. The control: a build that honours the
-/// enrolment cannot read the same index, and then no plan is made. The enrolment's own record,
-/// damaged as well, stops no plan in a build with no tester set or in one that has the set.
+/// enrolment cannot read the same index, and then its releases are held back, with no state at all.
+/// The enrolment's own record, damaged as well, stops no plan in a build with no tester set or in
+/// one that has the set.
 #[tokio::test]
 async fn a_release_not_honoured_is_ended_whatever_state_its_index_is_in() {
     let home = tempfile::tempdir().expect("a temporary directory");
@@ -217,11 +219,18 @@ async fn a_release_not_honoured_is_ended_whatever_state_its_index_is_in() {
             "the store holds an index document"
         );
         catalogue.trust_as(tester_trust_of(&generation));
+        let held_back = catalogue
+            .admission_plan(environment(), &live, &this_host())
+            .expect("the control: an honoured enrolment's unreadable index stops no plan");
+        assert_eq!(
+            held_back.withheld().len(),
+            2,
+            "the control: the installed release and the live one are held back"
+        );
         assert!(
-            catalogue
-                .admission_plan(environment(), &live, &this_host())
-                .is_err(),
-            "the control: an honoured enrolment's unreadable index stops the plan"
+            held_back.releases().is_empty(),
+            "the control: no state is made from an index that cannot be read: {:?}",
+            held_back.releases()
         );
 
         catalogue.trust_as(no_tester_set());
@@ -288,6 +297,421 @@ async fn a_release_not_honoured_is_ended_whatever_state_its_index_is_in() {
     assert!(
         settled.is_ok(),
         "the settle reads no record of a tester enrolment in a build with no set: {settled:?}"
+    );
+}
+
+/// The key a release's state and its holding back go under.
+fn key_of_release(release: &LiveRelease) -> (PluginId, PayloadDigest, ReleaseOrigin) {
+    (
+        release.plugin_id.clone(),
+        release.package_digest,
+        release.origin.clone(),
+    )
+}
+
+/// The release an installation is, as a worker would report it held.
+fn held_release(installation: &Installation) -> LiveRelease {
+    LiveRelease {
+        package_digest: installation.package_digest,
+        ..earlier_release(installation)
+    }
+}
+
+/// Whether `releases` holds a state for the release under `key`.
+fn state_of<'a>(
+    releases: &'a [ReleaseState],
+    key: &(PluginId, PayloadDigest, ReleaseOrigin),
+) -> Option<&'a ReleaseState> {
+    releases.iter().find(|state| {
+        (
+            state.plugin_id.clone(),
+            state.package_digest,
+            state.origin.clone(),
+        ) == *key
+    })
+}
+
+/// A catalogue of the tester set's own, reopened with a broker that reports `held` live: a release
+/// that an installation leaves while it is held keeps the cap that was recorded for it.
+async fn tester_store_holding(
+    home: &std::path::Path,
+) -> (
+    Catalogue,
+    Generation,
+    Installation,
+    Arc<support::HoldingBroker>,
+) {
+    let (catalogue, generation, installation) = tester_store(home).await;
+    drop(catalogue);
+    let broker = Arc::new(support::HoldingBroker::default());
+    let mut catalogue = Catalogue::with_broker(
+        &home.join("catalogue"),
+        Arc::clone(&broker) as Arc<dyn BrokerBridge>,
+        Arc::new(RepositoryTransport::local_only(
+            "a test reads its repositories from disk",
+        )),
+    )
+    .expect("a catalogue");
+    catalogue.set_fetches_network(false);
+    catalogue.trust_as(tester_trust_of(&generation));
+    (catalogue, generation, installation, broker)
+}
+
+/// What an index document held, to put it back.
+type Documents = Vec<(std::path::PathBuf, Vec<u8>)>;
+
+/// Every index document an enrolment's store holds.
+fn index_documents_of(catalogue: &Catalogue, id: &RepositoryId) -> Documents {
+    let store = catalogue.store(id).expect("enrolled");
+    let directory = store
+        .index_path(PayloadDigest::of(b"any document"))
+        .parent()
+        .expect("the index directory")
+        .to_path_buf();
+    std::fs::read_dir(&directory)
+        .expect("the index directory is there")
+        .map(|document| {
+            let path = document.expect("an entry").path();
+            let bytes = std::fs::read(&path).expect("readable");
+            (path, bytes)
+        })
+        .collect()
+}
+
+/// Puts the documents back, as a repair of the files does: no record changes.
+fn repair(documents: &Documents) {
+    for (path, bytes) in documents {
+        let _ = std::fs::remove_file(path);
+        std::fs::write(path, bytes).expect("writable");
+    }
+}
+
+/// Two enrolments that this build honours, each holding one release of the package: `official`,
+/// the tester catalogue, and `hand-made`, the owner's own under the same root.
+struct Mixed {
+    catalogue: Catalogue,
+    official: RepositoryId,
+    /// What is installed now.
+    installed: Installation,
+    /// The release of the other enrolment, which a worker still holds.
+    held: LiveRelease,
+    _generations: [Generation; 2],
+}
+
+impl Mixed {
+    /// The key of the release that comes through `official`.
+    fn official_key(&self) -> (PluginId, PayloadDigest, ReleaseOrigin) {
+        if self.installed.repository == self.official {
+            key_of_release(&held_release(&self.installed))
+        } else {
+            key_of_release(&self.held)
+        }
+    }
+
+    /// The key of the release that comes through `hand-made`.
+    fn owners_key(&self) -> (PluginId, PayloadDigest, ReleaseOrigin) {
+        if self.installed.repository == self.official {
+            key_of_release(&self.held)
+        } else {
+            key_of_release(&held_release(&self.installed))
+        }
+    }
+}
+
+/// Builds the two enrolments, with the package installed from `official` where
+/// `installed_from_official` and from `hand-made` otherwise, and the other's release held live.
+async fn mixed_store(home: &std::path::Path, installed_from_official: bool) -> Mixed {
+    let (mut catalogue, generation, from_official, broker) = tester_store_holding(home).await;
+    let official = RepositoryId::new("official").expect("an identifier");
+    if !installed_from_official {
+        // The release of `official` is the one that stays held when the package moves away.
+        broker.hold(vec![held_release(&from_official)]);
+    }
+    catalogue
+        .uninstall(environment(), &plugin())
+        .expect("uninstalled");
+    let owners = Generation::build(
+        &home.join("owners"),
+        GenerationSpec {
+            generation: 1,
+            capabilities: vec![
+                PluginCapability::MetadataMatch,
+                PluginCapability::DeclarativePresentation,
+                PluginCapability::BrokerSemanticEvents,
+            ],
+            keys: Some(generation.keys()),
+            ..GenerationSpec::default()
+        },
+    )
+    .await;
+    let hand_made = RepositoryId::new("hand-made").expect("an identifier");
+    catalogue
+        .enrol(
+            Enrolment::new(
+                hand_made.clone(),
+                RepositoryKind::Vendor,
+                owners.metadata_url(),
+                owners.targets_url(),
+                owners.root_bytes(),
+                RepositoryBudgets::defaults(),
+                CapabilityCeiling::default_ceiling(),
+            )
+            .expect("an enrolment"),
+            true,
+        )
+        .expect("the owner's own enrolment");
+    catalogue
+        .sync(&hand_made)
+        .await
+        .expect("a verified generation");
+    let from_owners = install_from(&mut catalogue, &hand_made)
+        .await
+        .expect("installed from the owner's enrolment");
+    let (installed, held) = if installed_from_official {
+        broker.hold(vec![held_release(&from_owners)]);
+        catalogue
+            .uninstall(environment(), &plugin())
+            .expect("uninstalled");
+        let again = install_from(&mut catalogue, &official)
+            .await
+            .expect("installed from the tester catalogue");
+        (again, held_release(&from_owners))
+    } else {
+        (from_owners, held_release(&from_official))
+    };
+    Mixed {
+        catalogue,
+        official,
+        installed,
+        held,
+        _generations: [generation, owners],
+    }
+}
+
+/// An enrolment whose index cannot be read holds back only the releases that index would decide:
+/// the readable enrolment's release is planned whole, the other gets no state and no package, and
+/// the plan says which catalogue could not be read. Both orders, a damaged index and a missing one;
+/// and the files put back, with no record changed, make the plan whole again.
+#[tokio::test]
+async fn an_unreadable_index_holds_back_only_the_releases_it_decides() {
+    for installed_from_official in [true, false] {
+        for remove in [false, true] {
+            let home = tempfile::tempdir().expect("a temporary directory");
+            let mixed = mixed_store(home.path(), installed_from_official).await;
+            let live = [mixed.held.clone()];
+            let (official_key, owners_key) = (mixed.official_key(), mixed.owners_key());
+            let catalogue = &mixed.catalogue;
+            let case =
+                format!("installed from official {installed_from_official}, removed {remove}");
+
+            let whole = catalogue
+                .admission_plan(environment(), &live, &this_host())
+                .expect("a plan");
+            assert!(
+                whole.withheld().is_empty() && whole.unread().is_empty(),
+                "the control, {case}: nothing is held back while both indexes read"
+            );
+            assert!(
+                state_of(whole.releases(), &official_key).is_some()
+                    && state_of(whole.releases(), &owners_key).is_some(),
+                "the control, {case}: each release has a state"
+            );
+            let revision = catalogue.admission_revision().expect("records");
+
+            let documents = index_documents_of(catalogue, &mixed.official);
+            assert!(spoil_the_index_of(catalogue, &mixed.official, remove) > 0);
+            let plan = catalogue
+                .admission_plan(environment(), &live, &this_host())
+                .unwrap_or_else(|error| {
+                    panic!("{case}: an unreadable index stops no plan: {error}")
+                });
+            assert_eq!(plan.unread().len(), 1, "{case}: {:?}", plan.unread());
+            assert_eq!(plan.unread()[0].repository, mixed.official, "{case}");
+            assert_eq!(
+                plan.withheld().iter().cloned().collect::<Vec<_>>(),
+                vec![official_key.clone()],
+                "{case}: only the release the unreadable index would decide"
+            );
+            assert!(
+                state_of(plan.releases(), &official_key).is_none(),
+                "{case}: no state is made from an index that cannot be read"
+            );
+            let owners_state =
+                state_of(plan.releases(), &owners_key).expect("the readable enrolment is planned");
+            assert!(owners_state.revocation.is_none(), "{case}");
+
+            let admissions = catalogue
+                .admissions(environment(), &live, &this_host())
+                .expect("admissions");
+            if installed_from_official {
+                assert!(admissions.packages.is_empty(), "{case}: no package of it");
+                let [left] = admissions.not_admitted.as_slice() else {
+                    panic!("{case}: {:?}", admissions.not_admitted);
+                };
+                assert!(
+                    matches!(left.reason, NotAdmittedReason::IndexUnreadable(_)),
+                    "{case}: {:?}",
+                    left.reason
+                );
+                let words = left.detail();
+                assert!(words.contains("cannot be read"), "{words}");
+                assert!(words.contains("official"), "{words}");
+                assert!(
+                    words.contains("is not whole in this host's store"),
+                    "{words}"
+                );
+            } else {
+                assert_eq!(admissions.packages.len(), 1, "{case}: the readable package");
+                assert!(admissions.not_admitted.is_empty(), "{case}");
+            }
+            assert_eq!(admissions.withheld, *plan.withheld(), "{case}");
+            assert_eq!(admissions.unread, plan.unread(), "{case}");
+
+            // The files are put back and no record moved: the next plan is whole, at the same
+            // revision, and nothing is held back.
+            repair(&documents);
+            let repaired = catalogue
+                .admission_plan(environment(), &live, &this_host())
+                .expect("a plan");
+            assert!(
+                repaired.withheld().is_empty() && repaired.unread().is_empty(),
+                "{case}: {:?}",
+                repaired.unread()
+            );
+            assert_eq!(repaired.revision(), revision, "{case}: no new revision");
+            assert!(
+                state_of(repaired.releases(), &official_key).is_some(),
+                "{case}: the state returns with the index"
+            );
+        }
+    }
+}
+
+/// While an enrolment's index cannot be read, a release of it that the host's own records end is
+/// sent as the empty cap and the end and nothing else: a disable, the allowlist's exclusion, and a
+/// removal that a binding still holds. The caps of the control are not empty, so the end that goes
+/// out is not the state a whole plan makes.
+#[tokio::test]
+async fn a_release_the_records_end_gets_the_empty_cap_and_the_end_while_its_index_is_unreadable() {
+    let ended = |plan: &kr_plugin_catalogue::AdmissionPlan,
+                 key: &(PluginId, PayloadDigest, ReleaseOrigin)| {
+        let state = state_of(plan.releases(), key).expect("the end is sent");
+        assert!(state.revocation.is_none(), "{state:?}");
+        assert!(state.grant_cap.is_empty(), "an empty cap: {state:?}");
+        assert!(state.ends_at_next_boundary, "the end: {state:?}");
+        assert_eq!(
+            plan.releases().len(),
+            1,
+            "nothing else: {:?}",
+            plan.releases()
+        );
+    };
+
+    // A disable.
+    let home = tempfile::tempdir().expect("a temporary directory");
+    let (mut catalogue, _generation, installation) = tester_store(home.path()).await;
+    let official = RepositoryId::new("official").expect("an identifier");
+    catalogue
+        .set_enabled(environment(), &plugin(), false)
+        .await
+        .expect("disabled");
+    let key = key_of_release(&held_release(&installation));
+    assert!(spoil_the_index_of(&catalogue, &official, false) > 0);
+    let plan = catalogue
+        .admission_plan(environment(), &[], &this_host())
+        .expect("a plan");
+    assert!(plan.withheld().contains(&key));
+    ended(&plan, &key);
+    assert!(matches!(
+        catalogue
+            .admissions(environment(), &[], &this_host())
+            .expect("admissions")
+            .not_admitted[0]
+            .reason,
+        NotAdmittedReason::Disabled
+    ));
+
+    // The allowlist's exclusion.
+    let home = tempfile::tempdir().expect("a temporary directory");
+    let (mut catalogue, _generation, installation) = tester_store(home.path()).await;
+    let another = PluginId::new("kalareach/another-adapter").expect("a valid plugin identifier");
+    catalogue
+        .set_allowed_adapters(Some(BTreeSet::from([another])), &Owner::acting())
+        .expect("in force");
+    assert!(spoil_the_index_of(&catalogue, &official, false) > 0);
+    let plan = catalogue
+        .admission_plan(environment(), &[], &this_host())
+        .expect("a plan");
+    let key = key_of_release(&held_release(&installation));
+    assert!(plan.withheld().contains(&key));
+    ended(&plan, &key);
+    assert!(matches!(
+        catalogue
+            .admissions(environment(), &[], &this_host())
+            .expect("admissions")
+            .not_admitted[0]
+            .reason,
+        NotAdmittedReason::NotAllowed
+    ));
+
+    // A removal while a binding holds the release: its retirement recorded a cap that is not
+    // empty, and the end that goes out is the empty one.
+    let home = tempfile::tempdir().expect("a temporary directory");
+    let (mut catalogue, _generation, installation, broker) =
+        tester_store_holding(home.path()).await;
+    let release = held_release(&installation);
+    broker.hold(vec![release.clone()]);
+    catalogue
+        .uninstall(environment(), &plugin())
+        .expect("uninstalled");
+    let live = [release.clone()];
+    let whole = states(&catalogue, &live);
+    assert!(
+        whole[0]
+            .grant_cap
+            .contains(&PluginCapability::MetadataMatch),
+        "the control: the retirement recorded a cap that is not empty: {whole:?}"
+    );
+    assert!(spoil_the_index_of(&catalogue, &official, false) > 0);
+    let plan = catalogue
+        .admission_plan(environment(), &live, &this_host())
+        .expect("a plan");
+    let key = key_of_release(&release);
+    assert!(plan.withheld().contains(&key));
+    ended(&plan, &key);
+}
+
+/// While an enrolment's index cannot be read, a release of it that the host's own records do not
+/// end gets no state: a release that is still installed and enabled, and a retired release that a
+/// binding holds with a cap that is not empty, whose package is installed from another enrolment.
+/// A state with a cap and no revocation would let a revoked binding go on.
+#[tokio::test]
+async fn a_release_the_records_do_not_end_gets_no_state_while_its_index_is_unreadable() {
+    let home = tempfile::tempdir().expect("a temporary directory");
+    let mixed = mixed_store(home.path(), false).await;
+    let official_key = mixed.official_key();
+    let live = [mixed.held.clone()];
+    let whole = states(&mixed.catalogue, &live);
+    let retired = state_of(&whole, &official_key).expect("the control: a state");
+    assert!(
+        retired.grant_cap.contains(&PluginCapability::MetadataMatch),
+        "the control: the retirement recorded a cap that is not empty: {retired:?}"
+    );
+    assert!(spoil_the_index_of(&mixed.catalogue, &mixed.official, false) > 0);
+    let held_back = states(&mixed.catalogue, &live);
+    assert!(
+        state_of(&held_back, &official_key).is_none(),
+        "no state for a retired release with a cap that is not empty: {held_back:?}"
+    );
+
+    let home = tempfile::tempdir().expect("a temporary directory");
+    let mixed = mixed_store(home.path(), true).await;
+    let official_key = mixed.official_key();
+    assert!(spoil_the_index_of(&mixed.catalogue, &mixed.official, true) > 0);
+    let held_back = states(&mixed.catalogue, std::slice::from_ref(&mixed.held));
+    assert!(
+        state_of(&held_back, &official_key).is_none(),
+        "no state for an installed release that nothing ends: {held_back:?}"
     );
 }
 

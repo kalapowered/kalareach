@@ -32,7 +32,7 @@ use kr_protocol::ids::EnvironmentId;
 use crate::budget::{PackageLimits, ResourceLimit};
 use crate::ceiling;
 use crate::db::{Enrolled, Records, RetiredRelease};
-use crate::error::CatalogueResult;
+use crate::error::{CatalogueError, CatalogueResult};
 use crate::install::{DisablePolicy, Installation};
 use crate::platform::{HostPlatform, Unsupported};
 use crate::repository::{EnrolmentKey, RepositoryId};
@@ -191,8 +191,24 @@ pub enum NotAdmittedReason {
     },
     /// Its package is not whole in the store.
     Incomplete(String),
+    /// The index of the catalogue it came through cannot be read, so nothing the index would say
+    /// about it is known: the detail names the catalogue and what was wrong.
+    IndexUnreadable(String),
     /// Its package is past one of the package limits in force, which this names.
     PastALimit(ResourceLimit),
+}
+
+/// One release as the admissions key it: the package, the installed package hash, and where it
+/// came from.
+pub type ReleaseKey = (PluginId, PayloadDigest, ReleaseOrigin);
+
+/// A catalogue whose current index could not be read while the admissions were planned.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnreadIndex {
+    /// The catalogue's name.
+    pub repository: RepositoryId,
+    /// What was wrong, as the first failed read said it.
+    pub detail: String,
 }
 
 /// Names the platforms a manifest lists, as the sentence that says what a release supports reads
@@ -298,7 +314,7 @@ impl NotAdmitted {
                     ),
                 }
             }
-            NotAdmittedReason::Incomplete(detail) => {
+            NotAdmittedReason::Incomplete(detail) | NotAdmittedReason::IndexUnreadable(detail) => {
                 format!("{subject}{INCOMPLETE_CLAUSE}: {detail}")
             }
             NotAdmittedReason::PastALimit(limit) => {
@@ -321,6 +337,12 @@ pub struct Admissions {
     pub releases: Vec<ReleaseState>,
     /// Every installation left out of `packages`, and why.
     pub not_admitted: Vec<NotAdmitted>,
+    /// Every release whose entry the current index of an honoured enrolment would decide, where
+    /// that index cannot be read: nothing is said of it, but the end that the host's own records
+    /// decide.
+    pub withheld: BTreeSet<ReleaseKey>,
+    /// Each catalogue whose index could not be read, once.
+    pub unread: Vec<UnreadIndex>,
 }
 
 /// The first part of an admission computation: everything the records and the current indexes
@@ -341,6 +363,8 @@ pub struct AdmissionPlan {
     pending: Vec<Pending>,
     not_admitted: Vec<NotAdmitted>,
     releases: Vec<ReleaseState>,
+    withheld: BTreeSet<ReleaseKey>,
+    unread: Vec<UnreadIndex>,
 }
 
 /// One installation the records admit, waiting for its package check.
@@ -365,6 +389,20 @@ impl AdmissionPlan {
     #[must_use]
     pub fn releases(&self) -> &[ReleaseState] {
         &self.releases
+    }
+
+    /// Returns every release the plan holds back because the index that would decide it cannot be
+    /// read. A state of one is only the empty cap and the end, which the host's own records
+    /// decide.
+    #[must_use]
+    pub const fn withheld(&self) -> &BTreeSet<ReleaseKey> {
+        &self.withheld
+    }
+
+    /// Returns each catalogue whose index could not be read, once.
+    #[must_use]
+    pub fn unread(&self) -> &[UnreadIndex] {
+        &self.unread
     }
 
     /// Returns each package the records admit, waiting for its package check.
@@ -453,6 +491,8 @@ impl AdmissionPlan {
             packages,
             releases: self.releases,
             not_admitted,
+            withheld: self.withheld,
+            unread: self.unread,
         })
     }
 }
@@ -492,7 +532,25 @@ pub(crate) fn left_out_by_standing(
     None
 }
 
+/// The one state a release gets while the index that would decide it cannot be read: the empty cap
+/// and the end at the next boundary, with no revocation. It is made only where the host's own
+/// records end the release (a disable, a removal, the allowlist), and a worker applies it as it
+/// applies any end: nothing is lifted and nothing is granted.
+fn ended_state(key: &ReleaseKey) -> ReleaseState {
+    ReleaseState {
+        plugin_id: key.0.clone(),
+        package_digest: key.1,
+        origin: key.2.clone(),
+        revocation: None,
+        grant_cap: BTreeSet::new(),
+        ends_at_next_boundary: true,
+    }
+}
+
 /// Reads what the records and the current indexes say about one environment's admissions.
+///
+/// An enrolment this build honours whose index cannot be read does not fail the plan: each of its
+/// releases is held back (see [`AdmissionPlan::withheld`]) and the plan goes on with the rest.
 ///
 /// # Errors
 ///
@@ -539,23 +597,58 @@ pub(crate) fn plan(
 
     let mut pending = Vec::new();
     let mut not_admitted = Vec::new();
-    let mut states: BTreeMap<(PluginId, PayloadDigest, ReleaseOrigin), ReleaseState> =
-        BTreeMap::new();
+    let mut states: BTreeMap<ReleaseKey, ReleaseState> = BTreeMap::new();
+    let mut withheld: BTreeSet<ReleaseKey> = BTreeSet::new();
     for installation in &installations {
         let origin = ReleaseOrigin::of(installation);
         // Standing first: a release of an enrolment this build does not honour is read from no
         // index, so its empty cap and its end do not depend on the state of a catalogue that is
         // not trusted (a missing or damaged index leaves them as they are).
         let honoured = honours(&installation.enrolment)?;
-        let entry = if honoured {
-            indexes.entry(
+        let looked = if honoured {
+            indexes.lookup(
                 records,
                 &installation.enrolment,
                 &installation.plugin_id,
                 installation.package_digest,
             )?
         } else {
-            None
+            Lookup::Entry(None)
+        };
+        let entry = match looked {
+            Lookup::Entry(entry) => entry.map(|entry| *entry),
+            // The index of an enrolment this build honours cannot be read: what it would say of
+            // this release is not known, so no package and no state are made from it. Only what
+            // the records alone decide still reaches a worker: the end of a release that is
+            // disabled or that the allowlist leaves out.
+            Lookup::Unreadable(error) => {
+                let key = (
+                    installation.plugin_id.clone(),
+                    installation.package_digest,
+                    origin.clone(),
+                );
+                let ended = !installation.enabled || !permitted(&installation.plugin_id);
+                if ended {
+                    states.insert(key.clone(), ended_state(&key));
+                }
+                withheld.insert(key);
+                let reason = if !installation.enabled {
+                    NotAdmittedReason::Disabled
+                } else if !permitted(&installation.plugin_id) {
+                    NotAdmittedReason::NotAllowed
+                } else {
+                    NotAdmittedReason::IndexUnreadable(format!(
+                        "the index of its catalogue {} cannot be read: {error}",
+                        installation.repository
+                    ))
+                };
+                not_admitted.push(NotAdmitted {
+                    plugin_id: installation.plugin_id.clone(),
+                    package_digest: installation.package_digest,
+                    reason,
+                });
+                continue;
+            }
         };
         let revocation = entry.as_ref().and_then(|entry| entry.revocation.0.clone());
         let grants = ceiling::effective(
@@ -639,15 +732,29 @@ pub(crate) fn plan(
             .find(|installation| installation.plugin_id == release.plugin_id);
         let honoured = honours(&release.origin.enrolment_key)?;
         // As for an installation: no index is read for a release of an enrolment not honoured.
-        let entry = if honoured {
-            indexes.entry(
+        let looked = if honoured {
+            indexes.lookup(
                 records,
                 &release.origin.enrolment_key,
                 &release.plugin_id,
                 release.package_digest,
             )?
         } else {
-            None
+            Lookup::Entry(None)
+        };
+        let entry = match looked {
+            Lookup::Entry(entry) => entry.map(|entry| *entry),
+            // As for an installation: held back, with the end that the records alone decide. No
+            // installation of the package, a disabled one or one the allowlist leaves out ends it.
+            Lookup::Unreadable(_) => {
+                if installed.is_none_or(|installation| !installation.enabled)
+                    || !permitted(&release.plugin_id)
+                {
+                    states.insert(key.clone(), ended_state(&key));
+                }
+                withheld.insert(key);
+                continue;
+            }
         };
         let revocation = entry.as_ref().and_then(|entry| entry.revocation.0.clone());
         // A live release of the tester catalogue is held to the build's pin as an installed one
@@ -698,6 +805,8 @@ pub(crate) fn plan(
         pending,
         not_admitted,
         releases: states.into_values().collect(),
+        withheld,
+        unread: indexes.unread(),
     })
 }
 
@@ -721,10 +830,31 @@ pub(crate) fn current_entry(
     Indexes::new(root).entry(records, key, plugin_id, package_digest)
 }
 
+/// What looking a release up in its enrolment's current index gave.
+enum Lookup {
+    /// The index was read: its entry for the release, or none where the enrolment publishes
+    /// nothing about it.
+    Entry(Option<Box<IndexEntry>>),
+    /// The enrolment's index could not be read, and why. Never the same as no entry: an entry
+    /// carries a revocation, and no entry says there is none.
+    Unreadable(CatalogueError),
+}
+
+/// What reading one enrolment's current index gave.
+enum Read {
+    /// The generation read and its index, or neither where the enrolment has no generation.
+    Index(Option<(u64, CatalogueIndex)>),
+    /// The index could not be read.
+    Unreadable {
+        repository: RepositoryId,
+        error: CatalogueError,
+    },
+}
+
 /// The current index of each enrolment one computation reads, each read once.
 struct Indexes<'a> {
     root: &'a Path,
-    read: BTreeMap<EnrolmentKey, Option<(u64, CatalogueIndex)>>,
+    read: BTreeMap<EnrolmentKey, Read>,
 }
 
 impl<'a> Indexes<'a> {
@@ -735,32 +865,39 @@ impl<'a> Indexes<'a> {
         }
     }
 
-    fn entry(
+    /// Looks a release up in the current index of its enrolment.
+    ///
+    /// # Errors
+    ///
+    /// Returns what the record read returns: an index that cannot be read is
+    /// [`Lookup::Unreadable`], not an error.
+    fn lookup(
         &mut self,
         records: &Records<'_>,
         key: &EnrolmentKey,
         plugin_id: &PluginId,
         package_digest: PayloadDigest,
-    ) -> CatalogueResult<Option<IndexEntry>> {
+    ) -> CatalogueResult<Lookup> {
         if !self.read.contains_key(key) {
-            let index = match records.enrolment_by_key(key)? {
+            let read = match records.enrolment_by_key(key)? {
                 Some(Enrolled {
                     key,
+                    enrolment,
                     active: Some(active),
-                    ..
-                }) => Some((
-                    active.generation,
-                    Store::at(self.root, &key).index(&active)?,
-                )),
-                _ => None,
+                }) => match Store::at(self.root, &key).index(&active) {
+                    Ok(index) => Read::Index(Some((active.generation, index))),
+                    Err(error) => Read::Unreadable {
+                        repository: enrolment.id,
+                        error,
+                    },
+                },
+                _ => Read::Index(None),
             };
-            self.read.insert(key.clone(), index);
+            self.read.insert(key.clone(), read);
         }
-        Ok(self
-            .read
-            .get(key)
-            .and_then(Option::as_ref)
-            .and_then(|(_, index)| {
+        Ok(match self.read.get(key) {
+            Some(Read::Unreadable { error, .. }) => Lookup::Unreadable(error.clone()),
+            Some(Read::Index(Some((_, index)))) => Lookup::Entry(
                 index
                     .entries
                     .iter()
@@ -768,15 +905,46 @@ impl<'a> Indexes<'a> {
                         &entry.plugin_id == plugin_id && entry.manifest_digest == package_digest
                     })
                     .cloned()
-            }))
+                    .map(Box::new),
+            ),
+            _ => Lookup::Entry(None),
+        })
+    }
+
+    /// Looks a release up as [`Self::lookup`] does, and fails where the index cannot be read.
+    fn entry(
+        &mut self,
+        records: &Records<'_>,
+        key: &EnrolmentKey,
+        plugin_id: &PluginId,
+        package_digest: PayloadDigest,
+    ) -> CatalogueResult<Option<IndexEntry>> {
+        match self.lookup(records, key, plugin_id, package_digest)? {
+            Lookup::Entry(entry) => Ok(entry.map(|entry| *entry)),
+            Lookup::Unreadable(error) => Err(error),
+        }
     }
 
     /// The generation of the enrolment's index that was read for it, or zero where it had none.
-    /// Called after [`Self::entry`] has read that enrolment.
+    /// Called after [`Self::lookup`] has read that enrolment.
     fn generation(&self, key: &EnrolmentKey) -> u64 {
+        match self.read.get(key) {
+            Some(Read::Index(Some((generation, _)))) => *generation,
+            _ => 0,
+        }
+    }
+
+    /// Each enrolment whose index could not be read, once, with the first error.
+    fn unread(&self) -> Vec<UnreadIndex> {
         self.read
-            .get(key)
-            .and_then(Option::as_ref)
-            .map_or(0, |(generation, _)| *generation)
+            .values()
+            .filter_map(|read| match read {
+                Read::Unreadable { repository, error } => Some(UnreadIndex {
+                    repository: repository.clone(),
+                    detail: error.to_string(),
+                }),
+                Read::Index(_) => None,
+            })
+            .collect()
     }
 }

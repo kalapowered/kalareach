@@ -97,7 +97,7 @@ use kr_protocol::ids::{EnvironmentId, RepositoryGeneration};
 
 pub use crate::admission::{
     AdmissionPlan, Admissions, AdmittedComponent, AdmittedPackage, LiveRelease, NotAdmitted,
-    NotAdmittedReason, PACKAGES_ROOT, ReleaseOrigin, ReleaseState,
+    NotAdmittedReason, PACKAGES_ROOT, ReleaseOrigin, ReleaseState, UnreadIndex,
 };
 pub use crate::authority::{Authority, Committed, Effect, Failure, Owner, Recording};
 pub use crate::broker::{BrokerBridge, LivePackages, UnboundBroker};
@@ -747,11 +747,30 @@ impl Catalogue {
         &self,
         read: impl Fn(&Records<'_>) -> CatalogueResult<T>,
     ) -> CatalogueResult<T> {
+        self.read_kept_again(read, |_| false)
+    }
+
+    /// Reads as [`Self::read_kept`] does, and reads again, on the same bound, while `again` says
+    /// that what was read is not whole and a sync has moved on since: a read that stays not whole
+    /// is returned as it is.
+    fn read_kept_again<T>(
+        &self,
+        read: impl Fn(&Records<'_>) -> CatalogueResult<T>,
+        again: impl Fn(&T) -> bool,
+    ) -> CatalogueResult<T> {
         let mut attempts = 0;
         loop {
             let before = self.db.read(|records| records.kept_everywhere())?;
             match self.db.read(&read) {
-                Ok(value) => return Ok(value),
+                Ok(value) if !again(&value) => return Ok(value),
+                Ok(value) => {
+                    attempts += 1;
+                    if attempts >= READ_ATTEMPTS
+                        || self.db.read(|records| records.kept_everywhere())? == before
+                    {
+                        return Ok(value);
+                    }
+                }
                 Err(error) => {
                     attempts += 1;
                     if attempts >= READ_ATTEMPTS
@@ -1000,18 +1019,24 @@ impl Catalogue {
     ) -> CatalogueResult<AdmissionPlan> {
         let limits = self.limits.get().package;
         let allowed = self.allowed_adapters.as_ref();
-        self.read_kept(|records| {
-            admission::plan(
-                &self.root,
-                records,
-                environment_id,
-                live,
-                host,
-                limits,
-                allowed,
-                &self.trust,
-            )
-        })
+        // An index that cannot be read is asked for again while a sync has moved on since, as a
+        // failed read is: the sync may have replaced the document that was named a moment before.
+        // One that stays unreadable leaves its releases held back in the plan.
+        self.read_kept_again(
+            |records| {
+                admission::plan(
+                    &self.root,
+                    records,
+                    environment_id,
+                    live,
+                    host,
+                    limits,
+                    allowed,
+                    &self.trust,
+                )
+            },
+            |plan| !plan.unread().is_empty(),
+        )
     }
 
     /// Returns the current generation's entry for an installation's exact release, read once: the
@@ -4286,6 +4311,73 @@ mod tests {
                 .expect("enrolled")
                 .map(|active| active.generation),
             Some(next + 1)
+        );
+    }
+
+    /// Installs the first package of a development catalogue's generation and returns where.
+    async fn development_installed() -> (tempfile::TempDir, Catalogue, RepositoryId, EnvironmentId)
+    {
+        let (home, mut catalogue, id) = development();
+        catalogue.sync(&id).await.expect("a generation");
+        let environment = EnvironmentId::new(kr_protocol::scalars::Uuid::NIL);
+        let entry = catalogue
+            .index(&id)
+            .expect("an index")
+            .entries
+            .first()
+            .expect("a package")
+            .clone();
+        catalogue
+            .install(
+                &id,
+                environment,
+                &entry.plugin_id,
+                &entry.version,
+                entry.manifest_digest,
+                InstallationGrant::none(),
+            )
+            .await
+            .expect("installed");
+        (home, catalogue, id, environment)
+    }
+
+    /// A plan whose index is replaced by a sync a moment before it is opened asks again and is
+    /// whole: an index that cannot be read is read again while a sync has moved on, and is held
+    /// back only where it stays unreadable.
+    #[tokio::test]
+    async fn a_plan_that_meets_a_sync_reads_what_is_kept_now() {
+        let (_home, catalogue, id, environment) = development_installed().await;
+        a_sync_moves_on_before_the_next_index_read(&catalogue, &id);
+        let plan = catalogue
+            .admission_plan(environment, &[], &crate::this_host())
+            .expect("a plan");
+        assert!(plan.unread().is_empty(), "{:?}", plan.unread());
+        assert!(plan.withheld().is_empty(), "{:?}", plan.withheld());
+        assert_eq!(plan.releases().len(), 1, "the installed release's state");
+        assert_eq!(plan.pending().count(), 1, "its package is admitted");
+    }
+
+    /// A record that cannot be read still fails the plan: only an index that cannot be read is held
+    /// back, and the record read that finds the enrolment is not one of those.
+    #[tokio::test]
+    async fn a_plan_whose_enrolment_record_cannot_be_read_still_fails() {
+        let (_home, catalogue, _id, environment) = development_installed().await;
+        let connection =
+            rusqlite::Connection::open(catalogue.root().join(crate::db::DATABASE_FILE))
+                .expect("the catalogue's database");
+        connection
+            .execute(
+                "ALTER TABLE accepted_generations RENAME TO accepted_generations_moved",
+                [],
+            )
+            .expect("the table is moved");
+        drop(connection);
+        let refusal = catalogue
+            .admission_plan(environment, &[], &crate::this_host())
+            .expect_err("a record that cannot be read stops the plan");
+        assert!(
+            matches!(refusal, CatalogueError::StorageUnavailable { .. }),
+            "{refusal:?}"
         );
     }
 
