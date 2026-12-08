@@ -5939,6 +5939,151 @@ mod native_bridges {
         spoiled
     }
 
+    /// A snapshot that holds a release back, computed for another set of live releases, removes
+    /// the whole one the cache holds: the same releases asked again meet the index as it is, and
+    /// are not given the set from before the index could not be read, whose packages and states
+    /// would reach a worker as if the index were whole. The control: before the index is damaged
+    /// the same releases asked again are given the cached snapshot, and nothing is computed.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_snapshot_that_holds_a_release_back_removes_the_whole_one_the_cache_holds() {
+        use kr_protocol::admission::LiveRelease;
+
+        let site = Site::new();
+        let home = tempfile::tempdir().expect("a temporary directory");
+        let host = tester_seeded(&site, home.path()).await;
+        let digest = seeded_digest(&host).await;
+        let _: wire::PluginInstallResult = ok(install_from(&host, "official", &digest, true).await);
+        let later = || tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+
+        let whole = host
+            .module
+            .snapshot_within(&[], later())
+            .await
+            .expect("computed");
+        assert!(!whole.is_partial(), "the index is whole: {whole:?}");
+        let package = whole
+            .packages
+            .iter()
+            .find(|package| package.plugin_id == claude_code())
+            .expect("the package is admitted")
+            .clone();
+        let again = host
+            .module
+            .snapshot_within(&[], later())
+            .await
+            .expect("computed");
+        assert_eq!(again, whole, "the control: the cached snapshot is given");
+        assert_eq!(
+            host.module.policies_carried().len(),
+            1,
+            "the control: the second request computed nothing"
+        );
+
+        assert!(spoil_every_index(&host) > 0, "the store holds an index");
+        let another = LiveRelease {
+            plugin_id: package.plugin_id.clone(),
+            publisher_id: package.publisher_id.clone(),
+            version: package.version.clone(),
+            package_digest: Digest256::from_bytes([9; 32]),
+            origin: package.origin.clone(),
+        };
+        let partial = host
+            .module
+            .snapshot_within(std::slice::from_ref(&another), later())
+            .await
+            .expect("computed");
+        assert!(
+            partial.is_partial(),
+            "the index cannot be read: {partial:?}"
+        );
+        assert_eq!(host.module.policies_carried().len(), 2);
+
+        let after = host
+            .module
+            .snapshot_within(&[], later())
+            .await
+            .expect("computed");
+        assert!(
+            after.is_partial(),
+            "the whole snapshot from before the index was damaged is not given: {after:?}"
+        );
+        assert_eq!(
+            host.module.policies_carried().len(),
+            3,
+            "the same releases were computed again"
+        );
+    }
+
+    /// A whole snapshot whose computation began before a partial one ended writes nothing to the
+    /// cache: it says what the index held before it could not be read. The first computation
+    /// stops at its package checks, the index is damaged, a second computation holds the release
+    /// back, and the first one then finishes; the same releases asked after that meet the index
+    /// as it is. A wait here ends when the other side signals, and is bounded at a minute.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_whole_snapshot_that_began_before_a_partial_one_writes_nothing_to_the_cache() {
+        let site = Site::new();
+        let home = tempfile::tempdir().expect("a temporary directory");
+        let host = tester_seeded(&site, home.path()).await;
+        let digest = seeded_digest(&host).await;
+        let _: wire::PluginInstallResult = ok(install_from(&host, "official", &digest, true).await);
+        let (entered, entering) = std::sync::mpsc::channel::<()>();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let entered = std::sync::Mutex::new(entered);
+        let released = std::sync::Mutex::new(released);
+        let first = std::sync::atomic::AtomicBool::new(true);
+        host.module.at_testing_point(move |point| {
+            if point == TestingPoint::PackageChecks
+                && first.swap(false, std::sync::atomic::Ordering::SeqCst)
+            {
+                let _ = entered
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .send(());
+                let _ = released
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .recv_timeout(std::time::Duration::from_secs(60));
+            }
+        });
+        let later = || tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+        let deadline = later();
+        let meanwhile = async {
+            tokio::task::spawn_blocking(move || {
+                entering.recv_timeout(std::time::Duration::from_secs(60))
+            })
+            .await
+            .expect("the wait ended")
+            .expect("the first snapshot is checking its packages");
+            assert!(spoil_every_index(&host) > 0, "the store holds an index");
+            let partial = host
+                .module
+                .snapshot_within(&[], deadline)
+                .await
+                .expect("computed");
+            drop(release);
+            partial
+        };
+        let (older, partial) = tokio::join!(host.module.snapshot_within(&[], deadline), meanwhile);
+        let older = older.expect("computed");
+        assert!(
+            !older.is_partial(),
+            "it read the index before it was damaged: {older:?}"
+        );
+        assert!(partial.is_partial(), "{partial:?}");
+
+        let after = host
+            .module
+            .snapshot_within(&[], later())
+            .await
+            .expect("computed");
+        assert!(
+            after.is_partial(),
+            "the older snapshot wrote nothing to the cache: {after:?}"
+        );
+    }
+
     /// A worker that outlives the daemon holds a binding made under the standing of the build
     /// that made it. The daemon starts again as a build with no tester set over a store whose
     /// index is damaged. The worker, here the worker's own broker and admissions in this process,
