@@ -1751,6 +1751,120 @@ async fn plugin_list_lists_an_installation_whose_catalogue_index_cannot_be_read_
     );
 }
 
+/// Waits until `done` holds; the patience running out is a failure that says what was waited for.
+async fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    while !done() {
+        assert!(tokio::time::Instant::now() < deadline, "{what}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// Asks for `count` passes of the cadence one after the other, and waits for each to run to its
+/// end: a request made while a pass runs may be covered by that pass, so the end of a pass is what
+/// is counted.
+async fn passes(hosted: &Hosted, count: usize) {
+    let controller = hosted.controller();
+    for _ in 0..count {
+        let before = controller.passes_done();
+        controller.ask_for_admissions_pass();
+        until("a pass of the cadence runs to its end", || {
+            controller.passes_done() > before
+        })
+        .await;
+    }
+}
+
+/// While the index of a catalogue cannot be read, the host sends each worker the set it can decide
+/// and keeps asking it, a pass after a pass, with no new revision; the set is computed once for a
+/// pass and not once for each worker; and once the index reads again the whole set is sent and the
+/// asking stops. The control: with every index readable a pass sends no frame.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_host_whose_index_cannot_be_read_asks_each_worker_until_the_whole_set_is_sent() {
+    use kr_protocol::hostinfo::configuration::{Change, ConfiguredEnrolmentBudgets};
+    let hosted = Hosted::start().await;
+    let members = [
+        hosted.session().await.session.session_id,
+        hosted.session().await.session.session_id,
+    ];
+    assert!(hosted.counted_once_known().await.is_present());
+    let controller = Arc::clone(hosted.controller());
+    let frames = || controller.frames_sent();
+    let ended = || {
+        members
+            .iter()
+            .all(|member| !controller.admission_round_out(*member))
+    };
+
+    passes(&hosted, 2).await;
+    let quiet = frames();
+    passes(&hosted, 1).await;
+    assert_eq!(
+        frames(),
+        quiet,
+        "the control: nothing is owed, nothing is sent"
+    );
+
+    // The index is damaged. A computation for another set of live releases holds a release back
+    // and takes the whole snapshot out of the cache, so the next computation meets the index as it
+    // is; then the revision rises, and a pass owes both members a round.
+    let documents = index_documents(&hosted.tree.environment());
+    damage(&documents);
+    let other = LiveRelease {
+        package_digest: kr_protocol::scalars::Digest256::from_bytes([9; 32]),
+        ..hosted.example.clone()
+    };
+    let held = controller
+        .catalogue()
+        .snapshot_within(
+            std::slice::from_ref(&other),
+            tokio::time::Instant::now() + PATIENCE,
+        )
+        .await
+        .expect("computed");
+    assert!(held.is_partial(), "{held:?}");
+    let computed = controller.catalogue().policies_carried().len();
+    let passes_before = controller.passes_done();
+    controller
+        .apply_configuration(&Change::Enrolment(ConfiguredEnrolmentBudgets {
+            package_bytes: Nullable::some(1 << 40),
+            ..ConfiguredEnrolmentBudgets::default()
+        }))
+        .await
+        .expect("the owner's limit");
+    until("each member is sent the partial set", || {
+        frames() >= quiet + 2 && ended() && controller.passes_done() > passes_before
+    })
+    .await;
+    let computed_since = controller.catalogue().policies_carried().len() - computed;
+    let passes_run = usize::try_from(controller.passes_done() - passes_before).expect("a count");
+    assert!(
+        computed_since <= passes_run,
+        "{computed_since} computations for {passes_run} passes of two members"
+    );
+
+    // The fault lasts and nothing moves: each member is asked again at the next pass.
+    let before = frames();
+    controller.ask_for_admissions_pass();
+    until("each member is asked again", || {
+        frames() >= before + 2 && ended()
+    })
+    .await;
+
+    // The index reads again, with no new revision: the whole set is sent, and then nothing is owed.
+    repair(&documents);
+    passes(&hosted, 3).await;
+    until("no round is out", ended).await;
+    let settled = frames();
+    passes(&hosted, 2).await;
+    assert_eq!(frames(), settled, "the whole set was sent and answered");
+    assert_eq!(
+        hosted.counted_once_known().await,
+        Nullable::some(U64::new(0))
+    );
+    assert!(hosted.pending().await.is_empty());
+}
+
 /// KR-REQ-23.29: the environment check: an installation for another platform is left out of what
 /// new bindings on this host may use.
 ///
