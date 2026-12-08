@@ -208,6 +208,60 @@ describe("the phone's Stop beside Send", () => {
     expect(seen.interrupted).toEqual([])
   })
 
+  it('draws the words of a dropped press only where they are whole in view, and keeps the line for a screen reader either way', async () => {
+    const { seen, person } = await open()
+    await person.type(screen.getByLabelText('Message this session'), 'ls')
+    tap(screen.getByRole('button', { name: 'Send' }))
+    const stop = await screen.findByTestId('composer-interrupt')
+    const status = screen.getByTestId('press-dropped')
+    // jsdom lays nothing out: the box that the words would be drawn in is given by hand, 60 px high above the composer.
+    // The top of what a person sees is 0, so a box that begins above it is not whole in view.
+    let top = -40
+    vi.spyOn(status, 'getBoundingClientRect').mockImplementation(() => ({
+      x: 0,
+      y: top,
+      top,
+      bottom: top + 60,
+      left: 0,
+      right: 300,
+      width: 300,
+      height: 60,
+      toJSON: () => ({})
+    }))
+    const resize = async () => {
+      await act(async () => {
+        window.dispatchEvent(new Event('resize'))
+        await Promise.resolve()
+      })
+    }
+
+    // The press is dropped where the words do not fit: no box is drawn, and the line still says the words.
+    tap(stop)
+    await quiet()
+    expect(status.textContent).toBe(DROPPED)
+    expect(status.hasAttribute('data-unseen'), 'no box where the words are not whole in view').toBe(true)
+    expect(status.getAttribute('role')).toBe('status')
+
+    // The room grows while the line stands: the words are drawn; it shrinks again: they are put away.
+    top = 100
+    await resize()
+    expect(status.hasAttribute('data-unseen'), 'a box where the words are whole in view').toBe(false)
+    top = -40
+    await resize()
+    expect(status.hasAttribute('data-unseen'), 'no box again when the room is gone').toBe(true)
+    expect(status.textContent).toBe(DROPPED)
+
+    // A press after the quiet time acts as always, and the line is empty again.
+    await settled()
+    tap(stop)
+    await waitFor(() => {
+      expect(seen.interrupted).toHaveLength(1)
+    })
+    await quiet()
+    expect(status.textContent).toBe('')
+    expect(status.hasAttribute('data-unseen')).toBe(false)
+  })
+
   it('keeps the line of a dropped press while the next press is down and lifts, and takes it away at the commit, which interrupts once', async () => {
     const { seen, person } = await open()
     await person.type(screen.getByLabelText('Message this session'), 'ls')
