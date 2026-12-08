@@ -5731,6 +5731,70 @@ mod native_bridges {
         assert!(left_out[0].tester_not_trusted && left_out[0].detail.contains(said));
     }
 
+    /// A worker outlives the daemon and holds its bindings under the standing of the build that
+    /// made them. The daemon that starts again as a build with no tester set raises the admission
+    /// revision before it serves anything, and the admissions it then hands over give the release
+    /// that the binding holds an empty cap and an end at the next boundary: the worker loses the
+    /// grant there, and no new binding finds the package. The control: before the start the same
+    /// release holds the grant the owner confirmed.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_worker_that_outlived_the_daemon_loses_its_grant_at_the_next_boundary() {
+        let site = Site::new();
+        let home = tempfile::tempdir().expect("a temporary directory");
+        let mut host = tester_seeded(&site, home.path()).await;
+        let digest = seeded_digest(&host).await;
+        let _: wire::PluginInstallResult = ok(install_from(&host, "official", &digest, true).await);
+        let later = || tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+        let held = |snapshot: &kr_controller::catalogue::admissions::Snapshot| {
+            snapshot
+                .releases
+                .iter()
+                .find(|state| state.plugin_id == claude_code())
+                .cloned()
+                .expect("the release the binding holds")
+        };
+
+        let before = host
+            .module
+            .snapshot_within(&[], later())
+            .await
+            .expect("computed");
+        let release = held(&before);
+        assert!(!release.grant_cap.is_empty(), "{release:?}");
+        assert!(!release.ends_at_next_boundary, "{release:?}");
+        assert!(
+            before
+                .packages
+                .iter()
+                .any(|package| package.plugin_id == claude_code()),
+            "new bindings find the package"
+        );
+
+        restarted(&mut host, &site);
+        let after = host
+            .module
+            .snapshot_within(&[], later())
+            .await
+            .expect("computed");
+        assert!(
+            after.revision > before.revision,
+            "the revision rose at the start: {} {}",
+            after.revision,
+            before.revision
+        );
+        let release = held(&after);
+        assert!(release.grant_cap.is_empty(), "{release:?}");
+        assert!(release.ends_at_next_boundary, "{release:?}");
+        assert!(
+            after
+                .packages
+                .iter()
+                .all(|package| package.plugin_id != claude_code()),
+            "no new binding finds the package"
+        );
+    }
+
     /// KR-REQ-11.42: a bundled generation newer than the one in use is followed as a
     /// synchronisation is. A release it revokes, whose bridge the owner confirmed, keeps no
     /// registration once the seed activates it; the control is a newer bundle that revokes
