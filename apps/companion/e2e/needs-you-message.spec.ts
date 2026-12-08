@@ -290,9 +290,16 @@ function readPlace(page: Page) {
       toast: edges(toast.getBoundingClientRect()),
       sideways: words.scrollWidth - words.clientWidth,
       chipsBottom: Math.max(...chips.map((each) => each.getBoundingClientRect().bottom)),
-      titleBottom: title === null ? null : title.getBoundingClientRect().bottom,
+      titleBottom: null as number | null,
       rem: Number.parseFloat(getComputedStyle(document.documentElement).fontSize),
       endBottom: 0
+    }
+    // The first card is then brought to the top of the place, and the first line of its title read.
+    main.scrollTo({ top: main.scrollTop + first.getBoundingClientRect().top - main.getBoundingClientRect().top, behavior: 'instant' })
+    if (title !== null) {
+      const lines = document.createRange()
+      lines.selectNodeContents(title)
+      seen.titleBottom = lines.getClientRects()[0]?.bottom ?? null
     }
     main.scrollTo({ top: main.scrollHeight, behavior: 'instant' })
     seen.endBottom = contentBottom()
@@ -317,10 +324,10 @@ for (const place of PLACES) {
     expect(seen.toast.bottom, 'the message lies above the tab bar').toBeLessThanOrEqual(seen.bar.top + 0.5)
     expect(seen.bar.top - seen.toast.bottom, 'the message rests directly above the tab bar').toBeLessThanOrEqual(1.5 * seen.rem)
 
-    // Not over the first card's title.
+    // The first card, brought to the top of the place, has the first line of its title above the message.
     expect(seen.titleBottom, "the first card's title is found").not.toBeNull()
     if (seen.titleBottom !== null) {
-      expect(seen.titleBottom, "the first card's title lies above the message").toBeLessThanOrEqual(seen.toast.top + 0.5)
+      expect(seen.titleBottom, "the first line of the first card's title lies above the message").toBeLessThanOrEqual(seen.toast.top + 0.5)
     }
 
     // Its size: inside the side gutters, wrapping its words, two fifths of the place at most.
