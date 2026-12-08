@@ -559,8 +559,8 @@ the application itself.
 `scripts/ios-app-launch.sh` checks that the built application defines the Swift plugin's entry
 point (`init_plugin_companion_platform`); that the application runs in the simulator and that a web
 content process which was not there before the launch is running; that the screen shows the page and
-that the system's text recognition reads the labels of the interface's tab bar off it; and that the
-system wrote no crash report for the application in that simulator.
+that the system's text recognition reads the labels of the first launch's first page off it; and
+that the system wrote no crash report for the application in that simulator.
 
 Both scripts uninstall a copy of the application that is already on the device before they install
 it, with its data, and again when they end.
