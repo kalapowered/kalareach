@@ -560,16 +560,47 @@ export interface ToastMessage {
   readonly said?: number
 }
 
-/** Shows the newest message, and takes it away. */
+/**
+ * Shows the newest message, and takes it away.
+ *
+ * With `leaves` it is the phone shell's message: one card that stands while there is a message, whose
+ * words a newer message replaces where they are (the entrance does not play again), and that goes by
+ * a motion of its own, on the page and taking pointer input until it is gone. Inside a sheet, and
+ * everywhere else, the message is taken away at once, as it always was.
+ */
 export function Toast({
   message,
-  onDismiss
+  onDismiss,
+  leaves = false
 }: {
   readonly message: ToastMessage | null
   readonly onDismiss: () => void
+  readonly leaves?: boolean
 }): ReactNode {
-  if (!message) return null
-  return <HeldToast key={message.id} message={message} onDismiss={onDismiss} />
+  const dock = useToastDock()
+  // What was drawn last, which is what leaves while `message` is null.
+  const [shown, setShown] = useState<ToastMessage | null>(message)
+  if (leaves && message !== null && shown !== message) setShown(message)
+  if (!leaves || dock !== null) {
+    // A message that goes while a sheet holds it goes at once, and nothing is left to leave later.
+    if (message === null && shown !== null) setShown(null)
+    if (!message) return null
+    return <HeldToast key={message.id} message={message} onDismiss={onDismiss} />
+  }
+  const drawn = message ?? shown
+  if (drawn === null) return null
+  return (
+    <HeldToast
+      key="standing"
+      message={drawn}
+      onDismiss={onDismiss}
+      leaves
+      leaving={message === null}
+      onGone={() => {
+        setShown(null)
+      }}
+    />
+  )
 }
 
 /** What a keyboard can stop at, before the rule for a group of radios. */
@@ -626,10 +657,19 @@ function focusFirst(choices: readonly (HTMLElement | null)[]): void {
  */
 function HeldToast({
   message,
-  onDismiss
+  onDismiss,
+  leaves = false,
+  leaving = false,
+  onGone
 }: {
   readonly message: ToastMessage
   readonly onDismiss: () => void
+  /** The phone shell's form: one card that a newer message replaces in place and that leaves by a motion. */
+  readonly leaves?: boolean
+  /** The message is gone and its card is on its way out: nothing in it is pressed, and nothing counts its time. */
+  readonly leaving?: boolean
+  /** Asked for when the motion out has run its time: the card is taken away then. */
+  readonly onGone?: () => void
 }): ReactNode {
   const dock = useToastDock()
   const [holds, setHolds] = useState({ place: dock, pointer: false, focused: false })
@@ -641,7 +681,9 @@ function HeldToast({
   useAnnouncedIn(
     useCallback(() => currentToastDock()?.announcer ?? page, [page]),
     message.spoken ?? message.text,
-    message.said ?? 0
+    // One card carries every message in the shell's form, so a new message with the same words is a
+    // new occasion of its own, as a card of its own would have been.
+    leaves ? message.id * 1000 + (message.said ?? 0) : (message.said ?? 0)
   )
   const held = holds.pointer || holds.focused
   const hasAction = message.action !== undefined
@@ -652,14 +694,14 @@ function HeldToast({
     dismiss.current = onDismiss
   })
   useEffect(() => {
-    if (held) return
+    if (held || leaving) return
     const handle = setTimeout(() => {
       dismiss.current()
     }, toastDwell(message.text, hasAction))
     return () => {
       clearTimeout(handle)
     }
-  }, [held, message, hasAction])
+  }, [held, leaving, message, hasAction])
 
   // Where the focus was before it came into the card, for the card to give it back when it goes: a
   // card that goes while it has the focus would leave it on nothing, and a keyboard in a surface that
@@ -686,6 +728,9 @@ function HeldToast({
     <ToastCard
       message={message}
       onLeave={leave}
+      shell={leaves && dock === null}
+      leaving={leaving}
+      onGone={onGone}
       onPointer={(on) => {
         setHolds((now) => ({ ...now, pointer: on }))
       }}
@@ -698,16 +743,38 @@ function HeldToast({
   return dock === null ? card : createPortal(card, dock.element)
 }
 
+/** How long the transitions of `style` take, delay included, in milliseconds: the longest of them. */
+function transitionTime(style: CSSStyleDeclaration): number {
+  const longest = (list: string): number =>
+    Math.max(
+      0,
+      ...list.split(',').map((each) => {
+        const value = Number.parseFloat(each)
+        if (Number.isNaN(value)) return 0
+        return each.trim().endsWith('ms') ? value : value * 1000
+      })
+    )
+  return longest(style.transitionDuration) + longest(style.transitionDelay)
+}
+
 /** What a message looks like, and what its controls do. */
 function ToastCard({
   message,
   onLeave,
+  shell,
+  leaving,
+  onGone,
   onPointer,
   onFocus
 }: {
   readonly message: ToastMessage
   /** Takes the message away, after `act` where the message's own action was pressed. */
   readonly onLeave: (act: (() => void) | undefined, hadFocus: boolean) => void
+  /** The card is the phone shell's: it says how much room it takes, so that the page above it ends where it starts. */
+  readonly shell: boolean
+  /** The message is gone: the card is on its way out, and commits nothing while it is. */
+  readonly leaving: boolean
+  readonly onGone: (() => void) | undefined
   readonly onPointer: (on: boolean) => void
   /** Whether focus is in the card now, and where it came from when it came in. */
   readonly onFocus: (on: boolean, from: EventTarget | null) => void
@@ -736,10 +803,48 @@ function ToastCard({
   const leave = (act?: () => void) => {
     onLeave(act, card.current?.contains(document.activeElement) ?? false)
   }
+
+  // The room the card takes, published on the document for the page above it to end where it starts
+  // (the bars do the same with their own heights). It stays while the card leaves, which takes room
+  // until it is gone.
+  useLayoutEffect(() => {
+    const element = card.current
+    if (!shell || element === null) return
+    const root = document.documentElement
+    const measure = () => {
+      root.style.setProperty('--toast-room', `${String(element.offsetHeight)}px`)
+    }
+    measure()
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
+    observer?.observe(element, { box: 'border-box' })
+    return () => {
+      observer?.disconnect()
+      root.style.removeProperty('--toast-room')
+    }
+  }, [shell])
+
+  // A card on its way out is taken away when its transition has run its time, whatever that time is
+  // where it is read: the card stays in the page, taking pointer input, for as long as it is drawn.
+  const gone = useRef(onGone)
+  useEffect(() => {
+    gone.current = onGone
+  })
+  useEffect(() => {
+    const element = card.current
+    if (!leaving || element === null) return
+    const handle = setTimeout(() => {
+      gone.current?.()
+    }, transitionTime(getComputedStyle(element)) + 50)
+    return () => {
+      clearTimeout(handle)
+    }
+  }, [leaving])
   return (
     <div
       ref={card}
       className="toast"
+      data-leaving={leaving ? 'true' : undefined}
+      aria-hidden={leaving ? true : undefined}
       data-with-action={action === undefined ? undefined : ''}
       onPointerEnter={() => {
         onPointer(true)
@@ -794,6 +899,7 @@ function ToastCard({
       <div className="toast-controls">
         {action === undefined ? null : (
           <Button
+            disabled={leaving}
             onClick={() => {
               leave(action.act)
             }}
@@ -803,6 +909,7 @@ function ToastCard({
         )}
         <IconButton
           label="Dismiss"
+          disabled={leaving}
           onClick={() => {
             leave()
           }}
@@ -815,6 +922,26 @@ function ToastCard({
 }
 
 /* ---- The sheet ------------------------------------------------------------------------------- */
+
+/**
+ * The cross that closes a sheet: the look's icon weight (a stroke of 1.8 with round ends on a 24 grid)
+ * at the size of the other icons in a head (20), so it reads as the settings control and the back
+ * control do. It draws nothing the button does not: the target, the name and the press are the button's.
+ */
+export function CloseGlyph(): ReactNode {
+  return (
+    <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
+      <path
+        d="M6 6l12 12M18 6 6 18"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  )
+}
 
 /** How long the reduced-motion cross-fade lasts. */
 const REDUCED_MOTION_FADE_MS = 120
@@ -1568,7 +1695,7 @@ export function Sheet({
             {description ? <p className="muted">{description}</p> : null}
           </div>
           <IconButton label={closeLabel} onClick={close} data-sheet-close>
-            ×
+            <CloseGlyph />
           </IconButton>
         </header>
         {messageAt === 'head' ? <div className="toast-dock" ref={dockRef} /> : null}

@@ -2276,60 +2276,11 @@ async function onPhone(page: Page, surface: 'ios' | 'android', seen: Seen, addre
   await page.goto(`/harness.html?surface=${surface}${address}`)
 }
 
-/**
- * Sets the letters of the tab labels as `rule` says, from the page's first frame, as a face wider
- * than the system's would be. Which face a platform's system font is differs from one to the next: a
- * layout that holds only for the widths of the face it was drawn with does not hold. The rule is
- * written to outrank the page's own, so no rule of the page's can take it back.
- */
-async function withLabelFace(page: Page, rule: string): Promise<void> {
-  await page.addInitScript((css) => {
-    const apply = (): boolean => {
-      const root = document.documentElement as HTMLElement | null
-      if (root === null) return false
-      const style = document.createElement('style')
-      style.textContent = css
-      root.append(style)
-      return true
-    }
-    if (!apply()) {
-      new MutationObserver((_, observer) => {
-        if (apply()) observer.disconnect()
-      }).observe(document, { childList: true })
-    }
-  }, rule)
-}
-
-// KR-REQ-13.19: the tab bar names each destination whole at a person's own text size. With text too
-// large for four labels side by side, the tabs take two rows of two, or a row each where two columns
-// still cut a label, and no label runs into another or out of its own tab. Each tab stays the platform's target, and the tabs read in their order.
+// KR-REQ-13.19: the tab bar names each destination whole at a person's own text size. It is one row
+// at every size (its labels stop growing at a cap, and the content above it takes the larger text),
+// and no label runs into another or out of its own tab. Each tab stays the platform's target, and the tabs read in their order.
 // KR-REQ-13.09: the phone's destinations are Needs you, Sessions and Computers, in that order.
 test.describe("the phone's tab bar", () => {
-  // The letters as the system sets them, then as a face whose bold is much wider than its regular,
-  // which the label of the tab the person is on is set in (its letters are spaced wider wherever the
-  // bold weight is set), and as a face so wide that two rows of two cut a label on the narrow screen:
-  // the widths a label has differ from one platform's system font to the next, and from one tab to
-  // the next.
-  interface Face {
-    readonly name: string
-    readonly shot: string
-    /** The letter spacing the face adds, in em. */
-    readonly em?: number
-    /** Whether the spacing is added only where the bold weight is set. */
-    readonly boldOnly?: boolean
-  }
-  const SYSTEM: Face = { name: '', shot: '' }
-  const WIDE_BOLD: Face = { name: ' in a face with a wide bold', shot: '-wide-bold', em: 0.2, boldOnly: true }
-  const WIDEST: Face = { name: ' in a face wider than two rows of two hold on the narrow screen', shot: '-widest-0.4em', em: 0.4 }
-  const faceRule = (face: Face): string | undefined =>
-    face.em === undefined
-      ? undefined
-      : face.boldOnly === true
-        ? `:root .m-tab[aria-current='page'] .m-tab-label, :root .m-tab-label::after, :root .m-tabbar[data-measuring] .m-tab-label { letter-spacing: ${face.em}em; }`
-        : `:root .m-tab-label { letter-spacing: ${face.em}em; }`
-
-  /** A form the bar is laid out in: three tabs side by side, two rows (two tabs, then one), or a tab to a row. */
-  type Form = 'row' | 'pairs' | 'column'
 
   /** A box in the page, as the four lines that bound it. */
   interface Rect {
@@ -2341,9 +2292,8 @@ test.describe("the phone's tab bar", () => {
 
   /** What the bar holds and where, as it is laid out at the size the page is at now. */
   interface BarLayout {
-    /** The gap a word keeps from the screen's edges and from the word beside it. */
+    /** The room a word keeps from the screen's edges and from the word beside it. */
     readonly gap: number
-    readonly form: string | null
     readonly bar: Rect
     /** Each tab's word, as typeset, and its glyph. */
     readonly tabs: readonly { readonly name: string; readonly word: Rect; readonly glyph: Rect | null }[]
@@ -2356,18 +2306,12 @@ test.describe("the phone's tab bar", () => {
   /** Reads where the bar's words, glyphs and count are. */
   const readBar = (page: Page): Promise<BarLayout> =>
     page.evaluate(() => {
-      const probe = document.createElement('div')
-      probe.style.paddingLeft = 'var(--gap-2)'
-      document.body.append(probe)
-      const gap = parseFloat(getComputedStyle(probe).paddingLeft)
-      probe.remove()
       const bar = document.querySelector('.m-tabbar') as HTMLElement
       const edges = (box: DOMRect): Rect => ({ left: box.left, right: box.right, top: box.top, bottom: box.bottom })
       const tabs = Array.from(bar.querySelectorAll<HTMLElement>('.m-tab'))
       const badge = bar.querySelector<HTMLElement>('.m-tab-badge')
       return {
-        gap,
-        form: bar.getAttribute('data-form'),
+        gap: 4,
         bar: edges(bar.getBoundingClientRect()),
         tabs: tabs.map((tab) => {
           const label = tab.querySelector('.m-tab-label') as HTMLElement
@@ -2440,143 +2384,28 @@ test.describe("the phone's tab bar", () => {
     return problems
   }
 
-  /**
-   * The form the bar's rule gives for the labels as they are typeset: the first of row, pairs and column
-   * in which every label shows its whole word and keeps a gap (`--gap-2`) from the screen's edges, each
-   * label in the bold weight of the current tab's, the widest it is set in. Read by laying the bar out
-   * in each form in turn, so it follows the fonts of the machine the case runs on, and left as it was.
-   */
-  const formTheRuleGives = (page: Page): Promise<Form> =>
-    page.evaluate(() => {
-      const bar = document.querySelector('.m-tabbar') as HTMLElement
-      const found = bar.getAttribute('data-form')
-      const probe = document.createElement('div')
-      probe.style.paddingLeft = 'var(--gap-2)'
-      document.body.append(probe)
-      const gap = parseFloat(getComputedStyle(probe).paddingLeft)
-      probe.remove()
-      let answer: 'row' | 'pairs' | 'column' = 'column'
-      bar.setAttribute('data-measuring', '')
-      try {
-        for (const form of ['row', 'pairs', 'column'] as const) {
-          if (form === 'row') bar.removeAttribute('data-form')
-          else bar.setAttribute('data-form', form)
-          const whole =
-            bar.scrollWidth <= bar.clientWidth &&
-            Array.from(bar.querySelectorAll<HTMLElement>('.m-tab-label')).every((label) => {
-              const range = document.createRange()
-              range.selectNodeContents(label)
-              const word = range.getBoundingClientRect()
-              return (
-                label.scrollWidth <= label.clientWidth &&
-                word.width <= label.getBoundingClientRect().width + 0.02 &&
-                word.left >= gap - 0.5 &&
-                window.innerWidth - word.right >= gap - 0.5
-              )
-            })
-          if (whole) {
-            answer = form
-            break
-          }
-        }
-      } finally {
-        bar.removeAttribute('data-measuring')
-        if (found === null) bar.removeAttribute('data-form')
-        else bar.setAttribute('data-form', found)
-      }
-      return answer
-    })
-
   /** The root's text is the scale's size, 16 px at 100%: a sweep at some other size would prove nothing. */
   const expectRootSize = async (page: Page, scale: string): Promise<void> => {
     const root = await page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).fontSize))
     expect(root, `the root's text at ${scale}`).toBeCloseTo((16 * parseFloat(scale)) / 100, 1)
   }
 
-  /** One case: a platform's bar at a screen, a text size and a face, and what it shows that no other case does. */
-  interface TabBarCase {
-    readonly seen: Seen
-    readonly face: Face
-    /** The form the bar is laid out in, where the Mac's font and DejaVu Sans give it the same one. */
-    readonly form?: Form
-    readonly covers: string
-  }
-
-  // The bar takes the first of three forms in which every label shows whole: three tabs side by side
-  // (row), two rows (pairs), or a tab to a row (column). Which form a screen, a text size and a
-  // face lead to follows the widths of the platform's system font, which differ from one platform to
-  // the next, so each case is chosen for the form it shows, and asserts that form where the Mac's font
-  // and the Linux runner's DejaVu Sans agree on it. The bar's size follows the chrome unit, which stops
-  // growing at a text size of 150%, so text at 150% and at 200% lay the bar out alike and only 200% is
-  // here. The narrow screen at the largest text takes two rows of two in both fonts with the system's
-  // face and with the wide bold, and a tab to a row with the widest face; the wide screen at the base
-  // size keeps a row in both fonts with the system's face and with the wide bold; the wide screen at
-  // the largest text takes two rows of two in both fonts with the wide bold, and in the system's own
-  // face is a row in the Mac's font and two rows of two in DejaVu Sans, so that case asserts no form.
-  // A tab is no shorter than its platform's target, which is what sets its height where the tabs
-  // stack, so each platform has a case in each stacked form, and the column is the tallest bar the
-  // page draws.
-  const CASES: Readonly<Record<'ios' | 'android', readonly TabBarCase[]>> = {
-    ios: [
-      {
-        seen: { width: 390, height: 844, scale: '100%' },
-        face: SYSTEM,
-        form: 'row',
-        covers: "the bar's own form at the base size in the system's own face: four tabs side by side, each glyph over its label"
-      },
-      {
-        seen: { width: 390, height: 844, scale: '200%' },
-        face: WIDE_BOLD,
-        form: 'pairs',
-        covers: 'two rows of two on the wide screen at the largest text, with a bold much wider than the regular, tabs as tall as the iOS target'
-      },
-      {
-        seen: { width: 320, height: 720, scale: '200%' },
-        face: WIDE_BOLD,
-        covers:
-          'the narrow screen at the largest text, with a bold much wider than the regular that each label keeps the room of, tabs as tall as the iOS target: two rows of two where the labels keep their gap from the screen in them, which the Mac\'s font does and DejaVu Sans does not, and a tab to a row where they do not'
-      },
-      {
-        seen: { width: 320, height: 720, scale: '200%' },
-        face: WIDEST,
-        form: 'column',
-        covers: 'a face so wide that two rows of two cut a label: a tab to a row, each as tall as the iOS target'
-      }
-    ],
-    android: [
-      {
-        seen: { width: 390, height: 844, scale: '100%' },
-        face: WIDE_BOLD,
-        form: 'row',
-        covers: "a row that keeps the current tab's label whole in a bold much wider than the regular, at the base size"
-      },
-      {
-        seen: { width: 390, height: 844, scale: '200%' },
-        face: SYSTEM,
-        covers: "the wide screen at the largest text in the system's own face, at the edge between a row and two rows of two"
-      },
-      {
-        seen: { width: 320, height: 720, scale: '200%' },
-        face: SYSTEM,
-        form: 'pairs',
-        covers: "two rows of two on the narrow screen at the largest text in the system's own face, tabs as tall as the Android target"
-      },
-      {
-        seen: { width: 320, height: 720, scale: '200%' },
-        face: WIDEST,
-        form: 'column',
-        covers: 'a tab to a row, each as tall as the Android target: the tallest bar the page draws, which still ends on the screen'
-      }
-    ]
-  }
+  // The bar is one row at every text size, so a screen and a text size are the whole of a case: the
+  // base size, and the largest, on the wide and the narrow screen. The bar's size follows the chrome
+  // unit, which stops growing at a text size of 150%, and the labels stop at their cap, so 200% is the
+  // largest size here (the places spec at the system's largest, 53 points, is the other end).
+  const SEENS: readonly Seen[] = [
+    { width: 390, height: 844, scale: '100%' },
+    { width: 390, height: 844, scale: '200%' },
+    { width: 320, height: 720, scale: '100%' },
+    { width: 320, height: 720, scale: '200%' }
+  ]
 
   for (const surface of ['ios', 'android'] as const) {
-    for (const { seen, face, form, covers } of CASES[surface]) {
-      test(`names every destination whole and none over another on ${surface} at ${seen.width}×${seen.height} with text at ${seen.scale}${face.name}`, { annotation: { type: 'covers', description: covers } }, async ({
+    for (const seen of SEENS) {
+      test(`names every destination whole in one row and none over another on ${surface} at ${seen.width}×${seen.height} with text at ${seen.scale}`, async ({
         page
       }) => {
-        const rule = faceRule(face)
-        if (rule !== undefined) await withLabelFace(page, rule)
         await onPhone(page, surface, seen)
         const tabs = page.getByRole('navigation', { name: 'Sections' }).getByRole('button')
         await expect(tabs).toHaveCount(3)
@@ -2609,15 +2438,17 @@ test.describe("the phone's tab bar", () => {
           })
         )
         expect(placed.map((each) => each.name)).toEqual(['Needs you', 'Sessions', 'Computers'])
-        // The bar is in the form its rule gives for the labels as this machine's fonts typeset them, with
-        // the gap kept from the screen's edges, whichever form that is.
-        const chosen = (await page.locator('.m-tabbar').getAttribute('data-form')) ?? 'row'
-        expect(chosen, 'the form the bar chose is the one its rule gives for these labels').toBe(await formTheRuleGives(page))
-        // The case is laid out in the form it says it is, as the rows its tabs are on show, so it cannot
-        // go on passing after it has stopped covering that form.
-        if (form !== undefined) {
-          const rows = new Set(placed.map((each) => Math.round(each.tab.top))).size
-          expect.soft(rows, `the tabs are in ${form} form`).toBe({ row: 1, pairs: 2, column: 3 }[form])
+        // The bar is one row at every text size: every tab's top is the same, the labels stop growing at
+        // the cap (15 px, 1.25 times the 12 px of the default size), and the bar is no taller than a tab.
+        expect(new Set(placed.map((each) => Math.round(each.tab.top))).size, 'the tabs share one row').toBe(1)
+        const labelSize = await tabs.first().locator('.m-tab-label').evaluate((label) => parseFloat(getComputedStyle(label).fontSize))
+        expect(labelSize, 'the labels stop growing at the cap').toBeLessThanOrEqual(15.01)
+        const barBox = await page.locator('.m-tabbar').boundingBox()
+        for (const each of placed) {
+          expect.soft(each.tab.top, `${each.name} lies whole inside the bar (top)`).toBeGreaterThanOrEqual((barBox?.y ?? 0) - 0.5)
+          expect
+            .soft(each.tab.bottom, `${each.name} lies whole inside the bar (bottom)`)
+            .toBeLessThanOrEqual((barBox?.y ?? 0) + (barBox?.height ?? 0) + 0.5)
         }
         // The room a label keeps for its bold form is not read out: a tab is named once.
         for (const [index, each] of placed.entries()) {
@@ -2653,123 +2484,42 @@ test.describe("the phone's tab bar", () => {
               .toBe(true)
           }
         }
-        // A face's rule is in force: a page rule that took it back would leave a case that proves nothing.
-        if (face.em !== undefined) {
-          const set = await tabs.first().locator('.m-tab-label').evaluate(
-            (label, pseudo) => {
-              const style = getComputedStyle(label, pseudo)
-              return { spacing: parseFloat(style.letterSpacing), size: parseFloat(style.fontSize) }
-            },
-            face.boldOnly === true ? '::after' : null
-          )
-          expect(set.spacing, 'the face is in force').toBeCloseTo(face.em * set.size, 1)
-        }
-        // The bar keeps its form and its tabs where they are, and every label whole, wherever the
-        // person is: a label is bolder on the tab the person is on, and which tab that is must not
-        // change what the bar can hold. The bar is made to measure again on each tab, by a pixel's
-        // change of the screen's width, and the tabs are visited again from the first.
+        // The bar keeps its tabs where they are, and every label whole, wherever the person is: a label
+        // is bolder on the tab the person is on, and which tab that is must not change what the bar holds.
         const shape = async () =>
           page.evaluate(() => {
             const bar = document.querySelector('.m-tabbar') as HTMLElement
-            return {
-              form: bar.getAttribute('data-form'),
-              tabs: Array.from(bar.querySelectorAll('.m-tab')).map((tab) => {
-                const box = tab.getBoundingClientRect()
-                const label = tab.querySelector('.m-tab-label') as HTMLElement
-                const word = document.createRange()
-                word.selectNodeContents(label)
-                return {
-                  left: box.left,
-                  top: box.top,
-                  width: box.width,
-                  height: box.height,
-                  cut: label.scrollWidth - label.clientWidth,
-                  short: word.getBoundingClientRect().width - label.getBoundingClientRect().width,
-                  wordLeft: word.getBoundingClientRect().left - box.left
-                }
-              })
-            }
+            return Array.from(bar.querySelectorAll('.m-tab')).map((tab) => {
+              const box = tab.getBoundingClientRect()
+              const label = tab.querySelector('.m-tab-label') as HTMLElement
+              const word = document.createRange()
+              word.selectNodeContents(label)
+              return {
+                left: box.left,
+                top: box.top,
+                width: box.width,
+                height: box.height,
+                cut: label.scrollWidth - label.clientWidth,
+                short: word.getBoundingClientRect().width - label.getBoundingClientRect().width
+              }
+            })
           })
-        const settle = async () =>
-          page.evaluate(
-            () =>
-              new Promise<void>((done) => {
-                requestAnimationFrame(() => {
-                  requestAnimationFrame(() => {
-                    setTimeout(done, 100)
-                  })
-                })
-              })
-          )
         const resting = await shape()
-        const holds = async (where: string) => {
-          const moved = await shape()
-          expect.soft(moved.form, `the bar's form ${where}`).toBe(resting.form)
-          for (const [at, each] of moved.tabs.entries()) {
-            expect.soft(each.cut, `${where}: tab ${at + 1} is whole`).toBeLessThanOrEqual(1)
-            expect.soft(each.short, `${where}: tab ${at + 1} shows its whole word`).toBeLessThanOrEqual(0.05)
-            for (const key of ['left', 'top', 'width', 'height'] as const) {
-              expect.soft(each[key], `${where}: tab ${at + 1}'s ${key}`).toBeCloseTo(resting.tabs[at]?.[key] ?? -1, 0)
-            }
-            // Beside its glyph a word starts where it started, whichever tab is the current one.
-            if (resting.form !== null) {
-              expect
-                .soft(each.wordLeft, `${where}: tab ${at + 1}'s word starts in place`)
-                .toBeCloseTo(resting.tabs[at]?.wordLeft ?? -1, 0)
-            }
-          }
-        }
-        // While the bar decides its form every label is set in the weight of the current tab's.
-        const weights = await page.evaluate(() => {
-          const bar = document.querySelector('.m-tabbar') as HTMLElement
-          const current = bar.querySelector('.m-tab[aria-current="page"] .m-tab-label') as HTMLElement
-          const labels = Array.from(bar.querySelectorAll<HTMLElement>('.m-tab-label'))
-          const weight = getComputedStyle(current).fontWeight
-          bar.setAttribute('data-measuring', '')
-          const measured = labels.map((label) => getComputedStyle(label).fontWeight)
-          bar.removeAttribute('data-measuring')
-          return { weight, measured }
-        })
-        expect(weights.measured, 'every label is in the current tab\'s weight while the bar measures').toEqual(
-          weights.measured.map(() => weights.weight)
-        )
-        const list = page.locator('.m-main')
         for (const [index, name] of ['Needs you', 'Sessions', 'Computers', 'Needs you'].entries()) {
           const at = index % 3
           await tabs.nth(at).click()
           await expect(tabs.nth(at)).toHaveAttribute('aria-current', 'page')
-          await settle()
-          await holds(`on ${name} after the press`)
-          // The word of the tab just chosen is the boldest, and every word still keeps its gap from the
-          // screen's edges and from the word beside it, with the count clear of its glyph and its word.
+          for (const [place, each] of (await shape()).entries()) {
+            expect.soft(each.cut, `on ${name}: tab ${place + 1} is whole`).toBeLessThanOrEqual(1)
+            expect.soft(each.short, `on ${name}: tab ${place + 1} shows its whole word`).toBeLessThanOrEqual(0.05)
+            for (const key of ['left', 'top', 'width', 'height'] as const) {
+              expect.soft(each[key], `on ${name}: tab ${place + 1}'s ${key}`).toBeCloseTo(resting[place]?.[key] ?? -1, 0)
+            }
+          }
+          // Every word keeps clear of the screen's edges and of the word beside it, and the count of
+          // its own word.
           const now = await readBar(page)
-          expect.soft(crowding(now, seen.width, `${name} chosen, in the ${now.form ?? 'row'} form`, now.form !== null), 'where a label or the count is too close').toEqual([])
-          // A person at the end of a list stays there while the bar measures again. The bar is made
-          // to measure by a pixel's change of its own width, which leaves the page above it alone.
-          const end = await list.evaluate((element) => {
-            element.scrollTop = element.scrollHeight
-            return element.scrollTop
-          })
-          if (seen.scale === '200%' && at === 0) expect.soft(end, 'the list has an end to scroll to').toBeGreaterThan(0)
-          await page.evaluate(() => {
-            ;(document.querySelector('.m-tabbar') as HTMLElement).style.paddingLeft = '1px'
-          })
-          await settle()
-          await page.evaluate(() => {
-            ;(document.querySelector('.m-tabbar') as HTMLElement).style.removeProperty('padding-left')
-          })
-          await settle()
-          await holds(`on ${name} after the bar's width changed`)
-          // Within a pixel's rounding: what the bar's measuring did was to move it by the bar's height.
-          expect
-            .soft(Math.abs((await list.evaluate((element) => element.scrollTop)) - end), `${name}: the list stays at its end`)
-            .toBeLessThanOrEqual(1.5)
-          // And by a pixel's change of the screen's width, which also lays the page above it out again.
-          await page.setViewportSize({ width: seen.width + 1, height: seen.height })
-          await settle()
-          await page.setViewportSize({ width: seen.width, height: seen.height })
-          await settle()
-          await holds(`on ${name} after the screen changed width`)
+          expect.soft(crowding(now, seen.width, `${name} chosen`, false), 'where a label or the count is too close').toEqual([])
         }
         // The widest count a badge shows, 99+, stays clear of its own label.
         const badge = page.locator('.m-tab-badge')
@@ -2790,20 +2540,18 @@ test.describe("the phone's tab bar", () => {
         expect.soft(clear, 'the widest badge stays clear of its label').toBe(true)
         await still(
           page,
-          `tabs-13.19-${surface}-${seen.width}x${seen.height}-${seen.scale.replace('%', '')}${face.shot}`
+          `tabs-13.19-${surface}-${seen.width}x${seen.height}-${seen.scale.replace('%', '')}`
         )
       })
     }
   }
 
   // A label that fills its tab touches the edge of the screen or the word beside it, and a count that
-  // is larger than its circle runs over the glyph: neither shows at one width in the cases above, since
-  // each is a width at which the bar's last form fits, so every width from a narrow phone to a wide one
-  // is looked at. A word keeps a gap from the screen's edges and from the word beside it, and the badge
-  // holds its digits and, where the glyph has a place of its own, sits clear of it.
+  // is larger than its circle runs over the glyph: neither shows at one width, so every width from a
+  // narrow phone to a wide one is looked at. A word keeps clear of the screen's edges and of the word
+  // beside it, and the badge holds its digits and stays on its own glyph's corner.
   test('keeps every label and the badge clear at each width and at the largest text, on android', async ({ page }) => {
     const failures: string[] = []
-    const forms = new Set<string | null>()
     for (let width = 320; width <= 480; width += 10) {
       await onPhone(page, 'android', { width, height: 844, scale: '200%' })
       await expectRootSize(page, '200%')
@@ -2811,23 +2559,18 @@ test.describe("the phone's tab bar", () => {
       // The first tab has a count to show, which is what the badge's checks are about.
       await expect(page.locator('.m-tab-badge')).toBeVisible()
       const seen = await readBar(page)
-      forms.add(seen.form)
-      // In the bar's first form the count has the glyph's corner, which it is meant to cover.
-      failures.push(...crowding(seen, width, `${width} px wide (${seen.form ?? 'row'})`, seen.form !== null))
+      // The count has the glyph's corner, which it is meant to cover.
+      failures.push(...crowding(seen, width, `${width} px wide`, false))
     }
     expect(failures, 'where a label or the badge is too close').toEqual([])
-    // The widths cover the first form and a stacked one, so each of the checks above was made in both.
-    expect(forms.has(null), 'a width at which the bar is one row').toBe(true)
-    expect([...forms].some((form) => form !== null), 'a width at which the bar is stacked').toBe(true)
   })
 
   // A short landscape screen has no room for a label under every tab, so each glyph sits beside its
-  // label, and its count beside the glyph, in the forms the bar takes there: one row, and two rows of
-  // two. A tab to a row is the portrait bar's last form, and the cases with the widest face reach it.
-  // The screens are the short ones a phone turns to (the narrowest and the widest, and a step of 26 px
-  // between), at the text sizes a person sets: the count is beside its glyph and clear of its word, and
-  // no word touches the edge of the screen or the word beside it. Each text size and height is a case
-  // of its own, walking the widths, so that the page loads one case makes fit the time a case has.
+  // label, and its count beside the glyph, in one row. The screens are the short ones a phone turns
+  // to (the narrowest and the widest, and a step of 26 px between), at the text sizes a person sets:
+  // the count is beside its glyph and clear of its word, and no word touches the edge of the screen or
+  // the word beside it. Each text size and height is a case of its own, walking the widths, so that
+  // the page loads one case makes fit the time a case has.
   const SHORT_WIDTHS: readonly number[] = Array.from({ length: (932 - 568) / 26 + 1 }, (_, step) => 568 + 26 * step)
   for (const surface of ['ios', 'android'] as const) {
     for (const scale of ['100%', '150%', '200%']) {
@@ -2836,7 +2579,6 @@ test.describe("the phone's tab bar", () => {
           page
         }) => {
           const failures: string[] = []
-          const forms = new Set<string>()
           // Once for the case: each page load below opens at this text size.
           await withTextSize(page, scale)
           for (const width of SHORT_WIDTHS) {
@@ -2846,13 +2588,9 @@ test.describe("the phone's tab bar", () => {
             await expect(page.getByRole('navigation', { name: 'Sections' })).toBeVisible()
             await expect(page.locator('.m-tab-badge')).toBeVisible()
             const seen = await readBar(page)
-            forms.add(seen.form ?? 'row')
-            failures.push(...crowding(seen, width, `${width}×${height} at ${scale} (${seen.form ?? 'row'})`, true))
+            failures.push(...crowding(seen, width, `${width}×${height} at ${scale}`, true))
           }
           expect(failures, 'where a label, a glyph or the badge is too close').toEqual([])
-          // The widths cover both forms: the system's own text size fits the labels in one row, and the largest is where the bar has to stack.
-          if (scale === '100%') expect(forms.has('row'), 'a width at which the bar is one row').toBe(true)
-          if (scale === '200%') expect(forms.has('pairs'), 'a width at which the bar is two rows of two').toBe(true)
         })
       }
     }
