@@ -17,7 +17,10 @@
  *
  * Where a reviewed table names the request's package and method, the foot draws the one answer that
  * allows this request in the look's primary button, with the refusal beside it, as its last row; every
- * other answer is quiet and stands above that row. The focus never opens on an allowing answer.
+ * other answer is quiet and stands above that row. The foot then has two parts: the rows (the safety
+ * sentence, the other answers and the way to the session) scroll where the room is short, and the pair
+ * stands under them and never scrolls, so both of its answers are in view whatever the rows show. The
+ * focus never opens on an allowing answer.
  */
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
@@ -104,8 +107,9 @@ export function AnswerSheet({
   }, [])
   const asker = named !== null && named.key === key ? named.name : null
 
-  // The place in the foot that the request fills with its answers.
+  // The places in the foot that the request fills: its answers that scroll, and the pair that does not.
   const [answers, setAnswers] = useState<HTMLElement | null>(null)
+  const [pair, setPair] = useState<HTMLElement | null>(null)
 
   return (
     <Sheet
@@ -123,18 +127,23 @@ export function AnswerSheet({
         sessionId === null ? null : (
           // The foot that is leaving cannot be reached, as the body that is leaving cannot.
           <div className="nu-foot" data-testid="needs-you-foot" inert={facts === null}>
-            <div className="nu-foot-answers" ref={setAnswers} />
-            <button
-              type="button"
-              className="text-link nu-open"
-              disabled={facts === null}
-              onClick={() => {
-                onClose()
-                onOpenSession(sessionId)
-              }}
-            >
-              Open the session
-            </button>
+            {/* The rows scroll where the foot has less room than they need. */}
+            <div className="nu-foot-rows" data-testid="needs-you-foot-rows">
+              <div className="nu-foot-answers" ref={setAnswers} />
+              <button
+                type="button"
+                className="text-link nu-open"
+                disabled={facts === null}
+                onClick={() => {
+                  onClose()
+                  onOpenSession(sessionId)
+                }}
+              >
+                Open the session
+              </button>
+            </div>
+            {/* The pair of an approval stands under the rows and never scrolls with them. */}
+            <div className="nu-foot-pair" ref={setPair} />
           </div>
         )
       }
@@ -151,6 +160,7 @@ export function AnswerSheet({
             computer={shown.computerKey}
             book={book}
             answers={answers}
+            pair={pair}
             askedBy={askedBy}
             onClose={onClose}
             onAnswered={onAnswered}
@@ -170,6 +180,7 @@ function Request({
   computer,
   book,
   answers,
+  pair,
   askedBy,
   onClose,
   onAnswered,
@@ -183,6 +194,8 @@ function Request({
   readonly book: LockBook
   /** Where the request's answers are drawn, in the sheet's foot; until the sheet has made it, in place. */
   readonly answers: HTMLElement | null
+  /** Where the pair of an approval is drawn, under the answers that scroll; null as `answers` is. */
+  readonly pair: HTMLElement | null
   readonly askedBy: (itemKey: string, name: string | null) => void
   readonly onClose: () => void
   readonly onAnswered: () => void
@@ -279,6 +292,7 @@ function Request({
     },
     onAsker,
     foot: answers,
+    pair,
     // The approval draws the answers as this says: one strong answer where the reviewed table names
     // it, every other answer quiet, and every answer alike where it does not.
     emphasis: chooseEmphasis
