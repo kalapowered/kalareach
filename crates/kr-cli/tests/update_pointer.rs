@@ -431,7 +431,14 @@ fn a_wrong_sha256_stops_before_the_hand_over() {
     let host = installed();
     let archive = packed(&host, &second());
     let server = PointerServer::start();
-    let wrong = format!("{}0", &archive.digest[..63]);
+    // The archive's digest is not the same in every run, so its last digit can be 0: the wrong
+    // digest changes that digit to a different one, whatever it is.
+    let other = if archive.digest.ends_with('0') {
+        '1'
+    } else {
+        '0'
+    };
+    let wrong = format!("{}{other}", &archive.digest[..63]);
     assert_ne!(wrong, archive.digest);
     server.route(
         "/tester/latest.json",
