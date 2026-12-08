@@ -1,6 +1,7 @@
 /**
  * What stands under the terminal: one thin line that shows only when it matters, the one switch
- * that takes control, and one row of keys.
+ * that takes control, and one row of keys. Where the view switch above the terminal has no room (a
+ * keyboard is up, or the window is short), a control beside the switch goes back to the conversation.
  *
  * The switch shows what the host says. It is on only while the host has granted this device the
  * control; while the control is only asked for it is off and busy, and while another party holds it
@@ -42,6 +43,7 @@ export function TerminalDock({
   control,
   stop,
   thin,
+  onConversation,
   trayId,
   trayOpen,
   onTray,
@@ -57,6 +59,8 @@ export function TerminalDock({
   readonly stop: ReactNode
   /** The one thin line, or null when nothing needs saying. */
   readonly thin: ReactNode
+  /** Shows the conversation: the way back where the view switch has no room. Without it the dock draws no such control. */
+  readonly onConversation?: () => void
   readonly trayId: string
   readonly trayOpen: boolean
   readonly onTray: (open: boolean) => void
@@ -87,6 +91,20 @@ export function TerminalDock({
         {thin}
       </p>
       <div className="ms-control">
+        {/* Drawn only where the view switch above has no room (a keyboard is up, or the window is short). */}
+        {onConversation === undefined ? null : (
+          <button
+            type="button"
+            className="ms-view-back"
+            data-testid="show-conversation"
+            aria-label="Show the conversation"
+            onClick={onConversation}
+          >
+            <svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20" focusable="false">
+              <path d="M15 5 8 12l7 7" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </button>
+        )}
         <div className="ms-control-words">
           <span id={labelId} className="ms-control-label">
             Take control
