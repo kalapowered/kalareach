@@ -415,11 +415,13 @@ describe('the answers of an approval on the phone', () => {
   })
 
   it('opens the sheet with the focus on its first stop, the close control of the head, and on no answer', async () => {
+    // The sheet stands, its answers are drawn and have stood still: the focus is judged after that, first
+    // as to the answers (a plain assertion), then as to the close control.
     await openApproval(host().port)
+    expect(focusIsOnAnAnswer()).toBe(false)
     await waitFor(() => {
       expect(screen.getByRole('button', { name: 'Close item' })).toHaveFocus()
     })
-    expect(focusIsOnAnAnswer()).toBe(false)
   })
 
   it('moves to the next request with the focus on its heading and on no answer', async () => {
