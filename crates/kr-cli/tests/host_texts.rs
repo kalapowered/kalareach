@@ -1,5 +1,6 @@
 //! What the program and its guides tell a person to type: each `kr host` command a text names is
-//! one the program has, and each command that ends a process by force is the forced one.
+//! one the program has, each command that ends a process by force is the forced one, and each
+//! command line of the remove guide is one the command line's parser takes.
 //!
 //! The scan reads the product's own strings, the `///` lines that become a command's help, and the
 //! guides. It does not judge whether a remedy works; a remedy's accuracy is read in review.
@@ -175,6 +176,38 @@ fn every_kr_host_command_a_text_names_exists() {
         unknown.is_empty(),
         "texts name a kr host command the program does not have:\n{}",
         unknown.join("\n")
+    );
+}
+
+/// Each line of the remove guide that starts with `kr ` is a command this build takes: the command
+/// line's own parser reads it, so a command that was renamed, or a flag that was taken out, fails
+/// here and not on a person's computer.
+#[test]
+fn every_command_the_remove_guide_gives_is_one_this_build_takes() {
+    use clap::Parser as _;
+
+    let guide = std::fs::read_to_string(repository().join("docs/host/remove.md"))
+        .expect("the remove guide is there");
+    let commands: Vec<&str> = guide
+        .lines()
+        .filter(|line| line.starts_with("kr "))
+        .collect();
+    assert!(
+        commands.len() >= 10,
+        "the guide gives its commands as lines that start with `kr `: {commands:?}"
+    );
+    let refused: Vec<String> = commands
+        .iter()
+        .filter_map(|line| {
+            kr_cli::cli::Cli::try_parse_from(line.split_whitespace())
+                .err()
+                .map(|error| format!("{line}: {}", error.kind()))
+        })
+        .collect();
+    assert!(
+        refused.is_empty(),
+        "the remove guide gives commands this build does not take:\n{}",
+        refused.join("\n")
     );
 }
 
