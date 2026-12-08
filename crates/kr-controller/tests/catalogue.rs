@@ -5928,11 +5928,13 @@ mod native_bridges {
         // The index is damaged and the daemon starts again with no tester set.
         assert!(spoil_every_index(&host) > 0, "the store holds an index");
         restarted(&mut host, &site);
-        let after = host
-            .module
-            .snapshot_within(&[], later())
-            .await
-            .expect("the admissions are computed whatever state the index is in");
+        let computed = host.module.snapshot_within(&[], later()).await;
+        assert!(
+            computed.is_ok(),
+            "the admissions are computed whatever state the index is in: {:?}",
+            computed.as_ref().err().map(|error| &error.message)
+        );
+        let after = computed.expect("computed");
         assert!(after.revision > before.revision, "the revision rose");
         hand_over(&after, 2);
 
