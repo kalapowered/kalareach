@@ -147,9 +147,10 @@ otherwise at your next login. A home folder that opens only at sign-in (an encry
 fscrypt, eCryptfs or systemd-homed) holds the unit and the keys back until then. Nothing reloads
 the manager or starts the unit when the folder opens, so do not rely on the boot choice there. The
 unit ends the daemon alone when it stops or restarts (`KillMode=process`): a worker that stands in the unit's own control group, as the daemon's
-fallback puts one where no manager answered its probe, keeps running. A drop-in file of your own
-beside the unit can change what a stop ends and what an enable links; `kr` writes and reads only
-its own unit file. The boot choice is for Linux alone: macOS starts the host at login through the
+fallback puts one where no manager answered its probe, keeps running. `kr` reads the drop-ins that
+the manager names for the unit and refuses one that sets a command or the start type. It does not
+look at `KillMode` or at an install section in a drop-in, so a drop-in file of your own beside the
+unit can still change what a stop ends and what an enable links. The boot choice is for Linux alone: macOS starts the host at login through the
 login item, and Windows refuses the choice.
 
 A unit that an earlier release wrote, and that nobody has changed since, lacks the
