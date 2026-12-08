@@ -13,7 +13,7 @@ import { LARGEST, raiseRequests, withSystemTextScale } from './phone-sizes'
 const REQUEST =
   'Run the full release build for every target on the build machine, then publish the packages and tell me when it is done'
 
-/** The boxes of the line that holds the long request: its parts, and how many lines the request takes. */
+/** Where the parts of the line that holds the long request stand, and how many lines the request takes. */
 async function readLine(page: Page) {
   return page.evaluate((request) => {
     const edges = (box: DOMRect) => ({ left: box.left, right: box.right, top: box.top, bottom: box.bottom })
