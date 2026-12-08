@@ -987,7 +987,14 @@ describe('the locks of the sheet', () => {
     })
     const allow = inFoot().getByRole('button', { name: 'Allow once' })
     expect((allow as HTMLButtonElement).disabled).toBe(false)
-    await userEvent.click(allow)
+    // The end of the lock starts the answers' clock again: a press comes after it has run.
+    await waitFor(() => {
+      expect(screen.getByTestId('needs-you-sheet')).toHaveAttribute('data-settled', 'false')
+    })
+    await waitFor(() => {
+      expect(screen.getByTestId('needs-you-sheet')).toHaveAttribute('data-settled', 'true')
+    })
+    await userEvent.click(inFoot().getByRole('button', { name: 'Allow once' }))
     expect(answers).toHaveLength(2)
   })
 

@@ -334,19 +334,39 @@ test('a press at the settle time after a refusal, with nothing moved, commits', 
 test('the end of a lock on the request: a press inside the time sends nothing, and one after it sends one', async ({ page }) => {
   await openSheet(page, { width: 390, height: 844 }, APPROVAL)
   await recordAnswers(page)
-  // The host does not take the first answer: the request locks while the answer is on its way and unlocks at the reply.
+  // The host does not take the first answer: the request locks while the answer is on its way and unlocks at
+  // the reply, and stays pending (the answer never reaches the host's own record of the request).
   await page.evaluate(() => {
     const records = window.krTestHost?.records as unknown as
-      | { respond: (params: unknown, unconfirmed: boolean) => { receipt: { state: string } | null } }
+      | { respond: (params: { resource_id: string; option_id: string }, unconfirmed: boolean) => unknown }
       | undefined
     if (records === undefined) throw new Error('the host is not held')
     const respond = records.respond.bind(records)
+    const given = (window as unknown as { answersGiven: string[] }).answersGiven
     let refusing = true
     records.respond = (params, unconfirmed) => {
-      const done = respond(params, unconfirmed)
-      if (!refusing || done.receipt === null) return done
+      if (!refusing) return respond(params, unconfirmed)
       refusing = false
-      return { ...done, receipt: { ...done.receipt, state: 'refused' } }
+      given.push(`${params.resource_id}:${params.option_id}`)
+      const action = 'c4c4c4c4-0000-4000-8000-000000000001'
+      return {
+        receipt: {
+          accepted_deadline_ms: null,
+          action_id: action,
+          actor_id: 'phone',
+          error: null,
+          method: 'agent.approval.respond',
+          method_version: 1,
+          payload_digest: '',
+          reason: null,
+          revision: '1',
+          state: 'refused',
+          updated_at_ms: '0'
+        },
+        value: null,
+        action_id: action,
+        answer_lost: false
+      }
     }
   })
   await pressAllow(page)
