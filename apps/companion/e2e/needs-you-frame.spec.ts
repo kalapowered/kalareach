@@ -574,10 +574,26 @@ async function holdASecondRequest(page: Page): Promise<void> {
 /**
  * Opens the sheet of an item that is one of several: the questions of the harness come in twos, and an approval
  * is given its second request before the sheet's first read. The sheet holds its form from the request it first
- * draws, so the count line stands as the sheet takes its form.
+ * draws, so the count line stands as the sheet takes its form. `afterTheSecond` runs once the second request is
+ * there, before the first read (an approval's only).
  */
-async function openSheetOfSeveral(page: Page, size: { readonly width: number; readonly height: number }, rule: Rule): Promise<void> {
-  await openSheet(page, size, rule, rule === 'attention.pending_approval' ? addASecondRequest : undefined)
+async function openSheetOfSeveral(
+  page: Page,
+  size: { readonly width: number; readonly height: number },
+  rule: Rule,
+  afterTheSecond?: (page: Page) => Promise<void>
+): Promise<void> {
+  await openSheet(
+    page,
+    size,
+    rule,
+    rule === 'attention.pending_approval'
+      ? async (opening) => {
+          await addASecondRequest(opening)
+          await afterTheSecond?.(opening)
+        }
+      : undefined
+  )
   await expect(page.getByTestId('needs-you-step')).toHaveText('Request 1 of 2')
   await expect(page.getByTestId('needs-you-sheet')).toHaveAttribute('data-settled', 'true')
 }
@@ -998,6 +1014,16 @@ const committing = (page: Page, rule: Rule) =>
     ? page.getByTestId('question-send')
     : page.locator('[data-testid="needs-you-foot"] [data-option]').last()
 
+/** The heights of the sheet's head and of its block, as the form's key reads them (their `offsetHeight`). */
+const keyedHeights = (page: Page) =>
+  page.evaluate(() => {
+    const sheet = document.querySelector<HTMLElement>('.sheet')
+    const head = sheet?.querySelector<HTMLElement>(':scope > .dialog-header')
+    const block = sheet?.querySelector<HTMLElement>(':scope > .dialog-footer')
+    if (!head || !block) throw new Error('the sheet is not drawn')
+    return { head: head.offsetHeight, block: block.offsetHeight }
+  })
+
 /** The room left over for the request's first line above the block, as the sheet draws it now. */
 const spareOf = (page: Page) =>
   page.evaluate(() => {
@@ -1018,13 +1044,19 @@ const spareOf = (page: Page) =>
 /**
  * Opens the sheet of one of several at 390 wide, in a room whose height leaves `spare` px for the first line above
  * the block: the sheet is opened at 844, measured, and opened again at the height that gives that spare (the room
- * is 88 per cent of the screen's height).
+ * is 88 per cent of the screen's height). `afterTheSecond` is given to both openings (see `openSheetOfSeveral`).
  */
-async function openWithSpare(page: Page, rule: Rule, scale: number, spare: number): Promise<void> {
+async function openWithSpare(
+  page: Page,
+  rule: Rule,
+  scale: number,
+  spare: number,
+  afterTheSecond?: (page: Page) => Promise<void>
+): Promise<void> {
   await withSystemTextScale(page, scale)
-  await openSheetOfSeveral(page, { width: 390, height: 844 }, rule)
+  await openSheetOfSeveral(page, { width: 390, height: 844 }, rule, afterTheSecond)
   const height = Math.round(844 - ((await spareOf(page)) - spare) / 0.88)
-  await openSheetOfSeveral(page, { width: 390, height }, rule)
+  await openSheetOfSeveral(page, { width: 390, height }, rule, afterTheSecond)
   expect(Math.abs((await spareOf(page)) - spare), `the sheet opens with about ${String(spare)} px to spare, at ${String(height)} high`).toBeLessThan(12)
 }
 
@@ -1245,6 +1277,60 @@ for (const where of [
     expect(after.form, 'the form after the banner has gone is the form the sheet took under it').toBe('scrolls')
   })
 }
+
+/** The host cannot read what any request asks: the sheet draws each in the body alone, with 'Try again' and no answer. */
+async function makeEveryRequestUnreadable(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const records = window.krTestHost?.records as unknown as { inspect: (params: object) => object } | undefined
+    if (records === undefined) throw new Error('the host is not held')
+    records.inspect = () => {
+      throw new Error('The host cannot read what this request asks.')
+    }
+  })
+}
+
+// A request that cannot be read draws no answer, so the block under it is the block of the ended view: the head, the
+// block, the room, the text size and the openings are the same before and after Next request, and only the request
+// that the sheet holds differs. The form that the sheet takes for the second request counts the banner above it, and
+// it is not the form that the ended view left.
+test('an unreadable approval that opens over a banner after Next request counts it, where the ended view left another form, 390 wide at text 100%', async ({
+  page
+}) => {
+  test.setTimeout(120_000)
+  await openWithSpare(page, 'attention.pending_approval', 1, 60, makeEveryRequestUnreadable)
+  const unreadable = theSheet(page).getByTestId('approval-inspection-failed')
+  const answers = page.locator('[data-testid="needs-you-foot"] [data-option]')
+  await expect(unreadable, 'the first request is drawn as one that could not be read').toBeVisible()
+  await expect(answers, 'an unreadable request draws no answer in the foot').toHaveCount(0)
+  const opened = await lookOfBlock(page)
+  const openedHeights = await keyedHeights(page)
+  await endTheHeldRequest(page, 'attention.pending_approval')
+  await expect(page.getByTestId('needs-you-ended')).toBeVisible({ timeout: READ_BOUND })
+  const ended = await lookOfBlock(page)
+  const endedHeights = await keyedHeights(page)
+  await failReads(page, 'attention.pending_approval', true)
+  await expect(theSheet(page).getByText(/could not be read|last read some time ago/).first()).toBeVisible({
+    timeout: READ_BOUND
+  })
+  await page.getByRole('button', { name: /^Next request/ }).click()
+  await expect(theSheet(page).getByText(STALE_READ).first()).toBeVisible({ timeout: READ_BOUND })
+  await expect(unreadable, 'the second request is drawn as one that could not be read').toBeVisible()
+  await expect(answers, 'the second request draws no answer in the foot').toHaveCount(0)
+  const over = await lookOfBlock(page)
+  const overHeights = await keyedHeights(page)
+  console.log(
+    `unreadable request ${test.info().project.name}: form ${String(opened.form)}, ended ${String(ended.form)}, under the banner ${String(over.form)}; head and block heights opened ${JSON.stringify(openedHeights)}, ended ${JSON.stringify(endedHeights)}, under the banner ${JSON.stringify(overHeights)}`
+  )
+  expect(opened.form, "the sheet opened in 'fits' before the request ended").toBe('fits')
+  expect(ended.form, "the ended view left the form 'fits'").toBe('fits')
+  expect(endedHeights, "the block and the head of the ended view are those of the unreadable request").toEqual(openedHeights)
+  expect(overHeights, 'the block and the head after Next request are those of the ended view: only the request differs').toEqual(
+    endedHeights
+  )
+  expect(over.form, "the form after Next request counts the banner above the second request: 'scrolls', not the ended view's").toBe(
+    'scrolls'
+  )
+})
 
 /**
  * What the asker adds to the head: the head as it stands, once it names the asker, against a copy of it at the
