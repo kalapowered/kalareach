@@ -55,6 +55,20 @@ for (const scheme of ['light', 'dark'] as const) {
   })
 }
 
+test('a compact line at 320 by 568 with the default text keeps the time on the first row, at the right', async ({ page }, info) => {
+  await page.setViewportSize({ width: 320, height: 568 })
+  await page.goto('/harness.html?surface=ios&tab=attention')
+  await page.locator('.nu-card').first().waitFor()
+  await raiseRequests(page, 1, () => REQUEST)
+  const seen = await readLine(page)
+  expect(seen.wait.top, "the time starts on the first row, level with the session's words").toBeLessThan(seen.title.bottom)
+  expect(seen.wait.left, 'the time stands beside the session words, at their right').toBeGreaterThanOrEqual(seen.title.right - 1)
+  expect(seen.wait.right, 'the time stands at the right of the line').toBeGreaterThan(seen.line.right - 24)
+  expect(seen.wait.bottom, 'the time is over the request, not under it').toBeLessThanOrEqual(seen.ask.top + 1)
+  await page.locator('.nu-line', { hasText: REQUEST }).evaluate((line) => line.scrollIntoView({ block: 'start' }))
+  await page.screenshot({ path: screenshotPath(`needs-you-compact-320-default-${info.project.name}`) })
+})
+
 test('a compact line at 320 by 568 with the largest text puts the time on a row above the words, at the right', async ({ page }, info) => {
   await withSystemTextScale(page, LARGEST)
   await page.setViewportSize({ width: 320, height: 568 })

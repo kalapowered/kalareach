@@ -153,11 +153,13 @@
 
 /* The parts of a line wrap inside their own columns as the text grows: nothing runs past the screen.
    The wait time stands at the right of the first row, and never under the words. Where the line is
-   narrower than 19 root text sizes (the largest text on any phone, or the smallest screen with a
-   large one) the columns would be too narrow to read, so the time takes a row of its own above the
+   narrower than 17.5 root text sizes (the largest text on any phone, or a large text on the smallest
+   screen) the columns would be too narrow to read, so the time takes a row of its own above the
    words, at the right, and the title and the request stand under it in the line's whole width. The
-   line's list item is the container the condition reads, so the line follows its own width against
-   the text size and not a list of screens. */
+   limit is the line on the narrowest phone, 320 px, at the default text size, which is 18 root text
+   sizes (288 px): there the title still has a column of about 180 px beside the time, so the time
+   stays on the first row. The line's list item is the container the condition reads, so the line
+   follows its own width against the text size and not a list of screens. */
 li:has(> .nu-line) {
   container-type: inline-size;
 }
@@ -217,7 +219,7 @@ li:has(> .nu-line) {
   text-align: end;
 }
 
-@container (inline-size < 19rem) {
+@container (inline-size < 17.5rem) {
   .nu-line {
     grid-template-columns: minmax(0, 1fr);
   }
