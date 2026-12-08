@@ -1266,6 +1266,21 @@ textarea::placeholder {
   transform: none;
 }
 
+/*
+ * First in the body, the message is part of what scrolls: it has its own room in the flow, as wide as
+ * the body and as tall as the message, and lies over nothing. It squeezes neither the header nor the
+ * footer, so the control that closes the sheet and the controls of its foot keep their places and
+ * their sizes at any text size, and the body, which is the one thing that scrolls, holds the rest.
+ */
+.dialog-body > .toast-dock {
+  z-index: auto;
+  padding-inline: 0;
+}
+
+.dialog-body > .toast-dock > .toast {
+  margin-block: 0 var(--gap-3);
+}
+
 /* A sheet is a part of the screen, and the message in it takes a part of that part. */
 .toast-dock .toast-text {
   max-height: min(12rem, max(80px, calc(30dvh - var(--toast-controls) - 24px)));

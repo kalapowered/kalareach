@@ -179,7 +179,10 @@
   overscroll-behavior-y: contain;
   -webkit-overflow-scrolling: touch;
   padding-inline: calc(var(--safe-left) + var(--gap-4)) calc(var(--safe-right) + var(--gap-4));
-  padding-block: var(--gap-4) var(--gap-5);
+  /* While a passing message lies over the page it says how high it is (`--toast-room`), and the
+     content keeps that much room under its end: a control at the end of it can always be scrolled
+     clear of the message. */
+  padding-block: var(--gap-4) calc(var(--gap-5) + var(--toast-room, 0px));
   scroll-padding-block-end: var(--gap-6);
 }
 

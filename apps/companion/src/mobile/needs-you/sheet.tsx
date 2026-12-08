@@ -108,9 +108,10 @@ export function AnswerSheet({
       title={shown?.session ?? ''}
       description={shown === null ? undefined : asker === null ? shown.computer : `${asker} · ${shown.computer}`}
       closeLabel="Close item"
-      // The answers are in the foot: a message in a row under the body would take them from view,
-      // so it is drawn above the body.
-      messageAt="head"
+      // The close control is in the header and the answers are in the foot: a message in a row of its
+      // own would be squeezed over one or the other where the text is largest, so it is drawn first in
+      // the body, which scrolls, and covers nothing.
+      messageAt="body"
       focusWhenGone={focusWhenGone}
       onClose={onClose}
       footer={
