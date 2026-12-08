@@ -2444,20 +2444,49 @@ impl Controller {
                 drop(ownership);
             }
         }
-        // The restore list is frozen as the offer only now: every closure of the earlier boot is
-        // written, and what lives is what the kernel said was alive.
+        // The restore list is frozen as the offer only now, and what it is frozen on is the
+        // registry and the kernel, never the boot file. First every closure that the registry holds
+        // for a listed session reaches the list, whoever recorded it and whenever: a stop between
+        // the registry's write and the list's own call leaves the list behind the registry, and a
+        // session that was closed on request must not be offered. Then what lives is what the
+        // kernel says runs: a worker's row that is still there is no evidence, since a boot file
+        // that is missing or damaged closes nothing above.
+        let closures = {
+            let registry = self.registry.lock().await;
+            let mut closures = Vec::new();
+            for session_id in self.restore.listed() {
+                if let Some(closure) = registry.closure(session_id)? {
+                    closures.push(closure);
+                }
+            }
+            closures
+        };
+        for closure in &closures {
+            self.restore.closed(
+                closure.session_id,
+                closure.reason,
+                closure.closed_at_ms.get(),
+            );
+        }
+        let rows = {
+            let registry = self.registry.lock().await;
+            registry.workers()?
+        };
         let alive = {
             let left = self
                 .left_by_an_earlier_boot
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone();
-            let registry = self.registry.lock().await;
-            registry
-                .workers()?
-                .into_iter()
+            rows.into_iter()
+                .filter(|row| !left.contains(&row.session_id))
+                .filter(|row| {
+                    matches!(
+                        kr_ipc::identity::process_state(&row.process_identity),
+                        kr_ipc::identity::ProcessState::Running
+                    )
+                })
                 .map(|row| row.session_id)
-                .filter(|session_id| !left.contains(session_id))
                 .collect::<std::collections::BTreeSet<SessionId>>()
         };
         self.restore.begin(&self.boot_identity, &alive);

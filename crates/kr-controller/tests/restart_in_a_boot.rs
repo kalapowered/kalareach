@@ -20,11 +20,12 @@ use kr_crypto::keys::{AuthorisationKeyPair, DeviceKeys};
 use kr_protocol::identity::{
     BootIdentity, BootIdentitySource, DesktopBinding, ProcessStartIdentity, WorkerProfile,
 };
-use kr_protocol::ids::{ActorId, AuthorityRevision, SessionId};
+use kr_protocol::ids::{ActorId, AuthorityRevision, SessionEpoch, SessionId};
 use kr_protocol::method::Method;
-use kr_protocol::scalars::{Bytes, Digest256, Uuid};
+use kr_protocol::scalars::{Bytes, Digest256, Nullable, TimestampMs, Uuid};
 use kr_protocol::session::{
-    ClosureReason, ClosureRecord, DisplayNumber, SessionReadParams, SessionReadResult, SessionState,
+    ClosureReason, ClosureRecord, DisplayNumber, Durability, OwnershipCoverage, SessionReadParams,
+    SessionReadResult, SessionState,
 };
 use net_support::Host;
 use net_support::worker::Worker;
@@ -465,6 +466,209 @@ async fn a_start_in_a_new_boot_freezes_the_list_once_and_after_the_closures() {
     assert_eq!(
         again.entries[0].offered_at_ms, after_the_closures.entries[0].offered_at_ms,
         "and the offer is the one made at the first start"
+    );
+    host.stop().await;
+}
+
+/// Writes the list as an earlier run of the host left it.
+fn write_restore_list(
+    environment: &kr_ipc::paths::EnvironmentPaths,
+    list: &kr_controller::restore::List,
+) {
+    kr_ipc::paths::write_owner_only_file(
+        &environment
+            .state_dir()
+            .join(kr_controller::restore::RESTORE_FILE),
+        &list.encode().expect("encodes"),
+    )
+    .expect("the list is written");
+}
+
+/// A boot that is not the one the test runs in.
+fn another_boot(here: &BootIdentity) -> BootIdentity {
+    let mut value = here.value.as_slice().to_vec();
+    value[0] ^= 0xff;
+    BootIdentity {
+        source: here.source,
+        value: Bytes::new(value),
+    }
+}
+
+/// The session and the state of each entry of the list, in its order.
+fn states_of(
+    list: &kr_controller::restore::List,
+) -> Vec<(SessionId, kr_controller::restore::State)> {
+    list.entries
+        .iter()
+        .map(|entry| (entry.session_id, entry.state))
+        .collect()
+}
+
+/// How the host's record of the boot it last ran in is left.
+#[derive(Clone, Copy)]
+enum BootRecord {
+    Missing,
+    Damaged,
+}
+
+/// A start in a new boot, where the host's record of the last boot is missing or damaged, so that
+/// it closes nothing of the earlier boot, offers the session whose worker has gone, and leaves the
+/// session whose worker the kernel says runs.
+async fn a_start_with_no_usable_boot_record_offers_what_has_ended(
+    boot_record: BootRecord,
+    pid: u32,
+) {
+    use kr_controller::restore::State;
+
+    let owner = DeviceKeys::generate().expect("owner keys");
+    let stopped = Host::start(&owner).await.shut_down().await;
+    let environment = stopped.tree().environment();
+    let here = kr_ipc::identity::boot_identity().expect("this boot");
+    let earlier_boot = another_boot(&here);
+    let boot_path = environment
+        .state_dir()
+        .join(kr_controller::service::BOOT_FILE);
+    match boot_record {
+        BootRecord::Missing => {
+            std::fs::remove_file(&boot_path).expect("the record of the last boot is removed");
+        }
+        BootRecord::Damaged => {
+            kr_ipc::paths::write_owner_only_file(&boot_path, b"\xff not a boot")
+                .expect("the record of the last boot is damaged");
+        }
+    }
+
+    // The list was last used in another boot. One session left a worker's row for a worker that
+    // has ended; the other's worker runs.
+    let ended = kr_ipc::identity::ended_process_identity(pid);
+    let gone = recorded_ended_worker(&environment, &ended);
+    let worker = Worker::start(stopped.tree(), CURRENT).await;
+    write_restore_list(
+        &environment,
+        &kr_controller::restore::List {
+            version: 1,
+            boot: Some(earlier_boot),
+            next_order: 2,
+            entries: vec![listed(gone, 0), listed(worker.session_id, 1)],
+        },
+    );
+
+    let settings = stopped.settings().clone();
+    let host = stopped.start(settings).await;
+    host.controller().restore_settled().await;
+    let after = restore_list(&environment);
+    assert_eq!(
+        after.boot,
+        Some(here),
+        "the list's own stamp told a new boot, whatever the boot file said"
+    );
+    assert_eq!(
+        states_of(&after),
+        vec![(gone, State::Offered), (worker.session_id, State::Listed)],
+        "a worker's row is no evidence that the worker lives: the session whose worker has ended \
+         is offered, and the one whose worker the kernel says runs is not"
+    );
+    host.stop().await;
+}
+
+/// A start whose boot file is missing still offers the sessions of the earlier boot.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_start_with_no_boot_file_offers_a_session_whose_worker_has_ended() {
+    a_start_with_no_usable_boot_record_offers_what_has_ended(BootRecord::Missing, 4_000_021).await;
+}
+
+/// A start whose boot file is damaged still offers the sessions of the earlier boot.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_start_with_a_damaged_boot_file_offers_a_session_whose_worker_has_ended() {
+    a_start_with_no_usable_boot_record_offers_what_has_ended(BootRecord::Damaged, 4_000_022).await;
+}
+
+/// A closure with the given reason and time.
+fn closure_at(session_id: SessionId, reason: ClosureReason, closed_at_ms: u64) -> ClosureRecord {
+    ClosureRecord {
+        session_id,
+        session_epoch: SessionEpoch::V1,
+        reason,
+        root_exit_code: Nullable::null(),
+        root_signal: Nullable::null(),
+        terminated: Vec::new(),
+        surviving: Vec::new(),
+        ownership_coverage: OwnershipCoverage::Incomplete,
+        durability: Durability::Durable,
+        closed_at_ms: TimestampMs::new(closed_at_ms),
+    }
+}
+
+/// A closure that the registry holds and the list does not reaches the list before
+/// the freeze, as when the host stopped between the registry's write and the list's own call.
+///
+/// A session closed on request is not offered, and one closed otherwise is offered with the time
+/// that the registry gives its closure.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_closure_that_the_registry_holds_and_the_list_lacks_is_applied_before_the_freeze() {
+    use kr_controller::restore::State;
+
+    let owner = DeviceKeys::generate().expect("owner keys");
+    let stopped = Host::start(&owner).await.shut_down().await;
+    let environment = stopped.tree().environment();
+    let here = kr_ipc::identity::boot_identity().expect("this boot");
+    let earlier_boot = another_boot(&here);
+    kr_ipc::paths::write_owner_only_file(
+        &environment
+            .state_dir()
+            .join(kr_controller::service::BOOT_FILE),
+        &kr_cbor::to_canonical_vec(&earlier_boot).expect("encodes"),
+    )
+    .expect("the record of the last boot is written");
+
+    let asked = SessionId::new(Uuid::from_bytes([0x71; 16]));
+    let crashed = SessionId::new(Uuid::from_bytes([0x72; 16]));
+    let unrecorded = SessionId::new(Uuid::from_bytes([0x73; 16]));
+    let crashed_at = 1_700_000_100_000;
+    {
+        let mut registry = Registry::open(
+            environment.registry_database(),
+            environment.environment_id(),
+        )
+        .expect("the registry");
+        registry
+            .record_closure(&closure_at(
+                asked,
+                ClosureReason::CloseRequested,
+                1_700_000_000_000,
+            ))
+            .expect("the closure is recorded");
+        registry
+            .record_closure(&closure_at(crashed, ClosureReason::WorkerCrash, crashed_at))
+            .expect("the closure is recorded");
+    }
+    write_restore_list(
+        &environment,
+        &kr_controller::restore::List {
+            version: 1,
+            boot: Some(earlier_boot),
+            next_order: 3,
+            entries: vec![listed(asked, 0), listed(crashed, 1), listed(unrecorded, 2)],
+        },
+    );
+
+    let settings = stopped.settings().clone();
+    let host = stopped.start(settings).await;
+    host.controller().restore_settled().await;
+    let after = restore_list(&environment);
+    assert_eq!(
+        states_of(&after),
+        vec![(crashed, State::Offered), (unrecorded, State::Offered)],
+        "a session that was closed on request is not offered, and the other two sessions are"
+    );
+    assert_eq!(
+        after.entries[0].closed_at_ms,
+        Some(crashed_at),
+        "the closure's time reached the entry before the freeze"
+    );
+    assert_eq!(
+        after.entries[1].closed_at_ms, None,
+        "control: a session with no closure has no time of close"
     );
     host.stop().await;
 }

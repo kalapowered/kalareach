@@ -13,8 +13,10 @@
 //!   close. After any other close (the shell ended, the worker crashed, the desktop went, a signal)
 //!   it leaves ten minutes later, if the daemon still runs then, so that a crash weeks before a
 //!   restart is not offered, and a shell that ends in a shutdown's last minutes is. At the first
-//!   start of a daemon in a new boot, after that daemon has recorded the earlier boot's closures,
-//!   the list is frozen as the offer: the entries of sessions that no longer live become offered.
+//!   start of a daemon in a new boot, after that daemon has recorded the earlier boot's closures
+//!   and has given the list every closure that the registry holds for a listed session, the list
+//!   is frozen as the offer: the entries of sessions that no longer live (where the kernel does not
+//!   say that the worker runs) become offered. The list's own stamp says that a boot is new.
 //!   A second start in the same boot freezes nothing. An offered entry stays until it is marked
 //!   restored or dismissed, and goes after seven days either way.
 //!
@@ -278,6 +280,21 @@ impl Restore {
         self.threads.live()
     }
 
+    /// The sessions that stand listed, in the order they were made: the ones that a start asks the
+    /// registry about before it freezes the list.
+    #[must_use]
+    pub fn listed(&self) -> Vec<SessionId> {
+        let inner = self.shared.lock();
+        let mut listed: Vec<&Entry> = inner
+            .list
+            .entries
+            .iter()
+            .filter(|entry| entry.state == State::Listed)
+            .collect();
+        listed.sort_by_key(|entry| entry.order);
+        listed.into_iter().map(|entry| entry.session_id).collect()
+    }
+
     /// A session has been made and its worker has reported itself, and its root is a shell.
     ///
     /// `requested` is the folder the create asked for: none means the worker's own default, the
@@ -371,8 +388,11 @@ impl Restore {
     /// The daemon of boot `boot` has recorded the earlier boot's closures.
     ///
     /// The first start in a new boot freezes the list as the offer: each listed entry whose session
-    /// is not in `alive` is offered. A start in the boot that last used the list freezes nothing,
-    /// and neither does the first start on a list no boot has used.
+    /// is not in `alive` is offered. `alive` holds the sessions whose workers the kernel says run,
+    /// and the caller has applied every closure that the registry holds (see [`Restore::closed`])
+    /// before this call. A new boot is a boot that differs from the list's own stamp; a start in the
+    /// boot that last used the list freezes nothing, and neither does the first start on a list no
+    /// boot has used.
     pub fn begin_boot(&self, boot: &BootIdentity, alive: &BTreeSet<SessionId>) {
         let now = self.shared.clock.now_ms();
         let mut inner = self.shared.lock();

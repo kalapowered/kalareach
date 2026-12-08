@@ -25,9 +25,13 @@ A session leaves the list in one of three ways:
 - Seven days after it was offered.
 
 At the first start of the host in a new boot, after it has recorded the earlier boot's closures,
-the sessions on the list that no longer live become the offer. A second start in the same boot
-offers nothing new. An offered entry stays until it is marked restored or dismissed, and goes after
-seven days either way.
+the sessions on the list that no longer live become the offer. The list's own stamp says that the
+boot is new, so a missing or damaged boot file of the host does not hide an earlier boot's sessions.
+A session lives only where the kernel says that its worker runs: a worker's row in the host's record
+is no evidence. Before the list is frozen, every closure that the host's record holds for a listed
+session reaches the list, so a session that a person or a client closed is not offered even if the
+host stopped before it told the list. A second start in the same boot offers nothing new. An offered
+entry stays until it is marked restored or dismissed, and goes after seven days either way.
 
 ## The folder
 
