@@ -1937,11 +1937,18 @@ test.describe('how the host presents a raw view', () => {
       const sentence =
         "This view is shown a viewport because its client declared no terminal profile, so what the session's output would do on its terminal is not known."
       const opener = page.getByRole('button', { name: `${sentence} Show all of it.` })
+      // The terminal view draws its statement after the tab changes, and the tray after the press: each is waited for
+      // (a wait that fails says nothing; the count that follows is the assertion, so that it is the one that fails).
+      await opener.waitFor({ state: 'attached', timeout: 5_000 }).catch(() => undefined)
       expect(await opener.count(), 'the thin line holds one control that opens the tray, named by the reason').toBe(1)
       await opener.scrollIntoViewIfNeeded()
       await opener.click()
-      expect(await page.getByRole('button', { name: 'More keys and options' }).getAttribute('aria-expanded'), 'the tray after one press').toBe('true')
+      await expect(page.getByRole('button', { name: 'More keys and options' }), 'the tray after one press').toHaveAttribute(
+        'aria-expanded',
+        'true'
+      )
       const whole = page.getByTestId('terminal-presentation-whole')
+      await whole.waitFor({ state: 'attached', timeout: 5_000 }).catch(() => undefined)
       expect(await whole.count(), 'the sentence in the tray').toBe(1)
       expect((await whole.textContent()) ?? '', 'the tray holds the whole sentence').toBe(sentence)
       // The press opens the tray at the sentence: the first line is whole in the tray right after it, and where the whole
@@ -2635,11 +2642,12 @@ test.describe('how the host presents a raw view', () => {
       await field.focus()
       await keyboard(page, covered)
       const link = page.getByTestId('terminal-waiting')
+      // The page lays itself out again once the keyboard is up: each count is waited for first.
+      const named = page.getByRole('button', { name: 'Your computer did not confirm your message. Show the conversation.' })
+      await link.waitFor({ state: 'attached', timeout: 5_000 }).catch(() => undefined)
       expect(await link.count(), 'the link in the page with the keyboard up').toBe(1)
-      expect(
-        await page.getByRole('button', { name: 'Your computer did not confirm your message. Show the conversation.' }).count(),
-        'the link in the accessibility tree with the keyboard up'
-      ).toBe(1)
+      await named.waitFor({ state: 'attached', timeout: 5_000 }).catch(() => undefined)
+      expect(await named.count(), 'the link in the accessibility tree with the keyboard up').toBe(1)
       // The line of the field that holds the caret is read where the page leaves the field with the keyboard up,
       // before this case moves the page: a scroll that brings the link to the middle of the room above the keyboard
       // carries the field away from it, and at the smallest size the rows between the two are taller than that room.
