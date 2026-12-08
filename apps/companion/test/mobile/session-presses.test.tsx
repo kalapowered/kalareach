@@ -352,7 +352,7 @@ describe("the phone's panels behind Send and Attach", () => {
     })
     await screen.findByText('Find why the reconnect test is flaky.')
     await person.click(await screen.findByRole('button', MORE))
-    expect(screen.queryAllByRole('group', MORE)).toHaveLength(1)
+    expect(screen.queryAllByRole('dialog', MORE)).toHaveLength(1)
 
     rerender(SESSION_BUILD)
     await waitFor(() => {
@@ -361,7 +361,7 @@ describe("the phone's panels behind Send and Attach", () => {
     await act(async () => {
       await new Promise<void>((done) => setTimeout(done, 0))
     })
-    expect(screen.queryAllByRole('group', MORE)).toHaveLength(0)
+    expect(screen.queryAllByRole('dialog', MORE)).toHaveLength(0)
     // The old controls went with the old session: one attach control stands, not two.
     expect(screen.queryAllByRole('button', { name: 'Attach a photo or file' })).toHaveLength(1)
     expect(screen.queryAllByRole('button', { name: 'Send' })).toHaveLength(1)
@@ -391,8 +391,13 @@ describe("the phone's panels behind Send and Attach", () => {
     act(() => {
       vi.advanceTimersByTime(LONG_PRESS_MS + 1)
     })
+    // The finger lifts on the next session's Send, and the sheet opens at the release: the press began
+    // in the old session, so there is nothing to open.
+    const next = screen.getByRole('button', { name: 'Send' })
+    fireEvent.pointerUp(next, FINGER)
+    fireEvent.click(next, { detail: 1 })
     await turns(5)
-    expect(screen.queryAllByRole('group', MORE)).toHaveLength(0)
+    expect(screen.queryAllByRole('dialog', MORE)).toHaveLength(0)
   })
 
   it('puts the focus back on the control that opened the Send panel after a choice', async () => {

@@ -1971,6 +1971,7 @@ export function MobileSession({
                 </div>
                 <div className="ms-composer-actions">
                 <AttachControl
+                  key={`attach:${sessionId}:${token ?? ''}`}
                   disabled={!fileOffer.offered}
                   target={target}
                   leaveField={leaveField}
@@ -1998,6 +1999,7 @@ export function MobileSession({
                   )}
                 </AttachControl>
                 <SendControl
+                  key={`send:${sessionId}:${token ?? ''}`}
                   sendId={sendId}
                   describedBy={describedBy}
                   sendDisabled={
