@@ -806,6 +806,8 @@ describe('the commercial surface on a mobile build (KR-REQ-17.32)', () => {
     )
     expect(describeOutcome('refused', 'phone')).toBe('Sign-in did not work. Try again.')
     expect(describeOutcome('refused', 'computer')).toBe('reach.kala.to did not sign this device in.')
+    expect(describeOutcome('signed_out', 'phone')).toBe('Signed out on this phone.')
+    expect(describeOutcome('signed_out', 'computer')).toBe('Signed out on this device.')
     expect(describeOutcome('signed_out_pending', 'phone')).toBe(
       'Signed out on this phone. KalaReach will finish signing you out when it can reach its service.'
     )
