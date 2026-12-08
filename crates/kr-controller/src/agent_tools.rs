@@ -2232,6 +2232,12 @@ mod tests {
             self.program().display().to_string()
         }
 
+        /// The path of a `kr` in the folder `name` of this tree, in this system's own form: absolute,
+        /// and in no store, so it is not the stable path of an installed release.
+        fn program_outside_a_store(&self, name: &str) -> String {
+            self.root.join(name).join("kr").display().to_string()
+        }
+
         fn home(&self) -> PathBuf {
             self.root.join("home")
         }
@@ -2508,6 +2514,12 @@ mod tests {
         for made in [records.clone(), records.join("actions")] {
             assert_eq!(mode(&made), 0o700, "{}", made.display());
         }
+    }
+
+    /// `text` as it stands inside a JSON string: a Windows path has its backslashes doubled there.
+    fn json_text(text: &str) -> String {
+        let quoted = serde_json::to_string(text).expect("encodes");
+        quoted[1..quoted.len() - 1].to_owned()
     }
 
     /// How many hook elements an installation for Claude Code writes on this system: one for each
@@ -6428,10 +6440,11 @@ mod tests {
         std::fs::write(&document, original).expect("writes");
         tree.installer().install(&params).expect("installs");
         let first = std::fs::read_to_string(&document).expect("reads");
+        let moved_program = tree.program_outside_a_store("moved");
         let moved = Installer::new(
             tree.home(),
             tree.root.join("state").join("agent-tools"),
-            "/usr/local/bin/kr".to_owned(),
+            moved_program.clone(),
         );
         // A file the first installation wrote goes missing, so the second one repairs rather than
         // finding everything in place.
@@ -6447,7 +6460,7 @@ mod tests {
         let second = std::fs::read_to_string(&document).expect("reads");
         assert_eq!(
             second,
-            first.replace(&tree.program_text(), "/usr/local/bin/kr"),
+            first.replace(&json_text(&tree.program_text()), &json_text(&moved_program)),
             "only the entry changed"
         );
         moved.remove(&params).expect("removes");
