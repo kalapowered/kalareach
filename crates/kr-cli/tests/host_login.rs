@@ -536,7 +536,7 @@ fn a_host_whose_first_start_chose_the_directory_gets_the_install_section_and_one
 }
 
 #[test]
-fn a_stop_or_restart_of_the_unit_ends_the_daemon_alone() {
+fn the_unit_tells_the_manager_to_end_the_daemon_alone() {
     let world = World::new();
     let done = world.kr(&["host", "startup", "--set", "service"], &[]);
     assert!(done.success, "{}", done.said);
