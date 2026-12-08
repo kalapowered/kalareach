@@ -205,7 +205,11 @@ pub enum Command {
     /// Run read-only diagnostics.
     Doctor(DoctorArguments),
     /// Inspect or change this host's own settings.
-    #[command(after_help = "To take this host off a computer, follow docs/host/remove.md.")]
+    #[command(after_help = concat!(
+        "To take this host off a computer, follow the guide at ",
+        env!("CARGO_PKG_REPOSITORY"),
+        "/blob/main/docs/host/remove.md"
+    ))]
     Host(HostArguments),
     /// Set this host up after its first install: one guided run that checks the system, puts `kr`
     /// on the search path, sets up the shell, chooses how the host starts, joins the network,
