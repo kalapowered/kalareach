@@ -225,11 +225,23 @@ const MARK_TONE: Record<Mark, 'default' | 'primary' | 'quiet'> = {
 
 /**
  * What a person reading the text cannot be shown as it stands: the replacement character that stands
- * for bytes that could not be read, the format characters (the direction controls and marks, the
+ * for bytes that could not be read; the format characters (the direction controls and marks, the
  * zero-width characters and the rest of the class), which are not drawn or change the order of the
- * characters about them, the delete control and the C1 controls (U+007F to U+009F).
+ * characters about them; the characters that the Unicode standard marks as not drawn by default
+ * (`Default_Ignorable_Code_Point`: the variation selectors, the Hangul fillers, the combining grapheme
+ * joiner and the rest); the line and paragraph separators, which break the drawn text where nothing
+ * in the text shows it; and the controls: U+0000 to U+0008, U+000B, U+000C, U+000E to U+001F, the
+ * delete control and the C1 controls (U+007F to U+009F), which two of the three engines draw as nothing.
+ * The tab, the line feed and the carriage return are not in the class: both elements that draw the text
+ * show them as white space (the source keeps the tab and the line feed as they stand; the heading
+ * collapses each of the three into the space about it). Named limits: a combining mark that
+ * strikes through a letter (U+0338 and its kind) and letters of one script that look like letters of
+ * another are not in the class; a text with an emoji that carries a variation selector or a joiner takes
+ * the neutral look, which is the safe side.
  */
-const NOT_SHOWN_AS_SENT = /[\u{FFFD}\p{Cf}\u{7F}-\u{9F}]/u
+const NOT_SHOWN_AS_SENT =
+  // eslint-disable-next-line no-control-regex -- the class names the control characters on purpose
+  /[\u{0}-\u{8}\u{B}\u{C}\u{E}-\u{1F}\u{7F}-\u{9F}\u{2028}\u{2029}\u{FFFD}\p{Cf}\p{Default_Ignorable_Code_Point}]/u
 
 /**
  * The request the agent sent, as text a person can read, how much of it is not shown, and whether
