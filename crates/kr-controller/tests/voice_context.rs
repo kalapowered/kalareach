@@ -740,10 +740,12 @@ async fn the_cap_covers_both_halves_together() {
     assert!(base_tokens > 0 && base_tokens < 400, "{base:?}");
     let base_items = texts(&base).iter().filter(|text| !text.is_empty()).count() as u64;
 
-    // Twenty messages of four hundred bytes each as the selection renders them: eight thousand
-    // between them, which fits alone and does not fit beside the daemon's half.
+    // Twenty messages of four hundred bytes each as the selection renders them, with the label of
+    // the entry's kind in front: eight thousand between them, which fits alone and does not fit
+    // beside the daemon's half.
+    let label = "notification: ";
     for i in 0..20u64 {
-        let body = format!("{i:02}-{}", "x".repeat(391 - 3));
+        let body = format!("{i:02}-{}", "x".repeat(400 - label.len() - 3));
         world.said(agent, &body, started + 1 + i);
     }
     let result = world.context().await;
