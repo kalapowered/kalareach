@@ -446,31 +446,38 @@ fn a_link_among_the_abandoned_downloads_is_left_and_not_followed() {
         .staging()
         .join(format!("{}.channel", kr_ipc::new_uuid()));
     symlink(&outside, &link).expect("a link named like a download's folder");
+    // What the run is held to, as plain values: a path that is gone reads as none.
     let mode_of = |path: &std::path::Path| {
         std::fs::metadata(path)
-            .expect("it stands")
-            .permissions()
-            .mode()
-            & 0o777
+            .ok()
+            .map(|about| about.permissions().mode() & 0o777)
     };
-    assert_eq!(mode_of(&sentinel), 0o444, "the control: the file's mode");
+    assert_eq!(
+        mode_of(&sentinel),
+        Some(0o444),
+        "the control: the file's mode"
+    );
 
     let (output, said) = update(&host, &server.variables());
     assert!(output.status.success(), "{said} {}", words(&output));
-    assert!(
-        std::fs::symlink_metadata(&link)
-            .expect("the link stands")
-            .file_type()
-            .is_symlink(),
-        "the link is left"
-    );
+    let link_stands =
+        std::fs::symlink_metadata(&link).is_ok_and(|about| about.file_type().is_symlink());
+    assert!(link_stands, "the link is left");
     assert_eq!(
-        std::fs::read(&sentinel).expect("the file stands"),
-        b"not a download",
+        std::fs::read(&sentinel).ok().as_deref(),
+        Some(&b"not a download"[..]),
         "the file outside is as it was"
     );
-    assert_eq!(mode_of(&sentinel), 0o444, "the file's mode is as it was");
-    assert_eq!(mode_of(&outside), 0o755, "the folder's mode is as it was");
+    assert_eq!(
+        mode_of(&sentinel),
+        Some(0o444),
+        "the file's mode is as it was"
+    );
+    assert_eq!(
+        mode_of(&outside),
+        Some(0o755),
+        "the folder's mode is as it was"
+    );
     assert!(
         said["not_removed"]
             .to_string()
