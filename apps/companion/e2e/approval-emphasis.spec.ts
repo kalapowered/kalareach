@@ -230,7 +230,7 @@ function pairOf(shown: Measured) {
  */
 function expectThePair(shown: Measured, when: string, reached: boolean): void {
   const { refuse, strong } = pairOf(shown)
-  // The boxes that stand, in every message: top and bottom of each part, and the screen's height.
+  // The rectangles that stand, in every message: top and bottom of each part, and the screen's height.
   const span = (box: { readonly top: number; readonly bottom: number }) => [Math.round(box.top), Math.round(box.bottom)]
   const numbers = JSON.stringify({
     fit: shown.fit,
