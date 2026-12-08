@@ -9,23 +9,30 @@
  * an answered request stays locked until a read no longer lists it; the locks are the window's own,
  * so closing the sheet, or leaving the place, frees nothing.
  *
- * The sheet has three parts. The head stays where it is. The body scrolls: the request, whole. The
- * foot is always in view above the bottom edge's safe area: the answers, and the way to the session
- * as its last row. The request draws its answers into the foot, so that they keep their state and
- * their locks where the request keeps them. While a request is open the foot's own height does not
- * change: every line that comes and goes stands in the body.
+ * The sheet is one column with one scroll. Above the scroll's own part stands the grip; the head's
+ * words (who asks, whole), the request and the way to the session go by in the scroll; and the block
+ * that commits ends the column: the safety sentence, the other answers, the refusal and the allowing
+ * answer of an approval, or "Send answer" of a question, then a line that says why a press sent
+ * nothing. The request draws its answers into that block, so that they keep their state and their
+ * locks where the request keeps them.
  *
- * Where a reviewed table names the request's package and method, the foot draws the one answer that
- * allows this request in the look's primary button, with the refusal beside it, as its last row; every
- * other answer is quiet and stands above that row. The foot then has two parts: the rows (the safety
- * sentence, the other answers and the way to the session) scroll where the room is short, and the pair
- * stands under them and never scrolls, so both of its answers are in view whatever the rows show. The
- * focus never opens on an allowing answer. "Send answer" of a question stands in that same part, so
- * that a keyboard, which takes the rows first and then the body, never cuts it. While a field of the
- * request has the focus, the line that holds the caret is kept inside the body's visible box.
+ * The sheet measures the block's own height against the room that the screen leaves it, less a floor
+ * of the grip, one row of the head and one line of the request (`useBlockFit`), and says so as
+ * `data-fit` on the request. Where the block fits, it stands at the sheet's lower edge and the scroll
+ * goes by above it; where it does not, it is the last part of the scroll, after the request, with the
+ * sentence sticking at the top edge of what is seen while an answer of the block is in view. The
+ * block has the same box in both states, so the measure never changes at one size. Where a reviewed
+ * table names the request's package and method, the allowing answer takes the look's primary button
+ * only where the block fits; where it does not, it and the refusal take one default look. The focus
+ * never opens on an allowing answer.
+ *
+ * An answer takes a press only when the room the person sees shows it whole with what it needs, and
+ * when what it stands in has stood still (`press.ts`, `settle.ts`); a press that is refused sends
+ * nothing, now or later, and the block says so in a line of its own. While a field of the request has
+ * the focus, the line that holds the caret is kept inside the part of the scroll that is seen.
  */
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 
 import { Button, Sheet } from '../../components/ui'
 import { prefersReducedMotion } from '../../motion'
@@ -33,7 +40,9 @@ import { ApprovalRequests } from '../../views/Approvals'
 import { QuestionRequests } from '../../views/Questions'
 import { chooseEmphasis } from '../approval-emphasis/choose'
 import type { CardFacts } from './cards'
+import { useBlockFit } from './fit'
 import { useKeptAnswerLocks, type LockBook, type LockState } from './locks'
+import { seenRoom, type Frame } from './room'
 import { useSettling } from './settle'
 
 /** What stands under a request while its answer is on its way. */
@@ -146,12 +155,30 @@ function caretLine(field: HTMLTextAreaElement | HTMLInputElement): { readonly to
 }
 
 /**
- * Scrolls `scroller` so that the line of `field` that holds the caret lies inside its visible box. A
- * line taller than the box is aligned with the box's top, where the caret's first words are.
+ * The part of the sheet's scroll that a person sees a field in: the room that they see it in, less the
+ * grip that sticks at the sheet's top and, where the block that commits stands at the sheet's lower
+ * edge, less that block.
+ */
+function seenScroll(field: Element, sheet: HTMLElement): Frame {
+  const room = seenRoom(field)
+  const grip = sheet.querySelector<HTMLElement>(':scope > .sheet-grip')
+  const block = sheet.querySelector<HTMLElement>(':scope > .dialog-footer')
+  const top = grip === null ? room.top : Math.max(room.top, grip.getBoundingClientRect().bottom)
+  const bottom =
+    block !== null && getComputedStyle(block).position === 'sticky'
+      ? Math.min(room.bottom, block.getBoundingClientRect().top)
+      : room.bottom
+  return { left: room.left, top, right: room.right, bottom }
+}
+
+/**
+ * Scrolls `scroller` (the sheet) so that the line of `field` that holds the caret lies inside the part of
+ * its scroll that is seen. A line taller than that part is aligned with its top, where the caret's first
+ * words are.
  */
 function revealCaret(field: HTMLTextAreaElement | HTMLInputElement, scroller: HTMLElement): void {
   const line = caretLine(field)
-  const visible = scroller.getBoundingClientRect()
+  const visible = seenScroll(field, scroller)
   let by = 0
   if (line.bottom > visible.bottom) by = line.bottom - visible.bottom
   if (line.top - by < visible.top) by = line.top - visible.top
@@ -184,58 +211,6 @@ function useKeyboardUp(): boolean {
     }
   }, [])
   return up
-}
-
-/** Whether the room is too low for the sheet's ordinary form: see `useDeclaredRoom`. */
-function roomIsShort(style: CSSStyleDeclaration): boolean {
-  const room = Number.parseFloat(style.getPropertyValue('--nu-calm')) || 0
-  const line = Number.parseFloat(style.getPropertyValue('--nu-line')) || 0
-  const lines = Number.parseFloat(style.getPropertyValue('--nu-short-lines')) || 0
-  const least = Number.parseFloat(style.getPropertyValue('--nu-short-room')) || 0
-  return room > 0 && line > 0 && (room < lines * line || room < least)
-}
-
-/** Whether the room above a keyboard is under what the sheet's parts need with the foot's own padding. */
-function roomIsTight(style: CSSStyleDeclaration): boolean {
-  const room = Number.parseFloat(style.getPropertyValue('--nu-room')) || 0
-  const least = Number.parseFloat(style.getPropertyValue('--nu-tight-room')) || 0
-  return room > 0 && least > 0 && room < least
-}
-
-/**
- * A state of the sheet that its style file decides from lengths that it declares: `decide` reads them
- * as resolved numbers of pixels (each is a registered length or number), and nothing of what is drawn
- * is measured. The short form's room is under so many lines of the text, or under so many points at
- * any text size; the keyboard's tight form is a room above the keyboard under the text's line and a
- * declared fixed part. The answer follows a turn of the phone and a change of the window (the window's
- * and the visual viewport's resizes), a change of the text size (the document's style, where the
- * system's scale and the keyboard's measure are written, and the sheet's own size, which a change of
- * the browser's own text size moves).
- */
-function useDeclaredRoom(host: RefObject<HTMLElement | null>, decide: (style: CSSStyleDeclaration) => boolean): boolean {
-  const [decided, setDecided] = useState(false)
-  useEffect(() => {
-    const element = host.current
-    if (element === null) return
-    const sheet = element.closest<HTMLElement>('.sheet')
-    const read = () => {
-      setDecided(decide(getComputedStyle(element)))
-    }
-    read()
-    window.addEventListener('resize', read)
-    window.visualViewport?.addEventListener('resize', read)
-    const root = new MutationObserver(read)
-    root.observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'class'] })
-    const resized = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(read)
-    if (sheet !== null) resized?.observe(sheet)
-    return () => {
-      window.removeEventListener('resize', read)
-      window.visualViewport?.removeEventListener('resize', read)
-      root.disconnect()
-      resized?.disconnect()
-    }
-  }, [host, decide])
-  return decided
 }
 
 /**
@@ -389,8 +364,8 @@ export function AnswerSheet({
   const asker = named !== null && named.key === key ? named.name : null
   const computerName = heldHead?.computer ?? shown?.computer ?? ''
 
-  // The places in the foot that the request fills: the sentence above answers that scroll, the answers
-  // that scroll, and the part that never scrolls (the sentence above the pair, "Send answer").
+  // The places in the block that the request fills, in order: the sentence, the quiet answers, the
+  // answer that commits (the pair, "Send answer").
   const [lead, setLead] = useState<HTMLElement | null>(null)
   const [answers, setAnswers] = useState<HTMLElement | null>(null)
   const [pair, setPair] = useState<HTMLElement | null>(null)
@@ -411,29 +386,19 @@ export function AnswerSheet({
         sessionId === null ? null : (
           // The foot that is leaving cannot be reached, as the body that is leaving cannot.
           <div className="nu-foot" data-testid="needs-you-foot" inert={facts === null}>
-            {/* Where the sentence about what an answer allows stands when no pair stands under the
-                rows: above them, and out of their scroll. */}
+            {/* The block's parts, in the order a person reads them: the sentence about what an answer
+                allows (it sticks at the top edge of what is seen while an answer of the block is in
+                view), the quiet answers, the answer that commits (the refusal and the allowing answer
+                of an approval, "Send answer" of a question), and the line that says why a press
+                sent nothing, in a room that is always counted. */}
             <div className="nu-foot-lead" ref={setLead} />
-            {/* The rows scroll where the foot has less room than they need. */}
             <div className="nu-foot-rows" data-testid="needs-you-foot-rows">
               <div className="nu-foot-flow">
                 <div className="nu-foot-answers" ref={setAnswers} />
-                <button
-                  type="button"
-                  className="text-link nu-open"
-                  disabled={facts === null}
-                  onClick={() => {
-                    onClose()
-                    onOpenSession(sessionId)
-                  }}
-                >
-                  Open the session
-                </button>
               </div>
             </div>
-            {/* The answer that commits (the pair of an approval, "Send answer" of a question) stands
-                under the rows and never scrolls with them, with the sentence directly above it. */}
             <div className="nu-foot-pair" ref={setPair} />
+            <div className="nu-foot-line" data-testid="needs-you-line" />
           </div>
         )
       }
@@ -458,6 +423,18 @@ export function AnswerSheet({
             onAnswered={onAnswered}
             onOpenTerminal={onOpenTerminal}
           />
+          {/* What is not an answer goes by with the request. */}
+          <button
+            type="button"
+            className="text-link nu-open"
+            disabled={facts === null}
+            onClick={() => {
+              onClose()
+              onOpenSession(sessionId)
+            }}
+          >
+            Open the session
+          </button>
         </div>
       ) : null}
     </Sheet>
@@ -509,17 +486,12 @@ function Request({
   const firstRead = useRef(true)
   const body = useRef<HTMLDivElement | null>(null)
   const headingNext = useRef(false)
-  // The sheet has two forms. The short one has two causes: the keyboard, which is an explicit state of
-  // a question's sheet and never of an approval's, and a room too low for the ordinary form.
+  // The keyboard is an explicit state of a question's sheet and never of an approval's.
   const keyboard = useKeyboardUp()
   const keyboardUp = keyboard && !asksApproval
-  const roomShort = useDeclaredRoom(body, roomIsShort)
-  const short = keyboardUp || roomShort
-  // Above a keyboard the foot gives up part of its lower padding where the room is too low for the
-  // body's line, the head's one row and the foot with its whole padding: the style file declares both
-  // paddings and the room's measure.
-  const roomTight = useDeclaredRoom(body, roomIsTight)
-  const tight = keyboardUp && roomTight
+  const textSize = useTextSize()
+  // Whether the block that commits fits the room, or goes by with the request.
+  const fit = useBlockFit(body, textSize)
   // What the answers say of themselves (see `AnswersStood`): whether any are drawn, and their shape.
   const [answersAre, setAnswersAre] = useState<{ readonly present: boolean; readonly shape: string }>({
     present: false,
@@ -533,41 +505,24 @@ function Request({
   // of its own; a press that began before the last of them answers nothing.
   const motionEnds = useMotionEnds(body)
   const roomChanges = useRoomChanges()
-  const textSize = useTextSize()
   const { settled, takes } = useSettling([
     motionEnds, // (a) the sheet's opening motion has ended (with reduced motion: the first drawing)
     held, // (b) a new request is under the sheet
     answersAre.present, // (c) answers are back after they were away (a failed read, "Try again")
-    tight ? 'tight' : short ? 'short' : 'ordinary', // (d) the sheet's form has changed
+    fit, // (d) the block that commits fits the room, or goes by with the request (the sheet's form)
     keyboard, // (e) a keyboard has come or gone, whatever the form
     roomChanges, // (f) the room that a person sees has changed (a turn, the visual viewport's size)
     opens, // (g) the sheet has been opened again, also while it was leaving
     answersAre.shape, // (h) the same request's answers have a new shape
     textSize // (i) the size of the text has changed
   ])
-  // In the short form the foot is the one scroller and the answer that commits stands last in it: where
-  // such an answer stands, the foot is at its end when the answers are drawn or the form changes, so the
-  // sentence and the answer are in view together and the other answers are reached by scrolling up.
-  const reachCommit = useCallback(() => {
-    if (!short) return
-    const foot = body.current?.closest('.sheet')?.querySelector<HTMLElement>('[data-testid="needs-you-foot"]')
-    const commit = foot?.querySelector('.nu-foot-pair')
-    if (foot === null || foot === undefined || commit === null || commit === undefined || commit.childElementCount === 0) {
-      return
-    }
-    foot.scrollTop = foot.scrollHeight
-  }, [short])
-  useLayoutEffect(() => {
-    reachCommit()
-  }, [answersAre, reachCommit])
-
-  // While a field of the request has the focus, the line that holds the caret is kept inside the
-  // body's visible box: at the focus, at each change of the field, and whenever the body's size
-  // changes (the keyboard comes or goes). The engines' own scroll to a focused field runs after the
+  // While a field of the request has the focus, the line that holds the caret is kept inside the part of
+  // the sheet's scroll that is seen: at the focus, at each change of the field, and whenever the sheet's
+  // size changes (the keyboard comes or goes). The engines' own scroll to a focused field runs after the
   // focus event and centres the whole field, so the first reveal waits for the next frame.
   useEffect(() => {
     const root = body.current
-    const scroller = root?.closest<HTMLElement>('.dialog-body') ?? null
+    const scroller = root?.closest<HTMLElement>('.sheet') ?? null
     if (root === null || scroller === null) return
     let field: HTMLTextAreaElement | HTMLInputElement | null = null
     let frame = 0
@@ -690,6 +645,7 @@ function Request({
     pair,
     takes,
     shown,
+    fit,
     // The approval draws the answers as this says: one strong answer where the reviewed table names
     // it, every other answer quiet, and every answer alike where it does not.
     emphasis: chooseEmphasis
@@ -713,9 +669,8 @@ function Request({
     <div
       className="nu-sheet"
       data-testid="needs-you-sheet"
-      data-form={short ? 'short' : undefined}
+      data-fit={fit}
       data-keyboard={keyboardUp ? 'up' : undefined}
-      data-room={tight ? 'tight' : undefined}
       data-settled={String(settled)}
       ref={body}
     >
