@@ -1596,7 +1596,11 @@ interface Controls {
   readonly attach: Box
 }
 
-/** The composer's controls, read once their boxes have been the same over two frames in a row (at most 120 frames). */
+/**
+ * The composer's controls, read once their boxes have been the same over two frames in a row (at most 120 frames).
+ * A box is where the control stands in the page, whatever the scroll offsets are: the focus that the case's own
+ * fills give the field scrolls the page's box, and a scroll of the case's own is no move of a control.
+ */
 async function controlsOf(page: Page): Promise<Controls> {
   return page.evaluate(
     () =>
@@ -1605,7 +1609,13 @@ async function controlsOf(page: Page): Promise<Controls> {
           const found = document.querySelector(selector)
           if (found === null) throw new Error(`no ${selector} in the page`)
           const { x, y, width, height } = found.getBoundingClientRect()
-          return { x, y, width, height }
+          let across = 0
+          let down = 0
+          for (let up = found.parentElement; up !== null; up = up.parentElement) {
+            across += up.scrollLeft
+            down += up.scrollTop
+          }
+          return { x: x + across, y: y + down, width, height }
         }
         const read = (): Controls => ({
           field: box('.m-composer textarea:not([data-program-keyboard])'),
@@ -1643,7 +1653,16 @@ async function controlsOf(page: Page): Promise<Controls> {
 interface Words {
   readonly box: Box
   readonly inView: boolean
+  /** Whether the words lie wholly above the composer's top edge, and the room between that edge and the top of what a person sees. */
+  readonly aboveComposer: boolean
+  readonly room: number
+  /** Whether the words are as wide as the composer, whole (no cut, no ellipsis), and the size of their type in pixels. */
+  readonly wide: boolean
+  readonly whole: boolean
+  readonly fontSize: number
   readonly onTop: boolean
+  /** What a hit test finds at each of the five points, by tag, class and test id. */
+  readonly hits: string
   /** What a tap reaches at the middle of each control that lies under the words, by its name; false where something else is hit. */
   readonly under: readonly { readonly name: string; readonly reached: boolean }[]
 }
@@ -1661,6 +1680,13 @@ async function wordsOf(page: Page): Promise<Words> {
     )
     const inView =
       at.width > 0 && at.height > 0 && at.top >= top - 0.5 && at.left >= -0.5 && at.right <= window.innerWidth + 0.5 && at.bottom <= height + 0.5
+    const composer = document.querySelector('.m-composer')?.getBoundingClientRect()
+    const composerTop = composer?.top ?? Number.NaN
+    const style = getComputedStyle(words)
+    const label = (node: Element | null): string =>
+      node === null
+        ? 'nothing'
+        : `${node.tagName.toLowerCase()}.${String(node.getAttribute('class') ?? '').split(' ')[0]}[${node.getAttribute('data-testid') ?? ''}]`
     // The controls under the words, hit where the words and each control overlap, with the words as the page gives them (no pointer).
     const hits = Array.from(
       document.querySelectorAll<HTMLElement>(
@@ -1681,25 +1707,75 @@ async function wordsOf(page: Page): Promise<Words> {
     // The words take a pointer for the hit test alone: nothing may draw over them at the corners or the middle.
     const kept = words.style.pointerEvents
     words.style.pointerEvents = 'auto'
+    // The corners of the words are rounded (9 px): a point 2 px in from a corner lies outside the curve and belongs to
+    // what is beneath, so the corner points lie 5 px in, which is inside the curve.
     const points: readonly (readonly [number, number])[] = [
-      [at.left + 2, at.top + 2],
-      [at.right - 2, at.top + 2],
-      [at.left + 2, at.bottom - 2],
-      [at.right - 2, at.bottom - 2],
+      [at.left + 5, at.top + 5],
+      [at.right - 5, at.top + 5],
+      [at.left + 5, at.bottom - 5],
+      [at.right - 5, at.bottom - 5],
       [at.left + at.width / 2, at.top + at.height / 2]
     ]
-    const onTop = points.every(([x, y]) => {
-      const found = document.elementFromPoint(x, y)
-      return found !== null && words.contains(found)
-    })
+    const found = points.map(([x, y]) => document.elementFromPoint(x, y))
+    const onTop = found.every((node) => node !== null && words.contains(node))
+    const hitsSaid = found.map((node, index) => `${String(index)}:${words.contains(node) ? 'the words' : label(node)}`).join(' ')
     words.style.pointerEvents = kept
-    return { box: { x: at.x, y: at.y, width: at.width, height: at.height }, inView, onTop, under: hits }
+    return {
+      box: { x: at.x, y: at.y, width: at.width, height: at.height },
+      inView,
+      aboveComposer: at.bottom <= composerTop + 0.5,
+      room: composerTop - top,
+      wide: composer !== undefined && Math.abs(at.width - composer.width) <= 0.5,
+      whole:
+        words.scrollWidth <= words.clientWidth + 1 &&
+        words.scrollHeight <= words.clientHeight + 1 &&
+        style.textOverflow !== 'ellipsis' &&
+        style.overflow === 'visible',
+      fontSize: parseFloat(style.fontSize),
+      onTop,
+      hits: hitsSaid,
+      under: hits
+    }
   })
 }
 
 /** Whether two boxes are the same box, within half a pixel. */
 function sameBox(a: Box, b: Box): boolean {
   return (['x', 'y', 'width', 'height'] as const).every((side) => Math.abs(a[side] - b[side]) <= 0.5)
+}
+
+/** What scrolls above the composer and where the composer and its children stand, as numbers that a failure can be read from. */
+interface Layout {
+  /** The scroll offsets of the window and of every scroll container above the composer, and of the conversation's pane. */
+  readonly scrolls: string
+  /** The composer's rectangle and the rectangle of each of its children, as the window draws them now. */
+  readonly rects: string
+}
+
+async function layoutOf(page: Page): Promise<Layout> {
+  return page.evaluate(() => {
+    const composer = document.querySelector('.m-composer')
+    if (composer === null) throw new Error('no composer in the page')
+    const name = (node: Element): string => `${node.tagName.toLowerCase()}.${String(node.getAttribute('class') ?? '').split(' ')[0]}`
+    const scrolls = [`window ${String(window.scrollX)},${String(window.scrollY)}`]
+    for (let up: Element | null = composer.parentElement; up !== null; up = up.parentElement) {
+      if (up.scrollTop !== 0 || up.scrollLeft !== 0 || up.scrollHeight > up.clientHeight + 1) {
+        scrolls.push(`${name(up)} ${String(up.scrollLeft)},${String(up.scrollTop)} of ${String(up.scrollHeight)} in ${String(up.clientHeight)}`)
+      }
+    }
+    const pane = document.querySelector('.m-pane')
+    if (pane !== null) scrolls.push(`${name(pane)} ${String(pane.scrollLeft)},${String(pane.scrollTop)} of ${String(pane.scrollHeight)} in ${String(pane.clientHeight)}`)
+    const at = (node: Element): string => {
+      const box = node.getBoundingClientRect()
+      return `${box.x.toFixed(1)},${box.y.toFixed(1)} ${box.width.toFixed(1)}x${box.height.toFixed(1)}`
+    }
+    return {
+      scrolls: scrolls.join(' | '),
+      rects: `composer ${at(composer)}; ${Array.from(composer.children)
+        .map((child) => `${name(child)} ${at(child)}`)
+        .join('; ')}`
+    }
+  })
 }
 
 // A press that goes down on Stop, with the slot re-made under the finger by a letter, drops and is said. The words
@@ -1730,17 +1806,14 @@ for (const [phone, size, percent, up] of WORDS_AT) {
     await expect(stop).toBeVisible()
     await page.waitForTimeout(SLOT_SETTLE_MS)
 
-    // Before the words: Send and the small control stand, with a draft in the field.
-    await field.fill(draft)
-    await expect(more).toBeVisible()
-    await send.scrollIntoViewIfNeeded()
-    const before = await controlsOf(page)
-
     // The field empties and Stop takes the slot; a press goes down on Stop, a letter puts Send in its place under the
     // finger, and the finger lifts on Send.
+    await field.fill(draft)
+    await expect(more).toBeVisible()
     await field.fill('')
     await expect(stop).toBeVisible()
     await page.waitForTimeout(SLOT_SETTLE_MS)
+    await stop.scrollIntoViewIfNeeded()
     const over = await stop.boundingBox()
     expect(over, 'Stop has a box').not.toBeNull()
     if (over === null) return
@@ -1749,13 +1822,21 @@ for (const [phone, size, percent, up] of WORDS_AT) {
     await field.fill(draft)
     await expect(send).toBeVisible()
     await expect(more).toBeVisible()
+    // Before the words: Send and the small control stand with the draft, the finger is still down and nothing has
+    // scrolled since: the next reading differs from this one by the words alone.
+    const before = await controlsOf(page)
+    const layoutBefore = await layoutOf(page)
     await page.mouse.up()
     await expect(words).toHaveText(DROPPED)
     const during = await controlsOf(page)
+    const layoutDuring = await layoutOf(page)
 
     const said = await wordsOf(page)
     const tag = `DROPPED-WORDS ${test.info().project.name}, ${phone.label}, ${size}`
-    console.log(`${tag}: the words stand at ${JSON.stringify(said.box)}, whole in view ${String(said.inView)}, on top ${String(said.onTop)}; ${String(said.under.length)} control(s) lie under them`)
+    console.log(`${tag}: the words stand at ${JSON.stringify(said.box)}, the room above the composer ${said.room.toFixed(1)}, type ${said.fontSize.toFixed(1)}px, whole in view ${String(said.inView)}, above the composer ${String(said.aboveComposer)}, as wide as the composer ${String(said.wide)}, whole ${String(said.whole)}, on top ${String(said.onTop)} (${said.hits}); ${String(said.under.length)} control(s) lie under them`)
+    console.log(`DROPPED-LAYOUT ${test.info().project.name}, ${phone.label}, ${size}: before: ${layoutBefore.scrolls}; ${layoutBefore.rects}`)
+    console.log(`DROPPED-LAYOUT ${test.info().project.name}, ${phone.label}, ${size}: with the words: ${layoutDuring.scrolls}; ${layoutDuring.rects}`)
+    expect(layoutDuring.scrolls, 'no scroll container moves when the words come').toBe(layoutBefore.scrolls)
     for (const [name, now] of [
       ['the field', 'field'],
       ['the control in the slot', 'slot'],
@@ -1764,8 +1845,13 @@ for (const [phone, size, percent, up] of WORDS_AT) {
     ] as const) {
       expect(sameBox(during[now], before[now]), `${name} with the words standing: ${JSON.stringify(during[now])} against ${JSON.stringify(before[now])} before them`).toBe(true)
     }
-    expect(said.inView, `the words are whole in view: ${JSON.stringify(said.box)}`).toBe(true)
-    expect(said.onTop, 'nothing draws over the words at their corners and middle').toBe(true)
+    expect(said.inView, `the words are whole in view: ${JSON.stringify(said.box)}, the room above the composer ${said.room.toFixed(1)}`).toBe(true)
+    expect(said.aboveComposer, `the words lie above the composer's top edge: ${JSON.stringify(said.box)}`).toBe(true)
+    expect(said.wide, `the words are as wide as the composer: ${JSON.stringify(said.box)}`).toBe(true)
+    expect(said.whole, 'the whole sentence is drawn: no cut, no ellipsis').toBe(true)
+    // The type grows with the text up to one and a half times the ordinary 13 px and no further.
+    expect(said.fontSize, 'the size of the words').toBeLessThanOrEqual(19.5 + 0.05)
+    expect(said.onTop, `nothing draws over the words at their corners and middle: ${said.hits}`).toBe(true)
     expect(said.under.filter((control) => !control.reached).map((control) => control.name), 'controls under the words that a tap at the overlap does not reach').toEqual([])
     // A tap at the middle of each control of the composer reaches it (the check of the hit, which acts on nothing).
     for (const control of [field, send, more, attach]) await control.click({ trial: true })
