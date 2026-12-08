@@ -10,9 +10,11 @@ The host keeps one small file, `restore`, in the environment's state directory. 
 sessions that a shell started, in the order they were made. A session on a workflow's node is not
 listed, and neither is a session of a host that runs as the superuser: that host writes no list.
 
-Each entry holds the session's identity, its place in the order, the folder it started in, when it
-closed (once it has), and where the entry stands: listed, offered, restored or dismissed. It holds
-nothing else. It holds no command line, no environment, no shell, no terminal output and no
+Each entry holds the session's identifier, its place in the order, its folder, when it closed (once
+it has), when it was offered (once it has), and where the entry stands: listed, offered, restored
+or dismissed. The folder is the folder's real path with the identity of its volume and its number
+on that volume, or the path that the create asked for where the host could not check it (see
+below). The list holds the boot's stamp beside the entries. It holds nothing else. It holds no command line, no environment, no shell, no terminal output and no
 conversation of an agent. How a session was launched is read from the host's record of its create
 when a restore needs it, so a changed list cannot change how a session is started.
 
@@ -81,6 +83,10 @@ Comparing an entry with the folder as it is now gives one of five answers:
 | replaced | The path holds another folder. |
 | cannot check | A part of the identity is unknown, or the answer did not come in time. |
 
+On Windows the host reads no volume identity, so an entry there has none and a check of it answers
+"cannot check". The one exception holds on every platform: an entry for a session bound to a desktop,
+on a host with no desktop, answers "not there yet" before any look is made.
+
 "The same" never rests on weak evidence. An identity of all zeros reads as no identity. An identity
 that two mounted volumes show (a disk that was cloned) answers "cannot check" while both are
 mounted, and so does a table of mounts that was cut at its limit or read in part, which never
@@ -134,5 +140,7 @@ ran moves the end of that entry's ten minutes by what it was set. A host that di
 between a close and a reboot offers the entry, because it cannot say how long the machine ran after
 the close.
 
-Privacy mode does not remove the folders. The host lists them among what it keeps, because a
-session's summary keeps the same folder.
+Privacy mode does not remove the folders. The host lists them among what it keeps, with the rest of
+what an entry holds (each session's identifier, its place in the order, where its entry stands, the
+times it closed and was offered, the real path, the volume's identity and the folder's number),
+because a session's summary keeps the same folder.

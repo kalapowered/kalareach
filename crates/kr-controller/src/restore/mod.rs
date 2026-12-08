@@ -189,12 +189,17 @@ pub enum Mark {
 
 /// What privacy mode leaves of this list.
 ///
-/// The list holds the folder each session started in and no more, which stays as a session's folder
+/// For each session the list holds its identifier, its place in the order, where its entry stands,
+/// the times it closed and was offered, and its folder: the folder's real path (or the path the
+/// create asked for, where the host could not check it), the volume's identity and the folder's
+/// number on the volume. It holds nothing else of a session. The folder stays as a session's folder
 /// stays in the summary of the session.
 #[must_use]
 pub fn kept() -> Vec<KeptExplicitly> {
     vec![KeptExplicitly {
-        what: "the folders sessions started in, for restoring them",
+        what: "the folders sessions started in (the real path, the volume's identity and the \
+               folder's number), with each session's identifier, its place in the order, where \
+               its entry stands and the times it closed and was offered, for restoring them",
         why: "a restore starts a session where the old one started, and a summary keeps that \
               folder too; the list holds nothing else of a session",
     }]
@@ -604,6 +609,11 @@ impl Restore {
 
     /// The entries that a restart closed and the person has not yet seen through, by order: those
     /// offered, and those since marked, which stay to show their result.
+    ///
+    /// Nothing calls this yet, and it trusts its caller: the folders in the entries are as they
+    /// were saved and are not checked, and no right to create or to read a source session is asked
+    /// here. The engine of the later part owns those checks, and restores only entries that come
+    /// back from [`Restore::check`].
     #[must_use]
     pub fn offer(&self) -> Vec<Entry> {
         let now = self.shared.clock.now_ms();
@@ -628,6 +638,10 @@ impl Restore {
     /// Marks an offered entry as restored or dismissed. Nothing else is marked: an entry that is
     /// not offered, or has been marked, is left as it is, and the answer says whether it was
     /// marked.
+    ///
+    /// Nothing calls this yet, and it trusts its caller: it asks neither who is asking nor whether
+    /// a restore was made. The engine of the later part owns those checks and marks an entry only
+    /// after it has admitted the attempt.
     pub fn mark(&self, session_id: SessionId, mark: Mark) -> bool {
         let mut inner = self.shared.lock();
         let Some(entry) = inner
