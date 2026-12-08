@@ -138,8 +138,11 @@ const measure = (page: Page) =>
     const footer = foot.parentElement
     if (footer === null) throw new Error('the foot has no footer')
     const rowsBox = box(rows)
+    const sheetForm = document.querySelector('[data-testid="needs-you-sheet"]')?.getAttribute('data-form') ?? 'ordinary'
+    // What of the rows is in view: their own box where they scroll, the foot's where the foot is the one scroller.
+    const viewBox = sheetForm === 'short' ? box(foot) : rowsBox
     const inRows = (where: { readonly top: number; readonly bottom: number }): boolean =>
-      where.top >= rowsBox.top - 0.5 && where.bottom <= rowsBox.bottom + 0.5
+      where.top >= viewBox.top - 0.5 && where.bottom <= viewBox.bottom + 0.5
     const answerOf = (element: HTMLElement) => {
       const where = box(element)
       const x = (where.left + where.right) / 2
@@ -186,7 +189,7 @@ const measure = (page: Page) =>
           open
       },
       look: foot.querySelector('.approval-decisions')?.getAttribute('data-look') ?? null,
-      form: document.querySelector('[data-testid="needs-you-sheet"]')?.getAttribute('data-form') ?? 'ordinary',
+      form: sheetForm,
       sentence:
         sentenceElement === null || sentenceBox === null
           ? null
@@ -313,6 +316,14 @@ function expectThePair(shown: Measured, when: string): void {
 
 /** Holds `check` at open and with the rows scrolled to their start, their middle and their end. */
 async function atEachPlace(page: Page, check: (shown: Measured, when: string) => void): Promise<void> {
+  // In the short form the foot is the one scroller and the pair is the last of what it holds: it is reached by
+  // the foot's scroll to its end, and the checks hold of what the foot shows there.
+  const reachPair = () =>
+    page.getByTestId('needs-you-foot').evaluate((element) => {
+      const short = document.querySelector('[data-testid="needs-you-sheet"]')?.getAttribute('data-form') === 'short'
+      if (short) element.scrollTop = element.scrollHeight
+    })
+  await reachPair()
   check(await measure(page), 'at open')
   for (const [name, share] of [
     ['start', 0],
@@ -322,6 +333,7 @@ async function atEachPlace(page: Page, check: (shown: Measured, when: string) =>
     await page.getByTestId('needs-you-foot-rows').evaluate((element, at) => {
       element.scrollTop = (element.scrollHeight - element.clientHeight) * at
     }, share)
+    await reachPair()
     check(await measure(page), `with the rows at their ${name}`)
   }
 }
