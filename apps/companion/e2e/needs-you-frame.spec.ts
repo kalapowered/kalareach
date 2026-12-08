@@ -9,6 +9,7 @@ import type { PendingResource } from '@kalareach/protocol'
 
 import { PRESENTATION_DEADLINE } from './bounds'
 import { screenshotPath } from './evidence'
+import { defineSeenRoom, NOT_SCROLLED, type SeenRoom } from './seen-room'
 
 const SESSION_MAIN = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 
@@ -34,44 +35,18 @@ async function withSystemTextScale(page: Page, ratio: number): Promise<void> {
   }, ratio)
 }
 
-/** What the page's helpers (`defineFootScroll`) are called on `window`. */
-interface FootHelpers {
-  footScroll: (element: HTMLElement) => void
-  scrolled: () => { readonly sheet: number; readonly body: number; readonly page: number }
-}
-
 /**
- * Defines two helpers in the page. `footScroll(element)` moves the foot's own scrollers, as a finger on
- * the foot does, until the element lies inside the rectangle of each; nothing outside the foot moves
- * (`scrollIntoView` also scrolls the sheet itself, whose hidden overflow makes it a scroll container,
- * and no finger can do that). `scrolled()` reads the scroll position of the sheet, of its body and of
- * the page, which a measure must leave where it found them.
+ * The sheet is one scroll, so a part of it that lies out of view is reached by that scroll alone
+ * (`seen.reach`), as a finger reaches it. Its body and the page are no scroll that a person has: a measure
+ * leaves both at nothing (`NOT_SCROLLED`).
  */
-async function defineFootScroll(page: Page): Promise<void> {
-  await page.evaluate(() => {
-    const footScroll = (element: HTMLElement): void => {
-      const foot = element.closest<HTMLElement>('[data-testid="needs-you-foot"]')
-      if (foot === null) throw new Error('the element is not in the foot')
-      for (let at: HTMLElement | null = element.parentElement; at !== null; at = at === foot ? null : at.parentElement) {
-        const overflow = getComputedStyle(at).overflowY
-        if ((overflow !== 'auto' && overflow !== 'scroll') || at.scrollHeight <= at.clientHeight + 0.5) continue
-        const view = at.getBoundingClientRect()
-        const box = element.getBoundingClientRect()
-        if (box.top < view.top) at.scrollTop -= view.top - box.top
-        else if (box.bottom > view.bottom) at.scrollTop += box.bottom - view.bottom
-      }
-    }
-    const scrolled = () => ({
-      sheet: document.querySelector<HTMLElement>('.sheet')?.scrollTop ?? Number.NaN,
-      body: document.querySelector<HTMLElement>('.sheet .dialog-body')?.scrollTop ?? Number.NaN,
-      page: document.scrollingElement?.scrollTop ?? Number.NaN
-    })
-    Object.assign(window, { footScroll, scrolled })
-  })
-}
-
-/** The sheet, its body and the page, none of which a measure of the foot may have scrolled. */
-const NOT_SCROLLED = { sheet: 0, body: 0, page: 0 }
+const scrollSheet = (page: Page, where: 'start' | 'middle' | 'end') =>
+  page.evaluate((to) => {
+    const sheet = document.querySelector<HTMLElement>('.sheet')
+    if (sheet === null) throw new Error('the sheet is not drawn')
+    const most = sheet.scrollHeight - sheet.clientHeight
+    sheet.scrollTop = to === 'start' ? 0 : to === 'middle' ? Math.round(most / 2) : most
+  }, where)
 
 /** Opens the phone's inbox at a size and the sheet of the item that `rule` raised, once its answers stand still. */
 async function openSheet(page: Page, size: { readonly width: number; readonly height: number }, rule: Rule): Promise<void> {
@@ -82,7 +57,7 @@ async function openSheet(page: Page, size: { readonly width: number; readonly he
     timeout: PRESENTATION_DEADLINE
   })
   await expect(page.getByTestId('needs-you-sheet')).toHaveAttribute('data-settled', 'true')
-  await defineFootScroll(page)
+  await defineSeenRoom(page)
 }
 
 /** Has every read that happens while the page is shown happen now. */
@@ -93,27 +68,18 @@ async function readNow(page: Page): Promise<void> {
 }
 
 /**
- * Each control of the foot, reached by the foot's own scroll: whether it lies whole inside the sheet
- * and the screen, and whether a finger at its centre finds it. The close control is measured too.
+ * Each control of the block that commits, reached by the sheet's one scroll: whether it lies whole in the
+ * room that a person sees, and whether a finger at its centre finds it. The close control is measured too.
  */
 const reached = (page: Page) =>
   page.evaluate(() => {
-    const sheet = document.querySelector<HTMLElement>('.sheet')?.getBoundingClientRect()
-    if (sheet === undefined) throw new Error('the sheet is not drawn')
-    const helpers = window as unknown as FootHelpers
+    const { seen } = window as unknown as { seen: SeenRoom }
     const measure = (element: HTMLElement) => {
-      // The close control is in the head, which no scroll moves: only the foot's own answers are brought into view.
-      if (element.closest('[data-testid="needs-you-foot"]') !== null) helpers.footScroll(element)
-      const box = element.getBoundingClientRect()
-      const found = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+      seen.reach(element)
       return {
         name: (element.getAttribute('data-option') ?? element.textContent ?? '').trim().slice(0, 30),
-        whole:
-          box.top >= sheet.top - 0.5 &&
-          box.bottom <= sheet.bottom + 0.5 &&
-          box.left >= -0.5 &&
-          box.right <= window.innerWidth + 0.5,
-        found: found === element || element.contains(found)
+        whole: seen.whole(element),
+        found: seen.found(element)
       }
     }
     const answers = Array.from(document.querySelectorAll<HTMLElement>('[data-testid="needs-you-foot"] button'))
@@ -122,25 +88,40 @@ const reached = (page: Page) =>
       answers: answers.map(measure),
       close: close === null ? null : measure(close)
     }
-    return { ...found, scrolled: helpers.scrolled() }
+    return { ...found, scrolled: seen.scrolled() }
   })
 
-/** The request's first line of words and the body's visible box, with the body at its start. */
+/**
+ * The request's first line of words, reached by the sheet's scroll from its start: whether it lies whole in
+ * the room that a person sees (a block that sticks at the lower edge does not cover it), and whether a
+ * finger at it finds the request's words.
+ */
 const firstLine = (page: Page) =>
   page.evaluate(() => {
+    const { seen } = window as unknown as { seen: SeenRoom }
     const heading = document.querySelector<HTMLElement>('[data-testid="approval"] h3, [data-testid="question-text"]')
-    const body = document.querySelector<HTMLElement>('.sheet .dialog-body')
-    if (heading === null || body === null) throw new Error('the request is not drawn')
-    body.scrollTop = 0
-    const range = document.createRange()
-    range.selectNodeContents(heading)
-    const line = range.getClientRects()[0]
-    const view = body.getBoundingClientRect()
-    if (line === undefined) throw new Error('the request has no line')
+    const sheet = document.querySelector<HTMLElement>('.sheet')
+    if (heading === null || sheet === null) throw new Error('the request is not drawn')
+    sheet.scrollTop = 0
+    const firstOf = (): DOMRect => {
+      const range = document.createRange()
+      range.selectNodeContents(heading)
+      const line = range.getClientRects()[0]
+      if (line === undefined) throw new Error('the request has no line')
+      return line
+    }
+    const view = seen.room(heading)
+    const before = firstOf()
+    if (before.top < view.top - 1 || before.bottom > view.bottom + 1) {
+      sheet.scrollTop += (before.top + before.bottom) / 2 - (view.top + view.bottom) / 2
+    }
+    const line = firstOf()
+    const hit = document.elementFromPoint(line.left + line.width / 2, line.top + line.height / 2)
     return {
       line: { top: line.top, bottom: line.bottom },
-      view: { top: view.top, bottom: view.bottom },
-      form: document.querySelector('[data-testid="needs-you-sheet"]')?.getAttribute('data-form') ?? 'ordinary'
+      view,
+      whole: seen.inside(line, heading),
+      found: hit !== null && heading.contains(hit)
     }
   })
 
@@ -156,38 +137,28 @@ for (const rule of ['attention.pending_approval', 'attention.pending_input'] as 
       test(`on its side at ${String(side.width)} by ${String(side.height)} and text ${String(percent)}%, ${rule} keeps a line of the request, reaches every answer and shows Close`, async ({
         page
       }, info) => {
-        // Expected red until the sheet's layout is chosen by a measure: where the foot is the one scroller,
-        // the refusal is cut at the foot's scroll in WebKit on these sides (the foot scrolls honestly now,
-        // and the sheet and its body do not).
-        test.fail(
-          info.project.name === 'webkit' &&
-            rule === 'attention.pending_approval' &&
-            !(side.width === 844 && scale === 1),
-          'the refusal is not whole at the foot scroll until the layout is chosen by a measure'
-        )
         await withSystemTextScale(page, scale)
         await openSheet(page, side, rule)
         const first = await firstLine(page)
-        expect(
-          first.line.top >= first.view.top - 0.5 && first.line.bottom <= first.view.bottom + 0.5,
-          `one line of the request stands whole in the body's visible box (${JSON.stringify(first)})`
-        ).toBe(true)
+        expect(first, 'one line of the request stands whole in the room that a person sees and is found').toMatchObject({
+          whole: true,
+          found: true
+        })
         const found = await reached(page)
-        expect(found.answers.length, 'the foot draws its answers').toBeGreaterThan(0)
+        expect(found.answers.length, 'the block draws its answers').toBeGreaterThan(0)
         for (const each of found.answers) {
-          expect(each, `${each.name} is reached by the foot's scroll, whole, and found at its centre`).toMatchObject({
+          expect(each, `${each.name} is reached by the sheet's scroll, whole, and found at its centre`).toMatchObject({
             whole: true,
             found: true
           })
         }
-        expect(found.close, 'Close is whole and found at its centre').toMatchObject({ whole: true, found: true })
-        expect(found.scrolled, 'the measure scrolled only the foot: not the sheet, its body or the page').toEqual(NOT_SCROLLED)
-        // Looked at, not only measured: the foot scrolled back to its start.
-        await page.evaluate(() => {
-          for (const each of document.querySelectorAll<HTMLElement>('[data-testid="needs-you-foot"], .nu-foot-rows')) {
-            each.scrollTop = 0
-          }
+        expect(found.close, "Close is reached by the sheet's scroll, whole, and found at its centre").toMatchObject({
+          whole: true,
+          found: true
         })
+        expect(found.scrolled, 'the measure scrolled only the sheet: not its body or the page').toEqual(NOT_SCROLLED)
+        // Looked at, not only measured: the sheet scrolled back to its start.
+        await scrollSheet(page, 'start')
         await page.screenshot({
           path: screenshotPath(
             `needs-you-landscape-${String(side.width)}x${String(side.height)}-${String(percent)}-${rule.endsWith('approval') ? 'approval' : 'question'}-${info.project.name}`
@@ -198,31 +169,23 @@ for (const rule of ['attention.pending_approval', 'attention.pending_input'] as 
   }
 }
 
-/** The sentence's box and the sheet's, and where the answers that follow it begin. */
+/**
+ * The sentence's own reading, and what of the answers is in view: an answer is in view where it lies whole
+ * in the room that a person sees and a finger at its centre finds it. `bad` names each answer in view that
+ * the sentence does not begin above, whole and found; `inView` counts them.
+ */
 const sentenceFrame = (page: Page) =>
   page.evaluate(() => {
+    const { seen } = window as unknown as { seen: SeenRoom }
     const sentence = document.querySelector<HTMLElement>('[data-testid="approval-authority"]')
-    const sheet = document.querySelector<HTMLElement>('.sheet')
-    const rows = document.querySelector<HTMLElement>('[data-testid="needs-you-foot-rows"]')
-    if (sentence === null || sheet === null || rows === null) throw new Error('the sheet is not drawn')
-    const form = document.querySelector('[data-testid="needs-you-sheet"]')?.getAttribute('data-form') ?? 'ordinary'
-    // In the short form the foot is the one scroller: the sentence is reached by its scroll, with the answers.
-    const helpers = window as unknown as FootHelpers
-    if (form === 'short') helpers.footScroll(sentence)
+    if (sentence === null) throw new Error('the sheet is not drawn')
     const at = sentence.getBoundingClientRect()
-    const within = sheet.getBoundingClientRect()
-    const found = document.elementFromPoint(at.left + at.width / 2, at.top + at.height / 2)
-    // The answers that follow the sentence: the pair's where one stands under it, else the rows' visible top
-    // (the first answer of the rows may have scrolled out above it).
-    const pair = document.querySelector<HTMLElement>('.nu-foot-pair [data-option]')
-    const below = pair === null ? rows.getBoundingClientRect().top : pair.getBoundingClientRect().top
-    return {
-      whole: at.top >= within.top - 0.5 && at.bottom <= within.bottom + 0.5,
-      found: found === sentence || sentence.contains(found),
-      above: at.bottom <= below + 0.5,
-      form,
-      scrolled: helpers.scrolled()
-    }
+    const answers = Array.from(document.querySelectorAll<HTMLElement>('[data-testid="needs-you-foot"] [data-option]'))
+    const inView = answers.filter((each) => seen.whole(each) && seen.found(each))
+    const bad = inView
+      .filter((each) => !(seen.whole(sentence) && seen.found(sentence) && at.top <= each.getBoundingClientRect().top + 0.5))
+      .map((each) => each.getAttribute('data-option') ?? '')
+    return { inView: inView.length, bad, scrolled: seen.scrolled() }
   })
 
 for (const where of [
@@ -230,26 +193,18 @@ for (const where of [
   { width: 390, height: 844, scale: 1.5 },
   { width: 320, height: 568, scale: 1 }
 ]) {
-  test(`the sentence about what an answer allows stays in view above the answers at every scroll of the rows, ${String(where.width)} by ${String(where.height)} at text ${String(where.scale * 100)}%`, async ({
+  test(`the sentence about what an answer allows stands whole above every answer in view wherever the sheet's scroll stands, ${String(where.width)} by ${String(where.height)} at text ${String(where.scale * 100)}%`, async ({
     page
   }, info) => {
     await withSystemTextScale(page, where.scale)
     await openSheet(page, { width: where.width, height: where.height }, 'attention.pending_approval')
     for (const at of ['start', 'middle', 'end'] as const) {
-      await page.evaluate((stop) => {
-        const rows = document.querySelector<HTMLElement>('.nu-foot-rows')
-        if (rows === null) throw new Error('the foot has no rows')
-        const room = rows.scrollHeight - rows.clientHeight
-        rows.scrollTop = stop === 'start' ? 0 : stop === 'middle' ? room / 2 : room
-      }, at)
+      await scrollSheet(page, at)
       const sentence = await sentenceFrame(page)
-      expect(sentence, `the sentence with the rows at their ${at}`).toMatchObject({
-        form: 'ordinary',
-        whole: true,
-        found: true,
-        above: true,
-        scrolled: NOT_SCROLLED
-      })
+      expect(sentence.bad, `answers in view that the sentence does not stand above, whole, with the sheet at its ${at}`).toEqual([])
+      expect(sentence.scrolled, `only the sheet's own scroll moved, with the sheet at its ${at}`).toEqual(NOT_SCROLLED)
+      // The scroll's end holds the whole block: its answers are in view there, with the sentence above them.
+      if (at === 'end') expect(sentence.inView, 'the sheet at its end shows an answer').toBeGreaterThan(0)
     }
     await page.screenshot({
       path: screenshotPath(`needs-you-sentence-${String(where.width)}x${String(where.height)}-${String(where.scale * 100)}-${info.project.name}`)
@@ -257,31 +212,34 @@ for (const where of [
   })
 }
 
-test('at the largest text on 320 by 568 the sentence stands directly above the answers and is reached with them', async ({
+test('at the largest text on 320 by 568 the sentence stands above the answers and is reached with them', async ({
   page
 }, info) => {
   await withSystemTextScale(page, LARGEST)
   await openSheet(page, { width: 320, height: 568 }, 'attention.pending_approval')
   const first = await firstLine(page)
-  expect(first.form, 'a room this low is the short form').toBe('short')
-  expect(
-    first.line.top >= first.view.top - 0.5 && first.line.bottom <= first.view.bottom + 0.5,
-    `one line of the request stands whole in the body's visible box (${JSON.stringify(first)})`
-  ).toBe(true)
+  expect(first, 'one line of the request stands whole in the room that a person sees and is found').toMatchObject({
+    whole: true,
+    found: true
+  })
   const found = await reached(page)
   for (const each of found.answers) {
-    expect(each, `${each.name} is reached by the foot's scroll, whole, and found at its centre`).toMatchObject({
+    expect(each, `${each.name} is reached by the sheet's scroll, whole, and found at its centre`).toMatchObject({
       whole: true,
       found: true
     })
   }
-  expect(found.close, 'Close is whole and found at its centre').toMatchObject({ whole: true, found: true })
-  expect(found.scrolled, 'the measure scrolled only the foot: not the sheet, its body or the page').toEqual(NOT_SCROLLED)
-  const sentence = await sentenceFrame(page)
-  expect(sentence, 'the sentence is reached with the answers, above them').toMatchObject({
+  expect(found.close, "Close is reached by the sheet's scroll, whole, and found at its centre").toMatchObject({
     whole: true,
-    found: true,
-    above: true,
+    found: true
+  })
+  expect(found.scrolled, 'the measure scrolled only the sheet: not its body or the page').toEqual(NOT_SCROLLED)
+  // The sheet at its end: the answers are in view, and the sentence, whole, stands above them.
+  await scrollSheet(page, 'end')
+  const sentence = await sentenceFrame(page)
+  expect(sentence.inView, 'the sheet at its end shows an answer').toBeGreaterThan(0)
+  expect(sentence, 'the sentence is reached with the answers, above them').toMatchObject({
+    bad: [],
     scrolled: NOT_SCROLLED
   })
   await page.screenshot({ path: screenshotPath(`needs-you-sentence-320x568-312-${info.project.name}`) })
@@ -512,15 +470,16 @@ test('answers that come back with Try again take no press at once, and one that 
 })
 
 /**
- * Each line of what the agent sent: whether its box comes inside the body's visible box once the
- * body's scroll has reached it, and whether a finger at the line finds the request's own words.
+ * Each line of what the agent sent: whether its rectangle comes inside the room that a person sees once the
+ * sheet's scroll has reached it, and whether a finger at the line finds the request's own words.
  */
 const sentLines = (page: Page) =>
   page.evaluate(() => {
-    const body = document.querySelector<HTMLElement>('.sheet .dialog-body')
+    const { seen } = window as unknown as { seen: SeenRoom }
+    const sheet = document.querySelector<HTMLElement>('.sheet')
     const sent = document.querySelector<HTMLElement>('[data-testid="approval-sent"]')
     const source = document.querySelector<HTMLElement>('[data-testid="approval-source"]')
-    if (body === null || sent === null || source === null) throw new Error('what the agent sent is not drawn')
+    if (sheet === null || sent === null || source === null) throw new Error('what the agent sent is not drawn')
     const style = getComputedStyle(sent)
     const range = document.createRange()
     range.selectNodeContents(source)
@@ -537,21 +496,20 @@ const sentLines = (page: Page) =>
     }
     for (let index = 0; index < lines.length; index += 1) {
       // The scroll that reaches the line: the line's own place now, then its place after the scroll.
-      const view = body.getBoundingClientRect()
+      const view = seen.room(sent)
       const drawn = linesNow()[index]
       if (drawn === undefined) {
         failures.push(`line ${String(index + 1)} is not drawn`)
         continue
       }
-      // The line is brought to the middle of the view, so that an engine that rounds the scroll to whole
-      // points still leaves it inside (the body's own end holds it where it cannot go further).
+      // The line is brought to the middle of the room, so that an engine that rounds the scroll to whole
+      // points still leaves it inside (the sheet's own end holds it where it cannot go further).
       if (drawn.bottom > view.bottom || drawn.top < view.top) {
-        body.scrollTop += (drawn.top + drawn.bottom) / 2 - (view.top + view.bottom) / 2
+        sheet.scrollTop += (drawn.top + drawn.bottom) / 2 - (view.top + view.bottom) / 2
       }
-      const view2 = body.getBoundingClientRect()
       const moved = linesNow()[index]
-      if (moved === undefined || moved.top < view2.top - 0.5 || moved.bottom > view2.bottom + 0.5) {
-        failures.push(`line ${String(index + 1)} does not come inside the body's visible box`)
+      if (moved === undefined || !seen.inside(moved, sent)) {
+        failures.push(`line ${String(index + 1)} does not come inside the room that a person sees`)
         continue
       }
       const found = document.elementFromPoint(moved.left + moved.width / 2, moved.top + moved.height / 2)
@@ -564,7 +522,7 @@ for (const where of [
   { width: 390, height: 844, scale: 1 },
   { width: 320, height: 568, scale: LARGEST }
 ]) {
-  test(`every line of what the agent sent comes inside the body's visible box by its scroll, ${String(where.width)} by ${String(where.height)} at text ${String(Math.round(where.scale * 100))}%`, async ({
+  test(`every line of what the agent sent comes inside the room that a person sees by the sheet's scroll,${String(where.width)} by ${String(where.height)} at text ${String(Math.round(where.scale * 100))}%`, async ({
     page
   }) => {
     await withSystemTextScale(page, where.scale)

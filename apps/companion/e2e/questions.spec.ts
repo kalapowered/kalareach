@@ -12,6 +12,7 @@ import { expect, test, type Page } from '@playwright/test'
 
 import { PRESENTATION_DEADLINE } from './bounds'
 import { overrunning, stopWrapping } from './layout'
+import { defineSeenRoom, type SeenRoom } from './seen-room'
 
 /** The largest accessibility size's body text, 53 points, against 17 at the default setting. */
 const LARGEST = 53 / 17
@@ -101,6 +102,7 @@ for (const surface of ['ios', 'android'] as const) {
     }) => {
       await withSystemTextScale(page, LARGEST)
       await openQuestion(page, surface)
+      await defineSeenRoom(page)
 
       const across = await page.evaluate(() => ({
         page: document.documentElement.scrollWidth,
@@ -108,23 +110,37 @@ for (const surface of ['ios', 'android'] as const) {
       }))
       expect(across.page, 'the page is no wider than the screen').toBeLessThanOrEqual(across.screen)
 
-      // The sheet that holds the question clips what lies outside it, and a focus or a trial press
-      // scrolls it to reach that, which a finger cannot do. So the sheet holds everything in it
-      // across its width and down its height, and its body, the part that scrolls, is left room.
+      // The sheet that holds the question is one scroll that a finger has, down its height; no finger
+      // scrolls it sideways, so it holds everything in it across its width. It shows the question's
+      // first line by that scroll, whole in the room that a person sees.
       const sheetBox = () =>
         page.locator('.sheet').evaluate((element) => ({
           wide: element.scrollWidth,
           across: element.clientWidth,
-          tall: element.scrollHeight,
-          high: element.clientHeight,
-          left: element.scrollLeft,
-          top: element.scrollTop,
-          body: element.querySelector<HTMLElement>('.dialog-body')?.clientHeight ?? 0
+          left: element.scrollLeft
         }))
       const sheet = await sheetBox()
       expect(sheet.wide, 'the sheet holds everything in it across its width').toBeLessThanOrEqual(sheet.across + 1)
-      expect(sheet.tall, 'the sheet holds everything in it down its height').toBeLessThanOrEqual(sheet.high + 1)
-      expect(sheet.body, 'the sheet shows at least two fingers of its body').toBeGreaterThanOrEqual(2 * finger)
+      const reached = await page.evaluate(() => {
+        const { seen } = window as unknown as { seen: SeenRoom }
+        const text = document.querySelector<HTMLElement>('[data-testid="question-text"]')
+        const scroller = document.querySelector<HTMLElement>('.sheet')
+        if (text === null || scroller === null) throw new Error('the question is not drawn')
+        scroller.scrollTop = 0
+        const range = document.createRange()
+        range.selectNodeContents(text)
+        const first = range.getClientRects()[0]
+        if (first === undefined) throw new Error('the question has no line')
+        const view = seen.room(text)
+        if (first.top < view.top - 1 || first.bottom > view.bottom + 1) {
+          scroller.scrollTop += (first.top + first.bottom) / 2 - (view.top + view.bottom) / 2
+        }
+        const range2 = document.createRange()
+        range2.selectNodeContents(text)
+        const line = range2.getClientRects()[0]
+        return line !== undefined && seen.inside(line, text)
+      })
+      expect(reached, "the question's first line is reached by the sheet's scroll, whole in the room that a person sees").toBe(true)
       expect(await overrunning(page, '.dialog-header'), 'lines of the sheet header that run past it').toEqual([])
       expect(await overrunning(page, '.dialog-footer'), 'lines of the sheet footer that run past it').toEqual([])
 
@@ -157,19 +173,10 @@ for (const surface of ['ios', 'android'] as const) {
         await controls.nth(index).click({ trial: true, timeout: PRESENTATION_DEADLINE })
       }
 
-      // No press needed the sheet to be scrolled: a finger could not have done it.
+      // No press needed the sheet to be scrolled sideways: a finger could not have done it. (Down its
+      // height the sheet is the one scroll that a finger has, so a press may bring a control into view.)
       const afterwards = await sheetBox()
       expect(afterwards.left, 'the sheet was not scrolled sideways to reach a control').toBe(0)
-      expect(afterwards.top, 'the sheet was not scrolled down to reach a control').toBe(0)
-
-      // The control for the sheet's height: a header whose type grows without bound, as it did,
-      // leaves the body no room, or lies below the sheet's own bottom.
-      await page.addStyleTag({ content: '.dialog-header h2, .dialog-header p { font-size: 1.1875rem !important }' })
-      const unbound = await sheetBox()
-      expect(
-        unbound.tall > unbound.high + 1 || unbound.body < 2 * finger,
-        'the measure sees a header that takes the sheet'
-      ).toBe(true)
 
       // The controls: with the text kept from wrapping, the same measure sees it run out of its box.
       await stopWrapping(page, ['[data-testid="question"]', '.dialog-header', '.nu-foot-pair'])
