@@ -50,7 +50,7 @@ describe('pairing with a host', () => {
   // with its case exactly as typed.
   it('starts at the code field, focused, and takes a code exactly as typed', async () => {
     start()
-    expect(await screen.findByRole('heading', { name: 'Pair with a host' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Pair another computer' })).toBeInTheDocument()
     const field = screen.getByLabelText('Pairing code')
     await waitFor(() => {
       expect(document.activeElement).toBe(field)
@@ -99,7 +99,7 @@ describe('pairing with a host', () => {
       authority: 'view sessions',
       grant_expires_at_ms: null
     })
-    const heading = await screen.findByRole('heading', { name: 'Verification value' })
+    const heading = await screen.findByRole('heading', { name: 'Type this value on your computer' })
     await waitFor(() => {
       expect(document.activeElement).toBe(heading)
     })
@@ -141,7 +141,7 @@ describe('pairing with a host', () => {
         'Stopped. Your computer keeps the request until it expires or its owner declines it.'
       )
     ).toBeInTheDocument()
-    expect(await screen.findByRole('heading', { name: 'Pair with a host' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Pair another computer' })).toBeInTheDocument()
   })
 
   it('says what this computer became once paired', async () => {
@@ -423,7 +423,7 @@ describe('pairing with a host', () => {
       await screen.findByText('The code was taken from the clipboard and cleared from it.')
     ).toBeInTheDocument()
     await userEvent.keyboard('{Escape}')
-    expect(await screen.findByRole('heading', { name: 'Pair with a host' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Pair another computer' })).toBeInTheDocument()
   })
 
   it('says when the clipboard holds no invitation', async () => {
@@ -450,7 +450,7 @@ describe('pairing with a host', () => {
       controls.setPairing({ sources: { camera: true, photo: true } })
     })
     expect(await screen.findByTestId('scan-code')).toHaveTextContent('Scan code')
-    expect(screen.getByText(/Scan the QR code your host shows/)).toBeInTheDocument()
+    expect(screen.getByText(/On your computer, run/)).toBeInTheDocument()
   })
 
   it('takes an invitation in from the camera and from a picture, and names none of what it holds', async () => {
@@ -623,7 +623,7 @@ describe('pairing with a host', () => {
     })
     const list = await screen.findByTestId('paired-hosts')
     expect(list.textContent).toContain('Owner')
-    expect(list.textContent).toContain('In contact')
+    expect(list.textContent).not.toContain('In contact')
     expect(list.textContent).toContain('Can view sessions')
   })
 
@@ -648,7 +648,7 @@ describe('pairing with a host', () => {
       })
     })
     const list = await screen.findByTestId('paired-hosts')
-    expect(list.textContent).toContain('In contact')
+    expect(list.textContent).not.toContain('In contact')
     expect(screen.getByTestId('host-refusal')).toHaveTextContent(/sign in to your account again/)
   })
 
@@ -666,8 +666,8 @@ describe('pairing with a host', () => {
     const list = await screen.findByTestId('paired-hosts')
     const marks = within(list).getAllByTestId('host-mark')
     expect(marks.map((each) => each.textContent)).toEqual([
-      'Mark 3fa9-1c07-b2e4-77ab',
-      'Mark 77bc-db3b-2424-b1f2'
+      'Fingerprint 3fa9-1c07-b2e4-77ab',
+      'Fingerprint 77bc-db3b-2424-b1f2'
     ])
     // The mark is four groups, so that a narrow line breaks between them and never inside one.
     for (const each of marks) {
@@ -726,7 +726,7 @@ describe('pairing with a host', () => {
   // The computer's pairing screen names the built-in service and offers to change it, as it always did.
   it('names the built-in service and offers to change it on a computer', async () => {
     start()
-    await screen.findByRole('heading', { name: 'Pair with a host' })
+    await screen.findByRole('heading', { name: 'Pair another computer' })
     expect(screen.queryByTestId('pairing-service')?.textContent).toBe('reach.kala.to')
     expect(screen.queryByTestId('change-service')).not.toBeNull()
   })

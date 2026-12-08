@@ -138,7 +138,7 @@ describe('the notifications of a paired host', () => {
     const person = userEvent.setup()
     const { controls } = start()
     const row = await openHosts()
-    expect(within(row).queryByRole('switch', { name: 'Previews' })).toBeNull()
+    expect(within(row).queryByRole('switch', { name: 'Show previews' })).toBeNull()
     act(() => {
       controls.setPush({
         available: true,
@@ -147,18 +147,18 @@ describe('the notifications of a paired host', () => {
         ]
       })
     })
-    const choice = await within(row).findByRole('switch', { name: 'Previews' })
+    const choice = await within(row).findByRole('switch', { name: 'Show previews' })
     expect(choice).toHaveAttribute('aria-checked', 'true')
     // The help beside the switch is its description.
     expect(choice).toHaveAccessibleDescription(/\S/)
     await person.click(choice)
     expect(controls.pushPreviewChoices).toEqual([{ reference: 'studio-reference', on: false }])
     // The choice reads as made at once; the host is told next, and the switch waits meanwhile.
-    expect(within(row).getByRole('switch', { name: 'Previews' })).toHaveAttribute(
+    expect(within(row).getByRole('switch', { name: 'Show previews' })).toHaveAttribute(
       'aria-checked',
       'false'
     )
-    expect(within(row).getByRole('switch', { name: 'Previews' })).toHaveAttribute(
+    expect(within(row).getByRole('switch', { name: 'Show previews' })).toHaveAttribute(
       'aria-disabled',
       'true'
     )
@@ -183,10 +183,10 @@ describe('the notifications of a paired host', () => {
     act(() => {
       controls.setPush(on)
     })
-    const choice = await within(row).findByRole('switch', { name: 'Previews' })
+    const choice = await within(row).findByRole('switch', { name: 'Show previews' })
     // Previews are turned off, and the answer to that is on its way.
     await person.click(choice)
-    expect(within(row).getByRole('switch', { name: 'Previews' })).toHaveAttribute('aria-checked', 'false')
+    expect(within(row).getByRole('switch', { name: 'Show previews' })).toHaveAttribute('aria-checked', 'false')
     // Native code reads a later view before the answer arrives: previews are on again.
     act(() => {
       controls.setPush(on)
@@ -197,9 +197,9 @@ describe('the notifications of a paired host', () => {
     // The older answer says Off. The page keeps what was read after it, and the switch, which showed
     // the choice until the answer came, now shows that.
     await waitFor(() => {
-      expect(within(row).getByRole('switch', { name: 'Previews' })).toHaveAttribute('aria-checked', 'true')
+      expect(within(row).getByRole('switch', { name: 'Show previews' })).toHaveAttribute('aria-checked', 'true')
     })
-    expect(within(row).getByRole('switch', { name: 'Previews' })).not.toHaveAttribute('aria-disabled')
+    expect(within(row).getByRole('switch', { name: 'Show previews' })).not.toHaveAttribute('aria-disabled')
   })
 
   it('keeps the recorded choice where a step stopped, and offers it for change', async () => {
@@ -219,7 +219,7 @@ describe('the notifications of a paired host', () => {
         ]
       })
     })
-    const choice = await within(row).findByRole('switch', { name: 'Previews' })
+    const choice = await within(row).findByRole('switch', { name: 'Show previews' })
     expect(choice).toHaveAttribute('aria-checked', 'false')
     expect(choice).not.toHaveAttribute('aria-disabled')
   })
@@ -250,7 +250,7 @@ describe('the notifications of a paired host', () => {
     expect(words.parentElement).toHaveAttribute('role', 'status')
     expect(within(row).getByRole('button', { name: 'Try again' })).toBeInTheDocument()
     expect(controls.settingsOpened.count).toBe(0)
-    await person.click(within(row).getByRole('button', { name: 'Open settings' }))
+    await person.click(within(row).getByRole('button', { name: 'Open Settings' }))
     expect(controls.settingsOpened.count).toBe(1)
   })
 
@@ -273,7 +273,7 @@ describe('the notifications of a paired host', () => {
     })
     await within(row).findByText('The host did not answer. Try again when it is reachable.')
     expect(within(row).getByRole('button', { name: 'Try again' })).toBeInTheDocument()
-    expect(within(row).queryByRole('button', { name: 'Open settings' })).toBeNull()
+    expect(within(row).queryByRole('button', { name: 'Open Settings' })).toBeNull()
   })
 
   // A registration the host may or may not have taken is told as that, with the earlier result in
@@ -302,7 +302,7 @@ describe('the notifications of a paired host', () => {
     expect(await within(row).findByText(/may or may not have taken this phone/)).toBeInTheDocument()
     expect(within(row).queryByRole('button', { name: 'Try again' })).toBeNull()
 
-    await person.click(within(row).getByRole('button', { name: 'Register again' }))
+    await person.click(within(row).getByRole('button', { name: 'Turn on notifications again' }))
 
     await waitFor(() => {
       expect(controls.pushEnabledAfter).toEqual(['6f1c2a40-8a1e-4b6d-9d57-0c4f3a6e1b11'])
@@ -328,7 +328,7 @@ describe('the notifications of a paired host', () => {
       })
     })
     await within(row).findByText(/it refused/)
-    expect(within(row).queryByRole('button', { name: 'Register again' })).toBeNull()
+    expect(within(row).queryByRole('button', { name: 'Turn on notifications again' })).toBeNull()
 
     await person.click(within(row).getByRole('button', { name: 'Try again' }))
 

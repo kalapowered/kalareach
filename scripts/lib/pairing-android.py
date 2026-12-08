@@ -403,7 +403,7 @@ def scan(
                 if left() <= 0:
                     break
                 phone.wait(
-                    lambda each: each == "Pair with a host",
+                    lambda each: each == "Pair another computer",
                     "the pairing screen after the wrong code was put away",
                     step_time(60),
                 )
@@ -455,7 +455,7 @@ def scanner_fits_the_largest_text(phone: Phone, port: str) -> None:
         phone.run("shell", "am", "start", "-n", f"{APP}/.MainActivity")
         phone.wait(lambda each: each == "Hosts", "the shell's Hosts tab", 90)
         phone.press("Hosts")
-        phone.wait(lambda each: each == "Pair with a host", "the pairing screen")
+        phone.wait(lambda each: each == "Pair another computer", "the pairing screen")
 
     phone.run("shell", "settings", "put", "system", "font_scale", "2.0")
     try:
@@ -489,7 +489,7 @@ def scanner_fits_the_largest_text(phone: Phone, port: str) -> None:
         if overlap(found["Cancel"], found[hint_words]):
             phone.give_up("the hint runs under Cancel at the largest text size")
         phone.press("Cancel")
-        phone.wait(lambda each: each == "Pair with a host", "the pairing screen after the scanner closed")
+        phone.wait(lambda each: each == "Pair another computer", "the pairing screen after the scanner closed")
     finally:
         phone.run("shell", "settings", "put", "system", "font_scale", "1.0")
     say("the scanner fits the largest text size")
@@ -930,7 +930,7 @@ def a_host_that_refuses(phone: Phone, directory: Path, port: str) -> None:
     phone.run("shell", "pm", "clear-permission-flags", APP, camera, "user-fixed", "user-set")
     phone.run("shell", "pm", "grant", APP, camera)
     start_on(phone, "Hosts")
-    phone.wait(lambda each: each == "Pair with a host", "the pairing screen")
+    phone.wait(lambda each: each == "Pair another computer", "the pairing screen")
     touch(directory, "go-second")
     opener = "Scan code"
     stale = lambda each: owner_card(each) or each == "Use another pairing service?"
@@ -939,16 +939,16 @@ def a_host_that_refuses(phone: Phone, directory: Path, port: str) -> None:
         phone.shot("second-scanned-summary")
         phone.press("Pair")
         outcome = phone.wait(
-            lambda each: each == "Verification value" or each.startswith("The invitation did not work"),
+            lambda each: each == "Type this value on your computer" or each.startswith("The invitation did not work"),
             "the value or a refusal",
             90,
         )
-        if outcome["label"] == "Verification value":
+        if outcome["label"] == "Type this value on your computer":
             break
         opener = "Scan again"
     # Three scans that each ended in a refusal leave the screen on the refusal: it is named here, with
     # the screen, and not found out by the host's file that never comes.
-    phone.wait(lambda each: each == "Verification value", "the second host's value", 90)
+    phone.wait(lambda each: each == "Type this value on your computer", "the second host's value", 90)
     wait_for_file(directory, "second-value.txt")
     host = read(directory, "second-value.txt").replace(" ", "")
     spelled = ", ".join(" ".join(group) for group in (host[:4], host[4:]))
@@ -957,9 +957,9 @@ def a_host_that_refuses(phone: Phone, directory: Path, port: str) -> None:
     phone.wait(lambda each: each.startswith("Paired with"), "the paired screen of the second host", 120)
     wait_for_file(directory, "done-second")
     phone.press("Done")
-    phone.wait(lambda each: each == "Pair with a host", "the pairing screen after the second host")
+    phone.wait(lambda each: each == "Pair another computer", "the pairing screen after the second host")
     # The host the phone uses stays the first: a phone that already reaches a host keeps it.
-    phone.wait(lambda each: each == "Use this host", "the second host listed to be used", 60)
+    phone.wait(lambda each: each == "Use this computer", "the second host listed to be used", 60)
     phone.wait(lambda each: each == "In use", "the first host still in use", 60)
     phone.shot("tab-hosts-two-hosts")
     say("the second host is paired by the same scan and listed beside the first, which stays in use")
@@ -1086,14 +1086,14 @@ def drive(adb: str, serial: str, directory: Path, shots: Path, port: str) -> Non
     phone.run("shell", "am", "start", "-n", f"{APP}/.MainActivity")
     phone.wait(lambda each: each == "Hosts", "the shell's Hosts tab", 90)
     phone.press("Hosts")
-    phone.wait(lambda each: each == "Pair with a host", "the pairing screen")
+    phone.wait(lambda each: each == "Pair another computer", "the pairing screen")
     scanner_fits_the_largest_text(phone, port)
     # The application was started again with the normal size, so the screen is looked for again.
     phone.run("shell", "am", "force-stop", APP)
     phone.run("shell", "am", "start", "-n", f"{APP}/.MainActivity")
     phone.wait(lambda each: each == "Hosts", "the shell's Hosts tab", 90)
     phone.press("Hosts")
-    phone.wait(lambda each: each == "Pair with a host", "the pairing screen")
+    phone.wait(lambda each: each == "Pair another computer", "the pairing screen")
 
     # A QR code whose secret has one bit changed opens nothing.
     touch(directory, "go-control")
@@ -1119,7 +1119,7 @@ def drive(adb: str, serial: str, directory: Path, shots: Path, port: str) -> Non
         phone.give_up("a screenshot shows what the scanner's camera sees")
     say("the scanner is kept out of screenshots")
     phone.press("Cancel")
-    phone.wait(lambda each: each == "Pair with a host", "the pairing screen after the scanner closed")
+    phone.wait(lambda each: each == "Pair another computer", "the pairing screen after the scanner closed")
     say("the scanner closes on Cancel")
 
     # The host's invitation: the phone shows the value the host shows, and is paired once approved.
@@ -1130,16 +1130,16 @@ def drive(adb: str, serial: str, directory: Path, shots: Path, port: str) -> Non
         phone.shot("scanned-summary")
         phone.press("Pair")
         outcome = phone.wait(
-            lambda each: each == "Verification value" or each.startswith("The invitation did not work"),
+            lambda each: each == "Type this value on your computer" or each.startswith("The invitation did not work"),
             "the value or a refusal",
             90,
         )
-        if outcome["label"] == "Verification value":
+        if outcome["label"] == "Type this value on your computer":
             break
         # The scanner read the picture of the changed secret that was on the wall before this one,
         # which the host refuses: a person scans again.
         opener = "Scan again"
-    phone.wait(lambda each: each == "Verification value", "the value", 90)
+    phone.wait(lambda each: each == "Type this value on your computer", "the value", 90)
     wait_for_file(directory, "host-value.txt")
     host = read(directory, "host-value.txt").replace(" ", "")
     spelled = ", ".join(" ".join(group) for group in (host[:4], host[4:]))
@@ -1156,7 +1156,7 @@ def drive(adb: str, serial: str, directory: Path, shots: Path, port: str) -> Non
     touch(directory, "go-code")
     wait_for_file(directory, "code.png.added")
     phone.press("Done")
-    phone.wait(lambda each: each == "Pair with a host", "the pairing screen")
+    phone.wait(lambda each: each == "Pair another computer", "the pairing screen")
     asks = lambda each: each == "Use another pairing service?"
     scan(phone, directory, "code", port, asks, "the alert naming the other service", stale=any_card)
     # The alert names the service the code names: the host's other service, on the port the host says.
@@ -1166,7 +1166,7 @@ def drive(adb: str, serial: str, directory: Path, shots: Path, port: str) -> Non
         phone.give_up(f"the alert does not name {service}")
     phone.shot("origin-alert")
     phone.press("Cancel")
-    phone.wait(lambda each: each == "Pair with a host", "the pairing screen after Cancel")
+    phone.wait(lambda each: each == "Pair another computer", "the pairing screen after Cancel")
     if read(directory, "connections.txt") != "0":
         raise SystemExit("a service was contacted before the person agreed")
     say("cancelled: no connection")
@@ -1204,7 +1204,7 @@ def issuer(adb: str, serial: str, directory: Path, shots: Path, port: str) -> No
     phone.run("shell", "am", "start", "-n", f"{APP}/.MainActivity")
     phone.wait(lambda each: each == "Hosts", "the shell's Hosts tab", 90)
     phone.press("Hosts")
-    phone.wait(lambda each: each == "Pair with a host", "the pairing screen")
+    phone.wait(lambda each: each == "Pair another computer", "the pairing screen")
     # The wall starts with the fixture's invitation, which is no owner's: a scanner that reads it first is put away and opened again.
     scan(phone, directory, "direct", port, owner_card, "the scanned invitation", stale=another_card)
     phone.shot("scanned-summary")
@@ -1454,23 +1454,23 @@ def pair_by_scan(phone: Phone,directory: Path, picture: str, port: str, shot: st
         phone.shot(f"{shot}-scanned-summary")
         phone.press("Pair")
         outcome = phone.wait(
-            lambda each: each == "Verification value"
+            lambda each: each == "Type this value on your computer"
             or each.startswith("The code did not work")
             or each == "Pairing did not finish",
             "the value or a refusal",
             90,
         )
-        if outcome["label"] == "Verification value":
+        if outcome["label"] == "Type this value on your computer":
             break
         if outcome["label"] == "Pairing did not finish":
             # The camera still saw the picture of the host paired before: the phone says it is paired
             # with that host already, and a person closes that and scans again.
             phone.press("Close")
-            phone.wait(lambda each: each == "Pair with a host", "the pairing screen after the stale picture")
+            phone.wait(lambda each: each == "Pair another computer", "the pairing screen after the stale picture")
             opener = "Scan code"
         else:
             opener = "Scan again"
-    phone.wait(lambda each: each == "Verification value", "the value", 90)
+    phone.wait(lambda each: each == "Type this value on your computer", "the value", 90)
     wait_for_file(directory, value_file)
     host = read(directory, value_file).replace(" ", "")
     spelled = ", ".join(" ".join(group) for group in (host[:4], host[4:]))
@@ -1485,25 +1485,25 @@ def sessions(adb: str, serial: str, directory: Path, shots: Path, port: str) -> 
     phone.run("shell", "am", "start", "-n", f"{APP}/.MainActivity")
     phone.wait(lambda each: each == "Hosts", "the shell's Hosts tab", 90)
     phone.press("Hosts")
-    phone.wait(lambda each: each == "Pair with a host", "the pairing screen")
+    phone.wait(lambda each: each == "Pair another computer", "the pairing screen")
 
     # The phone is paired with the first host, and then with the second, as an owner device of each.
     touch(directory, "go-direct")
     pair_by_scan(phone, directory, "direct", port, "first", ("host-value.txt", "approve"), "Scan code")
     wait_for_file(directory, "done-direct")
     phone.press("Done")
-    phone.wait(lambda each: each == "Pair with a host", "the pairing screen after the first host")
+    phone.wait(lambda each: each == "Pair another computer", "the pairing screen after the first host")
     touch(directory, "go-second")
     pair_by_scan(phone, directory, "second", port, "second", ("second-value.txt", "second-approve"), "Scan code")
     wait_for_file(directory, "done-second")
     phone.press("Done")
-    phone.wait(lambda each: each == "Pair with a host", "the pairing screen after the second host")
+    phone.wait(lambda each: each == "Pair another computer", "the pairing screen after the second host")
     first = read(directory, "first-environment.txt")[:8]
     second = read(directory, "second-environment.txt")[:8]
     for environment in (first, second):
         if re.fullmatch(r"[0-9a-f]{8}", environment) is None:
             raise SystemExit(f"a host named no environment: {environment!r}")
-    phone.wait(lambda each: each == "Use this host", "the second host listed to be used", 60)
+    phone.wait(lambda each: each == "Use this computer", "the second host listed to be used", 60)
     if host_in_use(phone) != first:
         phone.give_up(f"the host in use is not the first ({first}): {host_in_use(phone)}")
     phone.shot("hosts-two-hosts")
@@ -1563,8 +1563,8 @@ def sessions(adb: str, serial: str, directory: Path, shots: Path, port: str) -> 
 
     # The second host is chosen, and its session is listed in place of the first host's.
     open_tab(phone, "Hosts")
-    phone.wait(lambda each: each == "Use this host", "the second host listed to be used", 60)
-    press_clear_of_the_bar(phone, "Use this host")
+    phone.wait(lambda each: each == "Use this computer", "the second host listed to be used", 60)
+    press_clear_of_the_bar(phone, "Use this computer")
     phone.wait_screen(lambda nodes: host_in_use(phone) == second, "the second host to be in use", 60)
     phone.shot("hosts-second-in-use")
     ask_about(directory, "chosen", "2")
@@ -1592,8 +1592,8 @@ def sessions(adb: str, serial: str, directory: Path, shots: Path, port: str) -> 
 
     # The first host is chosen again: its two sessions return, and choosing sent nothing.
     open_tab(phone, "Hosts")
-    phone.wait(lambda each: each == "Use this host", "the first host listed to be used", 60)
-    press_clear_of_the_bar(phone, "Use this host")
+    phone.wait(lambda each: each == "Use this computer", "the first host listed to be used", 60)
+    press_clear_of_the_bar(phone, "Use this computer")
     phone.wait_screen(lambda nodes: host_in_use(phone) == first, "the first host to be in use", 60)
     phone.shot("hosts-first-in-use-again")
     ask_about(directory, "chosen", "1")
@@ -1913,12 +1913,12 @@ def files(adb: str, serial: str, directory: Path, shots: Path, port: str) -> Non
     phone.run("shell", "am", "start", "-n", f"{APP}/.MainActivity")
     phone.wait(lambda each: each == "Hosts", "the shell's Hosts tab", 90)
     phone.press("Hosts")
-    phone.wait(lambda each: each == "Pair with a host", "the pairing screen")
+    phone.wait(lambda each: each == "Pair another computer", "the pairing screen")
     touch(directory, "go-direct")
     pair_by_scan(phone, directory, "direct", port, "first", ("host-value.txt", "approve"), "Scan code")
     wait_for_file(directory, "done-direct")
     phone.press("Done")
-    phone.wait(lambda each: each == "Pair with a host", "the pairing screen after the host")
+    phone.wait(lambda each: each == "Pair another computer", "the pairing screen after the host")
     say("the phone is paired with the first host as an owner device")
 
     start_on(phone, "Sessions")
@@ -2164,12 +2164,12 @@ def reconnect_steps(phone: Phone, directory: Path, port: str) -> None:
     phone.run("shell", "am", "start", "-n", f"{APP}/.MainActivity")
     phone.wait(lambda each: each == "Hosts", "the shell's Hosts tab", 90)
     phone.press("Hosts")
-    phone.wait(lambda each: each == "Pair with a host", "the pairing screen")
+    phone.wait(lambda each: each == "Pair another computer", "the pairing screen")
     touch(directory, "go-direct")
     pair_by_scan(phone, directory, "direct", port, "first", ("host-value.txt", "approve"), "Scan code")
     wait_for_file(directory, "done-direct")
     phone.press("Done")
-    phone.wait(lambda each: each == "Pair with a host", "the pairing screen after the host")
+    phone.wait(lambda each: each == "Pair another computer", "the pairing screen after the host")
 
     # The host's second session is sent a message, so that its agent's record shows what the first session's
     # agent was sent: nothing, until the draft is sent.
@@ -2751,7 +2751,7 @@ def start_pairing_screen(phone: Phone) -> None:
     phone.run("shell", "am", "start", "-n", f"{APP}/.MainActivity")
     phone.wait(lambda each: each == "Hosts", "the shell's Hosts tab", 90)
     phone.press("Hosts")
-    phone.wait(lambda each: each == "Pair with a host", "the pairing screen")
+    phone.wait(lambda each: each == "Pair another computer", "the pairing screen")
 
 
 def type_into_field(phone: Phone, text: str, replacing: int = 0, holding: str = "") -> None:

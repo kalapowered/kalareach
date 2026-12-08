@@ -67,7 +67,7 @@ describe('the Computers place of a phone', () => {
   it('offers the pairing entry, and shows a card for each computer this phone is paired with', async () => {
     const { controls } = start()
     await openTab('Computers')
-    expect(await screen.findByRole('heading', { name: 'Pair with a host' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Pair another computer' })).toBeInTheDocument()
     expect(screen.queryByTestId('computer-cards')).toBeNull()
 
     // A computer that pairs while the flow shows does not take the flow away.
@@ -82,7 +82,7 @@ describe('the Computers place of a phone', () => {
     expect(screen.getByTestId('host-mark')).toHaveTextContent('3fa9-1c07-b2e4-77ab')
 
     await userEvent.click(screen.getByTestId('pair-another'))
-    expect(await screen.findByRole('heading', { name: 'Pair with a host' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Pair another computer' })).toBeInTheDocument()
   })
 
   // The pairing screen of a phone speaks of this phone, offers the scanner and the
@@ -90,7 +90,7 @@ describe('the Computers place of a phone', () => {
   it('speaks of this phone and offers the scanner the device reports', async () => {
     const { controls } = start()
     await openTab('Computers')
-    await screen.findByRole('heading', { name: 'Pair with a host' })
+    await screen.findByRole('heading', { name: 'Pair another computer' })
     expect(screen.queryByTestId('scan-code')).toBeNull()
     act(() => {
       controls.setPairing({ sources: { camera: true, photo: true } })
@@ -118,7 +118,7 @@ describe('the Computers place of a phone', () => {
   it('keeps the screen on while the value shows and lets it sleep when it goes', async () => {
     const { controls } = start()
     await openTab('Computers')
-    await screen.findByRole('heading', { name: 'Pair with a host' })
+    await screen.findByRole('heading', { name: 'Pair another computer' })
     expect(controls.keptAwake.on).toBe(false)
     act(() => {
       controls.setPairing({
@@ -215,7 +215,7 @@ describe('forgetting a host on a phone', () => {
     await waitFor(() => {
       expect(screen.queryByTestId('computer-cards')).toBeNull()
     })
-    const heading = await screen.findByRole('heading', { name: 'Pair with a host' })
+    const heading = await screen.findByRole('heading', { name: 'Pair another computer' })
     expect(await screen.findByText(/studio is forgotten/)).toBeInTheDocument()
     // The last computer is gone: the focus goes to the heading of the flow that takes its place.
     await waitFor(() => {
@@ -241,7 +241,7 @@ describe('forgetting a host on a phone', () => {
     expect(none).toHaveTextContent('No computer in use')
     // The one way out of it leads to the place where a computer is chosen.
     await userEvent.click(within(none).getByRole('button', { name: 'Open Computers' }))
-    expect(await screen.findByRole('heading', { name: 'Pair with a host' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Pair another computer' })).toBeInTheDocument()
   })
 
   it('says why a host could not be forgotten, and leaves it listed', async () => {
@@ -559,7 +559,7 @@ describe('the service row of the pairing entry on a phone', () => {
     const { controls } = await openPairingEntry()
     await failAtTheService(controls)
     await userEvent.click(screen.getByTestId('change-service'))
-    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Pair with a host' }))
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Pair another computer' }))
   })
 
   it('keeps the row of a service that the person chose when the form closes', async () => {

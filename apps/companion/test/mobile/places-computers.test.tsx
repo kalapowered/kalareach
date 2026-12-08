@@ -429,7 +429,7 @@ describe('forgetting a computer from its card', () => {
       slow.resolve()
       await slow.promise
     })
-    const heading = await screen.findByRole('heading', { name: 'Pair with a host' })
+    const heading = await screen.findByRole('heading', { name: 'Pair another computer' })
     await waitFor(() => {
       expect(document.activeElement === heading).toBe(true)
     })

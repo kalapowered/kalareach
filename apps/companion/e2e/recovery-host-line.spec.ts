@@ -611,7 +611,7 @@ for (const largest of [false, true]) {
       await expect(page.locator('.m-shell')).toBeVisible()
       // With no computer paired the pairing flow is the place, and it stays the place when a
       // computer pairs while it shows: the row under test is the flow's own list.
-      await expect(page.getByRole('heading', { name: 'Pair with a host' })).toBeVisible()
+      await expect(page.getByRole('heading', { name: 'Pair another computer' })).toBeVisible()
       await page.evaluate(() => {
         window.krTestHost?.setPairing({
           hosts: [
@@ -640,8 +640,8 @@ for (const largest of [false, true]) {
       })
       const list = page.getByTestId('paired-hosts')
       await expect(list.getByTestId('host-mark')).toHaveText([
-        'Mark 3fa9-1c07-b2e4-77ab',
-        'Mark 77bc-db3b-2424-b1f2'
+        'Fingerprint 3fa9-1c07-b2e4-77ab',
+        'Fingerprint 77bc-db3b-2424-b1f2'
       ])
       expect(await overrunning(page, '[data-testid="paired-hosts"]')).toEqual([])
       await settled(page)
