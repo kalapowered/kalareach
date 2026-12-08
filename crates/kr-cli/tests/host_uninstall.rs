@@ -455,24 +455,46 @@ fn root_is_refused_before_anything_is_read() {
     assert!(refusal(false).is_none(), "a user is not");
 }
 
-/// the order of the refusal: where the account maps to root (a user namespace, with a process
-/// namespace of its own), the built `kr` refuses `host uninstall` with its sentence, and nothing is
-/// made under the case's tree before it does. It fails where the namespaces cannot be made, and
-/// never passes without a run.
+/// the order of the refusal: where the account is number 0 (a user namespace that `bwrap` makes,
+/// with a process namespace of its own), the built `kr` refuses `host uninstall` with its sentence,
+/// and nothing is made under the case's tree before it does. It fails where the namespaces cannot
+/// be made, and never passes without a run. The job runs its test program directly, since a
+/// namespace made inside another namespace form may be refused.
 #[cfg(target_os = "linux")]
 #[test]
-#[ignore = "needs a user and a process namespace this account may create (`unshare -r -p -f`), which some Linux distributions deny an unprivileged account by default; run it with --ignored --exact where one is allowed"]
+#[ignore = "needs `bwrap` and a user namespace that this account may create through it, which some Linux distributions deny an unprivileged account by default; run it with --ignored --exact where one is allowed"]
 fn root_is_refused_before_anything_is_made_where_the_account_maps_to_root() {
-    const UNSHARE: &str = "/usr/bin/unshare";
-    let given = Command::new(UNSHARE)
-        .args(["-r", "-p", "-f", "--mount-proc", "--", "true"])
+    const BWRAP: &str = "/usr/bin/bwrap";
+    // The account is number 0 in a user namespace, with a process namespace of its own, so that
+    // nothing the program could reach with a signal lies outside the case.
+    const NAMESPACE: [&str; 11] = [
+        "--unshare-user",
+        "--uid",
+        "0",
+        "--gid",
+        "0",
+        "--unshare-pid",
+        "--die-with-parent",
+        "--bind",
+        "/",
+        "/",
+        "--proc",
+    ];
+    const FILE_SYSTEM: [&str; 3] = ["/proc", "--dev", "/dev"];
+    let given = Command::new(BWRAP)
+        .args(NAMESPACE)
+        .args(FILE_SYSTEM)
+        .arg("/usr/bin/true")
         .output();
     assert!(
         given.as_ref().is_ok_and(|probe| probe.status.success()),
-        "this host does not give this account a user and process namespace, so this check cannot \
-         run here: {given:?}"
+        "this host does not give this account a user and process namespace through bwrap, so \
+         this check cannot run here: {given:?}"
     );
     let world = World::new();
+    // The case's own temporary folder is made now, so that making it is not a change that the
+    // listing below mistakes for the program's.
+    world.temporary();
     let listing = |root: &Path| {
         let mut names = std::collections::BTreeSet::new();
         let mut pending = vec![root.to_path_buf()];
@@ -488,20 +510,9 @@ fn root_is_refused_before_anything_is_made_where_the_account_maps_to_root() {
     };
     let before = listing(world.host.tree.root());
     let kr = World::loose_kr().display().to_string();
-    let refused = world.run(
-        Path::new(UNSHARE),
-        &[
-            "-r",
-            "-p",
-            "-f",
-            "--mount-proc",
-            "--",
-            &kr,
-            "host",
-            "uninstall",
-            "--yes",
-        ],
-    );
+    let mut arguments: Vec<&str> = NAMESPACE.into_iter().chain(FILE_SYSTEM).collect();
+    arguments.extend([kr.as_str(), "host", "uninstall", "--yes"]);
+    let refused = world.run(Path::new(BWRAP), &arguments);
     assert_eq!(
         listing(world.host.tree.root()),
         before,
@@ -602,6 +613,11 @@ fn another_environment_of_the_store_is_named_and_left_alone() {
     let world = World::new();
     let runtime = world.host.scratch("other-runtime");
     let state = world.host.scratch("other-state");
+    // A host's own roots are owner-only folders, which its program insists on.
+    for folder in [&runtime, &state] {
+        std::fs::set_permissions(folder, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .expect("an owner-only folder");
+    }
     let other = kr_ipc::paths::HostPaths::new(&runtime, &state).expect("the other roots");
     let other_id = other.open_environment_id().expect("an identity");
     let folders = other.environment(other_id);
@@ -639,8 +655,11 @@ fn a_record_that_names_a_target_outside_the_account_is_not_handed_to_its_remover
     let id = paths
         .open_environment_id()
         .expect("an environment identity");
+    paths
+        .environment(id)
+        .create_state_dir()
+        .expect("the state folder, owner-only as a host's own is");
     let state = paths.environment(id).state_dir().to_path_buf();
-    std::fs::create_dir_all(&state).expect("the state folder");
     let target = world
         .host
         .scratch("outside")
@@ -648,26 +667,22 @@ fn a_record_that_names_a_target_outside_the_account_is_not_handed_to_its_remover
     std::fs::write(&target, "not yours").expect("a file outside");
     let named = serde_json::to_string(&target.display().to_string()).expect("text");
     let login = state.join("desktop-host-login.json");
-    std::fs::write(
-        &login,
-        format!(
-            "{{\"version\":1,\"kind\":\"launch_agent\",\"label\":\"kr-desktop-host-x\",\"path\":{named},\"contents\":\"x\",\"pending\":null}}"
-        ),
-    )
-    .expect("the login item's record");
+    let login_record = format!(
+        "{{\"version\":1,\"kind\":\"launch_agent\",\"label\":\"kr-desktop-host-x\",\"path\":{named},\"contents\":\"x\",\"pending\":null}}"
+    );
+    kr_ipc::paths::write_owner_only_file(&login, login_record.as_bytes())
+        .expect("the login item's record, owner-only as a host's own is");
     let manager = if cfg!(target_os = "macos") {
         "launchd"
     } else {
         "systemd"
     };
     let service = state.join("controller-service.json");
-    std::fs::write(
-        &service,
-        format!(
-            "{{\"version\":1,\"manager\":\"{manager}\",\"label\":\"kr-controller-{id}\",\"domain\":null,\"path\":{named},\"contents\":\"x\"}}"
-        ),
-    )
-    .expect("the service definition's record");
+    let service_record = format!(
+        "{{\"version\":1,\"manager\":\"{manager}\",\"label\":\"kr-controller-{id}\",\"domain\":null,\"path\":{named},\"contents\":\"x\"}}"
+    );
+    kr_ipc::paths::write_owner_only_file(&service, service_record.as_bytes())
+        .expect("the service definition's record, owner-only as a host's own is");
     let refused = world.run(&World::loose_kr(), &["host", "uninstall", "--yes"]);
     assert!(!refused.status.success(), "{}", text(&refused));
     let said = text(&refused);
