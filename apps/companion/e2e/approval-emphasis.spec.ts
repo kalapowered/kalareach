@@ -207,11 +207,15 @@ const measure = (page: Page) =>
 
 type Measured = Awaited<ReturnType<typeof measure>>
 
-/** The refusal and the strong answer, from a measure of a request that the table names. */
+/**
+ * The refusal and the allowing answer (called `strong` for the look it has where the block fits), from a
+ * measure of a request that the table names: the pair's two answers by their place, whatever look each has.
+ */
 function pairOf(shown: Measured) {
-  const refuse = shown.answers.find((each) => each.mark === 'refuse')
-  const strong = shown.answers.find((each) => each.mark === 'strong')
-  if (refuse === undefined || strong === undefined) throw new Error('the foot draws no pair')
+  const pair = shown.answers.filter((each) => each.stands === 'pair')
+  const refuse = pair.at(0)
+  const strong = pair.at(1)
+  if (pair.length !== 2 || refuse === undefined || strong === undefined) throw new Error('the foot draws no pair')
   return { refuse, strong }
 }
 
