@@ -1079,15 +1079,21 @@ impl Store {
     /// Where this user's store is on this platform, where the platform says where a user's own
     /// data goes: `~/Library/Application Support/KalaReach/host` on macOS,
     /// `$XDG_DATA_HOME/kalareach/host` on Linux (`~/.local/share` when that is unset) and
-    /// `%LOCALAPPDATA%\KalaReach\host` on Windows.
+    /// `%LOCALAPPDATA%\KalaReach\host` on Windows. A variable that is empty or is not an absolute
+    /// path counts as not set.
     #[must_use]
     pub fn default_root() -> Option<PathBuf> {
-        let nonempty = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
+        Self::default_root_from(|name| std::env::var_os(name))
+    }
+
+    /// Where this user's store is, with the value of each variable given by `variable`: a variable
+    /// that is empty or not an absolute path counts as not set.
+    fn default_root_from(variable: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
+        let directory = |name: &str| crate::paths::absolute_path(variable(name));
         if cfg!(windows) {
-            return nonempty("LOCALAPPDATA")
-                .map(|base| PathBuf::from(base).join("KalaReach").join("host"));
+            return directory("LOCALAPPDATA").map(|base| base.join("KalaReach").join("host"));
         }
-        let home = nonempty("HOME").map(PathBuf::from);
+        let home = directory("HOME");
         if cfg!(target_os = "macos") {
             return home.map(|home| {
                 home.join("Library")
@@ -1096,8 +1102,7 @@ impl Store {
                     .join("host")
             });
         }
-        nonempty("XDG_DATA_HOME")
-            .map(PathBuf::from)
+        directory("XDG_DATA_HOME")
             .or_else(|| home.map(|home| home.join(".local").join("share")))
             .map(|data| data.join("kalareach").join("host"))
     }
@@ -2797,6 +2802,70 @@ mod tests {
     impl Drop for TempRoot {
         fn drop(&mut self) {
             let _ = remove_tree(&self.0);
+        }
+    }
+
+    /// A variable that is empty or is not an absolute path is one that is not set: the store is
+    /// where it is with the variable absent, and an absolute path gives its own place. Windows has
+    /// the one variable, macOS and Linux the home directory, and Linux also the data directory.
+    #[test]
+    fn a_store_root_variable_that_is_empty_or_relative_is_not_set() {
+        let store_in = |variables: &[(&str, &Path)]| {
+            Store::default_root_from(|name| {
+                variables
+                    .iter()
+                    .find(|(set, _)| *set == name)
+                    .map(|(_, value)| value.as_os_str().to_owned())
+            })
+        };
+        let given = Path::new(if cfg!(windows) {
+            r"C:\kr-given"
+        } else {
+            "/kr-given"
+        });
+        let data = given.join("data");
+        let no_directory = ["", "kalareach-test", "./x", ".."].map(Path::new);
+        if cfg!(windows) {
+            assert_eq!(store_in(&[]), None);
+            for value in no_directory {
+                assert_eq!(store_in(&[("LOCALAPPDATA", value)]), None, "{value:?}");
+            }
+            assert_eq!(
+                store_in(&[("LOCALAPPDATA", given)]),
+                Some(given.join("KalaReach").join("host"))
+            );
+            return;
+        }
+        let below_home = if cfg!(target_os = "macos") {
+            given
+                .join("Library")
+                .join("Application Support")
+                .join("KalaReach")
+                .join("host")
+        } else {
+            given
+                .join(".local")
+                .join("share")
+                .join("kalareach")
+                .join("host")
+        };
+        assert_eq!(store_in(&[]), None);
+        for value in no_directory {
+            assert_eq!(store_in(&[("HOME", value)]), None, "{value:?}");
+        }
+        assert_eq!(store_in(&[("HOME", given)]), Some(below_home.clone()));
+        if !cfg!(target_os = "macos") {
+            for value in no_directory {
+                assert_eq!(
+                    store_in(&[("HOME", given), ("XDG_DATA_HOME", value)]),
+                    Some(below_home.clone()),
+                    "{value:?}"
+                );
+            }
+            assert_eq!(
+                store_in(&[("HOME", given), ("XDG_DATA_HOME", &data)]),
+                Some(data.join("kalareach").join("host"))
+            );
         }
     }
 
