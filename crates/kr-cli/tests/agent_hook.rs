@@ -211,6 +211,77 @@ fn each_event_becomes_the_state_it_means() {
     }
 }
 
+/// The events that the installer hooks for an agent are the events that the command maps to a
+/// state. A hooked event that the command maps to nothing runs a hook for nothing, and an event that
+/// the command maps and no hook is installed for is a state the host never hears, unless the agent
+/// sends no such event: Codex sends no session end, so its row for one has no hook.
+#[test]
+fn the_events_the_installer_hooks_are_the_events_the_command_maps_to_a_state() {
+    use kr_cli::agent_hook::Effect;
+    use kr_controller::agent_tools::hooked_events;
+    use kr_protocol::skill::AgentTarget;
+
+    // The rows of the command's table with no hook, each with the agent that sends no such event.
+    const SENT_NOWHERE: [(SignalAgent, &str); 1] = [(SignalAgent::Codex, "SessionEnd")];
+
+    fn differences(agent: SignalAgent, hooked: &[&str], mapped: &[&str]) -> Vec<String> {
+        let mut found = Vec::new();
+        for name in hooked {
+            if !mapped.contains(name) {
+                found.push(format!("{agent:?} {name}: hooked, and mapped to no state"));
+            }
+        }
+        for name in mapped {
+            if !hooked.contains(name) && !SENT_NOWHERE.contains(&(agent, *name)) {
+                found.push(format!(
+                    "{agent:?} {name}: mapped to a state, and not hooked"
+                ));
+            }
+        }
+        found
+    }
+
+    for (target, agent) in [
+        (AgentTarget::ClaudeCode, SignalAgent::ClaudeCode),
+        (AgentTarget::Codex, SignalAgent::Codex),
+    ] {
+        let hooked = hooked_events(target);
+        let mapped: Vec<&str> = EVENTS
+            .iter()
+            .filter(|event| event.agent == agent && event.effect != Effect::Nothing)
+            .map(|event| event.name)
+            .collect();
+        assert!(
+            !hooked.is_empty() && !mapped.is_empty(),
+            "{agent:?}: both tables hold rows"
+        );
+        assert_eq!(
+            differences(agent, &hooked, &mapped),
+            Vec::<String>::new(),
+            "{agent:?}: the two tables differ"
+        );
+        // Each row that has no hook stands for a difference that is there.
+        for (sender, name) in SENT_NOWHERE.iter().filter(|(sender, _)| *sender == agent) {
+            assert!(
+                mapped.contains(name) && !hooked.contains(name),
+                "{sender:?} {name} is no difference any longer"
+            );
+        }
+    }
+    // A drift of either table is seen.
+    assert_eq!(
+        differences(
+            SignalAgent::ClaudeCode,
+            &["Stop", "MadeUpHooked"],
+            &["Stop", "MadeUpMapped"]
+        ),
+        [
+            "ClaudeCode MadeUpHooked: hooked, and mapped to no state",
+            "ClaudeCode MadeUpMapped: mapped to a state, and not hooked"
+        ]
+    );
+}
+
 /// Input that is not an event changes nothing, whatever it is.
 #[test]
 fn input_that_is_not_an_event_sends_nothing() {

@@ -84,6 +84,20 @@ const CODEX_EVENTS: &[(&str, u32)] = &[
     ("Interrupt", 5),
 ];
 
+/// The names of the events whose hook this host installs for `agent` at the user scope, in the
+/// order of its table, on every system. The cases that hold the table to the hook command's own
+/// table read it.
+#[cfg(feature = "testing")]
+#[must_use]
+pub fn hooked_events(agent: AgentTarget) -> Vec<&'static str> {
+    let table: &[(&str, u32)] = match agent {
+        AgentTarget::ClaudeCode => CLAUDE_CODE_EVENTS,
+        AgentTarget::Codex => CODEX_EVENTS,
+        _ => &[],
+    };
+    table.iter().map(|(name, _)| *name).collect()
+}
+
 /// What the person does after an installation wrote or changed Codex's hook elements: Codex runs a
 /// new or changed hook only after the person trusts it. It is a thing to do and not a gap of the
 /// installation: the trust is Codex's own record, and this host does not read it.

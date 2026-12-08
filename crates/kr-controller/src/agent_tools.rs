@@ -48,6 +48,10 @@ mod hooks;
 /// written. `kr skill install` and `kr setup` both say it.
 pub use hooks::CODEX_TRUST;
 
+/// The events hooked for an agent, for the cases that hold them to the hook command's table.
+#[cfg(feature = "testing")]
+pub use hooks::hooked_events;
+
 /// The skill instructions, compiled in.
 pub const SKILL_MD: &str = include_str!("../../../skills/kalareach-contact/SKILL.md");
 
