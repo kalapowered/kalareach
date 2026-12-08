@@ -4520,3 +4520,444 @@ async fn a_session_stays_served_after_its_agent_ends_as_far_as_a_callers_history
         "a caller whose history begins after every moment of service is not told of it"
     );
 }
+
+/// A notification that reports a completed item: the thread it belongs to, its identifier, the
+/// kind of item it is, and its text.
+fn item_completed(thread: &str, item: &str, kind: &str, text: &str) -> String {
+    format!(
+        r#"{{"method":"item/completed","params":{{"threadId":"{thread}","item":{{"id":"{item}","type":"{kind}","text":"{text}"}}}}}}"#
+    )
+}
+
+impl World {
+    /// The words the history holds, oldest first.
+    fn words(&self) -> Vec<String> {
+        self.history()
+            .into_iter()
+            .filter(|(kind, ..)| kind == "message")
+            .map(|(_, text, ..)| text)
+            .collect()
+    }
+
+    /// A world whose table routes the agent's words, with a conversation selected and a turn
+    /// running in it.
+    async fn in_a_turn() -> Self {
+        let mut world = Self::routing_words(1 << 20);
+        world.terminal_selects("thread-1").await;
+        world
+            .server_says(&turn_event("turn/started", "thread-1", "turn-1"))
+            .await;
+        world
+    }
+
+    /// How many frames of the route gave no line for `reason`.
+    fn no_line(&self, reason: kr_worker::broker::words::NoLine) -> u64 {
+        self.broker.words_given_no_line(reason)
+    }
+}
+
+/// The agent's message that the upstream completes is written as the agent's own words, under the
+/// turn and the revision it was read in, once; what streams before it writes nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_agents_message_the_upstream_completes_is_written_as_its_words() {
+    let world = World::in_a_turn().await;
+    let revision = world.revision();
+    // A delta is not a completed item, and a message that never completes writes nothing.
+    world
+        .server_says(
+            r#"{"method":"item/agentMessage/delta","params":{"threadId":"thread-1","itemId":"i-1","delta":"I rea"}}"#,
+        )
+        .await;
+    assert_eq!(world.words(), Vec::<String>::new());
+
+    world
+        .server_says(&item_completed(
+            "thread-1",
+            "i-1",
+            "agentMessage",
+            "I read the file.",
+        ))
+        .await;
+    assert_eq!(world.words(), vec!["I read the file.".to_owned()]);
+    let entry = world
+        .history()
+        .into_iter()
+        .find(|(kind, ..)| kind == "message")
+        .expect("an entry");
+    assert_eq!(entry.2, revision, "under the revision in force");
+    assert_eq!(
+        entry.3.as_deref(),
+        Some("turn-1"),
+        "under the turn that ran"
+    );
+    assert!(
+        world.broker.words_given_no_line_by_reason().is_empty(),
+        "nothing was refused: {:?}",
+        world.broker.words_given_no_line_by_reason()
+    );
+}
+
+/// Each frame of the route that is not the agent's message in the bound conversation gives no
+/// line, and leaves its fixed reason and a count: an item that is not the agent's, a missing or
+/// malformed place, an identifier too long, a thread that is not the bound one, a second
+/// completion of one identity.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_frame_that_is_not_the_agents_message_in_the_bound_conversation_gives_no_line() {
+    use kr_worker::broker::words::NoLine;
+    let world = World::in_a_turn().await;
+    let long = "x".repeat(257);
+    let frames: Vec<(String, NoLine)> = vec![
+        (
+            item_completed("thread-1", "i-user", "userMessage", "Please read it."),
+            NoLine::NotTheAgentsMessage,
+        ),
+        (
+            item_completed("thread-1", "i-out", "commandExecution", "total 0"),
+            NoLine::NotTheAgentsMessage,
+        ),
+        (
+            item_completed("thread-1", "i-why", "reasoning", "I will think."),
+            NoLine::NotTheAgentsMessage,
+        ),
+        (
+            item_completed("thread-1", "i-tool", "mcpToolCall", "42"),
+            NoLine::NotTheAgentsMessage,
+        ),
+        (
+            r#"{"method":"item/completed","params":{"threadId":"thread-1","item":{"id":"i-n","type":"agentMessage"}}}"#.to_owned(),
+            NoLine::NoText,
+        ),
+        (
+            r#"{"method":"item/completed","params":{"threadId":"thread-1","item":{"id":"i-n","type":"agentMessage","text":7}}}"#.to_owned(),
+            NoLine::NoText,
+        ),
+        (
+            item_completed("thread-1", "i-e", "agentMessage", ""),
+            NoLine::NoText,
+        ),
+        (
+            r#"{"method":"item/completed","params":{"item":{"id":"i-t","type":"agentMessage","text":"a"}}}"#.to_owned(),
+            NoLine::NoThread,
+        ),
+        (
+            r#"{"method":"item/completed","params":{"threadId":9,"item":{"id":"i-t","type":"agentMessage","text":"a"}}}"#.to_owned(),
+            NoLine::NoThread,
+        ),
+        (
+            r#"{"method":"item/completed","params":{"threadId":"thread-1","item":{"type":"agentMessage","text":"a"}}}"#.to_owned(),
+            NoLine::NoItemIdentifier,
+        ),
+        (
+            r#"{"method":"item/completed","params":{"threadId":"thread-1","item":{"id":5,"type":"agentMessage","text":"a"}}}"#.to_owned(),
+            NoLine::NoItemIdentifier,
+        ),
+        (
+            item_completed("thread-1", &long, "agentMessage", "a"),
+            NoLine::NoItemIdentifier,
+        ),
+        (
+            item_completed("thread-title", "i-o", "agentMessage", "A title."),
+            NoLine::OtherThread,
+        ),
+        (
+            item_completed("thread-sub", "i-s", "agentMessage", "A sub-agent."),
+            NoLine::OtherThread,
+        ),
+    ];
+    for (frame, reason) in &frames {
+        let before = world.no_line(*reason);
+        world.server_says(frame).await;
+        assert_eq!(
+            world.no_line(*reason),
+            before + 1,
+            "{reason:?}: {}",
+            reason.reason()
+        );
+    }
+    assert_eq!(
+        world.words(),
+        Vec::<String>::new(),
+        "no refused frame is a line"
+    );
+
+    // The first completion of an identity is written; a second is not, with the same or other text.
+    world
+        .server_says(&item_completed("thread-1", "i-1", "agentMessage", "First."))
+        .await;
+    world
+        .server_says(&item_completed(
+            "thread-1",
+            "i-1",
+            "agentMessage",
+            "First, again.",
+        ))
+        .await;
+    assert_eq!(world.words(), vec!["First.".to_owned()]);
+    assert_eq!(world.no_line(NoLine::Repeated), 1);
+}
+
+/// A frame that does not come from the upstream end is no line: the terminal's own frame that has
+/// the shape of a completed item, one the table routes nowhere, and a frame beyond the frame limit
+/// that the owner never carries.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_frame_that_does_not_come_from_the_upstream_end_is_no_line() {
+    let world = World::in_a_turn().await;
+    // The terminal writes a completed item of its own: it is carried or refused as a frame of the
+    // terminal, and never read as the agent's words.
+    let _ = world
+        .owner
+        .from_client(
+            item_completed("thread-1", "i-c", "agentMessage", "Said by the terminal.").as_bytes(),
+            NOW,
+        )
+        .await;
+    assert_eq!(world.words(), Vec::<String>::new());
+    assert!(world.broker.words_given_no_line_by_reason().is_empty());
+
+    // A frame beyond the limit is either not carried, or carried and refused by the reader of
+    // the words before it is decoded: a line in neither case.
+    let beyond = item_completed(
+        "thread-1",
+        "i-big",
+        "agentMessage",
+        &"w".repeat(kr_worker::broker::gateway::MAX_NATIVE_FRAME_BYTES),
+    );
+    let carried = world
+        .owner
+        .from_upstream(beyond.as_bytes(), NOW)
+        .await
+        .is_ok();
+    assert_eq!(world.words(), Vec::<String>::new());
+    assert_eq!(
+        world.no_line(kr_worker::broker::words::NoLine::FrameTooLong),
+        u64::from(carried),
+        "a frame that was carried was refused for its size"
+    );
+}
+
+/// A table that routes the completed items but not the agent's words writes none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_table_that_does_not_route_the_agents_words_writes_none() {
+    let mut world = World::recorded(1 << 20);
+    world.terminal_selects("thread-1").await;
+    world
+        .server_says(&turn_event("turn/started", "thread-1", "turn-1"))
+        .await;
+    world
+        .server_says(&item_completed("thread-1", "i-1", "agentMessage", "Said."))
+        .await;
+    assert_eq!(world.words(), Vec::<String>::new());
+    assert!(world.broker.words_given_no_line_by_reason().is_empty());
+}
+
+/// Words need a conversation that is bound and settled, and a turn whose start was seen on this
+/// stream and that still runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn words_need_a_settled_conversation_and_a_turn_that_began_on_the_stream() {
+    use kr_worker::broker::words::NoLine;
+    let mut world = World::routing_words(1 << 20);
+
+    // No reply has named a conversation yet: which one the terminal is in is not known.
+    world
+        .server_says(&item_completed("thread-1", "i-0", "agentMessage", "Early."))
+        .await;
+    assert_eq!(world.no_line(NoLine::SelectionUnsettled), 1);
+
+    // A conversation, and no turn.
+    world.terminal_selects("thread-1").await;
+    world
+        .server_says(&item_completed(
+            "thread-1",
+            "i-1",
+            "agentMessage",
+            "No turn.",
+        ))
+        .await;
+    assert_eq!(world.no_line(NoLine::NoKnownTurn), 1);
+
+    // A turn that something else reported has no mark of where privacy mode stood.
+    world
+        .broker
+        .set_turn(instance(), Some(World::turn_id("turn-9")))
+        .expect("the turn is set");
+    world
+        .server_says(&item_completed(
+            "thread-1",
+            "i-2",
+            "agentMessage",
+            "Foreign.",
+        ))
+        .await;
+    assert_eq!(world.no_line(NoLine::NoKnownTurn), 2);
+
+    // A turn the stream began: kept, and not after the turn ended.
+    world
+        .server_says(&turn_event("turn/started", "thread-1", "turn-1"))
+        .await;
+    world
+        .server_says(&item_completed(
+            "thread-1",
+            "i-3",
+            "agentMessage",
+            "In the turn.",
+        ))
+        .await;
+    assert_eq!(world.words(), vec!["In the turn.".to_owned()]);
+    world
+        .server_says(&turn_event("turn/completed", "thread-1", "turn-1"))
+        .await;
+    world
+        .server_says(&item_completed("thread-1", "i-4", "agentMessage", "After."))
+        .await;
+    assert_eq!(world.no_line(NoLine::NoKnownTurn), 3);
+
+    // A selection that is open: which conversation the terminal is in is not known.
+    world
+        .server_says(&turn_event("turn/started", "thread-1", "turn-2"))
+        .await;
+    let _open = world.terminal_asks(START).await;
+    assert!(
+        world.waiting().is_some(),
+        "the selection holds the instance back"
+    );
+    world
+        .server_says(&item_completed(
+            "thread-1",
+            "i-5",
+            "agentMessage",
+            "Mid-selection.",
+        ))
+        .await;
+    assert_eq!(world.no_line(NoLine::SelectionUnsettled), 2);
+    assert_eq!(world.words(), vec!["In the turn.".to_owned()]);
+}
+
+/// A turn that crossed a change of privacy mode, or that began in it, keeps no words; a turn that
+/// began after the change does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn words_of_a_turn_that_crossed_a_change_of_privacy_mode_are_not_kept() {
+    use kr_worker::broker::words::NoLine;
+    let world = World::in_a_turn().await;
+    let lane = world.broker.observation();
+
+    // Privacy mode on and off again during the turn.
+    lane.set_private(true);
+    lane.set_private(false);
+    world
+        .server_says(&item_completed(
+            "thread-1",
+            "i-1",
+            "agentMessage",
+            "Crossed.",
+        ))
+        .await;
+    assert_eq!(world.words(), Vec::<String>::new());
+    assert_eq!(world.no_line(NoLine::PrivacyChanged), 1);
+
+    // A turn that began in privacy mode, after it ended.
+    world
+        .server_says(&turn_event("turn/completed", "thread-1", "turn-1"))
+        .await;
+    lane.set_private(true);
+    world
+        .server_says(&turn_event("turn/started", "thread-1", "turn-2"))
+        .await;
+    lane.set_private(false);
+    world
+        .server_says(&item_completed(
+            "thread-1",
+            "i-2",
+            "agentMessage",
+            "Began private.",
+        ))
+        .await;
+    assert_eq!(world.words(), Vec::<String>::new());
+    assert_eq!(world.no_line(NoLine::PrivacyChanged), 2);
+
+    // Privacy mode on while the words arrive: nothing is kept.
+    world
+        .server_says(&turn_event("turn/completed", "thread-1", "turn-2"))
+        .await;
+    world
+        .server_says(&turn_event("turn/started", "thread-1", "turn-3"))
+        .await;
+    lane.set_private(true);
+    world
+        .server_says(&item_completed(
+            "thread-1",
+            "i-3",
+            "agentMessage",
+            "Private.",
+        ))
+        .await;
+    lane.set_private(false);
+    assert_eq!(world.words(), Vec::<String>::new());
+
+    // A turn that began after the change keeps them.
+    world
+        .server_says(&turn_event("turn/completed", "thread-1", "turn-3"))
+        .await;
+    world
+        .server_says(&turn_event("turn/started", "thread-1", "turn-4"))
+        .await;
+    world
+        .server_says(&item_completed("thread-1", "i-4", "agentMessage", "Kept."))
+        .await;
+    assert_eq!(world.words(), vec!["Kept.".to_owned()]);
+}
+
+/// The route is the connector's claim and a binding is its standing: where the release is revoked,
+/// its frames give no line, and where the revocation no longer stands they do again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_revoked_release_has_no_standing_to_say_which_words_are_the_agents() {
+    use kr_worker::broker::words::NoLine;
+    let world = World::in_a_turn().await;
+    let package = testing::admitted(&world.source);
+    let revoked = kr_protocol::admission::ReleaseState {
+        revocation: kr_protocol::scalars::Nullable::some(
+            kr_protocol::admission::AdmissionRevocation {
+                reason: "compromised".to_owned(),
+                revoked_at: TimestampMs::new(5),
+                statement: "Do not run this release.".to_owned(),
+            },
+        ),
+        ..testing::release_of(&package)
+    };
+    testing::hand_over(
+        &world.admissions,
+        &world.sources,
+        &world.broker,
+        testing::Snapshot {
+            policy: kr_protocol::admission::RevocationPolicy::DisableAtNextAdmission,
+            releases: vec![revoked],
+            ..testing::Snapshot::admitting(2, vec![package.clone()])
+        },
+    );
+    world
+        .server_says(&item_completed(
+            "thread-1",
+            "i-1",
+            "agentMessage",
+            "Revoked.",
+        ))
+        .await;
+    assert_eq!(world.words(), Vec::<String>::new());
+    assert_eq!(world.no_line(NoLine::NotQualified), 1);
+
+    testing::admit(
+        &world.admissions,
+        &world.sources,
+        &world.broker,
+        vec![package],
+        3,
+    );
+    world
+        .server_says(&item_completed(
+            "thread-1",
+            "i-2",
+            "agentMessage",
+            "Standing.",
+        ))
+        .await;
+    assert_eq!(world.words(), vec!["Standing.".to_owned()]);
+}

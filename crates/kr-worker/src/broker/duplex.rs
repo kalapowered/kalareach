@@ -39,7 +39,8 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use kr_protocol::broker::ActionProvenance;
 use kr_protocol::gateway::{PendingState, ReverseOperation};
 use kr_protocol::ids::{
-    ApplicationInstanceId, GatewayConnectionId, PendingResourceId, UpstreamRequestId,
+    ApplicationInstanceId, GatewayConnectionId, PendingResourceId, UpstreamMethod,
+    UpstreamRequestId,
 };
 use kr_protocol::metrics::{Adapter, MetricOutcome};
 use kr_protocol::scalars::TimestampMs;
@@ -2113,6 +2114,10 @@ pub struct Duplex {
     reverse_deadline_ms: AtomicU64,
     /// What is told of every frame this connection carries, once something has asked to be.
     activity: std::sync::OnceLock<FrameNote>,
+    /// The method of the route of the agent's own words that the connection's table declares,
+    /// where it declares one: kept from the day the connection opened, so that the test of a
+    /// frame's method needs no lock.
+    words_method: Option<UpstreamMethod>,
     /// A pause immediately before the next reverse operation touches the filesystem, which this
     /// host's own tests arm to stand at that point. It is compiled away in every shipped build.
     #[cfg(feature = "testing")]
@@ -2160,6 +2165,7 @@ impl Duplex {
             client: to_client,
         });
         let _ = ends.set(Arc::downgrade(&both));
+        let words_method = broker.words_method_of(connection);
         let owner = Arc::new(Self {
             broker,
             connection,
@@ -2178,6 +2184,7 @@ impl Duplex {
                     .unwrap_or(u64::MAX),
             ),
             activity: std::sync::OnceLock::new(),
+            words_method,
             #[cfg(feature = "testing")]
             reverse_pause: std::sync::Mutex::new(None),
         });
@@ -2425,6 +2432,11 @@ impl Duplex {
         }
         self.broker
             .read_upstream_frame(self.connection, &forwarded.method, frame, now);
+        // The agent's own words, from the frame the upstream sent, after it went on to the client.
+        // The test of the method takes no lock; the frame is read under none either.
+        if self.words_method.as_ref() == Some(&forwarded.method) {
+            self.broker.read_agent_words(self.connection, frame, now);
+        }
         Ok(Carried::UpstreamRequest {
             method: forwarded.method,
             resource_id,

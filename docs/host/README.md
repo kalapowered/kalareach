@@ -9502,6 +9502,21 @@ newest moment of such service in memory, renews it when an instance ends, and an
 the end to a caller whose history reaches that moment. No table that ships with the host declares the
 member, so a session answers `absent` until a package that declares it is bound.
 
+Where a connection's table declares the member, the worker reads each frame of that notification
+that the upstream sends, after the frame was recorded and forwarded, and the method is tested and
+the frame parsed outside the broker's lock. A frame becomes one entry of the kind `message` in the
+instance's own history, under the same rights, filters and privacy hold as the entries beside it,
+only when it is the agent's message by the table's condition (a person's message, a command's
+output, a reasoning item and a tool's result are not); it names the instance's bound thread under
+the binding revision in force, with no selection open or unknown; it belongs to a turn whose start
+the stream reported, and privacy mode has not changed since that start; and no entry of the same
+identity (the instance, the thread and the connector's identifier for the item) is held. A longer
+message keeps its start, cut at a character boundary, with the count of bytes left out. The worker
+keeps at most 1,024 such entries and 4 MiB of their text for one instance, the oldest go first and
+the history says where it begins. Every other frame of the route leaves a fixed reason and a count
+and no text. The words go nowhere else: no notice, no journal, no description fact, and not into the
+default context of a voice call.
+
 What the stream says of the conversation and the turn is also history of the instance, which
 `agent.snapshot` serves: a `thread.started` entry when the binding takes a thread, a `thread.ended`
 entry when it ends up with none (the terminal leaves the thread, or the server closes it), a

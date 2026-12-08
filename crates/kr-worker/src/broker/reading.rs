@@ -133,6 +133,18 @@ pub struct WordsRoute {
     pub places: crate::broker::semantic::WordsPlaces,
 }
 
+impl WordsRoute {
+    /// Returns true when the reported item is the agent's message: it meets every condition of the
+    /// route, as the notification's whole message reads them. A route that states none picks every
+    /// item the method reports.
+    #[must_use]
+    pub fn picks(&self, frame: &serde_json::Value) -> bool {
+        self.when
+            .iter()
+            .all(|condition| condition_met(condition, frame))
+    }
+}
+
 /// How the application reads the answer to an approval it asked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AnswerShape {
