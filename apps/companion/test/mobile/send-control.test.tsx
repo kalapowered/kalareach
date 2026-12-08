@@ -207,6 +207,23 @@ describe('Send and Stop, which stand in one place', () => {
     expect(seen.sent).toEqual([])
   })
 
+  it('commits nothing at the release of a press that began on Stop when a letter that the person typed has put Send in its place', () => {
+    vi.useFakeTimers({ toFake: ['performance'] })
+    const seen = calls()
+    const view = render(<Harness empty calls={seen} />)
+    act(() => {
+      vi.advanceTimersByTime(2000)
+    })
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Stop' }), POINTER)
+    // No settle waits for the person's own letter, so only the check at the release holds the press back.
+    view.rerender(<Harness empty={false} typing calls={seen} />)
+    const send = screen.getByRole('button', { name: 'Send' })
+    fireEvent.pointerUp(send, POINTER)
+    fireEvent.click(send, { detail: 1 })
+    expect(seen.stopped).toEqual([])
+    expect(seen.sent).toEqual([])
+  })
+
   it('treats a click that no press came before as a press that begins when it comes', () => {
     vi.useFakeTimers({ toFake: ['performance'] })
     const seen = calls()
