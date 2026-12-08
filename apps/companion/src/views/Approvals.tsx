@@ -230,18 +230,21 @@ const MARK_TONE: Record<Mark, 'default' | 'primary' | 'quiet'> = {
  * characters about them; the characters that the Unicode standard marks as not drawn by default
  * (`Default_Ignorable_Code_Point`: the variation selectors, the Hangul fillers, the combining grapheme
  * joiner and the rest); the line and paragraph separators, which break the drawn text where nothing
- * in the text shows it; and the controls: U+0000 to U+0008, U+000B, U+000C, U+000E to U+001F, the
- * delete control and the C1 controls (U+007F to U+009F), which two of the three engines draw as nothing.
+ * in the text shows it; the braille pattern blank (U+2800), which is drawn as a blank cell; and the
+ * controls: U+0000 to U+0008, U+000B, U+000C, U+000E to U+001F, the delete control and the C1
+ * controls (U+007F to U+009F), which two of the three engines draw as nothing.
  * The tab, the line feed and the carriage return are not in the class: both elements that draw the text
  * show them as white space (the source keeps the tab and the line feed as they stand; the heading
  * collapses each of the three into the space about it). Named limits: a combining mark that
  * strikes through a letter (U+0338 and its kind) and letters of one script that look like letters of
- * another are not in the class; a text with an emoji that carries a variation selector or a joiner takes
- * the neutral look, which is the safe side.
+ * another are not in the class; nor are the private use area, the object replacement character,
+ * unpaired surrogates and the space look-alikes (U+00A0, U+1680, U+2000 to U+200A, U+202F, U+205F and
+ * U+3000): a text with one of them keeps its look. A text with an emoji that carries a variation
+ * selector or a joiner takes the neutral look, which is the safe side.
  */
 const NOT_SHOWN_AS_SENT =
   // eslint-disable-next-line no-control-regex -- the class names the control characters on purpose
-  /[\u{0}-\u{8}\u{B}\u{C}\u{E}-\u{1F}\u{7F}-\u{9F}\u{2028}\u{2029}\u{FFFD}\p{Cf}\p{Default_Ignorable_Code_Point}]/u
+  /[\u{0}-\u{8}\u{B}\u{C}\u{E}-\u{1F}\u{7F}-\u{9F}\u{2028}\u{2029}\u{2800}\u{FFFD}\p{Cf}\p{Default_Ignorable_Code_Point}]/u
 
 /**
  * The request the agent sent, as text a person can read, how much of it is not shown, and whether
