@@ -305,6 +305,8 @@ export function MobileSession({
   // draft that starts with a slash, until they choose one.
   const [slashOpen, setSlashOpen] = useState(false)
   const trayId = useId()
+  // What a press on the mark of more lines does, said to a screen reader as the mark's description.
+  const markHint = useId()
   const modeButtonId = useId()
   const noControlId = useId()
   const sendId = useId()
@@ -1534,9 +1536,26 @@ export function MobileSession({
     const frame = fieldRef.current?.parentElement
     if (frame === null || frame === undefined) return
     const mark = frame.querySelector('.ms-field-more')
-    if (mark === null) frame.style.removeProperty('--field-end')
-    else frame.style.setProperty('--field-end', `calc(${String(mark.getBoundingClientRect().width + 1)}px + var(--gap-2))`)
-    refit.current?.()
+    const place = () => {
+      if (mark === null) frame.style.removeProperty('--field-end')
+      else frame.style.setProperty('--field-end', `calc(${String(mark.getBoundingClientRect().width + 1)}px + var(--gap-2))`)
+      refit.current?.()
+    }
+    place()
+    if (mark === null || typeof ResizeObserver === 'undefined') return
+    // The mark's own size follows the text size and not the count of lines: the text's room follows the mark's size,
+    // so a change of the text size on a standing draft cannot put the mark over the text again.
+    let width = mark.getBoundingClientRect().width
+    const watch = new ResizeObserver(() => {
+      const now = mark.getBoundingClientRect().width
+      if (Math.abs(now - width) < 0.5) return
+      width = now
+      place()
+    })
+    watch.observe(mark)
+    return () => {
+      watch.disconnect()
+    }
   }, [fit])
 
   return (
@@ -2012,15 +2031,29 @@ export function MobileSession({
                 <div className="ms-field">
                   {field}
                   {fit === null ? null : (
-                    <button
-                      type="button"
-                      className="ms-field-more"
-                      aria-label={`${String(fit.lines)} lines, show the whole draft`}
-                      style={{ minBlockSize: target, minInlineSize: target }}
-                      onClick={leaveField}
-                    >
-                      {`${String(fit.lines)} lines`}
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        className="ms-field-more"
+                        aria-label={`${String(fit.lines)} lines. Show more of the draft`}
+                        aria-describedby={markHint}
+                        style={{ minBlockSize: target, minInlineSize: target }}
+                        onPointerDown={guard.pressed}
+                        onClick={() => {
+                          // The press takes the field's focus like every press that blurs it, so it takes the guard's
+                          // snapshot first. The mark goes with the keyboard: the focus goes where it goes after a
+                          // sheet, never to the page's body.
+                          guard.pressed()
+                          leaveField()
+                          focusAfterSheet()?.focus({ preventScroll: true })
+                        }}
+                      >
+                        {`${String(fit.lines)} lines`}
+                      </button>
+                      <span className="visually-hidden" id={markHint}>
+                        Closes the keyboard.
+                      </span>
+                    </>
                   )}
                 </div>
                 <div className="ms-composer-actions">
