@@ -829,9 +829,12 @@ export function MobileSession({
       const room = parseFloat(getComputedStyle(element).getPropertyValue('--composer-low-room'))
       const field = element.querySelector<HTMLElement>('.m-composer textarea:not([data-program-keyboard])')
       const line = field === null ? 0 : parseFloat(getComputedStyle(field).lineHeight)
-      // What shows of the session is what lies above the keyboard, and no more than the session is.
+      // What shows of the session is what lies above the keyboard, and no more than the session is. The part of the
+      // session that the page has scrolled up under the top bar is not shown: the box's top is taken no higher than the
+      // top of the area that scrolls it.
       const box = element.getBoundingClientRect()
-      const shows = Math.min(box.bottom, edge - covered) - box.top
+      const scrollerTop = element.closest<HTMLElement>('.m-main')?.getBoundingClientRect().top ?? box.top
+      const shows = Math.min(box.bottom, edge - covered) - Math.max(box.top, scrollerTop)
       setLowRoom(room > 0 && line > 0 && element.clientHeight > 0 && shows < room * line)
       // A session too tall for the room above the keyboard scrolls, and the field being typed into is
       // scrolled to rest on the keyboard's top edge, since the platform's own scroll to it is undone
