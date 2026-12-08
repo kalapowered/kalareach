@@ -1166,8 +1166,8 @@ record that names the enrolment it made the value `tester`, in the commit that e
 the catalogue's stored format from 2 to 3 in the same transaction. Every other enrolment keeps today's
 value, and a store with no mark stays at format 2. The code that reads the mark is in every build. A release from before the
 mark refuses a catalogue at format 3 with the catalogue's own refusal and changes nothing in it; the
-person's sessions and pairings stay. A catalogue at format 3 has no way back to an older release,
-only an update to a later one. The record stays when its enrolment is removed, so what came
+person's sessions and pairings stay. A catalogue at format 3 has no way back to a release that cannot
+read format 3, only an update to a later one; a release that has the mark's code reads it. The record stays when its enrolment is removed, so what came
 through that enrolment stays left out; only a change of root deletes it.
 
 **What a build leaves out.** A build does not honour the mark where it knows no tester set, where
@@ -1192,7 +1192,8 @@ enrolment's name, kind, addresses or pin, so none of them turns it off. No paylo
 outside the build's own cut: an install, the preparation of a confirmation, an enable and an
 application's start take a tester package's payload from the store or the cut's own bundle, or not
 at all. The seeded enrolment names addresses that nobody serves, hosts under `.invalid`, which
-RFC 6761 reserves so that they never resolve. A successor root is never followed from a repository;
+RFC 6761 reserves so that resolvers refuse them. A local override or a proxy can still answer for
+one, so the name is no barrier: the refusals of this section are. A successor root is never followed from a repository;
 a numbered root that a later cut's bundle carries is followed only where the build permits it, as
 the seed decides. Each refusal says why: the tester catalogue changes only with a new KalaReach
 release.

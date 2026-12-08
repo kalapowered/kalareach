@@ -940,7 +940,8 @@ impl BrokerState {
                     binding_id,
                     "its package is no longer admitted to this environment: it was disabled or \
                      removed, the organisation's allowlist no longer names it, or, for a package \
-                     of the tester catalogue, this build does not trust that catalogue",
+                     of the tester catalogue, this build does not trust that catalogue or the \
+                     release is not the one this build's pin holds",
                 );
             }
         }
