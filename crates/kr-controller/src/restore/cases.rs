@@ -479,6 +479,31 @@ fn an_unknown_field_and_an_over_long_record_are_refused_and_the_list_starts_empt
     );
     assert!(unknown.notice().is_some(), "and the empty list is said");
 
+    // A member in the folder, and a member at the top of the list, each on its own: the layout
+    // names every field at all three places.
+    let mut in_folder: serde_json::Value = serde_json::to_value(&good).expect("a value");
+    in_folder["entries"][0]["folder"]["inode"] = serde_json::json!(7);
+    kr_ipc::paths::write_owner_only_file(&path, in_folder.to_string().as_bytes()).expect("write");
+    let folder_member = Restore::open(path.clone(), seams(&probe, &clock));
+    assert!(
+        entries(&folder_member).is_empty(),
+        "an unknown member of a folder is not accepted"
+    );
+    assert!(
+        folder_member.notice().is_some(),
+        "and the empty list is said"
+    );
+
+    let mut at_the_top: serde_json::Value = serde_json::to_value(&good).expect("a value");
+    at_the_top["launch"] = serde_json::json!("sh -c anything");
+    kr_ipc::paths::write_owner_only_file(&path, at_the_top.to_string().as_bytes()).expect("write");
+    let top_member = Restore::open(path.clone(), seams(&probe, &clock));
+    assert!(
+        entries(&top_member).is_empty(),
+        "an unknown member at the top of the list is not accepted"
+    );
+    assert!(top_member.notice().is_some(), "and the empty list is said");
+
     let filler = vec![b' '; usize::try_from(FILE_LIMIT).expect("fits") + 1];
     let mut long = good.encode().expect("encodes");
     long.extend_from_slice(&filler);
