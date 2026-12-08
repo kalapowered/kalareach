@@ -1,0 +1,254 @@
+name: core-ci-e2e-proof
+
+# The browser run's two jobs of core-ci.yml, copied as they stand, with one step that fails shard 2
+# on the first attempt of a run. For the proof that a rerun of the failed jobs gives the closing
+# job a true verdict.
+on:
+  push:
+    branches: ["proof/e2e-shards-3"]
+  workflow_dispatch:
+    inputs:
+      macos:
+        description: "Run the macOS legs."
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+env:
+  KR_TEST_ARTIFACTS_DIR: /tmp/kr-test-artifacts
+
+jobs:
+  companion-e2e:
+    name: companion-e2e
+    strategy:
+      fail-fast: false
+      # The same runners as the job above, and the same rule for a manual run started with the
+      # macOS jobs turned off. A shard's number is the one that `--shard` takes, of the four that
+      # the command below and the check after it name.
+      matrix:
+        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && !inputs.macos && '["ubuntu-24.04"]' || '["ubuntu-24.04", "macos-15"]') }}
+        shard: [1, 2, 3, 4]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 100
+    steps:
+      - name: Check out
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: What the disk holds
+        if: runner.os == 'macOS'
+        continue-on-error: true
+        timeout-minutes: 5
+        run: bash scripts/disk-report.sh begin "the image as it arrives"
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        with:
+          version: 11.14.0
+
+      - name: Install Node
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 22.23.1
+          cache: pnpm
+
+      - name: Use the Ubuntu archive hosts
+        if: runner.os == 'Linux'
+        timeout-minutes: 2
+        run: bash scripts/ubuntu-archive-hosts.sh
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # Playwright's own `--with-deps` runs `apt-get update` and `apt-get install` with no bound, and
+      # a mirror has kept the install going at 33 kB/s for 18 minutes and then failed it. On Linux
+      # the packages are installed through scripts/apt-install.sh instead, from the list that the
+      # pinned release's dry run prints against the indexes the script has just updated, with a
+      # deadline of an hour: the 104 MB it needed at that rate take 53 minutes. The browsers
+      # themselves come from Playwright's own host, in the step after.
+      - name: Restore the browsers' system packages' archives
+        id: playwright-archives
+        if: runner.os == 'Linux'
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/kalareach/apt/playwright
+          key: apt-v1-playwright-ubuntu-24.04-${{ runner.arch }}-${{ github.run_id }}
+          restore-keys: apt-v1-playwright-ubuntu-24.04-${{ runner.arch }}-
+
+      - name: Install the system packages of the browsers
+        id: playwright-install
+        if: runner.os == 'Linux'
+        run: bash scripts/apt-install.sh --deadline 3600 --archive ~/.cache/kalareach/apt/playwright --names-from scripts/playwright-system-packages.sh
+
+      - name: Save the browsers' system packages' archives
+        if: github.ref == 'refs/heads/main' && runner.os == 'Linux' && steps.playwright-install.outputs.save == 'true'
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/kalareach/apt/playwright
+          key: apt-v1-playwright-ubuntu-24.04-${{ runner.arch }}-${{ steps.playwright-install.outputs.entry }}
+
+      - name: Install the browsers the end-to-end run drives
+        run: pnpm -C apps/companion exec playwright install chromium webkit
+
+      # Shard 1 of each system keeps, beside its record, the whole list of the browser tests as
+      # this system makes it: every case of the configuration's two projects, with no shard. The
+      # job after this one holds the shards of the system to that list. It is made before the
+      # browser run, so that a run that fails leaves the list in the evidence; a list step that
+      # fails stops shard 1's browser run, and the check then fails with the list absent. A list
+      # runs no case and serves nothing, but the configuration reads the two ports of the servers
+      # that a run starts, and any value stands for them here.
+      - name: Make the whole list of the browser tests
+        if: ${{ matrix.shard == 1 }}
+        env:
+          KR_E2E_HARNESS_PORT: "1"
+          KR_E2E_DESKTOP_PORT: "1"
+        run: |
+          . scripts/lib/artifacts-dir.sh
+          kr_artifacts_dir
+          export PLAYWRIGHT_JSON_OUTPUT_FILE="$kr_artifacts/companion-e2e-whole.json"
+          pnpm -C apps/companion exec playwright test --list --reporter=json
+
+      # Proof only: on the first attempt of a run, shard 2 leaves a record with no case and fails.
+      # A later attempt does nothing here, so the rerun of the failed jobs runs shard 2 whole.
+      - name: Fail shard 2 on the first attempt
+        if: ${{ matrix.shard == 2 && github.run_attempt == 1 }}
+        run: |
+          mkdir -p "$KR_TEST_ARTIFACTS_DIR"
+          echo '{"suites": []}' > "$KR_TEST_ARTIFACTS_DIR/companion-e2e-record.json"
+          echo "::error::proof: shard 2 fails on the first attempt of the run"
+          exit 1
+
+      # The run is the package's own (`e2e`: it builds both bundles, serves each and runs
+      # Playwright), given its shard, and a reporter beside the two that the configuration names:
+      # the JSON report is this shard's record of the cases it ran with the outcome of each, which
+      # the job after this one reads. The list and the HTML report stay as the configuration has
+      # them, and the HTML report stays where the configuration puts it. Both paths come from the
+      # evidence directory that the shell reader returns, as the evidence check below takes it.
+      - name: Drive the built interface
+        env:
+          KR_TEST_ARTIFACTS_DIR: /tmp/kr-test-artifacts
+          PLAYWRIGHT_HTML_OPEN: never
+        run: |
+          . scripts/lib/artifacts-dir.sh
+          kr_artifacts_dir
+          export PLAYWRIGHT_JSON_OUTPUT_FILE="$kr_artifacts/companion-e2e-record.json"
+          export PLAYWRIGHT_HTML_OUTPUT_DIR="$kr_artifacts/companion-e2e-report"
+          pnpm -C apps/companion run e2e --shard=${{ matrix.shard }}/4 --reporter=list,html,json
+
+      # Section 21 collects the tests' screenshots into the run's evidence. A run that drove the
+      # interface and kept no picture of it, or whose pictures went to the runner's temporary
+      # directory and were lost with it, is a failure here and not an empty upload. Each shard
+      # holds it over its own pictures, on its own runner, so that a shard that drove no browser
+      # fails and no other shard can stand for it.
+      - name: The screenshots are in the evidence directory
+        run: |
+          . scripts/lib/artifacts-dir.sh
+          kr_artifacts_dir
+          bash scripts/check-test-evidence.sh "$kr_artifacts" companion-screenshots
+
+      - name: What the disk holds after the browsers' run
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        run: bash scripts/disk-report.sh step "the browsers' run"
+
+      # The figures, the traces, the screenshots and the record of the cases that the shard
+      # produced, kept whether it passed or not. The name carries the attempt of the run: an
+      # artifact's name is taken for the whole run, and a shard that is run again, with the failed
+      # jobs of a run, would otherwise find its first attempt's artifact under the name it uploads.
+      # The job after this one reads each shard's artifact of the highest attempt.
+      - name: Keep the end-to-end evidence
+        id: keep-the-end-to-end-evidence
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: companion-e2e-evidence-${{ matrix.os }}-${{ matrix.shard }}-${{ github.run_attempt }}
+          path: ${{ env.KR_TEST_ARTIFACTS_DIR }}
+          if-no-files-found: error
+
+      # The first try failed: wait, then try once more. A second failure fails the job.
+      - name: Keep the end-to-end evidence, pause before the second try
+        if: ${{ !cancelled() && steps.keep-the-end-to-end-evidence.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo "::warning title=Evidence not kept::The first try failed. Trying once more in 60 seconds."
+          sleep 60
+
+      - name: Keep the end-to-end evidence, second try
+        if: ${{ !cancelled() && steps.keep-the-end-to-end-evidence.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: companion-e2e-evidence-${{ matrix.os }}-${{ matrix.shard }}-${{ github.run_attempt }}
+          path: ${{ env.KR_TEST_ARTIFACTS_DIR }}
+          if-no-files-found: error
+
+      - name: What the disk has left
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        run: bash scripts/disk-report.sh end "what the disk has left"
+
+  # The four shards of each system, held to the whole list of the browser tests: the list that
+  # Playwright makes at this commit with no shard, which shard 1 of the system kept in its evidence,
+  # against the record that each shard kept, so that a case that no shard ran, or that two ran, or a
+  # shard that kept no readable record or ran no case, fails the gate however green the shards are.
+  # It prints each shard's counts of passed, failed, skipped and flaky cases and their sum.
+  #
+  # It is part of the gate and must never read as skipped where the shards ran. It waits for every
+  # leg of the shard job, those of the other system too, because `needs` names a job and not a leg;
+  # and its condition is that the run is not cancelled, so that it runs, and fails, where a leg
+  # failed, was cancelled by its limit or was skipped. A run that is cancelled has no verdict to
+  # read, and a manual run started with the macOS jobs turned off has no macOS leg of either job.
+  # A shard that was run again has an artifact for each attempt and the check reads the highest.
+  #
+  # Both legs run on the Linux runner. `matrix.os` names the system whose shards a leg reads and
+  # gives the leg its name; the records and the whole list come from the run's artifacts, which any
+  # runner downloads, and the leg makes no list of its own. The whole list of a system is made on
+  # that system, by its shard 1, so that a case that one system alone defines is in that system's
+  # list and fails that system's check when no shard of it ran the case; the other system's check
+  # does not know it. A leg on macOS would wait for a macOS runner after the last macOS shard had
+  # ended, behind the gate's other macOS jobs.
+  companion-e2e-check:
+    name: companion-e2e-check
+    needs: companion-e2e
+    if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && !inputs.macos && '["ubuntu-24.04"]' || '["ubuntu-24.04", "macos-15"]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      # Each shard's artifact, in a folder of its own named for it. The check reads the record that
+      # each holds, and the whole list from the folder of shard 1's newest attempt.
+      - name: Download the shards' records
+        if: ${{ !cancelled() }}
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: companion-e2e-evidence-${{ matrix.os }}-*
+          path: shards
+
+      - name: The shards ran every case of the whole list once
+        if: ${{ !cancelled() }}
+        run: |
+          python3 -I -B scripts/check-e2e-shards.py check \
+            --directory shards \
+            --prefix "companion-e2e-evidence-${{ matrix.os }}-" \
+            --shards 4
+
+      # A leg of the shard job that did not succeed fails this job as well, whatever its records
+      # hold, so that this job reads as passed only where every shard ran and passed.
+      - name: Every shard ended well
+        if: ${{ !cancelled() && needs.companion-e2e.result != 'success' }}
+        run: |
+          echo "::error::the shards of the browser tests ended with ${{ needs.companion-e2e.result }}"
+          exit 1
