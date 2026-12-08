@@ -11,9 +11,12 @@ gives it, and reads it back out of the built program.
 (`option_env!`). A release build takes it from `release/tester-channel/pointer-address` and from nowhere
 else, and these checks hold every step of that:
 
-  * `check-file`: the file is exactly one line, which begins with `https://`, has a host, no user
-    information, query or fragment, no white space and no control character, is at most 200
-    characters long and ends in `/latest.json`, and the line has its line end.
+  * `check-file`: the file is exactly one line, which begins with `https://`, has a host of letters,
+    digits, dots and hyphens alone (no port, no user information), a path of letters, digits, dots,
+    hyphens and slashes alone (no empty or dot segment, no query or fragment), no white space and no
+    control character, is at most 200 characters long and ends in `/latest.json`, and the line has its
+    line end. This is narrower than the product's own rule for an address (`Locations::new`), so that
+    an address the product takes but that makes no place to read from never reaches a build.
   * `check-install-script`: the install script's one site constant is exactly that address.
   * `check`: the built program holds the address. Three things decide it, and each proves one thing.
     (a) The compiler's own record: the `# env-dep:KR_TESTER_POINTER_ADDRESS=` line that rustc writes
@@ -89,11 +92,19 @@ def address_from(path):
         raise Refused(f"{path} holds an address longer than {LONGEST_ADDRESS} characters")
     if not address.endswith(ADDRESS_END):
         raise Refused(f"{path} holds an address that does not end in {ADDRESS_END}")
-    host = address[len("https://") :].split("/")[0]
+    rest = address[len("https://") :]
+    host = rest.split("/")[0]
     if not host:
         raise Refused(f"{path} holds an address with no host")
     if any(mark in address for mark in "@?#"):
         raise Refused(f"{path} holds an address with user information, a query or a fragment")
+    # Narrower than the product's own rule (`Locations::new`), which takes a port, an escape and more:
+    # an address that the product takes but that makes no place to read from must not reach a build.
+    if not re.fullmatch(r"[A-Za-z0-9.-]+", host):
+        raise Refused(f"{path} holds an address whose host is not letters, digits, dots and hyphens alone (no port, no escape)")
+    route = rest[len(host) :]
+    if not re.fullmatch(r"/[A-Za-z0-9./-]*", route) or any(part in ("", ".", "..") for part in route.split("/")[1:]):
+        raise Refused(f"{path} holds an address whose path is not letters, digits, dots, hyphens and slashes alone, with no empty or dot segment")
     return address
 
 
@@ -266,6 +277,17 @@ def case_an_address_file_that_is_not_one_plain_https_line_is_refused(scratch):
         (b"https:///latest.json\n", "no host"),
         (b"https://user@reach.kala.to/tester/latest.json\n", "user information"),
         (b"https://reach.kala.to/tester/latest.json?x=1/latest.json\n", "user information"),
+        # An address that the product's own rule takes, and that makes no place to read from.
+        (b"https://reach.kala.to:8443/tester/latest.json\n", "host is not letters"),
+        (b"https://reach.kala.to:99999/tester/latest.json\n", "host is not letters"),
+        (b"https://reach.kala.to:/tester/latest.json\n", "host is not letters"),
+        (b"https://reach%2ekala.to/tester/latest.json\n", "host is not letters"),
+        (b"https://reach|kala.to/tester/latest.json\n", "host is not letters"),
+        (b"https://[::1]/tester/latest.json\n", "host is not letters"),
+        (b"https://reach.kala.to/te%73ter/latest.json\n", "path is not letters"),
+        (b"https://reach.kala.to/tester|x/latest.json\n", "path is not letters"),
+        (b"https://reach.kala.to/tester/../latest.json\n", "path is not letters"),
+        (b"https://reach.kala.to//latest.json\n", "path is not letters"),
     )
     for index, (content, says) in enumerate(faulty):
         path = plant(os.path.join(scratch, f"file-{index}"), content)
