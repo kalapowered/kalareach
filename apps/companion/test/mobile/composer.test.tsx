@@ -446,6 +446,13 @@ describe("the phone's Interrupt (KR-REQ-13.12)", () => {
       }
     }))
     const button = await reach(INTERRUPT)
+    // Stop takes no press for a quiet time after it takes Send's place: the presses come after it.
+    await waitFor(
+      () => {
+        expect(button).not.toHaveAttribute('aria-disabled')
+      },
+      { timeout: 3000 }
+    )
 
     await person.click(button)
     await person.click(button)
