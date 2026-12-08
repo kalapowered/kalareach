@@ -8,7 +8,7 @@
  * press, which is held for the length of a tap.
  */
 
-import { expect, type Locator, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page } from '@playwright/test'
 
 import { defineSeenRoom, type SeenRoom } from './seen-room'
 import { press } from './tap'
@@ -132,6 +132,69 @@ export async function showAnswer(
   const found = await answer.evaluate((node) => (window as unknown as { seen: SeenRoom }).seen.found(node))
   expect(found, 'a finger at the answer finds it').toBe(true)
   return { form, steps, moves: rest.moves }
+}
+
+/**
+ * Brings the answer and each of `needs` into view by a wheel over the sheet, as a person scrolls to them, and
+ * waits for nothing more: a press may follow at once, inside the settle time. Says how many steps it took.
+ */
+export async function bringIntoView(
+  page: Page,
+  answer: Locator,
+  needs: Readonly<Record<string, Locator>> = {}
+): Promise<number> {
+  await defineSeenRoom(page)
+  return wheelUntilWhole(page, [answer, ...Object.values(needs)])
+}
+
+/** The room left over for the request's first line above the block, as the sheet draws it now (the form's own measure). */
+export const spareOf = (page: Page) =>
+  page.evaluate(() => {
+    const sheet = document.querySelector<HTMLElement>('.sheet')
+    const block = sheet?.querySelector<HTMLElement>(':scope > .dialog-footer')
+    const heading = document.querySelector<HTMLElement>('[data-testid="approval"] h3, [data-testid="question-text"]')
+    if (!sheet || !block || !heading) throw new Error('the sheet is not drawn')
+    const range = document.createRange()
+    range.selectNodeContents(heading)
+    const line = range.getClientRects()[0]
+    if (line === undefined) throw new Error('the request has no line')
+    const cap = Number.parseFloat(getComputedStyle(sheet).maxHeight)
+    const seen = window.visualViewport?.height ?? window.innerHeight
+    const room = Number.isFinite(cap) ? Math.min(cap, seen) : seen
+    return room - block.offsetHeight - (line.bottom - (sheet.getBoundingClientRect().top - sheet.scrollTop))
+  })
+
+/** The cases that have printed the figures of their form, so that each prints them once. */
+const printed = new Set<string>()
+
+/**
+ * Presses an answer that the case names the form and the way for. It asserts the form that the sheet reports
+ * before the press, and says what made the press: `'a pointer'` (the answer is under a finger at its centre) or
+ * `'no pointer'` (an activation, as an assistive technology makes it for an answer that lies out of view). The
+ * first press of each case prints the form's figures (`FORM-ROW`: the size, the text size, the form and the room
+ * left over for the first line above the block).
+ */
+export async function pressIn(
+  page: Page,
+  answer: Locator,
+  form: Form,
+  by: 'a pointer' | 'no pointer' = 'a pointer'
+): Promise<void> {
+  expect(await formOf(page), `the sheet is in the form '${form}' when the press comes`).toBe(form)
+  const id = test.info().testId
+  if (!printed.has(id)) {
+    printed.add(id)
+    const size = page.viewportSize()
+    const text = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--text-scale').trim() || '1')
+    const spare = await spareOf(page).then(
+      (pixels) => `${(Math.round(pixels * 100) / 100).toFixed(2)} px`,
+      (failure: unknown) => `not measured (${String(failure)})`
+    )
+    console.log(
+      `FORM-ROW ${test.info().project.name} ${String(size?.width)}x${String(size?.height)} text scale ${text}: ${form}, spare ${spare}: ${test.info().title}`
+    )
+  }
+  expect(await press(page, answer), `the press was made by ${by}`).toBe(by === 'a pointer')
 }
 
 /** Shows the answer to a press (see `showAnswer`), then presses it with a pointer, held for the length of a tap. */

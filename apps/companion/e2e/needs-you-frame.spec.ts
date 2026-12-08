@@ -4,15 +4,14 @@
  * answers that take no press from a finger that was meant for the control that stood there before.
  */
 
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page } from '@playwright/test'
 import type { PendingResource } from '@kalareach/protocol'
 
-import { pressAnswer } from './answer-press'
+import { bringIntoView, pressAnswer, pressIn, spareOf } from './answer-press'
 import { PRESENTATION_DEADLINE } from './bounds'
 import { screenshotPath } from './evidence'
 import { keyboard } from './keyboard'
 import { defineSeenRoom, NOT_SCROLLED, type SeenRoom } from './seen-room'
-import { press } from './tap'
 
 const SESSION_MAIN = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 
@@ -821,13 +820,13 @@ test('answers that come back with Try again take no press at once, and one that 
   // The press comes in the first frame in which an answer stands, with a real pointer held for a tap's
   // length: the answers have not stood still, so it answers nothing and says so.
   const answerOnShow = page.locator('[data-testid="needs-you-foot"] [data-option]:not([disabled])').first()
-  expect(await press(page, answerOnShow), 'the press came with a pointer, on an answer').toBe(true)
+  await pressIn(page, answerOnShow, 'fits')
   await expect(page.getByTestId('needs-you-refused'), 'the press inside the time says why nothing was sent').toContainText(
     /the sheet had just moved/
   )
   expect(await answersGiven(page), 'a press inside the time answered nothing').toHaveLength(0)
   await expect(page.getByTestId('needs-you-sheet')).toHaveAttribute('data-settled', 'true')
-  expect(await press(page, answerOnShow), 'the press after the time came with a pointer, on an answer').toBe(true)
+  await pressIn(page, answerOnShow, 'fits')
   await expect.poll(async () => (await answersGiven(page)).length, { message: 'a press after the time answers, once' }).toBe(1)
 })
 
@@ -1024,23 +1023,6 @@ const keyedHeights = (page: Page) =>
     return { head: head.offsetHeight, block: block.offsetHeight }
   })
 
-/** The room left over for the request's first line above the block, as the sheet draws it now. */
-const spareOf = (page: Page) =>
-  page.evaluate(() => {
-    const sheet = document.querySelector<HTMLElement>('.sheet')
-    const block = sheet?.querySelector<HTMLElement>(':scope > .dialog-footer')
-    const heading = document.querySelector<HTMLElement>('[data-testid="approval"] h3, [data-testid="question-text"]')
-    if (!sheet || !block || !heading) throw new Error('the sheet is not drawn')
-    const range = document.createRange()
-    range.selectNodeContents(heading)
-    const line = range.getClientRects()[0]
-    if (line === undefined) throw new Error('the request has no line')
-    const cap = Number.parseFloat(getComputedStyle(sheet).maxHeight)
-    const seen = window.visualViewport?.height ?? window.innerHeight
-    const room = Number.isFinite(cap) ? Math.min(cap, seen) : seen
-    return room - block.offsetHeight - (line.bottom - (sheet.getBoundingClientRect().top - sheet.scrollTop))
-  })
-
 /**
  * Opens the sheet of one of several at 390 wide, in a room whose height leaves `spare` px for the first line above
  * the block: the sheet is opened at 844, measured, and opened again at the height that gives that spare (the room
@@ -1113,10 +1095,15 @@ async function walkOver(page: Page, rule: Rule, scale: number, disturbance: Dist
   await disturbance.start(page, rule)
   await disturbance.arrived(page)
   const during = await lookOfBlock(page)
-  // Where the block goes by with the request it has just moved: a press at once is the first of the time.
+  // Where the block goes by with the request it has just moved: a person scrolls to it, as it lies at the end of the
+  // request, and presses it with a finger as soon as it is in view, which is inside the time.
   let hasty: { sent: number; said: number } | null = null
   if (opened.form === 'scrolls') {
-    await committing(page, rule).evaluate((element) => (element as HTMLElement).click())
+    const answer = committing(page, rule)
+    const needs: Record<string, Locator> =
+      rule === 'attention.pending_approval' ? { 'the sentence': page.getByTestId('approval-authority') } : {}
+    await bringIntoView(page, answer, needs)
+    await pressIn(page, answer, 'scrolls')
     hasty = { sent: await answersSent(page, rule), said: await page.getByTestId('needs-you-refused').count() }
   }
   // Looked at, not only measured: an approval with the banner above it, in the form the sheet opened in.
