@@ -1209,9 +1209,24 @@ test.describe('the connection text in the top bar', () => {
   }
 })
 
+/** One gap of the phone's chrome (`--gap-2`) in pixels, as the style resolves it at this text size. */
+function gapTwo(page: Page): Promise<number> {
+  return page.evaluate(() => {
+    const probe = document.createElement('span')
+    probe.style.cssText = 'position:absolute;visibility:hidden;inline-size:0;block-size:var(--gap-2)'
+    document.querySelector('.m-shell')?.append(probe)
+    const gap = probe.getBoundingClientRect().height
+    probe.remove()
+    return gap
+  })
+}
+
 // KR-REQ-13.19: on the phone a message in passing rests above the tab bar and above a software
 // keyboard, whichever reaches higher: at the foot of the window it lay over the bar's controls, and
-// under a keyboard. It is held where it is, as a pointer resting on it holds it, while this measures.
+// under a keyboard. On the session it rests above the composer, which lies above both, and where the
+// composer leaves it no height under the top bar it is held one gap under that bar, over the
+// composer's upper part: it is never drawn above the screen or over the top bar. It is held where it
+// is, as a pointer resting on it holds it, while this measures.
 test.describe('a passing message on the phone, above the bar and the keyboard', () => {
   for (const surface of ['ios', 'android'] as const) {
     for (const [width, height] of [
@@ -1239,12 +1254,22 @@ test.describe('a passing message on the phone, above the bar and the keyboard', 
 
           const where = () =>
             page.evaluate(() => {
-              const message = document.querySelector('.toast')?.getBoundingClientRect()
+              const toast = document.querySelector('.toast')
+              const message = toast?.getBoundingClientRect()
               const bar = document.querySelector('.m-tabbar')?.getBoundingClientRect()
               return message === undefined || bar === undefined
                 ? null
-                : { bottom: message.bottom, top: message.top, bar: bar.top, window: window.innerHeight }
+                : {
+                    bottom: message.bottom,
+                    top: message.top,
+                    bar: bar.top,
+                    window: window.innerHeight,
+                    topBar: document.querySelector('.m-topbar')?.getBoundingClientRect().bottom ?? 0,
+                    composer: document.querySelector('.m-session > .m-composer')?.getBoundingClientRect().top ?? null,
+                    held: toast?.hasAttribute('data-held') ?? false
+                  }
             })
+          const gap = await gapTwo(page)
           // It comes up from below the screen, so it is read once it has come to rest.
           await expect
             .poll(async () => {
@@ -1278,22 +1303,28 @@ test.describe('a passing message on the phone, above the bar and the keyboard', 
               return now === null ? false : now.bottom <= now.window - covered + 0.5
             }, 'the message ends above the keyboard')
             .toBe(true)
-          // And it does not reach up over the top bar's controls, at any size.
+          // And it never reaches up over the top bar, at any size: its top lies one gap under the bar's
+          // foot at the least, and never above the screen.
           const bars = await page.evaluate(() => ({
-            top: document.querySelector('.toast')?.getBoundingClientRect().top ?? 0,
+            top: document.querySelector('.toast')?.getBoundingClientRect().top ?? -1,
             bar: document.querySelector('.m-topbar')?.getBoundingClientRect().bottom ?? 0
           }))
-          expect(bars.top, 'the message starts below the top bar').toBeGreaterThanOrEqual(bars.bar - 0.5)
+          expect(bars.top, 'the message starts one gap under the top bar').toBeGreaterThanOrEqual(bars.bar + gap - 0.5)
+          expect(bars.top, 'the message is not above the screen').toBeGreaterThanOrEqual(0)
           await toast.getByRole('button', { name: 'Dismiss' }).click({ trial: true, timeout: PRESENTATION_DEADLINE })
           await page.screenshot({ path: screenshotPath(`kr-text-size-toast-keyboard-${surface}-${size}-${String(width)}-${test.info().project.name}`) })
 
-          // The keyboard goes, and the message comes back down to the bar.
+          // The keyboard goes, and the message comes back down: on the session it rests on the composer,
+          // which lies above the tab bar (within 60 px of the composer's top, as it was of the bar's);
+          // where the composer fills the place it is held one gap under the top bar, and ends above the bar.
           await keyboard(page, 0)
           await expect
             .poll(async () => {
               const now = await where()
-              return now === null ? false : now.bottom <= now.bar + 0.5 && now.bottom > now.bar - 60
-            }, 'the message rests on the bar again')
+              if (now === null || now.bottom > now.bar + 0.5) return false
+              if (now.held) return now.top >= now.topBar + gap - 0.5
+              return now.composer !== null && now.bottom <= now.composer + 0.5 && now.bottom > now.composer - 60
+            }, 'the message rests on the composer again, or is held under the top bar')
             .toBe(true)
         })
       }
@@ -1323,11 +1354,12 @@ const REQUEST = {
 }
 
 // KR-REQ-13.19: on a short screen with a tall keyboard at the largest size there is no room for the
-// message between the top bar and the keyboard. Its words give way first, down to one line, and only
-// then does the message reach up over the top bar: a message of no words says nothing.
+// message between the top bar and the keyboard. Its words give way first, down to one line, and then
+// the message is held one gap under the top bar, over the upper part of the composer: a message of no
+// words says nothing, and it is never drawn over the top bar or above the screen.
 test.describe('a passing message on a short phone with a keyboard up', () => {
   for (const surface of ['ios', 'android'] as const) {
-    test(`keeps a line of words and reaches over the top bar only when there is no room, on ${surface}`, async ({
+    test(`keeps a line of words and is held under the top bar when there is no room, on ${surface}`, async ({
       page
     }) => {
       await withSystemTextScale(page, LARGEST)
@@ -1348,9 +1380,21 @@ test.describe('a passing message on a short phone with a keyboard up', () => {
           const words = document.querySelector<HTMLElement>('.toast-text')
           const bar = document.querySelector('.m-topbar')?.getBoundingClientRect()
           if (message === undefined || words === null || bar === undefined) return null
-          const line = parseFloat(getComputedStyle(words).fontSize) * 1.4
-          return { top: message.top, bottom: message.bottom, bar: bar.bottom, words: words.clientHeight, line, window: window.innerHeight }
+          const style = getComputedStyle(words)
+          // One line of the words is the line height that the style gives them.
+          const line = Number.parseFloat(style.lineHeight) || Number.parseFloat(style.fontSize) * 1.25
+          return {
+            top: message.top,
+            bottom: message.bottom,
+            bar: bar.bottom,
+            words: words.clientHeight,
+            line,
+            window: window.innerHeight,
+            held: document.querySelector('.toast')?.hasAttribute('data-held') ?? false,
+            ellipsis: style.textOverflow
+          }
         })
+      const gap = await gapTwo(page)
       await expect
         .poll(async () => {
           const now = await read()
@@ -1359,12 +1403,118 @@ test.describe('a passing message on a short phone with a keyboard up', () => {
         .toBe(true)
       const now = await read()
       expect(now?.words ?? 0, 'at least a line of the words shows').toBeGreaterThanOrEqual((now?.line ?? 0) - 1)
-      if ((now?.top ?? 0) < (now?.bar ?? 0) - 0.5) {
-        expect(now?.words ?? 0, 'it reaches over the top bar only with its words at one line').toBeLessThanOrEqual(
-          (now?.line ?? 0) + 1
-        )
-      }
+      // Where there is no room it is held one gap under the top bar, never over it and never off the screen.
+      expect(now?.held, 'with no room for it above the keyboard the message is held').toBe(true)
+      expect(now?.top ?? -1, 'the message starts one gap under the top bar').toBeGreaterThanOrEqual((now?.bar ?? 0) + gap - 0.5)
+      expect(now?.top ?? -1, 'the message is not above the screen').toBeGreaterThanOrEqual(0)
+      expect(now?.words ?? 0, 'held, its words are at one line').toBeLessThanOrEqual((now?.line ?? 0) + 1)
+      expect(now?.ellipsis, 'held, its words end in an ellipsis').toBe('ellipsis')
       await toast.getByRole('button', { name: 'Dismiss' }).click({ trial: true, timeout: PRESENTATION_DEADLINE })
+    })
+  }
+})
+
+// KR-REQ-13.19: a message that is held under the top bar lies over the upper part of the composer for
+// its short time, and takes every press on it: a press on it reaches nothing under it (not the field,
+// not Send, not the files that wait to be sent) and commits nothing.
+test.describe('a held message over the composer, with a keyboard up', () => {
+  for (const [width, height, ratio, size] of [
+    [320, 568, LARGEST, 'largest'],
+    [390, 844, 1, 'default']
+  ] as const) {
+    test(`is one line and takes a press on it, at ${String(width)} by ${String(height)} with the ${size} text`, async ({
+      page
+    }) => {
+      await withSystemTextScale(page, ratio)
+      await withWideFace(page)
+      await page.setViewportSize({ width, height })
+      await page.goto(`/harness.html?surface=ios&session=${SESSION}`)
+      await expect(page.locator('.m-tabbar')).toBeVisible()
+      const opened = page.waitForEvent('filechooser')
+      await page.getByRole('button', { name: 'Files', exact: true }).click()
+      await (await opened).setFiles({ name: 'notes.png', mimeType: 'image/png', buffer: Buffer.from('a picked file') })
+      const toast = page.locator('.toast')
+      await expect(toast).toContainText('notes.png')
+      await toast.dispatchEvent('pointerover', { pointerType: 'mouse', pointerId: 1 })
+      await keyboard(page, 336)
+      await expect(toast, 'the message is held under the top bar').toHaveAttribute('data-held', '')
+      const gap = await gapTwo(page)
+      const held = await page.evaluate(() => {
+        const message = document.querySelector('.toast')?.getBoundingClientRect()
+        const words = document.querySelector<HTMLElement>('.toast-text')
+        const bar = document.querySelector('.m-topbar')?.getBoundingClientRect()
+        if (message === undefined || words === null || bar === undefined) return null
+        const style = getComputedStyle(words)
+        return {
+          top: message.top,
+          bar: bar.bottom,
+          words: words.clientHeight,
+          line: Number.parseFloat(style.lineHeight) || Number.parseFloat(style.fontSize) * 1.25,
+          ellipsis: style.textOverflow,
+          sentence: words.textContent ?? ''
+        }
+      })
+      expect(held, 'the message is drawn').not.toBeNull()
+      expect(held?.top ?? -1, 'held one gap under the top bar, never above the screen').toBeGreaterThanOrEqual((held?.bar ?? 0) + gap - 0.5)
+      expect(held?.words ?? 0, 'its words are one line').toBeLessThanOrEqual((held?.line ?? 0) + 1)
+      expect(held?.ellipsis, 'cut with an ellipsis').toBe('ellipsis')
+      expect(held?.sentence, 'the whole sentence is in the page for a reader').toContain('notes.png')
+
+      // A press where the message lies over the composer: over a control of it where one lies under the
+      // message, else over the composer's box.
+      const state = () =>
+        page.evaluate(() => {
+          const composer = document.querySelector('.m-session > .m-composer')
+          const field = document.querySelector<HTMLTextAreaElement>('textarea')
+          const active = document.activeElement
+          return {
+            composer: composer?.textContent ?? '',
+            field: field?.value ?? '',
+            active: active === null ? '' : `${active.tagName}:${active.getAttribute('aria-label') ?? active.textContent ?? ''}`.slice(0, 60),
+            submissions: (window as unknown as { krTestHost?: { submissions: number } }).krTestHost?.submissions ?? -1
+          }
+        })
+      const point = await page.evaluate(() => {
+        const message = document.querySelector('.toast')
+        const composer = document.querySelector('.m-session > .m-composer')
+        if (message === null || composer === null) return null
+        const card = message.getBoundingClientRect()
+        const inside = composer.getBoundingClientRect()
+        const boxes = [
+          ...Array.from(composer.querySelectorAll<HTMLElement>('textarea, button, input')).map((each) => each.getBoundingClientRect()),
+          inside
+        ]
+        for (const box of boxes) {
+          const left = Math.max(box.left, card.left)
+          const right = Math.min(box.right, card.right)
+          const top = Math.max(box.top, card.top, inside.top)
+          const bottom = Math.min(box.bottom, card.bottom, inside.bottom)
+          if (right - left < 4 || bottom - top < 4) continue
+          const x = (left + right) / 2
+          const y = (top + bottom) / 2
+          const hit = document.elementFromPoint(x, y)
+          if (hit !== null && message.contains(hit)) return { x, y }
+        }
+        return null
+      })
+      expect(point, 'the message lies over the composer').not.toBeNull()
+      const before = await state()
+      if (point !== null) await page.mouse.click(point.x, point.y)
+      await page.evaluate(
+        () =>
+          new Promise<void>((done) => {
+            requestAnimationFrame(() => {
+              requestAnimationFrame(() => {
+                setTimeout(done, 400)
+              })
+            })
+          })
+      )
+      const after = await state()
+      expect({ ...after, active: '' }, 'a press on the held message changes nothing under it').toEqual({ ...before, active: '' })
+      // A press that reached the field or Send would leave the focus on it.
+      expect(/^TEXTAREA|^BUTTON:Send/.test(after.active), 'a press on the held message focuses neither the field nor Send').toBe(false)
+      await expect(toast, 'the message goes on standing after the press').toContainText('notes.png')
     })
   }
 })

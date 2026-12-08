@@ -878,6 +878,55 @@ function ToastCard({
     }
   }, [shell])
 
+  // The card is never drawn above the screen or over the top bar. Its foot rests where the style puts
+  // it (above the tab bar, a keyboard or a composer, whichever reaches highest). Where that leaves no
+  // height for it even with its words at one line, it is HELD: its top lies one gap under the top bar's
+  // foot, so it lies over the upper part of what is under it for its short time, and its words are cut
+  // to one line with an ellipsis (a reader has the whole sentence from the live region). The decision
+  // is made on the card's one-line form, so it does not depend on the form that the card is in; only
+  // `translate` moves the card, and no motion is added.
+  useLayoutEffect(() => {
+    const element = card.current
+    const frame = element?.offsetParent
+    if (!shell || element === null || !(frame instanceof HTMLElement)) return
+    const measure = () => {
+      const bar = frame.querySelector<HTMLElement>('.m-topbar')
+      const probe = document.createElement('span')
+      probe.style.cssText = 'position:absolute;visibility:hidden;pointer-events:none;inline-size:0;block-size:var(--gap-2)'
+      element.append(probe)
+      const gap = probe.getBoundingClientRect().height
+      probe.remove()
+      const frameBox = frame.getBoundingClientRect()
+      const limit = (bar?.getBoundingClientRect().bottom ?? frameBox.top) - frameBox.top - frame.clientTop + gap
+      // Where the card's top lies with its words at one line (its foot does not move with its height).
+      element.setAttribute('data-held', '')
+      const down = limit - element.offsetTop + 0.5
+      if (down > 0) {
+        element.style.setProperty('--toast-down', `${String(down)}px`)
+      } else {
+        element.removeAttribute('data-held')
+        element.style.removeProperty('--toast-down')
+      }
+    }
+    measure()
+    const sizes = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
+    sizes?.observe(frame)
+    sizes?.observe(element)
+    const bar = frame.querySelector('.m-topbar')
+    if (bar !== null) sizes?.observe(bar)
+    // The bars, the keyboard and the composer publish their reach on the document: a change of any
+    // of them moves the card's foot without changing the size of anything that is watched.
+    const published =
+      typeof MutationObserver === 'undefined' ? null : new MutationObserver(measure)
+    published?.observe(document.documentElement, { attributes: true, attributeFilter: ['style'] })
+    return () => {
+      sizes?.disconnect()
+      published?.disconnect()
+      element.removeAttribute('data-held')
+      element.style.removeProperty('--toast-down')
+    }
+  }, [shell])
+
   // A card on its way out is taken away when its fade has ended: it stays in the page, taking pointer
   // input, for as long as any part of it is drawn, and no longer. Where no end comes (a motion that
   // takes no time, or one that is cut short), the card goes when the time its transition takes has run
