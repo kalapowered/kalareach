@@ -418,6 +418,78 @@ async fn a_tester_enrolment_is_never_synchronised() {
     );
 }
 
+/// A repository that an owner enrolled offers a successor root, signed over by the one the owner
+/// holds, that names a key of the tester set this build knows: the sync is refused with the
+/// tester words, and the root the host holds and the generation it follows stay as they were. The
+/// control: before that root is offered the same enrolment synchronises.
+#[tokio::test]
+async fn a_successor_root_naming_a_tester_key_is_never_followed_from_a_repository() {
+    let home = tempfile::tempdir().expect("a temporary directory");
+    let generation = adapter(home.path()).await;
+    let first_root = generation.root_bytes();
+    let id = RepositoryId::new("hand-made").expect("an identifier");
+    let mut catalogue = offline(home.path());
+    catalogue.trust_as(no_tester_set());
+    catalogue
+        .enrol(
+            Enrolment::new(
+                id.clone(),
+                RepositoryKind::Community,
+                generation.metadata_url(),
+                generation.targets_url(),
+                first_root.clone(),
+                RepositoryBudgets::defaults(),
+                CapabilityCeiling::default_ceiling(),
+            )
+            .expect("an enrolment"),
+            true,
+        )
+        .expect("the owner's own enrolment");
+    let synchronised = catalogue.sync(&id).await;
+    assert!(
+        synchronised.is_ok(),
+        "the control: the owner's enrolment synchronises: {:?}",
+        synchronised.as_ref().err()
+    );
+    let followed = catalogue
+        .active(&id)
+        .expect("enrolled")
+        .map(|active| active.generation);
+    assert!(followed.is_some(), "a generation is followed");
+
+    // The repository now offers a root, signed over by the first, that names the tester set's key.
+    let successor = generation
+        .rotate_root_to_v2(&support::KeySet::generate())
+        .await;
+    catalogue.trust_as(no_tester_set().with_tester(TesterSet::new(
+        support::root_keys(&successor),
+        1,
+        TesterPin::new(Vec::new()),
+    )));
+    let refused = catalogue.sync(&id).await.expect_err("refused");
+    assert!(
+        matches!(
+            &refused,
+            CatalogueError::Untrusted { detail }
+                if detail.contains("a root that names a tester key") && detail.contains(tester::REFUSAL)
+        ),
+        "{refused}"
+    );
+    assert_eq!(
+        catalogue.repositories().expect("records")[0].root,
+        first_root,
+        "the root the host holds is the one it held"
+    );
+    assert_eq!(
+        catalogue
+            .active(&id)
+            .expect("enrolled")
+            .map(|active| active.generation),
+        followed,
+        "the generation it follows is the one it followed"
+    );
+}
+
 /// Where no mark stands, nothing of these rules acts: an empty store, an owner's own enrolment
 /// (one named `official` too) and a store the development seed made show no change of standing, no
 /// refusal of a sync, and the caps they had.
