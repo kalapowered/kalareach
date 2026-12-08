@@ -10,6 +10,7 @@
 
 import { expect, test, type Page } from '@playwright/test'
 
+import { pressAnswer } from './answer-press'
 import { PRESENTATION_DEADLINE } from './bounds'
 import { overrunning, stopWrapping } from './layout'
 import { defineSeenRoom, type SeenRoom } from './seen-room'
@@ -201,7 +202,8 @@ for (const surface of ['ios', 'android'] as const) {
       await withSystemTextScale(page, LARGEST)
       await openQuestion(page, surface)
       const question = page.getByTestId('question').first()
-      // Send stands in the sheet's foot, where it is always in view.
+      // Send stands in the block that commits: at the sheet's lower edge where the block fits the room, else at
+      // the end of the sheet's scroll.
       const send = page.getByTestId('needs-you-foot').getByRole('button', { name: 'Send answer' })
       await expect(send).toBeDisabled()
       // The answers of the foot take a press only after they have stood still.
@@ -214,7 +216,7 @@ for (const surface of ['ios', 'android'] as const) {
       await page.evaluate(() => {
         window.krTestHost?.questions.setReachable(false)
       })
-      await send.click()
+      await pressAnswer(page, send)
       // The place only counts the kept answers: they are read, and sent, in a sheet of their own.
       await expect(page.getByTestId('kept-answers-summary')).toBeVisible()
       await notePresses(page)
