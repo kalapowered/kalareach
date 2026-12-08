@@ -1081,7 +1081,7 @@ describe('the shell and the inbox read once they are listening (KR-REQ-13.02)', 
       held.answer(0)
       await Promise.resolve()
     })
-    expect(topBar()).toBe('In contact with this host')
+    expect(topBar()).toBe('')
   })
 
   it('shows an inbox change made while its listener registers', async () => {
@@ -1261,8 +1261,8 @@ describe('the phone claims no contact before its first answer (KR-REQ-13.02)', (
         setTimeout(resolve, 0)
       })
     })
-    expect(topBar()).toBe('In contact with this host')
-    expect(topBarDot()).not.toBeNull()
+    expect(topBar()).toBe('')
+    expect(topBarDot()).toBeNull()
     expect(screen.queryByText(LOST)).toBeNull()
   })
 
@@ -1310,7 +1310,7 @@ describe('the phone claims no contact before its first answer (KR-REQ-13.02)', (
     const { port } = fakeHost()
     openFromNotification(port)
     await waitFor(() => {
-      expect(topBar()).toBe('In contact with this host')
+      expect(topBar()).toBe('')
     })
     expect(screen.queryByText(LOST)).toBeNull()
   })

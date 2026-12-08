@@ -62,7 +62,7 @@ const SHELLS = {
     },
     line: () => document.querySelector('.m-connection'),
     beside: () => document.querySelector('.m-main')?.textContent ?? '',
-    live: 'In contact with this host'
+    live: ''
   }
 } as const
 
@@ -170,7 +170,7 @@ for (const shell of ['desktop', 'phone'] as const) {
       })
       await screen.findAllByText(LOST)
       const marked = line()
-      expect(marked?.textContent).toContain('still trying to reach the host you chose')
+      expect(marked?.textContent).toContain('Still trying to reach your computer')
       expect(marked?.closest('[aria-live], [role="status"], [role="alert"], [data-announcements]')).toBeNull()
       expect(marked?.querySelector('[aria-live], [role="status"], [role="alert"], [data-announcements]')).toBeNull()
       expect(marked?.hasAttribute('aria-live')).toBe(false)

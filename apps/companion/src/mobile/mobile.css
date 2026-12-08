@@ -147,6 +147,19 @@
 }
 
 /*
+ * While the phone is in contact the line says nothing. It stays in the page, so that a screen reader
+ * hears the words when contact is lost, but out of the bar's grid: it takes no room and leaves no gap.
+ */
+.m-connection:empty {
+  position: absolute;
+  inline-size: 0;
+  block-size: 0;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+}
+
+/*
  * A host's own words about why there is no connection can be a sentence or a path. Two lines is
  * the most a title bar can give it before the bar stops being a bar; the whole of it stays on the
  * element, so a screen reader and a long press still get all of it. The cut is on the words only:

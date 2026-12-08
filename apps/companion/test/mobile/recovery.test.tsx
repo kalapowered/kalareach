@@ -336,7 +336,7 @@ describe('a draft that came back is bound again when the host has said where it 
     comeBack()
     await advance(0)
     expect(asked).toHaveLength(1)
-    expect(screen.queryByText('In contact with this host')).toBeInTheDocument()
+    expect(screen.queryByText('Offline')).toBeNull()
     expect(screen.queryByText(/checked the session again/)).toBeInTheDocument()
     expect(screen.queryByText(/Not in contact/)).toBeNull()
     expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()

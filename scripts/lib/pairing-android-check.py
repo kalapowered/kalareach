@@ -916,7 +916,7 @@ class PageAndPhoneEvidence(unittest.TestCase):
             # The banner of the change comes up three seconds in; nothing else on the screen changes.
             phone.screen = lambda: [
                 {"label": label, "id": "", "class": "c", "box": [0, 0, 1, 1], "enabled": True, "focused": False}
-                for label in [pairing.HEADER_IN_CONTACT, pairing.LOST_CONTACT]
+                for label in [pairing.HEADER_OFFLINE, pairing.LOST_CONTACT]
                 + (["The network changed", "1 draft kept. Nothing was sent again."] if clock.now >= 5003 else [])
             ]
             said = self.watch(phone, clock, 6)
@@ -932,7 +932,7 @@ class PageAndPhoneEvidence(unittest.TestCase):
             phone = ReconnectFakePhone(clock, Path(folder))
             phone.screen = lambda: [
                 {"label": label, "id": "", "class": "c", "box": [0, 0, 1, 1], "enabled": True, "focused": False}
-                for label in [pairing.HEADER_IN_CONTACT, "Sent, waiting for the host" if clock.now < 5003 else "Outcome unknown"]
+                for label in [pairing.HEADER_OFFLINE, "Sent, waiting for the host" if clock.now < 5003 else "Outcome unknown"]
             ]
             said = self.watch(phone, clock, 6)
         lines = [each for each in said.splitlines() if "the card's words" in each]
