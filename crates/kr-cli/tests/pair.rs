@@ -481,8 +481,10 @@ impl OnTerminal {
 /// Everything a pseudo-terminal's command has written, collected as it arrives.
 ///
 /// It keeps at most [`KEPT_OUTPUT`] bytes, the first ones, and reads on without keeping more so that
-/// the command is never held by a full terminal. The reader stops when the case ends the command
-/// ([`Self::stop`]) or the terminal closes.
+/// the command is never held by a full terminal. The reader stops when the terminal closes, or at
+/// its next read after the case ends the command ([`Self::stop`]). Its read blocks until a byte
+/// arrives or the terminal closes, and the thread is not joined: it stops with the terminal's end,
+/// not at once.
 #[derive(Clone)]
 struct TerminalOutput {
     seen: Arc<Mutex<Vec<u8>>>,
