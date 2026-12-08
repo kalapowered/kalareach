@@ -10,7 +10,9 @@
 //! The seed writes the mark: the record that names the enrolment it made takes the value
 //! [`MARK`] where the bundle's root was trusted as a tester root, and keeps today's value
 //! everywhere else. An enrolment that the owner made, one the development seed made and one the
-//! seed made under the production root carry no mark and are read exactly as before.
+//! seed made under the production root carry no mark and are read exactly as before. One
+//! exception stands: a build that has a tester set changes the standing of a store the
+//! development seed made, whose root that build does not trust.
 
 use std::collections::BTreeSet;
 
@@ -35,8 +37,9 @@ pub const REFUSAL: &str = "the tester catalogue changes only with a new KalaReac
 pub const NOT_TRUSTED: &str = "this build does not trust the tester catalogue";
 
 /// Where the enrolment of the tester catalogue says its metadata is. The name ends in `.invalid`,
-/// which RFC 6761 reserves so that it can never resolve: nothing is served there, so nothing is
-/// ever fetched from it, whatever else fails to hold.
+/// which RFC 6761 reserves so that resolvers refuse it. A local override or a proxy can still
+/// answer for it, so the name is no barrier: the refusal of every sync and fetch of the tester
+/// catalogue in this crate is.
 pub const UNSERVED_METADATA_URL: &str = "https://tester-catalogue.invalid/metadata/";
 
 /// Where the enrolment of the tester catalogue says its targets are, under the same reserved name.

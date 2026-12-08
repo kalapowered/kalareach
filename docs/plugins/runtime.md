@@ -1176,8 +1176,10 @@ out every release of such an enrolment, installed, retired or live, from its fir
 not a seed has run: the reason is the standing of its enrolment, the cap is empty and the release
 ends at the next boundary. At the daemon's start, before the first pass and before any seed, the
 admission revision rises when what the build honours has changed, so a worker that outlived the
-daemon is sent the admissions again. A binding that held a grant loses it at its next boundary, and
-the session goes on by the terminal route. On the wire the reason is the protocol's word for a
+daemon is sent the admissions again. The worker takes the grant away when it applies the round,
+and the binding ends at its next boundary; the session goes on by the terminal route. Nothing of
+this acts where no mark stands, with one exception: a build that has a tester set changes the
+standing of a store the development seed made, as the sentence above says. On the wire the reason is the protocol's word for a
 package the host does not allow; the doctor's catalogue check gives the true reason once, in the
 repository's own line: "this build does not trust the tester catalogue".
 
