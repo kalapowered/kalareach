@@ -4328,3 +4328,158 @@ fn a_caller_that_ended_before_it_was_read_is_undetermined_and_refused() {
     let refused = answer.expect_err("refused");
     assert_eq!(refused.code(), ErrorCode::ResourceUnavailable);
 }
+
+/// What the run of the case below that is the signal's caller is told: the worker's endpoint, and
+/// the session and the environment that the signal is for.
+#[cfg(unix)]
+const CALLER_ENDPOINT: &str = "KR_LOCAL_OWNER_CALLER_ENDPOINT";
+#[cfg(unix)]
+const CALLER_SESSION: &str = "KR_LOCAL_OWNER_CALLER_SESSION";
+#[cfg(unix)]
+const CALLER_ENVIRONMENT: &str = "KR_LOCAL_OWNER_CALLER_ENVIRONMENT";
+
+/// The caller's side of the case below, which runs in the process that the case starts: one signal
+/// over a window's connection, and a failure of this process if the worker does not take it.
+#[cfg(unix)]
+async fn send_a_signal_as_the_caller() {
+    let endpoint = kr_ipc::paths::Endpoint::from_path(
+        std::env::var_os(CALLER_ENDPOINT).expect("the endpoint is given"),
+    )
+    .expect("an endpoint");
+    let session_id: SessionId = std::env::var(CALLER_SESSION)
+        .expect("the session is given")
+        .parse()
+        .expect("a session identifier");
+    let environment_id: kr_protocol::ids::EnvironmentId = std::env::var(CALLER_ENVIRONMENT)
+        .expect("the environment is given")
+        .parse()
+        .expect("an environment identifier");
+    let target = ActionTarget {
+        environment_id,
+        session_id: Nullable::some(session_id),
+        session_epoch: Nullable::some(SessionEpoch::V1),
+        application_instance_id: Nullable::null(),
+        agent_binding_revision: Nullable::null(),
+    };
+    let params = kr_protocol::signal::AgentSignalSetParams {
+        session_id,
+        agent: kr_protocol::signal::SignalAgent::ClaudeCode,
+        state: kr_protocol::signal::AgentSignalState::Blocked,
+        source: Digest256::from_bytes([1; 32]),
+        key: Nullable::some(Digest256::from_bytes([2; 32])),
+    };
+    let mut window = within(
+        "a window's connection",
+        LocalClient::connect(&endpoint, LocalClientKind::Cli, build()),
+    )
+    .await
+    .expect("connects");
+    within(
+        "the signal",
+        window.mutate(
+            Method::AgentSignalSet,
+            ActionId::new(kr_ipc::new_uuid()),
+            target,
+            &params,
+        ),
+    )
+    .await
+    .expect("the call reaches the worker")
+    .expect("the signal is taken");
+}
+
+/// Starts this test binary again, running `case` as the caller of a signal to `wired`'s worker. The
+/// caller is the case's own child: it is ended through its own handle and nothing else.
+#[cfg(unix)]
+fn start_a_caller(wired: &Wired, case: &str) -> std::process::Child {
+    std::process::Command::new(std::env::current_exe().expect("this test binary"))
+        .args(["--exact", case, "--nocapture", "--test-threads=1"])
+        .env(CALLER_ENDPOINT, wired.endpoint.as_path())
+        .env(CALLER_SESSION, wired.session_id.to_string())
+        .env(CALLER_ENVIRONMENT, wired.environment_id.to_string())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("the case's own child starts")
+}
+
+/// Waits to the case's own deadline for `child` to have ended, and returns how it ended.
+#[cfg(unix)]
+async fn ended_within_the_deadline(child: &mut std::process::Child) -> std::process::ExitStatus {
+    let began = std::time::Instant::now();
+    loop {
+        if let Some(status) = child.try_wait().expect("the case reads its own child") {
+            return status;
+        }
+        assert!(
+            began.elapsed() < LIVENESS_DEADLINE,
+            "the case's own child ends within {LIVENESS_DEADLINE:?}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
+/// How many receipts of a signal the session's journal holds.
+#[cfg(unix)]
+fn receipts_of_signals(wired: &Wired) -> i64 {
+    rusqlite::Connection::open(wired._temp.environment().journal_database(wired.session_id))
+        .expect("the session's journal")
+        .query_row(
+            "SELECT COUNT(*) FROM receipts WHERE method = ?1",
+            ["agent.signal.set"],
+            |row| row.get::<_, i64>(0),
+        )
+        .expect("the receipts are counted")
+}
+
+/// A caller that ends while the worker asks the kernel who it is gets no signal taken, through the
+/// service and not through the binding alone: the call that was in flight leaves no receipt. The
+/// control: the same caller, left running, is a process inside the session, and its call is taken
+/// and leaves its receipt, so the missing receipt is the ended caller's and not the call's.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_signal_from_a_caller_that_ends_while_it_is_bound_leaves_nothing() {
+    const CASE: &str = "a_signal_from_a_caller_that_ends_while_it_is_bound_leaves_nothing";
+    if std::env::var_os(CALLER_ENDPOINT).is_some() {
+        send_a_signal_as_the_caller().await;
+        return;
+    }
+    let wired = wired("sleep 120").await;
+    adopt_the_test_process(&wired);
+
+    let mut stays = start_a_caller(&wired, CASE);
+    let status = ended_within_the_deadline(&mut stays).await;
+    assert!(
+        status.success(),
+        "the caller that stays is taken: {status:?}"
+    );
+    assert_eq!(
+        receipts_of_signals(&wired),
+        1,
+        "the call of the caller that stayed left its receipt"
+    );
+
+    let (arrived, release) = wired.service.pause_in_binding();
+    let mut leaves = start_a_caller(&wired, CASE);
+    tokio::task::spawn_blocking(move || arrived.recv_timeout(LIVENESS_DEADLINE))
+        .await
+        .expect("the wait ends")
+        .expect("the caller's call is being bound");
+    leaves.kill().expect("the case ends its own child");
+    ended_within_the_deadline(&mut leaves).await;
+    release.send(()).expect("the binding is let go");
+
+    // Nothing may appear for the call that was bound after its caller ended: the receipts are read
+    // for as long as a taken call needs to leave one, a few hundred times that.
+    let began = std::time::Instant::now();
+    while began.elapsed() < std::time::Duration::from_secs(3) {
+        assert_eq!(
+            receipts_of_signals(&wired),
+            1,
+            "a call whose caller ended before it was bound leaves no receipt"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    wired.close();
+}
