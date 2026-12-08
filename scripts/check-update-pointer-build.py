@@ -6,11 +6,13 @@ gives it, and reads it back out of the built program.
     check-update-pointer-build.py check-install-script --script FILE --address-file FILE
     check-update-pointer-build.py check --program FILE --address-file FILE --record-dir DIR [--built-after FILE] [--none]
     check-update-pointer-build.py check-workflow --workflow FILE
+    check-update-pointer-build.py check-doctor --document FILE
     check-update-pointer-build.py self-test [CASE]
 
 `kr` reads the address from `KR_TESTER_POINTER_ADDRESS`, which the compiler takes in at build time
 (`option_env!`). A release build takes it from `release/tester-channel/pointer-address` and from nowhere
-else, and these checks hold every step of that:
+else. These checks hold each step of that, as far as the text, the record or the bytes that they read
+show it; each says below what it proves and what it does not:
 
   * `check-file`: the file is exactly one line, which begins with `https://`, has a host that is a
     name (labels of lower-case letters, digits and inner hyphens, one dot between two labels, no label
@@ -52,23 +54,40 @@ else, and these checks hold every step of that:
     line has a value (the variable was not set for the crate that reads it), and the program holds no
     copy of the address itself. The text of the address's folder is not refused: other constants of
     the program may hold it.
-  * `check-workflow`: the release workflow has exactly one step that runs the library case of
-    `kr-cli`, `the_address_this_build_holds_makes_a_place_to_read_from`: for the Linux target alone,
+  * `check-workflow`: a guard against an accident, and no more. It reads the text of two steps of the
+    release workflow and nothing of the job around them. (1) Exactly one step runs the library case
+    of `kr-cli`, `the_address_this_build_holds_makes_a_place_to_read_from`: for the Linux target alone,
     with the variable that the build reads and the variable that gives the address the case expects
     (`KR_TEST_EXPECTED_POINTER_ADDRESS`) each set from the file in that step and exported, the case
-    listed before it is run (a filter that matches no case passes) and then run alone with
-    `--exact`, and no `continue-on-error`. The case asks `locations()`, the function that `kr` reads
-    through, and holds the place it keeps to the file's line as text. The check reads the step's
-    lines and runs nothing. A step taken out of the workflow, or a line of it changed, is refused.
+    listed before it is run (a filter that matches no case passes), run alone with `--exact`, and then
+    held to its own line that it passed and to a count of exactly one case passed, so that a case that
+    is ignored or filtered out cannot pass. (2) Exactly one step unpacks, verifies, installs and starts
+    the built tree, and sets `KR_HOST_START_EXPECTS_UPDATE_POINTER` for the host start check. In
+    each, a step that is gone or doubled, a line that is changed, missing or out of order, and a
+    `continue-on-error` are refused. What it does not see: a line added to a step, a condition on the
+    job, a matrix without the target, another default shell, lines inside another key's block. The
+    list of such forms has no end, and a check of text is no reader of what a workflow means. The
+    property is held where it happens: the case runs in the Linux leg, the installed program's
+    own doctor runs on every target, and the run's log is read at each cut.
+  * `check-doctor`: the document that the installed program's `kr --json doctor` wrote, which
+    `scripts/check-host-start.sh` takes while its daemon is up where the install step sets
+    `KR_HOST_START_EXPECTS_UPDATE_POINTER`. The check `update-check` stands in it once, and its
+    sentence is not the first arm's (`this build holds no update pointer, so kr reads none`), which
+    the doctor gives for a build that holds no pointer. Any other sentence is of an arm that the
+    doctor reads only for a build that does hold one, so the sentence decides, and not the status
+    (`not_applicable` is also the status of the arm for a state directory that is not known). This
+    is the one check that runs the shipped program's own reading, on every target of the tree.
 
-The program is read and never run: a program whose address makes no place to read from reads nothing
-and says nothing, so a run of it would show nothing. Only Python's standard library is used and nothing
-is started. `self-test` plants every file it reads in a temporary folder of its own, starts nothing but
-this program, and writes nowhere else; it puts each check through what it must refuse, and given the
-name of one case it runs that case alone.
+`check` reads the built program and never runs it: the doctor of a program needs a host that runs,
+which the install step starts later (`check-doctor`). Only Python's standard library is used and
+nothing is started. `self-test` plants every file it reads in a temporary folder of its own (one
+case also reads two source files of the repository), starts nothing but this program, and writes
+nowhere else; it puts each check through what it must refuse, and given the name of one case it runs
+that case alone.
 """
 
 import argparse
+import json
 import os
 import re
 import sys
@@ -96,8 +115,10 @@ SITE_NAME = re.compile(r"KR_SITE_URL")
 RELEASE_BASE_LINE = "KR_RELEASE_BASE='https://github.com/kalapowered/kalareach/releases/download'"
 LARGEST_WORKFLOW = 1024 * 1024
 # The product's own case for the address a build holds, and the lines of the one workflow step that
-# runs it: for the Linux target alone, with the variable set from the file in that step, the case
-# listed (a filter that matches no case passes) and then run alone, in this order.
+# runs it: for the Linux target alone, with the variables set from the file in that step, the case
+# listed (a filter that matches no case passes), run alone, and then held to its own line that it
+# passed and to a count of exactly one case passed (an ignored case, or one that a filter leaves out,
+# passes neither), in this order.
 CASE = "update::pointer::tests::the_address_this_build_holds_makes_a_place_to_read_from"
 CASE_STEP = (
     "if: matrix.target == 'x86_64-unknown-linux-gnu'",
@@ -108,8 +129,37 @@ CASE_STEP = (
     f"case_name={CASE}",
     'cases="$(cargo test --locked -p kr-cli --lib -- --list)"',
     'grep -qx "$case_name: test" <<<"$cases"',
-    'cargo test --locked -p kr-cli --lib -- --exact "$case_name"',
+    'log="$RUNNER_TEMP/the-address-case.log"',
+    'cargo test --locked -p kr-cli --lib -- --exact "$case_name" > "$log" 2>&1 || { cat "$log"; exit 1; }',
+    'cat "$log"',
+    'grep -qxF "test $case_name ... ok" "$log"',
+    "grep -q '^test result: ok\\. 1 passed; 0 failed; 0 ignored;' \"$log\"",
 )
+# The step that unpacks, verifies, installs and starts the built tree, found by its call of the host
+# start check, and its lines: the variable that makes that check read the installed program's doctor,
+# set in this step alone, then the four commands, in this order.
+INSTALL_MARKER = 'bash scripts/check-host-start.sh "$store/current/bin/kr"'
+INSTALL_STEP = (
+    'KR_HOST_START_EXPECTS_UPDATE_POINTER: "1"',
+    'tar -C "$RUNNER_TEMP/unpacked" -xzf "$RUNNER_TEMP/archive/$TOP.tar.gz"',
+    'target/release/kr-release verify --tree "$unpacked" --root "$RUNNER_TEMP/keys/root.json"',
+    '"$unpacked/bin/kr" host install --store "$store"',
+    INSTALL_MARKER,
+)
+# What each guarded step is, to name it in a refusal: (the step's words, its marker, its lines).
+GUARDED_STEPS = (
+    ("runs the product's own case", CASE, CASE_STEP),
+    ("unpacks, verifies, installs and starts the built tree", INSTALL_MARKER, INSTALL_STEP),
+)
+
+
+# What the installed program's doctor says of the daily read of the update pointer: the check's
+# identifier, and the sentence of its FIRST arm (`check()` in `crates/kr-cli/src/doctor/update_check.rs`),
+# which says that this build holds no pointer. The status `not_applicable` is not enough to tell: the arm
+# that finds this host's state directory unknown gives it too, for a build that does hold a pointer.
+DOCTOR_CHECK = "update-check"
+NO_POINTER_SENTENCE = "this build holds no update pointer, so kr reads none"
+LARGEST_DOCUMENT = 4 * 1024 * 1024
 
 
 class Refused(Exception):
@@ -218,8 +268,10 @@ def check_install_script(script, address):
 
 
 def check_workflow(path):
-    """The release workflow has exactly one step that runs the product's own case for the address, and
-    the step holds every line of `CASE_STEP`, in that order, and does not go on after a failure."""
+    """A guard against an accident: of each step in `GUARDED_STEPS` the release workflow has exactly one,
+    and it holds every line of its list, in that order, and has no `continue-on-error`. It reads the
+    text of the step and nothing of the job around it: a line added to a step, a condition on the job
+    or a matrix without the target is not seen."""
     raw = read_bytes(path, LARGEST_WORKFLOW)
     if len(raw) > LARGEST_WORKFLOW:
         raise Refused(f"{path} is larger than {LARGEST_WORKFLOW} bytes, and a workflow is read whole or not at all")
@@ -229,20 +281,47 @@ def check_workflow(path):
             steps.append([line])
         elif steps:
             steps[-1].append(line)
-    steps = [step for step in steps if any(CASE in line for line in step)]
-    if not steps:
-        raise Refused(f"no step of {path} runs the product's own case {CASE}")
-    if len(steps) > 1:
-        raise Refused(f"{len(steps)} steps of {path} name the product's own case, and one must run it")
-    lines = [line.strip() for line in steps[0]]
-    place = -1
-    for wanted in CASE_STEP:
-        try:
-            place = lines.index(wanted, place + 1)
-        except ValueError:
-            raise Refused(f"the step of {path} that runs the product's own case lacks the line {wanted!r}, in its place") from None
-    if any(line.startswith("continue-on-error") for line in lines):
-        raise Refused(f"the step of {path} that runs the product's own case goes on after a failure")
+    for words, marker, wanted_lines in GUARDED_STEPS:
+        found = [step for step in steps if any(marker in line for line in step)]
+        if not found:
+            raise Refused(f"no step of {path} {words} ({marker})")
+        if len(found) > 1:
+            raise Refused(f"{len(found)} steps of {path} name {marker}, and one must hold the step that {words}")
+        lines = [line.strip() for line in found[0]]
+        place = -1
+        for wanted in wanted_lines:
+            try:
+                place = lines.index(wanted, place + 1)
+            except ValueError:
+                raise Refused(f"the step of {path} that {words} lacks the line {wanted!r}, in its place") from None
+        if any(line.startswith("continue-on-error") for line in lines):
+            raise Refused(f"the step of {path} that {words} goes on after a failure")
+
+
+def check_doctor(path):
+    """The document that the installed program's `kr --json doctor` wrote says that the build holds an
+    update pointer: it holds exactly one check named `update-check`, and that check's sentence is not
+    the one that says this build holds none. Every arm of the doctor's check after the first is read
+    only when the build holds a pointer, so any other sentence, whatever its status, says that it does."""
+    raw = read_bytes(path, LARGEST_DOCUMENT)
+    if len(raw) > LARGEST_DOCUMENT:
+        raise Refused(f"{path} is larger than {LARGEST_DOCUMENT} bytes")
+    try:
+        document = json.loads(raw.decode("utf-8"))
+    except ValueError:
+        raise Refused(f"{path} is not a document that kr --json doctor writes: it is not JSON") from None
+    doctor = document.get("doctor") if isinstance(document, dict) else None
+    checks = doctor.get("checks") if isinstance(doctor, dict) else None
+    if not isinstance(checks, list):
+        raise Refused(f"{path} is not a document that kr --json doctor writes: it has no list of checks under doctor")
+    found = [check for check in checks if isinstance(check, dict) and check.get("id") == DOCTOR_CHECK]
+    if len(found) != 1:
+        raise Refused(f"the doctor's document {path} holds {len(found)} checks named {DOCTOR_CHECK}, and one must")
+    detail = found[0].get("detail")
+    if not isinstance(detail, str):
+        raise Refused(f"the check {DOCTOR_CHECK} in {path} has no sentence")
+    if detail == NO_POINTER_SENTENCE:
+        raise Refused(f"the installed program's doctor says: {detail} (the check {DOCTOR_CHECK}, status {found[0].get('status')!r})")
 
 
 def check_bytes(data, address, none):
@@ -668,12 +747,21 @@ def step_of(name, lines=CASE_STEP, more=""):
     return f"      - name: {name}\n        {lines[0]}\n        run: |\n{script}{more}"
 
 
-def workflow_text(*steps):
-    """A workflow of the steps, between a build step before them and a build step after them."""
+def install_step_of(lines=INSTALL_STEP, more=""):
+    """The install step: the first of `lines` stands in its `env:` block, the others are its script; `more` ends it."""
+    script = "".join(f"          {line}\n" for line in lines[1:])
+    return f"      - name: Unpack, verify, install and start it\n        env:\n          {lines[0]}\n        run: |\n{script}{more}"
+
+
+def workflow_text(*steps, install=None):
+    """A workflow of the steps, between a build step before them and a build step after them, and the
+    install step (the text of `install`, which is `""` for none) after the steps."""
     return (
         "jobs:\n  tree:\n    steps:\n      - name: Build the host executables\n        run: cargo build --locked\n\n"
         + "\n".join(steps)
-        + "\n      - name: Build the release tool\n        run: cargo build --locked --release -p kr-release\n"
+        + "\n"
+        + (install_step_of() if install is None else install)
+        + "      - name: Build the release tool\n        run: cargo build --locked --release -p kr-release\n"
     )
 
 
@@ -681,18 +769,42 @@ def case_a_workflow_that_runs_the_products_case_passes(scratch):
     passes(lambda: check_workflow(plant(os.path.join(scratch, "workflow.yml"), workflow_text(step_of("Make a place")).encode())))
 
 
+def case_a_workflow_that_does_not_ask_the_installed_programs_doctor_is_refused(scratch):
+    # The step that starts the installed program, taken out of the workflow or changed: the step that
+    # holds the host start check's call is the one the check finds, and it must hold every other line.
+    case = step_of("Make a place")
+    lacking = [
+        (f"without line {index}", workflow_text(case, install=install_step_of(INSTALL_STEP[:index] + INSTALL_STEP[index + 1 :])), "lacks the line")
+        for index, line in enumerate(INSTALL_STEP)
+        if line != INSTALL_MARKER
+    ]
+    for name, text, says in (
+        ("no step", workflow_text(case, install=""), "unpacks, verifies, installs and starts the built tree"),
+        *lacking,
+        ("another value", workflow_text(case, install=install_step_of(('KR_HOST_START_EXPECTS_UPDATE_POINTER: ""',) + INSTALL_STEP[1:])), "lacks the line"),
+        ("out of order", workflow_text(case, install=install_step_of(INSTALL_STEP[:1] + INSTALL_STEP[2:3] + INSTALL_STEP[1:2] + INSTALL_STEP[3:])), "lacks the line"),
+        ("goes on", workflow_text(case, install=install_step_of(more="        continue-on-error: true\n")), "goes on after a failure"),
+        ("twice", workflow_text(case, install=install_step_of() + install_step_of()), "2 steps"),
+    ):
+        path = plant(os.path.join(scratch, "install-" + name.replace(" ", "-") + ".yml"), text.encode())
+        refuses(lambda path=path: check_workflow(path), says)
+
+
 def case_a_workflow_that_does_not_run_the_products_case_is_refused(scratch):
     # Each line of the step, taken out in turn: the step that holds the case's name is the one the
-    # check finds, and it must hold every other line. (The line with the name is what finds it.)
+    # check finds, and it must hold every other line. (The line with the name is what finds it.) The
+    # two lines at its end hold the case to its own line that it passed and to a count of one case.
     lacking = [
         (f"without line {index}", workflow_text(step_of("Make a place", CASE_STEP[:index] + CASE_STEP[index + 1 :])), "lacks the line")
-        for index in range(len(CASE_STEP))
-        if CASE_STEP[index] != f"case_name={CASE}"
+        for index, line in enumerate(CASE_STEP)
+        if line != f"case_name={CASE}"
     ]
+    exact = 'cargo test --locked -p kr-cli --lib -- --exact "$case_name" > "$log" 2>&1 || { cat "$log"; exit 1; }'
+    assert exact in CASE_STEP
     for name, text, says in (
         ("no step", workflow_text(), "runs the product's own case"),
         *lacking,
-        ("not exact", workflow_text(step_of("Make a place", CASE_STEP[:-1] + ('cargo test --locked -p kr-cli --lib -- "$case_name"',))), "lacks the line"),
+        ("not exact", workflow_text(step_of("Make a place", tuple(exact.replace("--exact ", "") if line == exact else line for line in CASE_STEP))), "lacks the line"),
         ("another target", workflow_text(step_of("Make a place", ("if: matrix.target == 'aarch64-apple-darwin'",) + CASE_STEP[1:])), "lacks the line"),
         ("no condition", workflow_text(step_of("Make a place", ("name: x",) + CASE_STEP[1:])), "lacks the line"),
         ("out of order", workflow_text(step_of("Make a place", CASE_STEP[:1] + CASE_STEP[2:3] + CASE_STEP[1:2] + CASE_STEP[3:])), "lacks the line"),
@@ -702,6 +814,83 @@ def case_a_workflow_that_does_not_run_the_products_case_is_refused(scratch):
         path = plant(os.path.join(scratch, name.replace(" ", "-") + ".yml"), text.encode())
         refuses(lambda path=path: check_workflow(path), says)
     refuses(lambda: check_workflow(os.path.join(scratch, "missing.yml")), "does not exist")
+
+
+# The other sentences of the doctor's check, each of an arm that is read only when the build holds a pointer.
+SAID_OFF_BY_VARIABLE = "KR_NO_UPDATE_CHECK is set, so kr reads no update pointer"
+SAID_OFF_BY_KEY = "updates.check is off, so kr reads no update pointer"
+SAID_NOT_TOLD = "setup has not yet told what the daily read does, so kr reads no update pointer"
+SAID_NO_STATE = "this host's state directory is not known, so the last read is not either"
+UPDATE_TITLE = "The daily read of the update pointer that says when a newer host release is out"
+
+
+def doctor_text(status, detail, checks_named=(DOCTOR_CHECK,)):
+    """The document of `kr --json doctor` (the `doctor` member as `doctor()` in the doctor module writes
+    it: healthy, checks with id, title, status, detail and remedy), with one check for each name."""
+    checks = [
+        {"id": name, "title": UPDATE_TITLE, "status": status, "detail": detail, "remedy": None}
+        for name in checks_named
+    ]
+    document = {"ok": True, "doctor": {"healthy": True, "checks": checks, "command_integrations": [], "launch_probes": [], "metrics": None}}
+    return json.dumps(document)
+
+
+def case_a_doctor_document_of_a_build_with_a_pointer_passes(scratch):
+    # Every arm of the check after the first is read only where the build holds a pointer: the read turned
+    # off by the variable and by the configuration, the person not told yet, the state directory not known
+    # (which has the status of the first arm), and a last read that found something.
+    for index, (status, detail) in enumerate(
+        (
+            ("ok", SAID_OFF_BY_VARIABLE),
+            ("ok", SAID_OFF_BY_KEY),
+            ("ok", SAID_NOT_TOLD),
+            ("not_applicable", SAID_NO_STATE),
+            ("ok", "kr has not read the update pointer yet"),
+            ("warning", "the update pointer, last asked for at second 86400 since 1970, names a release above the one that runs"),
+        )
+    ):
+        path = plant(os.path.join(scratch, f"holds-{index}.json"), doctor_text(status, detail).encode())
+        passes(lambda path=path: check_doctor(path))
+
+
+def case_a_doctor_document_of_a_build_with_no_pointer_is_refused(scratch):
+    refused = (
+        ("no pointer", doctor_text("not_applicable", NO_POINTER_SENTENCE), "the installed program's doctor says: " + NO_POINTER_SENTENCE),
+        ("no pointer under another status", doctor_text("ok", NO_POINTER_SENTENCE), "the installed program's doctor says"),
+        ("no such check", doctor_text("ok", SAID_NOT_TOLD, ("startup-definition",)), "holds 0 checks"),
+        ("the check twice", doctor_text("ok", SAID_NOT_TOLD, (DOCTOR_CHECK, DOCTOR_CHECK)), "holds 2 checks"),
+        ("no sentence", json.dumps({"doctor": {"checks": [{"id": DOCTOR_CHECK, "status": "ok"}]}}), "has no sentence"),
+        ("no checks", json.dumps({"doctor": {}}), "no list of checks"),
+        ("not a document", json.dumps([]), "no list of checks"),
+        ("empty", "", "not JSON"),
+        ("text", "kr: the control daemon is not running", "not JSON"),
+    )
+    for name, text, says in refused:
+        path = plant(os.path.join(scratch, name.replace(" ", "-") + ".json"), text.encode())
+        refuses(lambda path=path: check_doctor(path), says)
+    refuses(lambda: check_doctor(os.path.join(scratch, "missing.json")), "does not exist")
+
+
+def case_the_sentences_that_the_doctor_documents_here_hold_are_the_doctors_own(scratch):
+    """The reader refuses by the first arm's sentence, byte for byte, so a change of that sentence in the
+    doctor must show here, and not pass every build. The documents above are made of the doctor's own
+    sentences. This reads the source of the check and of the names that it quotes, from the repository
+    this script stands in."""
+    base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    sources = {}
+    for name in ("doctor/update_check.rs", "update_notice.rs"):
+        try:
+            sources[name] = read_bytes(os.path.join(base, "crates", "kr-cli", "src", name)).decode("utf-8")
+        except Refused as refusal:
+            raise AssertionError(f"the source of the doctor's check cannot be read: {refusal}") from None
+    check, notice = sources["doctor/update_check.rs"], sources["update_notice.rs"]
+    assert f'pub const UPDATE_CHECK: &str = "{DOCTOR_CHECK}";' in check, "the doctor's check is no longer named " + DOCTOR_CHECK
+    for sentence in (NO_POINTER_SENTENCE, SAID_NOT_TOLD, SAID_NO_STATE):
+        assert check.count(f'"{sentence}"') == 1, f"the doctor's own text does not hold exactly one {sentence!r}"
+    for name, rest in (("KR_NO_UPDATE_CHECK", " is set, so kr reads no update pointer"), ("updates.check", " is off, so kr reads no update pointer")):
+        assert check.count(f'"{rest}"') == 1, f"the doctor's own text does not hold exactly one {rest!r}"
+        assert f'= "{name}";' in notice, f"the name {name} is not the one the notice module holds"
+    assert check.index(f'"{NO_POINTER_SENTENCE}"') < check.index('" is set, so kr reads no update pointer"'), "the sentence of a build with no pointer is no longer the first arm's"
 
 
 CASES = [(name[len("case_") :], function) for name, function in sorted(globals().items()) if name.startswith("case_")]
@@ -735,6 +924,8 @@ def main(arguments):
     installing.add_argument("--address-file", required=True)
     flowing = commands.add_parser("check-workflow", help="hold the release workflow to the step that runs the product's own case")
     flowing.add_argument("--workflow", required=True)
+    asking = commands.add_parser("check-doctor", help="read the installed program's doctor for a build that holds an update pointer")
+    asking.add_argument("--document", required=True)
     reading = commands.add_parser("check", help="read a built program for the address")
     reading.add_argument("--program", required=True)
     reading.add_argument("--address-file", required=True)
@@ -745,6 +936,14 @@ def main(arguments):
     parsed = parser.parse_args(arguments)
     if parsed.command == "self-test":
         return self_test(parsed.case)
+    if parsed.command == "check-doctor":
+        try:
+            check_doctor(parsed.document)
+        except Refused as refusal:
+            print(f"check-update-pointer-build: {refusal}", file=sys.stderr)
+            return 1
+        print("check-update-pointer-build: the installed kr holds an update pointer: its doctor does not say that this build holds none")
+        return 0
     if parsed.command == "check-workflow":
         try:
             check_workflow(parsed.workflow)
