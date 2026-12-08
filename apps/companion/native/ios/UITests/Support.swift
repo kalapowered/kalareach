@@ -82,6 +82,98 @@ class DeviceTestCase: XCTestCase {
         launch(["-KRDeviceProbe", mode] + extra)
     }
 
+    // MARK: Walking the phone
+
+    /// The three places of the tab bar, each by the word on its tab.
+    enum Place: String {
+        case needsYou = "Needs you"
+        case sessions = "Sessions"
+        case computers = "Computers"
+    }
+
+    /// Whether `condition` holds within `seconds`: it is asked every quarter of a second, and once more
+    /// at the end.
+    func holds(within seconds: TimeInterval, _ condition: () -> Bool) -> Bool {
+        let end = Date().addingTimeInterval(seconds)
+        while Date() < end {
+            if condition() { return true }
+            Thread.sleep(forTimeInterval: 0.25)
+        }
+        return condition()
+    }
+
+    /// The line of text that is exactly `text`: the bar's title, a page's heading.
+    func titled(_ text: String) -> XCUIElement {
+        app.staticTexts.matching(NSPredicate(format: "label == %@", text)).firstMatch
+    }
+
+    /// The tab of a place. A tab with something waiting adds how many after its name, so a tab is found
+    /// by the start of its label.
+    func tab(_ place: Place) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", place.rawValue)).firstMatch
+    }
+
+    /// Opens a place by its tab and waits until the bar over it names the place. A tap that lands while
+    /// the shell is still settling is not answered, so it is made again.
+    func openPlace(_ place: Place) {
+        let button = tab(place)
+        XCTAssertTrue(button.waitForExistence(timeout: 60), "no \(place.rawValue) tab")
+        for _ in 1...3 {
+            button.tap()
+            if holds(within: 10, { titled(place.rawValue).exists }) { return }
+        }
+        XCTFail("the \(place.rawValue) place never opened")
+    }
+
+    /// Opens the settings through the control in the top bar, which every screen has, and waits for the
+    /// sheet's own close control.
+    func openSettings() {
+        let control = app.buttons["Settings"].firstMatch
+        XCTAssertTrue(control.waitForExistence(timeout: 30), "no settings control in the top bar")
+        for _ in 1...3 {
+            control.tap()
+            if app.buttons["Close settings"].firstMatch.waitForExistence(timeout: 10) { return }
+        }
+        XCTFail("the settings did not open")
+    }
+
+    /// Closes the settings by the sheet's own close control and waits until it is gone.
+    func closeSettings() {
+        let close = app.buttons["Close settings"].firstMatch
+        XCTAssertTrue(close.waitForExistence(timeout: 10), "the settings are not open")
+        close.tap()
+        XCTAssertTrue(
+            holds(within: 10, { !app.buttons["Close settings"].firstMatch.exists }),
+            "the settings did not close"
+        )
+    }
+
+    /// Opens one of the pages under Advanced in the open settings by its title: "Sync service",
+    /// "Pairing service", "Settings sync", "Saved commands" or "Licences". The sheet opens with
+    /// Advanced closed, so its row is pressed first. The page's title shows in the sheet's bar.
+    func openAdvancedPage(_ title: String) {
+        let advanced = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Advanced'")).firstMatch
+        XCTAssertTrue(advanced.waitForExistence(timeout: 20), "the settings have no Advanced")
+        advanced.tap()
+        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title)).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "Advanced has no \(title)")
+        row.tap()
+        XCTAssertTrue(titled(title).waitForExistence(timeout: 10), "the \(title) page did not open")
+    }
+
+    /// Opens the account page from the open settings, while no account is signed in: the row says
+    /// "Sign in". The sheet closes and the page's bar says "Account"; the sheet has a heading of that
+    /// word too, so the page is open once the sheet is gone.
+    func openAccountPage() {
+        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Sign in'")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 20), "the settings have no Sign in row")
+        row.tap()
+        XCTAssertTrue(
+            holds(within: 10, { titled("Account").exists && !app.buttons["Close settings"].firstMatch.exists }),
+            "the account page did not open"
+        )
+    }
+
     // MARK: What a device check left
 
     /// The element a check shows its result on.
