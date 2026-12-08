@@ -378,6 +378,35 @@
   overflow-wrap: anywhere;
 }
 
+/* A computer's details as label and value rows, not a pile of quiet lines. */
+.pl-facts {
+  display: grid;
+  gap: var(--gap-2);
+  margin: 0;
+}
+
+.pl-facts-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--gap-1) var(--gap-3);
+  font-size: 0.9375rem;
+  line-height: 1.45;
+}
+
+.pl-facts dt {
+  color: var(--faint);
+}
+
+.pl-facts dd {
+  margin: 0;
+  min-inline-size: 0;
+  color: var(--muted);
+  text-align: end;
+  overflow-wrap: anywhere;
+}
+
 .pl-ask {
   display: grid;
   grid-template-columns: minmax(0, 1fr);

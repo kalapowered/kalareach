@@ -122,7 +122,9 @@ describe('the computers place of a phone', () => {
       expect(card).toHaveTextContent('macOS · 3 sessions · In use')
     })
     expect(card).toHaveTextContent('studio')
-    expect(card).toHaveTextContent('Connected')
+    // A computer that can be reached has no pill.
+    expect(within(card).queryAllByTestId('status-pill')).toHaveLength(0)
+    expect(card.closest('li')?.getAttribute('data-status')).toBe('connected')
   })
 
   // A card draws the connection's facts only where the connection is to that very computer. The

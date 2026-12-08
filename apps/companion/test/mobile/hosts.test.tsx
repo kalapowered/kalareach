@@ -196,7 +196,7 @@ describe('forgetting a host on a phone', () => {
     expect(question).toHaveTextContent('Forget studio?')
     // What is true now: the host keeps any access it still gives this phone, and the phone does
     // not promise a way back that the host would refuse.
-    expect(question).toHaveTextContent('keeps any access it still gives this phone')
+    expect(question).toHaveTextContent('still lets this phone in until you remove the phone there')
     expect(question).not.toHaveTextContent('pair with it again')
     expect(question).not.toHaveTextContent('confirming requests')
     expect(screen.getByTestId('keep-host')).toHaveFocus()
