@@ -5,6 +5,9 @@
 //! store, and a supervisor that starts no worker. `kr` is the real binary, copied to the internal
 //! disk and run with that tree's directories, on plain pipes and on a real pseudo-terminal. No
 //! provider is contacted and no real key is used: the key is a sentinel no provider issued.
+//!
+//! The same host also gives `kr --json doctor`'s documents to the release check that reads the
+//! update pointer's line (the last case, in a debug build).
 
 #![cfg(unix)]
 
@@ -543,4 +546,189 @@ async fn kr_doctor_tells_held_none_and_unreadable_apart() {
     );
     assert_eq!(unreadable["status"], "warning", "{unreadable}");
     assert_no_key(&unreadable.to_string(), "the doctor's report");
+}
+
+/// The release check of the update pointer reads the document that `kr --json doctor` writes, and
+/// meets here the document of a real run. It exists in a debug build alone, since the address that
+/// the doctor reads in place of the built-in one is a debug build's variable.
+#[cfg(debug_assertions)]
+mod release_check {
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    use serde_json::Value;
+
+    use super::{DEADLINE, Host};
+
+    /// An address of the form that the release holds to, for the one call that is given it.
+    const RULED_ADDRESS: &str = "https://pointer.example.test/tester/latest.json";
+
+    /// A value that is no address, so the build reads from no place.
+    const NO_PLACE: &str = "not an address";
+
+    /// What a run of `kr --json doctor` wrote, kept as the program wrote it, and the one sentence
+    /// that it holds for the update check.
+    struct Document {
+        file: PathBuf,
+        sentence: String,
+    }
+
+    /// Runs `command` to its end within [`DEADLINE`], with its standard output and its error output
+    /// in the files given, and returns whether it succeeded and what it wrote on its error output.
+    /// A program that is still running at the bound is ended by its handle and the case fails with
+    /// `what`. A program that cannot be started fails the case too: a run that skipped it would
+    /// show nothing.
+    fn run_to_its_end(
+        mut command: Command,
+        what: &str,
+        output: &Path,
+        errors: &Path,
+    ) -> (bool, String) {
+        let mut child = command
+            .stdin(Stdio::null())
+            .stdout(std::fs::File::create(output).expect("the file for the output"))
+            .stderr(std::fs::File::create(errors).expect("the file for the errors"))
+            .spawn()
+            .unwrap_or_else(|error| {
+                panic!("{what} could not be started ({error}), and this case needs it")
+            });
+        let started = Instant::now();
+        let status = loop {
+            if let Some(status) = child.try_wait().expect("the program is waited for") {
+                break status;
+            }
+            if started.elapsed() >= DEADLINE {
+                child.kill().expect("the program is ended");
+                child.wait().expect("the ended program is waited for");
+                panic!(
+                    "{what} was still running {} seconds after it was started",
+                    DEADLINE.as_secs()
+                );
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let said = std::fs::read_to_string(errors).unwrap_or_default();
+        (status.success(), said)
+    }
+
+    impl Host {
+        /// Runs `kr --json doctor` against this host, with `address` as `KR_UPDATE_POINTER_ADDRESS`
+        /// for this one call when it is given, keeps the document in this host's own folder, and
+        /// reads from it the one check that the product names as the update check.
+        fn doctor_document(&self, name: &str, address: Option<&str>) -> Document {
+            let file = self.temp.root().join(format!("doctor-{name}.json"));
+            let mut command = self.command(&["--json", "doctor"]);
+            if let Some(address) = address {
+                command.env("KR_UPDATE_POINTER_ADDRESS", address);
+            }
+            let (_, said) = run_to_its_end(
+                command,
+                &format!("kr --json doctor ({name})"),
+                &file,
+                &file.with_extension("err"),
+            );
+            let written = std::fs::read(&file).expect("the document's file");
+            let document: Value = serde_json::from_slice(&written).unwrap_or_else(|error| {
+                panic!("kr --json doctor ({name}) wrote no document ({error}): {said}")
+            });
+            let checks = document["doctor"]["checks"].as_array().unwrap_or_else(|| {
+                panic!("the document of the run {name} has no list of checks: {document}")
+            });
+            let updates: Vec<&Value> = checks
+                .iter()
+                .filter(|check| check["id"] == kr_cli::doctor::update_check::UPDATE_CHECK)
+                .collect();
+            assert_eq!(
+                updates.len(),
+                1,
+                "the document of the run {name} holds one update check: {document}"
+            );
+            let sentence = updates[0]["detail"]
+                .as_str()
+                .unwrap_or_else(|| {
+                    panic!("the update check of the run {name} has no sentence: {document}")
+                })
+                .to_owned();
+            Document { file, sentence }
+        }
+    }
+
+    /// What `check-doctor` of the release check makes of one document: whether it passed, and what
+    /// it said when it did not.
+    fn release_check(script: &Path, document: &Document, name: &str) -> (bool, String) {
+        let mut command = Command::new("python3");
+        command
+            .args(["-I", "-B"])
+            .arg(script)
+            .args(["check-doctor", "--document"])
+            .arg(&document.file);
+        run_to_its_end(
+            command,
+            &format!("the release check of the {name} document (python3)"),
+            &document.file.with_extension("said"),
+            &document.file.with_extension("refusal"),
+        )
+    }
+
+    /// The doctor of a host gives the release check three documents: of the build as it is, of the
+    /// build given an address of the ruled form, and of the build given no place to read from. The
+    /// last one is where the product's own words for a build that holds no pointer come from: the
+    /// case holds no copy of that sentence. The release check refuses a document exactly where its
+    /// sentence is that one, whichever of the three it is, and it refuses the third with the
+    /// sentence in its words, so its own copy of the sentence is the product's.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_release_check_refuses_exactly_the_document_that_says_the_build_holds_no_pointer() {
+        let host = Host::start().await;
+        let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../scripts/check-update-pointer-build.py");
+        assert!(
+            script.is_file(),
+            "the release check is not at {}",
+            script.display()
+        );
+
+        let none = host.doctor_document("no-place", Some(NO_PLACE));
+        let no_pointer = none.sentence.clone();
+        assert!(
+            !no_pointer.trim().is_empty(),
+            "the doctor's sentence for a build with no pointer is empty"
+        );
+        let (passed, said) = release_check(&script, &none, "no place");
+        assert!(
+            !passed,
+            "the release check passed a doctor that says the build holds no pointer"
+        );
+        assert!(
+            said.contains(&no_pointer),
+            "the release check refused for another reason than the doctor's sentence {no_pointer:?}: {said}"
+        );
+
+        let given = host.doctor_document("with-address", Some(RULED_ADDRESS));
+        assert_ne!(
+            given.sentence, no_pointer,
+            "a build given an address says that it holds no pointer"
+        );
+        let (passed, said) = release_check(&script, &given, "with an address");
+        assert!(
+            passed,
+            "the release check refused the document of a build that holds a pointer: {said}"
+        );
+
+        // The build as it is holds an address or none. Either way the check agrees with the document.
+        let built = host.doctor_document("as-built", None);
+        let (passed, said) = release_check(&script, &built, "as built");
+        let says_none = built.sentence == no_pointer;
+        assert_eq!(
+            passed, !says_none,
+            "the release check and the doctor disagree about the build as it is (the doctor says {:?}): {said}",
+            built.sentence
+        );
+        if says_none {
+            assert!(
+                said.contains(&no_pointer),
+                "the refusal does not hold the doctor's sentence: {said}"
+            );
+        }
+    }
 }
