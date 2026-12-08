@@ -6,8 +6,9 @@
  * picture, in light and dark.
  */
 
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page } from '@playwright/test'
 
+import { showAnswer } from './answer-press'
 import { PRESENTATION_DEADLINE } from './bounds'
 import { screenshotPath } from './evidence'
 import { nameTheRequest } from './named-request'
@@ -331,3 +332,33 @@ test("the room of the refusal's line at the sizes of the frame spec: its height 
   console.log(`LINE-ROOM\n${lines.join('\n')}`)
   expect(shrunk, 'the line\'s room is never lower than the fixed room it replaces').toEqual([])
 })
+
+// The sheet as it opens, with the request's first line in view, and after a person's scroll to the answers, in
+// whichever form the size gives it: a paired approval at 390 by 844 with text at 200% and a question with the
+// largest text.
+for (const where of [
+  { slug: 'approval-390x844-200', rule: 'attention.pending_approval' as const, scale: 2 },
+  { slug: 'question-390x844-largest', rule: 'attention.pending_input' as const, scale: LARGEST }
+]) {
+  test(`the sheet as it opens and after a person's scroll to the answers: ${where.slug}`, async ({ page }, info) => {
+    await withSystemTextScale(page, where.scale)
+    await page.setViewportSize({ width: 390, height: 844 })
+    await openSheet(page, where.rule, where.rule === 'attention.pending_approval')
+    await expect(page.getByTestId('needs-you-sheet')).toHaveAttribute('data-settled', 'true')
+    await page.screenshot({ path: screenshotPath(`needs-you-view-${where.slug}-open-${info.project.name}`) })
+    if (where.rule === 'attention.pending_input') await page.getByTestId('question').first().getByRole('radio').first().check()
+    const answer =
+      where.rule === 'attention.pending_approval'
+        ? page.locator('.approval-pair [data-option]').last()
+        : page.getByTestId('needs-you-foot').getByRole('button', { name: 'Send answer' })
+    const needs: Record<string, Locator> =
+      where.rule === 'attention.pending_approval'
+        ? { 'the refusal': page.locator('.approval-pair [data-option]').first(), 'the sentence': page.getByTestId('approval-authority') }
+        : {}
+    try {
+      await showAnswer(page, answer, needs)
+    } finally {
+      await page.screenshot({ path: screenshotPath(`needs-you-view-${where.slug}-answers-${info.project.name}`) })
+    }
+  })
+}
