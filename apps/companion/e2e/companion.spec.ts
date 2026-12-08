@@ -1721,11 +1721,18 @@ test.describe("the program's keyboard", () => {
     const before = page.locator('[data-stop-before-the-field]')
     await expect(before).toHaveCount(1)
     await expect(before).toBeFocused()
-    const earlier = await before.evaluate((node) => {
-      const own = document.querySelector('textarea[aria-label="Message this session"]')
-      return own !== null && node !== own && (node.compareDocumentPosition(own) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
-    })
-    expect(earlier, 'the stop before the field is not the field and stands earlier in the page').toBe(true)
+    const own = await field.elementHandle()
+    expect(own, 'the field is drawn').not.toBeNull()
+    const stop = await before.evaluate((node, drawn) => {
+      const name = node.getAttribute('aria-label') ?? node.textContent?.trim().slice(0, 40) ?? ''
+      const box = node.getBoundingClientRect()
+      const at = [box.left, box.top, box.width, box.height].map((value) => String(Math.round(value))).join(' ')
+      return {
+        where: `${node.tagName.toLowerCase()}, role ${node.getAttribute('role') ?? 'none'}, named '${name}', box (left, top, width, height) ${at}`,
+        earlier: drawn !== null && node !== drawn && (node.compareDocumentPosition(drawn) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+      }
+    }, own)
+    expect(stop.earlier, `the stop before the field (${stop.where}) is not the field and stands earlier in the page`).toBe(true)
     for (const name of ['Attach a photo or file', 'Send']) {
       await expect(page.getByRole('button', { name, exact: true }), `${name} stands after the field`).not.toBeFocused()
     }
