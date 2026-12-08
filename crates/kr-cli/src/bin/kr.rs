@@ -92,18 +92,6 @@ fn command(line_refused: &mut bool) -> ExitCode {
     if json || protocol_asked_for() {
         output::claim_for_a_document_or_protocol();
     }
-    // Root is refused for `kr host uninstall` before anything else: before the release is
-    // inspected, before the security library starts and before any path is discovered.
-    #[cfg(unix)]
-    if let Some(why) = kr_cli::uninstall::refusal_at_the_start() {
-        let failure = CliError::Usage(why);
-        if json {
-            output::document(&report::failure(&failure));
-        } else {
-            report::failed(&failure);
-        }
-        return ExitCode::from(failure.exit_code());
-    }
     // Before anything a release could matter to: a command of an installed release holds that
     // release for as long as it runs, and does not run at all once the release is being removed.
     if let Err(error) = kr_ipc::install::this_process() {
@@ -244,18 +232,6 @@ fn installs_by_hand(command: &Command) -> bool {
     )
 }
 
-/// Whether `command` removes the host: a `kr` that a package manager put on the search path runs
-/// it as itself, with its release admitted nowhere and nothing handed over to the store's copy.
-#[cfg(unix)]
-fn removes_the_host(command: &Command) -> bool {
-    matches!(
-        command,
-        Command::Host(kr_cli::cli::HostArguments {
-            command: HostCommand::Uninstall(_),
-        })
-    )
-}
-
 /// Starts the security library, once, before any command runs: a copy that cannot start it does not
 /// run, and says so.
 fn start_library() -> Result<()> {
@@ -291,7 +267,6 @@ async fn run(cli: Cli) -> Result<Completion> {
     if let Some((tree, installer)) = unadmitted
         && !recovers_from_the_prefix(&cli.command)
         && !installs_by_hand(&cli.command)
-        && !removes_the_host(&cli.command)
     {
         match kr_cli::update::admit::admit(&tree, installer).await? {}
     }
@@ -1565,9 +1540,6 @@ async fn run(cli: Cli) -> Result<Completion> {
                 }
                 command => kr_cli::login_item::run(&paths, command, cli.json),
             },
-            HostCommand::Uninstall(arguments) => {
-                kr_cli::uninstall::remove_host(&paths, &arguments, cli.json).await
-            }
             HostCommand::ImportJournals => kr_cli::import::run(&paths, cli.json),
             HostCommand::RepairGrants(arguments) => {
                 kr_cli::repair::run(&paths, &arguments, cli.json)
