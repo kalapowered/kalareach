@@ -33,6 +33,54 @@ async function withSystemTextScale(page: Page, ratio: number): Promise<void> {
   }, ratio)
 }
 
+/**
+ * Notes, in the page, what each press, release and click lands on from now on, so that a sheet that
+ * stays open can say whether the press reached its control.
+ */
+async function notePresses(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const seen: string[] = []
+    Object.assign(window, { pressesNoted: seen })
+    for (const type of ['pointerdown', 'pointerup', 'click']) {
+      document.addEventListener(
+        type,
+        (event) => {
+          const target = event.target instanceof Element ? event.target : null
+          const close = document.querySelector('[data-sheet-close]')?.getBoundingClientRect()
+          const where = close === undefined ? 'none' : `${String(Math.round(close.left))},${String(Math.round(close.top))}`
+          seen.push(
+            `${type} on ${
+              target === null ? 'nothing' : `${target.tagName.toLowerCase()}.${target.getAttribute('class') ?? ''}`
+            } (Close item at ${where})`
+          )
+        },
+        true
+      )
+    }
+  })
+}
+
+/** Where the sheet is, in one line: 'gone' once it is taken away, else how it stands and what it met. */
+function sheetState(page: Page): Promise<string> {
+  return page.evaluate(() => {
+    const sheet = document.querySelector<HTMLElement>('[data-testid="sheet"]')
+    if (sheet === null) return 'gone'
+    const box = sheet.querySelector('[data-sheet-close]')?.getBoundingClientRect()
+    const centre =
+      box === undefined ? null : document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+    const presses = (window as unknown as { pressesNoted?: string[] }).pressesNoted ?? []
+    const at =
+      centre === null ? 'nothing' : `${centre.tagName.toLowerCase()}.${centre.getAttribute('class') ?? ''}`
+    return [
+      `presentation ${sheet.getAttribute('data-presentation') ?? 'none'}`,
+      `transform ${sheet.style.transform === '' ? 'none' : sheet.style.transform}`,
+      `message in passing ${String(sheet.querySelector('.toast-text') !== null)}`,
+      `at the centre of Close item: ${at}`,
+      `presses: ${presses.join('; ')}`
+    ].join(' | ')
+  })
+}
+
 /** Opens the phone's inbox and the sheet of the question waiting in the build session. */
 async function openQuestion(page: Page, surface: 'ios' | 'android'): Promise<void> {
   await page.setViewportSize({ width: 320, height: 720 })
@@ -150,17 +198,17 @@ for (const surface of ['ios', 'android'] as const) {
       await send.click()
       // The place only counts the kept answers: they are read, and sent, in a sheet of their own.
       await expect(page.getByTestId('kept-answers-summary')).toBeVisible()
+      await notePresses(page)
+      const before = await sheetState(page)
       await page.getByRole('button', { name: 'Close item' }).click()
       // The sheet leaves on a spring, and what stands under it can be pressed only once it is gone:
-      // the case waits for the sheet's own state, and a sheet that stays says how far it got.
+      // the case waits for the sheet's own state, and a sheet that stays says how it stands, what the
+      // press landed on, and how it stood before the press.
       await expect
-        .poll(
-          () =>
-            page.evaluate(
-              () => document.querySelector('[data-testid="sheet"]')?.getAttribute('data-presentation') ?? 'gone'
-            ),
-          { message: 'the question sheet after Close item', timeout: PRESENTATION_DEADLINE }
-        )
+        .poll(() => sheetState(page), {
+          message: `the question sheet after Close item (before the press: ${before})`,
+          timeout: PRESENTATION_DEADLINE
+        })
         .toBe('gone')
       await page
         .getByTestId('kept-answers-summary')
