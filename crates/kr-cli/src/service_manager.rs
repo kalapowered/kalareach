@@ -1292,10 +1292,9 @@ pub fn install(
         if let Some(link) = link
             && !existed
             && points_at(&link, &expected.path)
+            && let Err(error) = LinkRecord::write(environment, &expected.path, &link)
         {
-            if let Err(error) = LinkRecord::write(environment, &expected.path, &link) {
-                return Err(take_back_unrecorded_link(&link, &error));
-            }
+            return Err(take_back_unrecorded_link(&link, &error));
         }
         enabled.map_err(CliError::HostUnavailable)?;
         // The manager's exit status alone does not say that the unit is enabled: its own answer is
