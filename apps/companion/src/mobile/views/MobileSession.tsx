@@ -305,6 +305,28 @@ export function MobileSession({
   // draft that starts with a slash, until they choose one.
   const [slashOpen, setSlashOpen] = useState(false)
   const trayId = useId()
+  // A press on the host's statement asks for the tray at the sentence: the statement's line cuts the sentence and the
+  // tray holds all of it, so the tray opens scrolled to it (no motion). The control that opens the tray from the keys
+  // opens it at its top.
+  const sentenceAsked = useRef(false)
+  const sentenceRef = useRef<HTMLSpanElement | null>(null)
+  const showSentence = useCallback(() => {
+    const words = sentenceRef.current
+    const tray = document.getElementById(trayId)
+    if (words === null || tray === null) return
+    const padding = Number.parseFloat(getComputedStyle(tray).paddingTop) || 0
+    tray.scrollTop += words.getBoundingClientRect().top - (tray.getBoundingClientRect().top + tray.clientTop + padding)
+  }, [trayId])
+  // After the dock has set the tray's greatest height, which its own layout effect does first in the same commit.
+  useLayoutEffect(() => {
+    if (!trayOpen) {
+      sentenceAsked.current = false
+      return
+    }
+    if (!sentenceAsked.current) return
+    sentenceAsked.current = false
+    showSentence()
+  }, [trayOpen, showSentence])
   // What a press on the mark of more lines does, said to a screen reader as the mark's description.
   const markHint = useId()
   const modeButtonId = useId()
@@ -1519,7 +1541,12 @@ export function MobileSession({
           aria-expanded={trayOpen}
           aria-controls={trayOpen ? trayId : undefined}
           onClick={() => {
-            setTrayOpen(true)
+            if (trayOpen) {
+              showSentence()
+            } else {
+              sentenceAsked.current = true
+              setTrayOpen(true)
+            }
           }}
         >
           <span className="ms-thin-opener-words">{presented.sentence}</span>
@@ -1916,6 +1943,7 @@ export function MobileSession({
                         // Every presentation is said here whole and wrapped; the thin line, which stands in the page
                         // whether this tray is open or shut, says any other than a direct one on one line that may cut.
                         <span
+                          ref={sentenceRef}
                           data-testid={presented.state === 'direct' ? 'terminal-presentation' : 'terminal-presentation-whole'}
                           data-presentation={presented.state}
                         >
