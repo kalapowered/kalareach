@@ -813,8 +813,28 @@ async function programInputs(page: Page) {
   )
 }
 
+/** The colours a control is drawn in: its fill, its words, its border and the ring round it. */
+async function coloursOf(control: Locator): Promise<{ fill: string; words: string; border: string; ring: string }> {
+  return control.evaluate((node) => {
+    const style = getComputedStyle(node)
+    return { fill: style.backgroundColor, words: style.color, border: style.borderTopColor, ring: style.outlineColor }
+  })
+}
+
+/** The accent colour, as the engine computes a colour. */
+async function accentColour(page: Page): Promise<string> {
+  return page.evaluate(() => {
+    const probe = document.createElement('span')
+    probe.style.color = 'var(--accent)'
+    document.body.append(probe)
+    const colour = getComputedStyle(probe).color
+    probe.remove()
+    return colour
+  })
+}
+
 /** The ways a person opens a sheet from the composer, each as the page receives it. */
-const WAYS = ['a tap', 'Enter after Tab', "a screen reader's press", 'a long press'] as const
+const WAYS =['a tap', 'Enter after Tab', "a screen reader's press", 'a long press'] as const
 
 // KR-REQ-13.12, rule A: every way to open a sheet ends with the focus out of the field, so that the
 // keyboard goes; the draft, its selection and its scroll stay. A long press on Send opens the send
@@ -870,18 +890,30 @@ for (const phone of PHONES) {
           }
           const composer = page.locator('.m-composer')
           if (phone === PHONES[0]) await composer.screenshot({ path: shot(`long-press-resting-${phone.surface}-${phone.width}`) })
-          await expect(control, 'the control before the press').not.toHaveAttribute('data-armed')
+          await expect(control, 'the control before the press').not.toHaveAttribute('data-long-press-reached')
+          const resting = await coloursOf(control)
           await control.dispatchEvent('pointerdown', touch)
           await page.waitForTimeout(LONG_PRESS_MS)
           await expect(dialog, 'the sheet while the finger is down').toHaveCount(0)
           // The time is reached: the control shows it, so that a person lifts at the right moment.
-          await expect(control, 'the control once the long press time is reached').toHaveAttribute('data-armed', 'true')
+          await expect(control, 'the control once the long press time is reached').toHaveAttribute(
+            'data-long-press-reached',
+            'true'
+          )
+          await expect(control, 'the look of the next press that commits').not.toHaveAttribute('data-armed')
           await expect(control, 'the ring that the mark draws').toHaveCSS('outline-style', 'solid')
+          // The ring alone: the accent colour round a Send that keeps its fill, its words and its border.
+          const reached = await coloursOf(control)
+          expect(reached.ring, 'the ring is the accent colour').toBe(await accentColour(page))
+          expect({ ...reached, ring: '' }, 'the fill, the words and the border of Send while the mark stands').toEqual({
+            ...resting,
+            ring: ''
+          })
           if (phone === PHONES[0]) await composer.screenshot({ path: shot(`long-press-armed-${phone.surface}-${phone.width}`) })
           await expect(field).toBeFocused()
           expect(await keyboardIsDown(page), 'the keyboard while the finger is down').toBe(false)
           await control.dispatchEvent('pointerup', touch)
-          await expect(control, 'the control once the finger has lifted').not.toHaveAttribute('data-armed')
+          await expect(control, 'the control once the finger has lifted').not.toHaveAttribute('data-long-press-reached')
           await control.dispatchEvent('click', { detail: 1 })
         }
         await sheetAtRest(page, title)
