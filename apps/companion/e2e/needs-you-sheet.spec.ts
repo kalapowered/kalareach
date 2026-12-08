@@ -348,6 +348,14 @@ for (const scale of [1, 1.5, LARGEST]) {
     // under that scroll while the layout settles after the keyboard rose (it changes from sticking at the
     // sheet's lower edge to being the last part of the scroll): a finger that finds it moved scrolls again,
     // so the scroll is made again until 'Send answer' is whole, and the poll's own bound ends it.
+    // What decides whether a failure repeats for the scroll margin or for something else: the form at each
+    // poll, where the sheet's scroll stands, and the margin that the field keeps at its end.
+    const forms: (string | null)[] = []
+    const factsNow = async (): Promise<string> => {
+      const scrollTop = await page.evaluate(() => document.querySelector<HTMLElement>('.sheet')?.scrollTop ?? null)
+      const margin = await field.evaluate((element) => getComputedStyle(element).scrollMarginBlockEnd)
+      return JSON.stringify({ forms, scrollTop, margin })
+    }
     await expect
       .poll(
         async () => {
@@ -358,13 +366,14 @@ for (const scale of [1, 1.5, LARGEST]) {
             seen.reach(send)
           })
           const now = await questionLooks(page)
-          return now.send.whole ? 'whole' : numbersOf(now)
+          forms.push(now.fit)
+          return now.send.whole ? 'whole' : `${numbersOf(now)} ${await factsNow()}`
         },
         { message: "the sheet's scroll brings Send answer whole into the room that a person sees" }
       )
       .toBe('whole')
     const up = await questionLooks(page)
-    const numbers = numbersOf(up)
+    const numbers = `${numbersOf(up)} ${await factsNow()}`
     expect(up.sheet.bottom, `the sheet ends above the keyboard ${numbers}`).toBeLessThanOrEqual(keyboardTop + 1)
     expect(up.sheet.top, `the sheet starts inside the screen ${numbers}`).toBeGreaterThanOrEqual(0)
     expect(up.send.whole, `Send answer lies whole in the room that a person sees ${numbers}`).toBe(true)
