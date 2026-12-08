@@ -310,6 +310,7 @@ describe('the terminal keys and the two views (KR-REQ-13.17, 13.03)', () => {
     await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
     const session = await screen.findByRole('button', { name: /Session 1/ })
     await person.click(session)
+    await person.click(await screen.findByRole('tab', { name: 'Conversation' }))
 
     const composer = await screen.findByLabelText('Message this session')
     await person.type(composer, 'keep me')
@@ -628,6 +629,8 @@ describe('one semantic interface on the desktop and the phones', () => {
           ? await screen.findByTestId('session-row-1')
           : await screen.findByRole('button', { name: /Session 1/ })
       )
+      // A phone opens the session on its terminal first; the document is the conversation's.
+      if (surface !== 'desktop') await person.click(await screen.findByRole('tab', { name: 'Conversation' }))
       expect(await screen.findByText('Find why the reconnect test is flaky.')).toBeInTheDocument()
       // The first paragraph of the Markdown node; its parent holds everything the renderer drew.
       const paragraph = await screen.findByText(/The test waits on a/)
