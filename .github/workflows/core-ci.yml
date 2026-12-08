@@ -4324,10 +4324,11 @@ jobs:
           kr_artifacts_dir
           bash scripts/desktop-controls-macos.sh target/release/kalareach-companion "$kr_artifacts/desktop-controls/window.png"
 
-      # The window picture that the desktop controls leave, kept whether the job passed or not. It
-      # is the macOS leg's alone: the Linux leg has no step that writes to the evidence directory,
-      # and an upload with nothing to keep fails. The browser tests keep their own evidence in the
-      # `companion-e2e` job.
+      # The window picture that the desktop controls leave, kept whether the job passed or not,
+      # with the record of slow phone-session waits that the native backend's tests append to the
+      # same directory. It is the macOS leg's alone, and an upload with nothing to keep fails there:
+      # the picture is always written. The Linux leg keeps the record in the step after the second
+      # try. The browser tests keep their own evidence in the `companion-e2e` job.
       - name: Keep the desktop controls' evidence
         id: keep-the-desktop-controls-evidence
         if: ${{ !cancelled() && runner.os == 'macOS' }}
@@ -4353,6 +4354,36 @@ jobs:
           name: companion-evidence-${{ matrix.os }}
           path: ${{ env.KR_TEST_ARTIFACTS_DIR }}
           if-no-files-found: error
+
+      # What the native backend's tests keep on the Linux leg, whether the job passed or not: the
+      # record of slow phone-session waits, which they append to the evidence directory only when a
+      # wait was slow. A run with no slow wait leaves the directory empty, and that is no failure.
+      # The name is the one this leg's upload has always had.
+      - name: Keep the native backend's evidence
+        id: keep-the-native-backend-evidence
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: companion-evidence-${{ matrix.os }}
+          path: ${{ env.KR_TEST_ARTIFACTS_DIR }}
+          if-no-files-found: ignore
+
+      # The first try failed: wait, then try once more. A second failure fails the job.
+      - name: Keep the native backend's evidence, pause before the second try
+        if: ${{ !cancelled() && steps.keep-the-native-backend-evidence.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo "::warning title=Evidence not kept::The first try failed. Trying once more in 60 seconds."
+          sleep 60
+
+      - name: Keep the native backend's evidence, second try
+        if: ${{ !cancelled() && steps.keep-the-native-backend-evidence.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: companion-evidence-${{ matrix.os }}
+          path: ${{ env.KR_TEST_ARTIFACTS_DIR }}
+          if-no-files-found: ignore
 
       - name: What the disk has left
         if: ${{ !cancelled() && runner.os == 'macOS' }}
