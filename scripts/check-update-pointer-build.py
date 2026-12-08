@@ -17,7 +17,10 @@ else, and these checks hold every step of that:
     control character, is at most 200 characters long and ends in `/latest.json`, and the line has its
     line end. This is narrower than the product's own rule for an address (`Locations::new`), so that
     an address the product takes but that makes no place to read from never reaches a build.
-  * `check-install-script`: the install script's one site constant is exactly that address.
+  * `check-install-script`: the text `KR_SITE_URL=` or `KR_SITE_URL+=` occurs once in the whole install
+    script, in any form (after another command, after `export`, in quotes, in a here-document), and
+    its line is the constant for that address, byte for byte; the one fetch of the pointer reads
+    `"$KR_SITE_URL"` and names no site of its own; a script over the limit is refused, not read in part.
   * `check`: the built program holds the address. Three things decide it, and each proves one thing.
     (a) The compiler's own record: the `# env-dep:KR_TESTER_POINTER_ADDRESS=` line that rustc writes
     into the dependency record (`*.d`) of the crate that read the variable, in the build that made the
@@ -55,6 +58,8 @@ LONGEST_ADDRESS = 200
 ADDRESS_END = "/latest.json"
 LARGEST_RECORD = 16 * 1024 * 1024
 LARGEST_SCRIPT = 4 * 1024 * 1024
+# An assignment of the install script's site constant, in any form: the two texts that make one.
+SITE_ASSIGNMENT = re.compile(r"KR_SITE_URL\+?=")
 
 
 class Refused(Exception):
@@ -118,16 +123,26 @@ def shown(data):
 
 
 def check_install_script(script, address):
-    """The install script's one site constant is exactly the address."""
-    text = read_bytes(script, LARGEST_SCRIPT).decode("utf-8", "replace")
-    pattern = re.compile(r"\s*(?:(?:readonly|export|local|declare)\s+)?KR_SITE_URL=")
-    lines = [line for line in text.split("\n") if pattern.match(line)]
-    if not lines:
+    """The install script's one site constant is exactly the address, and its fetch of the pointer reads it.
+    The text `KR_SITE_URL=` or `KR_SITE_URL+=` occurs once in the whole script, in whatever form (after
+    another command, after `export`, inside quotes or a here-document), and that line is the constant."""
+    raw = read_bytes(script, LARGEST_SCRIPT)
+    if len(raw) > LARGEST_SCRIPT:
+        raise Refused(f"{script} is larger than {LARGEST_SCRIPT} bytes, and a script is read whole or not at all")
+    text = raw.decode("utf-8", "replace")
+    total = len(SITE_ASSIGNMENT.findall(text))
+    if total == 0:
         raise Refused(f"{script} holds no KR_SITE_URL constant")
-    if len(lines) > 1:
-        raise Refused(f"{script} sets KR_SITE_URL more than once")
-    if lines[0] != f"KR_SITE_URL='{address}'":
-        raise Refused(f"the site constant of {script} is {lines[0].strip()[:120]!r}, not the address {address}")
+    if total > 1:
+        raise Refused(f"{script} sets KR_SITE_URL more than once ({total} places)")
+    line = next(line for line in text.split("\n") if SITE_ASSIGNMENT.search(line))
+    if line != f"KR_SITE_URL='{address}'":
+        raise Refused(f"the site constant of {script} is {line.strip()[:120]!r}, not the address {address}")
+    fetches = [line for line in text.split("\n") if re.match(r"\s*fetch\s", line) and "latest.json" in line]
+    if len(fetches) != 1:
+        raise Refused(f"{script} holds {len(fetches)} fetches of the pointer, and one must")
+    if fetches[0].split()[1] != '"$KR_SITE_URL"' or "://" in fetches[0]:
+        raise Refused(f"the fetch of the pointer in {script} does not read only \"$KR_SITE_URL\": {fetches[0].strip()[:120]!r}")
 
 
 def check_bytes(data, address, none):
@@ -388,28 +403,79 @@ def case_a_program_that_must_hold_no_pointer_passes_only_without_one(scratch):
     refuses(lambda: check_program(path, ADDRESS, os.path.join(scratch, "no-folder"), stamp, True), "is not a folder")
 
 
-def case_an_install_script_with_the_files_site_constant_passes(scratch):
-    script = plant(
-        os.path.join(scratch, "install.sh"),
-        f"#!/bin/sh\n{{\nKR_SITE_URL='{ADDRESS}'\nKR_RELEASE_BASE='https://example.test'\n}}\nfetch \"$KR_SITE_URL\"\n".encode(),
+SITE_LINE = f"KR_SITE_URL='{ADDRESS}'\n"
+POINTER_FETCH = "    fetch \"$KR_SITE_URL\" \"$kr_tmp/latest.json\" 65536 120 'latest.json'\n"
+OTHER_ADDRESS = "https://reach.kala.to/tester/other.json"
+
+
+def install_script(site=SITE_LINE, fetch=POINTER_FETCH, tail=""):
+    """The parts of the install script that the check reads: the constant, then the fetches."""
+    return (
+        "#!/bin/sh\n# One field of latest.json, which the pointer's fetch below writes.\n{\n"
+        + site
+        + "KR_RELEASE_BASE='https://example.test'\n}\n"
+        + fetch
+        + "    fetch \"$kr_sums_url\" \"$kr_tmp/SHA256SUMS\" 65536 120 'the checksum file'\n"
+        + tail
     )
+
+
+def case_an_install_script_with_the_files_site_constant_passes(scratch):
+    script = plant(os.path.join(scratch, "install.sh"), install_script().encode())
     passes(lambda: check_install_script(script, ADDRESS))
 
 
 def case_an_install_script_with_another_site_constant_is_refused(scratch):
-    other = "https://reach.kala.to/tester/other.json"
-    for name, text, says in (
-        ("other", f"KR_SITE_URL='{other}'\n", "not the address"),
+    for name, site, says in (
+        ("other", f"KR_SITE_URL='{OTHER_ADDRESS}'\n", "not the address"),
         ("host", "KR_SITE_URL='https://mirror.example/tester/latest.json'\n", "not the address"),
         ("longer", f"KR_SITE_URL='{ADDRESS}x'\n", "not the address"),
         ("unquoted", f"KR_SITE_URL={ADDRESS}\n", "not the address"),
-        ("none", "KR_RELEASE_BASE='https://example.test'\n", "no KR_SITE_URL"),
-        ("twice", f"KR_SITE_URL='{ADDRESS}'\nKR_SITE_URL='{other}'\n", "more than once"),
-        ("exported", f"KR_SITE_URL='{ADDRESS}'\nexport KR_SITE_URL='{other}'\n", "more than once"),
+        ("line end", f"KR_SITE_URL='{ADDRESS}'\r\n", "not the address"),
+        # The one assignment stands after another command or after `export`: it is not the constant's line.
+        ("after a command", f"true && KR_SITE_URL='{ADDRESS}'\n", "not the address"),
+        ("after a semicolon", f"x=1; KR_SITE_URL='{ADDRESS}'\n", "not the address"),
+        ("exported", f"export KR_SITE_URL='{ADDRESS}'\n", "not the address"),
+        ("indented", f"  KR_SITE_URL='{ADDRESS}'\n", "not the address"),
+        ("none", "", "no KR_SITE_URL"),
     ):
-        script = plant(os.path.join(scratch, name), text.encode())
+        script = plant(os.path.join(scratch, name), install_script(site=site).encode())
         refuses(lambda script=script: check_install_script(script, ADDRESS), says)
     refuses(lambda: check_install_script(os.path.join(scratch, "missing"), ADDRESS), "does not exist")
+
+
+def case_an_install_script_that_sets_the_site_a_second_time_is_refused(scratch):
+    # The constant's own line stands, and the site is set again in a form that a check of the lines
+    # that start with the assignment does not see.
+    for name, again in (
+        ("after a command", f"true && KR_SITE_URL='{OTHER_ADDRESS}'\n"),
+        ("after a colon", f":; KR_SITE_URL='{OTHER_ADDRESS}'\n"),
+        ("on the same line", f"KR_SITE_URL='{ADDRESS}'; KR_SITE_URL='{OTHER_ADDRESS}'\n"),
+        ("twice", f"KR_SITE_URL='{OTHER_ADDRESS}'\n"),
+        ("exported", f"export KR_SITE_URL='{OTHER_ADDRESS}'\n"),
+        ("appended", "KR_SITE_URL+='.bak'\n"),
+        ("in quotes", f"eval \"KR_SITE_URL='{OTHER_ADDRESS}'\"\n"),
+        ("in a here-document", f"cat <<EOF\nKR_SITE_URL='{OTHER_ADDRESS}'\nEOF\n"),
+    ):
+        script = plant(os.path.join(scratch, name), install_script(site=SITE_LINE, tail=again).encode())
+        refuses(lambda script=script: check_install_script(script, ADDRESS), "more than once")
+
+
+def case_an_install_script_that_does_not_fetch_the_pointer_from_its_constant_is_refused(scratch):
+    for name, fetch, says in (
+        ("another site", f"    fetch '{OTHER_ADDRESS}' \"$kr_tmp/latest.json\" 65536 120 'latest.json'\n", "does not read only"),
+        ("another variable", "    fetch \"$kr_url\" \"$kr_tmp/latest.json\" 65536 120 'latest.json'\n", "does not read only"),
+        ("a site after it", POINTER_FETCH.rstrip("\n") + " https://other.example/latest.json\n", "does not read only"),
+        ("two", POINTER_FETCH + POINTER_FETCH, "2 fetches of the pointer"),
+        ("none", "", "0 fetches of the pointer"),
+    ):
+        script = plant(os.path.join(scratch, name), install_script(fetch=fetch).encode())
+        refuses(lambda script=script: check_install_script(script, ADDRESS), says)
+    # A script larger than the limit is refused, and not read in part: what stands past the limit is
+    # a second assignment, which a read of the first part alone would not see.
+    padded = install_script(tail="\n" * LARGEST_SCRIPT + f"KR_SITE_URL='{OTHER_ADDRESS}'\n")
+    script = plant(os.path.join(scratch, "large"), padded.encode())
+    refuses(lambda: check_install_script(script, ADDRESS), "larger than")
 
 
 CASES = [(name[len("case_") :], function) for name, function in sorted(globals().items()) if name.startswith("case_")]
