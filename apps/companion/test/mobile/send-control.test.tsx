@@ -234,7 +234,7 @@ describe('the sheet of the attach choices', () => {
     fireEvent.click(toggle)
     expect(left).toEqual(['left'])
     expect(screen.getByRole('dialog', { name: 'Attach a photo or file' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Close attach' })).toHaveFocus()
+    expect(screen.getByRole('button', { name: 'Close' })).toHaveFocus()
     // A press inside the sheet that is no pick leaves it open, and its file field stays in the page.
     fireEvent.click(screen.getByTestId('field'))
     expect(screen.getByTestId('field')).toBeInTheDocument()
