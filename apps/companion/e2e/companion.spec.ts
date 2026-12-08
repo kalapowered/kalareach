@@ -2368,6 +2368,9 @@ test.describe('how the host presents a raw view', () => {
       expect(seen.lacking, `what of the link a person does not see: ${JSON.stringify(seen)}`).toBeLessThanOrEqual(1)
       expect(seen.found, `what a hit test at the link finds: ${JSON.stringify(seen)}`).toBe(true)
       await expectCaretInView(field, covered)
+      await page.screenshot({
+        path: shot(`terminal-waiting-link-keyboard-${String(width)}x${String(height)}-${size.percent.replace('%', '')}-${test.info().project.name}`)
+      })
     })
   }
 
