@@ -90,8 +90,7 @@ test('at 320 by 568 with the largest text no label of the settings sheet breaks 
     expect(row.inside, `the switch of ${row.id} lies whole inside its row`).toBe(true)
     expect(row.under, `the switch of ${row.id} stands under its label`).toBe(true)
   }
-  // The picture starts at the top of the notification rows, where their first label begins.
-  await page.locator('[data-testid="settings-notifications"]').evaluate((group) => group.scrollIntoView({ block: 'start' }))
+  await page.locator('[data-testid="settings-notifications"] [role="switch"]').scrollIntoViewIfNeeded()
   await page.screenshot({ path: screenshotPath(`settings-rows-320-largest-${info.project.name}`) })
 })
 
