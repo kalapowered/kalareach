@@ -383,6 +383,12 @@
   gap: var(--gap-1);
 }
 
+/* The room of the small control while Stop stands in the slot: it draws nothing and takes no touch. */
+.ms-send-more-room {
+  flex: none;
+  pointer-events: none;
+}
+
 /* A long press on Send opens its panel: the system's own answers to a long press stay off it. */
 .ms-send-button,
 .ms-stop {
