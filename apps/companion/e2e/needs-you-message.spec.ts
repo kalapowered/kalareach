@@ -203,7 +203,12 @@ async function keepAnAnswer(page: Page): Promise<Locator> {
     .toBe(true)
   const over = page.locator('.m-shell > .toast')
   await expect(over, 'the message stands over the place').toContainText(KEPT)
-  await over.locator('.toast-text').hover()
+  // The pointer is moved to the words once the message has come to rest, with no check of what
+  // receives it, so that the case that tests what a press reaches meets the page as it is.
+  await atRest(page)
+  const words = await over.locator('.toast-text').boundingBox()
+  if (words === null) throw new Error('the message has no words drawn')
+  await page.mouse.move(words.x + words.width / 2, words.y + words.height / 2)
   return over
 }
 
@@ -226,6 +231,14 @@ function atRest(page: Page): Promise<void> {
   return page.evaluate(async () => {
     const cut = new Promise<void>((done) => {
       setTimeout(done, 2000)
+    })
+    // A transition starts on the frame after the card is drawn: look for it from the second frame on.
+    await new Promise<void>((done) => {
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          done()
+        })
+      })
     })
     const runs = (document.querySelector('.m-shell > .toast')?.getAnimations() ?? []).map((each) =>
       each.finished.then(
@@ -352,12 +365,12 @@ test('the message in passing lets no press through to the place', async ({ page 
   if (point === null) throw new Error('no Review control can be brought under the message')
 
   const sheets = page.locator('[role="dialog"]')
-  await expect(sheets, 'no sheet is open before the press').toHaveCount(0)
+  expect(await sheets.count(), 'no sheet is open before the press').toBe(0)
 
   // While the message stands.
   await page.mouse.click(point.x, point.y)
   await settle(page)
-  await expect(sheets, 'a press on the message while it stands opens no card and no sheet').toHaveCount(0)
+  expect(await sheets.count(), 'a press on the message while it stands opens no card and no sheet').toBe(0)
   await expect(over, 'the message goes on standing after the press').toContainText(KEPT)
 
   // While it leaves: Dismiss starts the leaving, and its motion is made slow, so that it is drawn for
@@ -367,7 +380,7 @@ test('the message in passing lets no press through to the place', async ({ page 
   await expect(over, 'the message is leaving').toHaveAttribute('data-leaving', 'true')
   await page.mouse.click(point.x, point.y)
   await settle(page)
-  await expect(sheets, 'a press on the message while it leaves opens no card and no sheet').toHaveCount(0)
+  expect(await sheets.count(), 'a press on the message while it leaves opens no card and no sheet').toBe(0)
 
   // The control: once the message is gone, the same press opens the card that lies under it.
   await expect(over, 'the message is gone').toHaveCount(0, { timeout: 10_000 })
@@ -440,7 +453,6 @@ for (const scheme of ['light', 'dark'] as const) {
     await openThreeWaiting(page, 'ios', SCREENS[1], LARGEST)
     await page.screenshot({ path: screenshotPath(`needs-you-place-largest-${scheme}-without-message-${info.project.name}`) })
     await keepAnAnswer(page)
-    await atRest(page)
     await page.screenshot({ path: screenshotPath(`needs-you-place-largest-${scheme}-with-message-${info.project.name}`) })
     if (scheme === 'light') {
       await page.evaluate(() => {
