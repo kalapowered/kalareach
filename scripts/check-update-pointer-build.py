@@ -85,8 +85,9 @@ show it; each says below what it proves and what it does not:
 
 `check` reads the built program and never runs it: the doctor of a program needs a host that runs,
 which the install step starts later (`check-doctor`). Only Python's standard library is used and
-nothing is started. `self-test` plants every file it reads in a temporary folder of its own (one
-case also reads two source files of the repository), starts nothing but this program, and writes
+nothing is started. `self-test` plants every file it reads in a temporary folder of its own (two
+cases also read source files of the repository: the doctor's own sentences, and the name of the
+variable that the product's case reads), starts nothing but this program, and writes
 nowhere else; it puts each check through what it must refuse, and given the name of one case it runs
 that case alone.
 """
@@ -898,7 +899,41 @@ def case_the_sentences_that_the_doctor_documents_here_hold_are_the_doctors_own(s
     assert check.index(f'"{NO_POINTER_SENTENCE}"') < check.index('" is set, so kr reads no update pointer"'), "the sentence of a build with no pointer is no longer the first arm's"
 
 
-CASES = [(name[len("case_") :], function) for name, function in sorted(globals().items()) if name.startswith("case_")]
+# The constant of the product's case that names the variable giving the address the case expects.
+EXPECTED_NAME = re.compile(r'const EXPECTED_ADDRESS: &str = "([A-Z][A-Z0-9_]*)";')
+
+
+def hold_case_variable(source):
+    """The product's case reads the address it expects from the variable that its constant
+    `EXPECTED_ADDRESS` names, and the workflow's step (`CASE_STEP`) sets and exports one: nothing else
+    ties the two names. With either changed, the case finds no variable, returns early, prints its
+    passed line and counts as one passed case, and the comparison is never made. The source holds the
+    constant once, and the step sets that name from the address file and exports it."""
+    found = EXPECTED_NAME.findall(source)
+    if len(found) != 1:
+        raise Refused(f"the source of the product's case holds {len(found)} constants named EXPECTED_ADDRESS, and one must")
+    name = found[0]
+    if f'{name}="$(cat release/tester-channel/pointer-address)"' not in CASE_STEP or f"export {name}" not in CASE_STEP:
+        raise Refused(f"the product's case reads the address it expects from {name}, and the lines of the workflow's step do not set and export it")
+
+
+def case_the_variable_of_the_case_is_the_one_the_step_sets(scratch):
+    """Reads the source of the product's case from the repository this script stands in."""
+    base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    try:
+        source = read_bytes(os.path.join(base, "crates", "kr-cli", "src", "update", "pointer.rs")).decode("utf-8")
+    except Refused as refusal:
+        raise AssertionError(f"the source of the product's case cannot be read: {refusal}") from None
+    declared = EXPECTED_NAME.search(source)
+    assert declared is not None, "the product's case no longer declares EXPECTED_ADDRESS"
+    passes(lambda: hold_case_variable(source))
+    other = declared.group(0).replace(declared.group(1), declared.group(1) + "_ELSE")
+    refuses(lambda: hold_case_variable(source.replace(declared.group(0), other)), "do not set and export it")
+    refuses(lambda: hold_case_variable(source.replace(declared.group(0), "")), "holds 0 constants")
+    refuses(lambda: hold_case_variable(source + "\n    " + declared.group(0) + "\n"), "holds 2 constants")
+
+
+CASES =[(name[len("case_") :], function) for name, function in sorted(globals().items()) if name.startswith("case_")]
 
 
 def self_test(only=None):
