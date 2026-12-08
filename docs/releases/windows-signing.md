@@ -60,7 +60,7 @@ the licence and the third-party notice, and `release.json`, the manifest.
 [manifest.md](manifest.md) says what the manifest and the record state.
 
 Two kinds of signature hold it. Authenticode signs the executables, `bin\kr.exe`, `kr-attach-guard.exe`,
-`kr-worker.exe`, `kr-controller.exe`, `kr-hook.exe`, `kr-plugin-host.exe` and, on x64, `kr-describe-inference.exe`,
+`kr-open-link.exe`, `kr-worker.exe`, `kr-controller.exe`, `kr-hook.exe`, `kr-plugin-host.exe` and, on x64, `kr-describe-inference.exe`,
 and every file of the PowerShell package that runs: the five module scripts and
 `shells\psreadline\startup\kr-profile.ps1`. All the scripts need to be signed if they are to be loadable
 with an all-signed execution policy, so they are signed together or not at all. The update channel's release
@@ -86,7 +86,7 @@ by the workflow, the tree assembly and the host's own check of an update. Each t
 builds each of them one at a time as a `--bin` target using the MSVC toolchain, natively: x64 on
 `windows-2025` and Arm on `windows-11-arm`. The description process is not built for Arm, because
 llama.cpp's CPU backend does not build with MSVC for Arm and no shipped model profile lists that target.
-The executables, and the crates they come from, are `kr` and `kr-attach-guard` from `kr-cli`,
+The executables, and the crates they come from, are `kr`, `kr-attach-guard` and `kr-open-link` from `kr-cli`,
 `kr-worker` from `kr-worker`, `kr-controller` from `kr-controller`, `kr-describe-inference` from
 `kr-describe-model`, `kr-hook` from `kr-hook` and `kr-plugin-host` from `kr-plugin-host`. `kr-hook`
 is the forwarder that an agent's hooks start, and `kr-plugin-host` runs plugin components, one process for each environment.

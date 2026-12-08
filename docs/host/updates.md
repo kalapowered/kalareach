@@ -489,8 +489,8 @@ A release is taken in only whole and checked:
   by an older `kr-release dev-keys` is one) is installed again in a new store.
 - Every file the manifest lists is there with its length and digest, and nothing else is.
 - The following programs must all be listed as programs of `bin/` in order for a release to be
-  accepted, regardless of who signed it: `kr`, `kr-attach-guard`, `kr-controller`, `kr-worker`,
-  `kr-describe-inference`, `kr-hook`, `kr-plugin-host`. The one exception is
+  accepted, regardless of who signed it: `kr`, `kr-attach-guard`, `kr-open-link`, `kr-controller`,
+  `kr-worker`, `kr-describe-inference`, `kr-hook`, `kr-plugin-host`. The one exception is
   `kr-describe-inference` for Arm Windows (`aarch64-pc-windows-msvc`), where it is not built and
   not required. If any of those are missing, the entire release will be refused, and the refusal
   names each one it lacks.
