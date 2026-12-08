@@ -707,7 +707,15 @@ component fault disables rich meaning without stalling or discarding valid nativ
   notification of the application's. The host reads the places itself, as
   [the host's account of the gateway](../host/README.md#what-the-gateway-reads-from-the-stream)
   describes. A table that leaves the member out has the host read no thread from the stream, and a
-  package that declares it states `"sdk_range": ">=0.1.6, <0.2.0"`.
+  package that declares it states `"sdk_range": ">=0.1.6, <0.2.0"`. An observation can also state
+  `agent_message`: the one notification that reports a completed item with its whole text, the
+  conditions that pick the agent's message among the items it reports, and the places of the thread,
+  the application's identifier for the item and the text, all inside `params`. The host writes that
+  text into the session's conversation as the agent's own words, only where a qualified package's
+  table says so and the conversation's thread is the one the table names; the publisher of a
+  qualified table is trusted to say which place holds the agent's words. A table that states it also
+  selects a thread and routes the start and the end of a turn, and a package that declares it states
+  `"sdk_range": ">=0.1.13, <0.2.0"` ([SDK reference](sdk.md#the-agents-own-words)).
 - **Operations:** for a table of an application server, how its protocol spells the core's own
   operations: `prompt_submit`, `prompt_queue`, `turn_steer` and `turn_cancel`, each a routed method
   the host sends, a template for its parameters, and optionally where the reply names the turn it

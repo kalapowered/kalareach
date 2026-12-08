@@ -23,12 +23,12 @@ use serde::{Deserialize, Serialize};
 use crate::arrivals::{ARRIVALS, PROMPT_ATTACHMENTS};
 use crate::capability::PluginCapability;
 use crate::connector::{
-    AttachmentRoute, BrokerTransport, ConnectorManifest, DecisionDestination, DecisionResponse,
-    FieldPath, FieldSegment, Framing, MAX_CLASSIFIED_METHODS, MAX_DECISION_VALUE_BYTES,
-    MAX_FIELD_PATH_DEPTH, MAX_OBSERVED_ROUTES, MAX_REQUEST_CONDITIONS, MAX_RESPONSE_METHODS,
-    MAX_TEMPLATE_DEPTH, MAX_TEMPLATE_LITERAL_BYTES, MAX_TEMPLATE_NODES, MethodClass, Observation,
-    OperationRoute, Operations, RequestCondition, ResponseCorrelation, RouteDirection,
-    TemplateHole, paths_overlap,
+    AgentMessageRoute, AttachmentRoute, BrokerTransport, ConnectorManifest, DecisionDestination,
+    DecisionResponse, FieldPath, FieldSegment, Framing, MAX_CLASSIFIED_METHODS,
+    MAX_DECISION_VALUE_BYTES, MAX_FIELD_PATH_DEPTH, MAX_OBSERVED_ROUTES, MAX_REQUEST_CONDITIONS,
+    MAX_RESPONSE_METHODS, MAX_TEMPLATE_DEPTH, MAX_TEMPLATE_LITERAL_BYTES, MAX_TEMPLATE_NODES,
+    MethodClass, Observation, OperationRoute, Operations, RequestCondition, ResponseCorrelation,
+    RouteDirection, TemplateHole, paths_overlap,
 };
 use crate::digest::PayloadDigest;
 use crate::effect::{
@@ -3770,6 +3770,7 @@ fn check_observation(
         TurnStart,
         TurnEnd,
         Cleared,
+        AgentMessage,
     }
     impl Role {
         const fn spelled(self) -> &'static str {
@@ -3779,14 +3780,20 @@ fn check_observation(
                 Self::TurnStart => "a turn start",
                 Self::TurnEnd => "a turn end",
                 Self::Cleared => "a cleared request",
+                Self::AgentMessage => "an agent's message",
             }
         }
 
         /// Whether a message of this role may travel the way the table routes its method.
         ///
         /// A selection is the terminal's request, and a turn or a cleared request is the
-        /// application's notification; a leave is either end's message.
+        /// application's notification; a leave is either end's message. An agent's message is the
+        /// application's notification alone: a method that the table routes both ways, or from the
+        /// host, does not say that the application reports the agent's words.
         const fn fits(self, route: RouteDirection) -> bool {
+            if matches!(self, Self::AgentMessage) {
+                return matches!(route, RouteDirection::UpstreamToHost);
+            }
             matches!(
                 (self, route),
                 (_, RouteDirection::Bidirectional)
@@ -3858,6 +3865,24 @@ fn check_observation(
             role: Role::Cleared,
             paths: vec![("request_id", &resolved.request_id, messages.params.as_str())],
         });
+    }
+    if let Some(message) = observation.agent_message.as_ref() {
+        readings.push(Reading {
+            method: &message.method,
+            role: Role::AgentMessage,
+            paths: vec![
+                ("thread", &message.thread, messages.params.as_str()),
+                ("message", &message.message, messages.params.as_str()),
+                ("text", &message.text, messages.params.as_str()),
+            ],
+        });
+        check_agent_message(
+            connector,
+            observation,
+            message,
+            messages.params.as_str(),
+            report,
+        );
     }
     for reading in &readings {
         if let Some(earlier) = roles.insert(reading.method, reading.role) {
@@ -3939,6 +3964,129 @@ fn check_observation(
                 started.method
             ),
         );
+    }
+}
+
+/// Checks the route that reports the agent's own words.
+///
+/// The host reads three places of one notification and writes what they hold into a conversation
+/// as the agent's words, so the route is held to more than the other observation routes are. The
+/// method is classified an observation exactly: a method that the table leaves unclassified is
+/// presumed a mutation and one that carries a credential is kept by the broker and shown to no
+/// reader. The three places are inside the notification's parameters and deeper than the member,
+/// since each holds a string, and no two of them overlap. The conditions that pick the agent's
+/// message among the items the method reports are bounded. A table that selects no thread or does
+/// not route both ends of a turn binds no thread to read the words of and takes no privacy mark
+/// where a turn starts, so it states no such route.
+fn check_agent_message(
+    connector: &ConnectorManifest,
+    observation: &Observation,
+    message: &AgentMessageRoute,
+    params: &str,
+    report: &mut Report,
+) {
+    let method = &message.method;
+    if connector.classify(method) != MethodClass::Observation {
+        table_invalid(
+            report,
+            format!(
+                "the observation reads {method} as an agent's message, and the table does not classify it as an observation"
+            ),
+        );
+    }
+    if observation.selections.is_empty()
+        || observation.turn_started.is_none()
+        || observation.turn_ended.is_none()
+    {
+        table_invalid(
+            report,
+            "the observation reads an agent's message, and the table selects no thread or does not route both the start and the end of a turn, so no thread is bound to read the words of"
+                .to_owned(),
+        );
+    }
+    let places = [
+        ("thread", &message.thread),
+        ("message", &message.message),
+        ("text", &message.text),
+    ];
+    for (name, place) in places {
+        if place.segments.len() == 1 && starts_with_member(place, params) {
+            table_invalid(
+                report,
+                format!(
+                    "the observation reads the {name} of {method} at the whole {params} member, which holds an object and no string"
+                ),
+            );
+        }
+    }
+    for (index, (left_name, left)) in places.iter().enumerate() {
+        for (right_name, right) in &places[index + 1..] {
+            if paths_overlap(left, right) {
+                table_invalid(
+                    report,
+                    format!(
+                        "the observation reads the {left_name} and the {right_name} of {method} at overlapping places"
+                    ),
+                );
+            }
+        }
+    }
+    check_agent_message_when(method, &message.when, params, report);
+}
+
+/// Checks the conditions that pick the agent's message among the items a method reports.
+///
+/// The host tests each frame against them, so the list, each place and each list of values are
+/// bounded, a condition lists a value it can meet, and a place is read in the notification's
+/// parameters and deeper than the member itself, which holds an object that no string, boolean or
+/// integer equals.
+fn check_agent_message_when(
+    method: &crate::ids::MethodName,
+    conditions: &[RequestCondition],
+    params: &str,
+    report: &mut Report,
+) {
+    if conditions.len() > MAX_REQUEST_CONDITIONS {
+        table_invalid(
+            report,
+            format!(
+                "the observation states {} conditions that pick the agent's message among the items {method} reports; the most is {MAX_REQUEST_CONDITIONS}",
+                conditions.len()
+            ),
+        );
+    }
+    for condition in conditions {
+        check_field_path(
+            &condition.place,
+            &format!("a condition that picks the agent's message among the items {method} reports"),
+            report,
+        );
+        if !starts_with_member(&condition.place, params) {
+            table_invalid(
+                report,
+                format!(
+                    "the condition that picks the agent's message among the items {method} reports reads {}, which is not inside the table's {params} member",
+                    dotted(&condition.place)
+                ),
+            );
+        } else if condition.place.segments.len() == 1 {
+            table_invalid(
+                report,
+                format!(
+                    "the condition that picks the agent's message among the items {method} reports reads the whole {params} member, which holds an object and no string, boolean or integer, so it can never be met"
+                ),
+            );
+        }
+        if condition.values.is_empty() || condition.values.len() > MAX_REQUEST_CONDITIONS {
+            table_invalid(
+                report,
+                format!(
+                    "the condition at {} that picks the agent's message among the items {method} reports lists {} values; the range is 1 to {MAX_REQUEST_CONDITIONS}",
+                    dotted(&condition.place),
+                    condition.values.len()
+                ),
+            );
+        }
     }
 }
 

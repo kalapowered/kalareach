@@ -42,7 +42,7 @@ fn fixtures_root() -> PathBuf {
 fn the_contract_lists_the_members_that_arrived_inside_a_level() {
     let contract = package_contract();
     assert_eq!(contract["sdk_version"], SDK_VERSION);
-    assert_eq!(SDK_VERSION, "0.1.12");
+    assert_eq!(SDK_VERSION, "0.1.13");
     assert_eq!(
         contract["arrivals"],
         json!([
@@ -76,8 +76,37 @@ fn the_contract_lists_the_members_that_arrived_inside_a_level() {
                 "member": "attachments",
                 "sdk_version": "0.1.12",
             },
+            {
+                "definition": "Observation",
+                "member": "agent_message",
+                "sdk_version": "0.1.13",
+            },
         ])
     );
+}
+
+/// The route of the agent's own words arrives at the SDK that added it, and a table carries the
+/// member when its observation states it.
+#[test]
+fn the_route_of_the_agents_words_arrives_at_the_sdk_that_added_it() {
+    let entry = ARRIVALS
+        .iter()
+        .find(|arrival| arrival.definition == "Observation" && arrival.member == "agent_message")
+        .expect("Observation.agent_message is in the arrival table");
+    assert_eq!(entry.sdk_version, "0.1.13");
+    let route = json!({
+        "method": "item.completed",
+        "thread": { "segments": [{ "type": "member", "name": "params" }] },
+        "message": { "segments": [{ "type": "member", "name": "params" }] },
+        "text": { "segments": [{ "type": "member", "name": "params" }] },
+    });
+    assert!((entry.carried_by)(
+        &json!({ "observation": { "agent_message": route } })
+    ));
+    assert!(!(entry.carried_by)(
+        &json!({ "observation": { "selections": [] } })
+    ));
+    assert!(!(entry.carried_by)(&json!({})));
 }
 
 /// The ACP launch of `plugin.json` is no entry of the table, so its arrival is tied to a literal

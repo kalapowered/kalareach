@@ -68,6 +68,16 @@ whether or not its table states the member. The package check refuses a range th
 earlier version or has a prerelease part. [What the host writes for its own
 operations](#what-the-host-writes-for-its-own-operations) has the grammar.
 
+Version 0.1.13 adds the `agent_message` member to a table's `observation`. It names the notification
+that reports one completed item with its whole text, and the three places in it that hold the
+thread, the application's identifier for the item and the text, so that the host can show what the
+agent said as the agent's own words. A table that leaves it out gives no words, as before. A table
+that states it needs an `sdk_range` that names release versions only and admits nothing below
+0.1.13, such as `">=0.1.13, <0.2.0"`; the package check refuses a range that admits an earlier
+version or has a prerelease part, and a host on an earlier SDK refuses such a package for its range
+before it reads the table. [What the host reads from a stream](#what-the-host-reads-from-a-stream)
+has the grammar.
+
 The `hidden_when` member of a selection route is in version 0.1.7. It lists conditions on the
 request: each names a place in the request's message and the strings, booleans or integers that
 place may hold. A request that meets every condition starts a thread that the terminal never shows,
@@ -259,6 +269,34 @@ and a method has one role. A table lists at most eight selections and eight leav
 
 The package declares places and the host does the reading. A package cannot say that a conversation
 changed, and the host never takes one from prompt text or timestamps.
+
+### The agent's own words
+
+An `agent_message` member of the observation names the one notification that reports a completed
+item with its whole text:
+
+```json
+"agent_message": { "method": "item.completed",
+  "when": [{ "place": { "segments": [{ "type": "member", "name": "params" }, { "type": "member", "name": "item" }, { "type": "member", "name": "type" }] },
+             "values": ["agentMessage"] }],
+  "thread": { "segments": [{ "type": "member", "name": "params" }, { "type": "member", "name": "threadId" }] },
+  "message": { "segments": [{ "type": "member", "name": "params" }, { "type": "member", "name": "item" }, { "type": "member", "name": "id" }] },
+  "text": { "segments": [{ "type": "member", "name": "params" }, { "type": "member", "name": "item" }, { "type": "member", "name": "text" }] } }
+```
+
+The method reports every kind of item: a person's message, a command's output, a reasoning item and
+a tool's result arrive on it too. `when` lists conditions on the notification, as a selection
+route's `hidden_when` does, and only an item that meets every one of them is the agent's message;
+an empty list picks every item the method reports. The three places are strings inside `params`,
+and they do not overlap. No text is joined from parts: a table that routes only the parts of a
+message states no such member and gives no words.
+
+The host checks that the method travels from the application to the host alone and that the table
+classifies it an observation, that a method has one role, that at most eight conditions each name a
+place inside `params` and list at most eight values, and that the table also selects a thread and
+routes both the start and the end of a turn, so that a thread is bound to read the words of. The
+publisher of a qualified table is trusted to say which place holds the agent's words: a signature
+shows where a table came from, not what a place means.
 
 ## What the host writes for its own operations
 
