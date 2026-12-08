@@ -13,7 +13,7 @@ This is a tester build. The table says what each part does now, and where it sto
 | Phone | The iOS and Android applications pair with `kr pair` and list the sessions on your computer | |
 | Sessions | `kr` typed alone in a terminal makes a session and attaches the terminal to it | |
 | Agents | The phone gets a notification when Claude Code finishes a turn, and when Codex asks for approval after you trust its hooks | Claude Code asks for no permission in its default mode, so there is no notification for one |
-| Answers | Where the agent's package is qualified for the running version, the phone shows Allow and Deny | Otherwise the phone opens the session's terminal, and you answer the agent's own prompt there |
+| Answers | You answer an agent's question on the phone. For a permission prompt, the phone opens the session's terminal, and you answer the agent's own prompt there | Allow and Deny buttons on the phone are not in this build |
 | Update | `kr host update` updates KalaReach on your computer, `kr host rollback` goes back, and live sessions go on | Update your computer and the phone application together |
 
 ## Install
@@ -121,7 +121,7 @@ If Claude Code or Codex are in your search path when you set up KalaReach, the s
 
 If a terminal is attached to the session, KalaReach will wait 20 seconds before sending the first "needs you" notification to your phone, to give you time to respond in the terminal. If you typed anything at an attached terminal in the last 120 seconds, a finished turn sends no notification. If no terminal is attached, these notifications happen immediately.
 
-Waiting agents are listed under "Needs you" on your phone, with KalaReach's description of why it needs you (eg "Claude Code needs you, session 12") and "Open terminal". The notification on a locked screen is one of six fixed sentences, and its preview is sealed to your phone. Where the agent's package is qualified for the running version, you'll get Allow and Deny buttons. Otherwise, the phone opens the session's terminal, and you answer the agent's own prompt there.
+Waiting agents are listed under "Needs you" on your phone, with KalaReach's description of why it needs you (eg "Claude Code needs you, session 12") and "Open terminal". The notification on a locked screen is one of six fixed sentences, and its preview is sealed to your phone. For a permission prompt, the phone opens the session's terminal, and you answer the agent's own prompt there. Allow and Deny buttons on the phone are not in this build. An agent in a KalaReach session can also ask you a question, and you answer it on your phone or in the terminal.
 
 A laptop sleeps while an agent works unless you choose otherwise. Setup asks. `kr host power`
 shows the choice and `kr host power --set mains_only` or `--set battery_too` changes it.
@@ -137,7 +137,7 @@ prints one line when a newer release is out:
 A newer KalaReach host is out (0.2.0+0123456789ab). Run: kr host update
 ```
 
-When KalaReach reads the pointer file, the site can see your network address and the time of the request, and nothing else. Setup tells you this before its first step, and KalaReach reads the file only after that. If you want to disable this, you can either set `updates.check` to `off` in the configuration document or set the environment variable `KR_NO_UPDATE_CHECK` to `1`.
+When KalaReach reads the pointer file, the site can see your network address and the time of the request. The request carries no version and no other identifier. Setup tells you this before its first step, and KalaReach reads the file only after that. If you want to disable this, you can either set `updates.check` to `off` in the configuration document or set the environment variable `KR_NO_UPDATE_CHECK` to `1`.
 
 To see what releases you have available, run `kr host versions`. To roll back to the previous release, run `kr host rollback`. Make sure to update your phone application when you update your computer. [Updating a
 host](docs/host/updates.md) says what an update does to a running session, [The tester
