@@ -1004,8 +1004,8 @@ class PageAndPhoneEvidence(unittest.TestCase):
 
 
 class PagedFakePhone(pairing.Phone):
-    """A phone whose screen is one page of a list at a time. A tap on a node whose label a lead names moves to the page
-    that lead goes to, and counts only once the page has been shown for `settle` seconds, as the notifications question
+    """A phone whose screen is one page of a list at a time. A tap on a node whose label a move of `leads` names goes to the
+    page that move names, and counts only once the page has been shown for `settle` seconds, as the notifications question
     counts a press. A read of the screen takes half a second on the clock the cases move."""
 
     BAR = [0, 2000, 300, 2100]
@@ -1101,11 +1101,13 @@ class ShellSteps(unittest.TestCase):
         self.assertEqual(phone.page, "flow")
 
 
-class BackPhone(PagedFakePhone):
-    """A paged phone that also answers the system's Back: the page that the key `back` names, and reads of the input
-    method that say no keyboard is up."""
+class DevicePhone(PagedFakePhone):
+    """A paged phone that also answers the display's size, the input method's state and the system's Back (the page
+    that the key `back` of its table of moves names)."""
 
     def run(self, *arguments, timeout=60):
+        if arguments == ("shell", "wm", "size"):
+            return subprocess.CompletedProcess(arguments, 0, b"Physical size: 1080x2400", b"")
         if arguments[:2] == ("shell", "dumpsys"):
             return subprocess.CompletedProcess(arguments, 0, b"mInputShown=false", b"")
         if arguments == ("shell", "input", "keyevent", "KEYCODE_BACK"):
@@ -1227,7 +1229,7 @@ class SessionsPlace(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, contextlib.ExitStack() as stack:
             stack.enter_context(mock.patch.object(pairing.time, "monotonic", clock.monotonic))
             stack.enter_context(mock.patch.object(pairing.time, "sleep", clock.sleep))
-            phone = BackPhone(clock, Path(folder), pages, {("session", "back"): back_to}, "session")
+            phone = DevicePhone(clock, Path(folder), pages, {("session", "back"): back_to}, "session")
             pairing.leave_session(phone, within)
             return phone
 
@@ -1239,6 +1241,177 @@ class SessionsPlace(unittest.TestCase):
         with self.assertRaises(SystemExit) as stopped:
             self.leave("session", within=5)
         self.assertIn("timed out waiting for the Sessions place after the session was left", str(stopped.exception))
+
+
+class SettingsSheet(unittest.TestCase):
+    """The settings steps against the pages the application draws: the control in the top bar, the sheet with its close
+    control and its Advanced row, a page under that row, and the way back to the application."""
+
+    TOP = PagedFakePhone.TOP
+    TABS = ShellSteps.TABS
+    CONTROL = [900, 40, 1000, 100]
+    CLOSE = ("Close settings", [900, 120, 1000, 180])
+    LEADS = {
+        ("shell", "Settings"): "sheet",
+        ("sheet", "Advanced"): "advanced",
+        ("advanced", "Pairing service"): "pairing",
+        ("pairing", "Close settings"): "shell",
+    }
+
+    def pages(self):
+        return {
+            "shell": [("Needs you", self.TOP), ("Settings", self.CONTROL), *self.TABS],
+            "sheet": [("Settings", self.TOP), self.CLOSE, ("Advanced", [0, 400, 900, 500]), *self.TABS],
+            "advanced": [
+                ("Settings", self.TOP), self.CLOSE, ("Sync service", [0, 300, 900, 400]), ("Pairing service", [0, 420, 900, 520]), *self.TABS
+            ],
+            "pairing": [("Settings", self.TOP), self.CLOSE, ("reach dot kala dot to", [0, 300, 900, 400]), *self.TABS],
+        }
+
+    def steps(self, leads, step, first="shell"):
+        clock = Clock()
+        with tempfile.TemporaryDirectory() as folder, contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(pairing.time, "monotonic", clock.monotonic))
+            stack.enter_context(mock.patch.object(pairing.time, "sleep", clock.sleep))
+            phone = DevicePhone(clock, Path(folder), self.pages(), leads, first)
+            step(phone)
+            return phone
+
+    def test_the_settings_open_from_the_top_bar_an_advanced_page_opens_and_the_sheet_closes(self):
+        def step(phone):
+            pairing.open_settings(phone)
+            self.assertEqual(phone.page, "sheet")
+            pairing.open_advanced_page(phone, "Pairing service")
+            self.assertEqual(phone.page, "pairing")
+            pairing.close_settings(phone)
+
+        phone = self.steps(self.LEADS, step)
+        self.assertEqual(phone.page, "shell")
+        self.assertEqual(phone.taps, ["Settings", "Advanced", "Pairing service", "Close settings"])
+
+    def test_a_sheet_whose_close_control_is_still_drawn_is_not_closed(self):
+        with self.assertRaises(SystemExit) as stopped:
+            self.steps({}, pairing.close_settings, first="sheet")
+        self.assertIn("timed out waiting for the settings sheet to close", str(stopped.exception))
+
+
+class ReleasePhone(pairing.Phone):
+    """A phone that holds no computer, as the release leg meets it: the first launch's page, the page that takes a typed
+    code, and the page that says how the attempt ended, in the words `says`."""
+
+    TOP = PagedFakePhone.TOP
+    FIELD = [100, 500, 900, 600]
+    ENTER = [100, 900, 900, 1000]
+    PAIR = [100, 1100, 900, 1200]
+
+    def __init__(self, clock: Clock, shots: Path, says: str):
+        super().__init__("adb", "fake", shots)
+        self.clock, self.says = clock, says
+        self.page, self.typed = "off", ""
+        self.codes: list[str] = []
+
+    def screen(self) -> list[dict]:
+        self.clock.now += 0.5
+        return {
+            "off": [],
+            "first": [node("Pair your computer", box=self.TOP), node("Scan code", box=[100, 800, 900, 880]), node("Enter code", box=self.ENTER)],
+            "code": [
+                node("Enter code", box=self.TOP),
+                node(self.typed or "XXXX-XXX-XXX", cls="android.widget.EditText", box=self.FIELD),
+                node("Pair", box=self.PAIR),
+            ],
+            "outcome": [node("Pairing did not finish", box=self.TOP), node(self.says, box=[0, 300, 900, 500])],
+        }[self.page]
+
+    def run(self, *arguments, timeout=60):
+        done = subprocess.CompletedProcess(arguments, 0, b"", b"")
+        if arguments[:3] == ("shell", "am", "force-stop"):
+            self.page = "off"
+            return done
+        if arguments[:3] == ("shell", "am", "start"):
+            self.page = "first"
+            return done
+        if arguments[:3] == ("shell", "input", "tap"):
+            x, y = int(arguments[3]), int(arguments[4])
+            if self.page == "first" and self.ENTER[0] <= x <= self.ENTER[2] and self.ENTER[1] <= y <= self.ENTER[3]:
+                self.page = "code"
+            return done
+        if arguments[:3] == ("shell", "input", "text"):
+            if self.page == "code":
+                self.typed = arguments[3]
+                self.codes.append(arguments[3])
+            return done
+        if arguments == ("shell", "input", "keyevent", "KEYCODE_ENTER"):
+            if self.page == "code" and self.typed:
+                self.page = "outcome"
+            return done
+        if arguments[:2] == ("exec-out", "screencap"):
+            return subprocess.CompletedProcess(arguments, 0, b"png", b"")
+        raise AssertionError(f"the fake phone was given {' '.join(arguments)}")
+
+
+class ReleaseLeg(unittest.TestCase):
+    """The release leg against a phone that holds no computer: the one attempt at the deployed service goes the first
+    launch's way and is told by the page's short sentences, and every check that needs a code naming another service
+    stands down in the line the calling script reads."""
+
+    ADMITTED = "No computer answered for this code. Check it and try again."
+    UNREACHABLE = "KalaReach could not connect. Check the network."
+    NOT_PAIRING = "That address cannot pair a computer. Use the address of a pairing service."
+
+    def leg(self, says, public="", deployed=True):
+        clock = Clock()
+        with tempfile.TemporaryDirectory() as folder, contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(pairing.time, "monotonic", clock.monotonic))
+            stack.enter_context(mock.patch.object(pairing.time, "sleep", clock.sleep))
+            environment = {"KR_RELEASE_PUBLIC_ORIGIN": public, "KR_RELEASE_NO_DEPLOYED": "" if deployed else "1"}
+            stack.enter_context(mock.patch.dict(pairing.os.environ, environment))
+            printed = io.StringIO()
+            stack.enter_context(contextlib.redirect_stdout(printed))
+            phone = ReleasePhone(clock, Path(folder) / "shots", says)
+            stack.enter_context(mock.patch.object(pairing, "Phone", lambda *each: phone))
+            attempts = Path(folder) / "release" / "attempts.txt"
+            stopped = None
+            try:
+                pairing.release("adb", "fake", Path(folder) / "harness", Path(folder) / "shots", "8443", attempts)
+            except SystemExit as raised:
+                stopped = raised
+            record = attempts.read_text(encoding="utf-8") if attempts.exists() else ""
+            return printed.getvalue(), stopped, record, phone
+
+    def test_an_attempt_that_no_computer_answered_is_admitted_and_the_origin_checks_stand_down(self):
+        said, stopped, record, phone = self.leg(self.ADMITTED)
+        self.assertIsNone(stopped)
+        self.assertIn("RELEASE-TLS the application admitted the attempt at the deployed service", said)
+        self.assertIn("outcome: admitted", record)
+        # The pre-check of the built-in service and the local server's attempt, and no public origin was named.
+        self.assertEqual(said.count("PAIRING-NOT-RUN"), 2)
+        self.assertEqual([len(each) for each in phone.codes], [10])
+
+    def test_a_public_origin_that_is_named_is_a_check_that_stands_down_too(self):
+        said, stopped, _, _ = self.leg(self.ADMITTED, public="https://public.example.org")
+        self.assertIsNone(stopped)
+        self.assertEqual(said.count("PAIRING-NOT-RUN"), 3)
+        self.assertIn("the attempt through https://public.example.org", said)
+
+    def test_a_service_that_could_not_be_reached_or_does_not_pair_ends_the_leg_with_its_word(self):
+        for says, word in ((self.UNREACHABLE, "unreachable"), (self.NOT_PAIRING, "not_pairing")):
+            said, stopped, record, _ = self.leg(says)
+            self.assertEqual(stopped.code, 1, word)
+            self.assertIn(f"RELEASE-TLS-FAILED the deployed service was not reached as an admitted attempt: {word}", said)
+            self.assertIn(f"outcome: {word}", record)
+
+    def test_a_page_that_says_nothing_of_the_attempt_in_time_ends_the_leg(self):
+        said, stopped, _, _ = self.leg("")
+        self.assertEqual(stopped.code, 1)
+        self.assertIn("admitted attempt: none", said)
+
+    def test_a_run_without_the_deployed_attempt_types_no_code(self):
+        said, stopped, record, phone = self.leg(self.ADMITTED, deployed=False)
+        self.assertIsNone(stopped)
+        self.assertEqual(phone.codes, [])
+        self.assertEqual(record, "")
+        self.assertEqual(said.count("PAIRING-NOT-RUN"), 1)
 
 
 if __name__ == "__main__":
