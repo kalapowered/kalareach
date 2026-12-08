@@ -878,8 +878,10 @@ function ToastCard({
     }
   }, [shell])
 
-  // A card on its way out is taken away when its transition has run its time, whatever that time is
-  // where it is read: the card stays in the page, taking pointer input, for as long as it is drawn.
+  // A card on its way out is taken away when its fade has ended: it stays in the page, taking pointer
+  // input, for as long as any part of it is drawn, and no longer. Where no end comes (a motion that
+  // takes no time, or one that is cut short), the card goes when the time its transition takes has run
+  // and a little more.
   const gone = useRef(onGone)
   useEffect(() => {
     gone.current = onGone
@@ -901,6 +903,10 @@ function ToastCard({
       data-leaving={leaving ? 'true' : undefined}
       aria-hidden={leaving ? true : undefined}
       data-with-action={action === undefined ? undefined : ''}
+      onTransitionEnd={(event) => {
+        // The fade is what is drawn to the last: the card is gone when it has ended.
+        if (leaving && event.target === event.currentTarget && event.propertyName === 'opacity') gone.current?.()
+      }}
       onPointerEnter={() => {
         onPointer(true)
       }}
@@ -936,7 +942,10 @@ function ToastCard({
         <span
           className="toast-text"
           ref={words}
-          tabIndex={overflowing ? 0 : undefined}
+          // A card on its way out is no stop for the keyboard: it is hidden from readers, and a stop
+          // inside it would let the focus rest on what is going. (It is not `inert`: an inert card lets a
+          // press through to what lies under it, and a card that leaves takes presses until it is gone.)
+          tabIndex={overflowing && !leaving ? 0 : undefined}
           role={overflowing ? 'region' : undefined}
           aria-label={overflowing ? 'Message' : undefined}
         >
