@@ -180,7 +180,21 @@
   outline-offset: -2px;
 }
 
+/*
+ * The line is what the two panels (attach, and the ways to send) stand against: each is as wide as its
+ * words ask and no wider than the line, so it stays inside the screen's edges at any text size, and
+ * as tall as its items and no taller than the room the screen has above the line, scrolling inside
+ * where they do not fit. The room is the window's height less what a keyboard covers, what lies
+ * under the session, the bar above it and the line itself; it is never less than two targets.
+ */
 .ms-composer-line {
+  --panel-room: max(
+    calc(var(--target) * 2),
+    calc(
+      100dvh - var(--keyboard, 0px) - max(0px, var(--under-session, 0px) - var(--keyboard, 0px)) -
+        var(--safe-top, 0px) - var(--target) * 3 - var(--chrome-unit, 1rem) * 4
+    )
+  );
   display: flex;
   align-items: flex-end;
   gap: var(--gap-2);
@@ -199,7 +213,6 @@
 /* ---- Attach ---------------------------------------------------------------------------------- */
 
 .ms-attach {
-  position: relative;
   flex: none;
 }
 
@@ -249,7 +262,11 @@
   position: absolute;
   inset-inline-start: 0;
   inset-block-end: calc(100% + var(--gap-2));
-  min-inline-size: 13rem;
+  min-inline-size: min(13rem, 100%);
+  max-inline-size: 100%;
+  max-block-size: var(--panel-room);
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
 }
 
 .ms-attach-panel[hidden] {
@@ -258,13 +275,13 @@
 
 .ms-attach-panel .m-composer-actions {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--gap-1);
 }
 
 /* ---- Send ------------------------------------------------------------------------------------ */
 
 .ms-send {
-  position: relative;
   display: flex;
   flex: none;
   align-items: center;
@@ -293,13 +310,19 @@
   inset-inline-end: 0;
   inset-block-end: calc(100% + var(--gap-2));
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--gap-1);
-  min-inline-size: 15rem;
+  min-inline-size: min(15rem, 100%);
+  max-inline-size: 100%;
+  max-block-size: var(--panel-room);
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
 }
 
 .ms-send-item {
   display: grid;
   gap: 2px;
+  overflow-wrap: anywhere;
   padding: var(--gap-2) var(--gap-3);
   border: 0;
   border-radius: var(--radius-control, 12px);

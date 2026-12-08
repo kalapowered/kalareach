@@ -425,3 +425,134 @@ for (const phone of PHONES) {
     })
   })
 }
+
+/** Sets the root text to the largest accessibility size before the page loads, as a phone that has it opens the page. */
+async function atLargestText(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const apply = (): boolean => {
+      const root = document.documentElement as HTMLElement | null
+      if (root === null) return false
+      root.style.fontSize = '312%'
+      return true
+    }
+    if (!apply()) {
+      new MutationObserver((_, observer) => {
+        if (apply()) observer.disconnect()
+      }).observe(document, { childList: true })
+    }
+  })
+}
+
+/**
+ * Whether a hit test at the centre of `item`, once it is scrolled into view, finds that item: the
+ * panel it stands in keeps it in reach, and nothing lies over it.
+ */
+async function reachedAtCentre(item: Locator): Promise<boolean> {
+  await item.scrollIntoViewIfNeeded()
+  const box = await item.boundingBox()
+  if (box === null) return false
+  const at = [box.x + box.width / 2, box.y + box.height / 2] as const
+  return item.evaluate((node, [x, y]) => document.elementFromPoint(x, y)?.closest('button') === node, at)
+}
+
+// KR-REQ-13.12: the attach panel and the panel of Send fit the screen at the largest text on the
+// narrowest phones: each is inside the left and right edges, scrolls inside where its items do not
+// fit the room above the line, and every item is reached by a hit test at its centre after a
+// scroll into view, on the phone's own height, on a short window and with the keyboard up.
+for (const phone of [PHONES[1], PHONES[3]]) {
+  for (const where of [
+    { name: 'on the phone', height: phone.height, covered: 0 },
+    { name: 'on a short window', height: SHORT.height, covered: 0 },
+    { name: 'with the keyboard up', height: phone.height, covered: phone.keyboard }
+  ]) {
+    test(`both panels fit ${where.name} at the largest text, ${phone.label}`, async ({ page }) => {
+      await atLargestText(page)
+      await page.setViewportSize({ width: phone.width, height: where.height })
+      await page.goto(`/harness.html?surface=${phone.surface}&session=${SESSION}`)
+      const field = page.getByLabel('Message this session')
+      await expect(field).toBeVisible()
+      await field.fill('use the other file')
+      if (where.covered > 0) await keyboard(page, where.covered)
+      const panels = [
+        {
+          name: 'attach',
+          opener: page.getByRole('button', { name: 'Attach a photo or file' }),
+          panel: page.getByRole('group', { name: 'Add an attachment' }),
+          items: [page.getByRole('button', { name: 'Photo library' }), page.getByRole('button', { name: 'Files' })]
+        },
+        {
+          name: 'send',
+          opener: page.getByRole('button', { name: 'More ways to send' }),
+          panel: page.getByRole('group', { name: 'More ways to send' }),
+          items: [page.getByTestId('composer-steer'), page.getByTestId('composer-queue'), page.getByTestId('composer-interrupt')]
+        }
+      ]
+      for (const each of panels) {
+        await each.opener.click()
+        await expect(each.panel).toBeVisible()
+        const box = await each.panel.boundingBox()
+        expect(box?.x ?? -1, `the ${each.name} panel's left edge`).toBeGreaterThanOrEqual(-0.5)
+        expect((box?.x ?? 0) + (box?.width ?? 0), `the ${each.name} panel's right edge`).toBeLessThanOrEqual(
+          phone.width + 0.5
+        )
+        expect(box?.y ?? -1, `the ${each.name} panel's top edge`).toBeGreaterThanOrEqual(-0.5)
+        for (const item of each.items) {
+          expect(await reachedAtCentre(item), `a hit test at the centre of an item of the ${each.name} panel`).toBe(true)
+        }
+        if (each.name === 'attach') {
+          await page.keyboard.press('Escape')
+          await expect(each.panel).toBeHidden()
+        }
+      }
+    })
+  }
+}
+
+// KR-REQ-13.12: with reduced motion each panel arrives with no travel, where it otherwise rises a
+// little: the animation it names has no `transform` in any of its frames (the control reads the
+// rising one with full motion).
+for (const motion of ['reduce', 'no-preference'] as const) {
+  test(`each panel arrives ${motion === 'reduce' ? 'without' : 'with'} travel when motion is ${motion === 'reduce' ? 'reduced' : 'not reduced'}`, async ({
+    page
+  }) => {
+    await page.emulateMedia({ reducedMotion: motion })
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.goto(`/harness.html?surface=ios&session=${SESSION}`)
+    const field = page.getByLabel('Message this session')
+    await expect(field).toBeVisible()
+    await field.fill('use the other file')
+    const travelOf = (panel: Locator) =>
+      panel.evaluate((node) => {
+        const name = getComputedStyle(node).animationName
+        const find = (rules: CSSRuleList): CSSKeyframesRule | null => {
+          for (const rule of Array.from(rules)) {
+            if (rule instanceof CSSKeyframesRule && rule.name === name) return rule
+            const inner = (rule as CSSGroupingRule).cssRules
+            if (inner !== undefined) {
+              const found = find(inner)
+              if (found !== null) return found
+            }
+          }
+          return null
+        }
+        for (const sheet of Array.from(document.styleSheets)) {
+          const frames = find(sheet.cssRules)
+          if (frames !== null) {
+            return {
+              name,
+              moves: Array.from(frames.cssRules).some(
+                (frame) => (frame as CSSKeyframeRule).style.getPropertyValue('transform') !== ''
+              )
+            }
+          }
+        }
+        return { name, moves: null }
+      })
+    const expected = motion === 'reduce' ? { name: 'ms-fade', moves: false } : { name: 'ms-rise', moves: true }
+    await page.getByRole('button', { name: 'Attach a photo or file' }).click()
+    expect(await travelOf(page.getByRole('group', { name: 'Add an attachment' }))).toEqual(expected)
+    await page.keyboard.press('Escape')
+    await page.getByRole('button', { name: 'More ways to send' }).click()
+    expect(await travelOf(page.getByRole('group', { name: 'More ways to send' }))).toEqual(expected)
+  })
+}
