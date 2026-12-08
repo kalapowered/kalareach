@@ -93,13 +93,24 @@ whenever a person runs it and the host names no update channel:
   absent. `kr host update --policy` leaves it as it is, and `--policy manual` keeps a set `check`.
 - `KR_NO_UPDATE_CHECK` set in the environment to anything but nothing or `0`.
 
-`kr doctor` has one line, `update-check`, with the state of the read: no pointer in the build, the
-read turned off by the value or the variable, the person not yet told, no read yet, a read that
-was asked for and has given no answer yet, or the last ask, by its second since 1970, and whether
-the pointer named a release that `kr host update` would take. The line asks no one, and it cannot
-tell why a read gave no answer.
+`kr doctor` has one line, `update-check`, with the state of the daily read: no pointer in the
+build, the read stopped by the variable or turned off by the value, the read not made because the
+configuration document names an update channel or cannot be used, the person not yet told, no read
+yet, a read that was asked for and has given no answer yet, or the last ask, by its second since
+1970, and whether the pointer named a release that `kr host update` would take. The line asks no
+one, and it cannot tell why a read gave no answer.
 
 A host of another release reads the `updates` section of the configuration document as follows. A
 release that reads configuration level 9 or lower ignores the whole section. A level-10 release
-from before this part finds `updates.check` an unknown member and refuses the document, which
-fails closed, so the first tester cut carries this part.
+that does not know the `check` member finds `updates.check` an unknown member and refuses the
+document, which fails closed, so the first tester cut is the first release that knows `check`.
+
+## Limits
+
+The two seconds of the daily read cover the machine's proxy settings, the client's set-up and the
+request. The write of the notice's record and the making of the client run outside them: on Windows
+the writer may retry a rename for several seconds, and on the other systems the write is one local
+file. The cases of the silence run `kr` with its output in pipes and as the agent's hook; none runs
+it at a terminal, so the two terminal checks and the reads of the variable and of the hook's
+arguments on the real path are held by the rule's own case alone, because in a pipe the pipe
+silences the notice first.
