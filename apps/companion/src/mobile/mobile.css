@@ -549,6 +549,23 @@
   text-align: center;
 }
 
+.m-empty p {
+  margin: 0;
+}
+
+.m-empty p + p {
+  margin-block-start: var(--gap-2);
+}
+
+/* A command in an empty place is drawn as the first launch draws it. */
+.m-empty code {
+  padding: 0.125rem 0.5rem;
+  border-radius: var(--radius-control, 12px);
+  background: var(--subtle);
+  color: var(--text);
+  white-space: normal;
+}
+
 /* What the inbox as a whole says beyond its items, above the list it is about. */
 .m-notes {
   list-style: none;

@@ -56,7 +56,7 @@ export function freshnessNote(described: Described | undefined): string | null {
   if (activityLine(described) === null) return null
   switch (described?.freshness) {
     case 'delayed':
-      return 'A newer description is waiting'
+      return 'A newer summary is loading'
     case 'stale':
       return 'Out of date: the session has moved on'
     default:
@@ -75,7 +75,7 @@ export function applicationName(session: SessionListResult['sessions'][number]):
   if (session.state === 'closed') return null
   const named = session.application?.trim() ?? ''
   if (named.length > 0) return named
-  return session.application_state === 'shell_ready' ? 'Shell' : null
+  return session.application_state === 'shell_ready' ? 'Terminal' : null
 }
 
 /**

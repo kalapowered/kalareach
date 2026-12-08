@@ -37,7 +37,10 @@ for (const scheme of ['light', 'dark'] as const) {
     expect(count).toBeGreaterThan(0)
     for (let index = 0; index < count; index += 1) {
       const row = rows.nth(index)
-      await expect(row.getByTestId('status-pill')).toHaveCount(1)
+      // A session that is merely open has no pill; any pill says one plain state.
+      const pills = await row.getByTestId('status-pill').allTextContents()
+      expect(pills.length).toBeLessThanOrEqual(1)
+      for (const words of pills) expect(['Working', 'Needs you', 'Ended']).toContain(words)
       await expect(row.getByTestId('session-second-line')).toContainText(/^Session \d+ · /)
       const box = await row.boundingBox()
       expect(box?.height ?? 0, 'a row is a finger tall').toBeGreaterThanOrEqual(TARGET)

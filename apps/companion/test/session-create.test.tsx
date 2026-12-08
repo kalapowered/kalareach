@@ -244,7 +244,7 @@ describe('creating a session (KR-REQ-07.21)', () => {
     const row = await screen.findByTestId('session-row-4')
     expect(within(row).getByText('Stock shell')).toBeInTheDocument()
     // Its root shell is at a prompt, which is the shell in the foreground rather than an agent.
-    expect(within(row).getByText('Shell')).toBeInTheDocument()
+    expect(within(row).getByText('Terminal')).toBeInTheDocument()
     expect(within(await screen.findByTestId('session-row-1')).queryByText('Stock shell')).toBeNull()
 
     await person.click(row)

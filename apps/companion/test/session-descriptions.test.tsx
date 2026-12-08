@@ -101,7 +101,7 @@ describe("the desktop session list shows each session's description", () => {
     const delayed = await screen.findByTestId('session-row-1')
     await waitFor(() => {
       expect(within(delayed).getByTestId('description-freshness')).toHaveTextContent(
-        'A newer description is waiting'
+        'A newer summary is loading'
       )
     })
     expect(
@@ -264,7 +264,7 @@ describe("the desktop session list shows each session's description", () => {
     await waitFor(() => {
       expect(
         within(screen.getByTestId('session-row-2')).getByTestId('description-freshness')
-      ).toHaveTextContent('A newer description is waiting')
+      ).toHaveTextContent('A newer summary is loading')
     })
   })
 
@@ -377,7 +377,7 @@ describe('the desktop session list shows the application in the foreground', () 
     await screen.findByTestId('session-row-1')
     expect(screen.getAllByTestId('application-name').map((cell) => cell.textContent)).toEqual([
       'Claude Code',
-      'Shell',
+      'Terminal',
       '',
       'None'
     ])
@@ -471,7 +471,7 @@ describe("the phone's session list shows each session's description", () => {
     await waitFor(() => {
       expect(
         [...document.querySelectorAll('.pl-meta')].map((each) => each.textContent)
-      ).toEqual(['Claude Code · 2 views attached', 'Shell · 2 views attached', '2 views attached'])
+      ).toEqual(['Claude Code · Open on 2 screens', 'Terminal · Open on 2 screens', 'Open on 2 screens'])
     })
   })
 })

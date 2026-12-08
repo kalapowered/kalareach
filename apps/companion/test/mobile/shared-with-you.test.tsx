@@ -670,8 +670,8 @@ describe('a guest, whose pairing holds no view of any session (KR-REQ-25.28)', (
   it('lists only what is shared with it, and says so when nothing is', async () => {
     start()
     await openTab('Sessions')
-    expect(await screen.findByText('Nothing is shared with this phone.')).toBeInTheDocument()
-    expect(screen.queryByText('The sessions could not be read')).toBeNull()
+    expect(await screen.findByText('No sessions yet.')).toBeInTheDocument()
+    expect(screen.queryByText('Could not load your sessions. They load again when your computer answers.')).toBeNull()
     expect(screen.queryByText('Session 1')).toBeNull()
   })
 
@@ -688,7 +688,7 @@ describe('a guest, whose pairing holds no view of any session (KR-REQ-25.28)', (
     expect(await screen.findByRole('heading', { name: 'Studio' })).toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: 'On this computer' })).toBeNull()
     expect(screen.getByText('Session 1')).toBeInTheDocument()
-    expect(screen.queryByText('Nothing is shared with this phone.')).toBeNull()
+    expect(screen.queryByText('No sessions yet.')).toBeNull()
   })
 
   it('says that what is shared could not be read, when it never could, and not that it is being read', async () => {
@@ -696,7 +696,7 @@ describe('a guest, whose pairing holds no view of any session (KR-REQ-25.28)', (
     window.history.replaceState({}, '', '/?tab=sessions')
     const { controls } = start({ before: (c) => c.sharing.failNextHeld('the host could not be reached') })
     expect(
-      await screen.findByText('What is shared with this phone could not be read just now.')
+      await screen.findByText('Could not load what is shared with this phone. Try again in a moment.')
     ).toBeInTheDocument()
     expect(screen.queryByText('Reading what is shared with this phone…')).toBeNull()
     expect(controls.sharing.heldReads()).toBeGreaterThanOrEqual(1)
@@ -705,7 +705,7 @@ describe('a guest, whose pairing holds no view of any session (KR-REQ-25.28)', (
   it('shows a failure that follows a refusal as the failure it is, not as nothing of its own', async () => {
     const { controls } = start()
     await openTab('Sessions')
-    expect(await screen.findByText('Nothing is shared with this phone.')).toBeInTheDocument()
+    expect(await screen.findByText('No sessions yet.')).toBeInTheDocument()
 
     // Contact comes back after a loss, and the host cannot list its sessions for another reason.
     controls.failNextSessionList('the host could not list its sessions just now')
@@ -715,10 +715,10 @@ describe('a guest, whose pairing holds no view of any session (KR-REQ-25.28)', (
     act(() => {
       controls.setConnected(true)
     })
-    expect(await screen.findByText('The sessions could not be read')).toBeInTheDocument()
-    expect(screen.queryByText('Nothing is shared with this phone.')).toBeNull()
+    expect(await screen.findByText('Could not load your sessions. They load again when your computer answers.')).toBeInTheDocument()
+    expect(screen.queryByText('No sessions yet.')).toBeNull()
     // The host told this device nothing of its sessions, so the screen does not say there are none.
-    expect(screen.queryByText('No sessions on this computer.')).toBeNull()
+    expect(screen.queryByText('No sessions yet.')).toBeNull()
   })
 })
 
@@ -778,9 +778,9 @@ describe('a host that does not know the read (KR-REQ-18.13)', () => {
     expect(screen.queryByTestId('shared-with-you')).toBeNull()
     expect(controls.sharing.heldReads()).toBe(1)
     // With nothing shared to list, a guest's refusal stays the failure it was before shares existed.
-    expect(await screen.findByText('The sessions could not be read')).toBeInTheDocument()
-    expect(screen.queryByText('Nothing is shared with this phone.')).toBeNull()
-    expect(screen.queryByText('No sessions on this computer.')).toBeNull()
+    expect(await screen.findByText('Could not load your sessions. They load again when your computer answers.')).toBeInTheDocument()
+    expect(screen.queryByText('No sessions yet.')).toBeNull()
+    expect(screen.queryByText('No sessions yet.')).toBeNull()
   })
 })
 
@@ -871,7 +871,7 @@ describe('the Attention tab counts the invitations that wait for the phone (KR-R
     const { controls, port } = start()
     const tab = await attention()
     await openTab('Sessions')
-    await screen.findByText('Nothing is shared with this phone.')
+    await screen.findByText('No sessions yet.')
     expect(tab.textContent).not.toContain('waiting for you')
 
     controls.sharing.offer({ session: '4' })
