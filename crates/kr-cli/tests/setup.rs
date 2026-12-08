@@ -3219,10 +3219,14 @@ fn the_line_before_the_wait_says_how_long_and_promises_an_enter_only_where_it_wo
 #[test]
 fn the_sign_in_says_why_before_it_asks_and_names_the_case_of_no_display_only_there() {
     let world = World::new();
-    for desktop in [true, false] {
+    // A desktop reached over a remote shell has the sentence too: its browser would open on the
+    // screen of the computer, not where the person is.
+    for (desktop, remote) in [(true, false), (false, false), (true, true), (false, true)] {
         let stand = Stand::new(Answers::Always(false));
+        let mut host = linux(&world, desktop, false);
+        host.machine.remote = remote;
         execute(
-            &linux(&world, desktop, false),
+            &host,
             &only(&[Step::Account], false),
             &stand,
             &mut Record::default(),
@@ -3240,11 +3244,16 @@ fn the_sign_in_says_why_before_it_asks_and_names_the_case_of_no_display_only_the
             .expect("a question");
         assert!(said_at("through the KalaReach relay") < asked);
         assert!(said_at("serves a computer that is signed in") < asked);
+        assert!(said_at("or prints the address to open") < asked);
         assert!(said_at("an email address and the code that the mail brings") < asked);
         let forward = events
             .iter()
             .any(|event| matches!(event, Event::Said(line) if line.contains("On a host with no display, forward the port")));
-        assert_eq!(forward, !desktop, "desktop: {desktop}");
+        assert_eq!(
+            forward,
+            !desktop || remote,
+            "desktop: {desktop}, remote: {remote}"
+        );
     }
 }
 
