@@ -2057,6 +2057,40 @@ test.describe('how the host presents a raw view', () => {
     }
   }
 
+  // KR-REQ-13.12: a press of a control never scrolls the page from under its own press. With the keyboard
+  // up, the control that shows the conversation takes the focus when it is pressed, and the page stays
+  // where it was until the finger lifts, so the press ends on the control and changes the view.
+  for (const surface of ['ios', 'android'] as const) {
+    test(`a press of the control that shows the conversation leaves the page where it was, with the keyboard up on ${surface}`, async ({
+      page
+    }) => {
+      await withTextSize(page, '312%')
+      await page.setViewportSize({ width: 320, height: 720 })
+      await page.goto(`/harness.html?surface=${surface}&session=${SESSION_MAIN}`)
+      await page.getByRole('tab', { name: 'Terminal' }).click()
+      await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
+      await keyboard(page, 260)
+      const control = page.getByRole('button', { name: 'Show the conversation' })
+      const seen = await bringAboveKeyboard(control, 260)
+      expect(seen.found, `a hit test at the centre of the control finds it: ${JSON.stringify(seen)}`).toBe(true)
+      const box = await control.boundingBox()
+      expect(box, 'the control is drawn').not.toBeNull()
+      const x = (box?.x ?? 0) + (box?.width ?? 0) / 2
+      const y = (box?.y ?? 0) + (box?.height ?? 0) / 2
+      const placeOfPage = () =>
+        page.evaluate(() => ({
+          main: document.querySelector('.m-main')?.scrollTop ?? null,
+          document: document.scrollingElement?.scrollTop ?? null
+        }))
+      const before = await placeOfPage()
+      await page.mouse.move(x, y)
+      await page.mouse.down()
+      expect(await placeOfPage(), 'where the page is scrolled to while the control is held down').toEqual(before)
+      await page.mouse.up()
+      await expect(page.getByRole('tab', { name: 'Conversation' })).toHaveAttribute('aria-selected', 'true')
+    })
+  }
+
   // KR-REQ-13.12: the control that opens the tray stands outside the keys that scroll, so it is whole
   // in view at the narrowest phone at the ordinary size, at 150 per cent and at the largest text; the
   // first and the last key are reached by scrolling the row, and a hit test at each one's centre finds
