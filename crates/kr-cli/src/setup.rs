@@ -517,28 +517,7 @@ fn run_own_program(
         .stdout
         .take()
         .and_then(|pipe| crate::child_output::collect(pipe, OUTPUT_LIMIT, "setup answer").ok());
-    let deadline = Instant::now() + bound;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(LOOK),
-            Ok(None) => {
-                end_child(&mut child);
-                break None;
-            }
-            // The wait failed, so the child may be collected already, and its number may belong to
-            // another process now: it counts as ended, and nothing is sent to it.
-            Err(_) => {
-                if !quiet {
-                    output::say(&shown!(
-                        "   could not wait for `{}`, so setup treats it as ended and sends it no signal",
-                        call.retry()
-                    ));
-                }
-                break None;
-            }
-        }
-    };
+    let status = wait_within(&mut child, bound, POLITE_WAIT, quiet, call);
     // A program that the child started can hold its pipe open: the reader is not waited for after
     // the child was ended at its limit, and only for a short time after it ended on its own. An
     // answer whose pipe did not end in that time may be the front of the answer only, and that is
@@ -563,27 +542,98 @@ fn run_own_program(
     (ran, code)
 }
 
-/// Ends a child that outlasted its bound: asks it to end, waits [`POLITE_WAIT`] at most, and then
-/// ends it. It acts on that one child, by its own handle and number, and only one that nothing has
-/// waited for yet. Where a wait fails, the child may be collected already and its number may be
+/// Ends a child that outlasted its bound: asks it to end, waits `polite` at most (the run passes
+/// [`POLITE_WAIT`]), and then ends it. It acts on that one child, by its own handle and number, and
+/// only one that nothing has waited for yet. Where a wait fails, the child may be collected already and its number may be
 /// another process's, so nothing more is sent to it.
-fn end_child(child: &mut std::process::Child) {
-    if !still_ours(&child.try_wait()) {
+fn end_child(child: &mut impl Outlasting, polite: Duration) {
+    if !still_ours(&child.look()) {
         return;
     }
-    ask_to_end(child);
-    let until = Instant::now() + POLITE_WAIT;
+    child.ask_to_end();
+    let until = Instant::now() + polite;
     while Instant::now() < until {
-        match child.try_wait() {
+        match child.look() {
             Ok(None) => std::thread::sleep(LOOK),
             _ => return,
         }
     }
     // The last look shows whether the child ended in the meantime: only a child that this look
     // finds not collected and still running is sent the hard end.
-    if still_ours(&child.try_wait()) {
-        let _ = child.kill();
-        let _ = child.wait();
+    if still_ours(&child.look()) {
+        child.end_by_force();
+    }
+}
+
+/// Waits for `child` until `bound` is spent, and ends it then (see [`end_child`]). It gives the
+/// status where the child ended on its own, and nothing where it was ended or the wait failed.
+fn wait_within(
+    child: &mut impl Outlasting,
+    bound: Duration,
+    polite: Duration,
+    quiet: bool,
+    call: &Call,
+) -> Option<std::process::ExitStatus> {
+    let deadline = Instant::now() + bound;
+    loop {
+        match child.look() {
+            Ok(Some(status)) => return Some(status),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(LOOK),
+            Ok(None) => {
+                end_child(child, polite);
+                return None;
+            }
+            // The wait failed, so the child may be collected already, and its number may belong to
+            // another process now: it counts as ended, and nothing is sent to it.
+            Err(_) => {
+                if !quiet {
+                    output::say(&shown!(
+                        "   could not wait for `{}`, so setup treats it as ended and sends it no signal",
+                        call.retry()
+                    ));
+                }
+                return None;
+            }
+        }
+    }
+}
+
+/// What setup does to a child that outlasts its bound: look at it without waiting, ask it to end,
+/// and end it. Everything setup sends to a child goes through the last two, so that a case can
+/// record what is sent. The real child is a [`std::process::Child`]; a case passes a recorder that
+/// sends nothing.
+trait Outlasting {
+    /// What a wait that does not block says: the child still runs, it ended, or the wait failed.
+    fn look(&mut self) -> std::io::Result<Option<std::process::ExitStatus>>;
+    /// The polite request to end, sent to the child's own process number only.
+    fn ask_to_end(&mut self);
+    /// The end by force, and the wait until the child is gone. The wait has no bound of its own.
+    fn end_by_force(&mut self);
+}
+
+impl Outlasting for std::process::Child {
+    fn look(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
+        self.try_wait()
+    }
+
+    #[cfg(unix)]
+    fn ask_to_end(&mut self) {
+        // By the child's own process number and only while it has not been waited for, so that the
+        // number cannot belong to another process.
+        if let Some(number) = signalled_number(self.id())
+            && let Some(pid) = rustix::process::Pid::from_raw(number)
+        {
+            let _ = rustix::process::kill_process(pid, rustix::process::Signal::TERM);
+        }
+    }
+
+    /// A system without signals has no request to end: the child is ended without one.
+    #[cfg(not(unix))]
+    fn ask_to_end(&mut self) {}
+
+    fn end_by_force(&mut self) {
+        let _ = self.kill();
+        let _ = self.wait();
     }
 }
 
@@ -600,21 +650,6 @@ fn still_ours(wait: &std::io::Result<Option<std::process::ExitStatus>>) -> bool 
 fn signalled_number(id: u32) -> Option<i32> {
     i32::try_from(id).ok().filter(|number| *number > 1)
 }
-
-/// Asks the child to end, by its own process number and only while it has not been waited for, so
-/// that the number cannot belong to another process.
-#[cfg(unix)]
-fn ask_to_end(child: &std::process::Child) {
-    if let Some(number) = signalled_number(child.id())
-        && let Some(pid) = rustix::process::Pid::from_raw(number)
-    {
-        let _ = rustix::process::kill_process(pid, rustix::process::Signal::TERM);
-    }
-}
-
-/// A system without signals has no request to end: the child is ended without one.
-#[cfg(not(unix))]
-fn ask_to_end(_child: &std::process::Child) {}
 
 /// The answers that the real reader takes, read from byte slices.
 #[cfg(test)]
@@ -702,7 +737,10 @@ mod tests {
     use std::os::unix::process::ExitStatusExt as _;
     use std::process::{Child, Command, ExitStatus, Stdio};
 
-    use super::{Duration, Instant, POLITE_WAIT, end_child, signalled_number, still_ours};
+    use super::{
+        Call, Duration, Instant, Outlasting, POLITE_WAIT, end_child, signalled_number, still_ours,
+        wait_within,
+    };
 
     /// How long a case waits for its child to say `ready`.
     const READY_BOUND: Duration = Duration::from_secs(20);
@@ -768,7 +806,7 @@ mod tests {
         assert!(wait.is_err(), "{wait:?}");
         assert!(!still_ours(&wait));
         let started = Instant::now();
-        end_child(&mut child);
+        end_child(&mut child, POLITE_WAIT);
         assert!(
             started.elapsed() < POLITE_WAIT,
             "no wait for the polite end: {:?}",
@@ -780,7 +818,7 @@ mod tests {
     fn a_child_that_is_asked_to_end_ends_before_the_hard_end() {
         let mut child = start_ready("echo ready; exec /bin/sleep 60");
         let started = Instant::now();
-        end_child(&mut child);
+        end_child(&mut child, POLITE_WAIT);
         let status = child.wait().expect("the child is gone");
         assert!(
             started.elapsed() < Duration::from_secs(4),
@@ -798,7 +836,7 @@ mod tests {
     fn a_child_that_ignores_the_request_is_ended_after_the_bounded_wait() {
         let mut child = start_ready("trap '' TERM; echo ready; exec /bin/sleep 60");
         let started = Instant::now();
-        end_child(&mut child);
+        end_child(&mut child, POLITE_WAIT);
         let status = child.wait().expect("the child is gone");
         // The hard end comes after the whole polite wait: an immediate hard end would fail here.
         assert!(
@@ -818,3 +856,136 @@ mod tests {
         );
     }
 }
+
+    /// What a recorder was sent.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Sent {
+        Request,
+        End,
+    }
+
+    /// What each look of a recorder answers: from what was sent so far and the number of looks.
+    type Script = Box<dyn FnMut(&[(Sent, Instant)], usize) -> std::io::Result<Option<ExitStatus>>>;
+
+    /// A child that exists only in memory. It answers each look from the script of the case,
+    /// records what is sent to it and sends nothing. The most looks it answers has a bound.
+    struct Recorder {
+        script: Script,
+        looks: usize,
+        sent: Vec<(Sent, Instant)>,
+    }
+
+    impl Recorder {
+        const MOST_LOOKS: usize = 10_000;
+
+        fn new(script: Script) -> Self {
+            Self {
+                script,
+                looks: 0,
+                sent: Vec::new(),
+            }
+        }
+
+        fn calls(&self) -> Vec<Sent> {
+            self.sent.iter().map(|(what, _)| *what).collect()
+        }
+    }
+
+    impl Outlasting for Recorder {
+        fn look(&mut self) -> std::io::Result<Option<ExitStatus>> {
+            self.looks += 1;
+            assert!(
+                self.looks <= Self::MOST_LOOKS,
+                "the case's own bound on looks"
+            );
+            (self.script)(&self.sent, self.looks)
+        }
+
+        fn ask_to_end(&mut self) {
+            self.sent.push((Sent::Request, Instant::now()));
+        }
+
+        fn end_by_force(&mut self) {
+            self.sent.push((Sent::End, Instant::now()));
+        }
+    }
+
+    fn failed_wait() -> std::io::Result<Option<ExitStatus>> {
+        Err(std::io::Error::other("a failed wait"))
+    }
+
+    #[test]
+    fn a_child_that_somebody_else_collected_is_sent_no_request_and_no_end() {
+        let mut child = Recorder::new(Box::new(|_, _| failed_wait()));
+        end_child(&mut child, POLITE_WAIT);
+        assert_eq!(child.calls(), Vec::<Sent>::new());
+        assert_eq!(child.looks, 1, "the first look ends it");
+    }
+
+    #[test]
+    fn a_child_that_ends_when_asked_gets_one_request_and_no_end() {
+        let mut child = Recorder::new(Box::new(|sent, _| {
+            if sent.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(ExitStatus::from_raw(0)))
+            }
+        }));
+        end_child(&mut child, POLITE_WAIT);
+        assert_eq!(child.calls(), vec![Sent::Request]);
+    }
+
+    #[test]
+    fn a_child_that_ignores_the_request_gets_the_end_once_after_the_whole_wait() {
+        let polite = Duration::from_millis(300);
+        let mut child = Recorder::new(Box::new(|_, _| Ok(None)));
+        end_child(&mut child, polite);
+        assert_eq!(child.calls(), vec![Sent::Request, Sent::End]);
+        let (asked, ended) = (child.sent[0].1, child.sent[1].1);
+        assert!(
+            ended.duration_since(asked) >= polite,
+            "the end came after the whole wait: {:?}",
+            ended.duration_since(asked)
+        );
+    }
+
+    #[test]
+    fn a_child_that_is_collected_during_the_wait_gets_no_end() {
+        // The first look finds it running, the last look finds the wait failed: it may be collected,
+        // and its number may be another process's now.
+        let mut child = Recorder::new(Box::new(
+            |_, looks| {
+                if looks == 1 { Ok(None) } else { failed_wait() }
+            },
+        ));
+        end_child(&mut child, Duration::ZERO);
+        assert_eq!(child.calls(), vec![Sent::Request]);
+    }
+
+    #[test]
+    fn a_wait_that_fails_in_the_run_leads_to_no_call() {
+        let mut child = Recorder::new(Box::new(|_, _| failed_wait()));
+        let status = wait_within(
+            &mut child,
+            Duration::from_secs(60),
+            POLITE_WAIT,
+            true,
+            &Call::ShellStatus,
+        );
+        assert!(status.is_none());
+        assert_eq!(child.calls(), Vec::<Sent>::new());
+    }
+
+    #[test]
+    fn a_child_that_outlasts_the_bound_of_the_run_is_ended_by_the_run() {
+        let mut child = Recorder::new(Box::new(|_, _| Ok(None)));
+        let status = wait_within(
+            &mut child,
+            Duration::from_millis(100),
+            Duration::from_millis(100),
+            true,
+            &Call::ShellStatus,
+        );
+        assert!(status.is_none());
+        assert_eq!(child.calls(), vec![Sent::Request, Sent::End]);
+    }
