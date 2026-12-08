@@ -1,0 +1,330 @@
+/**
+ * The clock of each answer of the phone's answer sheet, through the real sheet in a page. After each
+ * movement that the sheet itself or a person makes (the end of the opening motion, a drag of the grip and
+ * its return, the sheet's own scroll to the answers, a person's scroll of a part that holds an answer, a
+ * change of the keyboard's height, a scroll of the request that leaves the block where it is), a press
+ * inside the settle time sends nothing and the line says why, and a press well after it sends exactly one.
+ * A refused press starts the clocks again, so a press soon after a refusal sends nothing as well, and a
+ * press after the time, with nothing moved, commits. Each case asserts its claim last: the count of answers
+ * that the host was given, and the line.
+ */
+
+import { expect, test, type Page } from '@playwright/test'
+
+import { PRESENTATION_DEADLINE } from './bounds'
+import { nameTheRequest } from './named-request'
+import { defineSeenRoom, type SeenRoom } from './seen-room'
+
+const APPROVAL = 'attention.pending_approval'
+const QUESTION = 'attention.pending_input'
+
+/** The largest accessibility size's body text, 53 points, against 17 at the default setting. */
+const LARGEST = 53 / 17
+
+/** A press this long after a movement lies inside the settle time (500 ms) with room to spare. */
+const INSIDE = 100
+
+/** A press this long after the last movement or refusal comes after the settle time with room to spare. */
+const AFTER = 700
+
+/** The ratio the system gives the page, set before it loads, as a phone that already had it opens it. */
+async function withSystemTextScale(page: Page, ratio: number): Promise<void> {
+  await page.addInitScript((value) => {
+    const apply = (): boolean => {
+      const root = document.documentElement as HTMLElement | null
+      if (root === null) return false
+      root.style.setProperty('--text-scale', String(value))
+      return true
+    }
+    if (!apply()) {
+      new MutationObserver((_, observer) => {
+        if (apply()) observer.disconnect()
+      }).observe(document, { childList: true })
+    }
+  }, ratio)
+}
+
+/** Records every answer that the page gives the host. */
+async function recordAnswers(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const records = window.krTestHost?.records as unknown as
+      | { respond: (params: { resource_id: string; option_id: string }, unconfirmed: boolean) => unknown }
+      | undefined
+    if (records === undefined) throw new Error('the host is not held')
+    const given: string[] = []
+    Object.assign(window, { answersGiven: given })
+    const respond = records.respond.bind(records)
+    records.respond = (params, unconfirmed) => {
+      given.push(`${params.resource_id}:${params.option_id}`)
+      return respond(params, unconfirmed)
+    }
+  })
+}
+
+const sent = (page: Page) =>
+  page.evaluate(() => (window as unknown as { answersGiven?: string[] }).answersGiven?.length ?? 0)
+
+const sentQuestions = (page: Page) => page.evaluate(() => window.krTestHost?.questions.sent.length ?? 0)
+
+const refusedLine = (page: Page) => page.getByTestId('needs-you-refused')
+
+/** The line that a press inside the settle time is refused with. */
+const MOVED = /the sheet had just moved/
+
+/** Opens the inbox at a size and the sheet of the item that `rule` raised, at rest and its answers still. */
+async function openSheet(page: Page, size: { readonly width: number; readonly height: number }, rule: string): Promise<void> {
+  await page.setViewportSize(size)
+  await page.goto('/harness.html?surface=ios&tab=attention')
+  // An approval is drawn with its pair only where the table names the request.
+  if (rule === APPROVAL) await nameTheRequest(page)
+  await page.locator(`[data-attention^="${rule}"]`).first().click()
+  await expect(page.getByTestId('sheet')).toHaveAttribute('data-presentation', 'here', { timeout: PRESENTATION_DEADLINE })
+  await expect(page.getByTestId('needs-you-sheet')).toHaveAttribute('data-settled', 'true')
+  await defineSeenRoom(page)
+}
+
+/** Resolves in the page as soon as the sheet has come to rest over the screen: no polling from outside. */
+const comesToRest = (page: Page) =>
+  page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        const sheet = document.querySelector('[data-testid="sheet"]')
+        if (sheet === null) throw new Error('the sheet is not drawn')
+        if (sheet.getAttribute('data-presentation') === 'here') {
+          resolve()
+          return
+        }
+        const watch = new MutationObserver(() => {
+          if (sheet.getAttribute('data-presentation') === 'here') {
+            watch.disconnect()
+            resolve()
+          }
+        })
+        watch.observe(sheet, { attributes: true, attributeFilter: ['data-presentation'] })
+      })
+  )
+
+/** Presses the allowing answer as an activation with no pointer (what an assistive technology does). */
+const pressAllow = (page: Page) =>
+  page.locator('.approval-pair [data-option]').last().evaluate((element) => (element as HTMLElement).click())
+
+/** What the press at `INSIDE` and the press at `AFTER` do, asserted last: nothing, then exactly one. */
+async function pressInsideThenAfter(page: Page): Promise<void> {
+  await page.waitForTimeout(INSIDE)
+  await pressAllow(page)
+  await expect(refusedLine(page), 'the press inside the time says why nothing was sent').toBeVisible()
+  await expect(refusedLine(page)).toContainText(MOVED)
+  expect(await sent(page), 'the press inside the time sent nothing').toBe(0)
+  await page.waitForTimeout(AFTER)
+  await pressAllow(page)
+  await expect.poll(() => sent(page), { message: 'the press after the time sends the pressed answer once' }).toBe(1)
+}
+
+test('the end of the opening motion: a press inside the time sends nothing, and one after it sends one', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/harness.html?surface=ios&tab=attention')
+  await nameTheRequest(page)
+  await recordAnswers(page)
+  await page.locator(`[data-attention^="${APPROVAL}"]`).first().click()
+  await page.getByTestId('sheet').waitFor()
+  await comesToRest(page)
+  await pressInsideThenAfter(page)
+})
+
+test('a drag of the grip and its return: the grip moves the sheet, and a press inside the time sends nothing', async ({ page }) => {
+  await openSheet(page, { width: 390, height: 844 }, APPROVAL)
+  await recordAnswers(page)
+  await page.waitForTimeout(AFTER)
+  const grip = await page.locator('.sheet-grip').boundingBox()
+  if (grip === null) throw new Error('the grip has no rectangle')
+  const x = grip.x + grip.width / 2
+  const y = grip.y + grip.height / 2
+  const before = await page.locator('.sheet').evaluate((element) => element.getBoundingClientRect().top)
+  await page.mouse.move(x, y)
+  await page.mouse.down()
+  await page.mouse.move(x, y + 40, { steps: 5 })
+  const during = await page.locator('.sheet').evaluate((element) => element.getBoundingClientRect().top)
+  expect(during, 'a drag of the grip moves the sheet').toBeGreaterThan(before + 10)
+  await page.mouse.up()
+  await comesToRest(page)
+  await pressInsideThenAfter(page)
+})
+
+test('the sheet scrolls to the answers by itself after a refused press: a press inside the time sends nothing', async ({ page }) => {
+  await withSystemTextScale(page, LARGEST)
+  await openSheet(page, { width: 320, height: 568 }, APPROVAL)
+  await recordAnswers(page)
+  await page.evaluate(() => {
+    const sheet = document.querySelector<HTMLElement>('.sheet')
+    if (sheet !== null) sheet.scrollTop = 0
+  })
+  await page.waitForTimeout(AFTER)
+  const atStart = await page.evaluate(() => {
+    const { seen } = window as unknown as { seen: SeenRoom }
+    const allow = document.querySelector('.approval-pair [data-option]:last-child')
+    return allow !== null && seen.whole(allow)
+  })
+  expect(atStart, 'the allowing answer is out of view at the sheet start').toBe(false)
+  // The first press is refused for the cut set, and the sheet scrolls to show it: a movement of its own.
+  await pressAllow(page)
+  await expect(refusedLine(page), 'the first press says why nothing was sent').toBeVisible()
+  expect(await sent(page), 'the first press sent nothing').toBe(0)
+  await page.waitForTimeout(INSIDE)
+  await pressAllow(page)
+  expect(await sent(page), 'a press inside the time after the sheet scrolled by itself sent nothing').toBe(0)
+  await page.waitForTimeout(AFTER)
+  await pressAllow(page)
+  await expect.poll(() => sent(page), { message: 'a press after the time sends the pressed answer once' }).toBe(1)
+})
+
+test('a person scrolls a part that holds an answer, and no list names it: a press inside the time sends nothing', async ({
+  page
+}) => {
+  await withSystemTextScale(page, LARGEST)
+  await openSheet(page, { width: 320, height: 568 }, APPROVAL)
+  await recordAnswers(page)
+  expect(
+    await page.getByTestId('needs-you-sheet').getAttribute('data-fit'),
+    'the block does not fit here, so the sheet scroll carries the answers'
+  ).toBe('scrolls')
+  // The sheet stands at its end with the whole set in view and the answers still.
+  await page.evaluate(() => {
+    const sheet = document.querySelector<HTMLElement>('.sheet')
+    if (sheet !== null) sheet.scrollTop = sheet.scrollHeight - sheet.clientHeight
+  })
+  await page.waitForTimeout(AFTER)
+  const set = await page.evaluate(() => {
+    const { seen } = window as unknown as { seen: SeenRoom }
+    return ['.approval-pair [data-option]:first-child', '.approval-pair [data-option]:last-child', '[data-testid="approval-authority"]'].map(
+      (selector) => {
+        const found = document.querySelector(selector)
+        return found !== null && seen.whole(found)
+      }
+    )
+  })
+  expect(set, 'the set is whole at the sheet end before the person scrolls').toEqual([true, true, true])
+  // The person scrolls the sheet up a little and back, each in its own frame; every answer is where it was.
+  await page.evaluate(async () => {
+    const sheet = document.querySelector<HTMLElement>('.sheet')
+    if (sheet === null) return
+    const end = sheet.scrollTop
+    const frame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+    sheet.scrollTop = end - 40
+    await frame()
+    await frame()
+    sheet.scrollTop = end
+    await frame()
+  })
+  await pressInsideThenAfter(page)
+})
+
+test('a keyboard of another height under a question: a press on Send answer inside the time sends nothing', async ({ page }) => {
+  await openSheet(page, { width: 390, height: 844 }, QUESTION)
+  await page.getByTestId('question').first().getByRole('radio').first().check()
+  await expect(page.getByTestId('question-send')).toBeEnabled()
+  const setKeyboard = (height: number) =>
+    page.evaluate((value) => {
+      document.documentElement.style.setProperty('--keyboard', `${String(value)}px`)
+    }, height)
+  await setKeyboard(200)
+  await page.waitForTimeout(AFTER)
+  await setKeyboard(260)
+  await page.waitForTimeout(INSIDE)
+  await page.getByTestId('question-send').evaluate((element) => (element as HTMLElement).click())
+  await expect(refusedLine(page), 'the press inside the time says why nothing was sent').toBeVisible()
+  expect(await sentQuestions(page), 'the press inside the time sent nothing').toBe(0)
+  await page.waitForTimeout(AFTER)
+  await page.getByTestId('question-send').evaluate((element) => (element as HTMLElement).click())
+  await expect.poll(() => sentQuestions(page), { message: 'the press after the time sends the answer once' }).toBe(1)
+})
+
+test('a scroll of the request that leaves the block where it is starts no clock: a press at once sends one', async ({ page }) => {
+  await openSheet(page, { width: 390, height: 600 }, APPROVAL)
+  await recordAnswers(page)
+  const room = await page.evaluate(() => {
+    const sheet = document.querySelector<HTMLElement>('.sheet')
+    return {
+      fit: document.querySelector('[data-testid="needs-you-sheet"]')?.getAttribute('data-fit') ?? null,
+      scrollable: sheet === null ? 0 : sheet.scrollHeight - sheet.clientHeight
+    }
+  })
+  expect(room.fit, 'the block fits, so it stands where it is while the request goes by').toBe('fits')
+  expect(room.scrollable, 'the request has more than the room shows').toBeGreaterThan(20)
+  await page.waitForTimeout(AFTER)
+  await page.evaluate(async () => {
+    const sheet = document.querySelector<HTMLElement>('.sheet')
+    if (sheet === null) return
+    sheet.scrollTop = 40
+    await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+  })
+  await page.waitForTimeout(INSIDE)
+  await pressAllow(page)
+  await expect.poll(() => sent(page), { message: 'a press inside the time after a scroll of the request sends one' }).toBe(1)
+  await expect(refusedLine(page), 'the press was not refused').toHaveCount(0)
+})
+
+/** Takes the sentence's top out of the room that a person sees, by a visual viewport that begins below it. */
+async function cutSentence(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const target = document.querySelector('[data-testid="approval-authority"]')
+    if (target === null) throw new Error('the sentence is not drawn')
+    const at = target.getBoundingClientRect()
+    Object.defineProperty(window, 'visualViewport', {
+      configurable: true,
+      value: {
+        offsetLeft: 0,
+        offsetTop: at.top + 3,
+        width: window.innerWidth,
+        height: window.innerHeight,
+        scale: 1,
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined
+      }
+    })
+  })
+}
+
+/** Puts the whole screen back as the visual viewport, with nothing on the page moved. */
+async function putRoomBack(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    Object.defineProperty(window, 'visualViewport', {
+      configurable: true,
+      value: {
+        offsetLeft: 0,
+        offsetTop: 0,
+        width: window.innerWidth,
+        height: window.innerHeight,
+        scale: 1,
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined
+      }
+    })
+  })
+}
+
+/** A press that is refused for a cut sentence, with the room put back and nothing on the page moved. */
+async function refusedOnce(page: Page): Promise<void> {
+  await openSheet(page, { width: 390, height: 844 }, APPROVAL)
+  await recordAnswers(page)
+  await page.waitForTimeout(AFTER)
+  await cutSentence(page)
+  await pressAllow(page)
+  await expect(refusedLine(page), 'the first press says why nothing was sent').toBeVisible()
+  expect(await sent(page), 'the first press sent nothing').toBe(0)
+  await putRoomBack(page)
+}
+
+test('a press less than the settle time after a refusal sends nothing and shows its line', async ({ page }) => {
+  await refusedOnce(page)
+  await page.waitForTimeout(INSIDE)
+  await pressAllow(page)
+  await expect(refusedLine(page), 'the second press shows a line').toBeVisible()
+  expect(await sent(page), 'a press inside the time after a refusal sent nothing').toBe(0)
+})
+
+test('a press at the settle time after a refusal, with nothing moved, commits', async ({ page }) => {
+  await refusedOnce(page)
+  await page.waitForTimeout(AFTER)
+  await pressAllow(page)
+  await expect.poll(() => sent(page), { message: 'a person who waits is never refused twice for one movement' }).toBe(1)
+})
