@@ -43,7 +43,7 @@ function floorOf(sheet: HTMLElement): number {
 
 /**
  * The block's own height at its real width (its padding and the safe area in it) against the room, less
- * the floor. The block has the same box in both states, so this measure does not change with the
+ * the floor. The block has the same rectangle in both states, so this measure does not change with the
  * state that it chooses.
  */
 function decide(sheet: HTMLElement): Fit {

@@ -21,7 +21,7 @@
  * `data-fit` on the request. Where the block fits, it stands at the sheet's lower edge and the scroll
  * goes by above it; where it does not, it is the last part of the scroll, after the request, with the
  * sentence sticking at the top edge of what is seen while an answer of the block is in view. The
- * block has the same box in both states, so the measure never changes at one size. Where a reviewed
+ * block has the same rectangle in both states, so the measure never changes at one size. Where a reviewed
  * table names the request's package and method, the allowing answer takes the look's primary button
  * only where the block fits; where it does not, it and the refusal take one default look. The focus
  * never opens on an allowing answer.
@@ -186,7 +186,7 @@ function revealCaret(field: HTMLTextAreaElement | HTMLInputElement, scroller: HT
   if (line.bottom > visible.bottom) by = line.bottom - visible.bottom
   if (line.top - by < visible.top) by = line.top - visible.top
   // Whole pixels, towards the move, so that an engine that rounds a scroll offset never leaves the
-  // line a fraction out of the box.
+  // line a fraction out of the element's rectangle.
   if (by !== 0) scroller.scrollTop += by > 0 ? Math.ceil(by) : Math.floor(by)
 }
 

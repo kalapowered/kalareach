@@ -208,7 +208,7 @@ test('the sheet of a question rests above a software keyboard, with its send con
   expect(control.y + control.height, 'the send control is above the keyboard').toBeLessThanOrEqual(keyboardTop + 1)
 })
 
-/** The boxes of a sheet that holds a question with its field drawn, and what the keyboard has done to it. */
+/** The rectangles of a sheet that holds a question with its field drawn, and what the keyboard has done to it. */
 const questionLooks = (page: Page) =>
   page.evaluate(() => {
     const need = (selector: string): HTMLElement => {
@@ -310,7 +310,7 @@ for (const scale of [1, 1.5, LARGEST]) {
     await expect(page.getByTestId('needs-you-sheet')).toHaveAttribute('data-keyboard', 'up')
     await field.focus()
     // The caret's line is brought into the room that a person sees once the engine has made its own scroll.
-    // The poll gives 'whole', or the boxes that stand when it gives up, so that a failure prints them.
+    // The poll gives 'whole', or the rectangles that stand when it gives up, so that a failure prints them.
     await expect
       .poll(
         async () => {
