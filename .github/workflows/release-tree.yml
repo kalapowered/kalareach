@@ -227,8 +227,9 @@ jobs:
             cargo build --locked --release --target "$TARGET" -p "${executable%/*}" --bin "${executable#*/}"
           done
 
-      # `kr` is read and never run: three of the four targets cannot run on their runner's neighbour.
-      # The compiler's own record of the variable and the program's bytes must both hold the address.
+      # This check reads `kr` and starts nothing: a `kr` whose address makes no place to read from
+      # reads nothing and says nothing, so a run of it would show nothing. The compiler's own record of
+      # the variable holds exactly the file's address, and the program's bytes hold it.
       # No cache restores a target folder in this job, and the stamp refuses a program or a record
       # that is older than the build step above.
       - name: Read the built kr for the update pointer's address
