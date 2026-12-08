@@ -101,28 +101,47 @@ const TEXT_STYLE = [
 
 /**
  * Where the line of a field that holds the caret stands on the screen. A field of one line is its own
- * line. In a field of several, the words before the caret are set in a copy of the field, wrapped as
- * the field wraps them, and the line is where the copy's last word ends.
+ * line. In a field of several, the WHOLE text is set in a copy of the field, wrapped as the field
+ * wraps it (a word that does not fit the line before wraps whole, so the words before the caret alone
+ * would show a line that the caret is not on), and the line is the one that holds the character after
+ * the caret, or the last one before it where none follows on the line.
  */
 function caretLine(field: HTMLTextAreaElement | HTMLInputElement): { readonly top: number; readonly bottom: number } {
   const where = field.getBoundingClientRect()
   if (field instanceof HTMLInputElement) return { top: where.top, bottom: where.bottom }
   const style = getComputedStyle(field)
   const border = Number.parseFloat(style.borderTopWidth) || 0
+  const padding = Number.parseFloat(style.paddingTop) || 0
   const line = Number.parseFloat(style.lineHeight) || (Number.parseFloat(style.fontSize) || 16) * 1.4
   const copy = document.createElement('div')
-  const end = document.createElement('span')
+  const words = document.createTextNode(field.value)
   for (const name of TEXT_STYLE) copy.style.setProperty(name, style.getPropertyValue(name))
-  // An empty box of no size, aligned with the top of its line: its offset is the line's own, where an
-  // inline word's would be the top of the word's glyphs, a few points under it.
-  end.style.cssText = 'display:inline-block;width:0;height:0;vertical-align:top'
   copy.style.cssText += `;position:absolute;visibility:hidden;left:-9999px;top:0;box-sizing:border-box;width:${String(field.clientWidth)}px;white-space:pre-wrap;overflow-wrap:break-word`
-  copy.textContent = field.value.slice(0, field.selectionStart)
-  copy.append(end)
+  copy.append(words)
   document.body.append(copy)
-  const down = end.offsetTop
+  const origin = copy.getBoundingClientRect().top
+  // The middle of the first rectangle that the characters from `from` to `to` take, in the copy.
+  const middleOf = (from: number, to: number): number | null => {
+    const range = document.createRange()
+    range.setStart(words, from)
+    range.setEnd(words, to)
+    const found = Array.from(range.getClientRects()).find((each) => each.height > 0)
+    return found === undefined ? null : found.top + found.height / 2 - origin
+  }
+  const at = Math.min(field.selectionStart ?? field.value.length, field.value.length)
+  let middle: number | null = at < field.value.length && field.value[at] !== '\n' ? middleOf(at, at + 1) : null
+  // Where no character follows on the caret's line, the last one before it: each line break between
+  // that character and the caret is a line further down.
+  let breaks = 0
+  for (let back = at - 1; middle === null && back >= 0; back -= 1) {
+    middle = middleOf(back, back + 1)
+    if (field.value[back] === '\n') breaks += 1
+  }
   copy.remove()
-  const top = where.top + border + down - field.scrollTop
+  // The line's own top, from the middle of a character on it: a character's rectangle is smaller than
+  // the line and sits inside it.
+  const index = Math.max(0, Math.floor(((middle ?? padding) - padding) / line)) + breaks
+  const top = where.top + border + padding + index * line - field.scrollTop
   return { top, bottom: top + line }
 }
 
@@ -571,10 +590,17 @@ function Request({
     root.addEventListener('focusin', focused)
     root.addEventListener('focusout', left)
     root.addEventListener('input', reveal)
+    // A caret that moves with no input (an arrow key, a touch in the text) is read again. A text
+    // control's own change of selection is reported on the control in some engines and on the document
+    // in others.
+    root.addEventListener('selectionchange', reveal)
+    document.addEventListener('selectionchange', reveal)
     return () => {
       root.removeEventListener('focusin', focused)
       root.removeEventListener('focusout', left)
       root.removeEventListener('input', reveal)
+      root.removeEventListener('selectionchange', reveal)
+      document.removeEventListener('selectionchange', reveal)
       cancelAnimationFrame(frame)
       watch?.disconnect()
     }
