@@ -598,11 +598,17 @@ impl Standing {
         })
     }
 
-    /// Whether `kr host update` would take a release of `sequence` from the pointer: the pointer
-    /// has an archive for this host's target, and the release is above the one that runs and above
-    /// the one this host rolled back from.
-    pub(crate) fn would_take(&self, sequence: u64) -> bool {
+    /// Whether the pointer has an archive for this host's target.
+    pub(crate) fn has_an_archive(&self) -> bool {
         TARGETS.contains(&self.target)
+    }
+
+    /// Whether the daily notice says that a release of `sequence` is out: the pointer has an
+    /// archive for this host's target, and the release is above the one that runs and above the one
+    /// this host rolled back from. The hold at a rollback is the automatic update's, and the notice
+    /// keeps to it; `kr host update` run by hand takes such a release all the same.
+    pub(crate) fn worth_a_line(&self, sequence: u64) -> bool {
+        self.has_an_archive()
             && sequence > self.running
             && self.rolled_back_from.is_none_or(|from| sequence > from)
     }
