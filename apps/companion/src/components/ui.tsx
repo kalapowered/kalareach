@@ -585,7 +585,9 @@ export function Toast({
     // A message that goes while a sheet holds it goes at once, and nothing is left to leave later.
     if (message === null && shown !== null) setShown(null)
     if (!message) return null
-    return <HeldToast key={message.id} message={message} onDismiss={onDismiss} />
+    // The shell's card keeps its identity while a sheet holds the message, so the time the message
+    // had when the sheet opened over it goes on, and it is not told again.
+    return <HeldToast key={leaves ? 'standing' : message.id} message={message} onDismiss={onDismiss} leaves={leaves} />
   }
   const drawn = message ?? shown
   if (drawn === null) return null
