@@ -43,12 +43,14 @@ installed program holds a pointer. This is the only test that runs the shipped p
 reading.
 
 The text guards of the workflow checks guard against an accident. The guard of the workflow reads
-the lines of two steps and nothing of the job around them, so a line added to a step, a condition
+the lines of three steps and nothing of the job around them, so a line added to a step, a condition
 on the job or a matrix without the target is not seen. The rule for the install script reads text
 as well. It refuses an address outside its two constants and any use of the site variable other than
 the constant and a plain read, and it does not see a function that replaces a tool, an address put
-together from pieces, or `eval` of built text. The case, the installed program's doctor and the log
-of each run hold the property.
+together from pieces, `eval` of built text, or a line that gives a fetching tool a host and a path
+with no scheme written, which holds no `://` and does not name the variable. The case holds the
+address, in the debug form of `locations()`; the installed program's doctor holds only that the
+program holds a pointer; and the log of each run is read at each cut.
 
 A build made without the variable holds no address: it reads nothing, prints no notice, and
 `kr doctor` says that the build holds no update pointer. The programs of the Windows run are such
