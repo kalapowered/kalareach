@@ -409,7 +409,7 @@ fn only_the_early_entry_starts_the_security_library() {
 mod running {
     //! The command as a program: what it prints and how it ends, against workers of every kind.
 
-    use std::io::{Read as _, Write as _};
+    use std::io::Write as _;
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -646,10 +646,15 @@ mod running {
             let took = started.elapsed();
             drop(held);
             let Some(status) = ended else {
-                // The command is ended through the handle that started it.
+                // The command is ended through the handle that started it, and the case waits for
+                // that end only as long as its bound.
                 let _ = child.kill();
-                let _ = child.wait();
+                let reaped = ended_within(&mut child, CLEANUP_BOUND).is_some();
                 drop(held_end);
+                assert!(
+                    reaped,
+                    "the command did not end within {CLEANUP_BOUND:?} after the case ended it"
+                );
                 return Ran {
                     finished: false,
                     printed: String::new(),
@@ -658,19 +663,12 @@ mod running {
                     took,
                 };
             };
-            let mut printed = String::new();
-            if let Some(mut output) = child.stdout.take() {
-                output
-                    .read_to_string(&mut printed)
-                    .expect("what it printed");
-            }
-            let mut errors = String::new();
-            child
-                .stderr
+            let printed = child
+                .stdout
                 .take()
-                .expect("a pipe")
-                .read_to_string(&mut errors)
-                .expect("what it said");
+                .map(|output| drained(output, "printed"))
+                .unwrap_or_default();
+            let errors = drained(child.stderr.take().expect("a pipe"), "said");
             drop(held_end);
             Ran {
                 finished: true,
@@ -680,6 +678,62 @@ mod running {
                 took,
             }
         }
+    }
+
+    /// The longest the case waits for a child of its own to end after it ended it, for a helper
+    /// program to run, and for the end of a pipe that its child wrote to.
+    const CLEANUP_BOUND: Duration = Duration::from_secs(2);
+
+    /// Waits for a child of the case's own to end, not past `bound`: its status, or `None` when it
+    /// still runs at the bound.
+    fn ended_within(
+        child: &mut std::process::Child,
+        bound: Duration,
+    ) -> Option<std::process::ExitStatus> {
+        let started = Instant::now();
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => return Some(status),
+                Ok(None) if started.elapsed() < bound => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Ok(None) | Err(_) => return None,
+            }
+        }
+    }
+
+    /// Reads what a child that has ended wrote to `pipe`, on a thread of its own, and not past
+    /// [`CLEANUP_BOUND`]: a pipe that something else still holds open ends the case with a sentence.
+    fn drained(mut pipe: impl std::io::Read + Send + 'static, what: &str) -> String {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let _ = pipe.read_to_end(&mut bytes);
+            let _ = sender.send(bytes);
+        });
+        let bytes = receiver.recv_timeout(CLEANUP_BOUND);
+        assert!(
+            bytes.is_ok(),
+            "what the command {what} was not read within {CLEANUP_BOUND:?}: something holds the pipe"
+        );
+        String::from_utf8_lossy(&bytes.unwrap_or_default()).into_owned()
+    }
+
+    /// Makes a named pipe at `path` with a helper program of the case's own, and waits for it not
+    /// past [`CLEANUP_BOUND`]. It says whether the pipe was made.
+    fn made_a_named_pipe(path: &Path) -> bool {
+        let Ok(mut helper) = Command::new("/usr/bin/mkfifo").arg(path).spawn() else {
+            return false;
+        };
+        let status = ended_within(&mut helper, CLEANUP_BOUND);
+        if status.is_none() {
+            let _ = helper.kill();
+            let reaped = ended_within(&mut helper, CLEANUP_BOUND).is_some();
+            panic!(
+                "the helper that makes a named pipe did not end within {CLEANUP_BOUND:?} (ended by the case: {reaped})"
+            );
+        }
+        status.is_some_and(|status| status.success())
     }
 
     /// Fills the pipe that `writer` is the end of: a thread of the case writes until its writes
@@ -1556,10 +1610,7 @@ mod running {
         let temp = TempHost::create();
         let file = temp.paths().environment_id_file();
         let _ = std::fs::remove_file(&file);
-        let made = Command::new("/usr/bin/mkfifo")
-            .arg(&file)
-            .status()
-            .is_ok_and(|status| status.success());
+        let made = made_a_named_pipe(&file);
         let stood = stand(&temp, &Worker::Unpublished);
         let session = stood.session.to_string();
         let runs = three_runs(&temp, &session, request).await;
