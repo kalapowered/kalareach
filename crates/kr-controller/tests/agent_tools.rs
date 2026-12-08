@@ -525,6 +525,11 @@ async fn the_skill_installs_reports_and_removes_at_both_scopes_by_its_removal_re
     )
     .await;
     assert!(again_project.already_installed);
+    // The user scope's repeat ran the installation again, because its hooks are still missing, so
+    // the record it left is the one that a replacement must read back. A run that finds a file
+    // this host wrote notes the file's own digest as the one it replaced.
+    let recorded_user = recorded(&mut client, &user).await;
+    let recorded_project = recorded(&mut client, &in_project).await;
 
     // The record is the host's rather than the daemon process's: a replacement reads it back.
     drop(client);
