@@ -10,6 +10,8 @@
 #![cfg(unix)]
 #![allow(dead_code, unused_imports)]
 
+#[path = "support/root_namespace.rs"]
+mod root_namespace;
 mod stored_formats;
 mod support;
 #[path = "../../kr-controller/tests/teardown/mod.rs"]
@@ -464,57 +466,17 @@ fn root_is_refused_before_anything_is_read() {
 #[test]
 #[ignore = "needs `bwrap` and a user namespace that this account may create through it, which some Linux distributions deny an unprivileged account by default; run it with --ignored --exact where one is allowed"]
 fn root_is_refused_before_anything_is_made_where_the_account_maps_to_root() {
-    const BWRAP: &str = "/usr/bin/bwrap";
-    // The account is number 0 in a user namespace, with a process namespace of its own, so that
-    // nothing the program could reach with a signal lies outside the case.
-    const NAMESPACE: [&str; 11] = [
-        "--unshare-user",
-        "--uid",
-        "0",
-        "--gid",
-        "0",
-        "--unshare-pid",
-        "--die-with-parent",
-        "--bind",
-        "/",
-        "/",
-        "--proc",
-    ];
-    const FILE_SYSTEM: [&str; 3] = ["/proc", "--dev", "/dev"];
-    let given = Command::new(BWRAP)
-        .args(NAMESPACE)
-        .args(FILE_SYSTEM)
-        .arg("/usr/bin/true")
-        .output();
-    assert!(
-        given.as_ref().is_ok_and(|probe| probe.status.success()),
-        "this host does not give this account a user and process namespace through bwrap, so \
-         this check cannot run here: {given:?}"
-    );
+    root_namespace::require();
     let world = World::new();
     // The case's own temporary folder is made now, so that making it is not a change that the
     // listing below mistakes for the program's.
     world.temporary();
-    let listing = |root: &Path| {
-        let mut names = std::collections::BTreeSet::new();
-        let mut pending = vec![root.to_path_buf()];
-        while let Some(folder) = pending.pop() {
-            for entry in std::fs::read_dir(&folder).expect("a folder").flatten() {
-                names.insert(entry.path());
-                if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-                    pending.push(entry.path());
-                }
-            }
-        }
-        names
-    };
-    let before = listing(world.host.tree.root());
+    let before = root_namespace::listing(world.host.tree.root());
     let kr = World::loose_kr().display().to_string();
-    let mut arguments: Vec<&str> = NAMESPACE.into_iter().chain(FILE_SYSTEM).collect();
-    arguments.extend([kr.as_str(), "host", "uninstall", "--yes"]);
-    let refused = world.run(Path::new(BWRAP), &arguments);
+    let arguments = root_namespace::arguments(&kr, &["host", "uninstall", "--yes"]);
+    let refused = world.run(Path::new(root_namespace::BWRAP), &arguments);
     assert_eq!(
-        listing(world.host.tree.root()),
+        root_namespace::listing(world.host.tree.root()),
         before,
         "nothing was made before the refusal: {}",
         text(&refused)
