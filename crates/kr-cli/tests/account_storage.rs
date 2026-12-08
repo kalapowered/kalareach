@@ -259,6 +259,17 @@ async fn the_storage_sign_in_names_its_service_before_the_browser_opens_and_sign
             .any(|line| line.contains("Open this address") && line.contains(opened)),
         "the address opened is the address printed: {printed}"
     );
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with("The browser comes back to ")
+                && line.ends_with(
+                    " on this host. On a host with no display, forward the port from the machine \
+                 that has the browser (ssh -L 8765:127.0.0.1:8765 <host>) and open the address \
+                 there."
+                )),
+        "the line for a host with no display is as it was: {printed}"
+    );
     let asked: Vec<String> = url
         .query_pairs()
         .find(|(name, _)| name == "scope")
