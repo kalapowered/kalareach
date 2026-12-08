@@ -8,7 +8,8 @@
 export const SETTLE_MS = 500
 
 /**
- * How long a press that has ended waits for its click, in milliseconds, before its record is dropped.
+ * How long a press that has ended waits for its click, in milliseconds, before its record is dropped, and how
+ * long a long press that owned its click keeps the mark that swallows it.
  *
  * It is longer than the longest time that a platform lets pass between the release of a press and the
  * click that it makes, so the click of a press is always met by the record of that press: a click that came

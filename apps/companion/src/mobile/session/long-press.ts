@@ -15,13 +15,17 @@
  * makes is swallowed wherever the pointer went meanwhile, so the control's own action does not run at all,
  * whether the choices were still there at the release or not. A long press that had nothing to open when it
  * began is a slow tap. The mark of an owned click is taken by the first click after the release, whatever made
- * that click, and ends at the next pointer's or key's start anywhere, since some engines make no click after a
- * long press: a release whose click went unswallowed would send the draft. The system's own answers to a long
+ * that click, and ends at the next pointer's or key's start anywhere or once the click wait has passed since the
+ * release, whichever is first, since some engines make no click after a long press and a later activation that no
+ * pointer made (a screen reader's, a switch's) must not be lost to it: a release whose click went unswallowed
+ * would send the draft, so the mark stands for as long as that click can still come. The system's own answers to a long
  * press (the text selection and the callout) are held back by the control's style and by the context menu
  * event.
  */
 
 import { useCallback, useEffect, useRef, type PointerEvent as ReactPointerEvent, type SyntheticEvent } from 'react'
+
+import { CLICK_WAIT_MS } from './settle'
 
 /** How long a finger rests before the press counts as long. */
 export const LONG_PRESS_MS = 450
@@ -120,7 +124,10 @@ export function useLongPress(options: LongPressOptions): LongPress {
   )
 
   // A long press that had something to open owns its click: the mark is set BEFORE the sheet opens, and
-  // it ends at the first click, at the next pointer's start and at the next key's start, anywhere.
+  // it ends at the first click, at the next pointer's start and at the next key's start anywhere, and once the
+  // click wait has passed since the release, whichever is first. The click of the same release is the next
+  // thing after it and takes the mark first (`swallowClick`), which clears the timer and the listeners in the
+  // same call; the listeners are added during the release's own dispatch and hear no click.
   const own = useCallback(() => {
     owned.current = true
     if (heardMark.current !== null) return
@@ -129,7 +136,9 @@ export function useLongPress(options: LongPressOptions): LongPress {
     }
     document.addEventListener('pointerdown', end, true)
     document.addEventListener('keydown', end, true)
+    const timer = setTimeout(end, CLICK_WAIT_MS)
     heardMark.current = () => {
+      clearTimeout(timer)
       document.removeEventListener('pointerdown', end, true)
       document.removeEventListener('keydown', end, true)
     }
