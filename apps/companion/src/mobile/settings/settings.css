@@ -99,6 +99,22 @@ button.ms-row:active {
   max-inline-size: 100%;
 }
 
+/* A row with a switch has one form at every text size: the label in a column of its own that wraps,
+   and the switch at the row's right edge, whole and never under the label. */
+.ms-row:not(button):has(> .switch-control) {
+  flex-wrap: nowrap;
+  gap: var(--gap-3);
+}
+
+.ms-row:not(button):has(> .switch-control) > .ms-row-text {
+  flex: 1 1 0;
+}
+
+.ms-row > .switch-control {
+  flex: none;
+  margin-inline-start: auto;
+}
+
 .ms-chevron {
   flex: none;
   color: var(--faint);
