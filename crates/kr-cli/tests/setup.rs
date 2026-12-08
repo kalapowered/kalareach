@@ -2220,27 +2220,30 @@ fn an_agent_is_connected_only_where_its_status_is_whole() {
     }
 }
 
+/// The trust step of Codex is the installer's to say, once, where it wrote hook elements (`kr skill
+/// install` prints it under "One step is yours:"). Setup's own lines hold it nowhere, and the
+/// step is plain done after an install of either agent.
 #[test]
-fn setup_says_the_codex_trust_step_itself_after_an_install() {
-    let world = World::new();
-    world.program("git");
-    world.program("codex");
-    let stand = Stand::new(Answers::Defaults);
-    let results = execute(&world.host(), &yes(), &stand, &mut Record::default());
-    match outcome(&results, Step::Agents) {
-        Outcome::DoneThen(words) => assert!(
-            words.to_string().contains("Trust all and continue"),
-            "the trust step is in the step's own words: {words}"
-        ),
-        other => panic!("a Codex install says the trust step: {}", other.word()),
+fn setup_leaves_the_codex_trust_step_to_the_installer() {
+    for agent in ["codex", "claude"] {
+        let world = World::new();
+        world.program("git");
+        world.program(agent);
+        let stand = Stand::new(Answers::Defaults);
+        let results = execute(&world.host(), &yes(), &stand, &mut Record::default());
+        let agents = outcome(&results, Step::Agents);
+        assert!(
+            matches!(agents, Outcome::Done),
+            "{agent}: {}",
+            agents.word()
+        );
+        assert!(agents.detail().is_none(), "{agent}: the step adds no words");
+        for line in stand.said() {
+            for words in ["Trust all and continue", "Hooks need review"] {
+                assert!(!line.contains(words), "{agent}: {line}");
+            }
+        }
     }
-    // An agent that has no trust step adds nothing.
-    let other_world = World::new();
-    other_world.program("git");
-    other_world.program("claude");
-    let plain = Stand::new(Answers::Defaults);
-    let results = execute(&other_world.host(), &yes(), &plain, &mut Record::default());
-    assert!(matches!(outcome(&results, Step::Agents), Outcome::Done));
 }
 
 #[test]
