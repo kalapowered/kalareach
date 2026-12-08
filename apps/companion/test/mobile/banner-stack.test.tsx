@@ -1,0 +1,123 @@
+/**
+ * The notices above a session on the phone (KR-REQ-13.02).
+ *
+ * The notice that the phone is out of contact stands first and whole, whatever else is standing, and
+ * is never behind the control that shows the rest. The stack's one live region says each notice once
+ * as it arrives, the notices that the fold hides included.
+ */
+
+import { type ReactNode } from 'react'
+import { describe, expect, it } from 'vitest'
+import { act, render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+
+import { Banner } from '../../src/components/ui'
+import { AppProvider } from '../../src/app/state'
+import { fakeHost } from '../../src/host/fake'
+import { FakeDraftStore } from '../../src/host/fake-drafts'
+import type { SessionStanding } from '../../src/host/port'
+import { MobileSession } from '../../src/mobile/views/MobileSession'
+import { useLifecycle } from '../../src/mobile/useLifecycle'
+import { BannerStack } from '../../src/mobile/session/BannerStack'
+
+const SESSION_MAIN = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
+const SHARE = '5d0e2a40-77aa-4b2c-9d3e-000000000901'
+const LOST = 'Not in contact with this host'
+const NOT_KEPT = 'This device will not keep what you write'
+
+/** The words the stack's live region holds, one entry for each notice it said. */
+function said(): readonly string[] {
+  return Array.from(document.querySelectorAll('.ms-banners [data-announcements] p')).map(
+    (each) => each.textContent ?? ''
+  )
+}
+
+/** The notice whose title is `title`, as the page draws it. */
+function noticeOf(title: string): Element | null {
+  return screen.getByText(title).closest('.banner')
+}
+
+/** The session screen as the phone's shell renders it, out of contact with its host. */
+function OutOfContact(): ReactNode {
+  const lifecycle = useLifecycle(null)
+  return (
+    <MobileSession
+      sessionId={SESSION_MAIN}
+      grantId={SHARE}
+      surface="ios"
+      lifecycle={lifecycle}
+      connected={false}
+      onBack={() => undefined}
+    />
+  )
+}
+
+/** A standing the host reports for a share that holds the session's view and its prompts. */
+const OPEN: SessionStanding = {
+  state: 'open',
+  via: 'share',
+  grant_id: SHARE,
+  actions: ['session.view', 'agent.prompt'],
+  includes_live_screen: true,
+  history_from_ms: null,
+  ends_at_ms: null
+}
+
+describe('the notice of lost contact stands first and whole', () => {
+  it('is outside the fold, with two other notices standing, and the control counts only the others', async () => {
+    const person = userEvent.setup()
+    const drafts = new FakeDraftStore()
+    drafts.refuseSaves({ code: 'STORAGE_UNAVAILABLE', message: 'the disk is full' })
+    const { port, controls } = fakeHost({ drafts })
+    controls.standings.answerOpens(SESSION_MAIN, OPEN)
+    render(
+      <AppProvider port={port}>
+        <OutOfContact />
+      </AppProvider>
+    )
+    await person.type(await screen.findByLabelText('Message this session'), 'a')
+    await screen.findByText(NOT_KEPT)
+    act(() => {
+      controls.standings.say(SESSION_MAIN, { state: 'ended', reason: 'revoked' })
+    })
+    await screen.findByTestId('standing-banner')
+
+    const lost = await screen.findByText(LOST)
+    const notice = noticeOf(LOST)
+    // Its place first: the stack's own slot for it, not a child of the list that the fold shortens.
+    expect(notice?.parentElement?.className).toBe('ms-banners-lead')
+    expect(notice?.hasAttribute('data-rest')).toBe(false)
+    expect(lost.closest('.ms-banners-list')).toBeNull()
+    // Whole: both of its sentences are there, and the control that shows the rest counts the two others.
+    expect(notice?.textContent).toContain('Its processes may still be running. Nothing here says they are not.')
+    expect(screen.getByRole('button', { name: '1 more, notices' })).toBeInTheDocument()
+    // And first: it comes before the standing notice and the one about drafts.
+    const standing = screen.getByTestId('standing-banner')
+    expect(notice?.compareDocumentPosition(standing)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+    expect(notice?.compareDocumentPosition(noticeOf(NOT_KEPT) as Element)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+  })
+})
+
+describe("the stack's one live region", () => {
+  function Notices({ both }: { readonly both: boolean }): ReactNode {
+    return (
+      <BannerStack>
+        <Banner tone="warning" title="First notice" detail="It stands first." />
+        {both ? <Banner tone="warning" title="Second notice" detail="It arrives behind the first." /> : null}
+      </BannerStack>
+    )
+  }
+
+  it('says a notice that arrives folded once, though the fold hides it', async () => {
+    const { rerender } = render(<Notices both={false} />)
+    rerender(<Notices both />)
+    await waitFor(() => {
+      expect(said().filter((words) => words.startsWith('Second notice'))).toEqual([
+        'Second notice. It arrives behind the first.'
+      ])
+    })
+    // The second notice is out of sight under the fold, and the region that said it is in the page.
+    expect(noticeOf('Second notice')?.hasAttribute('data-rest')).toBe(true)
+    expect(document.querySelector('.ms-banners [data-announcements]')?.getAttribute('aria-live')).toBe('polite')
+  })
+})
