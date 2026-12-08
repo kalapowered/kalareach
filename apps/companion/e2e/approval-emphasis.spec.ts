@@ -172,6 +172,8 @@ const measure = (page: Page) =>
       screen: { width: window.innerWidth, height: window.innerHeight },
       root: Number.parseFloat(getComputedStyle(document.documentElement).fontSize),
       sheet: box(need('.sheet')),
+      header: box(need('.sheet > .dialog-header')),
+      pairPart: box(need('.nu-foot-pair')),
       foot: box(foot),
       footer: footerBox,
       body: { ...bodyBox, lastLineIsTheBody: lastLine !== null && body.contains(lastLine) },
@@ -224,8 +226,21 @@ function pairOf(shown: Measured) {
  * clear of every answer, and the foot over the sheet's body and not over it.
  */
 function expectThePair(shown: Measured, when: string): void {
-  const say = (what: string) => `${when}: ${what}`
   const { refuse, strong } = pairOf(shown)
+  // The boxes that stand, in every message: top and bottom of each part, and the screen's height.
+  const span = (box: { readonly top: number; readonly bottom: number }) => [Math.round(box.top), Math.round(box.bottom)]
+  const numbers = JSON.stringify({
+    form: shown.form,
+    screen: shown.screen.height,
+    sheet: span(shown.sheet),
+    header: span(shown.header),
+    body: span(shown.body),
+    foot: span(shown.foot),
+    pairPart: span(shown.pairPart),
+    refuse: span(refuse),
+    strong: span(strong)
+  })
+  const say = (what: string) => `${when}: ${what} ${numbers}`
   expect(shown.answers.map((each) => each.id), say('the others above, in the data order, then the pair')).toEqual(PAIR_IDS)
   expect(shown.answers.map((each) => each.mark)).toEqual(PAIR_MARKS)
   expect(shown.answers.map((each) => each.stands), say('the pair is outside the rows')).toEqual([
@@ -323,6 +338,10 @@ async function atEachPlace(page: Page, check: (shown: Measured, when: string) =>
       const short = document.querySelector('[data-testid="needs-you-sheet"]')?.getAttribute('data-form') === 'short'
       if (short) element.scrollTop = element.scrollHeight
     })
+  // At open, before any scroll of the foot: where the head, the one line and the part that stays fit the
+  // screen, the pair is whole at once; the soft check prints the boxes that stand where it is not.
+  const atOpen = await measure(page)
+  if (atOpen.form === 'short') expect.soft(() => { check(atOpen, 'at open, before the foot scrolls') }).not.toThrow()
   await reachPair()
   check(await measure(page), 'at open')
   for (const [name, share] of [
