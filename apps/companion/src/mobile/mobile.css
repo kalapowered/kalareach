@@ -931,11 +931,12 @@
 }
 
 /*
- * On a session too short for the whole composer under the conversation's three lines, the
- * composer is its line, with the reason sending is held back and the pickers under it. It scrolls
- * when it holds more than the room it has, from its top, so the line stays in view and what is under
- * it goes out of view first. As under the terminal, its room is never less than the line, with the
- * lift over a keyboard added, and the field is one line of its type.
+ * While a keyboard is up, or on a window too low for the whole composer under the conversation's
+ * three lines, the composer has its short form (`data-composer='line'`): the line of the field with
+ * its controls, and above it the first reason sending is held back. It scrolls when it holds more
+ * than the room it has, from its top, so the line stays in view and what is above it goes out of view
+ * first. As under the terminal, its room is never less than the line, with the lift over a keyboard
+ * added. The field grows with its text to the style file's most lines (see session.css).
  */
 .m-session[data-pane='semantic'][data-composer='line'] > .m-composer {
   overflow-y: auto;
@@ -945,10 +946,6 @@
     var(--target),
     calc(var(--field-size) * var(--field-leading) + 2 * var(--gap-2) + 2px)
   );
-}
-
-.m-session[data-pane='semantic'][data-composer='line'] .m-composer-line textarea {
-  block-size: calc(var(--field-size) * var(--field-leading) + 2 * var(--gap-2) + 2px);
 }
 
 /* The field in the whole composer: laid out as the composer's other rows are. */
@@ -991,13 +988,9 @@
 .m-composer-line textarea {
   flex: 1 1 0;
   inline-size: auto;
-  /*
-   * With the text large enough that the field would be left less than 4.5rem beside Send and
-   * Interrupt, Interrupt goes to the row above the line: 4.5rem holds a short command in a wide system
-   * font at twice the base size. With larger text still, Send leaves the line as well. At twice the
-   * base size and below, the field and Send keep their line.
-   */
-  min-inline-size: min(4.5rem, 100%);
+  /* The field's floor is the style file's declared one (`--composer-field-floor`, in session.css): where
+     the field would be left less beside the controls, it takes a row of its own. */
+  min-inline-size: min(var(--composer-field-floor, 4.5rem), 100%);
   min-block-size: var(--target);
   padding-block: var(--gap-2);
 }
