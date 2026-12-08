@@ -4314,7 +4314,8 @@ mod tests {
         );
     }
 
-    /// Installs the first package of a development catalogue's generation and returns where.
+    /// Installs and enables the first package of a development catalogue's generation and returns
+    /// where.
     async fn development_installed() -> (tempfile::TempDir, Catalogue, RepositoryId, EnvironmentId)
     {
         let (home, mut catalogue, id) = development();
@@ -4338,6 +4339,11 @@ mod tests {
             )
             .await
             .expect("installed");
+        // An installation is not admitted until it is enabled.
+        catalogue
+            .set_enabled(environment, &entry.plugin_id, true)
+            .await
+            .expect("enabled");
         (home, catalogue, id, environment)
     }
 
