@@ -947,6 +947,97 @@ mod tests {
         assert_eq!(last.sequence, Some(5));
     }
 
+    /// KR-REQ-26.09: a command that finds the record's lock held by another command reserves
+    /// nothing and makes no request, and the record is as it was.
+    #[test]
+    fn a_command_that_finds_the_record_lock_held_reserves_nothing_and_asks_nothing() {
+        let standin = Standin::start();
+        let places = served(&standin, 5);
+        let (_temp, paths) = host(|_| {});
+        told(&paths);
+        // A record a day old, so that a read is due.
+        let old = Last {
+            asked: 1_000,
+            ..Last::default()
+        };
+        assert!(keep(&paths, &old), "the record is kept");
+        let folder = paths.state_root().join(FOLDER);
+        let before = std::fs::read(folder.join(LAST_FILE)).expect("the record");
+        // The lock is held by a handle of the case's own, as another command would hold it.
+        let lock = kr_ipc::paths::open_lock_file(&folder.join(LOCK_FILE)).expect("the lock file");
+        lock.try_lock().expect("the case takes the lock first");
+        let now = 1_000 + DAY + 5;
+
+        let (stood, reservation) = reserve(&paths, &|| now);
+        assert!(
+            reservation.is_none(),
+            "a reservation was given while another command held the lock"
+        );
+        assert!(stood == old, "the record as it stood");
+        let lines = after(
+            &paths,
+            &places,
+            &at_a_terminal(now),
+            Instant::now(),
+            &|| standing(1),
+        );
+        assert_eq!(lines.len(), 0, "the held command said something");
+        assert_eq!(
+            standin.requests().len(),
+            0,
+            "a request was made while another command held the lock: {:?}",
+            standin.requests()
+        );
+        assert_eq!(
+            std::fs::read(folder.join(LAST_FILE)).expect("the record"),
+            before,
+            "the record changed under a lock that another command held"
+        );
+    }
+
+    /// KR-REQ-26.09: bytes that are no record count as no record: the command reserves the day and
+    /// writes the reservation, and its one request is made.
+    #[test]
+    fn a_record_that_does_not_parse_counts_as_no_record() {
+        let standin = Standin::start();
+        let places = served(&standin, 5);
+        let (_temp, paths) = host(|_| {});
+        told(&paths);
+        let folder = folder_of(&paths).expect("the notice's folder");
+        let bytes_that_are_no_record = || {
+            write_owner_only_file(&folder.join(LAST_FILE), b"this is not a record")
+                .expect("bytes that are no record");
+            assert!(
+                last_read(&paths).is_none(),
+                "the control: the bytes do not read as a record"
+            );
+        };
+
+        bytes_that_are_no_record();
+        let (stood, reservation) = reserve(&paths, &|| 10_000);
+        assert!(stood == Last::default(), "the bytes count as no record");
+        let reserved = reservation.expect("the day is reserved");
+        assert_eq!(reserved.asked, 10_000);
+        assert!(
+            last_read(&paths).is_some_and(|written| written == reserved),
+            "the reservation is written, and the record reads afterwards"
+        );
+
+        bytes_that_are_no_record();
+        let lines = after(
+            &paths,
+            &places,
+            &at_a_terminal(10_000),
+            Instant::now(),
+            &|| standing(1),
+        );
+        assert_eq!(standin.requests().len(), 1, "one request is made");
+        assert_eq!(lines.len(), 1, "a newer release is out: one line");
+        let last = last_read(&paths).expect("the record reads afterwards");
+        assert_eq!(last.asked, 10_000);
+        assert_eq!(last.sequence, Some(5));
+    }
+
     /// KR-REQ-26.09: the time that a reservation compares and writes is taken under the lock. A
     /// command that looked at the clock before another one reserved, and reserves after it, finds
     /// the record dated no later than its own time, and makes no request.
