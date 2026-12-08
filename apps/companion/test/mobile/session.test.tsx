@@ -9,7 +9,7 @@
 
 import { Profiler, type ReactNode } from 'react'
 import { describe, expect, it, vi } from 'vitest'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 import { AppProvider } from '../../src/app/state'
@@ -21,6 +21,7 @@ import tieRefusals from '../../../../tests/fixtures/tie-refusals.json'
 import { MobileSession } from '../../src/mobile/views/MobileSession'
 import { useLifecycle } from '../../src/mobile/useLifecycle'
 import { SLOW_MS, WAITING } from '../../src/terminal/modes'
+import { useTerminalView } from '../../src/terminal/view'
 
 const SESSION_MAIN = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 const SESSION_BUILD = '8a7b6c50-22bb-4c3d-8e4f-000000000102'
@@ -240,6 +241,32 @@ describe("the phone's composer and the conversation it writes to (KR-REQ-13.12)"
     await person.click(screen.getByRole('button', { name: 'Send' }))
     return field
   }
+
+  it('moves on from the draft field with Control-Tab and back with Control-Shift-Tab, and leaves it Tab (KR-REQ-13.19)', async () => {
+    const person = userEvent.setup()
+    const { port } = fakeHost()
+    render(
+      <AppProvider port={port}>
+        <OnSession sessionId={SESSION_MAIN} />
+      </AppProvider>
+    )
+    const field = await screen.findByLabelText('Message this session')
+    await person.type(field, 'ls')
+    // The chord's default is prevented and the field moves the focus itself; a browser does
+    // nothing with Control-Tab in a field.
+    field.focus()
+    expect(fireEvent.keyDown(field, { key: 'Tab', code: 'Tab', ctrlKey: true })).toBe(false)
+    expect(screen.getByRole('button', { name: 'Send' })).toHaveFocus()
+    field.focus()
+    expect(fireEvent.keyDown(field, { key: 'Tab', code: 'Tab', ctrlKey: true, shiftKey: true })).toBe(false)
+    expect(screen.getByRole('button', { name: 'Attach a photo or file' })).toHaveFocus()
+    // Tab and Shift-Tab are the platform's.
+    field.focus()
+    expect(fireEvent.keyDown(field, { key: 'Tab', code: 'Tab' })).toBe(true)
+    expect(fireEvent.keyDown(field, { key: 'Tab', code: 'Tab', shiftKey: true })).toBe(true)
+    expect(field).toHaveFocus()
+    expect(field).toHaveValue('ls')
+  })
 
   it('keeps every other reason Send is held back beside the field', async () => {
     const { port } = fakeHost()
@@ -522,8 +549,11 @@ describe("the phone's composer and the conversation it writes to (KR-REQ-13.12)"
     )
     const field = await screen.findByLabelText('Message this session')
     expect(field).toHaveValue('')
+    // What a person who asks for the field's description is told: both texts, in these words, the tie first.
     const notice = await screen.findByText(TIE_NOTICE)
+    expect(field).toHaveAccessibleDescription(`${TIE_NOTICE} Write something to send.`)
     expect(notice).toHaveClass('m-hint')
+    // The class is the page's own name for words that stand in the reading order and out of sight.
     const own = screen.getByText('Write something to send.')
     expect(own).toHaveClass('visually-hidden')
     expect(field).toHaveAttribute('aria-describedby', `${notice.id} ${own.id}`)
@@ -540,8 +570,10 @@ describe("the phone's composer and the conversation it writes to (KR-REQ-13.12)"
     const field = await screen.findByLabelText('Message this session')
     expect(field).toHaveValue('')
     const notice = await screen.findByText(TIE_NOTICE)
-    // The empty draft's own words follow the notice, each in its own line, and both describe the field.
+    // The empty draft's own words follow the notice, each in its own line, and both describe the field:
+    // a person is told the tie, then the words, and both are in the page in these words.
     const own = screen.getByText('Write something to send.')
+    expect(field).toHaveAccessibleDescription(`${TIE_NOTICE} Write something to send.`)
     expect(notice.compareDocumentPosition(own) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(field).toHaveAttribute('aria-describedby', `${notice.id} ${own.id}`)
     expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
@@ -559,10 +591,10 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
     await person.click(screen.getByRole('tab', { name: 'Terminal' }))
     // The tray holds the window's moves and what the view says of itself. A view that is not shown
     // yet has no tray to open: its first words are waited for, as long as a loaded machine needs, so
-    // a key pressed next does not land on the tab that was pressed (an arrow key moves the view).
-    await screen.findAllByTestId('mobile-terminal-line', {}, { timeout: 8000 }).catch(() => null)
-    const more = await screen.findByRole('button', { name: 'More keys and options' }, { timeout: 1500 }).catch(() => null)
-    if (more !== null) await person.click(more)
+    // a key pressed next does not land on the tab that was pressed (an arrow key moves the view). A
+    // terminal or an opener that does not come fails the case here, not at a later find.
+    await screen.findAllByTestId('mobile-terminal-line', {}, { timeout: 8000 })
+    await person.click(await screen.findByRole('button', { name: 'More keys and options' }, { timeout: 1500 }))
     return person
   }
 
@@ -1837,8 +1869,9 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
   })
 
   it('pays the focus owed once the mode button can take it, unless the person put it on another control first', async () => {
-    // The dock that holds the control switch is hidden while a software keyboard is up: here, while
-    // `hidden` holds, nothing in the dock is shown.
+    // While a software keyboard is up only the thin line and the view switch are hidden, and the
+    // dock's control switch stays shown. The case needs the control switch out of sight, so the
+    // stand-in hides all that the dock holds: while `hidden` holds, nothing in the dock is shown.
     let hidden = true
     Object.defineProperty(HTMLElement.prototype, 'checkVisibility', {
       configurable: true,
@@ -1973,6 +2006,36 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
       expect(programKeyboard()).toBeNull()
     })
     expect(screen.getByRole('switch', { name: 'Take control', checked: false })).toHaveFocus()
+  })
+
+  it('asks the host for no take while the opening does not let the person control the session (KR-REQ-13.18)', async () => {
+    const { port, controls } = fakeHost()
+    // The session's own, as the store gives it: the same one at every render.
+    const kept = { begin: () => ({ place: null, keep: () => undefined }) }
+    const view = renderHook(
+      ({ may }) => useTerminalView(port, SESSION_MAIN, () => ({ columns: 80, rows: 24 }), true, undefined, may, kept),
+      { initialProps: { may: false } }
+    )
+    await waitFor(() => {
+      expect(controls.terminalViews).toHaveLength(1)
+    })
+    await waitFor(() => {
+      expect(view.result.current.frame).not.toBeNull()
+    })
+    const takes = () => controls.terminalViews[0]?.inputs.filter((input) => input.kind === 'take').length
+    await act(async () => {
+      view.result.current.takeControl()
+    })
+    expect(takes()).toBe(0)
+    expect(view.result.current.controlTake()).toBeNull()
+    // The same call, once the opening lets the person control the session, asks the host once.
+    view.rerender({ may: true })
+    await act(async () => {
+      view.result.current.takeControl()
+    })
+    await waitFor(() => {
+      expect(takes()).toBe(1)
+    })
   })
 
   it('lets the bar yield while a keyboard covers part of the session, and not for what lies under it', async () => {
@@ -2135,5 +2198,82 @@ describe("the phone's conversation names each kind of entry in words (KR-REQ-13.
     // The identifier of the kind it does not know is data on the entry, not a word on the screen.
     expect(screen.getByTestId('mobile-conversation').textContent).not.toContain('plan.revised')
     expect(document.querySelector('[data-kind="plan.revised"]')).not.toBeNull()
+  })
+})
+
+describe("the phone's session through a window made short and tall again (KR-REQ-13.19)", () => {
+  /** Makes the window `height` points high and tells the page, as a turn of the phone does. */
+  function resizeTo(height: number): void {
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: height })
+    act(() => {
+      window.dispatchEvent(new Event('resize'))
+    })
+  }
+
+  it('keeps the field, its text and the focus on the field and on Send through a short window and a tall one', async () => {
+    const person = userEvent.setup()
+    const was = Object.getOwnPropertyDescriptor(window, 'innerHeight')
+    try {
+      const { port } = fakeHost()
+      render(
+        <AppProvider port={port}>
+          <OnSession sessionId={SESSION_MAIN} />
+        </AppProvider>
+      )
+      const field = await screen.findByLabelText('Message this session')
+      await person.type(field, 'use the other file')
+      expect(field).toHaveValue('use the other file')
+      const send = screen.getByRole('button', { name: 'Send' })
+      for (const [name, control] of [
+        ['the field', field],
+        ['Send', send]
+      ] as const) {
+        for (const height of [360, 844]) {
+          control.focus()
+          resizeTo(height)
+          expect(screen.getByLabelText('Message this session'), `${name} at ${height}`).toBe(field)
+          expect(field, `${name} at ${height}: the text`).toHaveValue('use the other file')
+          expect(screen.getByRole('button', { name: 'Send' }), `${name} at ${height}: Send`).toBe(send)
+          expect(control, `${name} at ${height}: the focus`).toHaveFocus()
+        }
+      }
+    } finally {
+      if (was === undefined) Reflect.deleteProperty(window, 'innerHeight')
+      else Object.defineProperty(window, 'innerHeight', was)
+    }
+  })
+
+  it('moves the page nowhere on a resize and a change of focus while no keyboard has been up', async () => {
+    const person = userEvent.setup()
+    const was = Object.getOwnPropertyDescriptor(window, 'innerHeight')
+    const scrolled = vi.spyOn(window, 'scrollTo').mockImplementation(() => undefined)
+    try {
+      const { port } = fakeHost()
+      render(
+        <AppProvider port={port}>
+          <div className="m-shell">
+            <div className="m-main" data-testid="main-area">
+              <OnSession sessionId={SESSION_MAIN} />
+            </div>
+          </div>
+        </AppProvider>
+      )
+      const main = screen.getByTestId('main-area')
+      // jsdom keeps no scroll position of its own: a plain value, which a put-back would write over.
+      Object.defineProperty(main, 'scrollTop', { configurable: true, writable: true, value: 120 })
+      const field = await screen.findByLabelText('Message this session')
+      await person.type(field, 'x')
+      resizeTo(360)
+      screen.getByRole('button', { name: 'Send' }).focus()
+      field.focus()
+      resizeTo(844)
+      field.blur()
+      expect(main.scrollTop).toBe(120)
+      expect(scrolled).not.toHaveBeenCalled()
+    } finally {
+      scrolled.mockRestore()
+      if (was === undefined) Reflect.deleteProperty(window, 'innerHeight')
+      else Object.defineProperty(window, 'innerHeight', was)
+    }
   })
 })
