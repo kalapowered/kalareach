@@ -674,6 +674,52 @@ for (const scheme of ['light', 'dark'] as const) {
   })
 }
 
+test('a message on its way out is no stop for the keyboard and is taken away when its fade has ended', async ({ page }) => {
+  await openThreeWaiting(page, 'ios', SCREENS[1], LARGEST)
+  const over = await keepAnAnswer(page)
+  // Words that scroll in their box are a stop for the keyboard while the message stands: the box is
+  // made one line high, so that they do, whatever the screen and the text size.
+  await page.addStyleTag({ content: '.m-shell > .toast .toast-text { max-height: 1.05rem !important; }' })
+  const words = over.locator('.toast-text')
+  await expect(words, 'the words that scroll are a stop for the keyboard while the message stands').toHaveAttribute('tabindex', '0')
+
+  // The fade is made long enough to look at, and the times of its end and of the card's going are kept.
+  await page.addStyleTag({ content: '.m-shell > .toast { transition-duration: 800ms !important; }' })
+  await page.evaluate(() => {
+    const seen = window as unknown as { krEnded?: number; krGone?: number }
+    const card = document.querySelector('.m-shell > .toast')
+    const shell = document.querySelector('.m-shell')
+    if (card === null || shell === null) throw new Error('the message or the shell is not drawn')
+    card.addEventListener('transitionend', (event) => {
+      if ((event as TransitionEvent).propertyName === 'opacity') seen.krEnded ??= performance.now()
+    })
+    new MutationObserver(() => {
+      if (document.querySelector('.m-shell > .toast') === null) seen.krGone ??= performance.now()
+    }).observe(shell, { childList: true })
+  })
+  await over.getByRole('button', { name: 'Dismiss' }).click()
+  await expect(over, 'the message is leaving').toHaveAttribute('data-leaving', 'true')
+  expect(
+    await page.evaluate(() => document.querySelectorAll('.m-shell > .toast [tabindex]').length),
+    'stops for the keyboard inside the message while it leaves'
+  ).toBe(0)
+  // It still takes a press while it is drawn: a press on its words reaches nothing under it.
+  const box = await words.boundingBox()
+  if (box === null) throw new Error('the words are not drawn while the message leaves')
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
+  expect(await page.locator('[role="dialog"]').count(), 'a press on the message while it leaves opens nothing').toBe(0)
+
+  await expect(over, 'the message is taken away').toHaveCount(0, { timeout: 10_000 })
+  const times = await page.evaluate(() => {
+    const seen = window as unknown as { krEnded?: number; krGone?: number }
+    return { ended: seen.krEnded ?? null, gone: seen.krGone ?? null }
+  })
+  expect(times.ended, 'the fade ended').not.toBeNull()
+  expect(times.gone, 'the card went').not.toBeNull()
+  // The card has no 50 ms to stay after its fade: it goes within a frame or two of the end.
+  expect((times.gone ?? 0) - (times.ended ?? 0), 'milliseconds from the end of the fade to the card going').toBeLessThan(40)
+})
+
 test('the end room of a list takes a motion, none with reduced motion, and the session screen takes none', async ({ page }) => {
   const seconds = () =>
     page.evaluate(() => {
