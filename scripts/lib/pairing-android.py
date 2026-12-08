@@ -67,6 +67,15 @@ from pathlib import Path
 
 APP = "to.kala.reach"
 
+# The three places of the tab bar, as the bar names them. A place's own title is the same word.
+NEEDS_YOU = "Needs you"
+SESSIONS = "Sessions"
+COMPUTERS = "Computers"
+
+# The first page of a phone that holds no paired computer, and the question that follows the pairing.
+FIRST_LAUNCH_TITLE = "Pair your computer"
+NOTIFY_QUESTION = "Tell me when an agent needs me"
+
 # The service a fresh installation sends codes through, as the pairing screen names it.
 DEPLOYED_HOST = "reach.kala.to"
 
@@ -210,11 +219,11 @@ class Phone:
                 return node
         return None
 
-    def wait(self, wanted, what: str, timeout: float = 60, nudging: bool = False, settle_on: str = "Attention") -> dict:
+    def wait(self, wanted, what: str, timeout: float = 60, nudging: bool = False, settle_on: str = NEEDS_YOU) -> dict:
         """Waits until a node on the screen is labelled as `wanted` says, never by a fixed delay.
 
         A wait that is for content the page draws after the screen was first read passes `nudging`,
-        and `settle_on` when that content is on a tab other than Attention: see `draw_again`."""
+        and `settle_on` when that content is on a place other than Needs you: see `draw_again`."""
         found: list[dict] = []
 
         def seen(nodes: list[dict]) -> bool:
@@ -232,7 +241,7 @@ class Phone:
             lambda nodes: not any(each["label"] and unwanted(each["label"]) for each in nodes), f"{what} to go", timeout
         )
 
-    def wait_screen(self, holds, what: str, timeout: float = 60, nudging: bool = False, settle_on: str = "Attention") -> None:
+    def wait_screen(self, holds, what: str, timeout: float = 60, nudging: bool = False, settle_on: str = NEEDS_YOU) -> None:
         """Waits until `holds` says the screen's nodes are as wanted, never by a fixed delay.
 
         The web view hands its accessibility tree over a piece at a time: content the page draws
@@ -255,16 +264,17 @@ class Phone:
         self.give_up(f"timed out waiting for {what}")
 
     def bar_tab(self, name: str) -> dict | None:
-        """The tab bar's button for the tab `name`: of the nodes the name starts, the lowest on the
-        screen, which is the bar and not a heading or a row above it."""
+        """The tab bar's button for the place `name`: of the nodes the name starts, the lowest on the
+        screen, which is the bar and not a heading or a row above it. A tab that counts what waits
+        for the person reads `Needs you, 1 waiting for you`, so the name only starts its label."""
         named = [each for each in self.screen() if each["label"].startswith(name) and len(each["label"]) < 60]
         return max(named, key=lambda each: each["box"][1], default=None)
 
-    def draw_again(self, settle_on: str = "Attention") -> None:
-        """Goes to the other of the Attention and Sessions tabs and back to `settle_on`, which draws
-        that tab's screen afresh and has the web view send all of it, and leaves the wait on the tab it
-        is for."""
-        away = self.bar_tab("Sessions" if settle_on == "Attention" else "Attention")
+    def draw_again(self, settle_on: str = NEEDS_YOU) -> None:
+        """Goes to the other of the Needs you and Sessions places and back to `settle_on`, which draws
+        that place's screen afresh and has the web view send all of it, and leaves the wait on the
+        place it is for."""
+        away = self.bar_tab(SESSIONS if settle_on == NEEDS_YOU else NEEDS_YOU)
         back = self.bar_tab(settle_on)
         if away is not None and back is not None:
             # Each tap is its own call to the device, which is longer than the screen takes to
@@ -603,24 +613,121 @@ DRAFT = "Check the release notes before tagging"
 
 
 def start_on(phone: Phone, tab: str) -> None:
-    """Starts the application afresh on the shell and opens the tab named `tab`."""
+    """Starts the application afresh, on a phone that holds a paired computer, and opens the place
+    named `tab` in the tab bar."""
     phone.run("shell", "am", "force-stop", APP)
     phone.run("shell", "am", "start", "-n", f"{APP}/.MainActivity")
     phone.wait(lambda each: each.startswith(tab), f"the shell's {tab} tab", 90)
     open_tab(phone, tab)
 
 
+def place_is_open(nodes: list[dict], tab: str) -> bool:
+    """Whether the place named `tab` is open: its title, a node of exactly that name, is drawn above
+    the bar's button for it. The button is the lowest node that the name starts."""
+    starting = [each for each in nodes if each["label"].startswith(tab) and len(each["label"]) < 60]
+    if not starting:
+        return False
+    bar = max(starting, key=lambda each: each["box"][1])
+    return any(each["label"] == tab and each["box"][1] < bar["box"][1] for each in starting)
+
+
 def open_tab(phone: Phone, tab: str) -> None:
-    """Opens the tab named `tab`; the bar over it names it too. A tap that lands while the shell
-    settles is made again."""
+    """Opens the place named `tab` by its button in the tab bar, the lowest node that the name
+    starts. A tap that lands while the shell settles is made again."""
     for _ in range(3):
-        phone.tap(phone.wait(lambda each: each.startswith(tab) and len(each) < 60, f"the {tab} tab"))
+        phone.wait(lambda each: each.startswith(tab) and len(each) < 60, f"the {tab} tab")
+        button = phone.bar_tab(tab)
+        if button is not None:
+            phone.tap(button)
         end = time.monotonic() + 10
         while time.monotonic() < end:
-            if phone.find(lambda each: each == tab) is not None:
+            if place_is_open(phone.screen(), tab):
                 return
             time.sleep(0.4)
     phone.give_up(f"the {tab} tab never opened")
+
+
+def shell_is_up(nodes: list[dict]) -> bool:
+    """Whether the application's own screen is drawn: the tab bar's buttons for Computers and for
+    Sessions, which the first launch never draws."""
+    labels = [each["label"] for each in nodes]
+    return COMPUTERS in labels and any(each.startswith(SESSIONS) for each in labels)
+
+
+def wait_for_first_launch(phone: Phone, timeout: float = 90) -> None:
+    """Waits for the first page of a phone that holds no paired computer. That page is the whole
+    screen: no tab bar and no settings control are drawn before a computer is paired."""
+    phone.wait(lambda each: each == FIRST_LAUNCH_TITLE, "the first launch's pairing page", timeout)
+
+
+def finish_first_launch(phone: Phone, timeout: float = 90) -> None:
+    """Walks the first launch from the computer's confirmation to the application.
+
+    The page that names the paired computer ends with `Set up notifications`; the question about
+    notifications that follows is answered with `Not now`, which raises no prompt of the system. A
+    phone with no notifications, or whose computer already has them on, goes on without the question.
+    A press that begins before the question has stood still for half a second counts for nothing (the
+    page's own rule), so the button in view is pressed again each second until the application is
+    drawn, within `timeout`."""
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        nodes = phone.screen()
+        if shell_is_up(nodes):
+            return
+        step = next((each for each in nodes if each["label"] in ("Set up notifications", "Not now")), None)
+        if step is not None:
+            phone.tap(step)
+        time.sleep(1.0)
+    phone.give_up("the first launch did not lead to the application")
+
+
+def open_pairing_flow(phone: Phone) -> None:
+    """From a phone that holds a paired computer: the Computers place, its `Pair another computer`
+    button, and the flow that opens. The button and the flow's heading carry the same words, so the
+    flow is open once `Back to computers`, which only the flow draws, is drawn."""
+    open_tab(phone, COMPUTERS)
+    for _ in range(3):
+        phone.press("Pair another computer", 60)
+        end = time.monotonic() + 10
+        while time.monotonic() < end:
+            if phone.find(lambda each: each == "Back to computers") is not None:
+                return
+            time.sleep(0.4)
+    phone.give_up("the pairing flow of the Computers place never opened")
+
+
+def open_settings(phone: Phone) -> None:
+    """Opens the settings sheet from the control in the top bar, which every screen of the
+    application draws once a computer is paired, and waits for the sheet's own close control."""
+    wait_after_touch(phone, lambda each: each == "Settings", "the Settings control", at=(0.5, 0.07))
+    phone.press("Settings")
+    wait_after_touch(phone, lambda each: each == "Close settings", "the control that closes the settings")
+
+
+def close_settings(phone: Phone) -> None:
+    """Closes the settings sheet and waits for the application under it: the tab bar is drawn again
+    and the close control is gone."""
+    phone.press("Close settings")
+    phone.wait_screen(
+        lambda nodes: shell_is_up(nodes) and not any(each["label"] == "Close settings" for each in nodes),
+        "the settings sheet to close",
+        30,
+    )
+
+
+def open_advanced_page(phone: Phone, page: str) -> None:
+    """From the open settings sheet: the Advanced row, then the page named `page` (`Sync service`,
+    `Pairing service`, `Settings sync`, `Saved commands` or `Licences`). A page's own back control is
+    labelled `Settings`, which the sheet's own title also is on its first page, so the page is open
+    once its back control is drawn and the Advanced row of the first page is gone."""
+    phone.press("Advanced")
+    phone.press(page)
+    phone.wait_screen(
+        lambda nodes: any(each["label"] == "Settings" for each in nodes)
+        and not any(each["label"] == "Advanced" for each in nodes),
+        f"the {page} page",
+        30,
+    )
 
 
 def composer_of(phone: Phone) -> dict | None:
@@ -646,8 +753,8 @@ def hide_keyboard(phone: Phone) -> None:
 
 def open_the_session(phone: Phone) -> None:
     """Opens the host's first session from the Sessions tab, as a person does."""
-    open_tab(phone, "Sessions")
-    phone.tap(phone.wait(lambda each: "Session 1" in each and not each.startswith(("Sessions", "Attention")), "the host's session in the list", 90))
+    open_tab(phone, SESSIONS)
+    phone.tap(phone.wait(lambda each: "Session 1" in each and not each.startswith((SESSIONS, NEEDS_YOU)), "the host's session in the list", 90))
     phone.wait(lambda each: each == "Message this session" or each == DRAFT, "the composer", 60)
 
 
