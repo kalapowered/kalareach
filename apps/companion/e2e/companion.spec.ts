@@ -2439,10 +2439,10 @@ test.describe("the phone's tab bar", () => {
         )
         expect(placed.map((each) => each.name)).toEqual(['Needs you', 'Sessions', 'Computers'])
         // The bar is one row at every text size: every tab's top is the same, the labels stop growing at
-        // the cap (15 px, 1.25 times the 12 px of the default size), and the bar is no taller than a tab.
+        // the cap (14 px, a little over 1.15 times the 12 px of the default size), and the bar is no taller than a tab.
         expect(new Set(placed.map((each) => Math.round(each.tab.top))).size, 'the tabs share one row').toBe(1)
         const labelSize = await tabs.first().locator('.m-tab-label').evaluate((label) => parseFloat(getComputedStyle(label).fontSize))
-        expect(labelSize, 'the labels stop growing at the cap').toBeLessThanOrEqual(15.01)
+        expect(labelSize, 'the labels stop growing at the cap').toBeLessThanOrEqual(14.01)
         const barBox = await page.locator('.m-tabbar').boundingBox()
         for (const each of placed) {
           expect.soft(each.tab.top, `${each.name} lies whole inside the bar (top)`).toBeGreaterThanOrEqual((barBox?.y ?? 0) - 0.5)
