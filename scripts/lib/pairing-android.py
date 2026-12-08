@@ -72,6 +72,13 @@ NEEDS_YOU = "Needs you"
 SESSIONS = "Sessions"
 COMPUTERS = "Computers"
 
+# What the phone says of a direct invitation that the host refuses (a changed secret, or a code that
+# is spent): the start of the sentence on the page that says the pairing did not finish.
+INVITATION_REFUSED = "The code did not work"
+
+# The heading of the pairing flow that the Computers place opens, which the flow's start screen draws.
+FLOW_TITLE = "Pair another computer"
+
 # The first page of a phone that holds no paired computer, and the question that follows the pairing.
 FIRST_LAUNCH_TITLE = "Pair your computer"
 NOTIFY_QUESTION = "Tell me when an agent needs me"
@@ -365,8 +372,11 @@ def scan(
     what: str,
     stale=lambda each: False,
     opener: str = "Scan code",
+    entry: str = FLOW_TITLE,
 ) -> None:
-    """Has the camera see `picture`, presses `opener`, and waits for what a scan of it opens.
+    """Has the camera see `picture`, presses `opener`, and waits for what a scan of it opens. `entry`
+    is the heading of the screen a wrong code is put away to: the flow's start screen, or the first
+    launch's page.
 
     The first scan asks to use the camera, and the answer a person gives is given. When a view of the
     picture is not read in its time, the phone is moved to the next one. The emulator's wall takes a
@@ -413,7 +423,7 @@ def scan(
                 if left() <= 0:
                     break
                 phone.wait(
-                    lambda each: each == "Pair another computer",
+                    lambda each: each == entry,
                     "the pairing screen after the wrong code was put away",
                     step_time(60),
                 )
@@ -463,9 +473,7 @@ def scanner_fits_the_largest_text(phone: Phone, port: str) -> None:
     def start() -> None:
         phone.run("shell", "am", "force-stop", APP)
         phone.run("shell", "am", "start", "-n", f"{APP}/.MainActivity")
-        phone.wait(lambda each: each == "Hosts", "the shell's Hosts tab", 90)
-        phone.press("Hosts")
-        phone.wait(lambda each: each == "Pair another computer", "the pairing screen")
+        wait_for_first_launch(phone)
 
     phone.run("shell", "settings", "put", "system", "font_scale", "2.0")
     try:
@@ -499,7 +507,7 @@ def scanner_fits_the_largest_text(phone: Phone, port: str) -> None:
         if overlap(found["Cancel"], found[hint_words]):
             phone.give_up("the hint runs under Cancel at the largest text size")
         phone.press("Cancel")
-        phone.wait(lambda each: each == "Pair another computer", "the pairing screen after the scanner closed")
+        phone.wait(lambda each: each == FIRST_LAUNCH_TITLE, "the first launch's page after the scanner closed")
     finally:
         phone.run("shell", "settings", "put", "system", "font_scale", "1.0")
     say("the scanner fits the largest text size")
@@ -538,7 +546,7 @@ def owner_confirmations(phone: Phone, directory: Path) -> None:
 
     The emulator has no screen lock at first, so the phone offers no ceremony; it is given a PIN
     before the first request is answered, and the ceremony is then its screen lock, and the prompt is
-    the system's. The request is listed on the Attention tab; the first prompt is cancelled (the
+    the system's. The request is listed in the Needs you place; the first prompt is cancelled (the
     request is still listed and the invitation behind it is refused); the same request is then
     confirmed, and the host spends that confirmation on the invitation. A second device the host is
     asked to add shows a value, which the request on the phone shows too. While that request is
@@ -547,15 +555,12 @@ def owner_confirmations(phone: Phone, directory: Path) -> None:
     """
     confirm = "Confirm with your screen lock"
     try:
-        phone.run("shell", "am", "force-stop", APP)
-        phone.run("shell", "am", "start", "-n", f"{APP}/.MainActivity")
-        phone.wait(lambda each: each.startswith("Attention"), "the shell's Attention tab", 90)
-        phone.tap(phone.wait(lambda each: each.startswith("Attention"), "the shell's Attention tab"))
+        start_on(phone, NEEDS_YOU)
         touch(directory, "go-confirm")
         wait_for_file(directory, "challenge.txt")
-        # The request is on the Attention tab, which counts it. The lock is set while it is listed,
+        # The request is in the Needs you place, whose tab counts it. The lock is set while it is listed,
         # and the button appears named for it without the request coming or going.
-        phone.wait(lambda each: "1 waiting for you" in each, "the host's request counted on the Attention tab", 120)
+        phone.wait(lambda each: "1 waiting for you" in each, "the host's request counted on the Needs you tab", 120)
         phone.run("shell", "locksettings", "set-pin", SCREEN_LOCK_PIN)
         phone.tap(phone.wait(lambda each: each == confirm, "the button that confirms the host's request", 45, nudging=True))
         phone.wait(lambda each: each == "Confirm on this phone", "the system's prompt", 30)
@@ -801,30 +806,51 @@ def ask_host(directory: Path, phase: str, timeout: float) -> None:
     wait_for_file(directory, f"done-{phase}", timeout)
 
 
+def wait_in_all_view(phone: Phone, wanted, what: str, timeout: float = 60) -> None:
+    """Waits for a row of the All view of the Needs you place. The view is the chip's, and the nudge
+    that the other waits make (a round trip to another place) would set it back to Needs you, so the
+    chip is pressed each second while the row is not there: that touch also has the web view send
+    what it holds."""
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        nodes = phone.screen()
+        if any(each["label"] and wanted(each["label"]) for each in nodes):
+            return
+        chip = next((each for each in nodes if each["label"] == "All"), None)
+        if chip is not None:
+            phone.tap(chip)
+        time.sleep(1.0)
+    phone.give_up(f"timed out waiting for {what}")
+
+
 def paired_host_used(phone: Phone, directory: Path) -> None:
     """The paired host as a person uses it: the inbox tells four kinds apart and a question names
     who asked (13.01, 11.61); the tabs and the settings over a session are walked (13.09); a draft
     is carried across the views and across the host being out of contact (13.03, 13.13, 13.01); and
     the host asks the phone to confirm a hand-over of a session (18.15)."""
-    start_on(phone, "Attention")
+    start_on(phone, NEEDS_YOU)
     touch(directory, "go-seed")
     wait_for_file(directory, "seed-result.txt", 120)
-    # A paired device is given the host's own words for each item and none of a session's text.
+    # A paired device is given the host's own words for each item and none of a session's text. What
+    # waits for an answer is a card whose Review control carries the words after `Review. `; the
+    # other kinds are rows of the All view.
     for kind, text in (
         ("Waiting for you", "An approval is waiting for you"),
         ("Did not finish", "A command ended with a failure"),
         ("Ready to review", "Finished work is ready to review"),
         ("Waiting for you", "A question is waiting for an answer"),
     ):
-        phone.wait(
-            lambda each, kind=kind, text=text: each.startswith(f"{kind}. ") and text in each,
+        lead = "Review. " if kind == "Waiting for you" else ""
+        wait_in_all_view(
+            phone,
+            lambda each, kind=kind, text=text, lead=lead: each.startswith(f"{lead}{kind}. ") and text in each,
             f'a "{kind}" row holding "{text}"',
             120,
-            nudging=True,
         )
     phone.shot("attention-four-kinds")
     say("the inbox tells an approval, a failure, finished work and a question apart")
-    phone.tap(phone.wait(lambda each: each.startswith("Waiting for you. ") and "A question is waiting for an answer" in each, "the question's row"))
+    # The question's card is opened by its Review control, which opens the answer sheet.
+    phone.tap(phone.wait(lambda each: each.startswith("Review. Waiting for you. ") and "A question is waiting for an answer" in each, "the question's card"))
     wait_after_touch(phone, lambda each: each.startswith("Asked by"), "the asker of the question")
     # The identity is the program the host verified, and the name it gave itself comes after it, said
     # not to be verified. The page draws them as parts of one line, which the screen reader's tree
@@ -858,7 +884,7 @@ def paired_host_used(phone: Phone, directory: Path) -> None:
         phone.give_up("the inbox does not say the sessions may still be running")
     if phone.find(lambda each: "What is listed here from it was read" in each) is None:
         phone.give_up("the rows it last read are not said to be from that read")
-    if phone.find(lambda each: each.startswith("Waiting for you. An approval is waiting for you")) is None:
+    if phone.find(lambda each: each.startswith("Review. Waiting for you. An approval is waiting for you")) is None:
         phone.give_up("the rows last read were dropped")
     if phone.find(lambda each: each == "The inbox could not be read") is not None:
         phone.give_up("the inbox says it failed")
@@ -876,17 +902,16 @@ def paired_host_used(phone: Phone, directory: Path) -> None:
     ask_host(directory, "up", 180)
     phone.wait_gone(lambda each: "is out of contact" in each, "the host out of contact", 180)
 
-    start_on(phone, "Hosts")
-    phone.wait(lambda each: each == "In use", "the host in use", 60)
+    start_on(phone, COMPUTERS)
+    phone.wait(lambda each: each == "In use", "the computer in use", 60)
     phone.shot("tab-hosts")
     open_the_session(phone)
     phone.shot("tab-sessions-open-session")
     # The bar's control is an icon the tree can lack until the web view is touched on the bar's title.
-    wait_after_touch(phone, lambda each: each == "Settings", "the Settings control", at=(0.5, 0.07))
-    phone.press("Settings")
-    wait_after_touch(phone, lambda each: each == "The session behind this keeps running.", "the settings over the session")
+    # The sheet opens over the session, which stays under it.
+    open_settings(phone)
+    wait_after_touch(phone, lambda each: each == "Advanced", "the settings over the session")
     phone.shot("settings-over-the-session")
-    wait_after_touch(phone, lambda each: each == "Close settings", "the control that closes the settings")
     phone.press("Close settings")
     # What is drawn afresh reaches the tree late, and what is gone can stay in it: a touch on the
     # bar's title has the web view send what it holds, and the control is pressed again if the sheet
@@ -896,7 +921,7 @@ def paired_host_used(phone: Phone, directory: Path) -> None:
         while time.monotonic() < end:
             phone.run("shell", "input", "tap", "540", "168")
             time.sleep(1.5)
-            if phone.find(lambda each: each == "The session behind this keeps running.") is None:
+            if phone.find(lambda each: each == "Close settings") is None:
                 break
         else:
             phone.press("Close settings")
@@ -951,7 +976,11 @@ def paired_host_used(phone: Phone, directory: Path) -> None:
     # tree can lack.
     phone.run("shell", "input", "keyevent", "KEYCODE_BACK")
     wait_after_touch(
-        phone, lambda each: each == "No host is being reached.", "the sessions list, which says no host is reached", 30, at=(0.5, 0.07)
+        phone,
+        lambda each: each in (HEADER_OFFLINE, "Reading the sessions…"),
+        "the sessions list, which says the phone is offline",
+        30,
+        at=(0.5, 0.07),
     )
     ask_host(directory, "up", 180)
     open_the_session(phone)
@@ -979,7 +1008,7 @@ def paired_host_used(phone: Phone, directory: Path) -> None:
     # The host asks the owner to confirm a hand-over of the session to another device.
     confirm = "Confirm with your screen lock"
     try:
-        start_on(phone, "Attention")
+        start_on(phone, NEEDS_YOU)
         touch(directory, "go-handover")
         wait_for_file(directory, "handover-asked.txt", 120)
         phone.wait(lambda each: each == "Hand control of a session to another device", "the hand-over", 120, nudging=True)
@@ -1036,8 +1065,8 @@ def a_host_that_refuses(phone: Phone, directory: Path, port: str) -> None:
     camera = "android.permission.CAMERA"
     phone.run("shell", "pm", "clear-permission-flags", APP, camera, "user-fixed", "user-set")
     phone.run("shell", "pm", "grant", APP, camera)
-    start_on(phone, "Hosts")
-    phone.wait(lambda each: each == "Pair another computer", "the pairing screen")
+    start_on(phone, COMPUTERS)
+    open_pairing_flow(phone)
     touch(directory, "go-second")
     opener = "Scan code"
     stale = lambda each: owner_card(each) or each == "Use another pairing service?"
@@ -1046,7 +1075,7 @@ def a_host_that_refuses(phone: Phone, directory: Path, port: str) -> None:
         phone.shot("second-scanned-summary")
         phone.press("Pair")
         outcome = phone.wait(
-            lambda each: each == "Type this value on your computer" or each.startswith("The invitation did not work"),
+            lambda each: each == "Type this value on your computer" or each.startswith(INVITATION_REFUSED),
             "the value or a refusal",
             90,
         )
@@ -1063,7 +1092,7 @@ def a_host_that_refuses(phone: Phone, directory: Path, port: str) -> None:
     touch(directory, "second-approve")
     phone.wait(lambda each: each.startswith("Paired with"), "the paired screen of the second host", 120)
     wait_for_file(directory, "done-second")
-    phone.press("Done")
+    phone.press("Close")
     phone.wait(lambda each: each == "Pair another computer", "the pairing screen after the second host")
     # The host the phone uses stays the first: a phone that already reaches a host keeps it.
     phone.wait(lambda each: each == "Use this computer", "the second host listed to be used", 60)
@@ -1077,8 +1106,8 @@ def a_host_that_refuses(phone: Phone, directory: Path, port: str) -> None:
     environment = read(directory, "second-environment.txt")[:8]
     if re.fullmatch(r"[0-9a-f]{8}", environment) is None:
         phone.give_up(f"the second host named no environment: {environment!r}")
-    open_tab(phone, "Attention")
-    phone.wait(lambda each: each.startswith("Waiting for you. ") and "An approval is waiting for you" in each, "the first host's rows", 120, nudging=True)
+    open_tab(phone, NEEDS_YOU)
+    phone.wait(lambda each: each.startswith("Review. Waiting for you. ") and "An approval is waiting for you" in each, "the first host's rows", 120, nudging=True)
     if phone.find(lambda each: any(title in each for title in REFUSED_TITLES)) is not None:
         phone.give_up("the inbox says a host refused it before any host did")
     ask_host(directory, "bound", 180)
@@ -1108,13 +1137,15 @@ def a_host_that_refuses(phone: Phone, directory: Path, port: str) -> None:
         phone.give_up("the refusal's row does not say the host answered, so contact is not lost")
     if holds("is out of contact"):
         phone.give_up("the inbox calls a host that refused it out of contact")
-    approval = next((box for label, box in labels if label.startswith("Waiting for you. An approval is waiting for you")), None)
+    approval = next((box for label, box in labels if label.startswith("Review. Waiting for you. An approval is waiting for you")), None)
     if approval is None:
         phone.give_up("the first host's rows are not listed beside the refusal")
-    if refused_box[1] >= approval[1]:
-        phone.give_up("the refusal is not drawn above the first host's rows")
+    # What waits for an answer is drawn first, so the refusal is under the approval's card and over
+    # the other rows of the All view.
+    if refused_box[1] <= approval[1]:
+        phone.give_up("the refusal is drawn above what waits for an answer")
     phone.shot("inbox-host-refused")
-    say("the inbox shows a host that refused it, in the host's words, above what the host in use holds")
+    say("the inbox shows a host that refused it, in the host's words, beside what the host in use holds")
     result = read(directory, "bound-result.txt")
     # The host's count of the phone's connections when it chose, and the control's answers: its inbox
     # served before, then each of the three requests refused alike after the choice, with the lapsed
@@ -1170,9 +1201,9 @@ def picker_on_a_paired_phone(phone: Phone) -> None:
     phone.run("shell", "am", "start", "-n", f"{APP}/.MainActivity")
     phone.wait(lambda each: each.startswith("Sessions"), "the shell's Sessions tab", 90)
     phone.press("Sessions")
-    tabs = ("Attention", "Sessions", "Hosts", "Account")
+    tabs = (NEEDS_YOU, SESSIONS, COMPUTERS)
     row = phone.wait(
-        lambda each: not each.startswith(tabs) and each != "Sessions" and "session" in each.lower(),
+        lambda each: not each.startswith(tabs) and each != SESSIONS and "session" in each.lower(),
         "the host's session in the list",
         90,
     )
@@ -1190,23 +1221,20 @@ def picker_on_a_paired_phone(phone: Phone) -> None:
 def drive(adb: str, serial: str, directory: Path, shots: Path, port: str) -> None:
     phone = Phone(adb, serial, shots)
     shots.mkdir(parents=True, exist_ok=True)
+    # A fresh phone holds no computer, so the first launch's pairing page is the whole screen.
     phone.run("shell", "am", "start", "-n", f"{APP}/.MainActivity")
-    phone.wait(lambda each: each == "Hosts", "the shell's Hosts tab", 90)
-    phone.press("Hosts")
-    phone.wait(lambda each: each == "Pair another computer", "the pairing screen")
+    wait_for_first_launch(phone)
     scanner_fits_the_largest_text(phone, port)
     # The application was started again with the normal size, so the screen is looked for again.
     phone.run("shell", "am", "force-stop", APP)
     phone.run("shell", "am", "start", "-n", f"{APP}/.MainActivity")
-    phone.wait(lambda each: each == "Hosts", "the shell's Hosts tab", 90)
-    phone.press("Hosts")
-    phone.wait(lambda each: each == "Pair another computer", "the pairing screen")
+    wait_for_first_launch(phone)
 
     # A QR code whose secret has one bit changed opens nothing.
     touch(directory, "go-control")
-    scan(phone, directory, "control", port, owner_card, "the scanned invitation", stale=another_card)
+    scan(phone, directory, "control", port, owner_card, "the scanned invitation", stale=another_card, entry=FIRST_LAUNCH_TITLE)
     phone.press("Pair")
-    phone.wait(lambda each: each.startswith("The invitation did not work"), "the refusal")
+    phone.wait(lambda each: each.startswith(INVITATION_REFUSED), "the refusal")
     touch(directory, "control-done")
     wait_for_file(directory, "done-control")
     if read(directory, "control-result.txt") != "candidate_locked=0":
@@ -1226,18 +1254,18 @@ def drive(adb: str, serial: str, directory: Path, shots: Path, port: str) -> Non
         phone.give_up("a screenshot shows what the scanner's camera sees")
     say("the scanner is kept out of screenshots")
     phone.press("Cancel")
-    phone.wait(lambda each: each == "Pair another computer", "the pairing screen after the scanner closed")
+    phone.wait(lambda each: each == FIRST_LAUNCH_TITLE, "the first launch's page after the scanner closed")
     say("the scanner closes on Cancel")
 
     # The host's invitation: the phone shows the value the host shows, and is paired once approved.
     touch(directory, "go-direct")
     opener = "Scan code"
     for _ in range(3):
-        scan(phone, directory, "direct", port, owner_card, "the scanned invitation", opener=opener)
+        scan(phone, directory, "direct", port, owner_card, "the scanned invitation", opener=opener, entry=FIRST_LAUNCH_TITLE)
         phone.shot("scanned-summary")
         phone.press("Pair")
         outcome = phone.wait(
-            lambda each: each == "Type this value on your computer" or each.startswith("The invitation did not work"),
+            lambda each: each == "Type this value on your computer" or each.startswith(INVITATION_REFUSED),
             "the value or a refusal",
             90,
         )
@@ -1258,12 +1286,19 @@ def drive(adb: str, serial: str, directory: Path, shots: Path, port: str) -> Non
     wait_for_file(directory, "done-direct")
     say("the phone is paired")
     phone.shot("paired")
+    # The first launch goes on to the question about notifications and then to the application.
+    finish_first_launch(phone)
+    # With a computer paired, the built-in service's address is read under Settings, Advanced.
+    open_settings(phone)
+    open_advanced_page(phone, "Pairing service")
+    phone.wait(lambda each: each == spoken_address(DEPLOYED_HOST), "the built-in service as the one codes go through", 30)
+    say("codes go through the built-in service")
+    close_settings(phone)
 
     # A code that names another service asks before anything is contacted.
     touch(directory, "go-code")
     wait_for_file(directory, "code.png.added")
-    phone.press("Done")
-    phone.wait(lambda each: each == "Pair another computer", "the pairing screen")
+    open_pairing_flow(phone)
     asks = lambda each: each == "Use another pairing service?"
     scan(phone, directory, "code", port, asks, "the alert naming the other service", stale=any_card)
     # The alert names the service the code names: the host's other service, on the port the host says.
@@ -1309,11 +1344,9 @@ def issuer(adb: str, serial: str, directory: Path, shots: Path, port: str) -> No
     phone = Phone(adb, serial, shots)
     shots.mkdir(parents=True, exist_ok=True)
     phone.run("shell", "am", "start", "-n", f"{APP}/.MainActivity")
-    phone.wait(lambda each: each == "Hosts", "the shell's Hosts tab", 90)
-    phone.press("Hosts")
-    phone.wait(lambda each: each == "Pair another computer", "the pairing screen")
+    wait_for_first_launch(phone)
     # The wall starts with the fixture's invitation, which is no owner's: a scanner that reads it first is put away and opened again.
-    scan(phone, directory, "direct", port, owner_card, "the scanned invitation", stale=another_card)
+    scan(phone, directory, "direct", port, owner_card, "the scanned invitation", stale=another_card, entry=FIRST_LAUNCH_TITLE)
     phone.shot("scanned-summary")
     phone.press("Pair")
     node = phone.wait(lambda each: SPELLED_VALUE.fullmatch(each) is not None, "the value", 90)
@@ -1551,13 +1584,17 @@ def type_the_line(phone: Phone, line: str, touched: float, keyboard_up: float) -
     return sent - len(line), erased
 
 
-def pair_by_scan(phone: Phone,directory: Path, picture: str, port: str, shot: str, answers: tuple[str, str], opener: str) -> None:
+def pair_by_scan(
+    phone: Phone, directory: Path, picture: str, port: str, shot: str, answers: tuple[str, str], opener: str,
+    entry: str = FLOW_TITLE,
+) -> None:
     """Scans the host's picture and pairs: the value the host shows is the one the phone shows, and the
     host approves it. A scan that reads a picture a host no longer holds is refused, and a person scans
-    again."""
+    again. `entry` is the heading of the screen the person is put back at: the flow's start screen, or
+    the first launch's page."""
     value_file, approve_file = answers
     for _ in range(4):
-        scan(phone, directory, picture, port, owner_card, "the scanned invitation", stale=another_card, opener=opener)
+        scan(phone, directory, picture, port, owner_card, "the scanned invitation", stale=another_card, opener=opener, entry=entry)
         phone.shot(f"{shot}-scanned-summary")
         phone.press("Pair")
         outcome = phone.wait(
@@ -1573,7 +1610,7 @@ def pair_by_scan(phone: Phone,directory: Path, picture: str, port: str, shot: st
             # The camera still saw the picture of the host paired before: the phone says it is paired
             # with that host already, and a person closes that and scans again.
             phone.press("Close")
-            phone.wait(lambda each: each == "Pair another computer", "the pairing screen after the stale picture")
+            phone.wait(lambda each: each == entry, "the pairing screen after the stale picture")
             opener = "Scan code"
         else:
             opener = "Scan again"
