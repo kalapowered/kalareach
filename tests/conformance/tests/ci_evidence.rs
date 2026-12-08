@@ -1278,6 +1278,10 @@ fn the_check_of_the_browser_shards_runs_unless_the_run_is_cancelled_and_fails_wi
     }
     for step in steps_running(&check, "python3 -I -B scripts/check-e2e-shards.py check") {
         assert!(
+            !is_disabled(&step),
+            "the step that holds the shards to the whole list is disabled or lets its failure pass"
+        );
+        assert!(
             step.contains("--shards 4"),
             "the check of the shards does not divide by four"
         );
@@ -1290,6 +1294,10 @@ fn the_check_of_the_browser_shards_runs_unless_the_run_is_cancelled_and_fails_wi
     let last = steps_of(&check)
         .pop()
         .expect("the check of the shards has steps");
+    assert!(
+        !is_disabled(&last),
+        "the last step of the check of the shards is disabled or lets its failure pass"
+    );
     assert_eq!(
         step_condition(&last),
         Some(compact(
