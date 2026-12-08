@@ -4501,6 +4501,16 @@ mod tests {
             "the file is as it was"
         );
         assert_hooks_stopped_alone(&tree, &result, "larger than 4 MiB");
+        // The status plans the same installation and gives the same refusal.
+        let status = tree.installer().status(&claude_params()).expect("status");
+        assert!(
+            status
+                .drift
+                .iter()
+                .any(|line| line.contains("larger than 4 MiB")),
+            "the status gives the installation's refusal: {:?}",
+            status.drift
+        );
     }
 
     /// Gives a folder its access back when a case ends, even by a failed assertion, so that the

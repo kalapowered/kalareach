@@ -1164,6 +1164,16 @@ fn plan_install(
         }
     }
     plan.edited = edited;
+    // The file this host writes must be one it reads: a file just under the limit that grows past
+    // it with the elements would be refused by every later status and removal. The plan holds the
+    // test, so that an installation and a status give the same refusal.
+    if u64::try_from(plan.edited.len()).is_ok_and(|length| length > SETTINGS_LIMIT) {
+        return Err(refusal(
+            path,
+            "would be larger than 4 MiB with the hook elements added, and this host does not \
+             read a file of that size",
+        ));
+    }
     Ok(plan)
 }
 
@@ -1290,15 +1300,6 @@ impl Installer {
             record,
             created_document,
         )?;
-        // The file this host writes must be one it reads: a file just under the limit that grows
-        // past it with the elements would be refused by every later status and removal.
-        if u64::try_from(plan.edited.len()).is_ok_and(|length| length > SETTINGS_LIMIT) {
-            return Err(refusal(
-                path,
-                "would be larger than 4 MiB with the hook elements added, and this host does not \
-                 read a file of that size",
-            ));
-        }
         let changes_file = read.as_ref().is_none_or(|read| read.text != plan.edited);
         // An older element that stands and that only a note names is recorded before the
         // replacement that takes its place is noted: a second stop then leaves it owned.
