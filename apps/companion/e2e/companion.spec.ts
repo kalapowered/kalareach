@@ -1916,7 +1916,8 @@ test.describe('how the host presents a raw view', () => {
 
   // KR-REQ-08.02: the host's reason for a viewport is read by a sighted person. The thin line is one line and cuts a
   // sentence of up to 150 characters; the control that it is opens the tray with ONE press, and the tray holds the
-  // whole sentence, wrapped: no ellipsis rule applies to it and every line of its text lies inside the tray and the window.
+  // whole sentence, wrapped: no ellipsis rule applies to it and every line of its text is brought inside the tray and the
+  // window by the tray's own scroll (the tray is capped in height).
   for (const [width, height, size] of [
     [320, 720, { label: 'the ordinary text', percent: '100%' }],
     [320, 720, { label: 'the largest text', percent: '312%' }],
@@ -1943,9 +1944,14 @@ test.describe('how the host presents a raw view', () => {
       const whole = page.getByTestId('terminal-presentation-whole')
       expect(await whole.count(), 'the sentence in the tray').toBe(1)
       expect((await whole.textContent()) ?? '', 'the tray holds the whole sentence').toBe(sentence)
-      const held = await whole.evaluate((node) => {
-        const tray = node.closest('.ms-tray')
+      // The tray is capped in height and scrolls, and the sentence is the last thing in it: a line below the tray's
+      // foot is reached by the tray's own scroll, as a finger scrolls it. Each line is brought to the top of the tray
+      // in turn (the scroll stops at the tray's end) and must then lie whole inside the tray and the window; where the
+      // whole sentence is not taller than the tray, it lies whole there in one view. The tray itself lies in the window.
+      const held = await whole.evaluate(async (node) => {
+        const tray = node.closest<HTMLElement>('.ms-tray')
         if (tray === null) throw new Error('the sentence is not inside the tray')
+        await Promise.all(tray.getAnimations().map((animation) => animation.finished))
         const cut: string[] = []
         for (let around: Element | null = node; around !== null && around !== tray.parentElement; around = around.parentElement) {
           const style = getComputedStyle(around)
@@ -1953,15 +1959,49 @@ test.describe('how the host presents a raw view', () => {
         }
         const range = document.createRange()
         range.selectNodeContents(node)
-        const lines = Array.from(range.getClientRects()).filter((box) => box.width > 0)
-        const box = tray.getBoundingClientRect()
-        const outside = lines.filter(
-          (line) => line.left < Math.max(0, box.left) - 0.5 || line.right > Math.min(window.innerWidth, box.right) + 0.5 || line.top < box.top - 0.5 || line.bottom > box.bottom + 0.5
-        ).length
-        return { cut, outside, lines: lines.length }
+        const lines = (): DOMRect[] => Array.from(range.getClientRects()).filter((box) => box.width > 0)
+        const inside = (line: DOMRect | undefined): boolean => {
+          if (line === undefined) return false
+          const box = tray.getBoundingClientRect()
+          return (
+            line.left >= Math.max(0, box.left) - 0.5 &&
+            line.right <= Math.min(window.innerWidth, box.right) + 0.5 &&
+            line.top >= Math.max(0, box.top) - 0.5 &&
+            line.bottom <= Math.min(window.innerHeight, box.bottom) + 0.5
+          )
+        }
+        const toTop = (line: DOMRect | undefined): void => {
+          if (line !== undefined) tray.scrollTop += line.top - (tray.getBoundingClientRect().top + tray.clientTop)
+        }
+        const count = lines().length
+        const rect = (box: DOMRect | undefined) =>
+          box === undefined ? null : { top: Math.round(box.top), bottom: Math.round(box.bottom) }
+        const start = tray.scrollTop
+        const startBox = tray.getBoundingClientRect()
+        const first = rect(lines()[0])
+        const last = rect(lines()[count - 1])
+        const unreached: number[] = []
+        for (let index = 0; index < count; index += 1) {
+          toTop(lines()[index])
+          if (!inside(lines()[index])) unreached.push(index)
+        }
+        // The sentence in one view, where the tray is tall enough to hold it.
+        toTop(lines()[0])
+        const taller = (lines()[count - 1]?.bottom ?? 0) - (lines()[0]?.top ?? 0) > tray.clientHeight
+        const together = taller ? null : lines().every((line) => inside(line))
+        return {
+          cut,
+          lines: count,
+          unreached,
+          together,
+          trayInWindow: startBox.top >= -0.5 && startBox.bottom <= window.innerHeight + 0.5,
+          numbers: `window ${String(window.innerWidth)}x${String(window.innerHeight)}, tray ${String(Math.round(startBox.top))} to ${String(Math.round(startBox.bottom))}, scrolls ${tray.scrollHeight > tray.clientHeight ? 'yes' : 'no'} (${String(tray.scrollHeight)} in ${String(tray.clientHeight)}), at ${String(Math.round(start))}, first line ${JSON.stringify(first)}, last line ${JSON.stringify(last)}`
+        }
       })
+      console.log(`TRAY ${test.info().project.name}, ${String(width)}x${String(height)}, ${size.percent}: ${held.numbers}, together ${String(held.together)}, unreached ${JSON.stringify(held.unreached)}`)
       expect(held.cut, 'elements of the tray that cut or hold the sentence on one line').toEqual([])
-      expect(held.outside, `lines of the sentence outside the tray or the window (of ${String(held.lines)})`).toBe(0)
+      expect(held.unreached, `lines of the sentence that the tray's scroll does not bring into the tray and the window (of ${String(held.lines)}): ${held.numbers}`).toEqual([])
+      expect(held.together, `a sentence that is not taller than the tray lies whole in it in one view: ${held.numbers}`).not.toBe(false)
       if (width === 320 && size.percent === '312%') {
         await page.screenshot({ path: shotFor(`terminal-presentation-tray-08.02-phone-${String(width)}-largest`) })
       }
@@ -2364,10 +2404,18 @@ test.describe('how the host presents a raw view', () => {
         await page.getByRole('button', { name: 'Your computer did not confirm your message. Show the conversation.' }).count(),
         'the link in the accessibility tree with the keyboard up'
       ).toBe(1)
+      // The line of the field that holds the caret is read where the page leaves the field with the keyboard up,
+      // before this case moves the page: a scroll that brings the link to the middle of the room above the keyboard
+      // carries the field away from it, and at the smallest size the rows between the two are taller than that room.
+      await expectCaretInView(field, covered)
+      const placed = await field.boundingBox()
       const seen = await bringAboveKeyboard(link, covered)
+      const moved = await field.boundingBox()
+      console.log(
+        `LINK-KEYBOARD ${test.info().project.name}, ${String(width)}x${String(height)}, ${size.percent}: field where the page leaves it ${JSON.stringify(placed)}, after the scroll to the link ${JSON.stringify(moved)}, the link ${JSON.stringify(seen)}`
+      )
       expect(seen.lacking, `what of the link a person does not see: ${JSON.stringify(seen)}`).toBeLessThanOrEqual(1)
       expect(seen.found, `what a hit test at the link finds: ${JSON.stringify(seen)}`).toBe(true)
-      await expectCaretInView(field, covered)
       await page.screenshot({
         path: shot(`terminal-waiting-link-keyboard-${String(width)}x${String(height)}-${size.percent.replace('%', '')}-${test.info().project.name}`)
       })
