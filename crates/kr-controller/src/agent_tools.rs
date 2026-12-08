@@ -5864,10 +5864,13 @@ mod tests {
         }
     }
 
-    /// Every Mac gives `Library` and `Library/Application Support` one entry from the system (a
-    /// deny of delete for everyone), and the store lies under them. The program check reads the
-    /// mode and the owner of each step, so a program under two such folders is accepted, the hooks
-    /// are written and the installation reads as finished. Only this platform can set the entry.
+    /// Every Mac gives the home folder, `Library` and `Library/Application Support` one entry from
+    /// the system (a deny of delete for everyone), and the store lies under the last two. The
+    /// program check reads the mode and the owner of each step, so a program under such folders is
+    /// accepted; the server entry's guard reads the home folder's list once the configuration file
+    /// exists there, and the system's entry is not one that files made in the folder inherit, so
+    /// the hooks are written and the installation reads as finished. Only this platform can set
+    /// the entry.
     #[cfg(target_os = "macos")]
     #[test]
     fn a_program_under_folders_that_carry_the_systems_entry_is_accepted_and_the_hooks_are_written()
@@ -5876,19 +5879,22 @@ mod tests {
 
         let tree = Tree::create();
         let program = tree.make_store("Library/Application Support/.kr-test-store");
-        let folders = ["Library", "Library/Application Support"];
-        for folder in folders {
+        let store_folders = ["Library", "Library/Application Support"];
+        for folder in store_folders {
             std::fs::set_permissions(
                 tree.home().join(folder),
                 std::fs::Permissions::from_mode(0o755),
             )
             .expect("sets the mode");
         }
+        // The configuration file exists before the installation, so the guard of the server entry
+        // reads the list of the home folder it stands in.
+        std::fs::write(tree.home().join(".claude.json"), "{}").expect("a configuration");
         // Declared after the tree, so they are dropped first: a folder this account may not delete
         // would keep the tree it is in from ever being removed.
-        let entries: Vec<Restriction> = folders
-            .iter()
-            .map(|folder| Restriction(tree.home().join(folder)))
+        let entries: Vec<Restriction> = std::iter::once(tree.home().to_path_buf())
+            .chain(store_folders.iter().map(|folder| tree.home().join(folder)))
+            .map(Restriction)
             .collect();
         for entry in &entries {
             exacl::setfacl(
