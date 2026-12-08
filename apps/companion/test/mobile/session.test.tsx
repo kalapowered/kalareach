@@ -581,7 +581,13 @@ describe("the phone's composer and the conversation it writes to (KR-REQ-13.12)"
 })
 
 describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
-  async function onTerminal(port: Parameters<typeof AppProvider>[0]['port']) {
+  /**
+   * Opens the terminal view. By default the terminal's words must come and the tray must open, or the
+   * case fails here. A case that stands in a state where the terminal shows nothing (its view held
+   * back, or no host connection) says so with `terminalShows: false`: it waits for no words, and opens
+   * the tray where there is one.
+   */
+  async function onTerminal(port: Parameters<typeof AppProvider>[0]['port'], { terminalShows = true } = {}) {
     const person = userEvent.setup()
     render(
       <AppProvider port={port}>
@@ -593,8 +599,13 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
     // yet has no tray to open: its first words are waited for, as long as a loaded machine needs, so
     // a key pressed next does not land on the tab that was pressed (an arrow key moves the view). A
     // terminal or an opener that does not come fails the case here, not at a later find.
-    await screen.findAllByTestId('mobile-terminal-line', {}, { timeout: 8000 })
-    await person.click(await screen.findByRole('button', { name: 'More keys and options' }, { timeout: 1500 }))
+    if (terminalShows) {
+      await screen.findAllByTestId('mobile-terminal-line', {}, { timeout: 8000 })
+      await person.click(await screen.findByRole('button', { name: 'More keys and options' }, { timeout: 1500 }))
+    } else {
+      const more = await screen.findByRole('button', { name: 'More keys and options' }, { timeout: 1500 }).catch(() => null)
+      if (more !== null) await person.click(more)
+    }
     return person
   }
 
@@ -664,7 +675,7 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
   it('says it is attaching before its view has attached, and draws nothing', async () => {
     const { port, controls } = fakeHost()
     controls.holdTerminalViews()
-    await onTerminal(port)
+    await onTerminal(port, { terminalShows: false })
     await waitFor(() => {
       expect(controls.terminalViews).toHaveLength(1)
     })
@@ -754,7 +765,7 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
   it('attaches once the host connection comes back and the session is open, and not before', async () => {
     const { port, controls } = fakeHost()
     controls.setConnected(false)
-    await onTerminal(port)
+    await onTerminal(port, { terminalShows: false })
     // The host could not open the session, so there is no view to refuse: nothing is attached.
     expect(controls.terminalViews).toHaveLength(0)
     act(() => {
@@ -1719,7 +1730,7 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
     const { port, controls } = fakeHost()
     controls.holdTerminalViews()
     controls.holdTerminalMoves()
-    const person = await onTerminal(port)
+    const person = await onTerminal(port, { terminalShows: false })
     await waitFor(() => {
       expect(controls.terminalViews).toHaveLength(1)
     })
