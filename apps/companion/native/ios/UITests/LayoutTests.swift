@@ -57,13 +57,14 @@ final class LayoutTests: HarnessTestCase {
         throw NoReading()
     }
 
-    /// What a person touches to use a session: the sections, the way back, the composer and Send.
+    /// What a person touches to use a session: the three places, the settings, the way back, the
+    /// composer and Send.
     private func expectedControls() -> [(name: String, element: XCUIElement)] {
         [
-            ("Sessions", app.buttons["Sessions"]),
-            ("Attention", app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Attention'")).firstMatch),
-            ("Hosts", app.buttons["Hosts"]),
-            ("Account", app.buttons["Account"]),
+            ("Sessions", tab(.sessions)),
+            ("Needs you", tab(.needsYou)),
+            ("Computers", tab(.computers)),
+            ("Settings", app.buttons["Settings"].firstMatch),
             ("Back", app.buttons["Back to sessions"]),
             ("Composer", composer),
             ("Send", send),
