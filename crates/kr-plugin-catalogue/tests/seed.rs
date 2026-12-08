@@ -2202,6 +2202,149 @@ async fn a_tester_seed_grants_no_launch_and_no_approval() {
     }
 }
 
+/// A cut that carries a new tester root moves a store seeded under the old one: the old enrolment's
+/// installation is disabled and keeps its grants, then the enrolment and the seed's records of it
+/// go, then the new root is enrolled and nothing is granted under it. The run is stopped after each
+/// step and started again: each restart finds the store where the step left it and goes on.
+#[tokio::test]
+async fn a_change_of_tester_root_disables_removes_and_never_carries_a_grant() {
+    let first_directory = tempfile::tempdir().expect("a temporary directory");
+    let second_directory = tempfile::tempdir().expect("a temporary directory");
+    let first = Generation::build(first_directory.path(), adapter_spec(1)).await;
+    let second = Generation::build(second_directory.path(), adapter_spec(1)).await;
+    let first_trust = support::tester_trust_of(&first.root_bytes_highest());
+    let second_trust = support::tester_trust_of(&second.root_bytes_highest());
+    let old_bundle = seed_bundle_trusting(&first, first_trust.clone());
+    let new_bundle = seed_bundle_trusting(&second, second_trust.clone());
+    let home = tempfile::tempdir().expect("a temporary directory");
+
+    // A store seeded under the first root, whose agent the owner confirmed with grants.
+    let mut catalogue = offline(home.path());
+    catalogue.trust_as(first_trust);
+    let outcome = catalogue.seed(&old_bundle, environment(), budgets()).await;
+    assert!(outcome.failure.is_none(), "{}", outcome.report());
+    let (old_key, _) = seeded_record(&catalogue);
+    let installation = installed(&catalogue).expect("installed");
+    let id = catalogue.repositories().expect("records")[0].id.clone();
+    let granted = [
+        PluginCapability::TranscriptTail,
+        PluginCapability::TerminalInput,
+        PluginCapability::NativeBridgeInstall,
+    ];
+    catalogue
+        .install_with(
+            &id,
+            environment(),
+            &plugin(),
+            &version(),
+            installation.package_digest,
+            InstallationGrant::with(granted),
+            None,
+            &mut Change::new(&Owner::confirming()),
+        )
+        .await
+        .expect("the confirmed install grants it");
+    assert_eq!(
+        installed(&catalogue)
+            .expect("installed")
+            .grant
+            .capabilities()
+            .len(),
+        3
+    );
+    let before = catalogue.admission_revision().expect("a revision");
+    drop(catalogue);
+
+    // First start of the new cut: stopped after the old installation is disabled.
+    let restart = |stop: Option<SeedPoint>| {
+        let mut catalogue = offline(home.path());
+        catalogue.trust_as(second_trust.clone());
+        catalogue.stop_seed_at(stop);
+        catalogue
+    };
+    let mut catalogue = restart(Some(SeedPoint::AfterTesterRootDisabled));
+    let outcome = catalogue.seed(&new_bundle, environment(), budgets()).await;
+    assert!(outcome.failure.is_some(), "the run was stopped");
+    let disabled = installed(&catalogue).expect("never deleted");
+    assert!(!disabled.enabled, "disabled");
+    assert_eq!(
+        disabled.grant.capabilities().len(),
+        3,
+        "its grants are kept"
+    );
+    assert!(
+        catalogue.is_tester_enrolment(&old_key).expect("records"),
+        "the enrolment is still there and still marked"
+    );
+    let after_disabling = catalogue.admission_revision().expect("a revision");
+    assert!(after_disabling > before, "the revision rose");
+    drop(catalogue);
+
+    // Second start, stopped at the same place: the first step finds nothing left to change.
+    let mut catalogue = restart(Some(SeedPoint::AfterTesterRootDisabled));
+    let outcome = catalogue.seed(&new_bundle, environment(), budgets()).await;
+    assert!(outcome.failure.is_some(), "the run was stopped");
+    assert_eq!(
+        catalogue.admission_revision().expect("a revision"),
+        after_disabling,
+        "the first step changed nothing the second time"
+    );
+    drop(catalogue);
+
+    // Third start: the second step runs, and the run stops again.
+    let mut catalogue = restart(Some(SeedPoint::AfterTesterRootRemoved));
+    let outcome = catalogue.seed(&new_bundle, environment(), budgets()).await;
+    assert!(outcome.failure.is_some(), "the run was stopped");
+    assert!(catalogue.repositories().expect("records").is_empty());
+    for prefix in ["seeded:", "seed_provenance:", "seed_installed:"] {
+        assert!(!has_record(&catalogue, prefix), "{prefix} records go");
+    }
+    let kept = installed(&catalogue).expect("never deleted");
+    assert!(!kept.enabled);
+    assert_eq!(kept.grant.capabilities().len(), 3, "its grants are kept");
+    assert_eq!(kept.enrolment, old_key, "and still name the old enrolment");
+    drop(catalogue);
+
+    // Fourth start: the new root is enrolled, and the old installation is left as it is.
+    let mut catalogue = restart(None);
+    let outcome = catalogue.seed(&new_bundle, environment(), budgets()).await;
+    assert!(outcome.failure.is_none(), "{}", outcome.report());
+    let (new_key, value) = seeded_record(&catalogue);
+    assert_ne!(new_key, old_key);
+    assert_eq!(value, "tester");
+    assert_eq!(
+        catalogue.repositories().expect("records")[0].root,
+        new_bundle.highest_root()
+    );
+    assert_eq!(outcome.left, [plugin()], "the old installation is left");
+    let stayed = installed(&catalogue).expect("never deleted");
+    assert!(!stayed.enabled);
+    assert_eq!(stayed.enrolment, old_key, "no installation of the new root");
+    assert_eq!(stayed.grant.capabilities().len(), 3);
+    assert_eq!(
+        catalogue
+            .installations()
+            .expect("records")
+            .iter()
+            .filter(|held| held.enrolment == new_key)
+            .count(),
+        0,
+        "nothing is granted under the new root"
+    );
+
+    // And once settled a start changes nothing.
+    let revision = catalogue.admission_revision().expect("a revision");
+    drop(catalogue);
+    let mut catalogue = restart(None);
+    let outcome = catalogue.seed(&new_bundle, environment(), budgets()).await;
+    assert!(outcome.failure.is_none(), "{}", outcome.report());
+    assert!(!outcome.committed, "{}", outcome.report());
+    assert_eq!(
+        catalogue.admission_revision().expect("a revision"),
+        revision
+    );
+}
+
 /// A build that has not been given a tester set trusts no tester root: nothing compiled here names
 /// one, with the feature or without it.
 #[test]

@@ -728,6 +728,11 @@ pub enum SeedPoint {
     AfterEnrolment,
     /// After the generation is activated and before any package is installed.
     AfterActivation,
+    /// After a tester enrolment of a root this build does not trust is disabled, before it is
+    /// removed.
+    AfterTesterRootDisabled,
+    /// After that enrolment is removed, before the new bundle is seeded.
+    AfterTesterRootRemoved,
 }
 
 /// What one seeding did, for the daemon to report.
@@ -889,9 +894,17 @@ impl Catalogue {
     ) -> CatalogueResult<()> {
         // A bundle this build does not trust is not seeded, and nothing is written for it: a
         // later build, or the release made after the production root exists, can still seed.
-        if let Err(error) = bundle.trust.permit(bundle.highest_root()) {
-            outcome.notes.push(format!("did not seed: {error}"));
-            return Ok(());
+        let permitted = match bundle.trust.permit(bundle.highest_root()) {
+            Ok(permitted) => permitted,
+            Err(error) => {
+                outcome.notes.push(format!("did not seed: {error}"));
+                return Ok(());
+            }
+        };
+        // A cut that carries a tester root this build trusts moves a store seeded under another
+        // tester root off that root first, so that the seed below finds no enrolment of it.
+        if permitted == Permitted::Tester {
+            self.leave_tester_roots_this_build_does_not_trust(bundle, outcome)?;
         }
         let (bundle_keys, _) = root_role(bundle.highest_root(), Met::Bundle)?;
         let seeded = self
@@ -1037,6 +1050,112 @@ impl Catalogue {
                     .skipped
                     .push((package.plugin_id.clone(), error.to_string())),
             }
+        }
+        Ok(())
+    }
+
+    /// Takes each tester enrolment of a root this build does not trust off that root, in two
+    /// commits that are each safe to find at a restart.
+    ///
+    /// The first disables every installation of the enrolment, in every environment, keeps its
+    /// grants in the disabled record, empties the cap of the releases those installations left and
+    /// raises the admission revision. The second removes the enrolment, the seed's records of it
+    /// and the seed's record of each package it had installed, so that the seed that follows enrols
+    /// the bundle's own root afresh. A restart between the two finds the enrolment still marked and
+    /// still not trusted, with nothing left to disable, so the first changes nothing and the
+    /// second runs; a restart after the second finds no enrolment of that root. No grant reaches
+    /// the new root: its package is installed by the owner's confirmed install alone.
+    ///
+    /// An enrolment that the owner removed is not touched: it has no root to compare, and admission
+    /// already leaves out what came through it.
+    fn leave_tester_roots_this_build_does_not_trust(
+        &mut self,
+        bundle: &SeedBundle,
+        outcome: &mut SeedOutcome,
+    ) -> CatalogueResult<()> {
+        let untrusted: Vec<EnrolmentKey> = self.db.read(|records| {
+            let mut found = Vec::new();
+            for (name, value) in records.settings_with_prefix(SEEDED)? {
+                if value.as_str() != crate::tester::MARK {
+                    continue;
+                }
+                let key = EnrolmentKey::parse(&name[SEEDED.len()..])?;
+                if records
+                    .enrolment_by_key(&key)?
+                    .is_some_and(|held| !bundle.trust.permits_tester(&held.enrolment.root))
+                {
+                    found.push(key);
+                }
+            }
+            Ok(found)
+        })?;
+        for key in untrusted {
+            let disabled = committing(
+                &mut self.db,
+                &*self.broker,
+                &mut Change::new(&SeedAuthority),
+                |changes| {
+                    let mut changed = false;
+                    for mut installation in changes.installations()? {
+                        if installation.enrolment == key && installation.enabled {
+                            installation.enabled = false;
+                            changes.install(&installation)?;
+                            changed = true;
+                        }
+                    }
+                    changed |= changes.empty_retired_of(&key)?;
+                    if changed {
+                        changes.raise_admission_revision()?;
+                    }
+                    Ok((changed, Transition::SeedRecorded))
+                },
+            )?;
+            outcome.committed |= disabled;
+            #[cfg(any(test, feature = "testing"))]
+            self.stop_if(SeedPoint::AfterTesterRootDisabled)?;
+            let removed = committing(
+                &mut self.db,
+                &*self.broker,
+                &mut Change::new(&SeedAuthority),
+                |changes| {
+                    let Some(current) = changes.enrolment_by_key(&key)? else {
+                        return Ok((Vec::new(), Transition::SeedRecorded));
+                    };
+                    let installed: Vec<PluginId> = changes
+                        .installations()?
+                        .into_iter()
+                        .filter(|installation| installation.enrolment == key)
+                        .map(|installation| installation.plugin_id)
+                        .collect();
+                    changes.remove_enrolment(&key)?;
+                    changes.delete_setting(&format!("{SEEDED}{key}"))?;
+                    changes.delete_setting(&format!("{PROVENANCE}{key}"))?;
+                    for plugin_id in &installed {
+                        changes.delete_setting(&format!("{SEED_INSTALLED}{plugin_id}"))?;
+                    }
+                    Ok((
+                        installed.clone(),
+                        Transition::Removed {
+                            enrolment: current.enrolment,
+                            installed,
+                        },
+                    ))
+                },
+            )?;
+            outcome.committed = true;
+            let names: Vec<String> = removed.iter().map(ToString::to_string).collect();
+            outcome.notes.push(if names.is_empty() {
+                "the tester catalogue changed its root: the enrolment of the old root was removed"
+                    .to_owned()
+            } else {
+                format!(
+                    "the tester catalogue changed its root: {} disabled, and installing each \
+                     again from the new catalogue, with one confirmation, restores it",
+                    names.join(", ")
+                )
+            });
+            #[cfg(any(test, feature = "testing"))]
+            self.stop_if(SeedPoint::AfterTesterRootRemoved)?;
         }
         Ok(())
     }
