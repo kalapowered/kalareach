@@ -904,8 +904,12 @@ test.describe('a message in passing over the card an invitation opens', () => {
     await toast.dispatchEvent('pointerover', { pointerType: 'mouse', pointerId: 1 })
     await page.locator('[data-review]').first().click()
     await cardAtRest(page)
-    // The foot's group is drawn before anything is measured: the case cannot pass on the head's control alone.
-    await expect(page.getByTestId('needs-you-foot')).toBeVisible()
+    // The foot's group of answers is drawn before anything is measured: the case cannot pass on the
+    // head's control or on the way to the session alone.
+    await expect(page.getByTestId('needs-you-foot').getByRole('group').first()).toBeVisible()
+    await expect(
+      page.getByTestId('needs-you-foot').locator('[data-option], [data-testid="question-send"]').first()
+    ).toBeVisible()
     await expect(toast).toBeVisible()
     expect(await toast.evaluate((element) => element.closest('[role="dialog"]') !== null)).toBe(true)
     const place = await page.evaluate(() => {
@@ -920,6 +924,7 @@ test.describe('a message in passing over the card an invitation opens', () => {
       const met: string[] = []
       let found = 0
       let inFoot = 0
+      let answers = 0
       for (const control of Array.from(
         sheet.querySelectorAll(':is(button, input, textarea, summary, [tabindex="0"], [role="group"])')
       )) {
@@ -929,6 +934,9 @@ test.describe('a message in passing over the card an invitation opens', () => {
         if (at.width === 0 || at.height === 0) continue
         found += 1
         if (foot?.contains(control) === true) inFoot += 1
+        if (foot?.contains(control) === true && control.matches('[data-option], [data-testid="question-send"]')) {
+          answers += 1
+        }
         if (at.left < box.right && at.right > box.left && at.top < box.bottom && at.bottom > box.top) {
           met.push(named(control))
         }
@@ -936,6 +944,7 @@ test.describe('a message in passing over the card an invitation opens', () => {
       return {
         found,
         inFoot,
+        answers,
         met,
         whole:
           box.left >= inside.left - 0.5 &&
@@ -950,6 +959,7 @@ test.describe('a message in passing over the card an invitation opens', () => {
     // The close control and the foot's control lie outside the message, whatever the body holds.
     expect(place?.found, 'controls of the sheet besides the message').toBeGreaterThanOrEqual(2)
     expect(place?.inFoot, "the foot's own controls are among those measured").toBeGreaterThanOrEqual(1)
+    expect(place?.answers, "the foot's answer controls are among those measured").toBeGreaterThanOrEqual(1)
     expect(place?.met, 'controls of the sheet that the message meets').toEqual([])
     expect(
       place?.whole,

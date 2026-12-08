@@ -425,13 +425,29 @@ describe('the answers of an approval on the phone', () => {
   })
 
   it('opens the sheet with the focus on its first stop, the close control of the head, and on no answer', async () => {
-    // The sheet stands, its answers are drawn and have stood still: the focus is judged after that, first
-    // as to the answers (a plain assertion), then as to the close control.
-    await openApproval(host().port)
-    expect(focusIsOnAnAnswer()).toBe(false)
-    await waitFor(() => {
-      expect(screen.getByRole('button', { name: 'Close item' })).toHaveFocus()
-    })
+    // Every focus that arrives in the document from before the open, through the opening effects and
+    // one later read, is recorded (to a fixed bound), so that an answer that takes the focus for a
+    // moment and gives it up again is seen too. Judged first as to the answers (plain assertions),
+    // then as to the close control.
+    const arrived: Element[] = []
+    const record = (event: FocusEvent) => {
+      if (event.target instanceof Element && arrived.length < 200) arrived.push(event.target)
+    }
+    const onAnAnswer = () => arrived.filter((each) => each.closest('[data-option]') !== null).length
+    document.addEventListener('focusin', record)
+    try {
+      await openApproval(host().port)
+      await readNow()
+      expect(onAnAnswer(), 'no answer took the focus from the open to the read').toBe(0)
+      expect(focusIsOnAnAnswer()).toBe(false)
+      await waitFor(() => {
+        expect(screen.getByRole('button', { name: 'Close item' })).toHaveFocus()
+      })
+      await readNow()
+      expect(onAnAnswer(), 'no answer took the focus at any later moment').toBe(0)
+    } finally {
+      document.removeEventListener('focusin', record)
+    }
   })
 
   it('moves to the next request with the focus on its heading and on no answer', async () => {
