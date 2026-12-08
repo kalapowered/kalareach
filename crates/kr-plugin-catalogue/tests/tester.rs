@@ -525,6 +525,94 @@ async fn a_row_that_cannot_be_read_stops_no_change_while_a_tester_origin_is_kept
     );
 }
 
+/// A transport that reads the local repository and, on its first fetch, writes the tester mark of
+/// the enrolment `id` through a second handle on the records, as another writer would.
+#[derive(Clone, Debug)]
+struct MarksOnTheFirstFetch {
+    database: std::path::PathBuf,
+    id: RepositoryId,
+    fired: Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[tough::async_trait]
+impl tough::Transport for MarksOnTheFirstFetch {
+    async fn fetch(&self, url: url::Url) -> Result<tough::TransportStream, tough::TransportError> {
+        if !self.fired.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            let connection = rusqlite::Connection::open(&self.database).expect("the records open");
+            connection
+                .busy_timeout(std::time::Duration::from_secs(30))
+                .expect("a bound on the wait for the records");
+            let key: String = connection
+                .query_row(
+                    "SELECT enrolment_key FROM enrolments WHERE repository_id = ?1",
+                    rusqlite::params![self.id.to_string()],
+                    |row| row.get(0),
+                )
+                .expect("the enrolment's key");
+            connection
+                .execute(
+                    "INSERT INTO settings (name, value) VALUES (?1, ?2)
+                     ON CONFLICT (name) DO UPDATE SET value = excluded.value",
+                    rusqlite::params![format!("seeded:{key}"), tester::MARK],
+                )
+                .expect("the mark is written");
+        }
+        tough::FilesystemTransport.fetch(url).await
+    }
+}
+
+/// A synchronisation that passed both refusals of its start and met the tester mark of its
+/// enrolment only at its commit, written by another writer while it fetched, is refused there and
+/// activates nothing. The control: the transport wrote the mark during the fetch, after the
+/// refusals of the start had passed.
+#[tokio::test]
+async fn a_sync_whose_enrolment_is_marked_while_it_fetches_is_refused_at_its_commit() {
+    let home = tempfile::tempdir().expect("a temporary directory");
+    let own = adapter(home.path()).await;
+    let mut catalogue = offline(home.path());
+    catalogue.trust_as(no_tester_set());
+    let hand_made = RepositoryId::new("hand-made").expect("an identifier");
+    catalogue
+        .enrol(
+            Enrolment::new(
+                hand_made.clone(),
+                RepositoryKind::Official,
+                own.metadata_url(),
+                own.targets_url(),
+                own.root_bytes(),
+                RepositoryBudgets::defaults(),
+                CapabilityCeiling::default_ceiling(),
+            )
+            .expect("an enrolment"),
+            true,
+        )
+        .expect("the owner's own enrolment");
+    let fired = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    catalogue.set_transport(Arc::new(MarksOnTheFirstFetch {
+        database: home.path().join("catalogue").join("catalogue.sqlite3"),
+        id: hand_made.clone(),
+        fired: Arc::clone(&fired),
+    }));
+    let outcome = catalogue.sync(&hand_made).await;
+    assert!(
+        fired.load(std::sync::atomic::Ordering::SeqCst),
+        "the control: the mark was written during the fetch"
+    );
+    assert!(
+        outcome.is_err(),
+        "a sync whose enrolment was marked while it fetched is refused at its commit"
+    );
+    let words = outcome
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_default();
+    assert!(words.contains(tester::REFUSAL), "{words}");
+    assert!(
+        catalogue.index(&hand_made).is_err(),
+        "no generation was activated"
+    );
+}
+
 /// In a build WITH a tester set, an enrolment the development seed made, whose root the build does
 /// not trust, is left out; the same store read by a build with no tester set is as it was.
 #[tokio::test]
