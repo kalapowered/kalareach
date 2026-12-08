@@ -424,6 +424,61 @@ fn a_stopped_download_is_removed_before_the_next_one_starts() {
     assert!(!left.exists(), "and it is gone after the run");
 }
 
+/// KR-REQ-26.09: the removal before a download looks at each entry without following a link. A link
+/// of such a name that leads to a folder outside the staging area is left as it is, and so is the
+/// folder and the file in it, whose mode is the one the case gave it; the run says it left the link.
+#[cfg(unix)]
+#[test]
+fn a_link_among_the_abandoned_downloads_is_left_and_not_followed() {
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
+
+    assert_no_built_in_address();
+    let (host, server, _archive) = offered(2, second().name().as_str());
+    let outside = host.scratch("outside-the-staging-area");
+    let sentinel = outside.join("sentinel");
+    std::fs::write(&sentinel, b"not a download").expect("a file outside");
+    std::fs::set_permissions(&sentinel, std::fs::Permissions::from_mode(0o444))
+        .expect("the file's mode");
+    std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o755))
+        .expect("the folder's mode");
+    let link = host
+        .store
+        .staging()
+        .join(format!("{}.channel", kr_ipc::new_uuid()));
+    symlink(&outside, &link).expect("a link named like a download's folder");
+    let mode_of = |path: &std::path::Path| {
+        std::fs::metadata(path)
+            .expect("it stands")
+            .permissions()
+            .mode()
+            & 0o777
+    };
+    assert_eq!(mode_of(&sentinel), 0o444, "the control: the file's mode");
+
+    let (output, said) = update(&host, &server.variables());
+    assert!(output.status.success(), "{said} {}", words(&output));
+    assert!(
+        std::fs::symlink_metadata(&link)
+            .expect("the link stands")
+            .file_type()
+            .is_symlink(),
+        "the link is left"
+    );
+    assert_eq!(
+        std::fs::read(&sentinel).expect("the file stands"),
+        b"not a download",
+        "the file outside is as it was"
+    );
+    assert_eq!(mode_of(&sentinel), 0o444, "the file's mode is as it was");
+    assert_eq!(mode_of(&outside), 0o755, "the folder's mode is as it was");
+    assert!(
+        said["not_removed"]
+            .to_string()
+            .contains("not the folder of a download"),
+        "the run says that it left the link: {said}"
+    );
+}
+
 /// KR-REQ-26.09: an archive whose SHA-256 is not the pointer's stops before the hand-over: the
 /// archive was downloaded, nothing of it was unpacked, and the store is as it was.
 #[test]
