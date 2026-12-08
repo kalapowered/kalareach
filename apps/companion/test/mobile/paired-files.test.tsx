@@ -21,6 +21,7 @@ import type { AccountView } from '../../src/model/account'
 import { UNREADABLE_WORDS } from '../../src/model/paired-uploads'
 import * as words from '../../src/model/transfer-words'
 import { technicalWordText } from '../technical-word-text'
+import { anyFileInput, attachControl } from './attach'
 import bindParams from '../../src-tauri/tests/fixtures/paired-bind-params.json'
 
 const SESSION = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
@@ -85,18 +86,13 @@ async function open(
   const person = userEvent.setup({ applyAccept: false })
   await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
   await person.click(await screen.findByRole('button', { name: /Session 1/ }))
-  await screen.findByRole('group', { name: 'Add an attachment', hidden: true })
+  await attachControl()
   if (shared.drafts === null) throw new Error('the draft store was not read')
   return { controls, person, port, drafts: shared.drafts }
 }
 
 function filesInput(): HTMLInputElement {
-  const group = screen.getByRole('group', { name: 'Add an attachment', hidden: true })
-  const input = [...(group.parentElement?.querySelectorAll<HTMLInputElement>('input[type="file"]') ?? [])].find(
-    (each) => each.getAttribute('accept') === '*/*'
-  )
-  if (input === undefined) throw new Error('no file input')
-  return input
+  return anyFileInput()
 }
 
 async function pick(person: ReturnType<typeof userEvent.setup>, name = 'report.pdf', size = 12): Promise<void> {
@@ -426,7 +422,7 @@ describe('a file picked on a phone paired with a host', () => {
       // Leaving the session ends its screen and opening it makes a new one; the first file goes on.
       await person.click(screen.getByRole('button', { name: 'Back to sessions' }))
       await person.click(await screen.findByRole('button', { name: /Session 1/ }))
-      await screen.findByRole('group', { name: 'Add an attachment', hidden: true })
+      await attachControl()
       await pick(person, 'two.pdf', 4)
       await screen.findByText('two.pdf')
       expect(readNames(reading)).toEqual(['one.pdf'])
@@ -810,10 +806,10 @@ describe('what the picker offers on a paired host', () => {
     const person = userEvent.setup({ applyAccept: false })
     await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
     await person.click(await screen.findByRole('button', { name: /Session 1/ }))
-    const group = await screen.findByRole('group', { name: 'Add an attachment', hidden: true })
     expect(await screen.findByTestId('attach-reason')).toHaveTextContent(words.NO_RIGHT_TO_SEND)
-    expect(screen.getByRole('button', { name: 'Attach a photo or file' })).toBeDisabled()
-    for (const button of within(group).getAllByRole('button', { hidden: true })) expect(button).toBeDisabled()
+    // The control that opens the choices is off, so no choice can be reached and none is drawn.
+    expect(await attachControl()).toBeDisabled()
+    expect(screen.queryByRole('group', { name: 'Add an attachment', hidden: true })).toBeNull()
   })
 })
 
