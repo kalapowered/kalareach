@@ -1943,6 +1943,42 @@ test.describe('how the host presents a raw view', () => {
     })
   }
 
+  // KR-REQ-13.12: in every state of the terminal view one control that changes the view is in view and
+  // takes a finger: with the keyboard up, and on a window 320 by 480 with no keyboard, at the largest
+  // text, a hit test at the control's centre finds it, and a tap changes the view.
+  for (const surface of ['ios', 'android'] as const) {
+    for (const where of [
+      { name: 'with the keyboard up', width: 320, height: 720, covered: 260 },
+      { name: 'on 320 by 480 with no keyboard', width: 320, height: 480, covered: 0 }
+    ]) {
+      test(`a finger can change the view ${where.name} on ${surface} at the largest text`, async ({ page }) => {
+        const target = surface === 'ios' ? 44 : 48
+        await withTextSize(page, '312%')
+        await page.setViewportSize({ width: where.width, height: where.height })
+        await page.goto(`/harness.html?surface=${surface}&session=${SESSION_MAIN}`)
+        await page.getByRole('tab', { name: 'Terminal' }).click()
+        await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
+        if (where.covered > 0) await keyboard(page, where.covered)
+        const control = page.getByRole('button', { name: 'Show the conversation' })
+        await control.scrollIntoViewIfNeeded()
+        const box = await control.boundingBox()
+        expect(box, 'the control is drawn').not.toBeNull()
+        expect(box?.width ?? 0, 'its width is a touch target').toBeGreaterThanOrEqual(target - 0.5)
+        expect(box?.height ?? 0, 'its height is a touch target').toBeGreaterThanOrEqual(target - 0.5)
+        const x = (box?.x ?? 0) + (box?.width ?? 0) / 2
+        const y = (box?.y ?? 0) + (box?.height ?? 0) / 2
+        expect(y, 'its centre lies above the keyboard').toBeLessThan(where.height - where.covered)
+        const found = await page.evaluate(
+          ([px, py]) => document.elementFromPoint(px, py)?.closest('[data-testid="show-conversation"]') !== null,
+          [x, y] as const
+        )
+        expect(found, 'what a hit test at its centre finds').toBe(true)
+        await control.click()
+        await expect(page.getByRole('tab', { name: 'Conversation' })).toHaveAttribute('aria-selected', 'true')
+      })
+    }
+  }
+
   // KR-REQ-13.12: in the terminal view, an action whose outcome nobody confirmed is said on the thin
   // line, and a tap on it shows the conversation, where its controls are.
   test('the terminal view says an action nobody confirmed, and a tap on it shows the conversation', async ({

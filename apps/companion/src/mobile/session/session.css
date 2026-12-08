@@ -93,9 +93,10 @@
 
 /*
  * While a keyboard covers the session, or the window is a phone's made short by one, the terminal
- * has the room above it: the view switch takes no room (putting the keyboard away brings it back, and
- * it shows while a key has the focus on it) and the dock lies against the terminal. The gaps between
- * the rows move into the rows themselves, so a row with nothing in it takes no room.
+ * has the room above it: the view switch takes no room (it shows while a key has the focus on it, and
+ * the dock's own control goes back to the conversation under a finger) and the dock lies against the
+ * terminal. The gaps between the rows move into the rows themselves, so a row with nothing in it
+ * takes no room.
  */
 .m-session[data-keyboard][data-pane='terminal'] {
   row-gap: 0;
@@ -122,6 +123,10 @@
   padding-block-start: 0;
 }
 
+.m-session[data-keyboard][data-pane='terminal'] .ms-view-back {
+  display: inline-grid;
+}
+
 @media (max-height: 530px) and (max-width: 480px) {
   .m-session[data-pane='terminal'] {
     row-gap: 0;
@@ -146,6 +151,10 @@
 
   .m-session[data-pane='terminal'] .ms-dock {
     padding-block-start: 0;
+  }
+
+  .m-session[data-pane='terminal'] .ms-view-back {
+    display: inline-grid;
   }
 }
 
@@ -402,6 +411,25 @@
   align-items: center;
   gap: var(--gap-3);
   min-block-size: var(--target);
+}
+
+/* The way back to the conversation, drawn only where the view switch has no room. */
+.ms-view-back {
+  display: none;
+  flex: none;
+  place-items: center;
+  min-inline-size: var(--target);
+  min-block-size: var(--target);
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text);
+}
+
+.ms-view-back:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .ms-control-words {
