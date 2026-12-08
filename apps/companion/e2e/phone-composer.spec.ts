@@ -1190,3 +1190,109 @@ for (const phone of PHONES) {
     await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeVisible()
   })
 }
+
+/** What a finger meets in the composer: the tops of the field, of the controls' row and of the control in the slot, and the height of the line of a dropped press. */
+interface Room {
+  readonly form: string
+  readonly field: number
+  readonly row: number
+  readonly control: number
+  readonly line: number
+}
+
+/** The composer's tops and the line's height, read once the layout has been the same over two frames. */
+async function roomOf(page: Page): Promise<Room> {
+  return page.evaluate(
+    () =>
+      new Promise<Room>((resolve) => {
+        const top = (selector: string): number =>
+          document.querySelector(selector)?.getBoundingClientRect().top ?? Number.NaN
+        const read = (): Room => {
+          const line = document.querySelector('[data-testid="press-dropped"]')
+          return {
+            form: document.querySelector<HTMLElement>('.m-session')?.dataset.composer ?? 'full',
+            field: top('.m-composer textarea:not([data-program-keyboard])'),
+            row: top('.ms-composer-actions'),
+            control: top('.ms-send > button'),
+            line: line === null || (line.textContent ?? '') === '' ? 0 : line.getBoundingClientRect().height
+          }
+        }
+        let latest = read()
+        let last = JSON.stringify(latest)
+        let still = 0
+        let frames = 0
+        // Two frames the same in a row end the wait; a layout that never settles ends it after 120 frames.
+        const frame = (): void => {
+          latest = read()
+          const now = JSON.stringify(latest)
+          still = now === last ? still + 1 : 0
+          last = now
+          frames += 1
+          if (still >= 2 || frames >= 120) resolve(latest)
+          else requestAnimationFrame(frame)
+        }
+        requestAnimationFrame(frame)
+      })
+  )
+}
+
+function roomSaid(room: Room): string {
+  const at = (pixels: number): string => pixels.toFixed(1)
+  return `form ${room.form}, field ${at(room.field)}, row ${at(room.row)}, control ${at(room.control)}, line ${at(room.line)}`
+}
+
+/** A signed distance in pixels: negative is up. */
+function moved(from: number, to: number): string {
+  const delta = to - from
+  return `${delta > 0 ? '+' : ''}${delta.toFixed(1)}`
+}
+
+// A press that goes down on Send, with the slot re-made under the finger and lifted, drops, and the line says so
+// in a row of its own. This reads out where the field, the controls' row and the control in the slot stand before
+// the line, with it and after the commit that takes it away; it asserts nothing on the numbers.
+const LINE_ROOMS = [
+  [PHONES[0], 'the ordinary text size', '100%'],
+  [PHONES[0], 'the largest text', '312%'],
+  [PHONES[1], 'the largest text', '312%']
+] as const
+
+for (const [phone, size, percent] of LINE_ROOMS) {
+  test(`reads where the controls stand before the line of a dropped press, with it and after the commit, at ${size}, ${phone.label}`, async ({
+    page
+  }) => {
+    await atTextSize(page, percent)
+    await openSession(page, phone)
+    const field = page.getByLabel('Message this session')
+    await field.fill('then run the linter')
+    const send = page.getByRole('button', { name: 'Send', exact: true })
+    await send.scrollIntoViewIfNeeded()
+    const box = await send.boundingBox()
+    expect(box, 'Send has a box').not.toBeNull()
+    if (box === null) return
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+    await page.mouse.down()
+    await field.fill('')
+    const stop = page.getByTestId('composer-interrupt')
+    await expect(stop).toBeVisible()
+    const before = await roomOf(page)
+    await page.mouse.up()
+    await expect(page.getByTestId('press-dropped')).toHaveText(NOT_SENT)
+    const during = await roomOf(page)
+
+    // The next press goes down and lifts on Stop with the line in place, and its commit takes the line away.
+    await page.waitForTimeout(SLOT_SETTLE_MS)
+    await stop.click()
+    await expect(page.locator('.m-composer').getByText('Applied')).toBeVisible()
+    await expect(stop).toBeHidden()
+    await expect(page.getByTestId('press-dropped')).toHaveText('')
+    const after = await roomOf(page)
+
+    const tag = `LINE-ROOM ${test.info().project.name}, ${phone.label}, ${size}`
+    console.log(`${tag}: before the line: ${roomSaid(before)}`)
+    console.log(`${tag}: with the line: ${roomSaid(during)}`)
+    console.log(`${tag}: after the commit: ${roomSaid(after)}`)
+    console.log(
+      `${tag}: with the line the field moves ${moved(before.field, during.field)}, the row ${moved(before.row, during.row)}, the control ${moved(before.control, during.control)}; after the commit they stand ${moved(before.field, after.field)}, ${moved(before.row, after.row)} and ${moved(before.control, after.control)} from where they stood before the line (negative is up)`
+    )
+  })
+}
