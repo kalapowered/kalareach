@@ -1620,11 +1620,19 @@ esac
 
 /// Runs the real command `kr host linger --enable --json` against the stand-in login manager,
 /// ended as `ending` says, and gives what it printed and how it ended: the document that the
-/// command itself makes for that end. `None` where the case stands down.
+/// command itself makes for that end. `None` where the case stands down: on a system other than
+/// Linux, and for the superuser.
 fn real_enable(ending: Ending) -> Option<Ran> {
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
 
+    if !cfg!(target_os = "linux") {
+        kr_ipc::testing::stand_down(
+            "lingering is a setting of Linux's login manager: the command ends with a usage \
+             failure on this system and prints no end",
+        );
+        return None;
+    }
     if kr_ipc::paths::current_uid() == 0 {
         kr_ipc::testing::stand_down("the command refuses the superuser");
         return None;
