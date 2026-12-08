@@ -1321,6 +1321,7 @@ impl RemoteConnection {
                                 screen_basis: None,
                                 // Stopping owned execution does not depend on the remote lease.
                                 lease: None,
+                                items_readable: false,
                             },
                             &standing,
                             accepted,

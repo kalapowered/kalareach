@@ -209,6 +209,7 @@ impl Controller {
                         history: Some(&narrowed.history),
                         screen_basis: None,
                         lease: None,
+                        items_readable: false,
                     },
                     &standing,
                     accepted,
