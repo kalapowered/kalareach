@@ -1283,6 +1283,10 @@ describe('the phone claims no contact before its first answer (KR-REQ-13.02)', (
     })
     expect(topBar()).toBe('this host cannot be contacted right now')
     expect(await screen.findByText(LOST)).toBeInTheDocument()
+    // The computer is out of contact, so the banner says what to do about it.
+    expect(
+      screen.getByText(/Check that the computer is on and online\. .*run kr doctor on that computer\./)
+    ).toBeInTheDocument()
   })
 
   it('shows a first read that failed as a failure, in its own words', async () => {

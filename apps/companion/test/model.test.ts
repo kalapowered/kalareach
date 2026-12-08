@@ -256,6 +256,40 @@ describe('what the person sent', () => {
     expect(reconnectBanner(null, pending)).toBeNull()
     expect(reconnectBanner(null, [])).toBeNull()
   })
+
+  describe('the next step in the reconnect banner', () => {
+    const waiting = [sent(queued('s1', 'hello', 0), 'a1')]
+    const step = 'Check that the computer is on and online. To find the cause, run kr doctor on that computer.'
+    const first = 'Its processes may still be running.'
+    const counted = '1 action has no confirmed outcome. Their processes may still be running.'
+
+    it('names it when the connection to the host is down and the caller asks for it', () => {
+      expect(reconnectBanner(false, [], null, true)?.detail).toBe(`${first} ${step}`)
+      expect(reconnectBanner(false, waiting, null, true)?.detail).toBe(`${counted} ${step}`)
+      expect(reconnectBanner(false, [], null, true)?.title).toBe('Not in contact with this host')
+    })
+
+    it('keeps the words it had for a caller that does not ask for it', () => {
+      expect(reconnectBanner(false, [])?.detail).toBe(`${first} Nothing here says they are not.`)
+      expect(reconnectBanner(false, waiting)?.detail).toBe(counted)
+    })
+
+    it('does not name it for a session whose own link is down while the host is in contact', () => {
+      const own = reconnectBanner(false, [], { noRoom: null }, true)
+      expect(own?.title).toBe('Not in contact with this host')
+      expect(own?.detail).toContain(first)
+      expect(own?.detail).not.toMatch(/kr doctor|on and online/)
+      const full = reconnectBanner(false, waiting, { noRoom: 'this host holds as many sessions as it can' }, true)
+      expect(full?.title).toBe('This host holds as many sessions as it can')
+      expect(full?.detail).toContain(counted)
+      expect(full?.detail).not.toMatch(/kr doctor|on and online/)
+    })
+
+    it('has nothing to name while the host is in contact', () => {
+      expect(reconnectBanner(true, waiting, null, true)?.detail).not.toMatch(/kr doctor|on and online/)
+      expect(reconnectBanner(true, [], null, true)).toBeNull()
+    })
+  })
 })
 
 describe('drafts', () => {

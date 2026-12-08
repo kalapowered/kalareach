@@ -337,6 +337,9 @@ export function unresolved(submissions: readonly Submission[]): readonly Submiss
   )
 }
 
+/** What to do about a host that is out of contact: the banner takes plain text, so the command is plain. */
+const NEXT_STEP = 'Check that the computer is on and online. To find the cause, run kr doctor on that computer.'
+
 /**
  * What the reconnect banner says.
  *
@@ -345,25 +348,35 @@ export function unresolved(submissions: readonly Submission[]): readonly Submiss
  * whether the host is in contact, `connected` is null and it says nothing at all: neither contact
  * nor its loss is known yet.
  *
- * `noRoom` is the reason a session's own connection was not made when that reason is a limit on
- * connections, the host's or this computer's: the host is then in contact, so the banner names the
+ * A caller says which loss it speaks of. By default `connected: false` is the connection to the
+ * host being down. `ownLink` is given instead when a session's own connection is the one that is
+ * down while the host is in contact; its `noRoom` is the reason that connection was not made when
+ * that reason is a limit on connections, the host's or this computer's: the banner then names the
  * limit in place of contact lost, and promises no time.
+ *
+ * `nextStep` adds what to do about a host that is out of contact. It is said only for the
+ * connection to the host being down: where the host is in contact, the same words would be false.
  */
 export function reconnectBanner(
   connected: boolean | null,
   submissions: readonly Submission[],
-  noRoom: string | null = null
+  ownLink: { readonly noRoom: string | null } | null = null,
+  nextStep = false
 ): { readonly tone: 'warning' | 'accent'; readonly title: string; readonly detail: string } | null {
   if (connected === null) return null
   const pending = unresolved(submissions).filter(awaitsHost)
   if (!connected) {
+    const noRoom = ownLink?.noRoom ?? null
+    const named = nextStep && ownLink === null
     return {
       tone: 'warning',
       title: noRoom === null ? 'Not in contact with this host' : sentence(noRoom),
       detail:
         pending.length > 0
-          ? `${pending.length} ${pending.length === 1 ? 'action has' : 'actions have'} no confirmed outcome. Their processes may still be running.`
-          : 'Its processes may still be running. Nothing here says they are not.'
+          ? `${pending.length} ${pending.length === 1 ? 'action has' : 'actions have'} no confirmed outcome. Their processes may still be running.${named ? ` ${NEXT_STEP}` : ''}`
+          : named
+            ? `Its processes may still be running. ${NEXT_STEP}`
+            : 'Its processes may still be running. Nothing here says they are not.'
     }
   }
   if (pending.length > 0) {

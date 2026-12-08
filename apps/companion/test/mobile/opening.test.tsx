@@ -170,6 +170,8 @@ describe('a session screen opens its session (KR-REQ-19.08)', () => {
     })
     render(screenOn(port))
     expect(await screen.findByText('Not in contact with this host')).toBeInTheDocument()
+    // The host is in contact: only the session's own link is down, so nothing says to check the computer.
+    expect(screen.queryByText(/kr doctor/)).toBeNull()
     expect(controls.standings.carried).toEqual([])
 
     act(() => {

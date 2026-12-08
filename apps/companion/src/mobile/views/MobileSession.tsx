@@ -1140,14 +1140,16 @@ export function MobileSession({
       })
   }, [port, receiptReads, sessionId, openings, mine, draft, book, settleFromRecord, say, send])
   // The connection's words for contact lost. A session whose own link is being taken up again, with
-  // the connection to the host still up, says the same, in the same words, and, as the connection's
-  // do, nothing before the shell has answered whether the host is in contact. When the link was
-  // not made for want of room, the host's or this computer's own, the banner says that cause, but
-  // only while the connection to the host is up: a host that is out of contact is not full.
+  // the connection to the host still up, says the same, in the same title and first words, and, as
+  // the connection's do, nothing before the shell has answered whether the host is in contact.
+  // When the link was not made for want of room, the host's or this computer's own, the banner
+  // says that cause, but only while the connection to the host is up: a host that is out of
+  // contact is not full. Only the loss of the host names what to do next: for a session's own link
+  // the host is in contact, and "check that the computer is on" would be false.
   const contact =
     standing?.state === 'reconnecting' && connected === true
-      ? reconnectBanner(false, mine, standing.capacity ? standing.reason : null)
-      : reconnectBanner(connected, mine)
+      ? reconnectBanner(false, mine, { noRoom: standing.capacity ? standing.reason : null })
+      : reconnectBanner(connected, mine, null, true)
   // A submission whose outcome nobody knows is the one case where sending again could run the
   // same thing twice. Until a receipt settles it, this session sends nothing more.
   const waiting = unresolved(mine).filter(awaitsHost)
