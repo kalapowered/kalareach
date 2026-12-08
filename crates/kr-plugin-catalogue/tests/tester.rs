@@ -477,6 +477,54 @@ async fn a_release_left_by_an_enrolment_not_honoured_is_retired_with_no_cap() {
     );
 }
 
+/// While the tester origin kept for an old root stands, the sweep that forgets it reads the rows of
+/// the kept keys alone: an installation of another package that cannot be read, and a kept name
+/// that is no key, stop no change, and the owner's removal of an unrelated package goes through.
+#[tokio::test]
+async fn a_row_that_cannot_be_read_stops_no_change_while_a_tester_origin_is_kept() {
+    let home = tempfile::tempdir().expect("a temporary directory");
+    let (catalogue, generation, installation) = tester_store(home.path()).await;
+    drop(catalogue);
+    let connection =
+        rusqlite::Connection::open(home.path().join("catalogue").join("catalogue.sqlite3"))
+            .expect("the records open");
+    connection
+        .busy_timeout(std::time::Duration::from_secs(30))
+        .expect("a bound on the wait for the records");
+    connection
+        .execute(
+            "INSERT INTO settings (name, value) VALUES (?1, 'tester')",
+            rusqlite::params![format!("tester_left:{}", installation.enrolment)],
+        )
+        .expect("a kept origin");
+    connection
+        .execute(
+            "INSERT INTO settings (name, value) VALUES ('tester_left:not a key', 'tester')",
+            [],
+        )
+        .expect("a kept name that is no key");
+    connection
+        .execute(
+            "INSERT INTO installations
+             SELECT environment_id, 'kalareach/another', 'not a key', repository_id, publisher_id,
+                    plugin_name, version, package_digest, enabled, pinned, granted, requested,
+                    payloads, ceiling
+               FROM installations WHERE plugin_id = ?1",
+            rusqlite::params![plugin().as_str()],
+        )
+        .expect("an installation that cannot be read");
+    drop(connection);
+
+    let mut catalogue = offline(home.path());
+    catalogue.trust_as(tester_trust_of(&generation));
+    let removed = catalogue.uninstall(environment(), &plugin());
+    assert!(
+        removed.is_ok(),
+        "a row of another key stops no removal: {:?}",
+        removed.as_ref().err()
+    );
+}
+
 /// In a build WITH a tester set, an enrolment the development seed made, whose root the build does
 /// not trust, is left out; the same store read by a build with no tester set is as it was.
 #[tokio::test]
