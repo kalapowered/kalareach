@@ -24,6 +24,12 @@ pub struct Collected {
 
 /// Starts reading `pipe` on a thread named `name`, keeping at most `limit` bytes.
 ///
+/// The thread is detached and ends when the pipe ends: a read that returns no bytes or an error,
+/// which comes once every holder of the pipe's write end has closed it. That is the child's end,
+/// or, where the child started a program that keeps the pipe, that program's end; the thread then
+/// reads on, keeps nothing past `limit` and holds no more memory than one chunk, and goes with the
+/// process at the latest. No other mechanism ends it.
+///
 /// # Errors
 ///
 /// Returns the failure of the system when the thread cannot be started.
