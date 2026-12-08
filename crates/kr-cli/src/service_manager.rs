@@ -1200,6 +1200,11 @@ pub fn install(
     let place = Place::Derived(&expected.path);
     // What taking back an earlier enable has to say.
     let mut link_notes: Vec<Shown> = Vec::new();
+    // First of all, before the unit's record or the unit is written or changed: a record of a link
+    // that does not fit what stands now is deleted, so that this installation cannot make it count
+    // again.
+    #[cfg(target_os = "linux")]
+    link_notes.extend(forget_stale_link_record(environment, record.as_ref())?);
     let before = state(&expected.path, record.as_ref(), &expected);
     let refused =
         |state: State| {
@@ -1333,12 +1338,7 @@ fn take_back_link(
     let failed = |error: CliError| shown!("{}", error);
     if !recorded.fits(record) {
         LinkRecord::delete(environment).map_err(failed)?;
-        return Ok(vec![shown!(
-            "the record of the enable's link did not fit the unit {} (it names another unit file, \
-             or its path is no link to this one), so nothing was removed by it and the record is \
-             deleted",
-            record.target_said()
-        )]);
+        return Ok(vec![stale_link_record_said(record)]);
     }
     std::fs::remove_file(&recorded.link).map_err(|error| {
         shown!(
@@ -1488,12 +1488,51 @@ fn forget_link_without_unit(environment: &EnvironmentPaths) -> Result<Removal> {
     let mut removal = Removal::default();
     if LinkRecord::read(environment).is_some() {
         LinkRecord::delete(environment)?;
-        removal.notes.extend(told(vec![Shown::said(
-            "a record of an enable's link was found with no record of the unit, so nothing was \
-             removed by it and the record is deleted",
-        )]));
+        removal
+            .notes
+            .extend(told(vec![link_record_without_unit_said()]));
     }
     Ok(removal)
+}
+
+/// What is said where a record of the enable's link does not fit the unit's record.
+#[cfg(target_os = "linux")]
+fn stale_link_record_said(record: &Record) -> Shown {
+    shown!(
+        "the record of the enable's link did not fit the unit {} (it names another unit file, or \
+         its path is no link to this one), so nothing was removed by it and the record is deleted",
+        record.target_said()
+    )
+}
+
+/// What is said where a record of the enable's link stands with no record of the unit.
+#[cfg(target_os = "linux")]
+fn link_record_without_unit_said() -> Shown {
+    Shown::said(
+        "a record of an enable's link was found with no record of the unit, so nothing was removed \
+         by it and the record is deleted",
+    )
+}
+
+/// Looks at the record of the enable's link before an installation writes or changes anything: a
+/// record that does not fit what stands now (no link, a link to another file, or no record of the
+/// unit beside it) is deleted, so that an installation cannot make an old record count again and
+/// have `--clear` remove a link that another party made. Gives the sentence that says so.
+#[cfg(target_os = "linux")]
+fn forget_stale_link_record(
+    environment: &EnvironmentPaths,
+    record: Option<&Record>,
+) -> Result<Option<Shown>> {
+    let Some(recorded) = LinkRecord::read(environment) else {
+        return Ok(None);
+    };
+    let said = match record {
+        Some(record) if recorded.fits(record) => return Ok(None),
+        Some(record) => stale_link_record_said(record),
+        None => link_record_without_unit_said(),
+    };
+    LinkRecord::delete(environment)?;
+    Ok(Some(said))
 }
 
 /// Why `kr new` did not have the manager start the daemon.
