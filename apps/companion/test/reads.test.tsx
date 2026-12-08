@@ -23,6 +23,7 @@ import { MobileHosts, MobileSessions } from '../src/mobile/views/Places'
 
 const SESSION_MAIN = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 const SESSIONS_FAILED = 'Could not load your sessions. They load again when your computer answers.'
+const COMPUTERS_FAILED = 'Could not load your computers.'
 /** The one computer this phone is paired with, and the one in use. */
 const STUDIO: HostRow = {
   reference: 'studio-reference',
@@ -583,7 +584,7 @@ describe("the phone's lists show their newest read", () => {
     await answer(held, 1)
     await answer(held, 0)
     expect(labels()).toEqual(['studio · macOS'])
-    expect(screen.queryByText('The computers could not be read')).toBeNull()
+    expect(screen.queryByText(COMPUTERS_FAILED)).toBeNull()
   })
 
   it('keeps the newer failure over an older host list that answers after it', async () => {
@@ -601,9 +602,9 @@ describe("the phone's lists show their newest read", () => {
     await made(held, 2)
 
     await answer(held, 1)
-    expect(screen.getByText('The computers could not be read')).toBeInTheDocument()
+    expect(screen.getByText(COMPUTERS_FAILED)).toBeInTheDocument()
     await answer(held, 0)
-    expect(screen.getByText('The computers could not be read')).toBeInTheDocument()
+    expect(screen.getByText(COMPUTERS_FAILED)).toBeInTheDocument()
     expect(labels()).toEqual([])
     // A read that failed is not a read still under way.
     expect(screen.queryByText('Reading the computers…')).toBeNull()
