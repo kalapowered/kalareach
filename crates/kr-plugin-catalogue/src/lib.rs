@@ -2991,7 +2991,7 @@ impl Catalogue {
                     if previous.package_digest != installation.package_digest
                         || left != ReleaseOrigin::of(&installation)
                     {
-                        changes.retire_release(&retired_from(previous))?;
+                        changes.retire_release(&retired_from(previous, previous_honoured))?;
                     }
                 }
                 // A release installed again is described by its installation, whose grants the
@@ -3276,6 +3276,7 @@ impl Catalogue {
         change: &mut Change<'_>,
     ) -> CatalogueResult<Option<u64>> {
         change.authority.check()?;
+        let trust = &self.trust;
         committing(&mut self.db, &*self.broker, change, |changes| {
             let current = changes
                 .installation(environment_id, plugin_id)?
@@ -3284,7 +3285,9 @@ impl Catalogue {
             let affected_bindings = counted
                 .filter(|(counted_at, _)| *counted_at == revision)
                 .map(|(_, count)| count);
-            changes.retire_release(&retired_from(&current))?;
+            // A release of an enrolment this build does not honour keeps no cap in its retirement.
+            let honoured = replaced_is_honoured(trust, changes, Some(&current))?;
+            changes.retire_release(&retired_from(&current, honoured))?;
             changes.uninstall(environment_id, plugin_id)?;
             // Once the seed has made its enrolment here, an owner's uninstall of a plugin the seed
             // has not yet settled settles it, in the same commit: a seed that stopped part way, or
@@ -3794,17 +3797,24 @@ fn installation_view(
 }
 
 /// Returns the release an installation leaves, with the effective grants it held on it.
-fn retired_from(installation: &Installation) -> db::RetiredRelease {
+/// The record of a release an installation leaves, with the most a binding on it may use: what the
+/// installation's grants made effective, or nothing where this build does not honour the
+/// enrolment the installation came through.
+fn retired_from(installation: &Installation, honoured: bool) -> db::RetiredRelease {
     db::RetiredRelease {
         environment_id: installation.environment_id,
         plugin_id: installation.plugin_id.clone(),
         package_digest: installation.package_digest,
         origin: ReleaseOrigin::of(installation),
-        cap: ceiling::effective(
-            &installation.requested,
-            &installation.ceiling,
-            &installation.grant,
-        ),
+        cap: if honoured {
+            ceiling::effective(
+                &installation.requested,
+                &installation.ceiling,
+                &installation.grant,
+            )
+        } else {
+            std::collections::BTreeSet::new()
+        },
     }
 }
 

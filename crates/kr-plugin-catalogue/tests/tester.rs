@@ -386,6 +386,97 @@ async fn a_live_release_the_pin_does_not_hold_keeps_no_retired_cap() {
     assert!(untrusted[0].ends_at_next_boundary, "{untrusted:?}");
 }
 
+/// A catalogue over the store at `home` whose broker reports `held` as releases a binding holds,
+/// so that a release an installation leaves keeps its retired row.
+fn holding(home: &std::path::Path, held: Vec<LiveRelease>) -> Catalogue {
+    let broker = Arc::new(support::HoldingBroker::default());
+    broker.hold(held);
+    let mut catalogue = Catalogue::with_broker(
+        &home.join("catalogue"),
+        broker as Arc<dyn BrokerBridge>,
+        Arc::new(RepositoryTransport::local_only(
+            "a test reads its repositories from disk",
+        )),
+    )
+    .expect("a catalogue");
+    catalogue.set_fetches_network(false);
+    catalogue
+}
+
+/// A release that leaves an installation of an enrolment this build does not honour is retired
+/// with no cap, whether the owner removes the package or installs it from another enrolment: read
+/// afterwards by a build that honours the enrolment, the release a binding still holds keeps
+/// nothing the installation was granted. The control is the removal case above, where the build
+/// honours the enrolment and the retired cap stands.
+#[tokio::test]
+async fn a_release_left_by_an_enrolment_not_honoured_is_retired_with_no_cap() {
+    // The owner removes the package while the build does not honour its enrolment.
+    let home = tempfile::tempdir().expect("a temporary directory");
+    let (catalogue, generation, installation) = tester_store(home.path()).await;
+    drop(catalogue);
+    let release = LiveRelease {
+        package_digest: installation.package_digest,
+        ..earlier_release(&installation)
+    };
+    let mut catalogue = holding(home.path(), vec![release.clone()]);
+    catalogue.trust_as(no_tester_set());
+    catalogue
+        .uninstall(environment(), &plugin())
+        .expect("uninstalled");
+    catalogue.trust_as(tester_trust_of(&generation));
+    let removed = states(&catalogue, std::slice::from_ref(&release));
+    assert_eq!(removed.len(), 1, "{removed:?}");
+    assert!(
+        removed[0].grant_cap.is_empty(),
+        "a removal under a build that does not honour the enrolment keeps no cap: {removed:?}"
+    );
+
+    // The owner installs the package from an enrolment of their own, over the installation of an
+    // enrolment this build does not honour.
+    let home = tempfile::tempdir().expect("a temporary directory");
+    let (catalogue, generation, installation) = tester_store(home.path()).await;
+    drop(catalogue);
+    let release = LiveRelease {
+        package_digest: installation.package_digest,
+        ..earlier_release(&installation)
+    };
+    let mut catalogue = holding(home.path(), vec![release.clone()]);
+    catalogue.trust_as(no_tester_set());
+    let hand_made = RepositoryId::new("hand-made").expect("an identifier");
+    catalogue
+        .enrol(
+            Enrolment::new(
+                hand_made.clone(),
+                RepositoryKind::Official,
+                generation.metadata_url(),
+                generation.targets_url(),
+                generation.root_bytes(),
+                RepositoryBudgets::defaults(),
+                CapabilityCeiling::default_ceiling(),
+            )
+            .expect("an enrolment"),
+            true,
+        )
+        .expect("the owner's own enrolment");
+    catalogue
+        .sync(&hand_made)
+        .await
+        .expect("a verified generation");
+    install_from(&mut catalogue, &hand_made)
+        .await
+        .expect("the owner's install over an installation this build does not honour");
+    catalogue.trust_as(tester_trust_of(&generation));
+    let replaced = states(&catalogue, std::slice::from_ref(&release));
+    let left = replaced
+        .iter()
+        .find(|state| state.origin == release.origin)
+        .expect("the release the installation left");
+    assert!(
+        left.grant_cap.is_empty(),
+        "an install over an installation this build does not honour keeps no cap: {replaced:?}"
+    );
+}
+
 /// In a build WITH a tester set, an enrolment the development seed made, whose root the build does
 /// not trust, is left out; the same store read by a build with no tester set is as it was.
 #[tokio::test]
