@@ -1960,7 +1960,7 @@ mod tests {
     /// KR-REQ-26.09: a folder declares no data. One that declares some is refused as soon as its
     /// header is read, and its data is never inflated: the archive's end is damaged, so a reader
     /// that went on past the folder would fail with another refusal. A folder that declares none
-    /// unpacks.
+    /// unpacks. A size of 8 GiB or more is written in the binary form, which is refused first.
     #[cfg(unix)]
     #[test]
     fn a_folder_that_declares_data_is_refused() {
@@ -1987,10 +1987,14 @@ mod tests {
         );
         assert!(unpacked.is_ok(), "a folder that declares no data unpacks");
 
-        for (name, declared) in [
-            ("megabyte", 1_u64 << 20),
-            ("terabyte", 1_u64 << 40),
-            ("byte", 1),
+        let folders_words = "has a folder that declares data";
+        let binary_words = "declares a size in a form that a release's archive does not use";
+        for (name, declared, words) in [
+            ("byte", 1_u64, folders_words),
+            ("megabyte", 1_u64 << 20, folders_words),
+            ("gigabyte", 1_u64 << 30, folders_words),
+            // A size of 8 GiB or more is written in the binary form, and that refusal comes first.
+            ("terabyte", 1_u64 << 40, binary_words),
         ] {
             let archive = gzip_archive(
                 directory.path(),
@@ -2004,7 +2008,7 @@ mod tests {
                 &Limits::DEFAULT,
             );
             assert!(
-                said.contains("has a folder that declares data"),
+                said.contains(words),
                 "a folder that declares {declared} bytes: {said}"
             );
         }
@@ -2306,7 +2310,7 @@ mod tests {
             )
         };
         let said = |name: &str, parts: &[Vec<u8>]| {
-            let archive = gzip_archive(directory.path(), name, parts, false);
+            let archive = gzip_archive(directory.path(), &format!("{name}.tar.gz"), parts, false);
             refusal_of(
                 &archive,
                 &staged_in(directory.path(), name),
@@ -2415,7 +2419,7 @@ mod tests {
             &records,
         );
         let said = |name: &str, parts: &[Vec<u8>]| {
-            let archive = gzip_archive(directory.path(), name, parts, false);
+            let archive = gzip_archive(directory.path(), &format!("{name}.tar.gz"), parts, false);
             refusal_of(
                 &archive,
                 &staged_in(directory.path(), name),
